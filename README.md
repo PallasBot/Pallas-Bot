@@ -245,26 +245,7 @@ uv run pallas mcp serve               # 默认仅本机 http://127.0.0.1:8765/mc
 
 ## 📈 数据与贡献者
 
-<a href="https://next.ossinsight.io/widgets/official/analyze-repo-stars-history?repo_id=425810267" target="_blank" style="display: block" align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://next.ossinsight.io/widgets/official/analyze-repo-stars-history/thumbnail.png?repo_id=425810267&image_size=auto&color_scheme=dark" width="721" height="auto">
-    <img alt="Star History of PallasBot/Pallas-Bot" src="https://next.ossinsight.io/widgets/official/analyze-repo-stars-history/thumbnail.png?repo_id=425810267&image_size=auto&color_scheme=light" width="721" height="auto">
-  </picture>
-</a>
-
-<a href="https://next.ossinsight.io/widgets/official/compose-last-28-days-stats?repo_id=425810267" target="_blank" style="display: block" align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://next.ossinsight.io/widgets/official/compose-last-28-days-stats/thumbnail.png?repo_id=425810267&image_size=auto&color_scheme=dark" width="721" height="auto">
-    <img alt="Performance Stats of PallasBot/Pallas-Bot - Last 28 days" src="https://next.ossinsight.io/widgets/official/compose-last-28-days-stats/thumbnail.png?repo_id=425810267&image_size=auto&color_scheme=light" width="721" height="auto">
-  </picture>
-</a>
-
-<a href="https://next.ossinsight.io/widgets/official/compose-recent-active-contributors?repo_id=425810267&limit=30" target="_blank" style="display: block" align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://next.ossinsight.io/widgets/official/compose-recent-active-contributors/thumbnail.png?repo_id=425810267&limit=30&image_size=auto&color_scheme=dark" width="721" height="auto">
-    <img alt="Active Contributors of PallasBot/Pallas-Bot - Last 28 days" src="https://next.ossinsight.io/widgets/official/compose-recent-active-contributors/thumbnail.png?repo_id=425810267&limit=30&image_size=auto&color_scheme=light" width="721" height="auto">
-  </picture>
-</a>
+[![Star History of PallasBot/Pallas-Bot](https://api.star-history.com/svg?repos=PallasBot/Pallas-Bot&type=Date)](https://www.star-history.com/#PallasBot/Pallas-Bot&Date)
 
 感谢各位大佬！
 
