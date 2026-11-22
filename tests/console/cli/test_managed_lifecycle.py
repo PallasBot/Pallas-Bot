@@ -35,6 +35,81 @@ def _status(*, mai_pid: int | None = None) -> dict:
     }
 
 
+def _isolate_console_auth(monkeypatch, tmp_path: Path):
+    from pallas.console.webui import console_login
+    from pallas.core.platform.ai_callback import internal_auth
+
+    auth_dir = tmp_path / "pallas_console"
+    monkeypatch.setattr(console_login, "console_auth_dir", lambda: auth_dir)
+    monkeypatch.setattr(internal_auth, "session_secret_path", lambda: auth_dir / "session_secret.bin")
+    monkeypatch.setattr(console_login.logger, "info", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(console_login.logger, "success", lambda *_args, **_kwargs: None)
+    return console_login, internal_auth, auth_dir / "session_secret.bin"
+
+
+def _configure_preflight(monkeypatch, tmp_path: Path) -> managed_lifecycle.ManagedPaths:
+    config = SimpleNamespace(enabled=True)
+    bridge = SimpleNamespace(enabled=True)
+    monkeypatch.setattr(managed_lifecycle.maibot_aux, "load_managed_config", lambda: config)
+    monkeypatch.setattr(managed_lifecycle.maibot_aux, "linux_managed_supported", lambda: True)
+    monkeypatch.setattr(managed_lifecycle.maibot_aux, "_port_connectable", lambda *_args: False)
+    monkeypatch.setattr(managed_lifecycle, "read_pid_file", lambda _path: None)
+    monkeypatch.setattr(managed_lifecycle, "_read_owner", lambda _paths: None)
+    monkeypatch.setattr(managed_lifecycle.maibot_aux, "current_managed_process", lambda: None)
+    monkeypatch.setattr(managed_lifecycle.maibot_aux, "maibot_aux_running", lambda: False)
+    monkeypatch.setattr(managed_lifecycle.maibot_aux, "_has_unresolved_orphan_group", lambda: False)
+    monkeypatch.setattr(managed_lifecycle.maibot_aux, "_load_bridge", lambda: (bridge, None))
+    monkeypatch.setattr(managed_lifecycle.maibot_aux, "_validate_static_instance", lambda *_args: ([], None))
+    return managed_lifecycle.ManagedPaths(
+        project_root=tmp_path,
+        run_dir=tmp_path / "run",
+        pid_file=tmp_path / "run" / "bot.pid",
+        owner_file=tmp_path / "run" / "bot.owner.json",
+        lock_file=tmp_path / "run" / "managed.lock",
+        log_file=tmp_path / "logs" / "bot.log",
+    )
+
+
+def _control_client(monkeypatch, status_snapshot=None):
+    from fastapi import FastAPI
+    from starlette.testclient import TestClient
+
+    from pallas.product.agent_bridge import managed_control
+
+    app = FastAPI()
+    state = managed_control.register_managed_control_http(app)
+    state.runtime_id = "fixture-runtime-1"
+    snapshot = status_snapshot or (lambda control_state: _status() | {"runtime_id": control_state.runtime_id})
+    monkeypatch.setattr(managed_control, "_status_snapshot", snapshot)
+    return TestClient(app)
+
+
+def _asgi_control_transport(
+    client,
+    internal_auth,
+    calls: list[tuple[str, str, int, bool]],
+    before_first_request=None,
+):
+    purpose = internal_auth.PURPOSE_MAIBOT_CONTROL_V1
+    first_request = True
+
+    def control_request(_port, method, path, *, token, body=None, **_kwargs):
+        nonlocal first_request
+        if first_request:
+            first_request = False
+            if before_first_request is not None:
+                before_first_request(token)
+        valid = internal_auth.verify_internal_token(purpose, token)
+        kwargs = {"headers": {internal_auth.INTERNAL_TOKEN_HEADER: token}}
+        if body is not None:
+            kwargs["json"] = body
+        response = client.request(method, path, **kwargs)
+        calls.append((method, path, response.status_code, valid))
+        return response.json() if response.status_code == 200 else None
+
+    return control_request
+
+
 def test_status_requires_component_contract_and_owned_process(monkeypatch) -> None:
     monkeypatch.setattr(managed_lifecycle.maibot_aux, "current_managed_process", lambda: os.getpid())
     status = _status(mai_pid=os.getpid())
@@ -117,6 +192,238 @@ def test_preflight_refuses_an_external_pallas_api_listener(monkeypatch, tmp_path
 
     with pytest.raises(managed_lifecycle.ManagedLifecycleError, match="端口已被占用"):
         managed_lifecycle._preflight(managed_lifecycle.ManagedPaths(project_root=tmp_path), 19090)
+
+
+def test_first_run_console_login_rotates_preflight_token_and_control_fails_closed(monkeypatch, tmp_path: Path) -> None:
+    console_login, internal_auth, secret_path = _isolate_console_auth(monkeypatch, tmp_path)
+    paths = _configure_preflight(monkeypatch, tmp_path)
+    _, _, old_token = managed_lifecycle._preflight(paths, 19090)
+    client = _control_client(monkeypatch)
+    purpose = internal_auth.PURPOSE_MAIBOT_CONTROL_V1
+
+    with client:
+        console_login.prime_shared_console_login()
+        assert not internal_auth.verify_internal_token(purpose, old_token)
+        old_response = client.get(
+            managed_lifecycle.CONTROL_STATUS,
+            headers={internal_auth.INTERNAL_TOKEN_HEADER: old_token},
+        )
+        new_token = internal_auth.derive_internal_token(purpose)
+        assert (
+            client.get(
+                managed_lifecycle.CONTROL_STATUS,
+                headers={internal_auth.INTERNAL_TOKEN_HEADER: new_token},
+            ).status_code
+            == 200
+        )
+
+        assert old_response.status_code == 403
+        secret_path.write_bytes(b"x")
+        assert internal_auth.derive_internal_token(purpose) == ""
+        assert (
+            client.get(
+                managed_lifecycle.CONTROL_STATUS,
+                headers={internal_auth.INTERNAL_TOKEN_HEADER: new_token},
+            ).status_code
+            == 503
+        )
+
+        read_bytes = Path.read_bytes
+
+        def deny_secret_read(path: Path) -> bytes:
+            if path == secret_path:
+                raise PermissionError("synthetic secret read denial")
+            return read_bytes(path)
+
+        monkeypatch.setattr(Path, "read_bytes", deny_secret_read)
+        assert internal_auth.derive_internal_token(purpose) == ""
+        assert (
+            client.get(
+                managed_lifecycle.CONTROL_STATUS,
+                headers={internal_auth.INTERNAL_TOKEN_HEADER: new_token},
+            ).status_code
+            == 503
+        )
+
+
+@pytest.mark.parametrize("component_runtime_id", ["fixture-runtime-1", "other-runtime"])
+def test_start_uses_post_prime_token_for_component_and_rollback(
+    monkeypatch, tmp_path: Path, component_runtime_id: str
+) -> None:
+    console_login, internal_auth, _secret_path = _isolate_console_auth(monkeypatch, tmp_path)
+    paths = _configure_preflight(monkeypatch, tmp_path)
+    status_calls = 0
+
+    def snapshot(state) -> dict:
+        nonlocal status_calls
+        status_calls += 1
+        runtime_id = component_runtime_id if status_calls == 2 else state.runtime_id
+        return _status() | {"runtime_id": runtime_id}
+
+    client = _control_client(monkeypatch, snapshot)
+    control_calls: list[tuple[str, str, int, bool]] = []
+    old_tokens: list[str] = []
+
+    def prime_before_first_request(token: str) -> None:
+        old_tokens.append(token)
+        console_login.prime_shared_console_login()
+
+    monkeypatch.setattr(
+        managed_lifecycle,
+        "control_request",
+        _asgi_control_transport(client, internal_auth, control_calls, prime_before_first_request),
+    )
+    monkeypatch.setattr(managed_lifecycle, "_port_available", lambda _port: True)
+    monkeypatch.setattr(managed_lifecycle, "_start_aux_tracked", lambda: (True, ()))
+    monkeypatch.setattr(managed_lifecycle, "POLL_INTERVAL_S", 0.001)
+
+    process = SimpleNamespace(pid=34567, poll=lambda: None)
+    monkeypatch.setattr(managed_lifecycle, "_spawn_pallas", lambda *_args, **_kwargs: process)
+    owner = {"pid": process.pid, "runtime_id": ""}
+    monkeypatch.setattr(managed_lifecycle, "_write_owner", lambda *_args: owner.copy())
+    monkeypatch.setattr(
+        managed_lifecycle,
+        "_save_runtime_id",
+        lambda _paths, current, runtime_id: current | {"runtime_id": runtime_id},
+    )
+    monkeypatch.setattr(
+        managed_lifecycle,
+        "_save_mai_identity",
+        lambda _paths, current, mai_pid, mai_owner: current | {"mai_pid": mai_pid, "mai_owner": mai_owner},
+    )
+
+    mai = {"pid": None}
+    mai_pid = 45678
+    monkeypatch.setattr(managed_lifecycle.maibot_aux, "current_managed_process", lambda: mai["pid"])
+    monkeypatch.setattr(managed_lifecycle.maibot_aux, "maibot_aux_running", lambda: mai["pid"] is not None)
+
+    def start_mai(**_kwargs):
+        mai["pid"] = mai_pid
+        return SimpleNamespace(rc=0, spawned_pid=mai_pid, owner={"pid": mai_pid})
+
+    def stop_mai(*_args, **_kwargs):
+        mai["pid"] = None
+        return True
+
+    monkeypatch.setattr(managed_lifecycle.maibot_aux, "start_maibot_aux", start_mai)
+    monkeypatch.setattr(managed_lifecycle.maibot_aux, "stop_spawned_pid", stop_mai)
+    monkeypatch.setattr(managed_lifecycle, "_owner_matches", lambda *_args: True)
+    monkeypatch.setattr(managed_lifecycle, "pid_alive", lambda _pid: False)
+    monkeypatch.setattr(managed_lifecycle, "_stop_process", lambda *_args: True)
+    monkeypatch.setattr(managed_lifecycle, "_clear_records", lambda *_args: True)
+
+    from pallas.product.agent_bridge import runtime
+
+    async def quiesce_bridge() -> None:
+        return None
+
+    monkeypatch.setattr(runtime, "quiesce_bridge", quiesce_bridge)
+
+    with client:
+        result = managed_lifecycle.start_managed_runtime(
+            19090,
+            paths=paths,
+            detached=True,
+            stop_requested=lambda: False,
+            timeout_s=5,
+        )
+
+    purpose = internal_auth.PURPOSE_MAIBOT_CONTROL_V1
+    assert len(old_tokens) == 1
+    assert not internal_auth.verify_internal_token(purpose, old_tokens[0])
+    assert control_calls[0][1:3] == (managed_lifecycle.CONTROL_STATUS, 403)
+    assert not control_calls[0][3]
+    assert all(valid and status_code == 200 for _, _, status_code, valid in control_calls[1:])
+
+    if component_runtime_id == "fixture-runtime-1":
+        assert isinstance(result, managed_lifecycle.ManagedRuntime)
+        assert internal_auth.verify_internal_token(purpose, result.control_token)
+        assert status_calls == 2
+        assert not any(path == managed_lifecycle.CONTROL_QUIESCE for _, path, _, _ in control_calls)
+    else:
+        assert result is None
+        assert status_calls == 3
+        assert any(path == managed_lifecycle.CONTROL_QUIESCE for _, path, _, _ in control_calls)
+
+
+@pytest.mark.parametrize("secret_failure", ["corrupt", "unreadable"])
+def test_wait_control_ready_fails_closed_without_current_root_token(
+    monkeypatch, tmp_path: Path, secret_failure: str
+) -> None:
+    _console_login, internal_auth, secret_path = _isolate_console_auth(monkeypatch, tmp_path)
+    purpose = internal_auth.PURPOSE_MAIBOT_CONTROL_V1
+    old_token = internal_auth.derive_internal_token(purpose)
+    assert old_token
+    if secret_failure == "corrupt":
+        secret_path.write_bytes(b"x")
+    else:
+        read_bytes = Path.read_bytes
+
+        def deny_secret_read(path: Path) -> bytes:
+            if path == secret_path:
+                raise PermissionError("synthetic secret read denial")
+            return read_bytes(path)
+
+        monkeypatch.setattr(Path, "read_bytes", deny_secret_read)
+
+    calls: list[bool] = []
+    monkeypatch.setattr(
+        managed_lifecycle,
+        "control_request",
+        lambda *_args, **_kwargs: calls.append(True),
+    )
+    with pytest.raises(managed_lifecycle.ManagedLifecycleError, match="无法派生内部 control 凭据"):
+        managed_lifecycle._wait_control_ready(
+            SimpleNamespace(poll=lambda: None),
+            19090,
+            time.monotonic() + 1,
+            lambda: False,
+        )
+    assert calls == []
+
+
+def test_wait_control_ready_keeps_deadline_and_cancellation(monkeypatch, tmp_path: Path) -> None:
+    _console_login, internal_auth, _secret_path = _isolate_console_auth(monkeypatch, tmp_path)
+    purpose = internal_auth.PURPOSE_MAIBOT_CONTROL_V1
+    internal_auth.derive_internal_token(purpose)
+    requests: list[bool] = []
+    clock = [100.0]
+
+    def advance(seconds: float) -> None:
+        clock[0] += seconds
+
+    monkeypatch.setattr(
+        managed_lifecycle,
+        "time",
+        SimpleNamespace(monotonic=lambda: clock[0], sleep=advance),
+    )
+
+    def unavailable(_port, _method, _path, *, token, **_kwargs):
+        requests.append(internal_auth.verify_internal_token(purpose, token))
+        return None
+
+    monkeypatch.setattr(managed_lifecycle, "control_request", unavailable)
+    monkeypatch.setattr(managed_lifecycle, "POLL_INTERVAL_S", 0.001)
+    process = SimpleNamespace(poll=lambda: None)
+    with pytest.raises(managed_lifecycle.ManagedLifecycleError, match="超时"):
+        managed_lifecycle._wait_control_ready(
+            process,
+            19090,
+            clock[0] + 0.01,
+            lambda: False,
+        )
+    assert requests
+    assert all(requests)
+
+    requests.clear()
+    with pytest.raises(managed_lifecycle.ManagedLifecycleError, match="启动已取消"):
+        managed_lifecycle._wait_control_ready(
+            process,
+            19090,
+            clock[0] + 1,
+            lambda: True,
+        )
+    assert requests == []
 
 
 def test_mai_stop_failure_keeps_pallas_and_records(monkeypatch, tmp_path: Path) -> None:

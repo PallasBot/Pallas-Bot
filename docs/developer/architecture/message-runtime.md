@@ -129,6 +129,8 @@ Pallas 的旧聊天提交与 kernel 调度不再接受生成请求，遗留 RWKV
 
 托管要求桥地址为本机明文 `ws://127.0.0.1:端口/ws`（也支持 `localhost`、`::1`），与实例 `[maim_message]` 的监听端口及地址族相符；远程地址、其他路径、URL 内凭证或查询参数均拒绝。前后台模式共用受控子进程协调器：先启动 Pallas 并等待已鉴权的 control API，再启动 MaiBot，最后核对当前桥 WS、同一 control runtime 和两端 OS 进程身份。启动就绪等待默认 60 秒，不以 TCP 端口可连接代替桥握手，也不证明模型可用；未知活进程或已占用端口拒绝接管。关闭托管时保留原有前台 `runpy` 路径。
 
+等待 control API 就绪时，每轮从当前会话根密钥重新派生内部凭据，成功认证的凭据用于后续组件检查与启动回滚。首次控制台初始化仍正常轮换会话密钥并撤销旧凭据；根密钥不可读取或无效时失败关闭，不回退到启动前缓存的凭据。
+
 继续使用 `uv run pallas run -d`、`uv run pallas stop`、`uv run pallas restart -d`、`uv run pallas status` 和 `uv run pallas logs`。Pallas 已运行时才新启用托管，必须 restart；已挂接的桥可在断线后自动重连。停止按“桥静默且保留归属 → 停止已核实的 MaiBot 进程组 → 停止 Pallas → 停止辅进程”执行，给予 MaiBot 约 55 秒优雅退出。启动失败只回滚本次新建进程；无法核实的存活 PID 不发送终止信号，停止未确认时阻止 restart。
 
 运行文件位于 `data/pallas_maibot/run/`，日志为 `data/pallas_maibot/logs/maibot.log`。进程身份依赖 Linux `/proc` 核实，不支持的平台拒绝启用；无法核实的活 PID 不接管、不发送终止信号。这里只保证串行重复启动的幂等，不承诺并发 CLI 启动、跨平台托管、无主孤儿组自动清理或逃逸到新 session 的孙进程回收。无法安全停止的残留需人工确认处理。

@@ -189,15 +189,17 @@ def _control_status(port: int, token: str, timeout_s: float = HTTP_TIMEOUT_S) ->
 def _wait_control_ready(
     process: subprocess.Popen,
     port: int,
-    token: str,
     deadline: float,
     stop_requested: Callable[[], bool],
-) -> dict:
+) -> tuple[dict, str]:
     while time.monotonic() < deadline:
         if stop_requested():
             raise ManagedLifecycleError("启动已取消")
         if process.poll() is not None:
             raise ManagedLifecycleError("Pallas 在 API 就绪前退出")
+        token = derive_internal_token(PURPOSE_MAIBOT_CONTROL_V1)
+        if not token:
+            raise ManagedLifecycleError("无法派生内部 control 凭据")
         status = _control_status(port, token, min(HTTP_TIMEOUT_S, max(0.05, deadline - time.monotonic())))
         if status is not None:
             if not _control_status_valid(status):
@@ -208,7 +210,7 @@ def _wait_control_ready(
                 ):
                     raise ManagedLifecycleError("Pallas control API 契约或 runtime 不匹配")
             else:
-                return status
+                return status, token
         time.sleep(min(POLL_INTERVAL_S, max(0, deadline - time.monotonic())))
     raise ManagedLifecycleError("等待 Pallas control API 就绪超时")
 
@@ -547,7 +549,7 @@ def start_managed_runtime(
             process = _spawn_pallas(paths, port, detached=detached)
             owner = _write_owner(paths, process.pid)
             deadline = time.monotonic() + timeout_s
-            status = _wait_control_ready(process, port, control_token, deadline, stop_requested)
+            status, control_token = _wait_control_ready(process, port, deadline, stop_requested)
             runtime_id = str(status["runtime_id"])
             owner = _save_runtime_id(paths, owner, runtime_id)
             if stop_requested():
