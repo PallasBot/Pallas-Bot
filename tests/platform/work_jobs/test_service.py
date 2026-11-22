@@ -68,6 +68,27 @@ def test_work_aux_batch_sizes_preserve_total_concurrency() -> None:
     assert service.work_aux_batch_sizes(5) == [3, 2]
 
 
+@pytest.mark.parametrize("concurrency", [2, 3, 4])
+def test_work_aux_reserves_one_interactive_slot(concurrency: int) -> None:
+    from pallas.core.platform.work_jobs.service import work_aux_worker_specs
+
+    media = frozenset({"sing.request_song", "sing.submit", "tts.submit"})
+    short = frozenset({"repeater.message", "image_cache.capture"})
+    excluded = frozenset({"bot_action.send"})
+    priorities = (media | excluded, frozenset({"repeater.message"}))
+    specs = work_aux_worker_specs(concurrency, media | short | excluded | {"group.insight"}, excluded, priorities)
+
+    assert sum(size for size, _, _, _ in specs) == concurrency
+    assert specs[0] == (1, media, excluded, None)
+    if concurrency == 2:
+        assert specs[1:] == [(1, None, excluded | media, (short,))]
+    else:
+        assert specs[1:] == [
+            (concurrency - 2, short, excluded | media, None),
+            (1, None, excluded | media | short, priorities),
+        ]
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("concurrency", [1, 2, 3, 4, 5, 32])
 async def test_work_service_partitions_short_jobs_without_increasing_capacity(
@@ -151,6 +172,56 @@ async def test_work_service_does_not_reserve_an_empty_lane(
         assert all(worker["priority_tiers"] == (frozenset({"repeater.message"}),) for worker in workers)
     else:
         assert all(worker["priority_tiers"] is None for worker in workers)
+
+
+@pytest.mark.asyncio
+async def test_work_service_claims_media_while_group_insight_is_blocked(monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+
+    from pallas.core.platform.work_jobs import service
+    from pallas.core.platform.work_jobs.models import WorkJob
+    from pallas.core.platform.work_jobs.store import MemoryWorkJobStore
+
+    store = MemoryWorkJobStore()
+    insight_started = asyncio.Event()
+    media_started = asyncio.Event()
+    shutdown = asyncio.Event()
+
+    async def insight_handler(_payload):
+        insight_started.set()
+        await shutdown.wait()
+
+    async def media_handler(_payload):
+        media_started.set()
+
+    async def init_db():
+        return None
+
+    async def status_publisher(_store, **_kwargs):
+        await shutdown.wait()
+
+    await store.enqueue(WorkJob.create(kind="group.insight", payload={}, idempotency_key="insight:blocked"))
+    monkeypatch.setattr("pallas.core.foundation.db.init_db", init_db)
+    monkeypatch.setattr(service, "build_work_job_store", lambda **_kwargs: store)
+    monkeypatch.setattr(service, "work_aux_concurrency", lambda: 3)
+    monkeypatch.setattr(service, "run_work_status_publisher", status_publisher)
+    task = asyncio.create_task(
+        service.run_work_service(
+            {
+                "group.insight": insight_handler,
+                "repeater.message": media_handler,
+                "sing.request_song": media_handler,
+            },
+            priority_tiers=(frozenset({"sing.request_song"}),),
+        )
+    )
+    try:
+        await asyncio.wait_for(insight_started.wait(), timeout=1)
+        await store.enqueue(WorkJob.create(kind="sing.request_song", payload={}, idempotency_key="sing:fresh"))
+        await asyncio.wait_for(media_started.wait(), timeout=1)
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
 
 
 @pytest.mark.asyncio

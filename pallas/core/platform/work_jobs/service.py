@@ -40,6 +40,38 @@ _WORK_HANDLER_TIMEOUT_DEFAULT_SEC = 600.0
 _SHORT_WORK_KINDS = frozenset({"repeater.message", "repeater.learn", "image_cache.capture"})
 
 
+def work_aux_worker_specs(
+    concurrency: int,
+    handler_kinds: frozenset[str],
+    exclude_kinds: frozenset[str] | None,
+    priority_tiers: tuple[frozenset[str], ...] | None,
+) -> list[tuple[int, frozenset[str] | None, frozenset[str] | None, tuple[frozenset[str], ...] | None]]:
+    excluded = exclude_kinds or frozenset()
+    active = handler_kinds - excluded
+    short = active & _SHORT_WORK_KINDS
+    interactive = (active & priority_tiers[0]) - short if priority_tiers else frozenset()
+    specs = []
+    if concurrency > 1 and interactive and active - interactive:
+        specs.append((1, interactive, exclude_kinds, None))
+        concurrency -= 1
+        excluded |= interactive
+        exclude_kinds = excluded
+        active -= interactive
+        if concurrency == 1 and short and active - short:
+            return [*specs, (1, None, excluded, (short,))]
+
+    if concurrency > 1 and short and active - short:
+        short_capacity = (concurrency + 1) // 2
+        other_capacity = concurrency - short_capacity
+        specs.extend((size, short, exclude_kinds, None) for size in work_aux_batch_sizes(short_capacity))
+        specs.extend((size, None, excluded | short, priority_tiers) for size in work_aux_batch_sizes(other_capacity))
+    else:
+        # When capacity cannot be split, avoid starving short jobs behind strict tiers.
+        worker_priorities = None if short else priority_tiers
+        specs.extend((size, None, exclude_kinds, worker_priorities) for size in work_aux_batch_sizes(concurrency))
+    return specs
+
+
 def work_handler_timeout_sec(explicit: float | None) -> float | None:
     """handler 硬超时兜底：显式传入优先，其次读取 env，都无则用默认值。"""
     from pallas.core.foundation.config.repo_settings import repo_env_raw_value
@@ -123,24 +155,7 @@ async def run_work_service(
     concurrency = work_aux_concurrency()
     handler_timeout_sec = work_handler_timeout_sec(handler_timeout_sec)
     owner_prefix = f"{socket.gethostname()}:{os.getpid()}"
-    batch_sizes = work_aux_batch_sizes(concurrency)
-    excluded = exclude_kinds or frozenset()
-    short_kinds = _SHORT_WORK_KINDS.intersection(handlers).difference(excluded)
-    other_handler_kinds = frozenset(handlers).difference(short_kinds, excluded)
-    if concurrency > 1 and short_kinds and other_handler_kinds:
-        short_capacity = (concurrency + 1) // 2
-        other_capacity = concurrency - short_capacity
-        worker_specs = [
-            (batch_size, short_kinds, exclude_kinds, None) for batch_size in work_aux_batch_sizes(short_capacity)
-        ] + [
-            (batch_size, None, frozenset(excluded | short_kinds), priority_tiers)
-            for batch_size in work_aux_batch_sizes(other_capacity)
-        ]
-    else:
-        # Without two populated lanes, keep all capacity together and use FIFO
-        # whenever short jobs are present to avoid strict-priority starvation.
-        worker_priorities = None if short_kinds else priority_tiers
-        worker_specs = [(batch_size, None, exclude_kinds, worker_priorities) for batch_size in batch_sizes]
+    worker_specs = work_aux_worker_specs(concurrency, frozenset(handlers), exclude_kinds, priority_tiers)
 
     from .observability import WorkAuxRuntimeMetrics
 
