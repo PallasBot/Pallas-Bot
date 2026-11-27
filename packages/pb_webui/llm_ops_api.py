@@ -833,7 +833,7 @@ def register_llm_ops_router(
             style_profile = getattr(config, "style_profile", None) if config is not None else None
             semantic_profile = None
             if bot_id is not None:
-                repeater_semantic_style.refresh_semantic_style_cache()
+                await asyncio.to_thread(repeater_semantic_style.refresh_semantic_style_cache)
                 semantic_profile = repeater_semantic_style.cached_semantic_style_profile(
                     bot_id,
                     group_id,

@@ -325,7 +325,7 @@ async def settle_pending_semantic_exposures(*, now: int | None = None) -> int:
     from pallas.core.foundation.db import make_message_repository
 
     current = int(time.time()) if now is None else int(now)
-    rows = _load_unsettled_exposures()
+    rows = await asyncio.to_thread(_load_unsettled_exposures)
     if not rows:
         return 0
     repo = make_message_repository()
@@ -382,7 +382,8 @@ async def settle_pending_semantic_exposures(*, now: int | None = None) -> int:
             if human_followups >= _OUTCOME_MAX_FOLLOWUPS:
                 break
         request_id = str(item.get("request_id") or "")
-        record_experiment_outcome(
+        await asyncio.to_thread(
+            record_experiment_outcome,
             request_id=request_id,
             bucket=int(item.get("bucket") if item.get("bucket") is not None else 1),
             target_followup=target_followup,
@@ -391,8 +392,8 @@ async def settle_pending_semantic_exposures(*, now: int | None = None) -> int:
         settled_ids.add(request_id)
         settled += 1
     if settled_ids:
-        mark_exposures_settled(settled_ids)
-    maybe_trip_circuit()
+        await asyncio.to_thread(mark_exposures_settled, settled_ids)
+    await asyncio.to_thread(maybe_trip_circuit)
     return settled
 
 

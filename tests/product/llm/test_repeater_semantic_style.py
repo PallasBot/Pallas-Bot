@@ -1,4 +1,6 @@
+import asyncio
 import json
+import threading
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -3321,3 +3323,257 @@ def test_profiles_payload_writes_schema_version(tmp_path, monkeypatch) -> None:
 
     assert payload["schema_version"] == 3
     assert isinstance(payload["profiles"], list)
+
+
+@pytest.mark.asyncio
+async def test_semantic_style_refresh_loop_loads_profiles_off_event_loop(tmp_path, monkeypatch) -> None:
+    from pallas.product.llm import repeater_semantic_style as mod
+
+    monkeypatch.setenv("PALLAS_DATA_DIR", str(tmp_path))
+    profile = mod.SemanticStyleProfile(
+        bot_id=100,
+        group_id=42,
+        scene="group_chat",
+        style_anchor="稳定画像",
+        human_only=True,
+    )
+    mod._write_profiles({(100, 42, "group_chat"): profile})
+    mod.clear_semantic_style_cache_for_tests()
+    loop_thread = threading.get_ident()
+    refresh_threads: list[int] = []
+    original_refresh = mod.refresh_semantic_style_cache
+
+    def tracked_refresh(*, force: bool = False) -> None:
+        refresh_threads.append(threading.get_ident())
+        original_refresh(force=force)
+
+    monkeypatch.setattr(mod, "refresh_semantic_style_cache", tracked_refresh)
+    sleep_calls = 0
+
+    async def stop_after_refresh(_delay: float) -> None:
+        nonlocal sleep_calls
+        sleep_calls += 1
+        if sleep_calls > 1:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(mod.asyncio, "sleep", stop_after_refresh)
+    with pytest.raises(asyncio.CancelledError):
+        await mod._refresh_loop()
+
+    assert refresh_threads
+    assert refresh_threads[0] != loop_thread
+    assert mod.cached_semantic_style_profile(100, 42, "group_chat").style_anchor == "稳定画像"
+
+
+@pytest.mark.asyncio
+async def test_semantic_style_profile_cache_stays_consistent_during_threaded_refresh_and_write(
+    tmp_path, monkeypatch
+) -> None:
+    from pallas.product.llm import repeater_semantic_style as mod
+
+    monkeypatch.setenv("PALLAS_DATA_DIR", str(tmp_path))
+    key = (100, 42, "group_chat")
+    old = mod.SemanticStyleProfile(
+        bot_id=100,
+        group_id=42,
+        scene="group_chat",
+        style_anchor="旧画像",
+        human_only=True,
+    )
+    new = old.model_copy(update={"style_anchor": "新画像"})
+    mod._write_profiles({key: old})
+    mod.clear_semantic_style_cache_for_tests()
+
+    refresh = asyncio.create_task(asyncio.to_thread(mod.refresh_semantic_style_cache, force=True))
+    write = asyncio.create_task(asyncio.to_thread(mod._write_profiles, {key: new}))
+    await asyncio.gather(refresh, write)
+
+    cached = mod.cached_semantic_style_profile(100, 42, "group_chat")
+    assert cached is not None
+    assert cached.style_anchor in {"旧画像", "新画像"}
+    await asyncio.to_thread(mod.refresh_semantic_style_cache, force=True)
+    assert mod.cached_semantic_style_profile(100, 42, "group_chat").style_anchor == "新画像"
+
+
+@pytest.mark.asyncio
+async def test_profile_cache_read_does_not_wait_for_disk_reload(tmp_path, monkeypatch) -> None:
+    from pallas.product.llm import repeater_semantic_style as mod
+
+    monkeypatch.setenv("PALLAS_DATA_DIR", str(tmp_path))
+    key = (100, 42, "group_chat")
+    old = mod.SemanticStyleProfile(
+        bot_id=100,
+        group_id=42,
+        scene="group_chat",
+        style_anchor="旧画像",
+        human_only=True,
+    )
+    new = old.model_copy(update={"style_anchor": "新的画像数据"})
+    mod._write_profiles({key: old})
+    mod.semantic_style_profiles_path().write_text(
+        json.dumps({"schema_version": 3, "profiles": [new.model_dump(mode="json")]}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+
+    loader_started = threading.Event()
+    release_loader = threading.Event()
+    original_load = mod._load_profiles
+
+    def blocked_load(path):
+        loader_started.set()
+        release_loader.wait(timeout=2)
+        return original_load(path)
+
+    monkeypatch.setattr(mod, "_load_profiles", blocked_load)
+    refresh = asyncio.create_task(asyncio.to_thread(mod.refresh_semantic_style_cache))
+    assert await asyncio.to_thread(loader_started.wait, 1)
+    try:
+        cached = await asyncio.wait_for(
+            asyncio.to_thread(mod.cached_semantic_style_profile, 100, 42, "group_chat"),
+            timeout=0.2,
+        )
+    except TimeoutError:
+        cached = None
+    finally:
+        release_loader.set()
+    await refresh
+
+    assert cached is not None
+    assert cached.style_anchor == "旧画像"
+    assert mod.cached_semantic_style_profile(100, 42, "group_chat").style_anchor == "新的画像数据"
+
+
+@pytest.mark.asyncio
+async def test_profile_refresh_does_not_publish_old_pipeline_after_concurrent_switch(tmp_path, monkeypatch) -> None:
+    from pallas.product.llm import repeater_semantic_style as mod
+
+    monkeypatch.setenv("PALLAS_DATA_DIR", str(tmp_path))
+    key = (100, 42, "group_chat")
+    v2_profile = mod.SemanticStyleProfile(
+        bot_id=100,
+        group_id=42,
+        scene="group_chat",
+        style_anchor="v2旧画像",
+        human_only=True,
+    )
+    v3_profile = v2_profile.model_copy(update={"style_anchor": "v3当前画像"})
+    mod._write_profiles({key: v3_profile})
+    v2_path = mod.semantic_style_profiles_backup_dir() / "profiles-v2-test.json"
+    v2_path.parent.mkdir(parents=True, exist_ok=True)
+    v2_path.write_text(
+        json.dumps({"schema_version": 2, "profiles": [v2_profile.model_dump(mode="json")]}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    mod._save_semantic_style_settings(mod.SemanticStyleSettings(active_pipeline="v2"))
+    mod.clear_semantic_style_cache_for_tests()
+
+    load_started = threading.Event()
+    release_load = threading.Event()
+    original_load = mod._load_profiles
+
+    def blocked_v2_load(path):
+        profiles = original_load(path)
+        if path == v2_path:
+            load_started.set()
+            release_load.wait(timeout=2)
+        return profiles
+
+    monkeypatch.setattr(mod, "_load_profiles", blocked_v2_load)
+    stale_refresh = asyncio.create_task(asyncio.to_thread(mod.refresh_semantic_style_cache))
+    assert await asyncio.to_thread(load_started.wait, 1)
+    mod._save_semantic_style_settings(mod.SemanticStyleSettings(active_pipeline="v3"))
+    await asyncio.to_thread(mod.refresh_semantic_style_cache, force=True)
+    assert mod.cached_semantic_style_profile(100, 42, "group_chat").style_anchor == "v3当前画像"
+
+    release_load.set()
+    await stale_refresh
+
+    assert mod.cached_semantic_style_profile(100, 42, "group_chat").style_anchor == "v3当前画像"
+
+
+@pytest.mark.asyncio
+async def test_profile_refresh_does_not_publish_snapshot_after_file_changes(tmp_path, monkeypatch) -> None:
+    from pallas.product.llm import repeater_semantic_style as mod
+
+    monkeypatch.setenv("PALLAS_DATA_DIR", str(tmp_path))
+    key = (100, 42, "group_chat")
+    old = mod.SemanticStyleProfile(
+        bot_id=100,
+        group_id=42,
+        scene="group_chat",
+        style_anchor="文件旧版画像",
+        human_only=True,
+    )
+    new = old.model_copy(update={"style_anchor": "文件更新后的画像"})
+    mod._write_profiles({key: old})
+    load_started = threading.Event()
+    release_load = threading.Event()
+    original_load = mod._load_profiles
+
+    def blocked_load(path):
+        profiles = original_load(path)
+        load_started.set()
+        release_load.wait(timeout=2)
+        return profiles
+
+    monkeypatch.setattr(mod, "_load_profiles", blocked_load)
+    stale_refresh = asyncio.create_task(asyncio.to_thread(mod.refresh_semantic_style_cache, force=True))
+    assert await asyncio.to_thread(load_started.wait, 1)
+    mod._write_profiles({key: new})
+    release_load.set()
+    await stale_refresh
+
+    assert mod.cached_semantic_style_profile(100, 42, "group_chat").style_anchor == "文件更新后的画像"
+
+
+@pytest.mark.asyncio
+async def test_profile_cache_read_does_not_wait_for_revision_stat(tmp_path, monkeypatch) -> None:
+    from pallas.product.llm import repeater_semantic_style as mod
+
+    monkeypatch.setenv("PALLAS_DATA_DIR", str(tmp_path))
+    key = (100, 42, "group_chat")
+    old = mod.SemanticStyleProfile(
+        bot_id=100,
+        group_id=42,
+        scene="group_chat",
+        style_anchor="旧缓存画像",
+        human_only=True,
+    )
+    new = old.model_copy(update={"style_anchor": "stat 后的新画像"})
+    mod._write_profiles({key: old})
+    mod.semantic_style_profiles_path().write_text(
+        json.dumps({"schema_version": 3, "profiles": [new.model_dump(mode="json")]}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+
+    stat_started = threading.Event()
+    release_stat = threading.Event()
+    original_revision = mod._revision
+    revision_calls = 0
+
+    def blocked_second_revision(path):
+        nonlocal revision_calls
+        revision_calls += 1
+        revision = original_revision(path)
+        if revision_calls == 2:
+            stat_started.set()
+            release_stat.wait(timeout=2)
+        return revision
+
+    monkeypatch.setattr(mod, "_revision", blocked_second_revision)
+    refresh = asyncio.create_task(asyncio.to_thread(mod.refresh_semantic_style_cache))
+    assert await asyncio.to_thread(stat_started.wait, 1)
+    try:
+        cached = await asyncio.wait_for(
+            asyncio.to_thread(mod.cached_semantic_style_profile, 100, 42, "group_chat"),
+            timeout=0.2,
+        )
+    except TimeoutError:
+        cached = None
+    finally:
+        release_stat.set()
+    await refresh
+
+    assert cached is not None
+    assert cached.style_anchor == "旧缓存画像"
+    assert mod.cached_semantic_style_profile(100, 42, "group_chat").style_anchor == "stat 后的新画像"

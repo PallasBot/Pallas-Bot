@@ -1,3 +1,5 @@
+import asyncio
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -221,3 +223,60 @@ async def test_settlement_counts_followup_at_window_boundary(monkeypatch) -> Non
         "target_followup": 1,
         "negative": 1,
     }
+
+
+@pytest.mark.asyncio
+async def test_settlement_loads_exposures_off_event_loop(monkeypatch) -> None:
+    loop_thread = threading.get_ident()
+    loader_threads: list[int] = []
+    monkeypatch.setattr(exp, "_load_unsettled_exposures", lambda: loader_threads.append(threading.get_ident()) or [])
+
+    assert await exp.settle_pending_semantic_exposures(now=1000) == 0
+
+    assert loader_threads
+    assert loader_threads[0] != loop_thread
+
+
+@pytest.mark.asyncio
+async def test_settlement_preserves_exposures_appended_while_query_is_pending(monkeypatch) -> None:
+    exp.record_semantic_exposure(
+        request_id="old",
+        bot_id=100,
+        group_id=42,
+        user_id=11,
+        bucket=1,
+        injection_types=[],
+        source_ids=[],
+        delivery_source="provider",
+        bot_message_id=501,
+        delivered_at=100,
+    )
+    query_started = asyncio.Event()
+    release_query = asyncio.Event()
+
+    class Repo:
+        async def list_group_messages_after(self, *_args, **_kwargs):
+            query_started.set()
+            await release_query.wait()
+            return []
+
+    monkeypatch.setattr("pallas.core.foundation.db.make_message_repository", lambda: Repo())
+    settlement = asyncio.create_task(exp.settle_pending_semantic_exposures(now=1000))
+    await query_started.wait()
+    await asyncio.to_thread(
+        exp.record_semantic_exposure,
+        request_id="new",
+        bot_id=100,
+        group_id=42,
+        user_id=12,
+        bucket=1,
+        injection_types=[],
+        source_ids=[],
+        delivery_source="provider",
+        bot_message_id=502,
+        delivered_at=990,
+    )
+    release_query.set()
+
+    assert await settlement == 1
+    assert [item["request_id"] for item in exp._load_unsettled_exposures()] == ["new"]

@@ -979,7 +979,8 @@ async def deliver_llm_callback_success(
                 semantic_style_bucket,
             )
 
-            record_semantic_exposure(
+            await asyncio.to_thread(
+                record_semantic_exposure,
                 request_id=str(task.get("request_id") or task_id),
                 bot_id=int(bot_id) if bot_id is not None else 0,
                 group_id=int(group_id) if group_id is not None else 0,

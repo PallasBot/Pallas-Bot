@@ -197,16 +197,18 @@ def register_llm_product_router(
         if (bot_id is None) != (group_id is None):
             raise HTTPException(status_code=422, detail="bot_id 和 group_id 必须同时提供")
         try:
+            semantic_style = _semantic_style()
             data = (
-                _semantic_style().semantic_style_status(bot_id=bot_id, group_id=group_id)
+                await asyncio.to_thread(semantic_style.semantic_style_status, bot_id=bot_id, group_id=group_id)
                 if bot_id
-                else _semantic_style().semantic_style_status()
+                else await asyncio.to_thread(semantic_style.semantic_style_status)
             )
         except Exception as e:  # noqa: BLE001
             raise HTTPException(status_code=500, detail=str(e)) from e
         return JSONResponse({
             "ok": True,
-            "data": semantic_style_response_data(
+            "data": await asyncio.to_thread(
+                semantic_style_response_data,
                 data,
                 bot_id=bot_id,
                 group_id=group_id,
@@ -240,40 +242,48 @@ def register_llm_product_router(
             semantic_style = _semantic_style()
             if action == "status":
                 data = (
-                    semantic_style.semantic_style_status(**scope) if scope else semantic_style.semantic_style_status()
+                    await asyncio.to_thread(semantic_style.semantic_style_status, **scope)
+                    if scope
+                    else await asyncio.to_thread(semantic_style.semantic_style_status)
                 )
             elif action == "direct_enabled":
                 if body.direct_enabled is None:
                     raise HTTPException(status_code=400, detail="direct_enabled 必须为布尔值")
                 data = (
-                    semantic_style.set_semantic_style_direct_enabled(body.direct_enabled, **scope)
+                    await asyncio.to_thread(
+                        semantic_style.set_semantic_style_direct_enabled,
+                        body.direct_enabled,
+                        **scope,
+                    )
                     if scope
-                    else semantic_style.set_semantic_style_direct_enabled(body.direct_enabled)
+                    else await asyncio.to_thread(semantic_style.set_semantic_style_direct_enabled, body.direct_enabled)
                 )
             elif action == "clear":
                 clear_kwargs: dict[str, object] = {}
                 if body.continue_learning is not None:
                     clear_kwargs["continue_learning"] = body.continue_learning
                 data = (
-                    semantic_style.clear_semantic_style_data(**clear_kwargs, **scope)
+                    await asyncio.to_thread(semantic_style.clear_semantic_style_data, **clear_kwargs, **scope)
                     if scope
-                    else semantic_style.clear_semantic_style_data(**clear_kwargs)
+                    else await asyncio.to_thread(semantic_style.clear_semantic_style_data, **clear_kwargs)
                 )
             elif action == "rebuild":
                 data = (
-                    semantic_style.rebuild_semantic_style_profiles(**scope)
+                    await asyncio.to_thread(semantic_style.rebuild_semantic_style_profiles, **scope)
                     if scope
-                    else semantic_style.rebuild_semantic_style_profiles()
+                    else await asyncio.to_thread(semantic_style.rebuild_semantic_style_profiles)
                 )
             elif action == "quality":
                 data = (
-                    semantic_style.semantic_style_quality(**scope) if scope else semantic_style.semantic_style_quality()
+                    await asyncio.to_thread(semantic_style.semantic_style_quality, **scope)
+                    if scope
+                    else await asyncio.to_thread(semantic_style.semantic_style_quality)
                 )
             elif action == "recover":
                 data = (
-                    semantic_style.recover_semantic_style_data(**scope)
+                    await asyncio.to_thread(semantic_style.recover_semantic_style_data, **scope)
                     if scope
-                    else semantic_style.recover_semantic_style_data()
+                    else await asyncio.to_thread(semantic_style.recover_semantic_style_data)
                 )
             elif action == "set_governance":
                 if body.collection_enabled is None or body.injection_enabled is None:
@@ -286,37 +296,46 @@ def register_llm_product_router(
                     "injection_enabled": body.injection_enabled,
                 }
                 data = (
-                    semantic_style.set_semantic_style_governance(**governance_kwargs, **scope)
+                    await asyncio.to_thread(
+                        semantic_style.set_semantic_style_governance,
+                        **governance_kwargs,
+                        **scope,
+                    )
                     if scope
-                    else semantic_style.set_semantic_style_governance(**governance_kwargs)
+                    else await asyncio.to_thread(
+                        semantic_style.set_semantic_style_governance,
+                        **governance_kwargs,
+                    )
                 )
             elif action == "enable":
                 data = (
-                    semantic_style.set_semantic_style_enabled(True, **scope)
+                    await asyncio.to_thread(semantic_style.set_semantic_style_enabled, True, **scope)
                     if scope
-                    else semantic_style.set_semantic_style_enabled(True)
+                    else await asyncio.to_thread(semantic_style.set_semantic_style_enabled, True)
                 )
             elif action == "rollback_v2":
-                data = semantic_style.set_semantic_style_active_pipeline("v2")
+                data = await asyncio.to_thread(semantic_style.set_semantic_style_active_pipeline, "v2")
             else:
                 data = (
-                    semantic_style.set_semantic_style_enabled(False, **scope)
+                    await asyncio.to_thread(semantic_style.set_semantic_style_enabled, False, **scope)
                     if scope
-                    else semantic_style.set_semantic_style_enabled(False)
+                    else await asyncio.to_thread(semantic_style.set_semantic_style_enabled, False)
                 )
         except HTTPException:
             raise
         except Exception as e:  # noqa: BLE001
             raise HTTPException(status_code=500, detail=str(e)) from e
         response_data = (
-            semantic_style_quality_response_data(
+            await asyncio.to_thread(
+                semantic_style_quality_response_data,
                 data,
                 bot_id=scope.get("bot_id"),
                 group_id=scope.get("group_id"),
                 scene=body.scene,
             )
             if action == "quality"
-            else semantic_style_response_data(
+            else await asyncio.to_thread(
+                semantic_style_response_data,
                 data,
                 bot_id=scope.get("bot_id"),
                 group_id=scope.get("group_id"),

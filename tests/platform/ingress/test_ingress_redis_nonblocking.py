@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import asyncio
 from threading import Event, Thread, current_thread, get_ident
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from nonebot.adapters.onebot.v11 import GroupMessageEvent, Message
+from nonebot.exception import IgnoredException
 
 from pallas.core.platform.ingress import gate
 from pallas.core.platform.ingress.fast_path import GATE_EXECUTOR_THREAD_PREFIX
@@ -138,6 +139,77 @@ async def test_ingress_redis_decisions_leave_event_loop_responsive(
     assert released_after_heartbeat.is_set()
     assert redis.thread_id != get_ident()
     assert (redis.thread_name or "").startswith(GATE_EXECUTOR_THREAD_PREFIX)
+
+
+@pytest.mark.asyncio
+async def test_alias_matching_leaves_event_loop_responsive_and_reuses_result(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _prepare_gate(monkeypatch, BlockingRedis(), "alias")
+    started = Event()
+    release = Event()
+    matched_thread: dict[str, int | str] = {}
+    match_calls = 0
+
+    def blocking_match(_plain: str) -> frozenset[int]:
+        nonlocal match_calls
+        match_calls += 1
+        matched_thread["id"] = get_ident()
+        matched_thread["name"] = current_thread().name
+        started.set()
+        if not release.wait(3):
+            raise TimeoutError("test alias match was not released")
+        return frozenset({222})
+
+    monkeypatch.setattr("pallas.core.platform.ingress.alias_route.fleet_bots_matching_plain", blocking_match)
+    should_yield = Mock(return_value=True)
+    monkeypatch.setattr(
+        "pallas.core.platform.ingress.alias_route.should_yield_ingress_for_peer_alias",
+        should_yield,
+    )
+    heartbeat = Event()
+    released_after_heartbeat = Event()
+
+    def release_guard() -> None:
+        if started.wait(5) and heartbeat.wait(2):
+            released_after_heartbeat.set()
+        release.set()
+
+    guard = Thread(target=release_guard, daemon=True)
+    guard.start()
+
+    async def pulse() -> None:
+        await asyncio.sleep(0)
+        heartbeat.set()
+
+    async def run_gate() -> None:
+        class Bot:
+            self_id = "111"
+
+        await gate.ingress_group_message_gate(Bot(), _event())
+
+    task = asyncio.create_task(run_gate())
+    heartbeat_task = asyncio.create_task(pulse())
+    try:
+        assert await asyncio.wait_for(asyncio.to_thread(started.wait, 5), timeout=6)
+        await heartbeat_task
+        with pytest.raises(IgnoredException, match="peer alias"):
+            await task
+    finally:
+        release.set()
+        if not task.done():
+            task.cancel()
+        if not heartbeat_task.done():
+            heartbeat_task.cancel()
+        await asyncio.gather(task, heartbeat_task, return_exceptions=True)
+        await asyncio.to_thread(guard.join, 8)
+
+    assert not guard.is_alive()
+    assert released_after_heartbeat.is_set()
+    assert matched_thread["id"] != get_ident()
+    assert str(matched_thread["name"]).startswith(GATE_EXECUTOR_THREAD_PREFIX)
+    assert match_calls == 1
+    should_yield.assert_not_called()
 
 
 @pytest.mark.asyncio

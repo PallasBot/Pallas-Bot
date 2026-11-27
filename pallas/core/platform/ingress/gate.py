@@ -95,14 +95,18 @@ def pallas_at_targets(event: GroupMessageEvent) -> frozenset[int]:
 
 @dataclass(frozen=True, slots=True)
 class HostGateSnapshot:
-    """主持活动门控的两个结论；同一次线程跳转里一起算出，避免重复遍历同一批 spec。"""
+    """同次线程跳转计算入站门控结果，避免重复读取同一批状态。"""
 
     safe_before_host_gates: bool
     alias_target_is_hosted: bool
+    alias_matched_bot_ids: frozenset[int] = frozenset()
 
 
 def host_gate_snapshot(group_id: int, plain: str, *, at_fleet_bot: bool) -> HostGateSnapshot:
-    """分片模式下两项判定都会读 coord Redis，调用方须放到 gate 专用线程池执行。"""
+    """同步计算门控和别名结果；调用方须放到 gate 专用线程池执行。"""
+    from pallas.core.platform.ingress.alias_route import fleet_bots_matching_plain
+
+    alias_matched_bot_ids = fleet_bots_matching_plain(plain)
     return HostGateSnapshot(
         safe_before_host_gates=ingress_once_claim_safe_before_host_gates(
             group_id,
@@ -114,6 +118,7 @@ def host_gate_snapshot(group_id: int, plain: str, *, at_fleet_bot: bool) -> Host
             plain,
             at_fleet_bot=at_fleet_bot,
         ),
+        alias_matched_bot_ids=alias_matched_bot_ids,
     )
 
 
@@ -273,12 +278,6 @@ async def ingress_group_message_gate(bot, event) -> None:
                 record_ingress_early_discard("not_at_target")
             raise IgnoredException("not at-target bot")
 
-        from pallas.core.platform.ingress.alias_route import (
-            fleet_bots_matching_plain,
-            should_yield_ingress_for_peer_alias,
-        )
-
-        alias_matched_bot_ids = fleet_bots_matching_plain(plain)
         host_snapshot = await run_gate_blocking(
             host_gate_snapshot,
             int(event.group_id),
@@ -290,7 +289,8 @@ async def ingress_group_message_gate(bot, event) -> None:
             raise IgnoredException("ingress gate capacity unavailable")
         safe_before_host_gates = host_snapshot.safe_before_host_gates
         alias_target_is_hosted = host_snapshot.alias_target_is_hosted
-        if not alias_target_is_hosted and should_yield_ingress_for_peer_alias(self_id=self_id, plain_text=plain):
+        alias_matched_bot_ids = host_snapshot.alias_matched_bot_ids
+        if not alias_target_is_hosted and alias_matched_bot_ids and self_id not in alias_matched_bot_ids:
             outcome = "peer_alias_yield"
             if metrics:
                 record_ingress_early_discard("peer_alias")

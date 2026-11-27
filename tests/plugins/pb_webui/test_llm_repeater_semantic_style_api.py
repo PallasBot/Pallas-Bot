@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import threading
+
 import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
@@ -27,10 +29,14 @@ async def request(monkeypatch, method: str, url: str, **kwargs):
 async def test_repeater_semantic_style_status_api(monkeypatch) -> None:
     from pallas.product.llm import repeater_semantic_style as semantic_style
 
+    loop_thread = threading.get_ident()
+    status_threads: list[int] = []
     monkeypatch.setattr(
         semantic_style,
         "semantic_style_status",
-        lambda: {"enabled": True, "example_count": 3, "profile_count": 2},
+        lambda: (
+            status_threads.append(threading.get_ident()) or {"enabled": True, "example_count": 3, "profile_count": 2}
+        ),
         raising=False,
     )
 
@@ -41,6 +47,8 @@ async def test_repeater_semantic_style_status_api(monkeypatch) -> None:
         "ok": True,
         "data": {"enabled": True, "example_count": 3, "profile_count": 2},
     }
+    assert status_threads
+    assert status_threads[0] != loop_thread
 
 
 @pytest.mark.asyncio

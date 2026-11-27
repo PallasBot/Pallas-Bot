@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import threading
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -148,6 +149,52 @@ async def test_llm_callback_delivers_json_reply_segments_in_order_with_first_dec
     ]
     assert delays
     assert all(0.5 <= d <= 3.5 for d in delays)
+
+
+@pytest.mark.asyncio
+async def test_llm_callback_records_semantic_exposure_off_event_loop(monkeypatch) -> None:
+    from pallas.product.llm import semantic_style_experiment as experiment
+
+    loop_thread = threading.get_ident()
+    record_threads: list[int] = []
+
+    async def fake_send_with_receipt(_bot, _group_id, _text, **_kwargs):
+        return SimpleNamespace(message_id=1, delivered=True)
+
+    monkeypatch.setattr(
+        "pallas.core.platform.ai_callback.delivery.send_group_message_with_receipt",
+        fake_send_with_receipt,
+    )
+    monkeypatch.setattr(
+        experiment,
+        "record_semantic_exposure",
+        lambda **_kwargs: record_threads.append(threading.get_ident()),
+    )
+    monkeypatch.setattr(llm_delivery, "should_append_llm_session", lambda _task: False)
+    monkeypatch.setattr(llm_delivery, "get_llm_config", lambda: LlmConfig(llm_reply_postprocess_enabled=False))
+
+    await llm_delivery.deliver_llm_callback_success(
+        "task-semantic-exposure",
+        {
+            "task_type": "llm_chat",
+            "bot_id": 99,
+            "group_id": 42,
+            "user_id": 7,
+            "semantic_bucket": 1,
+        },
+        bot=SimpleNamespace(self_id="99"),
+        group_id=42,
+        bot_id=99,
+        bot_id_str="99",
+        text="收到",
+        parsed_agent_trace=None,
+        history_summary=None,
+        history_keep_messages=None,
+        sleeper=lambda _delay: None,
+    )
+
+    assert record_threads
+    assert record_threads[0] != loop_thread
 
 
 @pytest.mark.asyncio

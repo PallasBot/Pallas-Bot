@@ -400,7 +400,9 @@ class SemanticStyleBackfillBatch(BaseModel):
 _profiles_lock = RLock()
 _semantic_data_thread_lock = RLock()
 _profiles: dict[tuple[int, int, str], SemanticStyleProfile] = {}
-_profiles_revision: tuple[int, int] | None = None
+_profiles_revision: tuple[str, int, int] | None = None
+# A newer refresh or profile write invalidates any older load still in progress.
+_profiles_refresh_generation = 0
 _reload_task: asyncio.Task[None] | None = None
 _backfill_task: asyncio.Task[None] | None = None
 _startup_bound = False
@@ -920,8 +922,11 @@ def semantic_style_active_read_profiles_path() -> Path:
 
 def set_semantic_style_active_pipeline(pipeline: Literal["v2", "v3"]) -> dict[str, Any]:
     """维护操作：在 v2 备份与 v3 之间切换读取/注入管线，不修改 examples 与 v3 主文件。"""
+    global _profiles_refresh_generation
     if pipeline == "v2" and not _has_v2_backup():
         raise ValueError("没有可用的 v2 备份，无法回滚")
+    with _profiles_lock:
+        _profiles_refresh_generation += 1
     settings = load_semantic_style_settings().model_copy(update={"active_pipeline": pipeline})
     _save_semantic_style_settings(settings)
     refresh_semantic_style_cache(force=True)
@@ -1269,12 +1274,12 @@ def save_semantic_style_backfill_cursor(
     tmp.replace(path)
 
 
-def _revision(path: Path) -> tuple[int, int]:
+def _revision(path: Path) -> tuple[str, int, int]:
     try:
         stat = path.stat()
     except OSError:
-        return (0, 0)
-    return int(stat.st_mtime_ns), int(stat.st_size)
+        return str(path), 0, 0
+    return str(path), int(stat.st_mtime_ns), int(stat.st_size)
 
 
 def _profile_key(bot_id: int, group_id: int, scene: str) -> tuple[int, int, str]:
@@ -1300,21 +1305,30 @@ def _load_profiles(path: Path) -> dict[tuple[int, int, str], SemanticStyleProfil
 
 
 def refresh_semantic_style_cache(*, force: bool = False) -> None:
-    global _profiles_revision, _profiles
+    global _profiles_revision, _profiles, _profiles_refresh_generation
     path = semantic_style_active_read_profiles_path()
     revision = _revision(path)
     with _profiles_lock:
         if not force and _profiles_revision == revision:
             return
-        _profiles = _load_profiles(path)
+        _profiles_refresh_generation += 1
+        generation = _profiles_refresh_generation
+    profiles = _load_profiles(path)
+    if _revision(path) != revision or semantic_style_active_read_profiles_path() != path:
+        return
+    with _profiles_lock:
+        if generation != _profiles_refresh_generation:
+            return
+        _profiles = profiles
         _profiles_revision = revision
 
 
 def clear_semantic_style_cache_for_tests() -> None:
-    global _profiles_revision, _profiles
+    global _profiles_revision, _profiles, _profiles_refresh_generation
     with _profiles_lock:
         _profiles = {}
         _profiles_revision = None
+        _profiles_refresh_generation += 1
 
 
 def clear_semantic_style_direct_quota_for_tests() -> None:
@@ -1323,7 +1337,7 @@ def clear_semantic_style_direct_quota_for_tests() -> None:
 
 
 def _write_profiles(profiles: dict[tuple[int, int, str], SemanticStyleProfile]) -> None:
-    global _profiles_revision, _profiles
+    global _profiles_revision, _profiles, _profiles_refresh_generation
     path = semantic_style_profiles_path()
     payload = {
         "schema_version": 3,
@@ -1345,9 +1359,11 @@ def _write_profiles(profiles: dict[tuple[int, int, str], SemanticStyleProfile]) 
     tmp = path.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(payload, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     tmp.replace(path)
+    revision = _revision(path)
     with _profiles_lock:
         _profiles = dict(profiles)
-        _profiles_revision = _revision(path)
+        _profiles_revision = revision
+        _profiles_refresh_generation += 1
 
 
 def _has_v2_backup() -> bool:
@@ -2948,7 +2964,7 @@ async def _refresh_loop() -> None:
     while True:
         await asyncio.sleep(_PROFILE_REFRESH_SEC)
         try:
-            refresh_semantic_style_cache()
+            await asyncio.to_thread(refresh_semantic_style_cache)
         except Exception:
             logger.debug("repeater semantic style cache refresh skipped")
 
@@ -2963,7 +2979,7 @@ def register_semantic_style_cache_startup_hook() -> None:
     @driver.on_startup
     async def _on_startup() -> None:
         global _reload_task
-        refresh_semantic_style_cache(force=True)
+        await asyncio.to_thread(refresh_semantic_style_cache, force=True)
         _reload_task = asyncio.create_task(_refresh_loop(), name="repeater_semantic_style_cache")
         register_startup_ready("语义风格缓存")
 
