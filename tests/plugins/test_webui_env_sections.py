@@ -402,7 +402,7 @@ def isolated_webui_settings(tmp_path, monkeypatch):
     monkeypatch.setattr(rs, "_load_legacy_dotenv_upper", dict)
     monkeypatch.setattr(webui_export_toml, "repo_webui_export_toml_path", lambda: tmp_path / "export.toml")
     for key in list(os.environ):
-        if key.upper().startswith(("LLM_", "TAVILY_", "WEB_SEARCH_")):
+        if key.upper().startswith(("LLM_", "TAVILY_", "WEB_SEARCH_", "KEENABLE_")):
             monkeypatch.delenv(key, raising=False)
     rs.clear_merged_repo_settings_cache()
     clear_llm_config_cache()
