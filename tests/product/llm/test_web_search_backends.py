@@ -55,6 +55,7 @@ def test_keenable_key_alone_uses_keenable(settings, monkeypatch) -> None:
     out = _search()
     assert out == {"ok": True, "result": {"results": [{"url": "u"}]}}
     assert len(seen) == 1
+    assert seen[0].method == "POST"
     assert str(seen[0].url) == web.KEENABLE_SEARCH_URL
     assert seen[0].headers["Authorization"] == "Bearer k-test"
     assert seen[0].read() == b'{"query":"Pallas-Bot","mode":"realtime"}'
@@ -67,6 +68,7 @@ def test_tavily_only_is_unchanged(settings, monkeypatch) -> None:
     out = _search()
     assert out["ok"] is True
     assert [str(r.url) for r in seen] == [_TAVILY_URL]
+    assert seen[0].method == "POST"
     assert seen[0].headers["Authorization"] == "Bearer tvly-test"
     assert seen[0].read() == b'{"query":"Pallas-Bot"}'
 
@@ -83,6 +85,7 @@ def test_keenable_first_then_falls_back_on_error(settings, monkeypatch) -> None:
     out = _search()
     assert out == {"ok": True, "result": {"results": ["tavily"]}}
     assert [str(r.url) for r in seen] == [web.KEENABLE_SEARCH_URL, _TAVILY_URL]
+    assert [r.method for r in seen] == ["POST", "POST"]
 
 
 def test_all_backends_failing_reports_error(settings, monkeypatch) -> None:
@@ -91,3 +94,23 @@ def test_all_backends_failing_reports_error(settings, monkeypatch) -> None:
     out = _search()
     assert out["ok"] is False
     assert out["error"].startswith("web_search_failed:")
+    assert "500" in out["error"]
+
+
+def test_cleared_panel_key_ignores_environment(settings, monkeypatch) -> None:
+    settings["KEENABLE_API_KEY"] = ""
+    monkeypatch.setenv("KEENABLE_API_KEY", "k-from-env")
+    assert web.resolve_web_search_backends() == []
+
+
+def test_environment_used_when_panel_has_no_value(settings, monkeypatch) -> None:
+    monkeypatch.setenv("KEENABLE_API_KEY", "k-from-env")
+    assert [b[1] for b in web.resolve_web_search_backends()] == ["k-from-env"]
+
+
+def test_web_search_deadline_covers_fallback(monkeypatch) -> None:
+    specs = []
+    monkeypatch.setattr(web, "register_tool", specs.append)
+    web.register_web_tools()
+    spec = next(s for s in specs if s.name == "web.search")
+    assert spec.max_execution_ms >= 16000

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from typing import TYPE_CHECKING, Any
 
@@ -40,6 +41,7 @@ def register_web_tools() -> None:
             capabilities=frozenset({ToolCapability.READ_ONLY.value, ToolCapability.EXTERNAL_NETWORK.value}),
             hints=_WEB_SEARCH_HINTS,
             estimated_duration_ms=3000,
+            max_execution_ms=20000,  # Keenable 最多 8s，后备再留满 8s
             background_ok=True,
         )
     )
@@ -58,13 +60,19 @@ def register_web_tools() -> None:
     )
 
 
+_logger = logging.getLogger(__name__)
+
 KEENABLE_SEARCH_URL = "https://api.keenable.ai/v1/search"
 
 
 def _setting(key: str) -> str:
     from pallas.core.foundation.config.repo_settings import repo_env_raw_value
 
-    return str(repo_env_raw_value(key) or os.environ.get(key) or "").strip()
+    stored = repo_env_raw_value(key)
+    if stored is not None:
+        # 面板里清空的值也算数，不再回落到进程环境变量
+        return str(stored).strip()
+    return str(os.environ.get(key) or "").strip()
 
 
 def resolve_web_search_backends() -> list[tuple[str, str, dict[str, Any]]]:
@@ -111,6 +119,7 @@ async def handle_web_search(arguments: dict[str, Any], context: ToolInvokeContex
                     response.raise_for_status()
                     return {"ok": True, "result": response.json()}
                 except Exception as exc:
+                    _logger.warning("web.search backend %s failed: %s", endpoint, exc)
                     errors.append(str(exc))
     except Exception as exc:
         errors.append(str(exc))
