@@ -120,14 +120,22 @@ def _success_payload(method: str, kind: str) -> dict[str, Any]:
     return {"message": message}
 
 
-async def _call_provider(monkeypatch: pytest.MonkeyPatch, method: str, payload: Any, events: list[dict[str, Any]]):
+async def _call_provider(
+    monkeypatch: pytest.MonkeyPatch,
+    method: str,
+    payload: Any,
+    events: list[dict[str, Any]],
+    *,
+    provider_id: str = "",
+):
     from pallas.product.llm import provider_client as mod
     from pallas.product.llm.turn_telemetry import build_turn_event
 
     class FakeClient:
         async def post(self, *_args: Any, **_kwargs: Any) -> httpx.Response:
             if isinstance(payload, bytes):
-                return httpx.Response(200, content=payload)
+                headers = {"content-type": "text/event-stream"} if provider_id == "cpa" else None
+                return httpx.Response(200, content=payload, headers=headers)
             return httpx.Response(200, json=payload)
 
     async def get_client() -> FakeClient:
@@ -153,6 +161,7 @@ async def _call_provider(monkeypatch: pytest.MonkeyPatch, method: str, payload: 
         tools=None,
         timeout_sec=1.0,
         request_method=method,
+        provider_id=provider_id,
         telemetry_context={"turn_id": "turn-provider", "request_id": "request-provider"},
     )
 
@@ -174,6 +183,62 @@ async def test_provider_http_parsers_keep_valid_text_and_tool_calls(
     else:
         assert result["content"] == ""
         assert result["tool_calls"]
+    assert events[0]["decision"] == "success"
+
+
+@pytest.mark.asyncio
+async def test_chat_completions_accepts_legacy_function_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events: list[dict[str, Any]] = []
+    result = await _call_provider(
+        monkeypatch,
+        "chat_completions",
+        {
+            "choices": [
+                {
+                    "message": {
+                        "role": "assistant",
+                        "content": None,
+                        "function_call": {"name": "lookup", "arguments": '{"query":"test"}'},
+                    },
+                    "finish_reason": "function_call",
+                }
+            ]
+        },
+        events,
+    )
+
+    tool_call = result["tool_calls"][0]
+    assert tool_call["id"].startswith("call_legacy_function_")
+    assert tool_call["type"] == "function"
+    assert tool_call["function"] == {"name": "lookup", "arguments": '{"query":"test"}'}
+    assert events[0]["decision"] == "success"
+
+
+@pytest.mark.asyncio
+async def test_cpa_stream_accepts_legacy_function_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events: list[dict[str, Any]] = []
+    result = await _call_provider(
+        monkeypatch,
+        "chat_completions",
+        (
+            b'data: {"choices":[{"index":0,"delta":{"function_call":{"name":"lookup_",'
+            b'"arguments":"{\\"query\\":"}}}]}\n\n'
+            b'data: {"choices":[{"index":0,"delta":{"function_call":{"name":"docs",'
+            b'"arguments":"\\"test\\"}"}},"finish_reason":"function_call"}]}\n\n'
+            b"data: [DONE]\n\n"
+        ),
+        events,
+        provider_id="cpa",
+    )
+
+    tool_call = result["tool_calls"][0]
+    assert tool_call["id"].startswith("call_legacy_function_")
+    assert tool_call["type"] == "function"
+    assert tool_call["function"] == {"name": "lookup_docs", "arguments": '{"query":"test"}'}
     assert events[0]["decision"] == "success"
 
 

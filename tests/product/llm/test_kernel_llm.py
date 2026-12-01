@@ -855,14 +855,17 @@ async def test_complete_chat_message_downgrades_incompatible_required_tool_choic
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("primary_failure", ["http_error", "no_output"])
 async def test_complete_chat_message_falls_back_to_next_provider(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path,
+    primary_failure: str,
 ) -> None:
     from pallas.product.llm.providers_store import (
         clear_providers_store_cache,
         save_providers_document,
     )
+    from pallas.product.llm.turn_budget import LlmTurnBudget
 
     store = tmp_path / "llm_providers.json"
     monkeypatch.setattr("pallas.product.llm.providers_store.providers_store_path", lambda: store)
@@ -891,12 +894,15 @@ async def test_complete_chat_message_falls_back_to_next_provider(
     seen_urls: list[str] = []
 
     class FailThenOkResponse:
-        def __init__(self, *, ok: bool) -> None:
-            self.status_code = 200 if ok else 500
+        def __init__(self, *, ok: bool, empty: bool = False) -> None:
+            self.status_code = 200 if ok or empty else 500
             self.text = "ok" if ok else "boom"
             self.content = self.text.encode()
+            self.empty = empty
 
         def json(self) -> dict[str, Any]:
+            if self.empty:
+                return {"choices": []}
             return {"choices": [{"message": {"role": "assistant", "content": "fallback-ok"}}]}
 
     class FakeClient:
@@ -906,7 +912,7 @@ async def test_complete_chat_message_falls_back_to_next_provider(
         async def post(self, url: str, json: dict[str, Any] | None = None, headers: dict | None = None, timeout=None):
             seen_urls.append(url)
             if "primary.example" in url:
-                return FailThenOkResponse(ok=False)
+                return FailThenOkResponse(ok=False, empty=primary_failure == "no_output")
             assert json is not None
             assert json["model"] == "model-b"
             return FailThenOkResponse(ok=True)
@@ -915,16 +921,23 @@ async def test_complete_chat_message_falls_back_to_next_provider(
         return FakeClient()
 
     monkeypatch.setattr("pallas.product.llm.provider_client.get_llm_shared_httpx_client", fake_client)
+    turn_budget = LlmTurnBudget(max_http_attempts=4) if primary_failure == "no_output" else None
     message = await complete_chat_message(
         [{"role": "user", "content": "hi"}],
         model="",
         cfg=LlmConfig(chat_timeout_sec=5.0, llm_chat_enabled=True),
         task="llm_chat",
+        turn_budget=turn_budget,
     )
     assert message["content"] == "fallback-ok"
-    assert len(seen_urls) == 2
+    assert len(seen_urls) == (3 if primary_failure == "no_output" else 2)
     assert "primary.example" in seen_urls[0]
-    assert "backup.example" in seen_urls[1]
+    if primary_failure == "no_output":
+        assert "primary.example" in seen_urls[1]
+        assert "backup.example" in seen_urls[2]
+        assert turn_budget.used_http_attempts == 3
+    else:
+        assert "backup.example" in seen_urls[1]
 
 
 @pytest.mark.asyncio
