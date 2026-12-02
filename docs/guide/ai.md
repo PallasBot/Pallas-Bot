@@ -97,16 +97,22 @@ WebUI 在同一页「功能开关」里：启用智能对话 / 启用遗留酒�
 
 ### 联网搜索
 
-群里「搜一下…」「帮我搜…」会走工具 `web.search`。在 **AI 配置 → 接话 → 策略 → 联网搜索** 配置；两项都填才联网，留空时 Bot 会如实说搜不了。
+群里「搜一下…」「帮我搜…」会走工具 `web.search`。在 **AI 配置 → 接话 → 策略 → 联网搜索** 配置；都留空时 Bot 会如实说搜不了。
 
-推荐 [Tavily](https://app.tavily.com)（免费额度）：
+默认推荐 [Keenable](https://keenable.ai)（每月 10 万次免费请求），只需填一个密钥：
 
 | 字段 | 示例 |
 | --- | --- |
-| 搜索接口完整地址 | `https://api.tavily.com/search` |
-| 搜索接口密钥 | `tvly-…` |
+| Keenable 搜索密钥 | 在 keenable.ai 控制台复制 |
 
-并确认同页 **允许调用工具** 已开。环境变量键为 `WEB_SEARCH_API_URL`、`TAVILY_API_KEY`。也可用其它兼容接口（`POST` + JSON `{"query":"…"}` + `Authorization: Bearer …`）。字段旁「？」有简短说明。
+也可以继续用 [Tavily](https://app.tavily.com)（免费额度）或其它兼容接口（`POST` + JSON `{"query":"…"}` + `Authorization: Bearer …`），填后备接口的两项：
+
+| 字段 | 示例 |
+| --- | --- |
+| 后备搜索接口地址 | `https://api.tavily.com/search` |
+| 后备搜索接口密钥 | `tvly-…` |
+
+两者都填时先用 Keenable，出错再改用后备接口；只填后备接口时行为与以前一致。并确认同页 **允许调用工具** 已开。环境变量键为 `KEENABLE_API_KEY`、`WEB_SEARCH_API_URL`、`TAVILY_API_KEY`。字段旁「？」有简短说明。
 
 ### 工具：何时交给模型
 

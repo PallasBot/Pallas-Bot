@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from typing import TYPE_CHECKING, Any
 
@@ -40,6 +41,7 @@ def register_web_tools() -> None:
             capabilities=frozenset({ToolCapability.READ_ONLY.value, ToolCapability.EXTERNAL_NETWORK.value}),
             hints=_WEB_SEARCH_HINTS,
             estimated_duration_ms=3000,
+            max_execution_ms=20000,  # Keenable 最多 8s，后备再留满 8s
             background_ok=True,
         )
     )
@@ -58,32 +60,70 @@ def register_web_tools() -> None:
     )
 
 
+_logger = logging.getLogger(__name__)
+
+KEENABLE_SEARCH_URL = "https://api.keenable.ai/v1/search"
+
+
+def _setting(key: str) -> str:
+    from pallas.core.foundation.config.repo_settings import repo_env_raw_value
+
+    stored = repo_env_raw_value(key)
+    if stored is not None:
+        # 面板里清空的值也算数，不再回落到进程环境变量
+        return str(stored).strip()
+    return str(os.environ.get(key) or "").strip()
+
+
+def resolve_web_search_backends() -> list[tuple[str, str, dict[str, Any]]]:
+    """按顺序返回可用的搜索后端 (endpoint, api_key, 额外请求字段)。
+
+    填了 KEENABLE_API_KEY 时 Keenable 排第一；WEB_SEARCH_API_URL + TAVILY_API_KEY（Tavily 或其它兼容接口）
+    作为后备，行为与原来一致。
+    """
+    backends: list[tuple[str, str, dict[str, Any]]] = []
+    keenable_key = _setting("KEENABLE_API_KEY")
+    if keenable_key:
+        backends.append((KEENABLE_SEARCH_URL, keenable_key, {"mode": "realtime"}))
+    endpoint = _setting("WEB_SEARCH_API_URL")
+    api_key = _setting("TAVILY_API_KEY")
+    if endpoint and api_key:
+        backends.append((endpoint, api_key, {}))
+    return backends
+
+
 async def handle_web_search(arguments: dict[str, Any], context: ToolInvokeContext | None = None) -> dict[str, Any]:
     del context
     query = str((arguments or {}).get("query") or "").strip()
     if not query:
         return {"ok": False, "error": "query_required"}
-    from pallas.core.foundation.config.repo_settings import repo_env_raw_value
-
-    endpoint = str(repo_env_raw_value("WEB_SEARCH_API_URL") or os.environ.get("WEB_SEARCH_API_URL") or "").strip()
-    api_key = str(repo_env_raw_value("TAVILY_API_KEY") or os.environ.get("TAVILY_API_KEY") or "").strip()
-    if not endpoint or not api_key:
+    backends = resolve_web_search_backends()
+    if not backends:
         return {
             "ok": False,
             "error": "web_search_unconfigured",
             "user_hint": "联网搜索尚未配置，不要假装搜过；如实告诉用户暂时搜不了。",
         }
+    errors: list[str] = []
     try:
         import httpx
 
         async with httpx.AsyncClient(timeout=8) as client:
-            response = await client.post(
-                endpoint, json={"query": query}, headers={"Authorization": f"Bearer {api_key}"}
-            )
-            response.raise_for_status()
-            return {"ok": True, "result": response.json()}
+            for endpoint, api_key, extra in backends:
+                try:
+                    response = await client.post(
+                        endpoint,
+                        json={"query": query, **extra},
+                        headers={"Authorization": f"Bearer {api_key}"},
+                    )
+                    response.raise_for_status()
+                    return {"ok": True, "result": response.json()}
+                except Exception as exc:
+                    _logger.warning("web.search backend %s failed: %s", endpoint, exc)
+                    errors.append(str(exc))
     except Exception as exc:
-        return {"ok": False, "error": f"web_search_failed:{exc}"}
+        errors.append(str(exc))
+    return {"ok": False, "error": f"web_search_failed:{' | '.join(errors)}"}
 
 
 async def handle_web_fetch(arguments: dict[str, Any], context: ToolInvokeContext | None = None) -> dict[str, Any]:
