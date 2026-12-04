@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 from nonebot import logger
 
 from .runtime import build_work_job_store
+from .store import normalize_priority_tiers
 from .worker import WorkJobWorker
 
 if TYPE_CHECKING:
@@ -38,6 +39,12 @@ def work_aux_batch_sizes(concurrency: int) -> list[int]:
 
 _WORK_HANDLER_TIMEOUT_DEFAULT_SEC = 600.0
 _SHORT_WORK_KINDS = frozenset({"repeater.message", "repeater.learn", "image_cache.capture"})
+_WorkerSpec = tuple[
+    int,
+    frozenset[str],
+    frozenset[str] | None,
+    tuple[frozenset[str], ...] | None,
+]
 
 
 def work_aux_worker_specs(
@@ -45,7 +52,7 @@ def work_aux_worker_specs(
     handler_kinds: frozenset[str],
     exclude_kinds: frozenset[str] | None,
     priority_tiers: tuple[frozenset[str], ...] | None,
-) -> list[tuple[int, frozenset[str] | None, frozenset[str] | None, tuple[frozenset[str], ...] | None]]:
+) -> list[_WorkerSpec]:
     excluded = exclude_kinds or frozenset()
     active = handler_kinds - excluded
     short = active & _SHORT_WORK_KINDS
@@ -58,17 +65,19 @@ def work_aux_worker_specs(
         exclude_kinds = excluded
         active -= interactive
         if concurrency == 1 and short and active - short:
-            return [*specs, (1, None, excluded, (short,))]
+            return [*specs, (1, active, excluded, (short,))]
 
     if concurrency > 1 and short and active - short:
         short_capacity = (concurrency + 1) // 2
         other_capacity = concurrency - short_capacity
         specs.extend((size, short, exclude_kinds, None) for size in work_aux_batch_sizes(short_capacity))
-        specs.extend((size, None, excluded | short, priority_tiers) for size in work_aux_batch_sizes(other_capacity))
+        specs.extend(
+            (size, active - short, excluded | short, priority_tiers) for size in work_aux_batch_sizes(other_capacity)
+        )
     else:
         # When capacity cannot be split, avoid starving short jobs behind strict tiers.
         worker_priorities = None if short else priority_tiers
-        specs.extend((size, None, exclude_kinds, worker_priorities) for size in work_aux_batch_sizes(concurrency))
+        specs.extend((size, active, exclude_kinds, worker_priorities) for size in work_aux_batch_sizes(concurrency))
     return specs
 
 
@@ -94,11 +103,119 @@ def work_handler_timeout_sec(explicit: float | None) -> float | None:
 _IDLE_BACKOFF_BASE_SEC = 0.2
 _IDLE_BACKOFF_MAX_SEC = 2.0
 _IDLE_BACKOFF_EXPONENT_CAP = 8
+_CLAIM_TIMEOUT_COOLDOWN_SEC = 2.0
+_CLAIM_ERROR_COOLDOWN_SEC = 1.0
 
 
 def idle_backoff_seconds(idle_rounds: int) -> float:
     exponent = min(idle_rounds, _IDLE_BACKOFF_EXPONENT_CAP)
     return min(_IDLE_BACKOFF_MAX_SEC, _IDLE_BACKOFF_BASE_SEC * (1.5**exponent))
+
+
+def work_lane_priority_groups(
+    kinds: frozenset[str],
+    priority_tiers: tuple[frozenset[str], ...] | None,
+) -> tuple[frozenset[str], ...]:
+    groups = normalize_priority_tiers(priority_tiers, kinds=kinds)
+    fallback = kinds - frozenset().union(*groups)
+    return (*groups, fallback) if fallback else groups
+
+
+def next_due_work_kind(
+    ordered_kinds: tuple[str, ...],
+    priority_groups: tuple[frozenset[str], ...],
+    empty_due_at: dict[str, float],
+    cooldown_due_at: dict[str, float],
+    *,
+    now: float,
+    cursor: int,
+) -> tuple[str | None, int]:
+    for group in priority_groups:
+        due = {kind for kind in group if max(empty_due_at[kind], cooldown_due_at[kind]) <= now}
+        for offset in range(len(ordered_kinds)):
+            index = (cursor + offset) % len(ordered_kinds)
+            kind = ordered_kinds[index]
+            if kind in due:
+                return kind, (index + 1) % len(ordered_kinds)
+    return None, cursor
+
+
+def is_work_claim_timeout(error: Exception) -> bool:
+    from pallas.core.foundation.db.pool_budget import is_pg_pool_timeout_error
+
+    if is_pg_pool_timeout_error(error):
+        return True
+    original = getattr(error, "orig", error)
+    return getattr(original, "sqlstate", None) == "57014" or getattr(original, "pgcode", None) == "57014"
+
+
+def log_work_lane_claim_error(kind: str, error: Exception, *, timed_out: bool) -> None:
+    from nonebot import logger
+
+    from pallas.core.foundation.logging import log_rate_limited
+
+    category = "timeout" if timed_out else "error"
+    message = (
+        "Work auxiliary claim for kind [{}] timed out; retrying after cooldown [{}]s."
+        if timed_out
+        else "Work auxiliary claim for kind [{}] failed: [{}]."
+    )
+    args = (kind, _CLAIM_TIMEOUT_COOLDOWN_SEC) if timed_out else (kind, error)
+    log_rate_limited(logger, "warning", f"work_aux_claim_{category}:{kind}", message, *args)
+
+
+async def run_work_lane_consumer(
+    worker: WorkJobWorker,
+    *,
+    kinds: frozenset[str],
+    priority_tiers: tuple[frozenset[str], ...] | None = None,
+    idle_backoff: bool = True,
+) -> None:
+    ordered_kinds = tuple(sorted(kinds))
+    if not ordered_kinds:
+        return
+    priority_groups = work_lane_priority_groups(frozenset(ordered_kinds), priority_tiers)
+    empty_rounds = dict.fromkeys(ordered_kinds, 0)
+    empty_due_at = dict.fromkeys(ordered_kinds, 0.0)
+    cooldown_due_at = dict.fromkeys(ordered_kinds, 0.0)
+    loop = asyncio.get_running_loop()
+    cursor = 0
+
+    while True:
+        now = loop.time()
+        kind, cursor = next_due_work_kind(
+            ordered_kinds,
+            priority_groups,
+            empty_due_at,
+            cooldown_due_at,
+            now=now,
+            cursor=cursor,
+        )
+        if kind is None:
+            next_due = min(max(empty_due_at[item], cooldown_due_at[item]) for item in ordered_kinds)
+            await asyncio.sleep(max(0.0, next_due - now))
+            continue
+
+        try:
+            polled = await worker.run_once_for_kind(kind)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            timed_out = is_work_claim_timeout(exc)
+            cooldown = _CLAIM_TIMEOUT_COOLDOWN_SEC if timed_out else _CLAIM_ERROR_COOLDOWN_SEC
+            cooldown_due_at[kind] = loop.time() + cooldown
+            log_work_lane_claim_error(kind, exc, timed_out=timed_out)
+            continue
+
+        cooldown_due_at[kind] = 0.0
+        if polled:
+            empty_rounds[kind] = 0
+            empty_due_at[kind] = 0.0
+            continue
+
+        empty_rounds[kind] += 1
+        delay = idle_backoff_seconds(empty_rounds[kind]) if idle_backoff else _IDLE_BACKOFF_BASE_SEC
+        empty_due_at[kind] = loop.time() + delay
 
 
 async def run_work_consumer(worker: WorkJobWorker, *, idle_backoff: bool = True) -> None:
@@ -144,10 +261,11 @@ async def run_work_service(
     priority_tiers: tuple[frozenset[str], ...] | None = None,
     handler_timeout_sec: float | None = None,
 ) -> None:
-    from pallas.core.foundation.db import init_db
+    from pallas.core.foundation.db import init_db, is_postgresql_backend
     from pallas.core.platform.work_jobs import pg_notify
 
     await init_db()
+    lane_local_polling = is_postgresql_backend()
     store = build_work_job_store(
         completion_retention={"sticker_vision.select": "done"},
         notify_completed=pg_notify.notify_delivery_ready,
@@ -184,7 +302,15 @@ async def run_work_service(
     )
     async with asyncio.TaskGroup() as task_group:
         for index, worker in enumerate(workers):
-            task_group.create_task(run_work_consumer(worker), name=f"work_aux_consumer:{index}")
+            if lane_local_polling:
+                consumer = run_work_lane_consumer(
+                    worker,
+                    kinds=worker.lane_kinds,
+                    priority_tiers=worker.lane_priority_tiers,
+                )
+            else:
+                consumer = run_work_consumer(worker)
+            task_group.create_task(consumer, name=f"work_aux_consumer:{index}")
         task_group.create_task(
             run_work_status_publisher(store, consumers=concurrency, metrics=metrics),
             name="work_aux_status_publisher",

@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
 from nonebot import logger
@@ -20,6 +21,8 @@ WorkJobHandler = Callable[[dict[str, Any]], Awaitable[DirectWorkResult | None]]
 
 
 class WorkJobWorker:
+    """Handlers are an immutable snapshot for the worker lifetime."""
+
     def __init__(
         self,
         *,
@@ -40,13 +43,13 @@ class WorkJobWorker:
     ) -> None:
         self.store = store
         self.owner = str(owner)
-        self.handlers = dict(handlers)
+        self._handlers = MappingProxyType(dict(handlers))
         self.lease_sec = max(1.0, float(lease_sec))
         self.retry_after_sec = max(0.0, float(retry_after_sec))
         self.batch_size = max(1, int(batch_size))
         self.max_attempts = max(1, int(max_attempts))
         self.handler_timeout_sec = max(0.0, float(handler_timeout_sec)) if handler_timeout_sec is not None else None
-        self._kinds = frozenset(kinds) if kinds is not None else None
+        self._kinds = frozenset(self.handlers) if kinds is None else frozenset(kinds).intersection(self.handlers)
         self._exclude_kinds = frozenset(exclude_kinds) if exclude_kinds is not None else None
         self._bot_owner_ids = frozenset(int(q) for q in bot_owner_ids) if bot_owner_ids is not None else None
         self._priority_tiers = tuple(frozenset(tier) for tier in priority_tiers) if priority_tiers is not None else None
@@ -56,6 +59,18 @@ class WorkJobWorker:
 
             result_committer = WorkResultCommitter(store=store)
         self.result_committer = result_committer
+
+    @property
+    def handlers(self) -> Mapping[str, WorkJobHandler]:
+        return self._handlers
+
+    @property
+    def lane_kinds(self) -> frozenset[str]:
+        return self._kinds - (self._exclude_kinds or frozenset())
+
+    @property
+    def lane_priority_tiers(self) -> tuple[frozenset[str], ...] | None:
+        return self._priority_tiers
 
     def _claim_filters(self) -> dict[str, tuple[frozenset[str], ...] | frozenset]:
         filters: dict[str, tuple[frozenset[str], ...] | frozenset] = {}
@@ -70,11 +85,28 @@ class WorkJobWorker:
         return filters
 
     async def run_once(self) -> bool:
+        return await self._run_once(self._claim_filters(), max_refills=None, refill_when_idle=True)
+
+    async def run_once_for_kind(self, kind: str) -> bool:
+        if kind not in self.lane_kinds:
+            return False
+        filters = self._claim_filters()
+        filters["kinds"] = frozenset({kind})
+        filters.pop("priority_tiers", None)
+        return await self._run_once(filters, max_refills=1, refill_when_idle=False)
+
+    async def _run_once(
+        self,
+        claim_filters: dict[str, tuple[frozenset[str], ...] | frozenset],
+        *,
+        max_refills: int | None,
+        refill_when_idle: bool,
+    ) -> bool:
         jobs = await self.store.claim_many(
             owner=self.owner,
             lease_sec=self.lease_sec,
             limit=self.batch_size,
-            **self._claim_filters(),
+            **claim_filters,
         )
         if not jobs:
             return False
@@ -86,6 +118,8 @@ class WorkJobWorker:
         )
         tasks = {asyncio.create_task(self._run_job(job)): job for job in jobs}
         refill_slots = True
+        refill_attempts = 0
+        refill_error: Exception | None = None
         try:
             while tasks:
                 completed_tasks, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
@@ -104,14 +138,25 @@ class WorkJobWorker:
                         self.owner,
                     )
                 available_slots = self.batch_size - len(tasks)
-                if refill_slots and available_slots > 0:
-                    next_jobs = await self.store.claim_many(
-                        owner=self.owner,
-                        lease_sec=self.lease_sec,
-                        limit=available_slots,
-                        **self._claim_filters(),
-                    )
+                within_refill_budget = max_refills is None or refill_attempts < max_refills
+                if refill_slots and within_refill_budget and available_slots > 0 and (tasks or refill_when_idle):
+                    refill_attempts += 1
+                    try:
+                        next_jobs = await self.store.claim_many(
+                            owner=self.owner,
+                            lease_sec=self.lease_sec,
+                            limit=available_slots,
+                            **claim_filters,
+                        )
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as exc:
+                        refill_error = exc
+                        refill_slots = False
+                        continue
                     tasks.update({asyncio.create_task(self._run_job(job)): job for job in next_jobs})
+            if refill_error is not None:
+                raise refill_error
             return True
         finally:
             if tasks:

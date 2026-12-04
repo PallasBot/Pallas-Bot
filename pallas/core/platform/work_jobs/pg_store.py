@@ -8,7 +8,7 @@ import time
 import uuid
 from typing import TYPE_CHECKING
 
-from sqlalchemy import and_, delete, func, or_, select, text, tuple_, update
+from sqlalchemy import and_, delete, func, literal_column, or_, select, text, tuple_, update
 
 from pallas.core.foundation.config.repo_settings import repo_env_raw_value
 
@@ -100,7 +100,10 @@ def build_claim_statement(
     conditions = [
         row_model.finished_at.is_(None),
         row_model.available_at <= now,
-        or_(row_model.status == "pending", and_(row_model.status == "leased", row_model.leased_until < now)),
+        or_(
+            row_model.status == literal_column("'pending'"),
+            and_(row_model.status == literal_column("'leased'"), row_model.leased_until < now),
+        ),
     ]
     if kinds is not None:
         conditions.append(row_model.kind.in_(tuple(kinds)))
