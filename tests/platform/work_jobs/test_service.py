@@ -28,6 +28,7 @@ async def capture_work_service_workers(monkeypatch, *, concurrency, handlers, **
         return None
 
     monkeypatch.setattr("pallas.core.foundation.db.init_db", init_db)
+    monkeypatch.setattr("pallas.core.foundation.db.is_postgresql_backend", lambda: False)
     monkeypatch.setattr(service, "build_work_job_store", lambda **_kwargs: object())
     monkeypatch.setattr(service, "WorkJobWorker", Worker)
     monkeypatch.setattr(service, "work_aux_concurrency", lambda: concurrency)
@@ -81,11 +82,11 @@ def test_work_aux_reserves_one_interactive_slot(concurrency: int) -> None:
     assert sum(size for size, _, _, _ in specs) == concurrency
     assert specs[0] == (1, media, excluded, None)
     if concurrency == 2:
-        assert specs[1:] == [(1, None, excluded | media, (short,))]
+        assert specs[1:] == [(1, short | {"group.insight"}, excluded | media, (short,))]
     else:
         assert specs[1:] == [
             (concurrency - 2, short, excluded | media, None),
-            (1, None, excluded | media | short, priorities),
+            (1, frozenset({"group.insight"}), excluded | media | short, priorities),
         ]
 
 
@@ -114,21 +115,18 @@ async def test_work_service_partitions_short_jobs_without_increasing_capacity(
     )
 
     assert sum(worker["batch_size"] for worker in workers) == concurrency
-    short_workers = [worker for worker in workers if worker.get("kinds") is not None]
-    other_workers = [worker for worker in workers if worker.get("kinds") is None]
+    short_kinds = {"repeater.message", "repeater.learn", "image_cache.capture"}
+    short_workers = [worker for worker in workers if worker["kinds"] == short_kinds]
+    other_workers = [worker for worker in workers if worker["kinds"] == {"group.insight", "external.kind"}]
     if concurrency == 1:
         assert len(workers) == 1
+        assert workers[0]["kinds"] == short_kinds | {"group.insight", "external.kind"}
         assert workers[0]["priority_tiers"] is None
-        assert workers[0]["exclude_kinds"] == excluded
         return
 
     assert short_workers
     assert other_workers
-    assert {kind for worker in short_workers for kind in worker["kinds"]} == {
-        "repeater.message",
-        "repeater.learn",
-        "image_cache.capture",
-    }
+    assert all(worker["kinds"] == short_kinds for worker in short_workers)
     assert all(worker["priority_tiers"] is None for worker in short_workers)
     assert all(worker["exclude_kinds"] == excluded for worker in short_workers)
     assert all(
@@ -136,7 +134,7 @@ async def test_work_service_partitions_short_jobs_without_increasing_capacity(
         for worker in other_workers
     )
     assert all(worker["priority_tiers"] == priorities for worker in other_workers)
-    assert all(worker["kinds"] is None for worker in other_workers)
+    assert all(worker["kinds"] == {"group.insight", "external.kind"} for worker in other_workers)
 
 
 @pytest.mark.asyncio
@@ -165,9 +163,9 @@ async def test_work_service_does_not_reserve_an_empty_lane(
         priority_tiers=(frozenset({"repeater.message"}),),
     )
 
-    assert sum(worker["batch_size"] for worker in workers) == 4
-    assert all(worker.get("kinds") is None for worker in workers)
+    assert all(worker.get("kinds") is not None for worker in workers)
     assert all(worker["exclude_kinds"] == excluded for worker in workers)
+    assert {kind for worker in workers for kind in worker["kinds"]} == set(handlers) - excluded
     if expect_unpartitioned_priority:
         assert all(worker["priority_tiers"] == (frozenset({"repeater.message"}),) for worker in workers)
     else:
@@ -353,6 +351,107 @@ async def test_work_service_keeps_short_jobs_moving_while_group_insight_is_block
 
 
 @pytest.mark.asyncio
+async def test_work_service_survives_transient_ack_error_without_cancelling_other_lane(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+
+    from pallas.core.platform.work_jobs import service
+    from pallas.core.platform.work_jobs.models import WorkJob
+    from pallas.core.platform.work_jobs.store import MemoryWorkJobStore
+
+    ack_started = asyncio.Event()
+    fail_ack = asyncio.Event()
+    ack_failed = asyncio.Event()
+    processing_logged = asyncio.Event()
+    steady_started = asyncio.Event()
+    steady_cancelled = asyncio.Event()
+    release_steady = asyncio.Event()
+    publisher_started = asyncio.Event()
+    publisher_cancelled = asyncio.Event()
+    ack_handler_calls = 0
+
+    class TransientAckStore(MemoryWorkJobStore):
+        ack_attempts = 0
+
+        async def complete_many(self, *, jobs, owner):
+            if any(job.kind == "a.ack" for job in jobs):
+                self.ack_attempts += 1
+                if self.ack_attempts == 1:
+                    ack_failed.set()
+                    raise RuntimeError("transient ACK failure")
+            return await super().complete_many(jobs=jobs, owner=owner)
+
+    store = TransientAckStore()
+    await store.enqueue(WorkJob.create(kind="a.ack", payload={}, idempotency_key="ack:transient"))
+    await store.enqueue(WorkJob.create(kind="z.steady", payload={}, idempotency_key="steady:running"))
+
+    async def ack_handler(_payload):
+        nonlocal ack_handler_calls
+        ack_handler_calls += 1
+        ack_started.set()
+        await fail_ack.wait()
+
+    async def steady_handler(_payload):
+        steady_started.set()
+        try:
+            await release_steady.wait()
+        except asyncio.CancelledError:
+            steady_cancelled.set()
+            raise
+
+    async def status_publisher(_store, **_kwargs):
+        publisher_started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            publisher_cancelled.set()
+            raise
+
+    async def init_db():
+        return None
+
+    def log_processing_error(kind, error):
+        assert kind == "a.ack"
+        assert str(error) == "transient ACK failure"
+        processing_logged.set()
+
+    monkeypatch.setattr("pallas.core.foundation.db.init_db", init_db)
+    monkeypatch.setattr("pallas.core.foundation.db.is_postgresql_backend", lambda: True)
+    monkeypatch.setattr(service, "build_work_job_store", lambda **_kwargs: store)
+    monkeypatch.setattr(service, "work_aux_concurrency", lambda: 3)
+    monkeypatch.setattr(service, "run_work_status_publisher", status_publisher)
+    monkeypatch.setattr(service, "log_work_lane_processing_error", log_processing_error)
+    task = asyncio.create_task(
+        service.run_work_service(
+            {"a.ack": ack_handler, "z.steady": steady_handler},
+            priority_tiers=(frozenset({"a.ack"}),),
+            handler_timeout_sec=60,
+        )
+    )
+    try:
+        await asyncio.wait_for(
+            asyncio.gather(ack_started.wait(), steady_started.wait(), publisher_started.wait()),
+            timeout=0.5,
+        )
+        fail_ack.set()
+        await asyncio.wait_for(ack_failed.wait(), timeout=0.5)
+        await asyncio.wait_for(processing_logged.wait(), timeout=0.5)
+        await asyncio.sleep(0.02)
+
+        assert not task.done()
+        assert not steady_cancelled.is_set()
+        assert not publisher_cancelled.is_set()
+        assert ack_handler_calls == 1
+        assert store.ack_attempts == 1
+        assert (await store.stats())["leased"] == 2
+    finally:
+        release_steady.set()
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("concurrency", [2, 3, 5])
 async def test_work_service_reserves_short_capacity_and_cleans_up_all_pools(
     monkeypatch: pytest.MonkeyPatch, concurrency: int
@@ -475,6 +574,7 @@ async def test_work_service_joins_sibling_pools_when_child_fails(
         return None
 
     monkeypatch.setattr("pallas.core.foundation.db.init_db", init_db)
+    monkeypatch.setattr("pallas.core.foundation.db.is_postgresql_backend", lambda: False)
     monkeypatch.setattr(service, "build_work_job_store", lambda **_kwargs: object())
     monkeypatch.setattr(service, "WorkJobWorker", Worker)
     monkeypatch.setattr(service, "work_aux_concurrency", lambda: 2)
@@ -509,6 +609,7 @@ async def test_work_service_initializes_database_before_building_store(monkeypat
             await asyncio.Event().wait()
 
     monkeypatch.setattr("pallas.core.foundation.db.init_db", init_db)
+    monkeypatch.setattr("pallas.core.foundation.db.is_postgresql_backend", lambda: False)
     monkeypatch.setattr(service, "build_work_job_store", lambda **_kwargs: steps.append("store"))
     monkeypatch.setattr(service, "WorkJobWorker", lambda **_kwargs: Worker())
     monkeypatch.setattr(service, "work_aux_concurrency", lambda: 1)
@@ -590,3 +691,563 @@ async def test_work_consumer_survives_run_once_exception(monkeypatch: pytest.Mon
         await asyncio.gather(task, return_exceptions=True)
 
     assert worker.calls >= 2
+
+
+@pytest.mark.asyncio
+async def test_work_lane_keeps_polling_ready_kind_while_empty_kinds_back_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+
+    from pallas.core.platform.work_jobs import service
+
+    monkeypatch.setattr(service, "_IDLE_BACKOFF_BASE_SEC", 0.01)
+    monkeypatch.setattr(service, "_IDLE_BACKOFF_MAX_SEC", 0.02)
+    calls: list[str] = []
+    repeated_hot = asyncio.Event()
+    stop = asyncio.Event()
+
+    class Worker:
+        async def run_once_for_kind(self, kind: str, *, max_jobs: int | None = None) -> bool:
+            calls.append(kind)
+            if kind == "b.hot":
+                if calls.count("b.hot") == 2:
+                    repeated_hot.set()
+                    await stop.wait()
+                return True
+            return False
+
+    task = asyncio.create_task(
+        service.run_work_lane_consumer(
+            Worker(),
+            kinds=frozenset({"a.empty", "b.hot", "c.empty"}),
+        )
+    )
+    try:
+        await asyncio.wait_for(repeated_hot.wait(), timeout=0.5)
+    finally:
+        stop.set()
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+    assert calls[:3] == ["a.empty", "b.hot", "c.empty"]
+    assert calls.count("b.hot") >= 2
+
+
+@pytest.mark.asyncio
+async def test_work_lane_rotates_between_ready_kinds() -> None:
+    import asyncio
+
+    from pallas.core.platform.work_jobs import service
+
+    calls: list[str] = []
+    six_polls_started = asyncio.Event()
+    stop = asyncio.Event()
+
+    class Worker:
+        batch_size = 2
+
+        async def run_once_for_kind(self, kind: str, *, max_jobs: int | None = None) -> bool:
+            calls.append(kind)
+            if len(calls) >= 5:
+                if len(calls) == 6:
+                    six_polls_started.set()
+                await stop.wait()
+            return True
+
+    task = asyncio.create_task(
+        service.run_work_lane_consumer(
+            Worker(),
+            kinds=frozenset({"a.hot", "b.hot"}),
+        )
+    )
+    try:
+        await asyncio.wait_for(six_polls_started.wait(), timeout=0.5)
+    finally:
+        stop.set()
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+    assert calls == ["a.hot", "b.hot"] * 3
+
+
+@pytest.mark.asyncio
+async def test_work_lane_backs_off_processing_errors_without_mislabeling_them_as_claim_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+
+    from pallas.core.platform.work_jobs import service
+
+    monkeypatch.setattr(service, "_PROCESSING_ERROR_COOLDOWN_SEC", 0.01)
+    processing_logged = asyncio.Event()
+    retried = asyncio.Event()
+    stop = asyncio.Event()
+    calls = 0
+
+    class Worker:
+        batch_size = 1
+
+        async def run_once_for_kind(self, _kind: str, *, max_jobs: int | None = None) -> bool:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise RuntimeError("completion failed")
+            retried.set()
+            await stop.wait()
+            return True
+
+    def record_processing_error(_kind, error):
+        assert str(error) == "completion failed"
+        processing_logged.set()
+
+    def unexpected_claim_error(*_args, **_kwargs):
+        pytest.fail("processing errors must not be logged as claim errors")
+
+    monkeypatch.setattr(service, "log_work_lane_processing_error", record_processing_error)
+    monkeypatch.setattr(service, "log_work_lane_claim_error", unexpected_claim_error)
+    task = asyncio.create_task(service.run_work_lane_consumer(Worker(), kinds=frozenset({"a.kind"})))
+    try:
+        await asyncio.wait_for(processing_logged.wait(), timeout=0.5)
+        await asyncio.wait_for(retried.wait(), timeout=0.5)
+        assert not task.done()
+    finally:
+        stop.set()
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_work_lane_uses_due_lower_priority_kind_when_higher_tier_is_backing_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+
+    from pallas.core.platform.work_jobs import service
+
+    monkeypatch.setattr(service, "_IDLE_BACKOFF_BASE_SEC", 0.01)
+    monkeypatch.setattr(service, "_IDLE_BACKOFF_MAX_SEC", 0.02)
+    calls: list[str] = []
+    lower_started = asyncio.Event()
+    stop = asyncio.Event()
+
+    class Worker:
+        async def run_once_for_kind(self, kind: str, *, max_jobs: int | None = None) -> bool:
+            calls.append(kind)
+            if kind == "a.low":
+                lower_started.set()
+                await stop.wait()
+            return False
+
+    task = asyncio.create_task(
+        service.run_work_lane_consumer(
+            Worker(),
+            kinds=frozenset({"a.low", "z.high"}),
+            priority_tiers=(frozenset({"z.high"}),),
+        )
+    )
+    try:
+        await asyncio.wait_for(lower_started.wait(), timeout=0.5)
+    finally:
+        stop.set()
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+    assert calls[:2] == ["z.high", "a.low"]
+
+
+@pytest.mark.asyncio
+async def test_work_lane_timeout_gets_cooldown_without_advancing_empty_backoff(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+    import time
+
+    from pallas.core.platform.work_jobs import service
+    from pallas.core.platform.work_jobs.worker import WorkJobClaimError
+
+    monkeypatch.setattr(service, "_IDLE_BACKOFF_BASE_SEC", 0.001)
+    monkeypatch.setattr(service, "_IDLE_BACKOFF_MAX_SEC", 0.002)
+    monkeypatch.setattr(service, "_CLAIM_TIMEOUT_COOLDOWN_SEC", 0.08)
+    retry_times: list[float] = []
+    retried = asyncio.Event()
+    stop = asyncio.Event()
+
+    class Worker:
+        async def run_once_for_kind(self, kind: str, *, max_jobs: int | None = None) -> bool:
+            if kind == "a.slow":
+                retry_times.append(time.monotonic())
+                if len(retry_times) == 1:
+                    raise WorkJobClaimError(TimeoutError("claim timed out"))
+                retried.set()
+                await stop.wait()
+            return False
+
+    task = asyncio.create_task(
+        service.run_work_lane_consumer(
+            Worker(),
+            kinds=frozenset({"a.slow", "b.empty"}),
+        )
+    )
+    try:
+        await asyncio.wait_for(retried.wait(), timeout=0.5)
+    finally:
+        stop.set()
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+    assert retry_times[1] - retry_times[0] >= 0.07
+
+
+@pytest.mark.asyncio
+async def test_work_lane_success_does_not_clear_concurrent_claim_timeout_cooldown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+
+    from pallas.core.platform.work_jobs import service
+    from pallas.core.platform.work_jobs.worker import WorkJobClaimError
+
+    cooldown = 2.0
+    monkeypatch.setattr(service, "_CLAIM_TIMEOUT_COOLDOWN_SEC", cooldown)
+    first_started = asyncio.Event()
+    second_started = asyncio.Event()
+    release_timeout = asyncio.Event()
+    release_success = asyncio.Event()
+    timeout_logged = asyncio.Event()
+    retry_started = asyncio.Event()
+    stop = asyncio.Event()
+    retry_times: list[float] = []
+    timeout_at: list[float] = []
+
+    class StatementTimeoutError(Exception):
+        sqlstate = "57014"
+
+    class Worker:
+        batch_size = 2
+        calls = 0
+
+        async def run_once_for_kind(self, _kind: str, *, max_jobs: int | None = None) -> bool:
+            self.calls += 1
+            if self.calls == 1:
+                first_started.set()
+                await release_timeout.wait()
+                raise WorkJobClaimError(StatementTimeoutError("statement timeout"))
+            if self.calls == 2:
+                second_started.set()
+                await release_success.wait()
+                return True
+            retry_times.append(asyncio.get_running_loop().time())
+            retry_started.set()
+            await stop.wait()
+            return True
+
+    def record_timeout(_kind, _error, *, timed_out):
+        assert timed_out
+        timeout_at.append(asyncio.get_running_loop().time())
+        timeout_logged.set()
+
+    monkeypatch.setattr(service, "log_work_lane_claim_error", record_timeout)
+    task = asyncio.create_task(service.run_work_lane_consumer(Worker(), kinds=frozenset({"a.kind"})))
+    try:
+        await asyncio.wait_for(asyncio.gather(first_started.wait(), second_started.wait()), timeout=0.5)
+        release_timeout.set()
+        await asyncio.wait_for(timeout_logged.wait(), timeout=0.5)
+        release_success.set()
+        await asyncio.wait_for(retry_started.wait(), timeout=cooldown + 0.5)
+
+        assert retry_times[0] - timeout_at[0] >= cooldown - 0.05
+    finally:
+        stop.set()
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_work_consumer_does_not_auto_route_workers_with_lane_metadata(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+
+    from pallas.core.platform.work_jobs import service
+
+    class Worker:
+        lane_kinds = frozenset({"known"})
+        lane_priority_tiers = (frozenset({"known"}),)
+
+        async def run_once(self) -> bool:
+            generic_called.set()
+            raise asyncio.CancelledError
+
+    async def lane_poller(*_args, **_kwargs):
+        pytest.fail("generic consumers must not be routed to the lane poller")
+
+    monkeypatch.setattr(service, "run_work_lane_consumer", lane_poller)
+    generic_called = asyncio.Event()
+    worker = Worker()
+
+    with pytest.raises(asyncio.CancelledError):
+        await service.run_work_consumer(worker)
+
+    assert generic_called.is_set()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("backend", "expected"), [("postgresql", True), ("mongodb", False)])
+async def test_work_service_opts_into_lane_polling_only_for_postgresql(
+    monkeypatch: pytest.MonkeyPatch,
+    backend: str,
+    expected: bool,
+) -> None:
+    import asyncio
+
+    from pallas.core.platform.work_jobs import service
+
+    started = asyncio.Event()
+    shutdown = asyncio.Event()
+    calls = []
+
+    class Worker:
+        def __init__(self, **kwargs):
+            self.lane_kinds = kwargs["kinds"]
+            self.lane_priority_tiers = kwargs["priority_tiers"]
+
+    async def init_db():
+        return None
+
+    async def run_consumer(_worker):
+        calls.append(("generic", {}))
+        started.set()
+        await shutdown.wait()
+
+    async def run_lane_consumer(_worker, **kwargs):
+        calls.append(("lane", kwargs))
+        started.set()
+        await shutdown.wait()
+
+    async def status_publisher(_store, **_kwargs):
+        await shutdown.wait()
+
+    async def handler(_payload):
+        return None
+
+    monkeypatch.setattr("pallas.core.foundation.db.init_db", init_db)
+    monkeypatch.setattr("pallas.core.foundation.db.is_postgresql_backend", lambda: backend == "postgresql")
+    monkeypatch.setattr(service, "build_work_job_store", lambda **_kwargs: object())
+    monkeypatch.setattr(service, "work_aux_concurrency", lambda: 1)
+    monkeypatch.setattr(service, "WorkJobWorker", Worker)
+    monkeypatch.setattr(service, "run_work_consumer", run_consumer)
+    monkeypatch.setattr(service, "run_work_lane_consumer", run_lane_consumer)
+    monkeypatch.setattr(service, "run_work_status_publisher", status_publisher)
+    task = asyncio.create_task(service.run_work_service({"known": handler}))
+    try:
+        await asyncio.wait_for(started.wait(), timeout=0.5)
+    finally:
+        shutdown.set()
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+    if expected:
+        assert calls == [("lane", {"kinds": frozenset({"known"}), "priority_tiers": None})]
+    else:
+        assert calls == [("generic", {})]
+
+
+@pytest.mark.asyncio
+async def test_real_worker_bounds_refill_for_one_kind() -> None:
+    import asyncio
+
+    from pallas.core.platform.work_jobs.models import WorkJob
+    from pallas.core.platform.work_jobs.store import MemoryWorkJobStore
+    from pallas.core.platform.work_jobs.worker import WorkJobWorker
+
+    extra_refill = asyncio.Event()
+    hot_claims = 0
+
+    class RecordingStore(MemoryWorkJobStore):
+        async def claim_many(self, **kwargs):
+            nonlocal hot_claims
+            if kwargs.get("kinds") == frozenset({"a.hot"}):
+                hot_claims += 1
+                if hot_claims > 2:
+                    extra_refill.set()
+            return await super().claim_many(**kwargs)
+
+    store = RecordingStore()
+    for job_id in ("slow", "fast-1", "fast-2", "fast-3", "fast-4"):
+        await store.enqueue(WorkJob.create(kind="a.hot", payload={"id": job_id}, idempotency_key=f"lane:hot:{job_id}"))
+
+    slow_started = asyncio.Event()
+    release_slow = asyncio.Event()
+    fast_refill_started = asyncio.Event()
+    release_fast_refill = asyncio.Event()
+
+    async def hot_handler(payload):
+        if payload["id"] == "slow":
+            slow_started.set()
+            await release_slow.wait()
+        elif payload["id"] == "fast-2":
+            fast_refill_started.set()
+            await release_fast_refill.wait()
+
+    worker = WorkJobWorker(
+        store=store,
+        owner="bounded-refill",
+        handlers={"a.hot": hot_handler},
+        batch_size=2,
+    )
+    task = asyncio.create_task(worker.run_once_for_kind("a.hot"))
+    try:
+        await asyncio.wait_for(slow_started.wait(), timeout=0.5)
+        await asyncio.wait_for(fast_refill_started.wait(), timeout=0.5)
+        release_fast_refill.set()
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(extra_refill.wait(), timeout=0.05)
+        assert hot_claims == 2
+        release_slow.set()
+        assert await task is True
+    finally:
+        release_fast_refill.set()
+        release_slow.set()
+        if not task.done():
+            task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_real_worker_polls_next_kind_while_slow_handler_is_running() -> None:
+    import asyncio
+
+    from pallas.core.platform.work_jobs import service
+    from pallas.core.platform.work_jobs.models import WorkJob
+    from pallas.core.platform.work_jobs.store import MemoryWorkJobStore
+    from pallas.core.platform.work_jobs.worker import WorkJobWorker
+
+    store = MemoryWorkJobStore()
+    await store.enqueue(WorkJob.create(kind="a.slow", payload={}, idempotency_key="lane:slow"))
+    await store.enqueue(WorkJob.create(kind="b.ready", payload={}, idempotency_key="lane:ready"))
+
+    slow_started = asyncio.Event()
+    slow_finished = asyncio.Event()
+    ready_started = asyncio.Event()
+    release_slow = asyncio.Event()
+
+    async def slow_handler(_payload):
+        slow_started.set()
+        await release_slow.wait()
+        slow_finished.set()
+
+    async def ready_handler(_payload):
+        ready_started.set()
+
+    worker = WorkJobWorker(
+        store=store,
+        owner="slow-lane",
+        handlers={"a.slow": slow_handler, "b.ready": ready_handler},
+        batch_size=2,
+    )
+    task = asyncio.create_task(service.run_work_lane_consumer(worker, kinds=worker.lane_kinds))
+    try:
+        await asyncio.wait_for(slow_started.wait(), timeout=0.5)
+        await asyncio.wait_for(ready_started.wait(), timeout=0.5)
+        assert not slow_finished.is_set()
+    finally:
+        release_slow.set()
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_real_worker_refill_timeout_does_not_cancel_running_sibling() -> None:
+    import asyncio
+
+    from pallas.core.platform.work_jobs.models import WorkJob
+    from pallas.core.platform.work_jobs.store import MemoryWorkJobStore
+    from pallas.core.platform.work_jobs.worker import WorkJobClaimError, WorkJobWorker
+
+    refill_failed = asyncio.Event()
+    slow_started = asyncio.Event()
+    slow_finished = asyncio.Event()
+    slow_cancelled = asyncio.Event()
+    release_slow = asyncio.Event()
+
+    class RefillTimeoutStore(MemoryWorkJobStore):
+        slow_claims = 0
+
+        async def claim_many(self, **kwargs):
+            if kwargs.get("kinds") == frozenset({"a.slow"}):
+                self.slow_claims += 1
+                if self.slow_claims == 2:
+                    refill_failed.set()
+                    raise TimeoutError("refill timed out")
+            return await super().claim_many(**kwargs)
+
+    store = RefillTimeoutStore()
+    for job_id in ("slow", "fast"):
+        await store.enqueue(
+            WorkJob.create(kind="a.slow", payload={"id": job_id}, idempotency_key=f"lane:slow:{job_id}")
+        )
+
+    async def slow_handler(payload):
+        if payload["id"] == "fast":
+            return
+        slow_started.set()
+        try:
+            await release_slow.wait()
+            slow_finished.set()
+        except asyncio.CancelledError:
+            slow_cancelled.set()
+            raise
+
+    worker = WorkJobWorker(
+        store=store,
+        owner="refill-timeout",
+        handlers={"a.slow": slow_handler},
+        batch_size=2,
+    )
+    task = asyncio.create_task(worker.run_once_for_kind("a.slow"))
+    try:
+        await asyncio.wait_for(slow_started.wait(), timeout=0.5)
+        await asyncio.wait_for(refill_failed.wait(), timeout=0.5)
+        assert not slow_cancelled.is_set()
+        release_slow.set()
+        with pytest.raises(WorkJobClaimError, match="refill timed out"):
+            await task
+        assert slow_finished.is_set()
+    finally:
+        release_slow.set()
+        if not task.done():
+            task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_work_lane_rechecks_empty_kind_for_later_jobs(monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+
+    from pallas.core.platform.work_jobs import service
+
+    monkeypatch.setattr(service, "_IDLE_BACKOFF_BASE_SEC", 0.01)
+    monkeypatch.setattr(service, "_IDLE_BACKOFF_MAX_SEC", 0.02)
+    has_job = False
+    empty_polled = asyncio.Event()
+    handled = asyncio.Event()
+    stop = asyncio.Event()
+
+    class Worker:
+        async def run_once_for_kind(self, _kind: str, *, max_jobs: int | None = None) -> bool:
+            if not has_job:
+                empty_polled.set()
+                return False
+            handled.set()
+            await stop.wait()
+            return True
+
+    task = asyncio.create_task(service.run_work_lane_consumer(Worker(), kinds=frozenset({"delayed.kind"})))
+    try:
+        await asyncio.wait_for(empty_polled.wait(), timeout=0.5)
+        await asyncio.sleep(0.03)
+        has_job = True
+        await asyncio.wait_for(handled.wait(), timeout=0.2)
+    finally:
+        stop.set()
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
