@@ -20,6 +20,12 @@ if TYPE_CHECKING:
 WorkJobHandler = Callable[[dict[str, Any]], Awaitable[DirectWorkResult | None]]
 
 
+class WorkJobClaimError(Exception):
+    def __init__(self, original: Exception) -> None:
+        self.original = original
+        super().__init__(str(original))
+
+
 class WorkJobWorker:
     """Handlers are an immutable snapshot for the worker lifetime."""
 
@@ -85,29 +91,46 @@ class WorkJobWorker:
         return filters
 
     async def run_once(self) -> bool:
-        return await self._run_once(self._claim_filters(), max_refills=None, refill_when_idle=True)
+        return await self._run_once(
+            self._claim_filters(),
+            batch_size=self.batch_size,
+            max_refills=None,
+            refill_when_idle=True,
+        )
 
-    async def run_once_for_kind(self, kind: str) -> bool:
+    async def run_once_for_kind(self, kind: str, *, max_jobs: int | None = None) -> bool:
         if kind not in self.lane_kinds:
             return False
         filters = self._claim_filters()
         filters["kinds"] = frozenset({kind})
         filters.pop("priority_tiers", None)
-        return await self._run_once(filters, max_refills=1, refill_when_idle=False)
+        batch_size = self.batch_size if max_jobs is None else min(self.batch_size, max(1, int(max_jobs)))
+        return await self._run_once(
+            filters,
+            batch_size=batch_size,
+            max_refills=1,
+            refill_when_idle=False,
+        )
 
     async def _run_once(
         self,
         claim_filters: dict[str, tuple[frozenset[str], ...] | frozenset],
         *,
+        batch_size: int,
         max_refills: int | None,
         refill_when_idle: bool,
     ) -> bool:
-        jobs = await self.store.claim_many(
-            owner=self.owner,
-            lease_sec=self.lease_sec,
-            limit=self.batch_size,
-            **claim_filters,
-        )
+        try:
+            jobs = await self.store.claim_many(
+                owner=self.owner,
+                lease_sec=self.lease_sec,
+                limit=batch_size,
+                **claim_filters,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            raise WorkJobClaimError(exc) from exc
         if not jobs:
             return False
         logger.debug(
@@ -120,26 +143,50 @@ class WorkJobWorker:
         refill_slots = True
         refill_attempts = 0
         refill_error: Exception | None = None
+        processing_error: Exception | None = None
         try:
             while tasks:
                 completed_tasks, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-                completed = [task.result() for task in completed_tasks]
-                completed_jobs = [tasks[task] for task in completed_tasks if task.result()]
+                completed_jobs = []
                 for task in completed_tasks:
-                    tasks.pop(task)
-                if len(completed_jobs) != len(completed):
-                    refill_slots = False
+                    job = tasks.pop(task)
+                    try:
+                        completed = task.result()
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as exc:
+                        processing_error = processing_error or exc
+                        refill_slots = False
+                    else:
+                        if completed:
+                            completed_jobs.append(job)
+                        else:
+                            refill_slots = False
                 if completed_jobs:
-                    self.metrics.record_completed(await self.store.complete_many(jobs=completed_jobs, owner=self.owner))
-                    logger.debug(
-                        "work aux: completed [{}] jobs of kinds [{}] by owner [{}]",
-                        len(completed_jobs),
-                        ",".join(sorted({job.kind for job in completed_jobs})),
-                        self.owner,
-                    )
-                available_slots = self.batch_size - len(tasks)
+                    try:
+                        completed_count = await self.store.complete_many(jobs=completed_jobs, owner=self.owner)
+                        self.metrics.record_completed(completed_count)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as exc:
+                        processing_error = processing_error or exc
+                        refill_slots = False
+                    else:
+                        logger.debug(
+                            "work aux: completed [{}] jobs of kinds [{}] by owner [{}]",
+                            len(completed_jobs),
+                            ",".join(sorted({job.kind for job in completed_jobs})),
+                            self.owner,
+                        )
+                available_slots = batch_size - len(tasks)
                 within_refill_budget = max_refills is None or refill_attempts < max_refills
-                if refill_slots and within_refill_budget and available_slots > 0 and (tasks or refill_when_idle):
+                if (
+                    processing_error is None
+                    and refill_slots
+                    and within_refill_budget
+                    and available_slots > 0
+                    and (tasks or refill_when_idle)
+                ):
                     refill_attempts += 1
                     try:
                         next_jobs = await self.store.claim_many(
@@ -155,8 +202,10 @@ class WorkJobWorker:
                         refill_slots = False
                         continue
                     tasks.update({asyncio.create_task(self._run_job(job)): job for job in next_jobs})
+            if processing_error is not None:
+                raise processing_error
             if refill_error is not None:
-                raise refill_error
+                raise WorkJobClaimError(refill_error) from refill_error
             return True
         finally:
             if tasks:

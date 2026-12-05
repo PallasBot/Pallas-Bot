@@ -272,6 +272,60 @@ async def test_worker_can_claim_one_registered_kind_without_touching_other_kinds
     assert (await store.stats())["pending"] == 2
 
 
+@pytest.mark.asyncio
+async def test_worker_completion_error_does_not_cancel_running_sibling() -> None:
+    from pallas.core.platform.work_jobs.models import WorkJob
+    from pallas.core.platform.work_jobs.store import MemoryWorkJobStore
+    from pallas.core.platform.work_jobs.worker import WorkJobWorker
+
+    completion_failed = asyncio.Event()
+    slow_started = asyncio.Event()
+    slow_finished = asyncio.Event()
+    slow_cancelled = asyncio.Event()
+    release_slow = asyncio.Event()
+
+    class CompletionErrorStore(MemoryWorkJobStore):
+        failed_once = False
+
+        async def complete_many(self, **kwargs):
+            if not self.failed_once:
+                self.failed_once = True
+                completion_failed.set()
+                raise RuntimeError("completion failed")
+            return await super().complete_many(**kwargs)
+
+    store = CompletionErrorStore()
+    for job_id in ("fast", "slow"):
+        await store.enqueue(WorkJob.create(kind="hot", payload={"id": job_id}, idempotency_key=f"completion:{job_id}"))
+
+    async def handler(payload):
+        if payload["id"] != "slow":
+            return
+        slow_started.set()
+        try:
+            await release_slow.wait()
+            slow_finished.set()
+        except asyncio.CancelledError:
+            slow_cancelled.set()
+            raise
+
+    worker = WorkJobWorker(store=store, owner="completion-error", handlers={"hot": handler}, batch_size=2)
+    task = asyncio.create_task(worker.run_once_for_kind("hot"))
+    try:
+        await asyncio.wait_for(slow_started.wait(), timeout=0.5)
+        await asyncio.wait_for(completion_failed.wait(), timeout=0.5)
+        assert not slow_cancelled.is_set()
+        release_slow.set()
+        with pytest.raises(RuntimeError, match="completion failed"):
+            await task
+        assert slow_finished.is_set()
+    finally:
+        release_slow.set()
+        if not task.done():
+            task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
 def test_worker_handlers_are_an_immutable_snapshot() -> None:
     from pallas.core.platform.work_jobs.store import MemoryWorkJobStore
     from pallas.core.platform.work_jobs.worker import WorkJobWorker

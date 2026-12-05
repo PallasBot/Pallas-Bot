@@ -12,7 +12,7 @@ from nonebot import logger
 
 from .runtime import build_work_job_store
 from .store import normalize_priority_tiers
-from .worker import WorkJobWorker
+from .worker import WorkJobClaimError, WorkJobWorker
 
 if TYPE_CHECKING:
     from .worker import WorkJobHandler
@@ -105,6 +105,7 @@ _IDLE_BACKOFF_MAX_SEC = 2.0
 _IDLE_BACKOFF_EXPONENT_CAP = 8
 _CLAIM_TIMEOUT_COOLDOWN_SEC = 2.0
 _CLAIM_ERROR_COOLDOWN_SEC = 1.0
+_PROCESSING_ERROR_COOLDOWN_SEC = 1.0
 
 
 def idle_backoff_seconds(idle_rounds: int) -> float:
@@ -164,6 +165,22 @@ def log_work_lane_claim_error(kind: str, error: Exception, *, timed_out: bool) -
     log_rate_limited(logger, "warning", f"work_aux_claim_{category}:{kind}", message, *args)
 
 
+def log_work_lane_processing_error(kind: str, error: Exception) -> None:
+    from nonebot import logger
+
+    from pallas.core.foundation.logging import log_rate_limited
+
+    log_rate_limited(
+        logger,
+        "warning",
+        f"work_aux_processing:{kind}",
+        "Work auxiliary processing for kind [{}] failed after claim: [{}]; backing off lane for [{}]s.",
+        kind,
+        error,
+        _PROCESSING_ERROR_COOLDOWN_SEC,
+    )
+
+
 async def run_work_lane_consumer(
     worker: WorkJobWorker,
     *,
@@ -180,42 +197,79 @@ async def run_work_lane_consumer(
     cooldown_due_at = dict.fromkeys(ordered_kinds, 0.0)
     loop = asyncio.get_running_loop()
     cursor = 0
+    capacity = max(1, int(getattr(worker, "batch_size", 1)))
+    tasks: dict[asyncio.Task[bool], tuple[str, int]] = {}
+    poll_generations = dict.fromkeys(ordered_kinds, 0)
+    observed_generations = dict.fromkeys(ordered_kinds, 0)
 
-    while True:
-        now = loop.time()
-        kind, cursor = next_due_work_kind(
-            ordered_kinds,
-            priority_groups,
-            empty_due_at,
-            cooldown_due_at,
-            now=now,
-            cursor=cursor,
-        )
-        if kind is None:
-            next_due = min(max(empty_due_at[item], cooldown_due_at[item]) for item in ordered_kinds)
-            await asyncio.sleep(max(0.0, next_due - now))
-            continue
+    try:
+        while True:
+            now = loop.time()
+            while len(tasks) < capacity:
+                kind, cursor = next_due_work_kind(
+                    ordered_kinds,
+                    priority_groups,
+                    empty_due_at,
+                    cooldown_due_at,
+                    now=now,
+                    cursor=cursor,
+                )
+                if kind is None:
+                    break
+                poll_generations[kind] += 1
+                task = asyncio.create_task(
+                    worker.run_once_for_kind(kind, max_jobs=1),
+                    name=f"work_aux_lane_poll:{kind}",
+                )
+                tasks[task] = kind, poll_generations[kind]
 
-        try:
-            polled = await worker.run_once_for_kind(kind)
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            timed_out = is_work_claim_timeout(exc)
-            cooldown = _CLAIM_TIMEOUT_COOLDOWN_SEC if timed_out else _CLAIM_ERROR_COOLDOWN_SEC
-            cooldown_due_at[kind] = loop.time() + cooldown
-            log_work_lane_claim_error(kind, exc, timed_out=timed_out)
-            continue
+            if not tasks:
+                next_due = min(max(empty_due_at[item], cooldown_due_at[item]) for item in ordered_kinds)
+                await asyncio.sleep(max(0.0, next_due - loop.time()))
+                continue
 
-        cooldown_due_at[kind] = 0.0
-        if polled:
-            empty_rounds[kind] = 0
-            empty_due_at[kind] = 0.0
-            continue
-
-        empty_rounds[kind] += 1
-        delay = idle_backoff_seconds(empty_rounds[kind]) if idle_backoff else _IDLE_BACKOFF_BASE_SEC
-        empty_due_at[kind] = loop.time() + delay
+            timeout = None
+            if len(tasks) < capacity:
+                next_due = min(max(empty_due_at[item], cooldown_due_at[item]) for item in ordered_kinds)
+                timeout = max(0.0, next_due - loop.time())
+            completed_tasks, _ = await asyncio.wait(
+                tasks,
+                timeout=timeout,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            for task in completed_tasks:
+                kind, generation = tasks.pop(task)
+                newest = generation > observed_generations[kind]
+                observed_generations[kind] = max(observed_generations[kind], generation)
+                try:
+                    polled = task.result()
+                except WorkJobClaimError as exc:
+                    error = exc.original
+                    timed_out = is_work_claim_timeout(error)
+                    cooldown = _CLAIM_TIMEOUT_COOLDOWN_SEC if timed_out else _CLAIM_ERROR_COOLDOWN_SEC
+                    cooldown_due_at[kind] = max(cooldown_due_at[kind], loop.time() + cooldown)
+                    log_work_lane_claim_error(kind, error, timed_out=timed_out)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    cooldown_due_at[kind] = max(
+                        cooldown_due_at[kind],
+                        loop.time() + _PROCESSING_ERROR_COOLDOWN_SEC,
+                    )
+                    log_work_lane_processing_error(kind, exc)
+                else:
+                    if newest and polled:
+                        empty_rounds[kind] = 0
+                        empty_due_at[kind] = 0.0
+                    elif newest:
+                        empty_rounds[kind] += 1
+                        delay = idle_backoff_seconds(empty_rounds[kind]) if idle_backoff else _IDLE_BACKOFF_BASE_SEC
+                        empty_due_at[kind] = loop.time() + delay
+    finally:
+        if tasks:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
 
 
 async def run_work_consumer(worker: WorkJobWorker, *, idle_backoff: bool = True) -> None:
