@@ -1,28 +1,59 @@
 # Changelog
 
-## [Unreleased]
+## [4.4.6] - 2026-12-05
+
+### 更新公告
+
+- **方舟资料与 MCP**：
+  - Bot 支持查询 PRTS 资料、原文片段和剧情时间线，并提供独立的只读 MCP 查询服务
+  - PRTS 资料不随安装包附带；首次使用前需由管理员手动下载更新
+  - 可选择开放免密公共只读入口；默认 MCP 服务仍要求专用密钥
+- **消息屏蔽词**：
+  - 当前 Bot 号主可在私聊管理该 Bot 专属的追加屏蔽词，作用于该 Bot 的群聊与私聊，并与全局词、群词叠加
+- **智能对话与后台任务**：
+  - 增强模型空响应及工具调用异常时的恢复能力，并减少语义风格处理对消息响应的阻塞
+  - 修复 PostgreSQL 后台任务积压领取；不同任务类型可独立推进，媒体任务保留独立执行槽
+- **多机协同与升级**：
+  - 隔离入站门控的 Redis 判定，并补充卡顿与过载诊断
+  - 多进程部署升级人物事实存储时，请先停止所有旧 hub/worker，再统一启动新版
+- **协议接入**：
+  - 新部署需自备 OneBot V11 协议端；Pallas 不再公开分发托管管理插件，已安装的本地模块仍保持兼容
+- 捆绑控制台 WebUI v0.9.33
 
 ### Added
 
-- 内建 PRTS 资料搜索、原文片段和时间线查询，与方舟结构化查询共用产品入口，并提供带专用只读密钥、权限范围与限流的 HTTP MCP 服务。
-- 托管 MCP 支持显式 `--public-readonly` 公共只读模式：任意客户端无需密钥即可调用固定 8 个只读工具，默认与自部署仍强制 Bearer 密钥。
-- 消息屏蔽词支持 Bot 级追加：当前 Bot 绑定号主可在私聊用「添加屏蔽词 / 删除屏蔽词 / 查看屏蔽词」管理该 Bot 专属追加词，作用于该 Bot 所有群与私聊，与全局词库、群追加词叠加生效
-
-### Fixed
-
-- PostgreSQL 消息去重改为跨进程仅执行一次，避免 Bot 与工作辅进程启动时重复扫描消息表。
-- 入站门控的 Redis 判定改走专用线程池（默认 6 线程），不再与数据库同步调用抢默认 executor；同时新增事件循环卡顿探测，超过阈值（`PALLAS_LOOP_LAG_WARN_MS`，默认 1s）时由 watchdog 线程记录循环线程的阻塞栈与在途协程。
-- Qwen 的 Chat Completions 请求关闭思考时补齐原生 `enable_thinking` 参数。
-- 语义标注的单条补救再次截断时停止当前任务后续请求，保留已成功结果，减少失败回退消耗。
-- 语义注入观测补计旧版行为策略与 v2 风格块，并明确继续发言指标不等同于语义指导收益。
+* feat(arknights): 将干员、技能、敌人结构化查询与 PRTS 资料搜索、原文片段和时间线查询统一为 Bot 工具，并供独立 HTTP MCP 服务复用
+* feat(arknights): 新增 PRTS 配置 `PRTS_CORPUS_ENABLED`（默认开启）、`PRTS_CORPUS_PACKS`（默认 `official_game,reviewed_wiki,terra_journey,entities,references`）与 `PRTS_CORPUS_INCLUDE_ENDFIELD`（默认关闭）
+* feat(arknights): PRTS 检索配置包括 `PRTS_CORPUS_SEARCH_LIMIT`（默认 5，范围 1–10）、`PRTS_CORPUS_READ_MAX_LINES`（80，1–200）、`PRTS_CORPUS_READ_MAX_CHARS`（12000，1000–20000）及 `PRTS_CORPUS_DOWNLOAD_TIMEOUT_SEC`（120 秒，10–600）
+* feat(arknights): `PRTS_CORPUS_CACHE_MAX_MB` 与 `PRTS_CORPUS_QUERY_MAX_MB` 默认各为 64 MiB，范围 16–256；按原始数据字节计量而非 RSS 保证，修改后需重启 Bot/MCP
+* feat(mcp): MCP 查询使用专用只读密钥、权限范围与限流；托管服务可显式启用 `--public-readonly`，免密访问固定 8 个只读工具，默认服务仍要求 Bearer 密钥
+* feat(mcp): 公共模式不读取本地密钥库、不开放管理或资料同步接口；对外部署须配置 TLS、Host/Origin 边界与反向代理按 IP 限流
+* feat(message_scrub): 当前 Bot 绑定号主可在私聊用「添加屏蔽词 / 删除屏蔽词 / 查看屏蔽词」管理 `bot_config.message_scrub_extra`，作用于该 Bot 所有群与私聊，并与全局词库、群追加词叠加；每 Bot 最多 200 词、每词最多 64 字符，仍受全局屏蔽开关约束
 
 ### Changed
 
-- 联邦 ingress 抢占按命令/闲聊区分 fail-closed 与 fail-open（`PALLAS_FEDERATE_CLAIM_FAIL_OPEN` 可统一覆盖），协调端报错与超时同策略，超时/报错结论按签名缓存以免重复消息各自重试；保留 3s 默认 claim 超时，进程内胜出缓存 TTL 由 8s 提到 30s。后台任务领取改为共用 4s 总预算，逐段按剩余时间重设 `statement_timeout`。
-- 方舟剧情/档案检索改为有界执行：metadata 先过滤、按分片单次校验并保留旧排序前 K 条，索引长期缓存仅保留 raw bytes，支持官方快照的完整剧情与档案检索。
-- 历史 `prts_corpus` 本地插件由内建查询接管，语料更新改用 `pallas mcp corpus update` 显式执行，保留原数据目录，不再启动旧插件的自动下载任务。
-- 协议端托管管理插件暂停公开分发，保留已安装本地模块兼容。
-- 文档改为指导用户自备 OneBot V11 协议端接入，并给出 SnowLuma、NapCat 官方来源。
+* fix(ingress): 联邦 claim 运行超时默认 3 秒（`PALLAS_FEDERATE_REDIS_CLAIM_TIMEOUT_SEC`）；协调端错误默认命令 fail-closed、闲聊 fail-open，`PALLAS_FEDERATE_CLAIM_FAIL_OPEN` 可统一覆盖；超时与错误结论按消息签名缓存，胜出缓存 TTL 默认从 8 秒提高到 30 秒（`PALLAS_FEDERATE_WIN_CACHE_SEC`）
+* fix(work_jobs): PostgreSQL 后台任务领取共用默认 4 秒总预算，可用 `PALLAS_WORK_CLAIM_STATEMENT_TIMEOUT_MS` 调整；逐段按剩余时间设置 `statement_timeout`
+* fix(arknights): 方舟剧情与档案检索改为有界执行，先按 metadata 过滤、每个分片单次校验并保留原排序前列结果，索引长期缓存仅保留 raw bytes，支持官方快照的完整剧情与档案检索
+* fix(arknights): 内建查询接管历史 `prts_corpus` 本地插件；资料改由 `pallas mcp corpus update` 显式下载更新，保留原数据目录且不再运行旧插件自动下载任务
+* docs(protocol): 新部署需自备 OneBot V11 协议端；托管管理插件暂停公开分发，已安装本地模块仍保持兼容；接入文档列出 SnowLuma、NapCat 官方来源
+* perf(config): 配置版本检查减少重复磁盘查询
+* fix(work_jobs): 为媒体任务保留独立执行槽，避免普通任务占满媒体任务的执行能力
+* fix(work_jobs): PostgreSQL work aux 按本地任务类型轮询；有空闲执行槽时可并行领取其他类型任务，领取或处理异常仅冷却对应类型，完成操作继续校验租约
+* chore(openapi): 控制台文件上传契约补充二进制格式标记
+
+### Fixed
+
+* fix(db): PostgreSQL 消息去重跨进程仅执行一次，避免 Bot 与工作辅进程启动时重复扫描消息表
+* fix(ingress): 门控 Redis 判定移入独立有界线程池，避免与数据库和文件同步调用争抢默认 executor；线程池有 6 个 worker、12 个排队槽和 64 个等待准入名额，准入等待上限为 250ms
+* fix(ingress): 新增事件循环卡顿探测，由 watchdog 线程记录循环线程阻塞栈与在途协程；`PALLAS_LOOP_LAG_WARN_MS` 默认 1000ms、最小 200ms，`PALLAS_GATE_QUEUE_WARN_MS` 默认 1000ms、最小 100ms，后者可在控制台调整且仅影响诊断日志
+* fix(llm): Qwen Chat Completions 关闭思考时补齐原生 `enable_thinking` 参数
+* fix(llm): 语义标注单条补救再次截断时停止当前任务后续请求，保留已成功结果，减少失败回退消耗
+* fix(llm): 语义注入观测补计旧版行为策略与 v2 风格块，并明确继续发言指标不等同于语义指导收益
+* fix(memory): 人物事实存储使用跨进程文件锁与原子替换；损坏或结构无效时拒绝覆盖原文件，并合并批量事实投影
+* fix(runtime): 将人物事实、语义风格和表情习惯相关文件读写移出事件循环
+* fix(llm): 模型返回空响应时在当前轮次预算内最多重试一次，并兼容旧式 `function_call` 响应
+* fix(logging): 关闭文件日志异常诊断，避免异常局部变量泄露到日志
 
 ## [4.4.5] - 2026-10-23
 
