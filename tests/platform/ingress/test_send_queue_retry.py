@@ -106,6 +106,7 @@ async def test_network_error_is_retried_then_succeeds(monkeypatch: pytest.Monkey
     from nonebot.adapters.onebot.v11 import NetworkError
 
     calls = {"count": 0}
+    observed: list[int] = []
 
     async def flaky_original(adapter, bot, api, **data):
         calls["count"] += 1
@@ -119,14 +120,23 @@ async def test_network_error_is_retried_then_succeeds(monkeypatch: pytest.Monkey
     monkeypatch.setattr(send_queue, "send_queue_min_interval_sec", lambda: 0.0)
     await send_queue.start_send_queue_workers()
 
-    result = await send_queue.enqueue_call_api(MagicMock(), MagicMock(self_id="123"), "send_group_msg", message="hi")
+    try:
+        with send_queue.capture_send_queue_wait(observed.append):
+            result = await send_queue.enqueue_call_api(
+                MagicMock(),
+                MagicMock(self_id="123"),
+                "send_group_msg",
+                message="hi",
+            )
 
-    assert result == {"message_id": 1}
-    assert calls["count"] == 2
-    status = send_queue.send_queue_status()
-    assert status["retries"] == 1
-    assert status["sent"] == 1
-    await send_queue.stop_send_queue_workers()
+        assert result == {"message_id": 1}
+        assert calls["count"] == 2
+        assert len(observed) == 1
+        status = send_queue.send_queue_status()
+        assert status["retries"] == 1
+        assert status["sent"] == 1
+    finally:
+        await send_queue.stop_send_queue_workers()
 
 
 @pytest.mark.asyncio

@@ -49,6 +49,108 @@ async def test_enqueue_executes_via_original_call_api(monkeypatch: pytest.Monkey
 
 
 @pytest.mark.asyncio
+async def test_queue_wait_observer_is_captured_for_prestarted_worker(monkeypatch: pytest.MonkeyPatch) -> None:
+    events: list[str] = []
+
+    async def original(*_args, **_kwargs):
+        events.append("send")
+        return "ok"
+
+    monkeypatch.setattr(send_queue, "_ORIGINAL_CALL_API", original)
+    monkeypatch.setattr(send_queue, "send_queue_min_interval_sec", lambda: 0.0)
+    await send_queue.start_send_queue_workers()
+
+    def observe(_wait_ms: int) -> None:
+        events.append("observed")
+
+    try:
+        with send_queue.capture_send_queue_wait(observe):
+            result = await send_queue.enqueue_call_api(MagicMock(), MagicMock(), "send_group_msg")
+
+        assert result == "ok"
+        assert events == ["observed", "send"]
+    finally:
+        await send_queue.stop_send_queue_workers()
+
+
+@pytest.mark.asyncio
+async def test_queue_wait_observer_includes_capacity_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    first_started = asyncio.Event()
+    release_first = asyncio.Event()
+    waits: list[int] = []
+
+    async def original(_adapter, _bot, _api, *, number: int):
+        if number == 1:
+            first_started.set()
+            await release_first.wait()
+        return number
+
+    monkeypatch.setattr(send_queue, "_ORIGINAL_CALL_API", original)
+    monkeypatch.setattr(send_queue, "send_queue_worker_count", lambda: 1)
+    monkeypatch.setattr(send_queue, "send_queue_max_depth", lambda: 1)
+    monkeypatch.setattr(send_queue, "send_queue_enqueue_timeout_sec", lambda: 1.0)
+    monkeypatch.setattr(send_queue, "send_queue_min_interval_sec", lambda: 0.0)
+    await send_queue.start_send_queue_workers()
+    first = asyncio.create_task(send_queue.enqueue_call_api(MagicMock(), MagicMock(), "send_group_msg", number=1))
+
+    async def enqueue_observed() -> int:
+        with send_queue.capture_send_queue_wait(waits.append):
+            return await send_queue.enqueue_call_api(MagicMock(), MagicMock(), "send_group_msg", number=2)
+
+    second = None
+    try:
+        await first_started.wait()
+        second = asyncio.create_task(enqueue_observed())
+        await asyncio.sleep(0.05)
+        assert not second.done()
+        release_first.set()
+        assert await first == 1
+        assert await second == 2
+    finally:
+        release_first.set()
+        await send_queue.stop_send_queue_workers()
+        await asyncio.gather(first, *([second] if second is not None else []), return_exceptions=True)
+
+    assert len(waits) == 1
+    assert waits[0] >= 30
+
+
+@pytest.mark.asyncio
+async def test_queue_wait_observer_failure_does_not_affect_send(monkeypatch: pytest.MonkeyPatch) -> None:
+    original = AsyncMock(return_value="ok")
+    monkeypatch.setattr(send_queue, "_ORIGINAL_CALL_API", original)
+    monkeypatch.setattr(send_queue, "send_queue_min_interval_sec", lambda: 0.0)
+    await send_queue.start_send_queue_workers()
+
+    def broken_observer(_wait_ms: int) -> None:
+        raise RuntimeError("observer failed")
+
+    try:
+        with send_queue.capture_send_queue_wait(broken_observer):
+            result = await send_queue.enqueue_call_api(MagicMock(), MagicMock(), "send_group_msg")
+
+        assert result == "ok"
+        original.assert_awaited_once()
+    finally:
+        await send_queue.stop_send_queue_workers()
+
+
+@pytest.mark.asyncio
+async def test_direct_api_call_does_not_report_queue_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    original = AsyncMock(return_value="ok")
+    observed: list[int] = []
+    monkeypatch.setattr(send_queue, "_ORIGINAL_CALL_API", original)
+    monkeypatch.setattr(send_queue, "send_queue_enabled", lambda: False)
+
+    with send_queue.capture_send_queue_wait(observed.append):
+        result = await send_queue.patched_call_api(MagicMock(), MagicMock(), "send_group_msg")
+
+    assert result == "ok"
+    assert observed == []
+    original.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_cancelled_queued_send_is_not_executed_later(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[int] = []
     first_started = asyncio.Event()
@@ -94,6 +196,95 @@ async def test_cancelled_queued_send_is_not_executed_later(monkeypatch: pytest.M
         release_first.set()
         await send_queue.stop_send_queue_workers()
         await asyncio.gather(first, second, *([third] if third is not None else []), return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_cancelled_queued_send_before_worker_start_keeps_wait_unknown(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[int] = []
+    observed: list[int] = []
+    first_started = asyncio.Event()
+    release_first = asyncio.Event()
+
+    async def original(_adapter, _bot, _api, *, number: int):
+        calls.append(number)
+        if number == 1:
+            first_started.set()
+            await release_first.wait()
+        return number
+
+    monkeypatch.setattr(send_queue, "_ORIGINAL_CALL_API", original)
+    monkeypatch.setattr(send_queue, "send_queue_worker_count", lambda: 1)
+    monkeypatch.setattr(send_queue, "send_queue_max_depth", lambda: 2)
+    monkeypatch.setattr(send_queue, "send_queue_min_interval_sec", lambda: 0.0)
+    await send_queue.start_send_queue_workers()
+    first = asyncio.create_task(send_queue.enqueue_call_api(MagicMock(), MagicMock(), "send_group_msg", number=1))
+
+    async def enqueue_observed() -> int:
+        with send_queue.capture_send_queue_wait(observed.append):
+            return await send_queue.enqueue_call_api(MagicMock(), MagicMock(), "send_group_msg", number=2)
+
+    second = None
+    try:
+        await first_started.wait()
+        second = asyncio.create_task(enqueue_observed())
+        for _ in range(20):
+            if send_queue._STATS["enqueued"] == 2:
+                break
+            await asyncio.sleep(0)
+        assert send_queue._STATS["depth"] == 2
+        second.cancel()
+        await asyncio.gather(second, return_exceptions=True)
+        release_first.set()
+        assert await first == 1
+        queue = send_queue._QUEUE
+        assert queue is not None
+        await asyncio.wait_for(queue.join(), timeout=0.2)
+        assert calls == [1]
+        assert observed == []
+    finally:
+        release_first.set()
+        await send_queue.stop_send_queue_workers()
+        await asyncio.gather(first, *([second] if second is not None else []), return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_cancelled_capacity_waiter_does_not_report_queue_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    started = asyncio.Event()
+    release = asyncio.Event()
+    observed: list[int] = []
+
+    async def blocked_original(*_args, **_kwargs):
+        started.set()
+        await release.wait()
+        return "ok"
+
+    monkeypatch.setattr(send_queue, "_ORIGINAL_CALL_API", blocked_original)
+    monkeypatch.setattr(send_queue, "send_queue_max_depth", lambda: 1)
+    monkeypatch.setattr(send_queue, "send_queue_enqueue_timeout_sec", lambda: 1.0)
+    monkeypatch.setattr(send_queue, "send_queue_min_interval_sec", lambda: 0.0)
+    await send_queue.start_send_queue_workers()
+    first = asyncio.create_task(send_queue.enqueue_call_api(MagicMock(), MagicMock(), "send_group_msg"))
+
+    async def enqueue_observed() -> str:
+        with send_queue.capture_send_queue_wait(observed.append):
+            return await send_queue.enqueue_call_api(MagicMock(), MagicMock(), "send_group_msg")
+
+    waiting = None
+    try:
+        await started.wait()
+        waiting = asyncio.create_task(enqueue_observed())
+        await asyncio.sleep(0.01)
+        assert not waiting.done()
+        waiting.cancel()
+        await asyncio.gather(waiting, return_exceptions=True)
+        release.set()
+        assert await first == "ok"
+    finally:
+        release.set()
+        await send_queue.stop_send_queue_workers()
+        await asyncio.gather(first, *([waiting] if waiting is not None else []), return_exceptions=True)
+
+    assert observed == []
 
 
 @pytest.mark.asyncio

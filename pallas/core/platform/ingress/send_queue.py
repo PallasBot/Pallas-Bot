@@ -4,6 +4,8 @@ import asyncio
 import contextvars
 import re
 import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 
@@ -17,6 +19,11 @@ from pallas.core.platform.ingress.dispatch_runtime_config import get_ingress_dis
 _ORIGINAL_CALL_API = None
 _PATCHED = False
 _BYPASS = contextvars.ContextVar("_ingress_send_queue_bypass", default=False)
+SendQueueWaitObserver = Callable[[int], None]
+_QUEUE_WAIT_OBSERVER: contextvars.ContextVar[SendQueueWaitObserver | None] = contextvars.ContextVar(
+    "_ingress_send_queue_wait_observer",
+    default=None,
+)
 
 _QUEUE: asyncio.PriorityQueue[tuple[int, int, SendQueueItem]] | None = None
 _WORKERS: list[asyncio.Task[None]] = []
@@ -78,6 +85,9 @@ class SendQueueItem:
     generation: int = 0
     completed: bool = False
     retry_task: asyncio.Task[None] | None = None
+    queue_wait_observer: SendQueueWaitObserver | None = None
+    queue_call_started_at: float | None = None
+    queue_wait_observed: bool = False
 
 
 def send_queue_enabled() -> bool:
@@ -148,6 +158,15 @@ def api_send_priority(api: str) -> int:
 
 def should_queue_api(api: str) -> bool:
     return api in _QUEUED_APIS
+
+
+@contextmanager
+def capture_send_queue_wait(observer: SendQueueWaitObserver) -> Iterator[None]:
+    token = _QUEUE_WAIT_OBSERVER.set(observer)
+    try:
+        yield
+    finally:
+        _QUEUE_WAIT_OBSERVER.reset(token)
 
 
 def is_droppable_api(api: str) -> bool:
@@ -457,6 +476,14 @@ async def _execute_queue_item(item: SendQueueItem) -> None:
     if item.future.cancelled():
         _finish_queue_item(item)
         return
+    if not item.queue_wait_observed:
+        item.queue_wait_observed = True
+        if item.queue_wait_observer is not None and item.queue_call_started_at is not None:
+            try:
+                wait_ms = max(0, int((time.monotonic() - item.queue_call_started_at) * 1000))
+                item.queue_wait_observer(wait_ms)
+            except Exception:
+                pass
     if item.generation != _GENERATION or _STOPPING:
         _finish_queue_item(item, error=RuntimeError("send_queue stopped before send"))
         return
@@ -549,6 +576,8 @@ async def _send_queue_worker(_worker_id: int) -> None:
 
 async def enqueue_call_api(adapter: Any, bot: Any, api: str, **data: Any) -> Any:
     global _SEQ
+    queue_wait_observer = _QUEUE_WAIT_OBSERVER.get()
+    queue_call_started_at = time.monotonic() if queue_wait_observer is not None else None
     queue = _QUEUE
     changed = _CAPACITY_CHANGED
     generation = _GENERATION
@@ -603,7 +632,16 @@ async def enqueue_call_api(adapter: Any, bot: Any, api: str, **data: Any) -> Any
 
     loop = asyncio.get_running_loop()
     future: asyncio.Future[Any] = loop.create_future()
-    item = SendQueueItem(adapter, bot, api, dict(data), future, generation=generation)
+    item = SendQueueItem(
+        adapter,
+        bot,
+        api,
+        dict(data),
+        future,
+        generation=generation,
+        queue_wait_observer=queue_wait_observer,
+        queue_call_started_at=queue_call_started_at,
+    )
     future.add_done_callback(lambda _future: _cancel_item_retry_if_cancelled(item))
     _SEQ += 1
     _ACTIVE_ITEMS.add(item)

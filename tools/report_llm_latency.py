@@ -54,6 +54,15 @@ def summarize_latency_events(
     provider = [value for row in providers if (value := _number(row.get("latency_ms"))) is not None]
     first_reply = [value for row in deliveries if (value := _number(row.get("first_reply_latency_ms"))) is not None]
     delivery = [value for row in deliveries if (value := _number(row.get("delivery_latency_ms"))) is not None]
+    send_queue_wait_basis = (
+        "each observed first-text-bubble queue call for an LLM delivery, from entry to first worker processing; "
+        "includes capacity wait, excludes rate-limit wait, network send, and retry backoff; delivery events missing "
+        "this field (including non-LLM, direct, unmeasured, legacy, enqueue timeout/drop, or cancelled before worker "
+        "start) are unknown and excluded; mixed sources cannot be distinguished, and absent delivery events cannot "
+        "be counted"
+    )
+    send_queue_wait = _event_metric(deliveries, "send_queue_wait_ms", basis=send_queue_wait_basis)
+    send_queue_wait["status"] = "observed" if send_queue_wait["sample_count"] else "unknown"
     valid_statuses = {"sent", "partial", "failed", "silent"}
     statuses: Counter[str] = Counter()
     status_events: dict[str, list[dict]] = {}
@@ -74,14 +83,7 @@ def summarize_latency_events(
                 provider,
                 basis="each provider attempt; retries count separately",
             ),
-            "send_queue_wait_ms": {
-                "unit": "ms",
-                "status": "unknown",
-                "basis": "not instrumented per LLM send",
-                "sample_count": 0,
-                "p50_ms": None,
-                "p95_ms": None,
-            },
+            "send_queue_wait_ms": send_queue_wait,
             "first_effective_reply_ms": _metric(
                 first_reply,
                 basis="task registration to first successfully sent text bubble; progress bubbles excluded",
@@ -106,6 +108,11 @@ def summarize_latency_events(
                     rows,
                     "delivery_latency_ms",
                     basis="delivery entry through the final text-bubble send attempt",
+                ),
+                "send_queue_wait_ms": _event_metric(
+                    rows,
+                    "send_queue_wait_ms",
+                    basis=send_queue_wait_basis,
                 ),
             }
             for status, rows in sorted(status_events.items())

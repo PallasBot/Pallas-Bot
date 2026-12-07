@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -123,6 +124,147 @@ async def test_delivery_emits_status_for_complete_and_partial_bubbles(
     assert delivery["total_bubble_count"] == 3
     assert delivery["sent_message_id_hashes"]
     assert all("第一条" not in str(event) for event in events)
+
+
+@pytest.mark.asyncio
+async def test_delivery_records_queue_wait_for_only_first_text_bubble(monkeypatch: pytest.MonkeyPatch) -> None:
+    from pallas.core.platform.ingress import send_queue
+
+    events: list[dict[str, object]] = []
+    sent: list[str] = []
+    observer_count = 0
+    monkeypatch.setattr(llm_delivery, "record_turn_event", _capture_events(events))
+    monkeypatch.setattr(llm_delivery, "should_append_llm_session", lambda _task: False)
+    monkeypatch.setattr(llm_delivery, "get_llm_config", lambda: LlmConfig(llm_reply_postprocess_enabled=False))
+
+    @contextmanager
+    def capture_wait(observer):
+        nonlocal observer_count
+        observer_count += 1
+        observer(37)
+        yield
+
+    monkeypatch.setattr(send_queue, "capture_send_queue_wait", capture_wait, raising=False)
+
+    async def fake_send(_bot, _group_id, text, **_kwargs):
+        sent.append(str(text))
+        return SimpleNamespace(message_id=len(sent), delivered=True)
+
+    monkeypatch.setattr(
+        "pallas.core.platform.ai_callback.delivery.send_group_message_with_receipt",
+        fake_send,
+    )
+
+    result = await llm_delivery.deliver_llm_callback_success(
+        "request-first-bubble-wait",
+        _task(),
+        bot=SimpleNamespace(self_id="99"),
+        group_id=42,
+        bot_id=99,
+        bot_id_str="99",
+        text='{"reply_segments":["第一条","第二条","第三条"]}',
+        parsed_agent_trace=None,
+        history_summary=None,
+        history_keep_messages=None,
+        sleeper=lambda _delay: None,
+    )
+
+    delivery = next(event for event in events if event["stage"] == "delivery")
+    assert result.status == "sent"
+    assert sent == ["第一条", "第二条", "第三条"]
+    assert observer_count == 1
+    assert delivery["send_queue_wait_ms"] == 37
+    assert all("request-first-bubble-wait" not in str(event) for event in events)
+    assert all("第一条" not in str(event) for event in events)
+
+
+@pytest.mark.asyncio
+async def test_delivery_keeps_queue_wait_unknown_when_not_measured(monkeypatch: pytest.MonkeyPatch) -> None:
+    from pallas.core.platform.ingress import send_queue
+
+    events: list[dict[str, object]] = []
+    monkeypatch.setattr(llm_delivery, "record_turn_event", _capture_events(events))
+    monkeypatch.setattr(llm_delivery, "should_append_llm_session", lambda _task: False)
+    monkeypatch.setattr(llm_delivery, "get_llm_config", lambda: LlmConfig(llm_reply_postprocess_enabled=False))
+
+    @contextmanager
+    def capture_wait_without_observation(_observer):
+        yield
+
+    monkeypatch.setattr(
+        send_queue,
+        "capture_send_queue_wait",
+        capture_wait_without_observation,
+        raising=False,
+    )
+
+    async def failed_send(*_args, **_kwargs):
+        return SimpleNamespace(message_id=None, delivered=False)
+
+    monkeypatch.setattr(
+        "pallas.core.platform.ai_callback.delivery.send_group_message_with_receipt",
+        failed_send,
+    )
+
+    result = await llm_delivery.deliver_llm_callback_success(
+        "request-unmeasured-wait",
+        _task(),
+        bot=SimpleNamespace(self_id="99"),
+        group_id=42,
+        bot_id=99,
+        bot_id_str="99",
+        text="一条回复",
+        parsed_agent_trace=None,
+        history_summary=None,
+        history_keep_messages=None,
+    )
+
+    delivery = next(event for event in events if event["stage"] == "delivery")
+    assert result.status == "failed"
+    assert "send_queue_wait_ms" not in delivery
+
+
+@pytest.mark.asyncio
+async def test_delivery_retains_queue_wait_when_first_send_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    from pallas.core.platform.ingress import send_queue
+
+    events: list[dict[str, object]] = []
+    monkeypatch.setattr(llm_delivery, "record_turn_event", _capture_events(events))
+    monkeypatch.setattr(llm_delivery, "should_append_llm_session", lambda _task: False)
+    monkeypatch.setattr(llm_delivery, "get_llm_config", lambda: LlmConfig(llm_reply_postprocess_enabled=False))
+
+    @contextmanager
+    def capture_wait(observer):
+        observer(19)
+        yield
+
+    monkeypatch.setattr(send_queue, "capture_send_queue_wait", capture_wait, raising=False)
+
+    async def failed_send(*_args, **_kwargs):
+        return SimpleNamespace(message_id=None, delivered=False)
+
+    monkeypatch.setattr(
+        "pallas.core.platform.ai_callback.delivery.send_group_message_with_receipt",
+        failed_send,
+    )
+
+    result = await llm_delivery.deliver_llm_callback_success(
+        "request-failed-send-wait",
+        _task(),
+        bot=SimpleNamespace(self_id="99"),
+        group_id=42,
+        bot_id=99,
+        bot_id_str="99",
+        text="一条回复",
+        parsed_agent_trace=None,
+        history_summary=None,
+        history_keep_messages=None,
+    )
+
+    delivery = next(event for event in events if event["stage"] == "delivery")
+    assert result.status == "failed"
+    assert delivery["delivery_status"] == "failed"
+    assert delivery["send_queue_wait_ms"] == 19
 
 
 @pytest.mark.asyncio

@@ -39,6 +39,7 @@ def test_build_event_does_not_accept_arbitrary_payload_fields() -> None:
         text="???",
         context_assembly_ms=18,
         delivery_latency_ms=30,
+        send_queue_wait_ms=11,
         extra={"prompt": "must not persist"},
     )
     assert "prompt" not in event
@@ -46,6 +47,7 @@ def test_build_event_does_not_accept_arbitrary_payload_fields() -> None:
     assert event["shape"]["punctuation_only"] is True
     assert event["context_assembly_ms"] == 18
     assert event["delivery_latency_ms"] == 30
+    assert event["send_queue_wait_ms"] == 11
 
 
 def test_writer_emits_one_privacy_safe_json_line(tmp_path) -> None:
@@ -58,6 +60,7 @@ def test_writer_emits_one_privacy_safe_json_line(tmp_path) -> None:
             text="今天好闲",
             message_id="message-1",
             scope={"bot": "bot-1", "group": "group-1", "user": "user-1"},
+            send_queue_wait_ms=13,
             hash_key=b"test-key",
         )
     )
@@ -68,8 +71,12 @@ def test_writer_emits_one_privacy_safe_json_line(tmp_path) -> None:
     assert row["turn_id"] == "turn-1"
     assert row["shape"]["text_len"] == 4
     assert row["message_id_hash"]
+    assert row["send_queue_wait_ms"] == 13
     assert "今天好闲" not in files[0].read_text(encoding="utf-8")
     assert "message-1" not in files[0].read_text(encoding="utf-8")
+    assert "bot-1" not in files[0].read_text(encoding="utf-8")
+    assert "group-1" not in files[0].read_text(encoding="utf-8")
+    assert "user-1" not in files[0].read_text(encoding="utf-8")
 
 
 def test_writer_failure_is_contained(tmp_path, monkeypatch) -> None:
@@ -199,6 +206,7 @@ def test_offline_latency_report_keeps_missing_fields_unknown() -> None:
                 "delivery_status": "partial",
                 "first_reply_latency_ms": 40,
                 "delivery_latency_ms": 8,
+                "send_queue_wait_ms": 6,
             },
             {"stage": "delivery", "decision": "silent", "delivery_status": "silent"},
             {"stage": "delivery", "decision": "failed", "delivery_status": "failed", "delivery_latency_ms": 15},
@@ -215,8 +223,12 @@ def test_offline_latency_report_keeps_missing_fields_unknown() -> None:
     assert report["metrics"]["first_effective_reply_ms"]["sample_count"] == 1
     assert report["metrics"]["first_effective_reply_ms"]["unknown_count"] == 3
     assert report["metrics"]["delivery_ms"]["p50_ms"] == 8
-    assert report["metrics"]["send_queue_wait_ms"]["status"] == "unknown"
+    assert report["metrics"]["send_queue_wait_ms"]["sample_count"] == 1
+    assert report["metrics"]["send_queue_wait_ms"]["unknown_count"] == 3
+    assert report["metrics"]["send_queue_wait_ms"]["p50_ms"] == 6
+    assert "capacity" in report["metrics"]["send_queue_wait_ms"]["basis"]
     assert report["delivery_metrics_by_status"]["partial"]["first_effective_reply_ms"]["sample_count"] == 1
+    assert report["delivery_metrics_by_status"]["partial"]["send_queue_wait_ms"]["p50_ms"] == 6
     assert report["delivery_metrics_by_status"]["silent"]["first_effective_reply_ms"]["unknown_count"] == 1
     assert report["delivery_metrics_by_status"]["failed"]["delivery_ms"]["p50_ms"] == 15
     assert report["delivery_metrics_by_status"]["sent"]["delivery_ms"]["unknown_count"] == 1
@@ -242,4 +254,8 @@ def test_latency_report_cli_skips_bad_jsonl_and_never_emits_body(tmp_path, monke
     report = json.loads(output)
     assert report["metrics"]["first_effective_reply_ms"]["p50_ms"] == 17
     assert report["metrics"]["first_effective_reply_ms"]["unknown_count"] == 0
+    assert report["metrics"]["send_queue_wait_ms"]["sample_count"] == 0
+    assert report["metrics"]["send_queue_wait_ms"]["unknown_count"] == 1
+    assert report["metrics"]["send_queue_wait_ms"]["p50_ms"] is None
+    assert "missing" in report["metrics"]["send_queue_wait_ms"]["basis"]
     assert "private body" not in output

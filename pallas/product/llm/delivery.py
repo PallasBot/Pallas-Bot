@@ -733,6 +733,12 @@ async def deliver_llm_callback_success(
     sent_indexes: list[int] = []
     sent_message_ids: list[object] = []
     first_reply_latency_ms: int | None = None
+    send_queue_wait_ms: int | None = None
+
+    def capture_first_send_queue_wait(wait_ms: int) -> None:
+        nonlocal send_queue_wait_ms
+        send_queue_wait_ms = wait_ms
+
     gate_skip_reason = ""
     if delivery_segments and group_id and bot is not None:
         logger.info(
@@ -762,7 +768,12 @@ async def deliver_llm_callback_success(
             ownership = suppress_outgoing_sticker_followup() if structured_sticker_requested else nullcontext()
             llm_origin = task_type in LEGACY_LLM_CHAT_TASK_TYPES
             origin = llm_sticker_followup_origin() if llm_origin else nullcontext()
-            with ownership, origin:
+            queue_wait_observation = nullcontext()
+            if index == 0 and llm_origin:
+                from pallas.core.platform.ingress.send_queue import capture_send_queue_wait
+
+                queue_wait_observation = capture_send_queue_wait(capture_first_send_queue_wait)
+            with ownership, origin, queue_wait_observation:
                 receipt = await send_group_message_with_receipt(
                     bot,
                     group_id,
@@ -844,6 +855,7 @@ async def deliver_llm_callback_success(
         sent_message_ids=sent_message_ids,
         first_reply_latency_ms=first_reply_latency_ms,
         delivery_latency_ms=max(0, int((time.monotonic() - delivery_started_at) * 1000)),
+        send_queue_wait_ms=send_queue_wait_ms,
     )
     if text_delivered and should_append_llm_session(task) and learned_reply_text:
         try:

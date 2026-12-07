@@ -57,9 +57,9 @@ LLM 回调的文本发送会用异步上下文标记来源，供 `BaseBot.on_cal
 
 LLM turn telemetry 从消息进入 `llm_chat` handler 后开始，以随机 `turn_id` 关联 `ingress`、speak perception、reply gate、necessity、submit、Provider、output 和 delivery 各阶段。Provider 保持空可用输出校验，并仅按协议结构把失败归为固定类别；拒绝、纯思考、截断、失败、无输出及未知原因不会把上游正文写入事件或作为 Bot 答复。首期不覆盖完全未匹配 `llm_chat` rule 的入站消息，也不改变任何门控、生成或投递决策。
 
-事件写入独立的 `data/pb_webui/llm_telemetry/` JSONL 文件，并由按日 report 聚合。事件只保留固定 allowlist、文本形态与长度分桶，以及运行时 HMAC hash；不写入用户消息、Bot 回复、prompt、异常正文或原始 Bot/群/用户/消息 ID。`turn_id` 会随异步 TaskManager metadata 贯穿到 Provider 和 callback delivery。数值延迟分别表示上下文装配、每次 Provider 请求、任务登记至首条成功发送的文本气泡（不含进度泡）及投递入口至最后一次文本气泡发送尝试；发送队列等待目前无法按 LLM 请求拆分，保持未知。旧事件缺少新字段时不回填为 0。
+事件写入独立的 `data/pb_webui/llm_telemetry/` JSONL 文件，并由按日 report 聚合。事件只保留固定 allowlist、文本形态与长度分桶，以及运行时 HMAC hash；不写入用户消息、Bot 回复、prompt、异常正文或原始 Bot/群/用户/消息 ID。`turn_id` 会随异步 TaskManager metadata 贯穿到 Provider 和 callback delivery。数值延迟分别表示上下文装配、每次 Provider 请求、任务登记至首条成功发送的文本气泡（不含进度泡）、投递入口至最后一次文本气泡发送尝试，以及首条文本气泡的队列等待。队列等待从 queue-call 入场计至首次 worker 开始处理，包含容量等待，不含限速等待、网络发送与重试退避；仅在 observer 实际收到首次 worker 回调时记录。直发、未测量、队列超时 / 丢弃、首个 worker 前取消和旧事件缺少该字段时均保持未知，按已存在的 delivery event 计为 unknown 并排除出 P50/P95；report 无法推断未写入 telemetry 的 delivery event，也无法区分混合的新旧进程、直发来源及非 LLM delivery。
 
-可用 `uv run python tools/report_llm_latency.py --day YYYY-MM-DD` 只读汇总 JSONL 的样本数与 P50/P95；Provider 以每次请求尝试计数（重试单独计样），其他已接线指标以事件计数。脚本不调用或覆写线上按日报告。
+可用 `uv run python tools/report_llm_latency.py --day YYYY-MM-DD` 只读汇总 JSONL 的样本数与 P50/P95；Provider 以每次请求尝试计数（重试单独计样），其他已接线指标以事件计数。队列等待每个 LLM delivery event 至多一个样本，只对应首泡；报告按所有已记录 delivery event 计 unknown_count，因此还包括非 LLM delivery、缺字段的旧事件及直发 / 未测量 / 队列超时或丢弃事件，不表示发送失败。脚本不调用或覆写线上按日报告。
 
 Telemetry 是 best-effort 的旁路观测：写 key、序列化、目录或文件失败时只记录限频运维日志，不阻断聊天。完整 prompt 和消息内容仍属于独立的 runtime snapshot/trace 调试路径，不能把两类数据混为同一份报告。
 
