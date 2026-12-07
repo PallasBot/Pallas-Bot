@@ -8,13 +8,16 @@ import logging
 import os
 import stat
 import tomllib
+from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 
 from nonebot.log import logger
 
 if TYPE_CHECKING:
+    from collections.abc import Generator
     from pathlib import Path
 
+from pallas.core.foundation.fs_lock import atomic_write_text, interprocess_file_lock
 from pallas.core.foundation.paths import PROJECT_ROOT as _REPO_ROOT
 
 _log = logging.getLogger(__name__)
@@ -122,6 +125,15 @@ def read_bootstrap_load_bundled_extra_plugins() -> bool:
 
 def repo_webui_settings_path() -> Path:
     return _REPO_ROOT / "data" / "pallas_config" / "webui.json"
+
+
+@contextmanager
+def repo_webui_settings_lock(path: Path | None = None) -> Generator[None, None, None]:
+    """保护对 ``webui.json`` 的完整读改写事务。"""
+    settings_path = path or repo_webui_settings_path()
+    lock_path = settings_path.with_suffix(settings_path.suffix + ".lock")
+    with interprocess_file_lock(lock_path):
+        yield
 
 
 def repo_env_path() -> Path:
@@ -425,10 +437,7 @@ def apply_repo_settings_to_environ() -> None:
 
 
 def _atomic_write_text(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(text, encoding="utf-8")
-    tmp.replace(path)
+    atomic_write_text(path, text)
 
 
 def _load_webui_json_document() -> dict[str, Any]:
@@ -447,45 +456,53 @@ def _load_webui_json_document() -> dict[str, Any]:
     return data
 
 
-def upsert_repo_settings_items(items: dict[str, str]) -> None:
-    """WebUI / 插件配置保存：写入统一 ``data/pallas_config/webui.json``。"""
+def _upsert_repo_settings_items(
+    items: dict[str, str],
+    *,
+    only_if_missing: tuple[str, ...] = (),
+) -> bool:
     from .ai_service_env import is_misplaced_ai_env_key
-    from .webui_export_toml import export_webui_inspection_toml, rebuild_webui_json_sections
+    from .webui_export_toml import _export_webui_inspection_toml_locked, rebuild_webui_json_sections
 
     keys = sorted(
         (k or "").strip().upper()
         for k in items
         if (k or "").strip() and not is_misplaced_ai_env_key((k or "").strip().upper())
     )
-    logger.info("配置落盘，keys [{}]（值已省略）", ",".join(keys))
-    doc = _load_webui_json_document()
-    env = doc.setdefault("env", {})
-    if not isinstance(env, dict):
-        env = {}
-        doc["env"] = env
-    for k, v in items.items():
-        key = (k or "").strip().upper()
-        if not key:
-            continue
-        if is_misplaced_ai_env_key(key):
-            continue
-        env[key] = v
-    doc["sections"] = rebuild_webui_json_sections(env)
-    try:
-        _atomic_write_text(
-            repo_webui_settings_path(),
-            json.dumps(doc, ensure_ascii=False, indent=2) + "\n",
-        )
-        export_webui_inspection_toml(env, doc["sections"])
-    except Exception:
-        logger.exception("配置落盘失败，keys [{}]", ",".join(keys))
-        raise
-    clear_merged_repo_settings_cache()
-    for k, v in items.items():
-        key = (k or "").strip().upper()
-        if not key or is_misplaced_ai_env_key(key):
-            continue
-        os.environ[key] = v
+    path = repo_webui_settings_path()
+    with repo_webui_settings_lock(path):
+        doc = _load_webui_json_document()
+        env = doc.setdefault("env", {})
+        if not isinstance(env, dict):
+            env = {}
+            doc["env"] = env
+        guarded_keys = {key.strip().upper() for key in only_if_missing if key.strip()}
+        if guarded_keys and any(str(key).strip().upper() in guarded_keys for key in env):
+            return False
+        logger.info("配置落盘，keys [{}]（值已省略）", ",".join(keys))
+        for k, v in items.items():
+            key = (k or "").strip().upper()
+            if not key:
+                continue
+            if is_misplaced_ai_env_key(key):
+                continue
+            env[key] = v
+        doc["sections"] = rebuild_webui_json_sections(env)
+        try:
+            _atomic_write_text(
+                path,
+                json.dumps(doc, ensure_ascii=False, indent=2) + "\n",
+            )
+            clear_merged_repo_settings_cache()
+            _export_webui_inspection_toml_locked(env, doc["sections"])
+        except Exception:
+            logger.exception("配置落盘失败，keys [{}]", ",".join(keys))
+            raise
+        for k, v in items.items():
+            key = (k or "").strip().upper()
+            if not key or is_misplaced_ai_env_key(key):
+                continue
+            os.environ[key] = v
     if any((k or "").strip().upper() == "PALLAS_COMMAND_PERMISSION_OVERRIDES" for k in items):
         try:
             from pallas.core.perm.config import clear_cmd_perm_cache
@@ -500,16 +517,28 @@ def upsert_repo_settings_items(items: dict[str, str]) -> None:
             clear_command_limits_cache()
         except Exception:
             pass
+    return True
 
 
-def remove_repo_settings_keys(keys: list[str]) -> None:
-    """从 ``webui.json`` 的 ``env`` 删除键。"""
-    from .webui_export_toml import export_webui_inspection_toml, rebuild_webui_json_sections
+def upsert_repo_settings_items(items: dict[str, str]) -> None:
+    """WebUI / 插件配置保存：写入统一 ``data/pallas_config/webui.json``。"""
+    _upsert_repo_settings_items(items)
 
-    doc = _load_webui_json_document()
+
+def upsert_repo_settings_items_if_missing(
+    items: dict[str, str],
+    keys: tuple[str, ...],
+) -> bool:
+    """仅当指定键都不存在时写入，判定与保存处于同一锁内。"""
+    return _upsert_repo_settings_items(items, only_if_missing=keys)
+
+
+def _remove_repo_settings_keys_locked(doc: dict[str, Any], keys: list[str], path: Path) -> bool:
+    from .webui_export_toml import _export_webui_inspection_toml_locked, rebuild_webui_json_sections
+
     env = doc.setdefault("env", {})
     if not isinstance(env, dict):
-        return
+        return False
     removed = False
     for raw in keys:
         key = (raw or "").strip().upper()
@@ -518,29 +547,38 @@ def remove_repo_settings_keys(keys: list[str]) -> None:
             removed = True
         os.environ.pop(key, None)
     if not removed:
-        return
+        return False
     doc["sections"] = rebuild_webui_json_sections(env)
     _atomic_write_text(
-        repo_webui_settings_path(),
+        path,
         json.dumps(doc, ensure_ascii=False, indent=2) + "\n",
     )
-    export_webui_inspection_toml(env, doc["sections"])
     clear_merged_repo_settings_cache()
+    _export_webui_inspection_toml_locked(env, doc["sections"])
+    return True
+
+
+def remove_repo_settings_keys(keys: list[str]) -> None:
+    """从 ``webui.json`` 的 ``env`` 删除键。"""
+    path = repo_webui_settings_path()
+    with repo_webui_settings_lock(path):
+        _remove_repo_settings_keys_locked(_load_webui_json_document(), keys, path)
 
 
 def purge_misplaced_ai_env_keys_from_webui() -> list[str]:
     """从 webui.json 移除 AI 仓专属 / 遗留 OLLAMA 插件键，避免污染 Celery 环境。"""
     from .ai_service_env import MISPLACED_AI_ENV_KEYS
 
-    doc = _load_webui_json_document()
-    env = doc.setdefault("env", {})
-    if not isinstance(env, dict):
-        return []
-    removed = [key for key in list(env.keys()) if str(key).upper() in MISPLACED_AI_ENV_KEYS]
-    if not removed:
-        return []
-    remove_repo_settings_keys(removed)
-    return removed
+    path = repo_webui_settings_path()
+    with repo_webui_settings_lock(path):
+        doc = _load_webui_json_document()
+        env = doc.setdefault("env", {})
+        if not isinstance(env, dict):
+            return []
+        removed = [key for key in list(env.keys()) if str(key).upper() in MISPLACED_AI_ENV_KEYS]
+        if removed:
+            _remove_repo_settings_keys_locked(doc, removed, path)
+        return removed
 
 
 def upsert_env_dotenv_items(items: dict[str, str]) -> None:

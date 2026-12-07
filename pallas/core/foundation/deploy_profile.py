@@ -129,19 +129,32 @@ def record_deploy_profile(profile_id: str) -> dict[str, Any]:
 
 
 def merge_profile_env_into_webui(env_patch: dict[str, str]) -> Path:
-    from pallas.core.foundation.config.repo_settings import repo_webui_settings_path
+    from pallas.core.foundation.config.repo_settings import (
+        _atomic_write_text,
+        clear_merged_repo_settings_cache,
+        repo_webui_settings_lock,
+        repo_webui_settings_path,
+    )
+    from pallas.core.foundation.config.webui_export_toml import (
+        _export_webui_inspection_toml_locked,
+        rebuild_webui_json_sections,
+    )
 
     path = repo_webui_settings_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    data: dict[str, Any] = {"env": {}}
-    if path.is_file():
-        data = json.loads(path.read_text(encoding="utf-8"))
-    env = data.setdefault("env", {})
-    if not isinstance(env, dict):
-        env = {}
-        data["env"] = env
-    env.update(env_patch)
-    path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    with repo_webui_settings_lock(path):
+        data: dict[str, Any] = {"env": {}}
+        if path.is_file():
+            data = json.loads(path.read_text(encoding="utf-8"))
+        env = data.setdefault("env", {})
+        if not isinstance(env, dict):
+            env = {}
+            data["env"] = env
+        env.update(env_patch)
+        sections = rebuild_webui_json_sections(env)
+        data["sections"] = sections
+        _atomic_write_text(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+        _export_webui_inspection_toml_locked(env, sections)
+        clear_merged_repo_settings_cache()
     return path
 
 

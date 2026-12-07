@@ -43,6 +43,7 @@ def interprocess_file_lock(lock_path: Path) -> Generator[None, None, None]:
     """跨进程排他锁；Unix 用 fcntl，Windows 用 msvcrt。"""
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR)
+    acquired = False
     try:
         if sys.platform == "win32":
             _acquire_win32_lock(fd)
@@ -50,18 +51,23 @@ def interprocess_file_lock(lock_path: Path) -> Generator[None, None, None]:
             import fcntl
 
             fcntl.flock(fd, fcntl.LOCK_EX)
+        acquired = True
         yield
     finally:
-        try:
-            if sys.platform == "win32":
-                _release_win32_lock(fd)
-            else:
-                import fcntl
+        if acquired:
+            try:
+                if sys.platform == "win32":
+                    _release_win32_lock(fd)
+                else:
+                    import fcntl
 
-                fcntl.flock(fd, fcntl.LOCK_UN)
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+        try:
+            os.close(fd)
         except OSError:
             pass
-        os.close(fd)
 
 
 def atomic_write_text(path: Path, text: str, *, encoding: str = "utf-8") -> None:

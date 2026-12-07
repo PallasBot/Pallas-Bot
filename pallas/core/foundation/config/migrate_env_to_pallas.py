@@ -11,10 +11,13 @@ from typing import Any
 from dotenv import dotenv_values
 
 from pallas.core.foundation.config.repo_settings import (
+    _atomic_write_text,
+    clear_merged_repo_settings_cache,
     nonebot_repo_dotenv_environment,
     repo_config_path,
     repo_env_path,
     repo_root,
+    repo_webui_settings_lock,
     repo_webui_settings_path,
 )
 
@@ -228,27 +231,32 @@ def apply_env_to_pallas_migration(*, force: bool = False) -> EnvToPallasMigratio
 
     cfg_path = repo_config_path()
     webui_path = repo_webui_settings_path()
-    pallas_exists = cfg_path.is_file()
-    webui_exists = webui_path.is_file()
+    with repo_webui_settings_lock(webui_path):
+        pallas_exists = cfg_path.is_file()
+        webui_exists = webui_path.is_file()
 
-    if (pallas_exists or webui_exists) and not force:
-        existing: list[str] = []
-        if pallas_exists:
-            existing.append(str(cfg_path.relative_to(repo_root())))
-        if webui_exists:
-            existing.append(str(webui_path.relative_to(repo_root())))
-        joined = "、".join(existing)
-        raise EnvToPallasMigrationError(
-            f"已存在 {joined}。若确认覆盖请先备份，再在控制台勾选强制迁移或使用 --force。",
-            status_code=409,
+        if (pallas_exists or webui_exists) and not force:
+            existing: list[str] = []
+            if pallas_exists:
+                existing.append(str(cfg_path.relative_to(repo_root())))
+            if webui_exists:
+                existing.append(str(webui_path.relative_to(repo_root())))
+            joined = "、".join(existing)
+            raise EnvToPallasMigrationError(
+                f"已存在 {joined}。若确认覆盖请先备份，再在控制台勾选强制迁移或使用 --force。",
+                status_code=409,
+            )
+
+        write_pallas_toml(cfg_path, bootstrap)
+        from .webui_export_toml import _export_webui_inspection_toml_locked, rebuild_webui_json_sections
+
+        sections = rebuild_webui_json_sections(webui_env)
+        _atomic_write_text(
+            webui_path,
+            json.dumps({"env": webui_env, "sections": sections}, ensure_ascii=False, indent=2) + "\n",
         )
-
-    write_pallas_toml(cfg_path, bootstrap)
-    webui_path.parent.mkdir(parents=True, exist_ok=True)
-    webui_path.write_text(
-        json.dumps({"env": webui_env}, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-    )
+        clear_merged_repo_settings_cache()
+        _export_webui_inspection_toml_locked(webui_env, sections)
 
     legacy_files = tuple(str(p.relative_to(repo_root())) for p in legacy_env_file_paths())
     return EnvToPallasMigrationResult(
