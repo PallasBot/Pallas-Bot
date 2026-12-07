@@ -175,6 +175,56 @@ async def test_handle_emits_speak_skip_for_ambient_decision(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    ("text", "expected_evaluated"),
+    [
+        ("漂亮牛牛", ["普通聊天"]),
+        ("牛牛放一首歌", ["普通聊天", "牛牛放一首歌"]),
+    ],
+)
+async def test_handle_only_forces_ambient_flush_for_standalone_generic_alias(
+    monkeypatch: pytest.MonkeyPatch,
+    text: str,
+    expected_evaluated: list[str],
+) -> None:
+    from packages.llm_chat import chat_message as mod
+    from pallas.product.llm import ambient_turn_window
+
+    _install_common_handle_stubs(monkeypatch, mod)
+    monkeypatch.setattr(
+        mod,
+        "get_llm_config",
+        lambda: _llm_config(
+            llm_speak_perception_enabled=True,
+            llm_speak_mention_enabled=True,
+            llm_speak_ambient_enabled=False,
+        ),
+    )
+    monkeypatch.setattr(mod, "_resolve_speak_aliases", AsyncMock(return_value=["牛牛"]))
+    monkeypatch.setattr(ambient_turn_window, "_BUFFERS", {})
+    monkeypatch.setattr(ambient_turn_window, "ambient_turn_window_enabled", lambda: True)
+    monkeypatch.setattr(ambient_turn_window, "ambient_turn_idle_sec", lambda: 10.0)
+    monkeypatch.setattr(mod, "record_turn_event", lambda **_fields: None)
+    monkeypatch.setattr(mod, "record_bot_llm_task", lambda *_args: None)
+    monkeypatch.setattr(
+        "pallas.product.persona.loader.resolve_persona",
+        AsyncMock(return_value=SimpleNamespace(speak_bias=1.0)),
+    )
+    evaluated_texts: list[str] = []
+
+    def evaluate(**kwargs: object) -> SimpleNamespace:
+        evaluated_texts.append(str(kwargs["plain_text"]))
+        return SimpleNamespace(should_speak=False, reason="ambient_off", score=0)
+
+    monkeypatch.setattr(mod, "evaluate_speak_perception", evaluate)
+    bot = SimpleNamespace(self_id="10001")
+
+    await mod.handle_llm_chat(bot, _event("普通聊天", group_id=20002))
+    await mod.handle_llm_chat(bot, _event(text, group_id=20002))
+
+    assert evaluated_texts == expected_evaluated
+
+
+@pytest.mark.parametrize(
     ("gate_decision", "expected_decision", "expected_reason"),
     [("skip", "skip", "noise"), ("defer", "defer", "wait_for_more")],
 )

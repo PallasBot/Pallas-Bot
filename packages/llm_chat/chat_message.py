@@ -120,6 +120,7 @@ from pallas.product.persona.corpus_expression_habits import infer_expression_aff
 from pallas.product.persona.peer_bots_prompt import save_peer_alias_from_teach
 from pallas.product.persona.prompt_guard import sanitize_prompt_block, sanitize_prompt_literal
 from pallas.product.persona.self_identity import (
+    extract_generic_self_aliases,
     extract_raw_learned_self_aliases,
     extract_self_aliases,
     maybe_persist_self_alias_from_utterance,
@@ -309,19 +310,18 @@ async def load_recent_bot_plain_replies(bot_id: int, group_id: int, *, limit: in
     except Exception:
         return []
 
+    self_id = int(bot_id)
+    max_count = max(1, int(limit))
     out: list[str] = []
     for msg in messages:
         user_id = int(getattr(msg, "user_id", 0) or 0)
-        message_bot_id = int(getattr(msg, "bot_id", 0) or 0)
-        if user_id != int(bot_id) and message_bot_id != int(bot_id):
+        if user_id != self_id:
             continue
         plain = str(getattr(msg, "plain_text", "") or "").strip()
         if not plain or "[CQ:" in plain:
             continue
         out.append(plain)
-        if len(out) >= max(1, int(limit)):
-            break
-    return out
+    return out[-max_count:]
 
 
 def llm_chat_rule(event: Event) -> bool:
@@ -503,6 +503,7 @@ async def handle_llm_chat(
                 plain or msg,
                 speak_aliases,
                 min_alias_len=llm_cfg.llm_speak_min_alias_len,
+                generic_aliases=extract_generic_self_aliases(),
             )
         )
         vision_force = has_vision_content
