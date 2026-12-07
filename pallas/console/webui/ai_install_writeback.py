@@ -232,14 +232,8 @@ def writeback_ai_extension_if_empty(*, path: Path | None = None) -> bool:
 
 def writeback_ai_server_if_missing() -> bool:
     """webui.json.env 中 AI_SERVER_HOST/PORT 均缺失时写入默认值；任一已存在则不覆盖。"""
-    from pallas.core.foundation.config.repo_settings import (
-        _load_webui_json_upper,
-        upsert_repo_settings_items,
-    )
+    from pallas.core.foundation.config.repo_settings import upsert_repo_settings_items_if_missing
 
-    env = _load_webui_json_upper()
-    if "AI_SERVER_HOST" in env or "AI_SERVER_PORT" in env:
-        return False
     host, port = default_ai_server_host_port()
     # 若进程环境已有非本机（如 compose），落盘与之一致
     import os
@@ -250,11 +244,10 @@ def writeback_ai_server_if_missing() -> bool:
         host = env_host
     if env_port:
         port = env_port
-    upsert_repo_settings_items({
-        "AI_SERVER_HOST": host,
-        "AI_SERVER_PORT": port,
-    })
-    return True
+    return upsert_repo_settings_items_if_missing(
+        {"AI_SERVER_HOST": host, "AI_SERVER_PORT": port},
+        ("AI_SERVER_HOST", "AI_SERVER_PORT"),
+    )
 
 
 def apply_ai_install_connection_writeback(*, extension_path: Path | None = None) -> dict[str, bool]:

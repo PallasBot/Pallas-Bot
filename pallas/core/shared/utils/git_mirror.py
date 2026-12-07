@@ -10,6 +10,7 @@ from urllib.parse import urlparse
 
 from pallas.core.foundation.config.repo_settings import (
     _atomic_write_text,
+    repo_webui_settings_lock,
     repo_webui_settings_path,
 )
 
@@ -170,27 +171,28 @@ def save_git_mirror_config(
     scopes: dict[str, str] | None = None,
 ) -> None:
     path = repo_webui_settings_path()
-    doc: dict = {"env": {}}
-    if path.is_file():
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(data, dict):
-                doc = data
-        except (json.JSONDecodeError, OSError):
-            pass
-    if not isinstance(doc.get("env"), dict):
-        doc["env"] = {}
-    existing = doc.get("git_mirror") if isinstance(doc.get("git_mirror"), dict) else {}
-    merged_scopes = _normalize_scopes(existing.get("scopes") if isinstance(existing, dict) else None)
-    if scopes is not None:
-        merged_scopes = _normalize_scopes({**merged_scopes, **scopes})
-    doc["git_mirror"] = {
-        "preferred_id": preferred_id,
-        "custom_proxy_prefix": custom_proxy_prefix,
-        "scopes": merged_scopes,
-        "plugin_overrides": _normalize_plugin_overrides(existing.get("plugin_overrides")),
-    }
-    _atomic_write_text(path, json.dumps(doc, ensure_ascii=False, indent=2) + "\n")
+    with repo_webui_settings_lock(path):
+        doc: dict = {"env": {}}
+        if path.is_file():
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    doc = data
+            except (json.JSONDecodeError, OSError):
+                pass
+        if not isinstance(doc.get("env"), dict):
+            doc["env"] = {}
+        existing = doc.get("git_mirror") if isinstance(doc.get("git_mirror"), dict) else {}
+        merged_scopes = _normalize_scopes(existing.get("scopes") if isinstance(existing, dict) else None)
+        if scopes is not None:
+            merged_scopes = _normalize_scopes({**merged_scopes, **scopes})
+        doc["git_mirror"] = {
+            "preferred_id": preferred_id,
+            "custom_proxy_prefix": custom_proxy_prefix,
+            "scopes": merged_scopes,
+            "plugin_overrides": _normalize_plugin_overrides(existing.get("plugin_overrides")),
+        }
+        _atomic_write_text(path, json.dumps(doc, ensure_ascii=False, indent=2) + "\n")
 
 
 def save_official_plugin_mirror_override(package: str, mirror_id: str) -> None:
@@ -199,26 +201,27 @@ def save_official_plugin_mirror_override(package: str, mirror_id: str) -> None:
     if not pkg or not mid:
         return
     path = repo_webui_settings_path()
-    doc: dict = {"env": {}}
-    if path.is_file():
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(data, dict):
-                doc = data
-        except (json.JSONDecodeError, OSError):
-            pass
-    if not isinstance(doc.get("env"), dict):
-        doc["env"] = {}
-    section = doc.get("git_mirror") if isinstance(doc.get("git_mirror"), dict) else {}
-    overrides = _normalize_plugin_overrides(section.get("plugin_overrides"))
-    overrides[pkg] = mid
-    doc["git_mirror"] = {
-        "preferred_id": str(section.get("preferred_id") or _DEFAULT_GIT_MIRROR_CONFIG["preferred_id"]),
-        "custom_proxy_prefix": str(section.get("custom_proxy_prefix") or ""),
-        "scopes": _normalize_scopes(section.get("scopes")),
-        "plugin_overrides": overrides,
-    }
-    _atomic_write_text(path, json.dumps(doc, ensure_ascii=False, indent=2) + "\n")
+    with repo_webui_settings_lock(path):
+        doc: dict = {"env": {}}
+        if path.is_file():
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    doc = data
+            except (json.JSONDecodeError, OSError):
+                pass
+        if not isinstance(doc.get("env"), dict):
+            doc["env"] = {}
+        section = doc.get("git_mirror") if isinstance(doc.get("git_mirror"), dict) else {}
+        overrides = _normalize_plugin_overrides(section.get("plugin_overrides"))
+        overrides[pkg] = mid
+        doc["git_mirror"] = {
+            "preferred_id": str(section.get("preferred_id") or _DEFAULT_GIT_MIRROR_CONFIG["preferred_id"]),
+            "custom_proxy_prefix": str(section.get("custom_proxy_prefix") or ""),
+            "scopes": _normalize_scopes(section.get("scopes")),
+            "plugin_overrides": overrides,
+        }
+        _atomic_write_text(path, json.dumps(doc, ensure_ascii=False, indent=2) + "\n")
 
 
 def mirror_by_id(mirror_id: str) -> MirrorSpec | None:

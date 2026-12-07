@@ -12,7 +12,11 @@ if TYPE_CHECKING:
 
 from pallas.core.foundation.paths import PROJECT_ROOT
 
-from .repo_settings import _atomic_write_text, repo_webui_settings_path
+from .repo_settings import (
+    _atomic_write_text,
+    repo_webui_settings_lock,
+    repo_webui_settings_path,
+)
 
 _EXPORT_PATH = PROJECT_ROOT / "config" / "pallas.webui.export.toml"
 
@@ -124,6 +128,15 @@ def export_webui_inspection_toml(
     sections: dict[str, dict[str, str]] | None = None,
 ) -> Path:
     """写入 ``config/pallas.webui.export.toml``；返回路径。"""
+    with repo_webui_settings_lock(repo_webui_settings_path()):
+        return _export_webui_inspection_toml_locked(env, sections)
+
+
+def _export_webui_inspection_toml_locked(
+    env: dict[str, str] | None = None,
+    sections: dict[str, dict[str, str]] | None = None,
+) -> Path:
+    """调用方持有 ``webui.json`` 锁时导出。"""
     if env is None:
         path = repo_webui_settings_path()
         env = {}

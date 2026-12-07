@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import json
-import threading
 from dataclasses import asdict
 from typing import Any
 
 from pallas.core.foundation.config.repo_settings import (
     _atomic_write_text,
+    repo_webui_settings_lock,
     repo_webui_settings_path,
 )
 
@@ -17,7 +17,6 @@ from .lifecycle_registry import DATASETS
 
 MIN_MAX_BYTES = 16 * 1024**2
 MAX_MAX_BYTES = 2 * 1024**4
-_write_lock = threading.Lock()
 
 
 def validate_lifecycle_policy(dataset_id: str, policy: LifecyclePolicy) -> None:
@@ -61,7 +60,8 @@ def save_lifecycle_policies(updates: dict[str, LifecyclePolicy]) -> dict[str, Li
     for dataset_id, policy in updates.items():
         validate_lifecycle_policy(dataset_id, policy)
 
-    with _write_lock:
+    path = repo_webui_settings_path()
+    with repo_webui_settings_lock(path):
         policies = load_lifecycle_policies()
         policies.update(updates)
         document = read_document(strict=True)
@@ -71,7 +71,7 @@ def save_lifecycle_policies(updates: dict[str, LifecyclePolicy]) -> dict[str, Li
             document["database_lifecycle"] = section
         section["policies"] = {dataset_id: asdict(policy) for dataset_id, policy in policies.items()}
         _atomic_write_text(
-            repo_webui_settings_path(),
+            path,
             json.dumps(document, ensure_ascii=False, indent=2) + "\n",
         )
     return policies

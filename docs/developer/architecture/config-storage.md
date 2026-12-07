@@ -61,6 +61,8 @@ LLM 的 session / memory 运维 API（`pallas/product/llm/ops_config.py`）以 `
 - Hub 控制台保存：`upsert_repo_settings_items` → `reload_plugin_config`（同进程立即生效）。
 - 分片 worker 与 hub 共用 `webui.json` 时，`get()` 对比 `repo_settings_disk_revision()`（mtime），磁盘变更后自动清缓存。
 - 有运行时副作用时可传 `on_reload`。
+- 修改 `webui.json` 的读改写共用旁路锁文件 `webui.json.lock`，并通过唯一临时文件原子替换；避免不同进程或线程的更新互相覆盖。常规环境配置保存会在同一锁内写 JSON、导出 TOML 快照并失效缓存。
+- 生命周期策略、镜像设置、部署配置及配置迁移也使用该锁；持锁时不要调用会再次获取此锁的保存入口。
 
 | 信号 | 含义 |
 | --- | --- |
