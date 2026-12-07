@@ -86,6 +86,93 @@ async def test_http_cap_counts_real_posts_across_calls(monkeypatch: pytest.Monke
 
 
 @pytest.mark.asyncio
+async def test_no_output_retry_consumes_shared_http_cap(monkeypatch: pytest.MonkeyPatch) -> None:
+    posts = 0
+
+    class EmptyResponse:
+        status_code = 200
+        headers = {"content-type": "application/json"}
+        content = b""
+        text = ""
+
+        def json(self) -> dict:
+            return {"choices": []}
+
+    class FakeClient:
+        async def post(self, *_args, **_kwargs):
+            nonlocal posts
+            posts += 1
+            return EmptyResponse()
+
+    _stub_client(monkeypatch, FakeClient())
+    _allow_llm(monkeypatch)
+    monkeypatch.setattr(
+        "pallas.product.llm.provider_request_metrics.record_provider_request",
+        lambda **_kwargs: None,
+    )
+    budget = LlmTurnBudget(deadline_monotonic=time.monotonic() + 60, max_http_attempts=1)
+
+    with pytest.raises(LlmTurnBudgetExceeded) as exc:
+        await complete_chat_message(
+            [{"role": "user", "content": "hi"}],
+            model="demo-model",
+            base_url="https://x/v1",
+            api_key="sk",
+            cfg=_cfg(),
+            task="llm_chat",
+            turn_budget=budget,
+        )
+
+    assert exc.value.reason == "http_attempts_exhausted"
+    assert posts == 1
+    assert budget.used_http_attempts == 1
+
+
+@pytest.mark.asyncio
+async def test_no_output_retry_respects_expired_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    posts = 0
+    budget = LlmTurnBudget(deadline_monotonic=time.monotonic() + 60, max_http_attempts=2)
+
+    class EmptyResponse:
+        status_code = 200
+        headers = {"content-type": "application/json"}
+        content = b""
+        text = ""
+
+        def json(self) -> dict:
+            return {"choices": []}
+
+    class FakeClient:
+        async def post(self, *_args, **_kwargs):
+            nonlocal posts
+            posts += 1
+            budget.deadline_monotonic = time.monotonic() - 1
+            return EmptyResponse()
+
+    _stub_client(monkeypatch, FakeClient())
+    _allow_llm(monkeypatch)
+    monkeypatch.setattr(
+        "pallas.product.llm.provider_request_metrics.record_provider_request",
+        lambda **_kwargs: None,
+    )
+
+    with pytest.raises(LlmTurnBudgetExceeded) as exc:
+        await complete_chat_message(
+            [{"role": "user", "content": "hi"}],
+            model="demo-model",
+            base_url="https://x/v1",
+            api_key="sk",
+            cfg=_cfg(),
+            task="llm_chat",
+            turn_budget=budget,
+        )
+
+    assert exc.value.reason == "deadline_exceeded"
+    assert posts == 1
+    assert budget.used_http_attempts == 1
+
+
+@pytest.mark.asyncio
 async def test_httpx_timeout_clamped_to_remaining(monkeypatch: pytest.MonkeyPatch) -> None:
     seen: list[float] = []
 

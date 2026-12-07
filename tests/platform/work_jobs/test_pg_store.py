@@ -61,17 +61,25 @@ def test_complete_retained_statement_updates_status_done() -> None:
     from pallas.core.platform.work_jobs.pg_store import build_complete_retained_statement
 
     job = WorkJob.create(kind="sticker_vision.select", payload={}, idempotency_key="pg:retain:1")
-    stmt = build_complete_retained_statement(job_ids=[job.id], kind="sticker_vision.select", status="done", now=1.0)
+    stmt = build_complete_retained_statement(
+        job_leases=[(job.id, "lease-1")],
+        kind="sticker_vision.select",
+        status="done",
+        now=1.0,
+        owner="w",
+    )
     sql = str(stmt.compile(dialect=postgresql.dialect()))
 
     assert "UPDATE background_job" in sql
     assert "status" in sql
     assert "finished_at" in sql
-    assert "lease_owner" in sql and "lease_id" in sql and "leased_until" in sql
+    assert "lease_owner" in sql
+    assert "lease_id" in sql
+    assert "leased_until" in sql
     assert "DELETE" not in sql
 
 
-def test_complete_retained_statement_with_owner_guards_lease_owner() -> None:
+def test_complete_retained_statement_guards_owner_and_lease_token() -> None:
     from sqlalchemy.dialects import postgresql
 
     from pallas.core.platform.work_jobs.models import WorkJob
@@ -79,12 +87,17 @@ def test_complete_retained_statement_with_owner_guards_lease_owner() -> None:
 
     job = WorkJob.create(kind="sticker_vision.select", payload={}, idempotency_key="pg:retain:2")
     stmt = build_complete_retained_statement(
-        job_ids=[job.id], kind="sticker_vision.select", status="done", now=1.0, owner="w"
+        job_leases=[(job.id, "lease-2")],
+        kind="sticker_vision.select",
+        status="done",
+        now=1.0,
+        owner="w",
     )
     sql = str(stmt.compile(dialect=postgresql.dialect()))
 
     assert "lease_owner" in sql
     assert "lease_owner_1" in sql
+    assert "background_job.lease_id" in sql
 
 
 @pytest.mark.asyncio

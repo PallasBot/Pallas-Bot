@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 from typing import TYPE_CHECKING, Any
 
+from pallas.core.foundation.logging.throttle import log_rate_limited
 from pallas.product.llm.tools.contracts import ToolCapability
 from pallas.product.llm.tools.registry import LlmToolSpec, register_tool
 
@@ -41,7 +43,7 @@ def register_web_tools() -> None:
             capabilities=frozenset({ToolCapability.READ_ONLY.value, ToolCapability.EXTERNAL_NETWORK.value}),
             hints=_WEB_SEARCH_HINTS,
             estimated_duration_ms=3000,
-            max_execution_ms=20000,  # Keenable 最多 8s，后备再留满 8s
+            max_execution_ms=20000,
             background_ok=True,
         )
     )
@@ -63,6 +65,7 @@ def register_web_tools() -> None:
 _logger = logging.getLogger(__name__)
 
 KEENABLE_SEARCH_URL = "https://api.keenable.ai/v1/search"
+WEB_SEARCH_BACKEND_TIMEOUT_SEC = 8.0
 
 
 def _setting(key: str) -> str:
@@ -104,26 +107,39 @@ async def handle_web_search(arguments: dict[str, Any], context: ToolInvokeContex
             "error": "web_search_unconfigured",
             "user_hint": "联网搜索尚未配置，不要假装搜过；如实告诉用户暂时搜不了。",
         }
-    errors: list[str] = []
     try:
         import httpx
+    except ImportError:
+        return {"ok": False, "error": "httpx_unavailable"}
 
-        async with httpx.AsyncClient(timeout=8) as client:
+    try:
+        async with httpx.AsyncClient(timeout=None) as client:
             for endpoint, api_key, extra in backends:
                 try:
-                    response = await client.post(
-                        endpoint,
-                        json={"query": query, **extra},
-                        headers={"Authorization": f"Bearer {api_key}"},
+                    async with asyncio.timeout(WEB_SEARCH_BACKEND_TIMEOUT_SEC):
+                        response = await client.post(
+                            endpoint,
+                            json={"query": query, **extra},
+                            headers={"Authorization": f"Bearer {api_key}"},
+                        )
+                        response.raise_for_status()
+                        result = response.json()
+                    return {"ok": True, "result": result}
+                except Exception:
+                    log_rate_limited(
+                        _logger,
+                        "warning",
+                        "llm.web_search.backend_failure",
+                        "web.search backend request failed; checking fallback",
                     )
-                    response.raise_for_status()
-                    return {"ok": True, "result": response.json()}
-                except Exception as exc:
-                    _logger.warning("web.search backend %s failed: %s", endpoint, exc)
-                    errors.append(str(exc))
-    except Exception as exc:
-        errors.append(str(exc))
-    return {"ok": False, "error": f"web_search_failed:{' | '.join(errors)}"}
+    except Exception:
+        log_rate_limited(
+            _logger,
+            "warning",
+            "llm.web_search.client_failure",
+            "web.search client failed before completing configured requests",
+        )
+    return {"ok": False, "error": "web_search_failed"}
 
 
 async def handle_web_fetch(arguments: dict[str, Any], context: ToolInvokeContext | None = None) -> dict[str, Any]:

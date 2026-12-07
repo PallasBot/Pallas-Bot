@@ -200,10 +200,11 @@ LLM_EMBEDDING_PROVIDER=local
 
 1. **AI 配置 → 接话 → 策略 → 联网搜索**：是否已填 `KEENABLE_API_KEY`，或 `WEB_SEARCH_API_URL` 与 `TAVILY_API_KEY` 两项都已填  
 2. 用后备接口时地址是否为完整 URL（Tavily 为 `https://api.tavily.com/search`，须含 `/search`）  
-3. 同页 **允许调用工具**（`LLM_TOOLS_ENABLED`）是否开启  
-4. 保存后是否已热载；仍无效时重启 Bot 再试  
+3. 搜索词会发送到配置的第三方服务，请勿提交个人或敏感内容；使用 Keenable 前请阅读其[数据隐私说明](https://docs.keenable.ai/data-privacy)
+4. 同页 **允许调用工具**（`LLM_TOOLS_ENABLED`）是否开启
+5. 保存后是否已热载；仍无效时重启 Bot 再试
 
-推荐填法见 [联网搜索](/guide/ai#联网搜索)。
+配置方式见 [联网搜索](/guide/ai#联网搜索)。
 
 ## callback（媒体 / RWKV）
 

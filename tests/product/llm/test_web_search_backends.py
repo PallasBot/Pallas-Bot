@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from typing import Any
 
 import httpx
 import pytest
 
+from pallas.core.foundation.logging import throttle
 from pallas.product.llm.tools import web
 
 _KEYS = ("KEENABLE_API_KEY", "WEB_SEARCH_API_URL", "TAVILY_API_KEY")
@@ -93,8 +95,60 @@ def test_all_backends_failing_reports_error(settings, monkeypatch) -> None:
     _patch_transport(monkeypatch, lambda req: httpx.Response(500))
     out = _search()
     assert out["ok"] is False
-    assert out["error"].startswith("web_search_failed:")
-    assert "500" in out["error"]
+    assert out["error"] == "web_search_failed"
+
+
+def test_failed_backends_are_rate_limited_and_redacted(settings, monkeypatch, caplog) -> None:
+    endpoint = "https://user:pass@example.test/search?token=url-secret"
+    api_key = "api-secret"
+    query = "private-query"
+    settings.update({"WEB_SEARCH_API_URL": endpoint, "TAVILY_API_KEY": api_key})
+    monkeypatch.delitem(throttle._LAST_EMIT_AT, "llm.web_search.backend_failure", raising=False)
+
+    def fail(request: httpx.Request) -> None:
+        raise httpx.ConnectError(
+            f"raw-provider-error {request.url} Bearer {request.headers['Authorization']} {query}",
+            request=request,
+        )
+
+    _patch_transport(monkeypatch, fail)
+    with caplog.at_level(logging.WARNING, logger=web.__name__):
+        first = _search(query)
+        second = _search(query)
+
+    assert first == second == {"ok": False, "error": "web_search_failed"}
+    assert len([record for record in caplog.records if record.name == web.__name__]) == 1
+    for secret in ("user:pass", "url-secret", api_key, endpoint, query, "raw-provider-error"):
+        assert secret not in caplog.text
+        assert secret not in str(first)
+
+
+def test_backend_wall_clock_timeout_allows_fallback(settings, monkeypatch) -> None:
+    settings.update({"KEENABLE_API_KEY": "k-test", "WEB_SEARCH_API_URL": _TAVILY_URL, "TAVILY_API_KEY": "tvly-test"})
+    monkeypatch.setattr(web, "WEB_SEARCH_BACKEND_TIMEOUT_SEC", 0.01, raising=False)
+    seen: list[str] = []
+
+    class HangingPrimaryTransport(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            seen.append(str(request.url))
+            if str(request.url) == web.KEENABLE_SEARCH_URL:
+                await asyncio.Event().wait()
+            return httpx.Response(200, json={"results": ["fallback"]}, request=request)
+
+    real_client = httpx.AsyncClient
+
+    def factory(*args: Any, **kwargs: Any) -> httpx.AsyncClient:
+        kwargs["transport"] = HangingPrimaryTransport()
+        return real_client(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", factory)
+
+    async def invoke() -> dict[str, Any]:
+        return await asyncio.wait_for(web.handle_web_search({"query": "Pallas-Bot"}), timeout=0.5)
+
+    out = asyncio.run(invoke())
+    assert out == {"ok": True, "result": {"results": ["fallback"]}}
+    assert seen == [web.KEENABLE_SEARCH_URL, _TAVILY_URL]
 
 
 def test_cleared_panel_key_ignores_environment(settings, monkeypatch) -> None:

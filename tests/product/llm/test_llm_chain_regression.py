@@ -178,6 +178,128 @@ async def test_required_tool_failure_reaches_delivery_with_matching_trace(
 
 
 @pytest.mark.asyncio
+async def test_no_output_retry_does_not_repeat_prior_side_effecting_tool(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import pallas.product.llm.providers_store as providers_store_module
+    from pallas.product.llm import provider_client, tool_loop
+    from pallas.product.llm.tools import registry
+    from pallas.product.llm.turn_budget import LlmTurnBudget
+
+    cfg = LlmConfig(llm_chat_enabled=True, llm_tools_enabled=True)
+    side_effects = 0
+    provider_calls: list[list[dict]] = []
+    payloads = [
+        {
+            "choices": [
+                {
+                    "message": {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [
+                            {
+                                "id": "write-1",
+                                "type": "function",
+                                "function": {"name": "demo__write", "arguments": "{}"},
+                            }
+                        ],
+                    }
+                }
+            ]
+        },
+        {"choices": []},
+        {"choices": [{"message": {"role": "assistant", "content": "完成了"}}]},
+    ]
+
+    async def write_effect(_args, _context=None):
+        nonlocal side_effects
+        side_effects += 1
+        return {"ok": True, "result": {"summary": "written"}}
+
+    register_tool(
+        LlmToolSpec(
+            name="demo.write",
+            description="写入测试副作用",
+            parameters={"type": "object", "properties": {}},
+            domains=frozenset({"demo"}),
+            handler=write_effect,
+            source=LlmToolSource.BUILTIN,
+            capabilities=frozenset({ToolCapability.SIDE_EFFECTING.value}),
+        )
+    )
+    monkeypatch.setattr(registry, "ensure_tools_loaded", lambda: None)
+    monkeypatch.setattr("pallas.product.llm.config.get_llm_config", lambda: cfg)
+    monkeypatch.setattr("pallas.product.llm.availability.llm_calls_enabled", lambda _cfg=None: True)
+    monkeypatch.setattr(providers_store_module, "find_provider", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(providers_store_module, "resolve_endpoint_for_task", lambda _task: None)
+    monkeypatch.setattr(tool_loop, "record_provider_prompt_hit", lambda _messages: None)
+    monkeypatch.setattr(
+        "pallas.product.llm.task_metrics.record_bot_llm_task",
+        lambda *_args, **_kwargs: None,
+    )
+    monkeypatch.setattr(provider_client, "_record_usage_from_payload", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(
+        "pallas.product.llm.provider_request_metrics.record_provider_request",
+        lambda **_kwargs: None,
+    )
+
+    class FakeResponse:
+        status_code = 200
+        headers = {"content-type": "application/json"}
+        content = b""
+        text = ""
+
+        def __init__(self, payload: dict) -> None:
+            self.payload = payload
+
+        def json(self) -> dict:
+            return self.payload
+
+    class FakeClient:
+        async def post(self, _url: str, *, json: dict, **_kwargs) -> FakeResponse:
+            provider_calls.append(list(json["messages"]))
+            return FakeResponse(payloads[len(provider_calls) - 1])
+
+    async def get_client():
+        return FakeClient()
+
+    monkeypatch.setattr(provider_client, "get_llm_shared_httpx_client", get_client)
+    actual_complete = provider_client.complete_chat_message
+
+    async def complete_with_fake_provider(messages, **kwargs):
+        kwargs.update({
+            "model": "demo-model",
+            "base_url": "https://provider.example/v1",
+            "api_key": "test-key",
+            "cfg": cfg,
+        })
+        return await actual_complete(messages, **kwargs)
+
+    monkeypatch.setattr(tool_loop, "complete_chat_message", complete_with_fake_provider)
+    budget = LlmTurnBudget(max_http_attempts=3)
+    result, assistant = await tool_loop.complete_with_tool_loop(
+        system_prompt="sys",
+        messages=[{"role": "user", "content": "执行"}],
+        metadata={
+            "task": "llm_chat",
+            "tools_enabled": True,
+            "tool_schemas": [{"type": "function", "function": {"name": "demo__write"}}],
+        },
+        cfg=cfg,
+        turn_budget=budget,
+    )
+
+    assert budget.used_http_attempts == 3
+    assert result == ""
+    assert assistant["content"] == ""
+    assert side_effects == 1
+    assert len(provider_calls) == 3
+    assert provider_calls[1] == provider_calls[2]
+    assert sum(message["role"] == "tool" for message in provider_calls[1]) == 1
+    assert assistant["_agent_trace"]["reply_source"] == "silence_after_side_effect"
+
+
+@pytest.mark.asyncio
 async def test_switch_closed_on_provider_tool_response_prevents_tool_and_delivery(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path,

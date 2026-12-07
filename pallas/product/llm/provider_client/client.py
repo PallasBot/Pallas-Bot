@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import time
+import uuid
 from typing import TYPE_CHECKING, Any
 
 import httpx
@@ -114,6 +115,19 @@ def _parse_chat_completions_sse(
                     if not isinstance(reasoning, str):
                         _raise_provider_output_error("invalid_payload")
                     message["reasoning_content"] = message.get("reasoning_content", "") + reasoning
+            function_call = delta.get("function_call")
+            if function_call is not None:
+                if not isinstance(function_call, dict):
+                    _raise_provider_output_error("invalid_payload")
+                legacy_call = message.setdefault("function_call", {"name": "", "arguments": ""})
+                if not isinstance(legacy_call, dict):
+                    _raise_provider_output_error("invalid_payload")
+                for key in ("name", "arguments"):
+                    value = function_call.get(key)
+                    if value is not None:
+                        if not isinstance(value, str):
+                            _raise_provider_output_error("invalid_payload")
+                        legacy_call[key] += value
             refusal = delta.get("refusal", choice.get("refusal"))
             if refusal is not None:
                 if not isinstance(refusal, str):
@@ -251,6 +265,27 @@ def _provider_empty_completion_failure_class(method: str, data: dict[str, Any]) 
     if done_reason == "length":
         return "incomplete_token_limit"
     return "unknown" if done_reason and done_reason != "stop" else None
+
+
+def _normalize_legacy_function_call(message_obj: dict[str, Any]) -> dict[str, Any]:
+    function_call = message_obj.get("function_call")
+    if function_call is None or message_obj.get("tool_calls"):
+        return message_obj
+    if not isinstance(function_call, dict):
+        _raise_provider_output_error("invalid_payload")
+    name = function_call.get("name")
+    arguments = function_call.get("arguments")
+    if not isinstance(name, str) or not name.strip() or not isinstance(arguments, str):
+        _raise_provider_output_error("invalid_payload")
+    message = {key: value for key, value in message_obj.items() if key != "function_call"}
+    message["tool_calls"] = [
+        {
+            "id": f"call_legacy_function_{uuid.uuid4().hex}",
+            "type": "function",
+            "function": {"name": name, "arguments": arguments},
+        }
+    ]
+    return message
 
 
 def _provider_output_failure_class(method: str, data: dict[str, Any], message_obj: dict[str, Any]) -> str | None:
@@ -569,6 +604,7 @@ async def _post_provider_chat(
     resolved_method = _repo.resolve_request_method(request_method, base_url)
     provider_name = provider_id or _repo.host_from_url(base_url)
     attempt = 0
+    no_output_retry_used = False
 
     async def request_attempt(options_for_attempt: dict[str, Any]) -> dict[str, Any]:
         nonlocal attempt
@@ -614,9 +650,24 @@ async def _post_provider_chat(
             await exit_gate()
         return result
 
+    async def request_attempt_with_no_output_retry(options_for_attempt: dict[str, Any]) -> dict[str, Any]:
+        nonlocal no_output_retry_used
+        try:
+            return await request_attempt(options_for_attempt)
+        except Exception as exc:
+            if (
+                turn_budget is None
+                or no_output_retry_used
+                or not isinstance(exc, _repo.LlmProviderError)
+                or exc.failure_class != "no_output"
+            ):
+                raise
+            no_output_retry_used = True
+            return await request_attempt(options_for_attempt)
+
     started = time.monotonic()
     try:
-        result = await request_attempt(use_options)
+        result = await request_attempt_with_no_output_retry(use_options)
     except exit_gate_errors:
         raise
     except LlmTurnBudgetExceeded:
@@ -626,7 +677,7 @@ async def _post_provider_chat(
             _required_tool_choice_incompatible.add(cache_key)
             retry_options = {**use_options, "tool_choice": "auto"}
             try:
-                result = await request_attempt(retry_options)
+                result = await request_attempt_with_no_output_retry(retry_options)
             except exit_gate_errors:
                 raise
             except LlmTurnBudgetExceeded:
@@ -887,6 +938,7 @@ async def _post_chat_completions(
     message_obj = choices[0].get("message")
     if not isinstance(message_obj, dict):
         _raise_provider_output_error("invalid_payload")
+    message_obj = _normalize_legacy_function_call(message_obj)
     failure_class = _provider_output_failure_class("chat_completions", data, message_obj)
     if failure_class:
         _raise_provider_output_error(failure_class)

@@ -208,7 +208,7 @@ async def test_worker_dead_letters_job_after_max_attempts() -> None:
 
 
 @pytest.mark.asyncio
-async def test_worker_requeues_unknown_job_kind() -> None:
+async def test_worker_does_not_claim_kind_without_a_local_handler() -> None:
     from pallas.core.platform.work_jobs.models import WorkJob
     from pallas.core.platform.work_jobs.store import MemoryWorkJobStore
     from pallas.core.platform.work_jobs.worker import WorkJobWorker
@@ -216,13 +216,134 @@ async def test_worker_requeues_unknown_job_kind() -> None:
     store = MemoryWorkJobStore()
     await store.enqueue(WorkJob.create(kind="new-kind", payload={}, idempotency_key="test:unknown"))
 
-    worker = WorkJobWorker(store=store, owner="old-worker", handlers={}, retry_after_sec=0)
+    worker = WorkJobWorker(store=store, owner="old-worker", handlers={}, retry_after_sec=0, max_attempts=1)
 
-    assert await worker.run_once() is True
-    reclaimed = await store.claim(owner="new-worker", lease_sec=1)
-    assert reclaimed is not None
-    assert reclaimed.kind == "new-kind"
-    assert reclaimed.attempts == 2
+    assert await worker.run_once() is False
+    assert (await store.stats())["pending"] == 1
+    assert (await store.stats())["dead_lettered"] == 0
+
+
+@pytest.mark.asyncio
+async def test_worker_can_claim_one_registered_kind_without_touching_other_kinds() -> None:
+    from pallas.core.platform.work_jobs.models import WorkJob
+    from pallas.core.platform.work_jobs.store import MemoryWorkJobStore
+    from pallas.core.platform.work_jobs.worker import WorkJobWorker
+
+    class RecordingStore(MemoryWorkJobStore):
+        claim_kinds: list[frozenset[str] | None]
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.claim_kinds = []
+
+        async def claim_many(self, **kwargs):
+            self.claim_kinds.append(kwargs.get("kinds"))
+            return await super().claim_many(**kwargs)
+
+    store = RecordingStore()
+    for job_id in ("slow", "fast", "next"):
+        await store.enqueue(WorkJob.create(kind="hot", payload={"id": job_id}, idempotency_key=f"lane:hot:{job_id}"))
+    await store.enqueue(WorkJob.create(kind="cold", payload={}, idempotency_key="lane:cold"))
+    await store.enqueue(WorkJob.create(kind="unknown", payload={}, idempotency_key="lane:unknown"))
+
+    slow_started = asyncio.Event()
+    release_slow = asyncio.Event()
+    next_started = asyncio.Event()
+
+    async def handler(payload):
+        if payload["id"] == "slow":
+            slow_started.set()
+            await release_slow.wait()
+        elif payload["id"] == "next":
+            next_started.set()
+
+    worker = WorkJobWorker(store=store, owner="lane-worker", handlers={"hot": handler, "cold": handler}, batch_size=2)
+
+    assert await worker.run_once_for_kind("unknown") is False
+    assert store.claim_kinds == []
+    task = asyncio.create_task(worker.run_once_for_kind("hot"))
+    await slow_started.wait()
+    try:
+        await asyncio.wait_for(next_started.wait(), timeout=0.5)
+    finally:
+        release_slow.set()
+    assert await task is True
+    assert store.claim_kinds == [frozenset({"hot"}), frozenset({"hot"})]
+    assert (await store.stats())["pending"] == 2
+
+
+@pytest.mark.asyncio
+async def test_worker_completion_error_does_not_cancel_running_sibling() -> None:
+    from pallas.core.platform.work_jobs.models import WorkJob
+    from pallas.core.platform.work_jobs.store import MemoryWorkJobStore
+    from pallas.core.platform.work_jobs.worker import WorkJobWorker
+
+    completion_failed = asyncio.Event()
+    slow_started = asyncio.Event()
+    slow_finished = asyncio.Event()
+    slow_cancelled = asyncio.Event()
+    release_slow = asyncio.Event()
+
+    class CompletionErrorStore(MemoryWorkJobStore):
+        failed_once = False
+
+        async def complete_many(self, **kwargs):
+            if not self.failed_once:
+                self.failed_once = True
+                completion_failed.set()
+                raise RuntimeError("completion failed")
+            return await super().complete_many(**kwargs)
+
+    store = CompletionErrorStore()
+    for job_id in ("fast", "slow"):
+        await store.enqueue(WorkJob.create(kind="hot", payload={"id": job_id}, idempotency_key=f"completion:{job_id}"))
+
+    async def handler(payload):
+        if payload["id"] != "slow":
+            return
+        slow_started.set()
+        try:
+            await release_slow.wait()
+            slow_finished.set()
+        except asyncio.CancelledError:
+            slow_cancelled.set()
+            raise
+
+    worker = WorkJobWorker(store=store, owner="completion-error", handlers={"hot": handler}, batch_size=2)
+    task = asyncio.create_task(worker.run_once_for_kind("hot"))
+    try:
+        await asyncio.wait_for(slow_started.wait(), timeout=0.5)
+        await asyncio.wait_for(completion_failed.wait(), timeout=0.5)
+        assert not slow_cancelled.is_set()
+        release_slow.set()
+        with pytest.raises(RuntimeError, match="completion failed"):
+            await task
+        assert slow_finished.is_set()
+    finally:
+        release_slow.set()
+        if not task.done():
+            task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+def test_worker_handlers_are_an_immutable_snapshot() -> None:
+    from pallas.core.platform.work_jobs.store import MemoryWorkJobStore
+    from pallas.core.platform.work_jobs.worker import WorkJobWorker
+
+    async def handler(_payload):
+        return None
+
+    source_handlers = {"kind.a": handler}
+    worker = WorkJobWorker(store=MemoryWorkJobStore(), owner="static-handlers", handlers=source_handlers)
+    source_handlers.clear()
+    source_handlers["kind.b"] = handler
+
+    assert worker.lane_kinds == frozenset({"kind.a"})
+    assert set(worker.handlers) == {"kind.a"}
+    with pytest.raises(TypeError):
+        worker.handlers["kind.a"] = handler
+    with pytest.raises(AttributeError):
+        worker.handlers = {"kind.b": handler}
 
 
 @pytest.mark.asyncio

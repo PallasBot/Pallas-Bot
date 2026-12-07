@@ -508,8 +508,8 @@ class LlmWebuiConfig(BaseModel):
     keenable_api_key: str = Field(
         default="",
         description=field_help(
-            "联网搜索默认用 Keenable：填这个密钥即可，无需填地址",
-            "到 keenable.ai 注册后复制 Key（每月 10 万次免费请求）。留空则只用下方的后备接口",
+            "可选 Keenable 搜索密钥；留空则不会请求 Keenable",
+            "搜索词会发送给 Keenable；避免包含个人或敏感信息。隐私说明：https://docs.keenable.ai/data-privacy",
             "请求 https://api.keenable.ai/v1/search，以 Authorization: Bearer 发送。密钥勿发到群里；还须开启工具能力",
         ),
         json_schema_extra={"secret": True},
@@ -517,16 +517,19 @@ class LlmWebuiConfig(BaseModel):
     web_search_api_url: str = Field(
         default="",
         description=field_help(
-            "后备搜索接口地址（Tavily 或其它兼容接口）",
-            "填了 Keenable 密钥时可留空。用 Tavily 时填完整 URL：https://api.tavily.com/search（必须带 /search）",
-            '也可填其它兼容接口：POST，JSON 带 {"query": "…"}。须与下方密钥一起填；Keenable 出错时也会改用这里',
+            "兼容搜索接口地址（可选）",
+            "填写服务商的搜索接口 URL；搜索词会发送给该服务，请先查看其隐私政策并避免包含个人或敏感信息",
+            (
+                '须与下方密钥一起填，接口需兼容 POST JSON {"query": "…"}。'
+                "同时配置 Keenable 时，Keenable 优先，失败后使用此接口"
+            ),
         ),
     )
     tavily_api_key: str = Field(
         default="",
         description=field_help(
-            "后备搜索接口的鉴权密钥（密码）",
-            "到 app.tavily.com 注册后复制 Key（常见形如 tvly-…）。与上方搜索地址成对填写",
+            "兼容搜索接口的鉴权密钥",
+            "与上方搜索接口地址成对填写；该服务会收到搜索词，请先查看服务商隐私政策",
             "请求时以 Authorization: Bearer 发送。密钥勿发到群里；还须开启工具能力",
         ),
         json_schema_extra={"secret": True},

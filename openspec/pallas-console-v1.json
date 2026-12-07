@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Pallas-Bot 控制台 API",
-    "version": "v4.4.4-18-ge2cc635b-dirty",
+    "version": "v4.4.5-16-g8e449f35",
     "description": "仅包含控制台 API 前缀下的接口。"
   },
   "paths": {
@@ -31747,6 +31747,7 @@
             "anyOf": [
               {
                 "type": "string",
+                "format": "binary",
                 "contentMediaType": "application/octet-stream"
               },
               {
@@ -31763,6 +31764,7 @@
         "properties": {
           "file": {
             "type": "string",
+            "format": "binary",
             "contentMediaType": "application/octet-stream",
             "title": "File"
           }

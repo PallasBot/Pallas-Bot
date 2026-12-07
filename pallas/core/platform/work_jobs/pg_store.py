@@ -8,7 +8,7 @@ import time
 import uuid
 from typing import TYPE_CHECKING
 
-from sqlalchemy import and_, delete, func, or_, select, text, tuple_, update
+from sqlalchemy import and_, delete, func, literal_column, or_, select, text, tuple_, update
 
 from pallas.core.foundation.config.repo_settings import repo_env_raw_value
 
@@ -68,16 +68,17 @@ def build_requeue_terminal_statement(job: WorkJob, *, now: float):
 
 
 def build_complete_retained_statement(
-    job_ids: list[str], *, kind: str, status: str, now: float, owner: str | None = None
+    job_leases: list[tuple[str, str | None]], *, kind: str, status: str, now: float, owner: str
 ):
     from pallas.core.foundation.db.repository_pg import BackgroundJobRow
 
-    where_conds = [BackgroundJobRow.id.in_(job_ids), BackgroundJobRow.kind == kind]
-    if owner is not None:
-        where_conds.append(BackgroundJobRow.lease_owner == owner)
     return (
         update(BackgroundJobRow)
-        .where(*where_conds)
+        .where(
+            BackgroundJobRow.kind == kind,
+            BackgroundJobRow.lease_owner == owner,
+            tuple_(BackgroundJobRow.id, BackgroundJobRow.lease_id).in_(job_leases),
+        )
         .values(
             status=status,
             finished_at=now,
@@ -100,7 +101,10 @@ def build_claim_statement(
     conditions = [
         row_model.finished_at.is_(None),
         row_model.available_at <= now,
-        or_(row_model.status == "pending", and_(row_model.status == "leased", row_model.leased_until < now)),
+        or_(
+            row_model.status == literal_column("'pending'"),
+            and_(row_model.status == literal_column("'leased'"), row_model.leased_until < now),
+        ),
     ]
     if kinds is not None:
         conditions.append(row_model.kind.in_(tuple(kinds)))
@@ -426,7 +430,7 @@ class PostgresWorkJobStore:
             for kind, kind_jobs in retained.items():
                 result = await session.execute(
                     build_complete_retained_statement(
-                        job_ids=[job.id for job in kind_jobs],
+                        job_leases=[(job.id, job.lease_id) for job in kind_jobs],
                         kind=kind,
                         status=self._completion_retention[kind],
                         now=now,
@@ -489,18 +493,20 @@ class PostgresWorkJobStore:
                     )
                 ).scalar_one_or_none()
                 if row is not None and row.kind in self._completion_retention:
-                    await session.execute(
+                    result = await session.execute(
                         build_complete_retained_statement(
-                            job_ids=[job_id],
+                            job_leases=[(job_id, lease_id)],
                             kind=row.kind,
                             status=self._completion_retention[row.kind],
                             now=time.time(),
+                            owner=owner,
                         )
                     )
                     await session.commit()
-                    if self._notify_completed is not None:
+                    completed = bool(result.rowcount)
+                    if completed and self._notify_completed is not None:
                         await self._notify_completed()
-                    return True
+                    return completed
                 # 已完成任务即时删除，避免表无限膨胀；幂等防重由 enqueue 的 idempotency 唯一约束承担
                 result = await session.execute(
                     delete(BackgroundJobRow).where(

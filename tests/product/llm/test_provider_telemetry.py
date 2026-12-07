@@ -42,7 +42,7 @@ async def test_provider_success_emits_privacy_safe_attempt_event(
 
     events: list[dict[str, object]] = []
     monkeypatch.setattr(mod, "record_turn_event", _capture_events(events))
-    monkeypatch.setattr(mod, "record_provider_request", lambda **_kwargs: None, raising=False)
+    monkeypatch.setattr("pallas.product.llm.provider_request_metrics.record_provider_request", lambda **_kwargs: None)
 
     async def fake_post(_messages: list[dict[str, Any]], **_kwargs: object) -> dict[str, Any]:
         return {"role": "assistant", "content": "ok"}
@@ -113,7 +113,7 @@ async def test_provider_tool_choice_retry_emits_failed_and_success_attempts(
     mod.clear_tool_choice_compatibility_cache()
     events: list[dict[str, object]] = []
     monkeypatch.setattr(mod, "record_turn_event", _capture_events(events))
-    monkeypatch.setattr(mod, "record_provider_request", lambda **_kwargs: None, raising=False)
+    monkeypatch.setattr("pallas.product.llm.provider_request_metrics.record_provider_request", lambda **_kwargs: None)
     calls = 0
 
     async def fake_post(_messages: list[dict[str, Any]], **kwargs: object) -> dict[str, Any]:
@@ -144,6 +144,148 @@ async def test_provider_tool_choice_retry_emits_failed_and_success_attempts(
 
 
 @pytest.mark.asyncio
+async def test_no_output_retry_emits_failed_and_success_attempts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pallas.product.llm import provider_client as mod
+    from pallas.product.llm.turn_budget import LlmTurnBudget
+
+    events: list[dict[str, object]] = []
+    monkeypatch.setattr(mod, "record_turn_event", _capture_events(events))
+    monkeypatch.setattr("pallas.product.llm.provider_request_metrics.record_provider_request", lambda **_kwargs: None)
+    calls = 0
+    seen_messages: list[list[dict[str, Any]]] = []
+    budget = LlmTurnBudget(max_http_attempts=2)
+
+    async def empty_then_ok(_messages: list[dict[str, Any]], **_kwargs: object) -> dict[str, Any]:
+        nonlocal calls
+        calls += 1
+        seen_messages.append(_messages)
+        budget.claim_http_attempt()
+        if calls == 1:
+            raise mod.LlmProviderError("empty provider content", failure_class="no_output")
+        return {"role": "assistant", "content": "recovered"}
+
+    monkeypatch.setattr(mod, "_post_chat_completions", empty_then_ok)
+    kwargs = _provider_call_kwargs()
+    kwargs["turn_budget"] = budget
+
+    result = await mod._post_provider_chat(
+        [{"role": "user", "content": "secret prompt"}],
+        **kwargs,
+    )
+
+    assert result["content"] == "recovered"
+    assert calls == 2
+    assert budget.used_http_attempts == 2
+    assert seen_messages[0] is seen_messages[1]
+    assert [event["decision"] for event in events] == ["failed", "success"]
+    assert [event["attempt"] for event in events] == [1, 2]
+
+
+@pytest.mark.asyncio
+async def test_no_output_retry_is_limited_to_one_extra_attempt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pallas.product.llm import provider_client as mod
+    from pallas.product.llm.turn_budget import LlmTurnBudget
+
+    events: list[dict[str, object]] = []
+    monkeypatch.setattr(mod, "record_turn_event", _capture_events(events))
+    monkeypatch.setattr("pallas.product.llm.provider_request_metrics.record_provider_request", lambda **_kwargs: None)
+    calls = 0
+    budget = LlmTurnBudget(max_http_attempts=4)
+
+    async def always_empty(_messages: list[dict[str, Any]], **_kwargs: object) -> dict[str, Any]:
+        nonlocal calls
+        calls += 1
+        budget.claim_http_attempt()
+        raise mod.LlmProviderError("empty provider content", failure_class="no_output")
+
+    monkeypatch.setattr(mod, "_post_chat_completions", always_empty)
+    kwargs = _provider_call_kwargs()
+    kwargs["turn_budget"] = budget
+
+    with pytest.raises(mod.LlmProviderError) as caught:
+        await mod._post_provider_chat(
+            [{"role": "user", "content": "secret prompt"}],
+            **kwargs,
+        )
+
+    assert caught.value.failure_class == "no_output"
+    assert calls == 2
+    assert budget.used_http_attempts == 2
+    assert [event["attempt"] for event in events] == [1, 2]
+
+
+@pytest.mark.asyncio
+async def test_no_output_retry_is_shared_with_tool_choice_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pallas.product.llm import provider_client as mod
+    from pallas.product.llm.turn_budget import LlmTurnBudget
+
+    mod.clear_tool_choice_compatibility_cache()
+    calls = 0
+    budget = LlmTurnBudget(max_http_attempts=4)
+
+    async def no_output_then_incompatible(_messages: list[dict[str, Any]], **_kwargs: object) -> dict[str, Any]:
+        nonlocal calls
+        calls += 1
+        budget.claim_http_attempt()
+        if calls == 1:
+            raise mod.LlmProviderError("empty provider content", failure_class="no_output")
+        if calls == 2:
+            raise mod.LlmProviderError("tool_choice unsupported by provider", status=400)
+        raise mod.LlmProviderError("empty provider content", failure_class="no_output")
+
+    monkeypatch.setattr(mod, "record_turn_event", lambda **_fields: None)
+    monkeypatch.setattr("pallas.product.llm.provider_request_metrics.record_provider_request", lambda **_kwargs: None)
+    monkeypatch.setattr(mod, "_post_chat_completions", no_output_then_incompatible)
+    kwargs = _provider_call_kwargs()
+    kwargs["options"] = {"model_effort": "disable", "tool_choice": "required"}
+    kwargs["tools"] = [{"type": "function", "function": {"name": "lookup"}}]
+    kwargs["turn_budget"] = budget
+
+    with pytest.raises(mod.LlmProviderError) as caught:
+        await mod._post_provider_chat(
+            [{"role": "user", "content": "secret prompt"}],
+            **kwargs,
+        )
+
+    assert caught.value.status == 400
+    assert calls == 3
+    assert budget.used_http_attempts == 3
+
+
+@pytest.mark.asyncio
+async def test_no_output_retry_requires_shared_turn_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pallas.product.llm import provider_client as mod
+
+    calls = 0
+    monkeypatch.setattr(mod, "record_turn_event", lambda **_fields: None)
+    monkeypatch.setattr("pallas.product.llm.provider_request_metrics.record_provider_request", lambda **_kwargs: None)
+
+    async def empty(_messages: list[dict[str, Any]], **_kwargs: object) -> dict[str, Any]:
+        nonlocal calls
+        calls += 1
+        raise mod.LlmProviderError("empty provider content", failure_class="no_output")
+
+    monkeypatch.setattr(mod, "_post_chat_completions", empty)
+
+    with pytest.raises(mod.LlmProviderError) as caught:
+        await mod._post_provider_chat(
+            [{"role": "user", "content": "secret prompt"}],
+            **_provider_call_kwargs(),
+        )
+
+    assert caught.value.failure_class == "no_output"
+    assert calls == 1
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("error", "failure_class"),
     [
@@ -160,7 +302,7 @@ async def test_provider_failure_emits_fixed_failure_class_without_exception_text
 
     events: list[dict[str, object]] = []
     monkeypatch.setattr(mod, "record_turn_event", _capture_events(events))
-    monkeypatch.setattr(mod, "record_provider_request", lambda **_kwargs: None, raising=False)
+    monkeypatch.setattr("pallas.product.llm.provider_request_metrics.record_provider_request", lambda **_kwargs: None)
 
     async def fake_post(_messages: list[dict[str, Any]], **_kwargs: object) -> dict[str, Any]:
         if error is None:

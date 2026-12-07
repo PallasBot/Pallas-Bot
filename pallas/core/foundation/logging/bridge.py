@@ -629,6 +629,7 @@ def register_repo_file_sink(
             retention=_FILE_SINK_ARGS["retention"],
             encoding=_FILE_SINK_ARGS["encoding"],
             enqueue=_FILE_SINK_ARGS["enqueue"],
+            diagnose=False,
         )
         return _FILE_SINK_ID
 
