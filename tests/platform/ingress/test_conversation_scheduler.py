@@ -450,3 +450,66 @@ async def test_reserved_hot_conversation_does_not_block_other_conversation() -> 
 
     assert seen == ["a1", "b1", "a2"]
     await scheduler.stop()
+
+
+def test_conversation_scheduler_status_exports_passive_pool_metrics(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    import pallas.core.platform.ingress.conversation_scheduler as mod
+
+    repeater = {
+        "pending": 2,
+        "active": 1,
+        "dropped": 3,
+        "wait_ms_p95": 12.34,
+        "run_ms_p95": 56.78,
+        "active_oldest_ms": 9.1,
+    }
+    llm = {
+        "pending": 4,
+        "active": 2,
+        "dropped": 5,
+        "wait_ms_p95": None,
+        "run_ms_p95": None,
+        "active_oldest_ms": None,
+    }
+    monkeypatch.setattr(mod, "_scheduler", SimpleNamespace(snapshot=dict))
+    monkeypatch.setattr(
+        mod,
+        "_passive_pools",
+        {
+            "repeater": SimpleNamespace(snapshot=lambda: repeater),
+            "llm": SimpleNamespace(snapshot=lambda: llm),
+        },
+    )
+
+    status = mod.conversation_scheduler_status()
+
+    assert status["passive_repeater_pending"] == 2
+    assert status["passive_repeater_active"] == 1
+    assert status["passive_repeater_dropped"] == 3
+    assert status["passive_repeater_wait_ms_p95"] == 12.34
+    assert status["passive_repeater_run_ms_p95"] == 56.78
+    assert status["passive_llm_pending"] == 4
+    assert status["passive_llm_active"] == 2
+    assert status["passive_llm_dropped"] == 5
+    assert status["passive_llm_wait_ms_p95"] is None
+    assert status["passive_llm_run_ms_p95"] is None
+
+
+def test_conversation_scheduler_status_keeps_empty_passive_p95_unknown(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    import pallas.core.platform.ingress.conversation_scheduler as mod
+
+    repeater = mod.PassiveWorkPool("repeater", max_concurrency=1, queue_max=1, droppable=False)
+    llm = mod.PassiveWorkPool("llm", max_concurrency=1, queue_max=1, droppable=False)
+    monkeypatch.setattr(mod, "_scheduler", SimpleNamespace(snapshot=dict))
+    monkeypatch.setattr(mod, "_passive_pools", {"repeater": repeater, "llm": llm})
+
+    status = mod.conversation_scheduler_status()
+
+    assert status["passive_repeater_wait_ms_p95"] is None
+    assert status["passive_repeater_run_ms_p95"] is None
+    assert status["passive_llm_wait_ms_p95"] is None
+    assert status["passive_llm_run_ms_p95"] is None

@@ -427,7 +427,7 @@ async def stop_passive_pools() -> None:
         await pool.stop()
 
 
-def passive_pool_status() -> dict[str, dict[str, int | float]]:
+def passive_pool_status() -> dict[str, dict[str, str | int | float | None]]:
     return {
         name: pool.snapshot() if pool is not None else {"name": name, "pending": 0, "active": 0, "dropped": 0}
         for name, pool in _passive_pools.items()
@@ -557,6 +557,7 @@ def conversation_scheduler_status() -> dict[str, int | float | bool | None]:
         base[f"passive_{pool_name}_pending"] = int(stat.get("pending") or 0)
         base[f"passive_{pool_name}_active"] = int(stat.get("active") or 0)
         base[f"passive_{pool_name}_dropped"] = int(stat.get("dropped") or 0)
+        base[f"passive_{pool_name}_wait_ms_p95"] = stat.get("wait_ms_p95")
         base[f"passive_{pool_name}_run_ms_p95"] = stat.get("run_ms_p95")
         base[f"passive_{pool_name}_active_oldest_ms"] = stat.get("active_oldest_ms")
     return base

@@ -240,3 +240,53 @@ def test_merge_snapshot_health_counts_worker_readiness() -> None:
         "refresh_failures": 3,
         "last_failure_age_sec_min": 4.0,
     }
+
+
+def test_merge_conversation_scheduler_snapshots_aggregates_passive_pool_metrics() -> None:
+    merged = dispatch_metrics.merge_conversation_scheduler_snapshots([
+        {
+            "passive_repeater_pending": 2,
+            "passive_repeater_active": 1,
+            "passive_repeater_dropped": 3,
+            "passive_repeater_wait_ms_p95": 7.0,
+            "passive_repeater_run_ms_p95": 17.0,
+            "passive_llm_pending": 4,
+            "passive_llm_active": 2,
+            "passive_llm_dropped": 1,
+            "passive_llm_wait_ms_p95": 12.0,
+            "passive_llm_run_ms_p95": 42.0,
+        },
+        {
+            "passive_repeater_pending": 1,
+            "passive_repeater_active": 2,
+            "passive_repeater_dropped": 5,
+            "passive_repeater_wait_ms_p95": 8.0,
+            "passive_repeater_run_ms_p95": 30.0,
+            "passive_llm_pending": 2,
+            "passive_llm_active": 3,
+            "passive_llm_dropped": 2,
+            "passive_llm_wait_ms_p95": None,
+            "passive_llm_run_ms_p95": 25.0,
+        },
+        {"pending": 1, "active": 1},
+    ])
+
+    assert merged["passive_repeater_pending"] == 3
+    assert merged["passive_repeater_active"] == 3
+    assert merged["passive_repeater_dropped"] == 8
+    assert merged["passive_repeater_wait_ms_p95"] == 8.0
+    assert merged["passive_repeater_run_ms_p95"] == 30.0
+    assert merged["passive_llm_pending"] == 6
+    assert merged["passive_llm_active"] == 5
+    assert merged["passive_llm_dropped"] == 3
+    assert merged["passive_llm_wait_ms_p95"] == 12.0
+    assert merged["passive_llm_run_ms_p95"] == 42.0
+
+
+def test_merge_conversation_scheduler_snapshots_keeps_legacy_p95_unknown() -> None:
+    merged = dispatch_metrics.merge_conversation_scheduler_snapshots([{"pending": 1}])
+
+    assert merged["passive_repeater_wait_ms_p95"] is None
+    assert merged["passive_repeater_run_ms_p95"] is None
+    assert merged["passive_llm_wait_ms_p95"] is None
+    assert merged["passive_llm_run_ms_p95"] is None

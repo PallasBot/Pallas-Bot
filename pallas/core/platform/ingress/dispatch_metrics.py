@@ -365,6 +365,14 @@ def merge_conversation_scheduler_snapshots(rows: list[dict[str, Any]]) -> dict[s
     }
     waits: list[float] = []
     runs: list[float] = []
+    passive_p95: dict[str, list[float]] = {}
+    for pool_name in ("repeater", "llm"):
+        for metric in ("pending", "active", "dropped"):
+            merged[f"passive_{pool_name}_{metric}"] = 0
+        for metric in ("wait_ms_p95", "run_ms_p95"):
+            key = f"passive_{pool_name}_{metric}"
+            merged[key] = None
+            passive_p95[key] = []
     for row in rows:
         if not isinstance(row, dict):
             continue
@@ -387,10 +395,23 @@ def merge_conversation_scheduler_snapshots(rows: list[dict[str, Any]]) -> dict[s
         run = row.get("run_ms_p95")
         if isinstance(run, (int, float)):
             runs.append(float(run))
+        for pool_name in ("repeater", "llm"):
+            for metric in ("pending", "active", "dropped"):
+                key = f"passive_{pool_name}_{metric}"
+                merged[key] += int(row.get(key) or 0)
+            for metric in ("wait_ms_p95", "run_ms_p95"):
+                key = f"passive_{pool_name}_{metric}"
+                value = row.get(key)
+                if isinstance(value, (int, float)):
+                    passive_p95[key].append(float(value))
     if waits:
         merged["wait_ms_p95"] = round(max(waits), 2)
     if runs:
         merged["run_ms_p95"] = round(max(runs), 2)
+    # The maximum of worker-local P95s is not a P95 over a combined sample.
+    for key, values in passive_p95.items():
+        if values:
+            merged[key] = round(max(values), 2)
     return merged
 
 
