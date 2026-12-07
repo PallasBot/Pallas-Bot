@@ -1,5 +1,19 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- `web.search` 支持可选 Keenable 后端；保留 `WEB_SEARCH_API_URL` + `TAVILY_API_KEY` 兼容配置，按配置顺序回退。
+
+### Fixed
+
+- 搜索后端增加墙钟超时和限频脱敏日志，失败时不再向工具错误或日志输出 URL、凭据及原始异常。
+
+### Changed
+
+- 联网搜索文档与 WebUI 说明第三方查询数据处理和隐私注意事项，不再默认推荐特定服务。
+
 ## [4.4.6] - 2026-12-05
 
 ### 更新公告

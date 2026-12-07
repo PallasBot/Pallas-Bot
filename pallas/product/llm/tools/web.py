@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
 import os
 from typing import TYPE_CHECKING, Any
 
+from pallas.core.foundation.logging.throttle import log_rate_limited
 from pallas.product.llm.tools.contracts import ToolCapability
 from pallas.product.llm.tools.registry import LlmToolSpec, register_tool
 
@@ -40,6 +43,7 @@ def register_web_tools() -> None:
             capabilities=frozenset({ToolCapability.READ_ONLY.value, ToolCapability.EXTERNAL_NETWORK.value}),
             hints=_WEB_SEARCH_HINTS,
             estimated_duration_ms=3000,
+            max_execution_ms=20000,
             background_ok=True,
         )
     )
@@ -58,16 +62,46 @@ def register_web_tools() -> None:
     )
 
 
+_logger = logging.getLogger(__name__)
+
+KEENABLE_SEARCH_URL = "https://api.keenable.ai/v1/search"
+WEB_SEARCH_BACKEND_TIMEOUT_SEC = 8.0
+
+
+def _setting(key: str) -> str:
+    from pallas.core.foundation.config.repo_settings import repo_env_raw_value
+
+    stored = repo_env_raw_value(key)
+    if stored is not None:
+        # 面板里清空的值也算数，不再回落到进程环境变量
+        return str(stored).strip()
+    return str(os.environ.get(key) or "").strip()
+
+
+def resolve_web_search_backends() -> list[tuple[str, str, dict[str, Any]]]:
+    """按顺序返回可用的搜索后端 (endpoint, api_key, 额外请求字段)。
+
+    填了 KEENABLE_API_KEY 时 Keenable 排第一；WEB_SEARCH_API_URL + TAVILY_API_KEY（Tavily 或其它兼容接口）
+    作为后备，行为与原来一致。
+    """
+    backends: list[tuple[str, str, dict[str, Any]]] = []
+    keenable_key = _setting("KEENABLE_API_KEY")
+    if keenable_key:
+        backends.append((KEENABLE_SEARCH_URL, keenable_key, {"mode": "realtime"}))
+    endpoint = _setting("WEB_SEARCH_API_URL")
+    api_key = _setting("TAVILY_API_KEY")
+    if endpoint and api_key:
+        backends.append((endpoint, api_key, {}))
+    return backends
+
+
 async def handle_web_search(arguments: dict[str, Any], context: ToolInvokeContext | None = None) -> dict[str, Any]:
     del context
     query = str((arguments or {}).get("query") or "").strip()
     if not query:
         return {"ok": False, "error": "query_required"}
-    from pallas.core.foundation.config.repo_settings import repo_env_raw_value
-
-    endpoint = str(repo_env_raw_value("WEB_SEARCH_API_URL") or os.environ.get("WEB_SEARCH_API_URL") or "").strip()
-    api_key = str(repo_env_raw_value("TAVILY_API_KEY") or os.environ.get("TAVILY_API_KEY") or "").strip()
-    if not endpoint or not api_key:
+    backends = resolve_web_search_backends()
+    if not backends:
         return {
             "ok": False,
             "error": "web_search_unconfigured",
@@ -75,15 +109,37 @@ async def handle_web_search(arguments: dict[str, Any], context: ToolInvokeContex
         }
     try:
         import httpx
+    except ImportError:
+        return {"ok": False, "error": "httpx_unavailable"}
 
-        async with httpx.AsyncClient(timeout=8) as client:
-            response = await client.post(
-                endpoint, json={"query": query}, headers={"Authorization": f"Bearer {api_key}"}
-            )
-            response.raise_for_status()
-            return {"ok": True, "result": response.json()}
-    except Exception as exc:
-        return {"ok": False, "error": f"web_search_failed:{exc}"}
+    try:
+        async with httpx.AsyncClient(timeout=None) as client:
+            for endpoint, api_key, extra in backends:
+                try:
+                    async with asyncio.timeout(WEB_SEARCH_BACKEND_TIMEOUT_SEC):
+                        response = await client.post(
+                            endpoint,
+                            json={"query": query, **extra},
+                            headers={"Authorization": f"Bearer {api_key}"},
+                        )
+                        response.raise_for_status()
+                        result = response.json()
+                    return {"ok": True, "result": result}
+                except Exception:
+                    log_rate_limited(
+                        _logger,
+                        "warning",
+                        "llm.web_search.backend_failure",
+                        "web.search backend request failed; checking fallback",
+                    )
+    except Exception:
+        log_rate_limited(
+            _logger,
+            "warning",
+            "llm.web_search.client_failure",
+            "web.search client failed before completing configured requests",
+        )
+    return {"ok": False, "error": "web_search_failed"}
 
 
 async def handle_web_fetch(arguments: dict[str, Any], context: ToolInvokeContext | None = None) -> dict[str, Any]:

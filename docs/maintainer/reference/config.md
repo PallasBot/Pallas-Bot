@@ -110,10 +110,11 @@ uv run python tools/migrate_env_to_pallas.py
 | --- | --- |
 | `LLM_TOOLS_ENABLED` | 允许调用工具 |
 | `LLM_TOOLS_SELECTIVE` | 按意图筛选工具 |
-| `WEB_SEARCH_API_URL` | `web.search` 的 POST 完整地址（推荐 `https://api.tavily.com/search`） |
-| `TAVILY_API_KEY` | 搜索接口 Bearer 密钥（Tavily 形如 `tvly-…`） |
+| `KEENABLE_API_KEY` | 可选 Keenable 搜索服务 Bearer 密钥（请求 `https://api.keenable.ai/v1/search`） |
+| `WEB_SEARCH_API_URL` | 可选兼容搜索服务 POST 地址（Tavily 为 `https://api.tavily.com/search`） |
+| `TAVILY_API_KEY` | 兼容搜索服务 Bearer 密钥（与 `WEB_SEARCH_API_URL` 配对） |
 
-两项搜索配置都填才会联网。操作说明见 [联网搜索](/guide/ai#联网搜索)。
+搜索词会发送给配置的第三方服务，请避免包含个人或敏感内容。使用 Keenable 前请阅读其[数据隐私说明](https://docs.keenable.ai/data-privacy)；其它服务请查看对应服务商隐私政策。两种服务都配置时先用 Keenable，失败再用兼容接口。操作说明见 [联网搜索](/guide/ai#联网搜索)。
 
 ## 相关阅读
 
