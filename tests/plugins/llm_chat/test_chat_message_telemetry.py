@@ -224,6 +224,229 @@ async def test_handle_only_forces_ambient_flush_for_standalone_generic_alias(
     assert evaluated_texts == expected_evaluated
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["current", "deferred_with_event", "deferred_without_event"])
+async def test_handle_passes_reply_context_for_current_or_deferred_message(
+    monkeypatch: pytest.MonkeyPatch,
+    path: str,
+) -> None:
+    from packages.llm_chat import chat_message as mod
+
+    _install_common_handle_stubs(monkeypatch, mod)
+    current_event = _event("later message", group_id=20002)
+    current_event.raw_message = "[CQ:reply,id=900]later message"
+    deferred_event = _event("earlier message", group_id=20002)
+    deferred_event.raw_message = "[CQ:reply,id=800]earlier message"
+    is_deferred = path != "current"
+    pending_event = deferred_event if path == "deferred_with_event" else None
+    pending = SimpleNamespace(
+        text="earlier message",
+        message_id=700,
+        is_to_me=False,
+        speak_trigger="ambient",
+        event=pending_event,
+    )
+    prepare = AsyncMock()
+    monkeypatch.setattr(mod, "prepare_and_submit_llm_chat_turn", prepare)
+    monkeypatch.setattr(mod, "record_turn_event", lambda **_fields: None)
+    monkeypatch.setattr(mod, "record_bot_llm_task", lambda *_args: None)
+    monkeypatch.setattr(mod, "record_reply_target_candidate", lambda **_kwargs: None)
+    monkeypatch.setattr(mod, "stash_pending_chat", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(mod, "finish_chat_turn", lambda *_args: None)
+    monkeypatch.setattr(mod, "has_pending_chat", lambda *_args: is_deferred)
+    monkeypatch.setattr(mod, "should_merge_chat", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(mod, "pending_chats_can_merge", lambda *_args: True)
+    monkeypatch.setattr(mod, "take_pending_chat_one_entry", lambda *_args: pending if is_deferred else None)
+
+    def discard_task(coro, *, name=None):
+        coro.close()
+        return SimpleNamespace(add_done_callback=lambda _callback: None)
+
+    monkeypatch.setattr(mod.asyncio, "create_task", discard_task)
+
+    await mod.handle_llm_chat(SimpleNamespace(self_id="10001"), current_event)
+
+    kwargs = prepare.call_args.kwargs
+    expected_reply_event = current_event if path == "current" else pending_event
+    assert kwargs["source_event"] is expected_reply_event
+    assert "reply_context_event" not in kwargs
+    assert kwargs["force_quote_message_id"] == (700 if is_deferred else None)
+
+
+@pytest.mark.asyncio
+async def test_run_pending_chat_turn_keeps_missing_reply_context_unknown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from packages.llm_chat import chat_message as mod
+
+    prepare = AsyncMock()
+    monkeypatch.setattr(mod, "prepare_and_submit_llm_chat_turn", prepare)
+    current_event = _event("later message", group_id=20002)
+    current_event.raw_message = "[CQ:reply,id=900]later message"
+    pending = SimpleNamespace(
+        text="earlier message",
+        message_id=700,
+        is_to_me=False,
+        speak_trigger="ambient",
+        event=None,
+    )
+
+    await mod.run_pending_chat_turn(
+        pending=pending,
+        bot=SimpleNamespace(self_id="10001"),
+        event=current_event,
+        group_id=20002,
+        user_id=30003,
+        llm_cfg=_llm_config(),
+        chat_cfg=SimpleNamespace(llm_chat_system_prompt_path=""),
+    )
+
+    kwargs = prepare.await_args.kwargs
+    assert kwargs["event"] is current_event
+    assert kwargs["msg"] == "earlier message"
+    assert kwargs["plain"] == "earlier message"
+    assert kwargs["message_id"] == 700
+    assert kwargs["source_event"] is None
+    assert "reply_context_event" not in kwargs
+
+
+@pytest.mark.asyncio
+async def test_prepare_cooldown_retry_keeps_missing_source_unknown(monkeypatch: pytest.MonkeyPatch) -> None:
+    from packages.llm_chat import chat_message as mod
+
+    current_event = _event("later message", group_id=20002)
+    current_event.raw_message = "[CQ:reply,id=900]later message"
+    stashed: list[dict[str, object]] = []
+    monkeypatch.setattr(mod, "record_turn_event", lambda **_fields: None)
+    monkeypatch.setattr(mod, "record_bot_llm_task", lambda *_args: None)
+    monkeypatch.setattr(
+        mod,
+        "build_persona_llm_context",
+        AsyncMock(return_value=(SimpleNamespace(system="sys", metadata=SimpleNamespace(persona={})), None, None)),
+    )
+    monkeypatch.setattr(
+        mod,
+        "evaluate_llm_reply_gate_result",
+        lambda *_args, **_kwargs: SimpleNamespace(decision="proceed"),
+    )
+    monkeypatch.setattr(mod, "should_wait_for_more", lambda *_args, **_kwargs: False)
+    monkeypatch.setattr(mod, "check_llm_chat_gate", AsyncMock(return_value="cooldown"))
+    monkeypatch.setattr(mod, "stash_pending_chat", lambda *_args, **kwargs: stashed.append(kwargs))
+    monkeypatch.setattr(mod, "finish_chat_turn", lambda *_args: None)
+    monkeypatch.setattr(mod, "schedule_pending_chat", lambda **_kwargs: None)
+
+    await mod.prepare_and_submit_llm_chat_turn(
+        bot=SimpleNamespace(self_id="10001"),
+        event=current_event,
+        msg="earlier message",
+        plain="earlier message",
+        group_id=20002,
+        user_id=30003,
+        message_id=700,
+        is_to_me=False,
+        speak_trigger="ambient",
+        llm_cfg=_llm_config(),
+        chat_cfg=SimpleNamespace(llm_chat_system_prompt_path=""),
+        source_event=None,
+    )
+
+    assert len(stashed) == 1
+    assert stashed[0]["event"] is None
+    assert stashed[0]["message_id"] == 700
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("source_event", "expected_reply_id", "expected_replied_recent"),
+    [
+        ("current", 900, True),
+        ("default", 900, True),
+        (None, None, False),
+    ],
+)
+async def test_prepare_uses_reply_context_for_reply_decisions(
+    monkeypatch: pytest.MonkeyPatch,
+    source_event: str | None,
+    expected_reply_id: int | None,
+    expected_replied_recent: bool,
+) -> None:
+    from packages.llm_chat import chat_message as mod
+    from pallas.product.llm.current_turn_decision import ReplyTargetCandidate
+
+    event = _event("普通聊天", group_id=20002)
+    event.raw_message = "[CQ:reply,id=900]普通聊天"
+    reply_event = event if source_event in {"current", "default"} else None
+    candidates = [ReplyTargetCandidate(message_id=900, sender_id=30003, text="原消息", is_current=False)]
+    turn_inputs: list[object] = []
+    necessity_calls: list[dict[str, object]] = []
+
+    class StopAfterDecisionInputError(Exception):
+        pass
+
+    async def stop_at_decision(turn_input, *, enabled: bool):
+        turn_inputs.append(turn_input)
+        raise StopAfterDecisionInputError
+
+    def capture_necessity(**kwargs: object) -> SimpleNamespace:
+        necessity_calls.append(kwargs)
+        return SimpleNamespace(decision="proceed", score=0, detail="")
+
+    monkeypatch.setattr(mod, "record_turn_event", lambda **_fields: None)
+    monkeypatch.setattr(mod, "record_bot_llm_task", lambda *_args: None)
+    monkeypatch.setattr(
+        mod,
+        "build_persona_llm_context",
+        AsyncMock(return_value=(SimpleNamespace(system="sys", metadata=SimpleNamespace(persona={})), None, None)),
+    )
+    monkeypatch.setattr(mod, "get_system_prompt", lambda: "sys")
+    monkeypatch.setattr(
+        mod,
+        "evaluate_llm_reply_gate_result",
+        lambda *_args, **_kwargs: SimpleNamespace(decision="proceed", reason="ok"),
+    )
+    monkeypatch.setattr(mod, "should_wait_for_more", lambda *_args, **_kwargs: False)
+    monkeypatch.setattr(mod, "check_llm_chat_gate", AsyncMock(return_value=None))
+    monkeypatch.setattr(mod, "list_user_llm_messages", AsyncMock(return_value=[]))
+    monkeypatch.setattr(mod, "load_recent_bot_plain_replies", AsyncMock(return_value=[]))
+    monkeypatch.setattr(mod, "list_reply_target_candidates", lambda **_kwargs: candidates)
+    monkeypatch.setattr(mod, "assemble_tool_bundle", lambda **_kwargs: {"tools_enabled": False, "tool_schemas": []})
+    monkeypatch.setattr(mod, "evaluate_reply_necessity_gate", capture_necessity)
+    monkeypatch.setattr(mod, "decide_current_turn_with_model", stop_at_decision)
+    monkeypatch.setattr(mod, "finish_chat_turn", lambda *_args: None)
+    monkeypatch.setattr(mod, "schedule_pending_chat", lambda **_kwargs: None)
+    monkeypatch.setattr(
+        "pallas.product.llm.memory.relationship_store.retrieve_relationship_profile",
+        AsyncMock(return_value=None),
+    )
+    monkeypatch.setattr("packages.repeater.opportunity_trace.append_conversation_decision_trace", lambda _trace: None)
+
+    prepare_kwargs = {
+        "bot": SimpleNamespace(self_id="10001"),
+        "event": event,
+        "msg": "普通聊天",
+        "plain": "普通聊天",
+        "group_id": 20002,
+        "user_id": 30003,
+        "message_id": 40004,
+        "is_to_me": False,
+        "speak_trigger": "ambient",
+        "turn_id": "turn-reply-context",
+        "llm_cfg": _llm_config(),
+        "chat_cfg": SimpleNamespace(llm_chat_system_prompt_path=""),
+        "force_quote_message_id": 700 if reply_event is None else None,
+    }
+    if source_event != "default":
+        prepare_kwargs["source_event"] = reply_event
+
+    await mod.prepare_and_submit_llm_chat_turn(
+        **prepare_kwargs,
+    )
+
+    assert len(turn_inputs) == 1
+    assert turn_inputs[0].reply_to_message_id == expected_reply_id
+    assert necessity_calls[0]["replied_recent_message"] is expected_replied_recent
+
+
 @pytest.mark.parametrize(
     ("gate_decision", "expected_decision", "expected_reason"),
     [("skip", "skip", "noise"), ("defer", "defer", "wait_for_more")],

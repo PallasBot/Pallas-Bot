@@ -135,6 +135,8 @@
 
 **引用兜底**：用户直接引用 Bot 刚发的消息时，取引用的 `message_id`，在本进程的内存记录（`bot_reply_context.py`，TTL 600s、上限 512 条，投递成功后由 `delivery.py` 写入）里找被引用文本；找到就把它以 `【牛牛刚才说】` 追加到群时间线，避免模型「不知道被引用的是什么」。
 
+延迟处理的消息使用该消息保存的原始事件提取引用关系和引用图；若原事件缺失，引用上下文保持未知，不借用触发后续处理的另一条消息。
+
 注入宽度因触发方式不同（见 [Bot 内置 Agent 生命周期](agent-lifecycle.md)）：`ambient` 感知接话只带 4 条短时间线，`@`/别名/接续触发带 8 条。未命中这些触发时群时间线为空。
 
 时间线的文字仍作为 `ChatContextBundle.group_timeline` 进入 system prompt。构建时间线时同时从 `Message.raw_message` 解析最近消息里的 `image` / `mface` CQ 段：图片消息在文字块中显示 `[图片]`，有效 HTTP(S) 图片按时间线顺序最多保留 3 张，并通过 `ChatSubmitRequest.group_timeline_images` 传到 kernel metadata。

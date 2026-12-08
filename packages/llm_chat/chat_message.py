@@ -47,7 +47,6 @@ from pallas.product.llm.chat_queue import (
     pending_chats_can_merge,
     should_merge_chat,
     stash_pending_chat,
-    take_pending_chat_one,
     take_pending_chat_one_entry,
 )
 from pallas.product.llm.current_turn_decision import (
@@ -143,6 +142,7 @@ from .replies import (
 
 _SPEAK_ALIAS_CACHE_TTL_SEC = 60.0
 _speak_alias_cache: dict[int, tuple[float, list[str]]] = {}
+_EVENT_CONTEXT_UNSET = object()
 
 
 def load_chat_prompt_overrides(bot_id: int, group_id: int | None):
@@ -304,24 +304,41 @@ def trim_prepared_messages_for_snapshot(
 async def load_recent_bot_plain_replies(bot_id: int, group_id: int, *, limit: int = 6) -> list[str]:
     from pallas.core.foundation.db import make_message_repository
 
+    self_id = int(bot_id)
     repo = make_message_repository()
     try:
-        messages = await repo.find_recent_in_group(int(group_id), before_time=int(time.time()) + 1, limit=48)
+        messages = await repo.find_recent_in_group(
+            int(group_id),
+            before_time=int(time.time()) + 1,
+            user_id=self_id,
+            limit=48,
+        )
     except Exception:
         return []
 
-    self_id = int(bot_id)
     max_count = max(1, int(limit))
     out: list[str] = []
-    for msg in messages:
+    seen_message_ids: set[int] = set()
+    for msg in reversed(messages):
         user_id = int(getattr(msg, "user_id", 0) or 0)
         if user_id != self_id:
             continue
         plain = str(getattr(msg, "plain_text", "") or "").strip()
         if not plain or "[CQ:" in plain:
             continue
+        try:
+            message_id = int(getattr(msg, "message_id", 0) or 0)
+        except (TypeError, ValueError):
+            message_id = 0
+        if message_id:
+            if message_id in seen_message_ids:
+                continue
+            seen_message_ids.add(message_id)
         out.append(plain)
-    return out[-max_count:]
+        if len(out) >= max_count:
+            break
+    out.reverse()
+    return out
 
 
 def llm_chat_rule(event: Event) -> bool:
@@ -673,6 +690,7 @@ async def handle_llm_chat(
         return
 
     force_quote_message_id: int | None = None
+    source_event: Event | None = event
     if has_pending_chat(int(bot.self_id), group_id, user_id) and (
         not should_merge_chat(plain, is_to_me=is_to_me, speak_trigger=speak_trigger)
         or not pending_chats_can_merge(int(bot.self_id), group_id, user_id)
@@ -705,8 +723,8 @@ async def handle_llm_chat(
             if merge_result.merged:
                 logger.debug("llm chat merged queued message for group [{}], user [{}]", group_id, user_id)
     else:
-        deferred_text, deferred_message_id = take_pending_chat_one(int(bot.self_id), group_id, user_id)
-        if deferred_text:
+        pending = take_pending_chat_one_entry(int(bot.self_id), group_id, user_id)
+        if pending is not None and pending.text:
             stash_pending_chat(
                 int(bot.self_id),
                 group_id,
@@ -717,8 +735,15 @@ async def handle_llm_chat(
                 speak_trigger=speak_trigger,
                 event=event,
             )
-            plain = deferred_text
-            force_quote_message_id = deferred_message_id or None
+            plain = pending.text
+            msg = _pending_message_text(pending)
+            message_id = pending.message_id
+            is_to_me = pending.is_to_me
+            speak_trigger = pending.speak_trigger
+            force_quote_message_id = pending.message_id or None
+            turn_id = None
+            source_event = pending.event
+            event = pending.event or event
 
     asyncio.create_task(
         prepare_and_submit_llm_chat_turn(
@@ -734,6 +759,7 @@ async def handle_llm_chat(
             turn_id=turn_id,
             llm_cfg=llm_cfg,
             chat_cfg=cfg,
+            source_event=source_event,
             force_quote_message_id=force_quote_message_id,
         ),
         name=f"llm_chat_prepare:{int(bot.self_id)}:{group_id or 0}:{user_id}",
@@ -755,7 +781,7 @@ async def run_pending_chat_turn(
     await prepare_and_submit_llm_chat_turn(
         bot=bot,
         event=pending_event,
-        msg=pending.text,
+        msg=_pending_message_text(pending),
         plain=pending.text,
         group_id=group_id,
         user_id=user_id,
@@ -764,7 +790,14 @@ async def run_pending_chat_turn(
         speak_trigger=pending.speak_trigger,
         llm_cfg=llm_cfg,
         chat_cfg=chat_cfg,
+        source_event=pending.event,
     )
+
+
+def _pending_message_text(pending: PendingChat) -> str:
+    get_message = getattr(pending.event, "get_message", None)
+    message = get_message() if callable(get_message) else None
+    return str(message).strip() if message else pending.text
 
 
 def schedule_pending_chat(
@@ -834,8 +867,10 @@ async def prepare_and_submit_llm_chat_turn(
     turn_id: str | None = None,
     llm_cfg: LlmConfig,
     chat_cfg: Config,
+    source_event: Event | None | object = _EVENT_CONTEXT_UNSET,
     force_quote_message_id: int | None = None,
 ) -> None:
+    source = event if source_event is _EVENT_CONTEXT_UNSET else source_event
     pending_retry_delay = 0.5
     try:
         turn_id = turn_id or new_turn_id()
@@ -980,7 +1015,7 @@ async def prepare_and_submit_llm_chat_turn(
                 message_id=message_id,
                 is_to_me=is_to_me,
                 speak_trigger=speak_trigger,
-                event=event,
+                event=source,
             )
             pending_retry_delay = max(1.0, float(llm_cfg.llm_chat_cooldown_sec or 1))
             record_bot_llm_task(LLM_CHAT_TASK_TYPE, "reply_gate_defer")
@@ -1054,12 +1089,23 @@ async def prepare_and_submit_llm_chat_turn(
                         is_current=False,
                     ),
                 ]
-        replied_recent_message = False
-        if group_id is not None:
-            replied_id = extract_reply_id_from_raw_message(str(getattr(event, "raw_message", "") or ""))
-            replied_recent_message = bool(replied_id) and any(
-                item.message_id == replied_id for item in reply_candidates
+        replied_message_id = (
+            extract_reply_id_from_raw_message(str(getattr(source, "raw_message", "") or ""))
+            if source is not None
+            else None
+        )
+        replied_recent_message = bool(replied_message_id) and any(
+            item.message_id == replied_message_id for item in reply_candidates
+        )
+        if source is None:
+            protocol_explicit_target = bool(replied_message_id) or (is_to_me and speak_trigger != "alias")
+            protocol_nickname_target = speak_trigger in {"alias", "mention"}
+        else:
+            alias_hard_trigger = bool(getattr(source, "_pallas_llm_alias_hard_trigger", False))
+            protocol_explicit_target = bool(replied_message_id) or (
+                bool(getattr(source, "to_me", False)) and not alias_hard_trigger
             )
+            protocol_nickname_target = alias_hard_trigger or speak_trigger == "mention"
         recent_plain = [str(getattr(turn, "content", "") or "").strip() for turn in recent_turns[-6:]]
         has_multi_party = (
             isinstance(event, GroupMessageEvent)
@@ -1223,7 +1269,7 @@ async def prepare_and_submit_llm_chat_turn(
                 recent_bot_reply_count=min(6, recent_bot_reply_count),
                 has_multi_party_overlap=has_multi_party,
                 reply_candidates=reply_candidates,
-                reply_to_message_id=extract_reply_id_from_raw_message(str(getattr(event, "raw_message", "") or "")),
+                reply_to_message_id=replied_message_id,
             ),
             enabled=bool(getattr(llm_cfg, "llm_current_turn_decision_enabled", False)),
         )
@@ -1327,7 +1373,6 @@ async def prepare_and_submit_llm_chat_turn(
             except Exception:
                 logger.debug("group timeline context skipped for group [{}]", group_id)
                 timeline_context = None
-        replied_message_id = extract_reply_id_from_raw_message(str(getattr(event, "raw_message", "") or ""))
         replied_text = lookup_bot_reply_context(
             group_id=group_id or 0,
             bot_id=int(bot.self_id),
@@ -1578,7 +1623,9 @@ async def prepare_and_submit_llm_chat_turn(
         )
         from pallas.product.llm.tools.command_invoke import serialize_event_source_segments
 
-        command_source_segments = serialize_event_source_segments(event, bot_id=int(bot.self_id))
+        command_source_segments = (
+            serialize_event_source_segments(source, bot_id=int(bot.self_id)) if source is not None else []
+        )
         pre_submit_stage_durations_ms["context"] = int((time.perf_counter() - context_started) * 1000)
         resolved_delivery_style = getattr(current_turn_decision, "delivery_style", CurrentTurnDeliveryStyle.PLAIN)
         resolved_reply_message_id = getattr(current_turn_decision, "reply_message_id", None)
@@ -1590,7 +1637,7 @@ async def prepare_and_submit_llm_chat_turn(
             request_id,
             {
                 "bot_id": bot.self_id,
-                "group_id": getattr(event, "group_id", None),
+                "group_id": group_id,
                 "user_id": user_id,
                 "task_type": LLM_CHAT_TASK_TYPE,
                 "user_text": llm_user_text,
@@ -1602,7 +1649,7 @@ async def prepare_and_submit_llm_chat_turn(
                 "reply_delivery_style": resolved_delivery_style,
                 "reply_to_message_id": resolved_reply_message_id,
                 "reply_candidate_ids": [item.message_id for item in reply_candidates],
-                "message_id": getattr(event, "message_id", None),
+                "message_id": message_id,
                 "has_multi_party_overlap": has_multi_party,
                 "reply_target": reply_target,
                 "agent_stage_plan": list(direct_decision.agent_stages),
@@ -1660,7 +1707,7 @@ async def prepare_and_submit_llm_chat_turn(
                 # resolved_reply_message_id 会因此为 None；replied_message_id 才稳定携带用户引用目标。
                 reply_to_message_id=replied_message_id,
                 # 优先用 event.reply.message 预提取的引用图，避免消息库 id 匹配失败/未入库而丢图。
-                referenced_message=_referenced_vision_metadata(event),
+                referenced_message=_referenced_vision_metadata(source) if source is not None else None,
                 llm_rewrite_metadata={
                     "task": "llm_chat",
                     "current_turn_action": current_turn_decision.action,
@@ -1678,13 +1725,8 @@ async def prepare_and_submit_llm_chat_turn(
                     "semantic_style_source_example_id": getattr(semantic_style, "source_example_id", "") or None,
                     "user_text": llm_user_text,
                     "recent_group_bot_speaker": recent_group_bot_speaker(group_id=group_id) if group_id else None,
-                    "protocol_explicit_target": bool(replied_message_id)
-                    or (
-                        bool(getattr(event, "to_me", False))
-                        and not bool(getattr(event, "_pallas_llm_alias_hard_trigger", False))
-                    ),
-                    "protocol_nickname_target": bool(getattr(event, "_pallas_llm_alias_hard_trigger", False))
-                    or speak_trigger == "mention",
+                    "protocol_explicit_target": protocol_explicit_target,
+                    "protocol_nickname_target": protocol_nickname_target,
                     "turn_id": turn_id,
                     "speak_trigger": speak_trigger or "to_me",
                 },

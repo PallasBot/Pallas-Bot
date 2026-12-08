@@ -1739,3 +1739,254 @@ async def test_worker_force_quotes_deferred_message(monkeypatch: pytest.MonkeyPa
     assert payload["reply_delivery_style"] == "QUOTE"
     assert payload["reply_to_message_id"] == 40003
     assert 40003 in payload["reply_candidate_ids"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    (
+        "mode",
+        "pending_message_id",
+        "expected_is_to_me",
+        "expected_speak_trigger",
+        "expected_protocol_explicit",
+        "expected_protocol_nickname",
+    ),
+    [
+        ("pending_ordinary", 41001, False, "ambient", True, False),
+        ("pending_alias", 41002, True, "to_me", False, True),
+        ("pending_missing", 0, False, "ambient", False, False),
+        ("ordinary", 42002, True, "to_me", True, False),
+        ("alias", 42002, True, "alias", False, True),
+    ],
+)
+async def test_chat_turn_uses_pending_source_and_preserves_protocol_targets(
+    monkeypatch: pytest.MonkeyPatch,
+    capture_create_task: list[object],
+    mode: str,
+    pending_message_id: int,
+    expected_is_to_me: bool,
+    expected_speak_trigger: str,
+    expected_protocol_explicit: bool,
+    expected_protocol_nickname: bool,
+) -> None:
+    from packages.llm_chat import chat_message as mod
+    from packages.llm_chat.config import Config
+    from pallas.product.llm.config import LlmConfig
+    from pallas.product.llm.current_turn_decision import (
+        CurrentTurnAction,
+        CurrentTurnDecision,
+        CurrentTurnDecisionTrace,
+        CurrentTurnSocialAction,
+    )
+
+    def image_segment(url: str) -> SimpleNamespace:
+        return SimpleNamespace(type="image", data={"url": url})
+
+    deferred = mode.startswith("pending_")
+    current_alias = mode == "alias"
+    current_event = SimpleNamespace(
+        to_me=True,
+        _pallas_llm_alias_hard_trigger=current_alias,
+        self_id="10001",
+        group_id=20002,
+        user_id=30003,
+        message_id=42002,
+        reply=SimpleNamespace(message=[{"type": "image", "data": {"url": "https://new-ref.png"}}]),
+        raw_message=(
+            "[CQ:reply,id=42003][CQ:image,file=https://new-message.png]新消息文字"
+            if deferred
+            else "[CQ:image,file=https://new-message.png]新消息文字"
+        ),
+        original_message=[image_segment("https://new-command.png")],
+        get_plaintext=lambda: "新消息文字",
+        get_message=lambda: "[CQ:image,file=https://new-message.png]新消息文字",
+        get_session_id=lambda: "current-session",
+    )
+    pending_event_exists = mode in {"pending_ordinary", "pending_alias"}
+    pending_alias = mode == "pending_alias"
+    pending_event = (
+        SimpleNamespace(
+            to_me=True,
+            _pallas_llm_alias_hard_trigger=pending_alias,
+            self_id="10001",
+            group_id=20002,
+            user_id=30003,
+            message_id=pending_message_id,
+            reply=SimpleNamespace(message=[{"type": "image", "data": {"url": "https://old-ref.png"}}]),
+            raw_message="[CQ:image,file=https://old-message.png]旧消息文字",
+            original_message=[image_segment("https://old-command.png")],
+            get_plaintext=lambda: "旧消息文字",
+            get_message=lambda: "[CQ:image,file=https://old-message.png]旧消息文字",
+            get_session_id=lambda: "pending-session",
+        )
+        if pending_event_exists
+        else None
+    )
+    pending = SimpleNamespace(
+        text="旧消息文字",
+        message_id=pending_message_id,
+        is_to_me=expected_is_to_me,
+        speak_trigger=expected_speak_trigger,
+        event=pending_event,
+    )
+    bot = SimpleNamespace(self_id="10001")
+    llm_cfg = LlmConfig(
+        llm_chat_enabled=True,
+        llm_chat_queue_merge=False,
+        llm_speak_perception_enabled=False,
+        llm_speak_followup_enabled=False,
+        llm_memory_rag_enabled=False,
+        llm_relationship_notes_enabled=False,
+    )
+    added: dict[str, object] = {}
+    prepare_calls: list[dict[str, object]] = []
+    turn_ids = iter(("ingress-turn-id", "pending-processing-turn-id"))
+    telemetry_events: list[dict[str, object]] = []
+    check_gate = AsyncMock(return_value=None)
+    refresh_cooldown = AsyncMock()
+    submit_mock = AsyncMock(return_value=SimpleNamespace(ok=True, task_id="ai-task-1", status="queued"))
+    original_prepare = mod.prepare_and_submit_llm_chat_turn
+
+    async def capture_prepare(**kwargs: object) -> None:
+        prepare_calls.append(kwargs)
+        await original_prepare(**kwargs)
+
+    async def fake_add_task(_task_id: str, payload: dict) -> None:
+        added["payload"] = payload
+
+    monkeypatch.setattr(mod, "prepare_and_submit_llm_chat_turn", capture_prepare)
+    monkeypatch.setattr(mod, "is_llm_chat_service_enabled", lambda: True)
+    monkeypatch.setattr(mod, "get_llm_chat_config", lambda: Config())
+    monkeypatch.setattr(mod, "get_llm_config", lambda: llm_cfg)
+    monkeypatch.setattr(mod, "new_turn_id", lambda: next(turn_ids))
+    monkeypatch.setattr(mod, "record_turn_event", lambda **fields: telemetry_events.append(fields))
+    monkeypatch.setattr(mod, "record_bot_llm_task", lambda *_args: None)
+    monkeypatch.setattr(mod, "record_reply_target_candidate", lambda **_kwargs: None)
+    monkeypatch.setattr(mod, "begin_chat_turn", lambda *_args: True)
+    monkeypatch.setattr(mod, "has_pending_chat", lambda *_args: deferred)
+    monkeypatch.setattr(mod, "should_merge_chat", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(mod, "pending_chats_can_merge", lambda *_args: True)
+    monkeypatch.setattr(mod, "take_pending_chat_one_entry", lambda *_args: pending if deferred else None)
+    monkeypatch.setattr(mod, "stash_pending_chat", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(mod, "finish_chat_turn", lambda *_args: None)
+    monkeypatch.setattr(mod, "schedule_pending_chat", lambda **_kwargs: None)
+    monkeypatch.setattr(
+        mod,
+        "build_persona_llm_context",
+        AsyncMock(return_value=(SimpleNamespace(system="sys", metadata=SimpleNamespace(persona={})), None, None)),
+    )
+    monkeypatch.setattr(mod, "get_system_prompt", lambda: "sys")
+    monkeypatch.setattr(
+        mod,
+        "evaluate_llm_reply_gate_result",
+        lambda *_args, **_kwargs: SimpleNamespace(decision="proceed", reason=""),
+    )
+    monkeypatch.setattr(mod, "should_wait_for_more", lambda *_args, **_kwargs: False)
+    monkeypatch.setattr(mod, "check_llm_chat_gate", check_gate)
+    monkeypatch.setattr(mod, "list_user_llm_messages", AsyncMock(return_value=[]))
+    monkeypatch.setattr(mod, "load_recent_bot_plain_replies", AsyncMock(return_value=[]))
+    monkeypatch.setattr(mod, "list_reply_target_candidates", lambda **_kwargs: [])
+    monkeypatch.setattr(
+        mod,
+        "assemble_tool_bundle",
+        lambda **_kwargs: {"tools_enabled": False, "tool_schemas": []},
+    )
+    monkeypatch.setattr(
+        mod,
+        "evaluate_reply_necessity_gate",
+        lambda **_kwargs: SimpleNamespace(decision="proceed", score=0, detail=""),
+    )
+    reply_decision = CurrentTurnDecision(
+        action=CurrentTurnAction.REPLY,
+        social_action=CurrentTurnSocialAction.ANSWER,
+        trace=CurrentTurnDecisionTrace(
+            action=CurrentTurnAction.REPLY,
+            social_action=CurrentTurnSocialAction.ANSWER,
+            source="test",
+            reason="test",
+        ),
+    )
+    monkeypatch.setattr(mod, "decide_current_turn_with_model", AsyncMock(return_value=reply_decision))
+    monkeypatch.setattr(mod, "assemble_direct_chat_context", AsyncMock(return_value=SimpleNamespace(system_prompt="")))
+    monkeypatch.setattr(mod, "resolve_conversation_feature_level", lambda *_args, **_kwargs: "full_conversation_kernel")
+    monkeypatch.setattr(mod, "can_read_behavioral_learning", lambda *_args, **_kwargs: False)
+    monkeypatch.setattr(mod, "should_include_group_timeline", lambda **_kwargs: False)
+    monkeypatch.setattr(mod, "lookup_bot_reply_context", lambda **_kwargs: "")
+    monkeypatch.setattr(mod, "latest_llm_assistant_reply", AsyncMock(return_value=""))
+    monkeypatch.setattr(mod, "resolve_login_nickname", AsyncMock(return_value=""))
+    monkeypatch.setattr(mod, "build_llm_chat_messages", AsyncMock(return_value=[]))
+    monkeypatch.setattr(mod, "resolve_cached_login_nickname", lambda *_args: "")
+    monkeypatch.setattr(mod, "resolve_managed_display_name", lambda *_args: "")
+    monkeypatch.setattr(mod, "refresh_llm_chat_cooldown", refresh_cooldown)
+    monkeypatch.setattr(mod, "maybe_auto_save_episode", AsyncMock())
+    monkeypatch.setattr(mod.TaskManager, "add_task", fake_add_task)
+    monkeypatch.setattr(mod, "submit_chat_task", submit_mock)
+    monkeypatch.setattr("packages.repeater.opportunity_trace.append_conversation_decision_trace", lambda _trace: None)
+
+    await mod.handle_llm_chat(bot, current_event)
+    assert len(capture_create_task) == 1
+    await capture_create_task[0]
+
+    assert len(prepare_calls) == 1
+    prepare_kwargs = prepare_calls[0]
+    if pending_event_exists:
+        expected_msg = "[CQ:image,file=https://old-message.png]旧消息文字"
+    elif deferred:
+        expected_msg = "旧消息文字"
+    else:
+        expected_msg = "[CQ:image,file=https://new-message.png]新消息文字"
+    expected_event = pending_event if pending_event_exists else current_event
+    expected_source_event = pending_event if deferred else current_event
+    expected_message_id = pending_message_id if deferred else 42002
+    expected_force_quote_id = pending_message_id or None if deferred else None
+    assert prepare_kwargs["event"] is expected_event
+    assert prepare_kwargs["bot"] is bot
+    assert prepare_kwargs["msg"] == expected_msg
+    assert prepare_kwargs["plain"] == ("旧消息文字" if deferred else "新消息文字")
+    assert prepare_kwargs["group_id"] == 20002
+    assert prepare_kwargs["user_id"] == 30003
+    assert prepare_kwargs["message_id"] == expected_message_id
+    assert prepare_kwargs["is_to_me"] is expected_is_to_me
+    assert prepare_kwargs["speak_trigger"] == expected_speak_trigger
+    assert "reply_context_event" not in prepare_kwargs
+    assert prepare_kwargs["source_event"] is expected_source_event
+    assert prepare_kwargs["force_quote_message_id"] == expected_force_quote_id
+    assert prepare_kwargs["turn_id"] == (None if deferred else "ingress-turn-id")
+
+    submit_mock.assert_awaited_once()
+    check_gate.assert_awaited_once()
+    assert check_gate.await_args.args[0] is expected_event
+    refresh_cooldown.assert_awaited_once()
+    assert refresh_cooldown.await_args.args[0] is expected_event
+    request = submit_mock.await_args.args[0]
+    assert request.user_text == expected_msg
+    assert request.session_id == ("pending-session" if pending_event_exists else "current-session")
+    assert request.priority == ("explicit" if expected_is_to_me else "ambient")
+    assert request.llm_rewrite_metadata["speak_trigger"] == (expected_speak_trigger or "to_me")
+    assert request.reply_to_message_id is None
+    expected_reference = None
+    expected_command_segments = []
+    if pending_event_exists:
+        expected_reference = {"image_urls": ["https://old-ref.png"], "plain_text": ""}
+        expected_command_segments = [{"type": "image", "url": "https://old-command.png"}]
+    elif not deferred:
+        expected_reference = {"image_urls": ["https://new-ref.png"], "plain_text": ""}
+        expected_command_segments = [{"type": "image", "url": "https://new-command.png"}]
+    assert request.referenced_message == expected_reference
+    assert request.llm_rewrite_metadata["command_source_segments"] == expected_command_segments
+    payload = added["payload"]
+    assert isinstance(payload, dict)
+    assert payload["group_id"] == 20002
+    assert payload["message_id"] == expected_message_id
+    assert payload["speak_trigger"] == (expected_speak_trigger or "to_me")
+    expected_turn_id = "pending-processing-turn-id" if deferred else "ingress-turn-id"
+    assert payload["turn_id"] == expected_turn_id
+    assert request.llm_rewrite_metadata["turn_id"] == expected_turn_id
+    ingress_events = [item for item in telemetry_events if item["stage"] == "ingress"]
+    reply_gate_events = [item for item in telemetry_events if item["stage"] == "reply_gate"]
+    assert ingress_events
+    assert all(item["turn_id"] == "ingress-turn-id" for item in ingress_events)
+    assert reply_gate_events
+    assert all(item["turn_id"] == expected_turn_id for item in reply_gate_events)
+    assert request.llm_rewrite_metadata["protocol_explicit_target"] is expected_protocol_explicit
+    assert request.llm_rewrite_metadata["protocol_nickname_target"] is expected_protocol_nickname
