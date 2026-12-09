@@ -1218,7 +1218,7 @@ async def test_handle_llm_chat_records_route_and_fallback_meta(
     style_hints = "\n".join(str(item.content or "") for item in (submit_request.prepared_messages or []))
     assert "【本轮表达去重】" in style_hints
     assert "其实" in style_hints
-    assert "【收尾变化参考】" in style_hints
+    assert "【收尾变化参考】" not in style_hints
     assert submit_request.style_user_hints == []
     assert "persona_shaping_active" not in submit_request.llm_rewrite_metadata
     assert "variation_hint" not in submit_request.llm_rewrite_metadata
@@ -1595,16 +1595,16 @@ async def test_handle_llm_chat_merged_pending_text_reaches_background_worker(
 
     def make_event(plain: str) -> SimpleNamespace:
         return SimpleNamespace(
-            to_me=True,
+            to_me=False,
             self_id="10001",
             group_id=20002,
             user_id=30003,
             message_id=40004,
             time=123456,
             reply=None,
-            raw_message=f"[CQ:at,qq=10001] {plain}",
+            raw_message=plain,
             get_plaintext=lambda p=plain: p,
-            get_message=lambda p=plain: f"[CQ:at,qq=10001] {p}",
+            get_message=lambda p=plain: p,
             get_session_id=lambda: "group_20002_30003",
         )
 
@@ -1621,19 +1621,24 @@ async def test_handle_llm_chat_merged_pending_text_reaches_background_worker(
         "get_llm_chat_config",
         lambda: SimpleNamespace(llm_chat_system_prompt_path="", llm_chat_min_priority=40),
     )
-    monkeypatch.setattr(mod, "get_llm_config", lambda: LlmConfig(llm_chat_enabled=True))
+    monkeypatch.setattr(
+        mod,
+        "get_llm_config",
+        lambda: LlmConfig(llm_chat_enabled=True, llm_speak_perception_enabled=False),
+    )
 
-    await mod.handle_llm_chat(bot, make_event("在吗"))
-    await mod.handle_llm_chat(bot, make_event("现在几点"))
+    await mod.handle_llm_chat(bot, make_event("哈哈"))
+    await mod.handle_llm_chat(bot, make_event("嘿嘿"))
     assert len(capture_create_task) == 1
     assert len(worker_kwargs) == 0
 
+    await capture_create_task[0]
     finish_chat_turn(10001, 20002, 30003)
-    await mod.handle_llm_chat(bot, make_event("好的"))
+    await mod.handle_llm_chat(bot, make_event("笑死"))
     assert len(capture_create_task) == 2
     await capture_create_task[1]
 
-    assert worker_kwargs[-1]["plain"] == "现在几点\n好的"
+    assert worker_kwargs[-1]["plain"] == "嘿嘿\n笑死"
 
 
 @pytest.mark.asyncio
