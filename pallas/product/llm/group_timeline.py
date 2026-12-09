@@ -60,7 +60,7 @@ def format_group_timeline_context(
             self_bot_id=self_bot_id or 0,
         )
         message_id = int(message.message_id) if message.message_id is not None else 0
-        if message_id > 0:
+        if message_id != 0:
             speaker_by_id[message_id] = speaker
         rendered.append((message, speaker, text, has_image))
         if has_image and payload is not None:
@@ -74,7 +74,7 @@ def format_group_timeline_context(
     for message, speaker, text, has_image in rendered:
         tail = ""
         reply_to = int(message.reply_to_message_id) if message.reply_to_message_id is not None else 0
-        if reply_to > 0 and reply_to in speaker_by_id:
+        if reply_to != 0 and reply_to in speaker_by_id:
             tail = f"（回{speaker_by_id[reply_to]}的话）"
         display_text = f"[图片] {text}" if has_image and text else "[图片]" if has_image else text
         lines.append(f"- {speaker}{tail}：{display_text}")
@@ -106,7 +106,10 @@ async def build_recent_group_timeline_context(
     limit: int = 8,
     self_bot_id: int | None = None,
 ) -> GroupTimelineContext:
-    """读取当前消息之前最近的同群消息及其中的图片上下文。"""
+    """读取当前消息之前最近的同群消息及图片上下文。
+
+    仅在仓储最近 32 条结果内去重，不继续查询补足 limit 个唯一消息。
+    """
     if current_message_time is None or isinstance(current_message_time, bool):
         return GroupTimelineContext()
     try:
@@ -119,13 +122,31 @@ async def build_recent_group_timeline_context(
         messages = await make_message_repository().find_recent_in_group(
             int(group_id),
             before_time=before_time,
-            limit=cap + 1,
+            limit=32,
         )
     except Exception:
         return GroupTimelineContext()
-    visible = [
-        message for message in messages if message.message_id != current_message_id and int(message.time) < before_time
-    ]
+
+    visible: list[Message] = []
+    seen_message_ids: set[int] = set()
+    for message in reversed(messages[-32:]):
+        message_id = message.message_id
+        is_integer_message_id = isinstance(message_id, int) and not isinstance(message_id, bool)
+        if (
+            is_integer_message_id
+            and isinstance(current_message_id, int)
+            and not isinstance(current_message_id, bool)
+            and message_id == current_message_id
+        ):
+            continue
+        if int(message.time) >= before_time:
+            continue
+        if is_integer_message_id and message_id != 0:
+            if message_id in seen_message_ids:
+                continue
+            seen_message_ids.add(message_id)
+        visible.append(message)
+    visible.reverse()
     return format_group_timeline_context(visible[-cap:], self_bot_id=self_bot_id)
 
 

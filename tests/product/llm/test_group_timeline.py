@@ -39,6 +39,53 @@ def test_format_group_timeline_keeps_speakers_order_and_reply_target() -> None:
     assert timeline == "【刚才的群聊】\n- 兔兔：还是笨蛋欸\n- 醉湖（回兔兔的话）：@牛牛"
 
 
+def test_format_group_timeline_links_negative_ids_but_not_zero_ids() -> None:
+    timeline = format_group_timeline([
+        Message.model_construct(
+            group_id=1,
+            user_id=11,
+            bot_id=99,
+            plain_text="负数目标",
+            sender_name="兔兔",
+            message_id=-101,
+            time=1,
+        ),
+        Message.model_construct(
+            group_id=1,
+            user_id=22,
+            bot_id=99,
+            plain_text="回复负数目标",
+            sender_name="醉湖",
+            message_id=-102,
+            reply_to_message_id=-101,
+            time=2,
+        ),
+        Message.model_construct(
+            group_id=1,
+            user_id=33,
+            bot_id=99,
+            plain_text="零号目标",
+            sender_name="小白",
+            message_id=0,
+            time=3,
+        ),
+        Message.model_construct(
+            group_id=1,
+            user_id=44,
+            bot_id=99,
+            plain_text="回复零号",
+            sender_name="小黑",
+            message_id=-103,
+            reply_to_message_id=0,
+            time=4,
+        ),
+    ])
+
+    assert "醉湖（回兔兔的话）：回复负数目标" in timeline
+    assert "小黑：回复零号" in timeline
+    assert "小黑（回小白的话）" not in timeline
+
+
 def test_format_group_timeline_uses_stable_label_for_legacy_messages() -> None:
     timeline = format_group_timeline([
         Message.model_construct(
@@ -105,7 +152,148 @@ async def test_build_recent_group_timeline_excludes_current_message(monkeypatch:
 
     assert "兔兔刚说的" in timeline
     assert "醉湖：@牛牛" not in timeline
-    repo.find_recent_in_group.assert_awaited_once_with(1, before_time=2, limit=9)
+    repo.find_recent_in_group.assert_awaited_once_with(1, before_time=2, limit=32)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("duplicate_id", [123, -123])
+async def test_build_recent_group_timeline_deduplicates_replicated_messages_without_losing_history(
+    monkeypatch: pytest.MonkeyPatch,
+    duplicate_id: int,
+) -> None:
+    messages = [
+        Message.model_construct(group_id=1, user_id=10, bot_id=10, plain_text="更早历史", message_id=50, time=1),
+        *[
+            Message.model_construct(
+                group_id=1,
+                user_id=11,
+                bot_id=10 if time % 2 == 0 else 20,
+                sender_name=f"副本{time}",
+                plain_text="跨 bot 重复",
+                message_id=duplicate_id,
+                time=time,
+            )
+            for time in range(2, 8)
+        ],
+        Message.model_construct(group_id=1, user_id=12, bot_id=10, plain_text="相同正文", message_id=202, time=8),
+        Message.model_construct(group_id=1, user_id=13, bot_id=20, plain_text="相同正文", message_id=203, time=9),
+    ]
+    repo = SimpleNamespace()
+
+    async def find_recent_in_group(
+        group_id: int,
+        *,
+        before_time: int,
+        limit: int,
+    ) -> list[Message]:
+        return [message for message in messages if message.group_id == group_id and message.time < before_time][-limit:]
+
+    repo.find_recent_in_group = AsyncMock(side_effect=find_recent_in_group)
+    monkeypatch.setattr(group_timeline, "make_message_repository", lambda: repo)
+
+    context = await group_timeline.build_recent_group_timeline_context(
+        1,
+        current_message_id=999,
+        current_message_time=10,
+        limit=4,
+    )
+
+    assert "更早历史" in context.text
+    assert context.text.count("跨 bot 重复") == 1
+    assert "副本7：跨 bot 重复" in context.text
+    assert context.text.count("相同正文") == 2
+    repo.find_recent_in_group.assert_awaited_once_with(1, before_time=10, limit=32)
+
+
+@pytest.mark.asyncio
+async def test_build_recent_group_timeline_keeps_none_and_zero_ids_when_current_id_is_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    messages = [
+        Message.model_construct(group_id=1, user_id=11, bot_id=99, plain_text="无可去重编号", message_id=None, time=1),
+        Message.model_construct(group_id=1, user_id=12, bot_id=99, plain_text="无可去重编号", message_id=0, time=2),
+        Message.model_construct(group_id=1, user_id=13, bot_id=99, plain_text="无可去重编号", message_id=None, time=3),
+        Message.model_construct(group_id=1, user_id=14, bot_id=99, plain_text="无可去重编号", message_id=0, time=4),
+    ]
+    repo = SimpleNamespace(find_recent_in_group=AsyncMock(return_value=messages))
+    monkeypatch.setattr(group_timeline, "make_message_repository", lambda: repo)
+
+    context = await group_timeline.build_recent_group_timeline_context(
+        1,
+        current_message_id=None,
+        current_message_time=10,
+    )
+
+    assert context.text.count("无可去重编号") == 4
+    repo.find_recent_in_group.assert_awaited_once_with(1, before_time=10, limit=32)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("invalid_id", ["55", 55.0, True])
+async def test_build_recent_group_timeline_does_not_deduplicate_invalid_id_types(
+    monkeypatch: pytest.MonkeyPatch,
+    invalid_id: object,
+) -> None:
+    messages = [
+        Message.model_construct(
+            group_id=1, user_id=11, bot_id=99, plain_text="无效编号副本", message_id=invalid_id, time=1
+        ),
+        Message.model_construct(
+            group_id=1, user_id=12, bot_id=99, plain_text="无效编号副本", message_id=invalid_id, time=2
+        ),
+    ]
+    repo = SimpleNamespace(find_recent_in_group=AsyncMock(return_value=messages))
+    monkeypatch.setattr(group_timeline, "make_message_repository", lambda: repo)
+
+    context = await group_timeline.build_recent_group_timeline_context(
+        1,
+        current_message_id=int(invalid_id),
+        current_message_time=10,
+    )
+
+    assert context.text.count("无效编号副本") == 2
+
+
+@pytest.mark.asyncio
+async def test_build_recent_group_timeline_deduplicates_within_each_group_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    messages = [
+        Message.model_construct(group_id=1, user_id=11, bot_id=10, plain_text="群一旧副本", message_id=77, time=1),
+        Message.model_construct(group_id=1, user_id=11, bot_id=20, plain_text="群一新副本", message_id=77, time=2),
+        Message.model_construct(group_id=2, user_id=22, bot_id=10, plain_text="群二旧副本", message_id=77, time=1),
+        Message.model_construct(group_id=2, user_id=22, bot_id=20, plain_text="群二新副本", message_id=77, time=2),
+    ]
+    repo = SimpleNamespace()
+
+    async def find_recent_in_group(
+        group_id: int,
+        *,
+        before_time: int,
+        limit: int,
+    ) -> list[Message]:
+        return [message for message in messages if message.group_id == group_id and message.time < before_time][-limit:]
+
+    repo.find_recent_in_group = AsyncMock(side_effect=find_recent_in_group)
+    monkeypatch.setattr(group_timeline, "make_message_repository", lambda: repo)
+
+    group_one = await group_timeline.build_recent_group_timeline(
+        1,
+        current_message_id=None,
+        current_message_time=10,
+    )
+    group_two = await group_timeline.build_recent_group_timeline(
+        2,
+        current_message_id=None,
+        current_message_time=10,
+    )
+
+    assert "群一旧副本" not in group_one
+    assert "群一新副本" in group_one
+    assert "群二旧副本" not in group_two
+    assert "群二新副本" in group_two
+    assert repo.find_recent_in_group.await_args_list[0].args == (1,)
+    assert repo.find_recent_in_group.await_args_list[1].args == (2,)
 
 
 @pytest.mark.asyncio
@@ -138,7 +326,7 @@ async def test_build_recent_group_timeline_excludes_same_second_for_any_message_
         limit: int = 8,
     ) -> list[Message]:
         assert before_message_id is None
-        return [message for message in messages if message.time < before_time][-limit:]
+        return [message for message in messages if message.group_id == _group_id][-limit:]
 
     repo.find_recent_in_group = AsyncMock(side_effect=find_recent_in_group)
     monkeypatch.setattr(group_timeline, "make_message_repository", lambda: repo)
@@ -154,7 +342,7 @@ async def test_build_recent_group_timeline_excludes_same_second_for_any_message_
     assert "同秒小 ID" not in context.text
     assert "同秒大 ID" not in context.text
     assert "之后" not in context.text
-    repo.find_recent_in_group.assert_awaited_once_with(1, before_time=10, limit=9)
+    repo.find_recent_in_group.assert_awaited_once_with(1, before_time=10, limit=32)
 
 
 @pytest.mark.asyncio

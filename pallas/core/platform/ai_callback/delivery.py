@@ -24,11 +24,23 @@ def parse_delivery_message_id(value: object) -> int | None:
     if candidate is None:
         data = value.get("data") if isinstance(value, Mapping) else getattr(value, "data", None)
         candidate = data.get("message_id") if isinstance(data, Mapping) else getattr(data, "message_id", None)
-    try:
-        parsed = int(candidate)
-    except (TypeError, ValueError):
+
+    if isinstance(candidate, bool):
         return None
-    return parsed if parsed > 0 else None
+    if isinstance(candidate, int):
+        parsed = candidate
+    elif isinstance(candidate, str):
+        text = candidate.strip()
+        digits = text[1:] if text[:1] in {"+", "-"} else text
+        if not digits or not digits.isdecimal():
+            return None
+        try:
+            parsed = int(text, 10)
+        except (ValueError, OverflowError):
+            return None
+    else:
+        return None
+    return parsed if parsed != 0 else None
 
 
 def build_group_text_message(
