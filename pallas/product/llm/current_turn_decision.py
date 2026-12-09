@@ -8,7 +8,7 @@ from enum import StrEnum
 from typing import Any, Literal
 
 from nonebot.log import logger
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, conint, field_validator
 
 from pallas.core.foundation.logging.throttle import log_rate_limited
 from pallas.product.llm.inference_params import task_token_budget
@@ -38,6 +38,13 @@ class CurrentTurnDeliveryStyle(StrEnum):
 
 
 ReplyTarget = Literal["fact", "emotion", "short_tease", "answer", "silent"]
+NonzeroMessageId = conint(gt=0) | conint(lt=0)
+
+
+def reject_boolean_message_id(value: object) -> object:
+    if isinstance(value, bool):
+        raise ValueError("message id must not be a boolean")
+    return value
 
 
 class ReplyTargetCandidate(BaseModel):
@@ -45,10 +52,15 @@ class ReplyTargetCandidate(BaseModel):
 
     model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
 
-    message_id: int = Field(gt=0)
+    message_id: NonzeroMessageId
     sender_id: int = Field(ge=0)
     text: str = Field(min_length=1, max_length=160)
     is_current: bool = False
+
+    @field_validator("message_id", mode="before")
+    @classmethod
+    def validate_message_id(cls, value: object) -> object:
+        return reject_boolean_message_id(value)
 
 
 def current_turn_field(decision: object, name: str, default: Any = None) -> Any:
@@ -100,7 +112,12 @@ class CurrentTurnDecisionInput(BaseModel):
     recent_bot_reply_count: int = Field(default=0, ge=0, le=6)
     has_multi_party_overlap: bool = False
     reply_candidates: list[ReplyTargetCandidate] = Field(default_factory=list, max_length=6)
-    reply_to_message_id: int | None = Field(default=None, gt=0)
+    reply_to_message_id: NonzeroMessageId | None = None
+
+    @field_validator("reply_to_message_id", mode="before")
+    @classmethod
+    def validate_reply_to_message_id(cls, value: object) -> object:
+        return reject_boolean_message_id(value)
 
 
 class CurrentTurnModelResponse(BaseModel):
@@ -109,7 +126,12 @@ class CurrentTurnModelResponse(BaseModel):
     action: CurrentTurnAction
     social_action: CurrentTurnSocialAction = CurrentTurnSocialAction.ANSWER
     delivery_style: CurrentTurnDeliveryStyle = CurrentTurnDeliveryStyle.PLAIN
-    reply_message_id: int | None = Field(default=None, gt=0)
+    reply_message_id: NonzeroMessageId | None = None
+
+    @field_validator("reply_message_id", mode="before")
+    @classmethod
+    def validate_reply_message_id(cls, value: object) -> object:
+        return reject_boolean_message_id(value)
 
 
 class CurrentTurnDecisionTrace(BaseModel):
@@ -128,8 +150,13 @@ class CurrentTurnDecision(BaseModel):
     action: CurrentTurnAction
     social_action: CurrentTurnSocialAction
     delivery_style: CurrentTurnDeliveryStyle = CurrentTurnDeliveryStyle.PLAIN
-    reply_message_id: int | None = None
+    reply_message_id: NonzeroMessageId | None = None
     trace: CurrentTurnDecisionTrace
+
+    @field_validator("reply_message_id", mode="before")
+    @classmethod
+    def validate_reply_message_id(cls, value: object) -> object:
+        return reject_boolean_message_id(value)
 
 
 _SHORT_SOCIAL_MEMORY_TURN_RE = re.compile(r"(?:烦|唉|累|难受|没绷住|服了|崩溃)[，,。.!！?？~～\s]*$")

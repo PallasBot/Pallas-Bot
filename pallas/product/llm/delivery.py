@@ -416,12 +416,30 @@ def resolve_llm_reply_delivery(
 
 def _resolve_quote_reply_target(task: dict) -> tuple[int | None, int | None]:
     """Quote only an offered candidate id recorded in the task; unknown ids degrade to plain."""
-    selected = task.get("reply_to_message_id")
-    selected_id = int(selected) if str(selected or "").isdigit() else None
-    candidate_ids = {int(item) for item in list(task.get("reply_candidate_ids") or []) if str(item or "").isdigit()}
+    selected_id = _parse_nonzero_message_id(task.get("reply_to_message_id"))
+    candidate_ids = {
+        message_id
+        for item in list(task.get("reply_candidate_ids") or [])
+        if (message_id := _parse_nonzero_message_id(item)) is not None
+    }
     if selected_id is not None and selected_id in candidate_ids:
         return selected_id, None
     return None, None
+
+
+def _parse_nonzero_message_id(value: object) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        message_id = value
+    elif isinstance(value, str) and (value.isdigit() or (value.startswith("-") and value[1:].isdigit())):
+        try:
+            message_id = int(value)
+        except (ValueError, OverflowError):
+            return None
+    else:
+        return None
+    return message_id or None
 
 
 def note_llm_reply_mention_sent(group_id: object, *, now: float | None = None) -> None:

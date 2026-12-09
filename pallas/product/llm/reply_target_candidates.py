@@ -27,10 +27,16 @@ def record_reply_target_candidate(
     text: str,
 ) -> None:
     clean = str(text or "").strip()[:160]
-    if int(group_id) <= 0 or int(message_id) <= 0 or not clean:
+    if isinstance(message_id, bool) or not clean:
+        return
+    try:
+        resolved_message_id = int(message_id)
+    except (TypeError, ValueError, OverflowError):
+        return
+    if int(group_id) <= 0 or resolved_message_id == 0:
         return
     candidate = ReplyTargetCandidate(
-        message_id=int(message_id),
+        message_id=resolved_message_id,
         sender_id=int(sender_id) if sender_id is not None else 0,
         text=clean,
     )
@@ -51,8 +57,13 @@ def list_reply_target_candidates(
         candidates = entries
         current_id = 0
     else:
-        current_id = int(current_message_id)
-        if current_id <= 0:
+        if isinstance(current_message_id, bool):
+            return []
+        try:
+            current_id = int(current_message_id)
+        except (TypeError, ValueError, OverflowError):
+            return []
+        if current_id == 0:
             return []
         ordered_entries = list(entries)
         for index, item in enumerate(ordered_entries):

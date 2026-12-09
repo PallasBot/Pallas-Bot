@@ -108,7 +108,11 @@ def test_build_group_text_message_can_quote_or_mention_a_member() -> None:
 
 
 @pytest.mark.asyncio
-async def test_llm_callback_delivers_json_reply_segments_in_order_with_first_decoration(monkeypatch) -> None:
+@pytest.mark.parametrize("reply_message_id", [88, -88], ids=["positive", "negative"])
+async def test_llm_callback_delivers_json_reply_segments_in_order_with_first_decoration(
+    monkeypatch,
+    reply_message_id: int,
+) -> None:
     sent: list[tuple[str, dict]] = []
     delays: list[float] = []
 
@@ -135,8 +139,8 @@ async def test_llm_callback_delivers_json_reply_segments_in_order_with_first_dec
             "group_id": 42,
             "user_id": 7,
             "reply_delivery_style": "QUOTE",
-            "reply_to_message_id": 88,
-            "reply_candidate_ids": [87, 88],
+            "reply_to_message_id": reply_message_id,
+            "reply_candidate_ids": [reply_message_id - 1, reply_message_id],
         },
         bot=SimpleNamespace(self_id="99"),
         group_id=42,
@@ -152,7 +156,7 @@ async def test_llm_callback_delivers_json_reply_segments_in_order_with_first_dec
     assert reply_text == "先这样吧\n回头再说"
     assert delivered is True
     assert sent == [
-        ("先这样吧", {"reply_to_message_id": 88, "at_user_id": None}),
+        ("先这样吧", {"reply_to_message_id": reply_message_id, "at_user_id": None}),
         ("回头再说", {"reply_to_message_id": None, "at_user_id": None}),
     ]
     assert delays
@@ -378,6 +382,51 @@ def test_llm_quote_delivery_uses_validated_candidate_id() -> None:
     ) == (None, None)
     assert llm_delivery.resolve_llm_reply_delivery(
         {**task, "reply_candidate_ids": [87]},
+        group_id=123,
+        mention_cooldown_sec=900,
+    ) == (None, None)
+
+
+def test_llm_quote_delivery_accepts_negative_candidate_id_but_not_zero_or_boolean() -> None:
+    task = {
+        "task_type": "llm_chat",
+        "reply_delivery_style": "QUOTE",
+        "reply_to_message_id": -88,
+        "reply_candidate_ids": [-87, -88],
+    }
+
+    assert llm_delivery.resolve_llm_reply_delivery(
+        task,
+        group_id=123,
+        mention_cooldown_sec=900,
+    ) == (-88, None)
+    assert llm_delivery.resolve_llm_reply_delivery(
+        {**task, "reply_to_message_id": -999},
+        group_id=123,
+        mention_cooldown_sec=900,
+    ) == (None, None)
+    assert llm_delivery.resolve_llm_reply_delivery(
+        {**task, "reply_to_message_id": 0, "reply_candidate_ids": [0]},
+        group_id=123,
+        mention_cooldown_sec=900,
+    ) == (None, None)
+    assert llm_delivery.resolve_llm_reply_delivery(
+        {**task, "reply_to_message_id": True, "reply_candidate_ids": [True]},
+        group_id=123,
+        mention_cooldown_sec=900,
+    ) == (None, None)
+
+
+def test_llm_quote_delivery_degrades_oversized_message_id_strings() -> None:
+    oversized_id = "9" * 5000
+
+    assert llm_delivery.resolve_llm_reply_delivery(
+        {
+            "task_type": "llm_chat",
+            "reply_delivery_style": "QUOTE",
+            "reply_to_message_id": oversized_id,
+            "reply_candidate_ids": [oversized_id],
+        },
         group_id=123,
         mention_cooldown_sec=900,
     ) == (None, None)

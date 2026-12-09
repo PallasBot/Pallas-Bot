@@ -446,7 +446,7 @@ async def handle_llm_chat(
     group_id = int(raw_group_id) if raw_group_id is not None else None
     user_id = int(getattr(event, "user_id", 0) or 0)
     message_id = int(getattr(event, "message_id", 0) or 0)
-    if group_id is not None and message_id > 0:
+    if group_id is not None and message_id != 0:
         record_reply_target_candidate(
             group_id=group_id,
             message_id=message_id,

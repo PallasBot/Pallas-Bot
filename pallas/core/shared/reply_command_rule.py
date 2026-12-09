@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from nonebot.adapters.onebot.v11 import GroupMessageEvent
 
-_RAW_REPLY_RE = re.compile(r"\[reply:id=(\d+)\]|\[CQ:reply,id=(\d+)[^\]]*\]")
+_RAW_REPLY_RE = re.compile(r"\[reply:id=(-?\d+)\]|\[CQ:reply,id=(-?\d+)(?:,[^\]]*)?\]")
 
 
 def extract_reply_id_from_raw_message(raw_message: str) -> int | None:

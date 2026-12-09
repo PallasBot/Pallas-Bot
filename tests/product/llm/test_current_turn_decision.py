@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import httpx
 import pytest
+from pydantic import ValidationError
 
 from pallas.product.llm.current_turn_decision import (
     CurrentTurnAction,
@@ -216,6 +217,80 @@ def test_model_current_turn_selects_an_offered_reply_target() -> None:
     assert result.delivery_style is CurrentTurnDeliveryStyle.QUOTE
 
 
+def test_model_current_turn_selects_a_negative_offered_reply_target() -> None:
+    result = decide_current_turn(
+        CurrentTurnDecisionInput(
+            text="这个怎么弄？",
+            is_to_me=True,
+            reply_candidates=[
+                ReplyTargetCandidate(message_id=-101, sender_id=7, text="前面的配置报错了"),
+            ],
+        ),
+        model_enabled=True,
+        model_response='{"action":"REPLY","reply_message_id":-101}',
+    )
+
+    assert result.reply_message_id == -101
+    assert result.delivery_style is CurrentTurnDeliveryStyle.QUOTE
+
+
+def test_current_turn_preserves_positive_numeric_string_id_coercion() -> None:
+    candidate = ReplyTargetCandidate(message_id="101", sender_id=7, text="候选")
+    turn = CurrentTurnDecisionInput(
+        text="这个怎么弄？",
+        is_to_me=True,
+        reply_candidates=[candidate],
+        reply_to_message_id="101",
+    )
+
+    result = decide_current_turn(
+        turn,
+        model_enabled=True,
+        model_response='{"action":"REPLY","reply_message_id":"101"}',
+    )
+
+    assert candidate.message_id == turn.reply_to_message_id == result.reply_message_id == 101
+    assert result.delivery_style is CurrentTurnDeliveryStyle.QUOTE
+
+
+def test_model_current_turn_drops_unknown_negative_reply_target() -> None:
+    result = decide_current_turn(
+        CurrentTurnDecisionInput(
+            text="这个怎么弄？",
+            is_to_me=True,
+            reply_candidates=[ReplyTargetCandidate(message_id=-101, sender_id=8, text="候选")],
+        ),
+        model_enabled=True,
+        model_response='{"action":"REPLY","reply_message_id":-999}',
+    )
+
+    assert result.reply_message_id is None
+    assert result.delivery_style is CurrentTurnDeliveryStyle.PLAIN
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        '{"action":"REPLY","delivery_style":"QUOTE","reply_message_id":0}',
+        '{"action":"REPLY","delivery_style":"QUOTE","reply_message_id":true}',
+        '{"action":"REPLY","delivery_style":"QUOTE","reply_message_id":"not-an-id"}',
+    ],
+)
+def test_model_current_turn_rejects_zero_boolean_and_non_numeric_reply_ids(payload: str) -> None:
+    result = decide_current_turn(
+        CurrentTurnDecisionInput(
+            text="这个怎么弄？",
+            is_to_me=True,
+            reply_candidates=[ReplyTargetCandidate(message_id=-101, sender_id=8, text="候选")],
+        ),
+        model_enabled=True,
+        model_response=payload,
+    )
+
+    assert result.reply_message_id is None
+    assert result.delivery_style is CurrentTurnDeliveryStyle.PLAIN
+
+
 def test_model_current_turn_drops_unknown_reply_target() -> None:
     result = decide_current_turn(
         CurrentTurnDecisionInput(
@@ -257,7 +332,34 @@ def test_rule_current_turn_quotes_a_candidate_reply_to(
     assert result.trace.reason == "rule_reply_quote"
 
 
-def test_rule_current_turn_ignores_quote_for_unknown_reply_to() -> None:
+def test_rule_current_turn_quotes_negative_candidate_and_zero_is_rejected(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pallas.product.llm import reply_target_candidates
+
+    monkeypatch.setattr(reply_target_candidates, "should_emit_quote", lambda *a, **k: True)
+    negative = decide_current_turn(
+        CurrentTurnDecisionInput(
+            text="哈哈哈哈",
+            group_id=778904,
+            reply_candidates=[ReplyTargetCandidate(message_id=-1001, sender_id=5, text="被引用消息")],
+            reply_to_message_id=-1001,
+        ),
+        model_enabled=False,
+    )
+    assert negative.reply_message_id == -1001
+    assert negative.delivery_style is CurrentTurnDeliveryStyle.QUOTE
+    with pytest.raises(ValidationError):
+        CurrentTurnDecisionInput(
+            text="哈哈哈哈",
+            group_id=778904,
+            reply_candidates=[ReplyTargetCandidate(message_id=-1001, sender_id=5, text="被引用消息")],
+            reply_to_message_id=0,
+        )
+
+
+@pytest.mark.parametrize("unknown_id", [9999, -9999])
+def test_rule_current_turn_ignores_quote_for_unknown_reply_to(unknown_id: int) -> None:
     result = decide_current_turn(
         CurrentTurnDecisionInput(
             text="哈哈哈哈",
@@ -266,13 +368,35 @@ def test_rule_current_turn_ignores_quote_for_unknown_reply_to() -> None:
             reply_candidates=[
                 ReplyTargetCandidate(message_id=1001, sender_id=5, text="这个怎么弄？", is_current=False)
             ],
-            reply_to_message_id=9999,
+            reply_to_message_id=unknown_id,
         ),
         model_enabled=False,
     )
 
     assert result.delivery_style is CurrentTurnDeliveryStyle.PLAIN
     assert result.reply_message_id is None
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        {"message_id": 0, "sender_id": 1, "text": "零"},
+        {"message_id": True, "sender_id": 1, "text": "bool"},
+        {"message_id": -1, "sender_id": 1, "text": "非法", "extra": 1},
+    ],
+)
+def test_reply_target_candidate_rejects_zero_boolean_and_invalid_fields(values: dict[str, object]) -> None:
+    with pytest.raises(ValidationError):
+        ReplyTargetCandidate.model_validate(values)
+
+
+def test_current_turn_reply_id_rejects_boolean_zero_and_invalid_values() -> None:
+    with pytest.raises(ValidationError):
+        CurrentTurnDecisionInput(text="reply", reply_to_message_id=True)
+    with pytest.raises(ValidationError):
+        CurrentTurnDecisionInput(text="reply", reply_to_message_id=0)
+    with pytest.raises(ValidationError):
+        CurrentTurnDecisionInput(text="reply", reply_to_message_id="not-an-id")
 
 
 def test_rule_current_turn_respects_quote_cooldown_within_group(

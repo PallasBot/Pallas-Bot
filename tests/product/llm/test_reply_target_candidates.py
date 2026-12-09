@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from pallas.product.llm.reply_target_candidates import (
     clear_reply_target_candidates,
     list_reply_target_candidates,
@@ -92,6 +94,44 @@ def test_recent_reply_target_candidates_exclude_stale_and_invalid_messages() -> 
     record_reply_target_candidate(group_id=10, message_id=0, sender_id=1, text="没有消息 id")
 
     assert list_reply_target_candidates(group_id=10) == []
+
+
+def test_negative_reply_target_candidate_is_valid_and_current_order_is_registration_order() -> None:
+    clear_reply_target_candidates()
+    record_reply_target_candidate(group_id=10, message_id=-101, sender_id=1, text="较早登记")
+    record_reply_target_candidate(group_id=10, message_id=-50, sender_id=2, text="当前消息")
+    record_reply_target_candidate(group_id=10, message_id=-200, sender_id=3, text="较晚登记")
+
+    candidates = list_reply_target_candidates(group_id=10, current_message_id=-50)
+
+    assert [item.message_id for item in candidates] == [-101, -50]
+    assert [item.is_current for item in candidates] == [False, True]
+
+
+def test_reply_target_candidate_preserves_positive_numeric_string_coercion() -> None:
+    clear_reply_target_candidates()
+    record_reply_target_candidate(group_id=10, message_id="101", sender_id=1, text="候选")
+
+    assert [item.message_id for item in list_reply_target_candidates(group_id=10, current_message_id="101")] == [101]
+
+
+@pytest.mark.parametrize("message_id", [0, True, False, "not-an-id"])
+def test_zero_boolean_and_invalid_message_ids_are_not_reply_candidates(message_id: object) -> None:
+    clear_reply_target_candidates()
+
+    record_reply_target_candidate(group_id=10, message_id=message_id, sender_id=1, text="无效候选")
+
+    assert list_reply_target_candidates(group_id=10) == []
+    assert list_reply_target_candidates(group_id=10, current_message_id=message_id) == []
+
+
+def test_negative_reply_candidate_membership_is_group_scoped() -> None:
+    clear_reply_target_candidates()
+    record_reply_target_candidate(group_id=10, message_id=-101, sender_id=1, text="本群")
+    record_reply_target_candidate(group_id=20, message_id=-202, sender_id=2, text="另一群")
+
+    assert [item.message_id for item in list_reply_target_candidates(group_id=10)] == [-101]
+    assert list_reply_target_candidates(group_id=10, current_message_id=-202) == []
 
 
 def test_recent_reply_target_candidates_are_bounded_and_deduplicated() -> None:

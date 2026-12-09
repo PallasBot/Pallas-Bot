@@ -1,3 +1,4 @@
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -22,18 +23,19 @@ async def test_resolve_ban_reply_raw_uses_reply_payload_when_present():
 
 
 @pytest.mark.asyncio
-async def test_resolve_ban_reply_raw_falls_back_to_get_msg_when_reply_missing():
+@pytest.mark.parametrize("reply_id", [123456, -123456], ids=["positive", "negative"])
+async def test_resolve_ban_reply_raw_falls_back_to_get_msg_when_reply_missing(reply_id: int) -> None:
     from packages.repeater import resolve_ban_reply_raw
 
     event = MagicMock()
     event.reply = None
-    event.raw_message = "[reply:id=123456][at:qq=2] 不可以"
+    event.raw_message = f"[reply:id={reply_id}][at:qq=2] 不可以"
 
     bot = MagicMock()
     bot.get_msg = AsyncMock(return_value={"message": "退群播报内容"})
 
     assert await resolve_ban_reply_raw(bot, event) == "退群播报内容"
-    bot.get_msg.assert_awaited_once_with(message_id=123456)
+    bot.get_msg.assert_awaited_once_with(message_id=reply_id)
 
 
 def _make_group_event(
@@ -66,6 +68,76 @@ async def test_is_ban_reply_trigger_matches_raw_at_self_when_to_me_false():
     event = _make_group_event()
 
     assert await is_ban_reply_trigger(event) is True
+
+
+@pytest.mark.asyncio
+async def test_is_ban_reply_trigger_accepts_raw_only_negative_reply_but_requires_self_mention():
+    from packages.repeater import is_ban_reply_trigger
+
+    event = _make_group_event(
+        self_id=10001,
+        body="不可以",
+        raw_message="[CQ:reply,id=-101][CQ:at,qq=10001] 不可以",
+    )
+    assert await is_ban_reply_trigger(event) is True
+
+    event.raw_message = "[CQ:reply,id=-101][CQ:at,qq=999] 不可以"
+    assert await is_ban_reply_trigger(event) is False
+
+
+@pytest.mark.asyncio
+async def test_raw_negative_ban_command_keeps_group_moderator_cmd_perm_override(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from packages.repeater.handlers import ban
+    from pallas.core.perm import check
+
+    monkeypatch.setattr(
+        check,
+        "evaluate_acl",
+        AsyncMock(return_value=SimpleNamespace(source="none", allow=False)),
+    )
+    monkeypatch.setattr(
+        check,
+        "get_cmd_perm_config",
+        lambda: SimpleNamespace(command_permission_overrides={"repeater.ban": "group_moderator"}),
+    )
+    monkeypatch.setattr(check, "SUPERUSER", AsyncMock(return_value=False))
+    bot = SimpleNamespace()
+
+    def event(role: str) -> GroupMessageEvent:
+        return GroupMessageEvent(
+            time=1,
+            self_id=10001,
+            post_type="message",
+            message_type="group",
+            sub_type="normal",
+            message_id=793696852,
+            user_id=30003,
+            message=Message("不可以"),
+            raw_message="[CQ:reply,id=-101][CQ:at,qq=10001] 不可以",
+            font=0,
+            sender={
+                "user_id": 30003,
+                "nickname": "member",
+                "card": "",
+                "role": role,
+            },
+            group_id=20002,
+        )
+
+    member_event = event("member")
+    admin_event = event("admin")
+    assert await check.satisfies_command_permission(bot, member_event, "repeater.ban") is False
+    assert await check.satisfies_command_permission(bot, admin_event, "repeater.ban") is True
+    assert ban.ban_msg.permission is not None
+
+    monkeypatch.setattr(
+        check,
+        "evaluate_acl",
+        AsyncMock(return_value=SimpleNamespace(source="rule", allow=False)),
+    )
+    assert await ban.ban_msg.permission(bot, admin_event) is False
 
 
 @pytest.mark.asyncio

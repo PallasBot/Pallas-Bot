@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from pallas.core.platform.message_runtime.models import HandlingOutcome, MessageContext, SendAction
+from pallas.core.shared.reply_command_rule import extract_reply_id_from_raw_message
 
 from .chat_message import handle_llm_chat
 
@@ -35,7 +36,11 @@ class LlmChatDirectHandler:
         # 「不可以」/「不可以发这个」禁言命令交给 NoneBot matcher（撤回 + 禁言），
         # 不要当作 LLM 闲聊吞掉，否则撤回与禁言都不会发生。
         plain = context.plain_text.strip()
-        if plain == "不可以发这个" or ("不可以" in plain and getattr(event, "reply", None)):
+        event_reply = getattr(event, "reply", None)
+        raw_reply_id = extract_reply_id_from_raw_message(str(getattr(event, "raw_message", "") or ""))
+        if plain == "不可以发这个" or (
+            "不可以" in plain and (event_reply or (raw_reply_id is not None and raw_reply_id < 0))
+        ):
             return HandlingOutcome(handled=False, fallback_to_matcher=True, fallback_reason="ban_reply_command")
         messages: list[object] = []
 

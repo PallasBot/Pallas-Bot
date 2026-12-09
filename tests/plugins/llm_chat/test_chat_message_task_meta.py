@@ -747,9 +747,16 @@ async def test_handle_llm_chat_necessity_skip_hard_silent_does_not_dispatch(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("target_message_id", "current_message_id"),
+    [(40003, 40004), (-40003, -40004)],
+    ids=["positive", "negative"],
+)
 async def test_handle_llm_chat_replied_recent_candidate_reaches_necessity_gate(
     monkeypatch: pytest.MonkeyPatch,
     capture_create_task: list[object],
+    target_message_id: int,
+    current_message_id: int,
 ) -> None:
     from packages.llm_chat import chat_message as mod
     from pallas.product.llm.config import LlmConfig
@@ -759,20 +766,33 @@ async def test_handle_llm_chat_replied_recent_candidate_reaches_necessity_gate(
     )
 
     clear_reply_target_candidates()
-    record_reply_target_candidate(group_id=20002, message_id=40003, sender_id=30004, text="笑死我了")
+    record_reply_target_candidate(
+        group_id=20002,
+        message_id=target_message_id,
+        sender_id=30004,
+        text="笑死我了",
+    )
 
     event = SimpleNamespace(
         to_me=False,
         group_id=20002,
         user_id=30003,
-        message_id=40004,
+        message_id=current_message_id,
         time=123456,
-        raw_message="[CQ:reply,id=40003] 笑死我了",
+        raw_message=f"[CQ:reply,id={target_message_id}] 笑死我了",
         get_plaintext=lambda: "笑死我了",
-        get_message=lambda: "[CQ:reply,id=40003] 笑死我了",
+        get_message=lambda: f"[CQ:reply,id={target_message_id}] 笑死我了",
         get_session_id=lambda: "group_20002_30003",
     )
     bot = SimpleNamespace(self_id="10001")
+    turn_inputs = []
+    real_turn_decision = mod.decide_current_turn_with_model
+
+    async def capture_turn_decision(turn, **kwargs):
+        turn_inputs.append(turn)
+        return await real_turn_decision(turn, **kwargs)
+
+    monkeypatch.setattr(mod, "decide_current_turn_with_model", capture_turn_decision)
 
     monkeypatch.setattr(mod, "is_llm_chat_service_enabled", lambda: True)
     monkeypatch.setattr(
@@ -835,6 +855,12 @@ async def test_handle_llm_chat_replied_recent_candidate_reaches_necessity_gate(
     await capture_create_task[0]
 
     assert gate_kwargs.get("replied_recent_message") is True
+    assert len(turn_inputs) == 1
+    assert turn_inputs[0].reply_to_message_id == target_message_id
+    assert [item.message_id for item in turn_inputs[0].reply_candidates] == [
+        target_message_id,
+        current_message_id,
+    ]
     dispatch_mock.assert_awaited_once()
     submit_mock.assert_not_awaited()
 
