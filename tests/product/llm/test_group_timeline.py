@@ -72,37 +72,138 @@ def test_format_group_timeline_skips_reply_id_when_target_absent() -> None:
 
 @pytest.mark.asyncio
 async def test_build_recent_group_timeline_excludes_current_message(monkeypatch: pytest.MonkeyPatch) -> None:
+    messages = [
+        Message.model_construct(
+            group_id=1,
+            user_id=11,
+            bot_id=99,
+            plain_text="兔兔刚说的",
+            sender_name="兔兔",
+            message_id=101,
+            time=1,
+        ),
+        Message.model_construct(
+            group_id=1,
+            user_id=22,
+            bot_id=99,
+            plain_text="@牛牛",
+            sender_name="醉湖",
+            message_id=102,
+            time=2,
+        ),
+    ]
     repo = SimpleNamespace(
-        find_recent_in_group=AsyncMock(
-            return_value=[
-                Message.model_construct(
-                    group_id=1,
-                    user_id=11,
-                    bot_id=99,
-                    plain_text="兔兔刚说的",
-                    sender_name="兔兔",
-                    message_id=101,
-                    time=1,
-                ),
-                Message.model_construct(
-                    group_id=1,
-                    user_id=22,
-                    bot_id=99,
-                    plain_text="@牛牛",
-                    sender_name="醉湖",
-                    message_id=102,
-                    time=2,
-                ),
-            ]
-        )
+        find_recent_in_group=AsyncMock(return_value=messages),
     )
     monkeypatch.setattr(group_timeline, "make_message_repository", lambda: repo)
 
-    timeline = await group_timeline.build_recent_group_timeline(1, current_message_id=102)
+    timeline = await group_timeline.build_recent_group_timeline(
+        1,
+        current_message_id=102,
+        current_message_time=2,
+    )
 
     assert "兔兔刚说的" in timeline
     assert "醉湖：@牛牛" not in timeline
-    repo.find_recent_in_group.assert_awaited_once_with(1, limit=9)
+    repo.find_recent_in_group.assert_awaited_once_with(1, before_time=2, limit=9)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("current_message_id", [-10, 10])
+async def test_build_recent_group_timeline_excludes_same_second_for_any_message_id(
+    monkeypatch: pytest.MonkeyPatch,
+    current_message_id: int,
+) -> None:
+    messages = [
+        Message.model_construct(group_id=1, user_id=11, bot_id=99, plain_text="更早", message_id=-999, time=9),
+        Message.model_construct(
+            group_id=1,
+            user_id=10,
+            bot_id=99,
+            plain_text="当前消息",
+            message_id=current_message_id,
+            time=9,
+        ),
+        Message.model_construct(group_id=1, user_id=12, bot_id=99, plain_text="同秒小 ID", message_id=-20, time=10),
+        Message.model_construct(group_id=1, user_id=13, bot_id=99, plain_text="同秒大 ID", message_id=20, time=10),
+        Message.model_construct(group_id=1, user_id=14, bot_id=99, plain_text="之后", message_id=-1000, time=11),
+    ]
+    repo = SimpleNamespace()
+
+    async def find_recent_in_group(
+        _group_id: int,
+        *,
+        before_time: int | None = None,
+        before_message_id: int | None = None,
+        limit: int = 8,
+    ) -> list[Message]:
+        assert before_message_id is None
+        return [message for message in messages if message.time < before_time][-limit:]
+
+    repo.find_recent_in_group = AsyncMock(side_effect=find_recent_in_group)
+    monkeypatch.setattr(group_timeline, "make_message_repository", lambda: repo)
+
+    context = await group_timeline.build_recent_group_timeline_context(
+        1,
+        current_message_id=current_message_id,
+        current_message_time=10,
+    )
+
+    assert "更早" in context.text
+    assert "当前消息" not in context.text
+    assert "同秒小 ID" not in context.text
+    assert "同秒大 ID" not in context.text
+    assert "之后" not in context.text
+    repo.find_recent_in_group.assert_awaited_once_with(1, before_time=10, limit=9)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("current_message_time", [None, object()])
+async def test_build_recent_group_timeline_without_reliable_time_is_empty(
+    monkeypatch: pytest.MonkeyPatch,
+    current_message_time: object,
+) -> None:
+    repo = SimpleNamespace(find_recent_in_group=AsyncMock(return_value=[]))
+    monkeypatch.setattr(group_timeline, "make_message_repository", lambda: repo)
+
+    context = await group_timeline.build_recent_group_timeline_context(
+        1,
+        current_message_id=-10,
+        current_message_time=current_message_time,  # type: ignore[arg-type]
+    )
+
+    assert context.text == ""
+    assert context.images == ()
+    repo.find_recent_in_group.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_build_recent_group_timeline_repository_error_is_empty(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fail(*_args: object, **_kwargs: object) -> list[Message]:
+        raise RuntimeError("repository unavailable")
+
+    repo = SimpleNamespace(find_recent_in_group=AsyncMock(side_effect=fail))
+    monkeypatch.setattr(group_timeline, "make_message_repository", lambda: repo)
+
+    context = await group_timeline.build_recent_group_timeline_context(
+        1,
+        current_message_id=10,
+        current_message_time=10,
+    )
+
+    assert context.text == ""
+    assert context.snapshot_sources == ()
+
+
+@pytest.mark.asyncio
+async def test_build_recent_group_timeline_without_time_keeps_legacy_call_valid(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo = SimpleNamespace(find_recent_in_group=AsyncMock(return_value=[]))
+    monkeypatch.setattr(group_timeline, "make_message_repository", lambda: repo)
+
+    assert await group_timeline.build_recent_group_timeline(1, current_message_id=10) == ""
+    repo.find_recent_in_group.assert_not_awaited()
 
 
 def test_format_group_timeline_labels_own_and_peer_bot_messages(

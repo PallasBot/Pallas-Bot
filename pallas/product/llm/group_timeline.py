@@ -102,13 +102,30 @@ async def build_recent_group_timeline_context(
     group_id: int,
     *,
     current_message_id: int | None,
+    current_message_time: int | None = None,
     limit: int = 8,
     self_bot_id: int | None = None,
 ) -> GroupTimelineContext:
     """读取当前消息之前最近的同群消息及其中的图片上下文。"""
+    if current_message_time is None or isinstance(current_message_time, bool):
+        return GroupTimelineContext()
+    try:
+        before_time = int(current_message_time)
+    except (TypeError, ValueError, OverflowError):
+        return GroupTimelineContext()
+
     cap = max(1, min(int(limit), 16))
-    messages = await make_message_repository().find_recent_in_group(int(group_id), limit=cap + 1)
-    visible = [message for message in messages if message.message_id != current_message_id]
+    try:
+        messages = await make_message_repository().find_recent_in_group(
+            int(group_id),
+            before_time=before_time,
+            limit=cap + 1,
+        )
+    except Exception:
+        return GroupTimelineContext()
+    visible = [
+        message for message in messages if message.message_id != current_message_id and int(message.time) < before_time
+    ]
     return format_group_timeline_context(visible[-cap:], self_bot_id=self_bot_id)
 
 
@@ -116,6 +133,7 @@ async def build_recent_group_timeline(
     group_id: int,
     *,
     current_message_id: int | None,
+    current_message_time: int | None = None,
     limit: int = 8,
     self_bot_id: int | None = None,
 ) -> str:
@@ -123,6 +141,7 @@ async def build_recent_group_timeline(
     context = await build_recent_group_timeline_context(
         group_id,
         current_message_id=current_message_id,
+        current_message_time=current_message_time,
         limit=limit,
         self_bot_id=self_bot_id,
     )

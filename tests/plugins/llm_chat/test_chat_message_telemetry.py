@@ -357,6 +357,120 @@ async def test_prepare_cooldown_retry_keeps_missing_source_unknown(monkeypatch: 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    ("source_kind", "expected_time"),
+    [("pending", 100), ("missing", None), ("untimed", None)],
+)
+async def test_prepare_uses_only_source_event_time_for_group_timeline(
+    monkeypatch: pytest.MonkeyPatch,
+    source_kind: str,
+    expected_time: int | None,
+) -> None:
+    from packages.llm_chat import chat_message as mod
+
+    event = SimpleNamespace(
+        time=200,
+        raw_message="earlier message",
+        get_session_id=lambda: "group_20002_30003",
+    )
+    source_event = (
+        SimpleNamespace(time=100)
+        if source_kind == "pending"
+        else None
+        if source_kind == "missing"
+        else SimpleNamespace()
+    )
+    timeline = AsyncMock(return_value=SimpleNamespace(text="", images=(), snapshot_sources=()))
+    monkeypatch.setattr(mod, "record_turn_event", lambda **_fields: None)
+    monkeypatch.setattr(mod, "record_bot_llm_task", lambda *_args: None)
+    monkeypatch.setattr(
+        mod,
+        "build_persona_llm_context",
+        AsyncMock(return_value=(SimpleNamespace(system="sys", metadata=SimpleNamespace(persona={})), None, None)),
+    )
+    monkeypatch.setattr(mod, "get_system_prompt", lambda: "sys")
+    monkeypatch.setattr(
+        mod,
+        "evaluate_llm_reply_gate_result",
+        lambda *_args, **_kwargs: SimpleNamespace(decision="proceed", reason="ok"),
+    )
+    monkeypatch.setattr(mod, "should_wait_for_more", lambda *_args, **_kwargs: False)
+    monkeypatch.setattr(mod, "check_llm_chat_gate", AsyncMock(return_value=None))
+    monkeypatch.setattr(mod, "list_user_llm_messages", AsyncMock(return_value=[]))
+    monkeypatch.setattr(mod, "load_recent_bot_plain_replies", AsyncMock(return_value=[]))
+    monkeypatch.setattr(mod, "list_reply_target_candidates", lambda **_kwargs: [])
+    monkeypatch.setattr(mod, "classify_behavior_scene", lambda **_kwargs: "normal")
+    monkeypatch.setattr(mod, "behavior_scene_to_conversation_scene", lambda _scene: "normal")
+    monkeypatch.setattr(
+        mod,
+        "assemble_tool_bundle",
+        lambda **_kwargs: {"tools_enabled": False, "tool_schemas": []},
+    )
+    monkeypatch.setattr(mod.ConversationContext, "for_direct_chat", lambda **_kwargs: SimpleNamespace())
+    monkeypatch.setattr(
+        mod,
+        "evaluate_reply_necessity_gate",
+        lambda **_kwargs: SimpleNamespace(
+            decision="proceed",
+            score=0,
+            detail="",
+        ),
+    )
+    monkeypatch.setattr(
+        mod,
+        "decide_current_turn_with_model",
+        AsyncMock(
+            return_value=SimpleNamespace(
+                action=mod.CurrentTurnAction.REPLY,
+                social_action="ACK",
+                delivery_style=mod.CurrentTurnDeliveryStyle.PLAIN,
+                reply_message_id=None,
+                trace=SimpleNamespace(model_dump=lambda **_kwargs: {}),
+            )
+        ),
+    )
+    monkeypatch.setattr(mod, "resolve_turn_policy", lambda *_args, **_kwargs: SimpleNamespace(reply_target=None))
+    monkeypatch.setattr(mod, "should_read_persistent_memory_for_turn", lambda *_args: True)
+    monkeypatch.setattr(mod, "should_include_recent_pair_for_turn", lambda *_args, **_kwargs: False)
+    monkeypatch.setattr(mod, "build_recent_group_timeline_context", timeline)
+    monkeypatch.setattr(
+        "pallas.product.llm.repeater_semantic_style.resolve_cached_semantic_style",
+        lambda *_args, **_kwargs: None,
+    )
+    monkeypatch.setattr("pallas.product.llm.semantic_style_experiment.semantic_style_bucket", lambda *_args: 0)
+    monkeypatch.setattr(
+        "pallas.product.llm.memory.relationship_store.retrieve_relationship_profile",
+        AsyncMock(return_value=None),
+    )
+    monkeypatch.setattr(
+        "packages.repeater.opportunity_trace.append_conversation_decision_trace",
+        lambda _trace: None,
+    )
+
+    async def stop_after_timeline(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("stop after timeline")
+
+    monkeypatch.setattr(mod, "assemble_direct_chat_context", stop_after_timeline)
+
+    await mod.prepare_and_submit_llm_chat_turn(
+        bot=SimpleNamespace(self_id="10001"),
+        event=event,
+        msg="earlier message",
+        plain="earlier message",
+        group_id=20002,
+        user_id=30003,
+        message_id=40004,
+        is_to_me=False,
+        speak_trigger="ambient",
+        llm_cfg=_llm_config(),
+        chat_cfg=SimpleNamespace(llm_chat_system_prompt_path=""),
+        source_event=source_event,
+    )
+
+    assert timeline.await_args.kwargs["current_message_time"] == expected_time
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     ("source_event", "expected_reply_id", "expected_replied_recent"),
     [
         ("current", 900, True),

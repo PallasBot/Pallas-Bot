@@ -45,11 +45,23 @@ def list_reply_target_candidates(
     group_id: int,
     current_message_id: int | None = None,
 ) -> list[ReplyTargetCandidate]:
-    current_id = int(current_message_id) if current_message_id else 0
-    return [
-        item.model_copy(update={"is_current": item.message_id == current_id})
-        for item in _RECENT_REPLY_TARGETS.get(int(group_id), ())
-    ]
+    """按登记顺序列候选；指定当前消息时只返回到该项为止。"""
+    entries = _RECENT_REPLY_TARGETS.get(int(group_id), ())
+    if current_message_id is None:
+        candidates = entries
+        current_id = 0
+    else:
+        current_id = int(current_message_id)
+        if current_id <= 0:
+            return []
+        ordered_entries = list(entries)
+        for index, item in enumerate(ordered_entries):
+            if item.message_id == current_id:
+                candidates = ordered_entries[: index + 1]
+                break
+        else:
+            return []
+    return [item.model_copy(update={"is_current": item.message_id == current_id}) for item in candidates]
 
 
 def clear_reply_target_candidates() -> None:

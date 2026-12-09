@@ -29,6 +29,63 @@ def test_recent_reply_target_candidates_keep_current_message_and_recent_group_co
     assert candidates[-1].is_current is True
 
 
+def test_current_candidate_excludes_candidates_registered_after_it() -> None:
+    clear_reply_target_candidates()
+    record_reply_target_candidate(group_id=10, message_id=90, sender_id=1, text="此前登记")
+    record_reply_target_candidate(group_id=10, message_id=40, sender_id=2, text="当前 A")
+    # 后登记的 B 使用更小 ID，候选顺序只表示本进程的登记顺序。
+    record_reply_target_candidate(group_id=10, message_id=20, sender_id=3, text="之后登记 B")
+
+    candidates = list_reply_target_candidates(group_id=10, current_message_id=40)
+
+    assert [item.message_id for item in candidates] == [90, 40]
+    assert [item.is_current for item in candidates] == [False, True]
+
+
+def test_missing_current_candidate_returns_empty() -> None:
+    clear_reply_target_candidates()
+    record_reply_target_candidate(group_id=10, message_id=101, sender_id=1, text="之后登记")
+
+    assert list_reply_target_candidates(group_id=10, current_message_id=100) == []
+
+
+def test_evicted_current_candidate_returns_empty_instead_of_newer_candidates() -> None:
+    clear_reply_target_candidates()
+    record_reply_target_candidate(group_id=10, message_id=100, sender_id=1, text="已淘汰的当前消息")
+    for message_id in range(101, 107):
+        record_reply_target_candidate(group_id=10, message_id=message_id, sender_id=1, text=f"后续 {message_id}")
+
+    assert list_reply_target_candidates(group_id=10, current_message_id=100) == []
+
+
+def test_missing_id_keeps_enumeration_compatibility_but_zero_is_empty() -> None:
+    clear_reply_target_candidates()
+    record_reply_target_candidate(group_id=10, message_id=101, sender_id=1, text="候选 A")
+    record_reply_target_candidate(group_id=10, message_id=102, sender_id=2, text="候选 B")
+
+    assert [item.message_id for item in list_reply_target_candidates(group_id=10)] == [101, 102]
+    assert list_reply_target_candidates(group_id=10, current_message_id=0) == []
+
+
+def test_current_candidate_must_be_in_requested_group() -> None:
+    clear_reply_target_candidates()
+    record_reply_target_candidate(group_id=10, message_id=101, sender_id=1, text="本群此前消息")
+    record_reply_target_candidate(group_id=20, message_id=202, sender_id=2, text="另一群当前消息")
+
+    assert list_reply_target_candidates(group_id=10, current_message_id=202) == []
+
+
+def test_deferred_current_message_excludes_later_registrations() -> None:
+    clear_reply_target_candidates()
+    record_reply_target_candidate(group_id=10, message_id=300, sender_id=1, text="之前")
+    record_reply_target_candidate(group_id=10, message_id=400, sender_id=2, text="延迟处理 A")
+    record_reply_target_candidate(group_id=10, message_id=500, sender_id=3, text="A 之后到达 B")
+
+    candidates = list_reply_target_candidates(group_id=10, current_message_id=400)
+
+    assert [item.message_id for item in candidates] == [300, 400]
+
+
 def test_recent_reply_target_candidates_exclude_stale_and_invalid_messages() -> None:
     clear_reply_target_candidates()
     record_reply_target_candidate(group_id=10, message_id=101, sender_id=1, text="   ")

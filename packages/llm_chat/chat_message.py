@@ -1363,6 +1363,7 @@ async def prepare_and_submit_llm_chat_turn(
                 timeline_context = await build_recent_group_timeline_context(
                     int(group_id),
                     current_message_id=message_id or None,
+                    current_message_time=getattr(source, "time", None) if source is not None else None,
                     self_bot_id=int(bot.self_id),
                     limit=4 if ambient else 8,
                 )
