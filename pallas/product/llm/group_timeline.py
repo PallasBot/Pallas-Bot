@@ -6,12 +6,14 @@ import hashlib
 from dataclasses import dataclass
 
 from pallas.core.foundation.db import Message, make_message_repository
+from pallas.product.llm import sender_identity
 from pallas.product.llm.sender_identity import speaker_label
 from pallas.product.llm.session_models import normalize_group_scope
 from pallas.product.llm.vision_content import extract_vision_message_payload
 from pallas.product.persona.prompt_guard import sanitize_prompt_block, sanitize_prompt_literal
 
 _TIMELINE_MAX_IMAGES = 3
+_TIMELINE_SHADOW_WINDOW_SEC = 120
 _TIMELINE_TRIGGERS = frozenset({"alias", "mention", "followup", "ambient", "vision"})
 
 
@@ -86,6 +88,55 @@ def format_group_timeline_context(
         images=tuple(image_items[-_TIMELINE_MAX_IMAGES:]),
         snapshot_sources=tuple(snapshot_sources),
     )
+
+
+def timeline_other_sender_count_bucket(
+    context: GroupTimelineContext | None,
+    *,
+    source_event_time: object,
+    current_user_id: object,
+    self_bot_id: object,
+) -> str | None:
+    """Bucket senders visible in the bounded timeline, not verified people."""
+    if context is None or not context.snapshot_sources or source_event_time is None:
+        return None
+    if isinstance(source_event_time, bool):
+        return None
+    try:
+        event_time = int(source_event_time)
+        current_id = int(current_user_id)
+        self_id = int(self_bot_id)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if event_time <= 0 or current_id <= 0 or self_id <= 0:
+        return None
+
+    cutoff = event_time - _TIMELINE_SHADOW_WINDOW_SEC
+    visible_senders: set[int] = set()
+    for source in context.snapshot_sources:
+        try:
+            user_id, created_at, _text = source
+        except (TypeError, ValueError):
+            return None
+        if (
+            isinstance(user_id, bool)
+            or not isinstance(user_id, int)
+            or isinstance(created_at, bool)
+            or not isinstance(created_at, int)
+        ):
+            return None
+        if user_id <= 0 or user_id in {current_id, self_id} or not cutoff <= created_at < event_time:
+            continue
+        visible_senders.add(user_id)
+
+    if not visible_senders:
+        return "0"
+    try:
+        visible_senders.difference_update(sender_identity.peer_bot_ids())
+    except Exception:
+        return None
+    count = len(visible_senders)
+    return "2+" if count >= 2 else str(count)
 
 
 def format_group_timeline(messages: list[Message], *, self_bot_id: int | None = None) -> str:

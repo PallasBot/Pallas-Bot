@@ -6,6 +6,7 @@ import pytest
 from pallas.core.foundation.db import Message
 from pallas.product.llm import group_timeline
 from pallas.product.llm.group_timeline import (
+    GroupTimelineContext,
     GroupTimelineImage,
     format_group_timeline,
     format_group_timeline_context,
@@ -567,3 +568,166 @@ def test_ambient_snapshot_from_timeline_matches_ambient_shape() -> None:
     assert "assistant" in str(snapshot[0]["turn_id"])
     assert "user" in str(snapshot[1]["turn_id"])
     assert snapshot[1]["text_preview"] == "好耶"
+
+
+def test_timeline_other_sender_count_bucket_uses_recent_unique_unrecognized_senders(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pallas.product.llm import sender_identity
+
+    monkeypatch.setattr(sender_identity, "peer_bot_ids", lambda: frozenset({30, 77}))
+
+    def unexpected_repository() -> object:
+        raise AssertionError("shadow count must not query a repository")
+
+    monkeypatch.setattr(group_timeline, "make_message_repository", unexpected_repository)
+    context = GroupTimelineContext(
+        snapshot_sources=(
+            (10, 999, "当前用户"),
+            (99, 990, "本 bot"),
+            (20, 880, "窗口边界"),
+            (20, 950, "重复发送"),
+            (21, 900, "另一位发送者"),
+            (30, 940, "已知 peer bot"),
+            (40, 1000, "同秒"),
+            (41, 1001, "未来"),
+            (50, 879, "超窗"),
+        )
+    )
+
+    bucket = group_timeline.timeline_other_sender_count_bucket(
+        context,
+        source_event_time=1000,
+        current_user_id=10,
+        self_bot_id=99,
+    )
+
+    assert bucket == "2+"
+
+
+def test_timeline_other_sender_count_bucket_can_be_zero_without_claiming_humans(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pallas.product.llm import sender_identity
+
+    monkeypatch.setattr(sender_identity, "peer_bot_ids", lambda: frozenset({30}))
+    context = GroupTimelineContext(
+        snapshot_sources=(
+            (10, 999, "当前用户"),
+            (99, 990, "本 bot"),
+            (30, 940, "已知 peer bot"),
+        )
+    )
+
+    assert (
+        group_timeline.timeline_other_sender_count_bucket(
+            context,
+            source_event_time=1000,
+            current_user_id=10,
+            self_bot_id=99,
+        )
+        == "0"
+    )
+
+
+def test_timeline_other_sender_count_bucket_counts_each_sender_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pallas.product.llm import sender_identity
+
+    monkeypatch.setattr(sender_identity, "peer_bot_ids", lambda: frozenset())
+    context = GroupTimelineContext(snapshot_sources=((20, 900, "first"), (20, 950, "second"), (20, 999, "third")))
+
+    assert (
+        group_timeline.timeline_other_sender_count_bucket(
+            context,
+            source_event_time=1000,
+            current_user_id=10,
+            self_bot_id=99,
+        )
+        == "1"
+    )
+
+
+@pytest.mark.parametrize(
+    ("created_at", "expected_bucket"),
+    [(880, "1"), (879, "0"), (1000, "0"), (1001, "0")],
+    ids=["window-lower-bound", "outside-window", "same-second", "future"],
+)
+def test_timeline_other_sender_count_bucket_uses_source_event_time_window(
+    monkeypatch: pytest.MonkeyPatch,
+    created_at: int,
+    expected_bucket: str,
+) -> None:
+    from pallas.product.llm import sender_identity
+
+    monkeypatch.setattr(sender_identity, "peer_bot_ids", lambda: frozenset())
+    context = GroupTimelineContext(snapshot_sources=((20, created_at, "text"),))
+
+    assert (
+        group_timeline.timeline_other_sender_count_bucket(
+            context,
+            source_event_time=1000,
+            current_user_id=10,
+            self_bot_id=99,
+        )
+        == expected_bucket
+    )
+
+
+@pytest.mark.parametrize(
+    ("context", "source_event_time"),
+    [
+        (None, 1000),
+        (GroupTimelineContext(), 1000),
+        (GroupTimelineContext(snapshot_sources=((20, 990, "有数据"),)), None),
+        (GroupTimelineContext(snapshot_sources=((20, 990, "有数据"),)), True),
+    ],
+    ids=["missing-context", "empty-timeline", "missing-event-time", "invalid-event-time"],
+)
+def test_timeline_other_sender_count_bucket_is_unknown_without_reliable_coverage(
+    monkeypatch: pytest.MonkeyPatch,
+    context: GroupTimelineContext | None,
+    source_event_time: object,
+) -> None:
+    from pallas.product.llm import sender_identity
+
+    peer_id_calls: list[bool] = []
+    monkeypatch.setattr(sender_identity, "peer_bot_ids", lambda: peer_id_calls.append(True) or frozenset())
+
+    assert (
+        group_timeline.timeline_other_sender_count_bucket(
+            context,
+            source_event_time=source_event_time,
+            current_user_id=10,
+            self_bot_id=99,
+        )
+        is None
+    )
+    assert peer_id_calls == []
+
+
+def test_timeline_other_sender_count_bucket_does_not_carry_senders_between_contexts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pallas.product.llm import sender_identity
+
+    monkeypatch.setattr(sender_identity, "peer_bot_ids", lambda: frozenset())
+    first_group = GroupTimelineContext(snapshot_sources=((20, 990, "first"), (21, 991, "second")))
+    second_group = GroupTimelineContext(snapshot_sources=((22, 990, "other group"),))
+
+    first_bucket = group_timeline.timeline_other_sender_count_bucket(
+        first_group,
+        source_event_time=1000,
+        current_user_id=10,
+        self_bot_id=99,
+    )
+    second_bucket = group_timeline.timeline_other_sender_count_bucket(
+        second_group,
+        source_event_time=1000,
+        current_user_id=10,
+        self_bot_id=99,
+    )
+
+    assert first_bucket == "2+"
+    assert second_bucket == "1"

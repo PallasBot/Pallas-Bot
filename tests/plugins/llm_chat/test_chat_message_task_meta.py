@@ -970,11 +970,14 @@ async def test_handle_llm_chat_submits_required_tool_intent_despite_low_social_s
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("observation_enabled", [False, True], ids=["shadow-off", "shadow-on"])
 async def test_handle_llm_chat_records_route_and_fallback_meta(
     monkeypatch: pytest.MonkeyPatch,
     capture_create_task: list[object],
+    observation_enabled: bool,
 ) -> None:
     from packages.llm_chat import chat_message as mod
+    from pallas.product.llm.event_observation import current_event_observation
     from pallas.product.llm.reply_target_candidates import (
         clear_reply_target_candidates,
         record_reply_target_candidate,
@@ -1085,23 +1088,24 @@ async def test_handle_llm_chat_records_route_and_fallback_meta(
 
     monkeypatch.setattr(mod, "decide_current_turn_with_model", fake_current_turn_decision)
     monkeypatch.setattr(mod, "assemble_direct_chat_context", fake_context)
-    monkeypatch.setattr(
-        mod,
-        "build_recent_group_timeline_context",
-        AsyncMock(
-            return_value=SimpleNamespace(
-                text="【刚才的群聊】\n- 兔兔：还是笨蛋欸",
-                images=(
-                    SimpleNamespace(
-                        speaker="兔兔",
-                        text="还是笨蛋欸",
-                        url="https://example.com/a.png",
-                    ),
+    timeline = AsyncMock(
+        return_value=SimpleNamespace(
+            text="【刚才的群聊】\n- 兔兔：还是笨蛋欸",
+            images=(
+                SimpleNamespace(
+                    speaker="兔兔",
+                    text="还是笨蛋欸",
+                    url="https://example.com/a.png",
                 ),
-                snapshot_sources=((30004, 123456, "还是笨蛋欸"),),
-            )
-        ),
-        raising=False,
+            ),
+            snapshot_sources=((30004, 123455, "还是笨蛋欸"),),
+        )
+    )
+    monkeypatch.setattr(mod, "build_recent_group_timeline_context", timeline)
+    peer_ids = Mock(return_value=frozenset())
+    monkeypatch.setattr(
+        "pallas.product.llm.sender_identity.peer_bot_ids",
+        peer_ids,
     )
     reply_context_lookup = Mock(return_value="复读的原话")
     monkeypatch.setattr(mod, "lookup_bot_reply_context", reply_context_lookup, raising=False)
@@ -1178,9 +1182,14 @@ async def test_handle_llm_chat_records_route_and_fallback_meta(
     monkeypatch.setattr(mod, "submit_chat_task", submit_mock)
     monkeypatch.setattr(mod.TaskManager, "add_task", fake_add_task)
 
-    await mod.handle_llm_chat(bot, event)
-    assert len(capture_create_task) == 1
-    await capture_create_task[0]
+    observation = SimpleNamespace(stages=[], prompt_hits=[])
+    observation_token = current_event_observation.set(observation if observation_enabled else None)
+    try:
+        await mod.handle_llm_chat(bot, event)
+        assert len(capture_create_task) == 1
+        await capture_create_task[0]
+    finally:
+        current_event_observation.reset(observation_token)
 
     payload = added["payload"]
     assert isinstance(payload, dict)
@@ -1264,6 +1273,34 @@ async def test_handle_llm_chat_records_route_and_fallback_meta(
     timeline_ambient = added["payload"]["injection_snapshot"]["ambient_turns"]
     assert [item["user_id"] for item in timeline_ambient] == [30004]
     assert submit_request.hybrid_retrieval_trace["sources"] == ["memory"]
+    assert len(decision_called) == 1
+    timeline.assert_awaited_once()
+    submit_mock.assert_awaited_once()
+    assert peer_ids.call_count == int(observation_enabled)
+    if observation_enabled:
+        assert observation.stages == [
+            {
+                "stage": "timeline_visible_senders_shadow",
+                "status": "observed",
+                "other_sender_bucket": "1",
+            }
+        ]
+        serialized_stages = json.dumps(observation.stages, ensure_ascii=False)
+        assert all(
+            secret not in serialized_stages
+            for secret in (
+                "10001",
+                "20002",
+                "30003",
+                "40004",
+                "还是笨蛋欸",
+                "你还在吗",
+                "https://example.com/a.png",
+                "sys",
+            )
+        )
+    else:
+        assert observation.stages == []
 
 
 @pytest.mark.asyncio

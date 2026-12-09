@@ -57,7 +57,7 @@ from pallas.product.llm.current_turn_decision import (
     should_include_recent_pair_for_turn,
     should_read_persistent_memory_for_turn,
 )
-from pallas.product.llm.event_observation import record_event_stage
+from pallas.product.llm.event_observation import current_event_observation, record_event_stage
 from pallas.product.llm.followup_window import in_followup_window, note_hard_speak_trigger
 from pallas.product.llm.governance import check_llm_chat_gate, refresh_llm_chat_cooldown
 from pallas.product.llm.group_timeline import (
@@ -65,6 +65,7 @@ from pallas.product.llm.group_timeline import (
     ambient_snapshot_from_timeline,
     build_recent_group_timeline_context,
     should_include_group_timeline,
+    timeline_other_sender_count_bucket,
 )
 from pallas.product.llm.kernel import (
     ConversationContext,
@@ -1354,6 +1355,7 @@ async def prepare_and_submit_llm_chat_turn(
         group_timeline = ""
         group_timeline_images: list[dict[str, str]] = []
         timeline_context: GroupTimelineContext | None = None
+        source_event_time = getattr(source, "time", None) if source is not None else None
         if group_id is not None and should_include_group_timeline(
             is_to_me=is_to_me,
             speak_trigger=speak_trigger,
@@ -1363,7 +1365,7 @@ async def prepare_and_submit_llm_chat_turn(
                 timeline_context = await build_recent_group_timeline_context(
                     int(group_id),
                     current_message_id=message_id or None,
-                    current_message_time=getattr(source, "time", None) if source is not None else None,
+                    current_message_time=source_event_time,
                     self_bot_id=int(bot.self_id),
                     limit=4 if ambient else 8,
                 )
@@ -1374,6 +1376,21 @@ async def prepare_and_submit_llm_chat_turn(
             except Exception:
                 logger.debug("group timeline context skipped for group [{}]", group_id)
                 timeline_context = None
+        if current_event_observation.get() is not None:
+            other_sender_bucket = timeline_other_sender_count_bucket(
+                timeline_context,
+                source_event_time=source_event_time,
+                current_user_id=user_id,
+                self_bot_id=int(bot.self_id),
+            )
+            if other_sender_bucket is None:
+                record_event_stage("timeline_visible_senders_shadow", "unavailable")
+            else:
+                record_event_stage(
+                    "timeline_visible_senders_shadow",
+                    "observed",
+                    other_sender_bucket=other_sender_bucket,
+                )
         replied_text = lookup_bot_reply_context(
             group_id=group_id or 0,
             bot_id=int(bot.self_id),

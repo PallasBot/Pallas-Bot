@@ -360,12 +360,15 @@ async def test_prepare_cooldown_retry_keeps_missing_source_unknown(monkeypatch: 
     ("source_kind", "expected_time"),
     [("pending", 100), ("missing", None), ("untimed", None)],
 )
+@pytest.mark.parametrize("timeline_fails", [False, True], ids=["timeline-empty", "query-failed"])
 async def test_prepare_uses_only_source_event_time_for_group_timeline(
     monkeypatch: pytest.MonkeyPatch,
     source_kind: str,
     expected_time: int | None,
+    timeline_fails: bool,
 ) -> None:
     from packages.llm_chat import chat_message as mod
+    from pallas.product.llm.event_observation import current_event_observation
 
     event = SimpleNamespace(
         time=200,
@@ -379,7 +382,11 @@ async def test_prepare_uses_only_source_event_time_for_group_timeline(
         if source_kind == "missing"
         else SimpleNamespace()
     )
-    timeline = AsyncMock(return_value=SimpleNamespace(text="", images=(), snapshot_sources=()))
+    timeline = (
+        AsyncMock(side_effect=RuntimeError("timeline query failed"))
+        if timeline_fails
+        else AsyncMock(return_value=SimpleNamespace(text="", images=(), snapshot_sources=()))
+    )
     monkeypatch.setattr(mod, "record_turn_event", lambda **_fields: None)
     monkeypatch.setattr(mod, "record_bot_llm_task", lambda *_args: None)
     monkeypatch.setattr(
@@ -451,22 +458,33 @@ async def test_prepare_uses_only_source_event_time_for_group_timeline(
 
     monkeypatch.setattr(mod, "assemble_direct_chat_context", stop_after_timeline)
 
-    await mod.prepare_and_submit_llm_chat_turn(
-        bot=SimpleNamespace(self_id="10001"),
-        event=event,
-        msg="earlier message",
-        plain="earlier message",
-        group_id=20002,
-        user_id=30003,
-        message_id=40004,
-        is_to_me=False,
-        speak_trigger="ambient",
-        llm_cfg=_llm_config(),
-        chat_cfg=SimpleNamespace(llm_chat_system_prompt_path=""),
-        source_event=source_event,
-    )
+    observation = SimpleNamespace(stages=[], prompt_hits=[])
+    observation_token = current_event_observation.set(observation)
+    try:
+        await mod.prepare_and_submit_llm_chat_turn(
+            bot=SimpleNamespace(self_id="10001"),
+            event=event,
+            msg="earlier message",
+            plain="earlier message",
+            group_id=20002,
+            user_id=30003,
+            message_id=40004,
+            is_to_me=False,
+            speak_trigger="ambient",
+            llm_cfg=_llm_config(),
+            chat_cfg=SimpleNamespace(llm_chat_system_prompt_path=""),
+            source_event=source_event,
+        )
+    finally:
+        current_event_observation.reset(observation_token)
 
     assert timeline.await_args.kwargs["current_message_time"] == expected_time
+    assert observation.stages == [
+        {
+            "stage": "timeline_visible_senders_shadow",
+            "status": "unavailable",
+        }
+    ]
 
 
 @pytest.mark.asyncio

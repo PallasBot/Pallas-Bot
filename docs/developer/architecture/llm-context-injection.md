@@ -135,7 +135,9 @@
 
 **引用兜底**：用户直接引用 Bot 刚发的消息时，取引用的 `message_id`，在本进程的内存记录（`bot_reply_context.py`，TTL 600s、上限 512 条，投递成功后由 `delivery.py` 写入）里找被引用文本；找到就把它以 `【牛牛刚才说】` 追加到群时间线，避免模型「不知道被引用的是什么」。
 
-时间线查询严格使用触发消息原始事件的 `time` 作为 `before_time`，只取 `Message.time < event.time`；Mongo 与 PostgreSQL 仓储对此边界都是严格小于。消息 ID 仅作标识，可能为负且没有可证明的 QQ 时序语义，因此所有同秒消息（无论 ID 大小）都视为顺序未知并排除，宁可丢失同秒上下文。投递回执可保留非零负消息 ID，时间线也可用它建立本地引用关联；这不等于入站负引用解析或 QUOTE 全链路支持。延迟处理使用保存的原始事件时间，不借用触发后续处理的另一条消息；原事件或其时间缺失、时间线仓储异常时，时间线上下文为空，不回退读取最新消息。延迟处理的引用关系和引用图也沿用原始事件；原事件缺失时保持未知。
+时间线查询严格使用触发消息原始事件的 `time` 作为 `before_time`，只取 `Message.time < event.time`；Mongo 与 PostgreSQL 仓储对此边界都是严格小于。消息 ID 仅作标识，可能为负且没有可证明的 QQ 时序语义，因此所有同秒消息（无论 ID 大小）都视为顺序未知并排除，宁可丢失同秒上下文。投递回执可保留非零负消息 ID，时间线也可用它建立本地引用关联；入站负引用现可沿原始 reply → 本群近期候选 → 本轮决策 → QUOTE 成员校验完整传递，但只按精确 ID 相等关联，不取绝对值，也不以 ID 大小推断顺序。延迟处理使用保存的原始事件时间，不借用触发后续处理的另一条消息；原事件或其时间缺失、时间线仓储异常时，时间线上下文为空，不回退读取最新消息。延迟处理的引用关系和引用图也沿用原始事件；原事件缺失时保持未知。
+
+Behavior Lab 事件观察开启时，会从同一份 `snapshot_sources` 旁路记录 `timeline_visible_senders_shadow`：按原始 source event 时间之前、最近固定 120 秒（含窗口下界、不含同秒）计算时间线可见发送者；排除当前用户、本 bot 与已知 peer bot，同一发送者只计一次，输出 `0` / `1` / `2+` 桶。它只表示有限、群共享时间线中未识别为本 bot 或已知 peer bot 的其他发送者，不证明真人或真实重叠；未知 peer 身份也不宣称为真人。此 120 秒只是观测窗口，不是群内真实重叠定义。空时间线、缺失 source event 时间、查询失败或 peer 身份解析调用异常均记录 `unavailable`，不等同于「没有多人」；若 peer 状态本身未知，桶仍只描述「未识别发送者」，不把它称为真人。该快照只按当前群和当前 bot 视角解释，可能包含同群其他 bot 观察到的消息，不是 bot-scope 视图；不跨群缓存。旁路只在 `current_event_observation` 存在时运行，不额外查库，不进入 prompt、正式决策或任务请求。
 
 注入宽度因触发方式不同（见 [Bot 内置 Agent 生命周期](agent-lifecycle.md)）：`ambient` 感知接话只带 4 条短时间线，`@`/别名/接续触发带 8 条。查询最多取 32 条，对其中同一非零消息 ID 的多账号回显去重；若重复项较多，唯一消息可能不足目标条数。未命中这些触发时群时间线为空。
 
@@ -178,13 +180,14 @@ Provider 已显式声明 `image` 时，`vision_messages` 在请求前下载这�
 
 ### 引用的原生引用（QUOTE 决策）
 
-用户引用某条最近消息时（OneBot 引用段，`extract_reply_id_from_raw_message` 从 `raw_message` 解析），rule 路径可能判 `QUOTE` 而非普通回复：
+用户引用某条最近消息时（OneBot 引用段，`extract_reply_id_from_raw_message` 从 `raw_message` 解析正数或负数 ID），rule 路径可能判 `QUOTE` 而非普通回复：
 
-- 仅当引用目标在**本群最近候选**（`reply_target_candidates`，deque maxlen 6）内时，rule 才可能判 `QUOTE`——引用未知/过期消息退化为普通 `PLAIN` 回复。
-- 候选按本进程登记顺序维护，不代表 QQ 真实时序；构造某条消息的候选时只返回本群 deque 中该 ID 及此前登记项。延迟任务按被处理消息的 ID 截断；当前 ID 未找到、已淘汰或无效时返回空，后续登记的候选不混入；未指定当前 ID 的枚举 API 仍保留全量枚举行为。
+- 仅当非零引用目标在**本群最近候选**（`reply_target_candidates`，deque maxlen 6）内时，rule 才可能判 `QUOTE`——正数、负数均按原值精确匹配；未知、过期、跨群或 0/非法目标退化为普通 `PLAIN` 回复。
+- 候选按本进程登记顺序维护，不代表 QQ 真实时序；构造某条消息的候选时只返回本群 deque 中该 ID 及此前登记项。延迟任务按被处理消息在登记序列中的位置截断，不按 ID 大小排序；当前 ID 未找到、已淘汰或无效时返回空，后续登记的候选不混入；未指定当前 ID 的枚举 API 仍保留全量枚举行为。
 - 群级节流：每群冷却 `_QUOTE_COOLDOWN_SEC`（默认 120s）+ 命中概率 `_QUOTE_EMIT_PROBABILITY`（默认 0.25），避免连珠炮式的引用（「一次对话不会每条都 quote」）。
 - 决策在 `CurrentTurnDecisionInput.reply_to_message_id` 传入、`decide_current_turn_by_rule` 产出 `QUOTE + reply_message_id`（`source="rule"`，reason `rule_reply_quote`），零 LLM。
-- 发送侧 `delivery.py:_resolve_quote_reply_target` 只对所引用 id 在 `reply_candidate_ids` 内时才真正带引用，否则降级为纯文本。
+- 模型决策的 ID 支持非零整数及既有 Pydantic 数字字符串转换；0、布尔值、非法值与候选之外的伪造 ID 不会生成有效 QUOTE。发送侧 `delivery.py:_resolve_quote_reply_target` 再校验所引用 ID 必须精确存在于任务的 `reply_candidate_ids`，否则降级为纯文本；引用装饰只加在首个发送段。
+- 原始 reply ID 为 0 时，解析器仍返回 0，`event_has_reply_target` 的既有 matcher 路由语义不变；当前轮决策仍拒绝 0（延续旧 schema 对 0 的拒绝行为），准备任务捕获该验证失败并跳过提交；0 不会登记为候选，也不能通过 QUOTE 校验。共享 extractor 也用于复读禁言：raw-only 负引用可在命令文本中触发 matcher，但仍需 @ 到本 Bot，且继续经过原有 `repeater.ban` 命令权限 / ACL；direct handler 仅为该负 ID 路径增加回退，正数 raw-only 行为不变。
 
 来源：审计发现 `delivery_style=QUOTE` 实际从未决出—— rule 路径原本不产 QUOTE、且 model 判定被 `llm_current_turn_decision_enabled=False` 掐死。本机制不新建配置、不增加 LLM 调用。
 
