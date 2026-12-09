@@ -121,7 +121,7 @@ class EventResult:
             "assertions": self.assertions,
             "error": self.error,
             "error_class": self.error_class,
-            "prompt_hits": self.prompt_hits,
+            "prompt_hits": [REDACTION_MASK for _ in self.prompt_hits],
             "redaction_summary": {
                 "mask": REDACTION_MASK,
                 **self.redaction_summary,

@@ -76,6 +76,23 @@ def test_result_as_dict_without_redact_keeps_raw_body_for_debug_tools() -> None:
     assert row["api_calls"][0]["params"]["message"] == "visible reply"
 
 
+def test_result_as_dict_redacts_prompt_hits_but_keeps_hit_count() -> None:
+    prompt_hits = ["constructed sensitive system prompt", "second sensitive prompt"]
+    result = tool.EventResult("A", "cli", "delivered", prompt_hits=prompt_hits)
+
+    redacted = result.as_dict(redact=True)
+    serialized = json.dumps(redacted, ensure_ascii=False)
+
+    assert all(prompt not in serialized for prompt in prompt_hits)
+    assert redacted["prompt_hits"] == [tool.REDACTION_MASK, tool.REDACTION_MASK]
+    assert len(redacted["prompt_hits"]) == len(prompt_hits)
+    assert bool(redacted["prompt_hits"])
+
+    raw = result.as_dict()
+    assert raw["prompt_hits"] == prompt_hits
+    assert all(prompt in json.dumps(raw, ensure_ascii=False) for prompt in prompt_hits)
+
+
 def test_redact_stage_masks_body_content_keys() -> None:
     stage = {
         "stage": "provider",
