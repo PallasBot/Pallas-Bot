@@ -66,6 +66,7 @@ async def test_provider_success_emits_privacy_safe_attempt_event(
     assert event["request_method"] == "chat_completions"
     assert event["attempt"] == 1
     assert event["latency_ms"] >= 0
+    assert "no_output_shape" not in event
     serialized = json.dumps(event, ensure_ascii=False)
     assert "secret prompt" not in serialized
     assert "messages" not in event
@@ -163,11 +164,16 @@ async def test_no_output_retry_emits_failed_and_success_attempts(
         seen_messages.append(_messages)
         budget.claim_http_attempt()
         if calls == 1:
-            raise mod.LlmProviderError("empty provider content", failure_class="no_output")
+            raise mod.LlmProviderError(
+                "empty provider content",
+                failure_class="no_output",
+                no_output_shape="json_empty_choices",
+            )
         return {"role": "assistant", "content": "recovered"}
 
     monkeypatch.setattr(mod, "_post_chat_completions", empty_then_ok)
     kwargs = _provider_call_kwargs()
+    kwargs["provider_id"] = "cpa"
     kwargs["turn_budget"] = budget
 
     result = await mod._post_provider_chat(
@@ -181,6 +187,8 @@ async def test_no_output_retry_emits_failed_and_success_attempts(
     assert seen_messages[0] is seen_messages[1]
     assert [event["decision"] for event in events] == ["failed", "success"]
     assert [event["attempt"] for event in events] == [1, 2]
+    assert events[0]["no_output_shape"] == "json_empty_choices"
+    assert "no_output_shape" not in events[1]
 
 
 @pytest.mark.asyncio
@@ -200,10 +208,15 @@ async def test_no_output_retry_is_limited_to_one_extra_attempt(
         nonlocal calls
         calls += 1
         budget.claim_http_attempt()
-        raise mod.LlmProviderError("empty provider content", failure_class="no_output")
+        raise mod.LlmProviderError(
+            "empty provider content",
+            failure_class="no_output",
+            no_output_shape="sse_no_usable_output",
+        )
 
     monkeypatch.setattr(mod, "_post_chat_completions", always_empty)
     kwargs = _provider_call_kwargs()
+    kwargs["provider_id"] = "cpa"
     kwargs["turn_budget"] = budget
 
     with pytest.raises(mod.LlmProviderError) as caught:
@@ -216,6 +229,10 @@ async def test_no_output_retry_is_limited_to_one_extra_attempt(
     assert calls == 2
     assert budget.used_http_attempts == 2
     assert [event["attempt"] for event in events] == [1, 2]
+    assert [event["no_output_shape"] for event in events] == [
+        "sse_no_usable_output",
+        "sse_no_usable_output",
+    ]
 
 
 @pytest.mark.asyncio
@@ -310,16 +327,41 @@ async def test_provider_failure_emits_fixed_failure_class_without_exception_text
         raise error
 
     monkeypatch.setattr(mod, "_post_chat_completions", fake_post)
+    kwargs = _provider_call_kwargs()
+    kwargs["provider_id"] = "cpa"
 
     with pytest.raises((TimeoutError, mod.LlmProviderError)):
         await mod._post_provider_chat(
             [{"role": "user", "content": "secret prompt"}],
-            **_provider_call_kwargs(),
+            **kwargs,
         )
 
     assert len(events) == 1
     event = events[0]
     assert event["decision"] == "failed"
     assert event["failure_class"] == failure_class
+    assert "no_output_shape" not in event
     assert "private timeout detail" not in json.dumps(event)
     assert "private upstream detail" not in json.dumps(event)
+
+
+def test_provider_attempt_without_turn_id_is_not_recorded(monkeypatch: pytest.MonkeyPatch) -> None:
+    from pallas.product.llm import provider_client as mod
+
+    events: list[dict[str, object]] = []
+    monkeypatch.setattr(mod, "record_turn_event", lambda **fields: events.append(fields))
+
+    mod._emit_provider_attempt(
+        telemetry_context={"request_id": "private-request-id"},
+        decision="failed",
+        reason="provider_request",
+        provider="cpa",
+        model="model",
+        request_method="chat_completions",
+        attempt=1,
+        latency_ms=3,
+        failure_class="no_output",
+        no_output_shape="json_empty_choices",
+    )
+
+    assert events == []

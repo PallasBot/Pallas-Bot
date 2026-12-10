@@ -317,7 +317,7 @@ def _provider_output_failure_class(method: str, data: dict[str, Any], message_ob
     return "no_output"
 
 
-def _raise_provider_output_error(failure_class: str) -> None:
+def _raise_provider_output_error(failure_class: str, *, no_output_shape: str | None = None) -> None:
     messages = {
         "refusal": "provider refused output",
         "provider_failed": "provider response failed",
@@ -328,6 +328,7 @@ def _raise_provider_output_error(failure_class: str) -> None:
     raise _repo.LlmProviderError(
         messages.get(failure_class, "empty provider content"),
         failure_class=failure_class,
+        no_output_shape=no_output_shape,
     )
 
 
@@ -631,6 +632,7 @@ async def _post_provider_chat(
                 attempt=attempt,
                 latency_ms=int((time.monotonic() - attempt_started) * 1000),
                 failure_class=_repo._provider_failure_class(exc),
+                no_output_shape=exc.no_output_shape if isinstance(exc, _repo.LlmProviderError) else None,
             )
             if exit_gate is not None:
                 await exit_gate()
@@ -932,7 +934,10 @@ async def _post_chat_completions(
     if not isinstance(choices, list):
         _raise_provider_output_error("invalid_payload")
     if not choices:
-        _raise_provider_output_error("no_output")
+        _raise_provider_output_error(
+            "no_output",
+            no_output_shape="json_empty_choices" if provider_id == "cpa" else None,
+        )
     if not isinstance(choices[0], dict):
         _raise_provider_output_error("invalid_payload")
     message_obj = choices[0].get("message")
@@ -941,7 +946,10 @@ async def _post_chat_completions(
     message_obj = _normalize_legacy_function_call(message_obj)
     failure_class = _provider_output_failure_class("chat_completions", data, message_obj)
     if failure_class:
-        _raise_provider_output_error(failure_class)
+        no_output_shape = None
+        if provider_id == "cpa" and failure_class == "no_output":
+            no_output_shape = "sse_no_usable_output" if is_sse else "json_no_usable_message"
+        _raise_provider_output_error(failure_class, no_output_shape=no_output_shape)
     return message_obj
 
 

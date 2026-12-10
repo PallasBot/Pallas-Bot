@@ -50,6 +50,35 @@ def test_build_event_does_not_accept_arbitrary_payload_fields() -> None:
     assert event["send_queue_wait_ms"] == 11
 
 
+def test_build_event_accepts_only_cpa_no_output_shapes() -> None:
+    base = {
+        "turn_id": "turn-1",
+        "stage": "provider",
+        "decision": "failed",
+        "provider": "cpa",
+        "failure_class": "no_output",
+    }
+    event = build_turn_event(**base, no_output_shape="json_empty_choices")
+    assert event["no_output_shape"] == "json_empty_choices"
+
+    for invalid in (
+        "https://private.example/prompt",
+        "PRIVATE-IDENTITY-SENTINEL",
+        "unrecognized-shape",
+    ):
+        event = build_turn_event(**base, no_output_shape=invalid)
+        assert "no_output_shape" not in event
+
+    assert "no_output_shape" not in build_turn_event(
+        **{**base, "provider": "other"},
+        no_output_shape="json_empty_choices",
+    )
+    assert "no_output_shape" not in build_turn_event(
+        **{**base, "failure_class": "unknown"},
+        no_output_shape="json_empty_choices",
+    )
+
+
 def test_writer_emits_one_privacy_safe_json_line(tmp_path) -> None:
     writer = TurnTelemetryWriter(tmp_path, instance_id="test")
     writer.emit(
@@ -77,6 +106,57 @@ def test_writer_emits_one_privacy_safe_json_line(tmp_path) -> None:
     assert "bot-1" not in files[0].read_text(encoding="utf-8")
     assert "group-1" not in files[0].read_text(encoding="utf-8")
     assert "user-1" not in files[0].read_text(encoding="utf-8")
+
+
+def test_writer_direct_emit_validates_no_output_shape_before_writing(tmp_path) -> None:
+    writer = TurnTelemetryWriter(tmp_path, instance_id="test")
+    writer.emit({
+        "schema_version": 1,
+        "turn_id": "turn-1",
+        "stage": "provider",
+        "decision": "failed",
+        "provider": "cpa",
+        "failure_class": "no_output",
+        "attempt": 1,
+        "no_output_shape": "json_empty_choices",
+    })
+    writer.emit({
+        "schema_version": 1,
+        "turn_id": "turn-2",
+        "stage": "provider",
+        "decision": "failed",
+        "provider": "cpa",
+        "failure_class": "no_output",
+        "no_output_shape": "https://private.example/prompt/PRIVATE-IDENTITY-SENTINEL",
+        "prompt": "PRIVATE-PROMPT-SENTINEL",
+        "url": "https://private.example/",
+        "identity": "PRIVATE-IDENTITY-SENTINEL",
+    })
+    writer.emit({
+        "schema_version": 1,
+        "turn_id": "turn-3",
+        "stage": "provider",
+        "decision": "failed",
+        "provider": "cpa",
+        "failure_class": "unknown",
+        "attempt": 3,
+        "no_output_shape": "unknown",
+    })
+
+    output = "\n".join(path.read_text(encoding="utf-8") for path in tmp_path.glob("turn_events-*.jsonl"))
+    rows = [json.loads(line) for line in output.splitlines()]
+    assert rows[0]["no_output_shape"] == "json_empty_choices"
+    assert rows[0]["attempt"] == 1
+    assert "no_output_shape" not in rows[1]
+    assert "prompt" not in rows[1]
+    assert "url" not in rows[1]
+    assert "identity" not in rows[1]
+    assert rows[2]["failure_class"] == "unknown"
+    assert rows[2]["attempt"] == 3
+    assert "no_output_shape" not in rows[2]
+    assert "PRIVATE-PROMPT-SENTINEL" not in output
+    assert "PRIVATE-IDENTITY-SENTINEL" not in output
+    assert "private.example" not in output
 
 
 def test_writer_failure_is_contained(tmp_path, monkeypatch) -> None:
@@ -235,6 +315,55 @@ def test_offline_latency_report_keeps_missing_fields_unknown() -> None:
     serialized = json.dumps(report, ensure_ascii=False)
     assert "private" not in serialized
     assert "first_effective_reply_ms" in serialized
+
+
+def test_offline_latency_report_aggregates_only_known_no_output_shapes() -> None:
+    from tools.report_llm_latency import summarize_latency_events
+
+    malicious = "https://private.example/prompt/PRIVATE-CATEGORY-SENTINEL"
+    report = summarize_latency_events(
+        [
+            {
+                "stage": "provider",
+                "decision": "failed",
+                "provider": "cpa",
+                "failure_class": "no_output",
+                "no_output_shape": "sse_no_usable_output",
+            },
+            {
+                "stage": "provider",
+                "decision": "failed",
+                "provider": "cpa",
+                "failure_class": "no_output",
+            },
+            {
+                "stage": "provider",
+                "decision": "failed",
+                "provider": "cpa",
+                "failure_class": "no_output",
+                "no_output_shape": malicious,
+            },
+            {
+                "stage": "provider",
+                "decision": "failed",
+                "provider": "cpa",
+                "failure_class": "unknown",
+                "no_output_shape": "json_empty_choices",
+            },
+        ],
+        day_key="2026-10-02",
+        source_file_count=1,
+    )
+
+    assert report["provider_no_output_shapes"] == {
+        "sse_no_usable_output": 1,
+        "json_empty_choices": 0,
+        "json_no_usable_message": 0,
+        "unknown": 2,
+    }
+    serialized = json.dumps(report)
+    assert malicious not in serialized
+    assert "PRIVATE-CATEGORY-SENTINEL" not in serialized
 
 
 def test_latency_report_cli_skips_bad_jsonl_and_never_emits_body(tmp_path, monkeypatch, capsys) -> None:

@@ -286,6 +286,7 @@ async def test_provider_http_empty_and_rejected_outputs_have_fixed_private_attri
     assert event["decision"] == "failed"
     assert event["failure_class"] == failure_class
     assert event["reason"] == "provider_request"
+    assert "no_output_shape" not in event
     assert SENTINEL not in json.dumps(event)
 
 
@@ -295,3 +296,116 @@ def test_provider_failure_class_rejects_unrecognized_values() -> None:
     error = mod.LlmProviderError("private error", failure_class=SENTINEL)
 
     assert mod._provider_failure_class(error) == "unknown"
+
+
+CPA_NO_OUTPUT_CASES = [
+    (
+        b"data: [DONE]\n\n",
+        "sse_no_usable_output",
+    ),
+    (
+        {"choices": []},
+        "json_empty_choices",
+    ),
+    (
+        {"choices": [{"message": {"role": "assistant", "content": ""}}]},
+        "json_no_usable_message",
+    ),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("payload", "no_output_shape"), CPA_NO_OUTPUT_CASES)
+async def test_cpa_no_output_telemetry_uses_fixed_response_structure(
+    monkeypatch: pytest.MonkeyPatch,
+    payload: Any,
+    no_output_shape: str,
+) -> None:
+    from pallas.product.llm import provider_client as mod
+
+    events: list[dict[str, Any]] = []
+    with pytest.raises(mod.LlmProviderError) as caught:
+        await _call_provider(monkeypatch, "chat_completions", payload, events, provider_id="cpa")
+
+    assert caught.value.failure_class == "no_output"
+    assert caught.value.no_output_shape == no_output_shape
+    assert events[0]["failure_class"] == "no_output"
+    assert events[0]["no_output_shape"] == no_output_shape
+    assert SENTINEL not in json.dumps(events)
+
+
+CPA_NON_EMPTY_FAILURE_CASES = [
+    (
+        {"choices": [{"message": {"role": "assistant", "content": "ok"}}]},
+        "success",
+        None,
+    ),
+    (
+        {"choices": [{"message": {"role": "assistant", "content": "", "refusal": "blocked"}}]},
+        "failed",
+        "refusal",
+    ),
+    (
+        {"choices": [{"message": {"role": "assistant", "content": "", "reasoning_content": "thinking"}}]},
+        "failed",
+        "reasoning_only",
+    ),
+    (
+        {"choices": [{"message": {"role": "assistant", "content": ""}, "finish_reason": "length"}]},
+        "failed",
+        "incomplete_token_limit",
+    ),
+    (
+        {"choices": [{"message": {"role": "assistant", "content": ""}, "finish_reason": "future_reason"}]},
+        "failed",
+        "unknown",
+    ),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("payload", "decision", "failure_class"), CPA_NON_EMPTY_FAILURE_CASES)
+async def test_cpa_non_no_output_responses_do_not_get_no_output_shape(
+    monkeypatch: pytest.MonkeyPatch,
+    payload: Any,
+    decision: str,
+    failure_class: str | None,
+) -> None:
+    from pallas.product.llm import provider_client as mod
+
+    events: list[dict[str, Any]] = []
+    if decision == "failed":
+        with pytest.raises(mod.LlmProviderError):
+            await _call_provider(monkeypatch, "chat_completions", payload, events, provider_id="cpa")
+    else:
+        result = await _call_provider(monkeypatch, "chat_completions", payload, events, provider_id="cpa")
+        assert result["content"] == "ok"
+
+    assert events[0]["decision"] == decision
+    assert events[0].get("failure_class") == failure_class
+    assert "no_output_shape" not in events[0]
+
+
+@pytest.mark.asyncio
+async def test_non_cpa_no_output_does_not_get_no_output_shape(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pallas.product.llm import provider_client as mod
+
+    events: list[dict[str, Any]] = []
+    with pytest.raises(mod.LlmProviderError):
+        await _call_provider(monkeypatch, "chat_completions", {"choices": []}, events, provider_id="openai")
+    assert events[0]["failure_class"] == "no_output"
+    assert "no_output_shape" not in events[0]
+
+
+def test_provider_output_shape_rejects_unrecognized_values() -> None:
+    from pallas.product.llm import provider_client as mod
+
+    error = mod.LlmProviderError(
+        "private error",
+        failure_class="no_output",
+        no_output_shape=f"https://private.example/{SENTINEL}",
+    )
+
+    assert error.no_output_shape is None

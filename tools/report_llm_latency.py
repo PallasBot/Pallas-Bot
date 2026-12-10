@@ -7,6 +7,8 @@ from datetime import date
 from math import ceil, isfinite
 from pathlib import Path
 
+from pallas.product.llm.turn_telemetry import NO_OUTPUT_SHAPES
+
 
 def _number(value: object) -> int | None:
     if isinstance(value, bool):
@@ -63,6 +65,16 @@ def summarize_latency_events(
     )
     send_queue_wait = _event_metric(deliveries, "send_queue_wait_ms", basis=send_queue_wait_basis)
     send_queue_wait["status"] = "observed" if send_queue_wait["sample_count"] else "unknown"
+    no_output_shapes = dict.fromkeys(sorted(NO_OUTPUT_SHAPES), 0)
+    no_output_shapes["unknown"] = 0
+    for row in providers:
+        if row.get("decision") != "failed" or row.get("failure_class") != "no_output":
+            continue
+        shape = row.get("no_output_shape")
+        if row.get("provider") == "cpa" and isinstance(shape, str) and shape in NO_OUTPUT_SHAPES:
+            no_output_shapes[shape] += 1
+        else:
+            no_output_shapes["unknown"] += 1
     valid_statuses = {"sent", "partial", "failed", "silent"}
     statuses: Counter[str] = Counter()
     status_events: dict[str, list[dict]] = {}
@@ -73,6 +85,7 @@ def summarize_latency_events(
         status_events.setdefault(status, []).append(row)
     return {
         "window": {"local_day": day_key, "source_files": int(source_file_count)},
+        "provider_no_output_shapes": no_output_shapes,
         "metrics": {
             "context_assembly_ms": _metric(
                 context,

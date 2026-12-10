@@ -7,6 +7,7 @@ from urllib.parse import urlparse
 import httpx
 
 from pallas.product.llm import provider_client as _repo
+from pallas.product.llm.turn_telemetry import NO_OUTPUT_SHAPES
 
 _PROVIDER_OUTPUT_FAILURE_CLASSES = frozenset({
     "refusal",
@@ -27,6 +28,7 @@ class LlmProviderError(Exception):
         *,
         status: int | None = None,
         failure_class: str | None = None,
+        no_output_shape: str | None = None,
     ) -> None:
         super().__init__(message)
         self.status = status
@@ -36,6 +38,13 @@ class LlmProviderError(Exception):
             or isinstance(failure_class, str)
             and failure_class in _PROVIDER_OUTPUT_FAILURE_CLASSES
             else "unknown"
+        )
+        self.no_output_shape = (
+            no_output_shape
+            if self.failure_class == "no_output"
+            and isinstance(no_output_shape, str)
+            and no_output_shape in NO_OUTPUT_SHAPES
+            else None
         )
 
 
@@ -73,7 +82,16 @@ def _emit_provider_attempt(
     attempt: int,
     latency_ms: int,
     failure_class: str | None = None,
+    no_output_shape: str | None = None,
 ) -> None:
+    if not (
+        decision == "failed"
+        and provider == "cpa"
+        and failure_class == "no_output"
+        and isinstance(no_output_shape, str)
+        and no_output_shape in NO_OUTPUT_SHAPES
+    ):
+        no_output_shape = None
     context = telemetry_context if isinstance(telemetry_context, dict) else {}
     turn_id = str(context.get("turn_id") or "").strip()
     if not turn_id:
@@ -92,6 +110,7 @@ def _emit_provider_attempt(
             attempt=attempt,
             latency_ms=latency_ms,
             failure_class=failure_class,
+            no_output_shape=no_output_shape,
         )
     except Exception:
         pass

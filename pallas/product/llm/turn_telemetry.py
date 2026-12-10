@@ -71,6 +71,11 @@ _SHAPE_KEYS = frozenset({
     "direct_request",
     "has_cq",
 })
+NO_OUTPUT_SHAPES = frozenset({
+    "sse_no_usable_output",
+    "json_empty_choices",
+    "json_no_usable_message",
+})
 _EVENT_KEYS = frozenset({
     "schema_version",
     "ts",
@@ -99,6 +104,7 @@ _EVENT_KEYS = frozenset({
     "delivery_latency_ms",
     "send_queue_wait_ms",
     "failure_class",
+    "no_output_shape",
     "prompt_tokens",
     "completion_tokens",
     "cache_read_tokens",
@@ -257,6 +263,7 @@ def build_turn_event(
     delivery_latency_ms: int | None = None,
     send_queue_wait_ms: int | None = None,
     failure_class: str | None = None,
+    no_output_shape: str | None = None,
     prompt_tokens: int | None = None,
     completion_tokens: int | None = None,
     cache_read_tokens: int | None = None,
@@ -326,6 +333,7 @@ def build_turn_event(
         "delivery_latency_ms": delivery_latency_ms,
         "send_queue_wait_ms": send_queue_wait_ms,
         "failure_class": failure_class,
+        "no_output_shape": no_output_shape,
         "prompt_tokens": prompt_tokens,
         "completion_tokens": completion_tokens,
         "cache_read_tokens": cache_read_tokens,
@@ -342,6 +350,17 @@ def build_turn_event(
     }
     for name, value in optional_values.items():
         if value is None:
+            continue
+        if name == "no_output_shape":
+            if (
+                stage == "provider"
+                and decision == "failed"
+                and provider == "cpa"
+                and failure_class == "no_output"
+                and isinstance(value, str)
+                and value in NO_OUTPUT_SHAPES
+            ):
+                event[name] = value
             continue
         if name in {
             "provider",
@@ -379,6 +398,16 @@ def _sanitize_event(event: dict[str, object]) -> dict[str, object]:
             if isinstance(necessity.get("factors"), list)
             else [],
         }
+    no_output_shape = sanitized.get("no_output_shape")
+    if not (
+        sanitized.get("stage") == "provider"
+        and sanitized.get("decision") == "failed"
+        and sanitized.get("provider") == "cpa"
+        and sanitized.get("failure_class") == "no_output"
+        and isinstance(no_output_shape, str)
+        and no_output_shape in NO_OUTPUT_SHAPES
+    ):
+        sanitized.pop("no_output_shape", None)
     return sanitized
 
 
