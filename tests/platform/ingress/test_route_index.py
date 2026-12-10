@@ -176,6 +176,71 @@ def test_build_route_index_prefers_explicit_command_prefixes_and_exacts(monkeypa
     assert index.exact_to_modules["牛牛网关"] == frozenset({"connectivity"})
 
 
+def test_skland_prefix_boundaries_route_bare_commands_and_spaced_arguments(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    plugin = _fake_plugin(module_name="nonebot_plugin_skland")
+    plugin.metadata.extra.update({
+        "command_prefixes": ["ef", "zmd", "终末地签到"],
+        "command_prefix_boundaries": ["ef", "zmd", "终末地签到"],
+    })
+    plugin.matcher = [object()]
+    monkeypatch.setattr(
+        route_index,
+        "collect_command_words_for_matcher",
+        lambda _matcher: ("ef", "zmd", "终末地签到"),
+    )
+    monkeypatch.setattr(route_index, "get_loaded_plugins", lambda: [plugin])
+
+    for text in ("ef", "ef -r 1", "zmd", "zmd 123", "终末地签到 -r 1"):
+        resolution = route_index.resolve_message_route(text)
+        assert resolution.index_hit
+        assert resolution.matched_modules == frozenset({"nonebot_plugin_skland"})
+
+    for text in ("eff", "zmd终末地", "终末地签到活动"):
+        resolution = route_index.resolve_message_route(text)
+        assert not resolution.index_hit
+        assert not resolution.matched_modules
+
+
+def test_boundary_declaration_is_not_itself_a_route_and_does_not_hide_other_plugin_prefixes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    boundary_plugin = _fake_plugin(module_name="boundary")
+    boundary_plugin.metadata.extra.update({
+        "command_prefixes": ["ef"],
+        "command_prefix_boundaries": ["ef"],
+    })
+    boundary_plugin.matcher = []
+    matcher_plugin = _fake_plugin(module_name="matcher")
+    matcher_plugin.matcher = [object()]
+    monkeypatch.setattr(
+        route_index,
+        "collect_command_words_for_matcher",
+        lambda _matcher: ("ef",),
+    )
+    monkeypatch.setattr(route_index, "get_loaded_plugins", lambda: [boundary_plugin, matcher_plugin])
+
+    index = route_index.build_route_index()
+    assert index.prefix_to_modules["ef"] == frozenset({"matcher"})
+    assert index.boundary_prefix_to_modules["ef"] == frozenset({"boundary"})
+
+    resolution = route_index.resolve_message_route("eff")
+    assert resolution.index_hit
+    assert resolution.matched_modules == frozenset({"matcher"})
+
+
+def test_boundary_only_metadata_does_not_create_a_route(monkeypatch: pytest.MonkeyPatch) -> None:
+    plugin = _fake_plugin(module_name="boundary-only")
+    plugin.metadata.extra["command_prefix_boundaries"] = ["ef"]
+    monkeypatch.setattr(route_index, "get_loaded_plugins", lambda: [plugin])
+
+    resolution = route_index.resolve_message_route("ef")
+
+    assert not resolution.index_hit
+    assert not resolution.matched_modules
+
+
 def test_greeting_exact_wake_words_are_indexed(monkeypatch: pytest.MonkeyPatch) -> None:
     plugin = SimpleNamespace(
         module=SimpleNamespace(__name__="packages.greeting"),

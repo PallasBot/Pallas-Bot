@@ -16,8 +16,10 @@ _TRIGGER_SPLIT_RE = re.compile(r"\s+/\s+|[、，,]")
 _TOKEN_SPLIT_RE = re.compile(r"[\s<＜〈\[(（(:：]")
 _PLUGIN_PREFIX_CACHE_VALUE: tuple[str, ...] | None = None
 _PLUGIN_PREFIX_TRIE = None
+_PLUGIN_BOUNDARY_PREFIX_CACHE_VALUE: tuple[str, ...] | None = None
 _GROUP_PLUGIN_PREFIX_CACHE_VALUE: tuple[str, ...] | None = None
 _GROUP_PLUGIN_PREFIX_TRIE = None
+_GROUP_PLUGIN_BOUNDARY_PREFIX_CACHE_VALUE: tuple[str, ...] | None = None
 
 
 def _iter_trigger_parts(trigger_condition: str) -> list[str]:
@@ -88,63 +90,114 @@ def _append_plugin_extra_prefixes(
     extra: dict[str, Any],
     *,
     scene: Literal["all", "group"] = "all",
+    boundary_prefixes: list[str] | None = None,
 ) -> None:
+    boundaries_raw = extra.get("command_prefix_boundaries")
+    boundaries = (
+        {str(prefix).strip().casefold() for prefix in boundaries_raw if str(prefix).strip()}
+        if isinstance(boundaries_raw, (list, tuple, set, frozenset))
+        else set()
+    )
+
+    def append(prefix: str) -> None:
+        target = boundary_prefixes if boundary_prefixes is not None and prefix.casefold() in boundaries else prefixes
+        if prefix not in target:
+            target.append(prefix)
+
     explicit = extra.get("command_prefixes")
     if isinstance(explicit, (list, tuple)):
         for prefix in explicit:
             item = str(prefix or "").strip()
-            if item and item not in prefixes:
-                prefixes.append(item)
+            if item:
+                append(item)
     menu_data = extra.get("menu_data")
     for prefix in extract_command_prefixes_from_menu_data(
         menu_data if isinstance(menu_data, list) else None,
         scene=scene,
     ):
-        if prefix not in prefixes:
-            prefixes.append(prefix)
+        append(prefix)
 
 
-def _loaded_plugin_command_prefixes() -> tuple[str, ...]:
-    global _PLUGIN_PREFIX_CACHE_VALUE
-    if _PLUGIN_PREFIX_CACHE_VALUE is not None:
-        return _PLUGIN_PREFIX_CACHE_VALUE
-
+def _collect_plugin_command_prefixes(
+    *,
+    scene: Literal["all", "group"],
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
     prefixes: list[str] = []
+    boundary_prefixes: list[str] = []
+    matcher_words: set[str] = set()
+    from pallas.core.platform.ingress.matcher_command_words import collect_command_words_for_matcher
+
     for plugin in get_loaded_plugins():
         meta = getattr(plugin, "metadata", None)
         extra = getattr(meta, "extra", None) if meta is not None else None
-        if not isinstance(extra, dict):
-            continue
-        _append_plugin_extra_prefixes(prefixes, extra, scene="all")
-    prefixes.extend(_collect_matcher_command_words())
-    _PLUGIN_PREFIX_CACHE_VALUE = tuple(prefixes)
+        if isinstance(extra, dict):
+            _append_plugin_extra_prefixes(
+                prefixes,
+                extra,
+                scene=scene,
+                boundary_prefixes=boundary_prefixes,
+            )
+            boundaries = {
+                str(prefix).strip().casefold()
+                for prefix in extra.get("command_prefix_boundaries", ())
+                if str(prefix).strip()
+            }
+        else:
+            boundaries = set()
+        for matcher in getattr(plugin, "matcher", ()) or ():
+            for word in collect_command_words_for_matcher(matcher):
+                if not word:
+                    continue
+                matcher_words.add(word.casefold())
+                target = boundary_prefixes if word.casefold() in boundaries else prefixes
+                if word not in target:
+                    target.append(word)
+
+    boundary_keys = {prefix.casefold() for prefix in boundary_prefixes}
+    prefix_keys = {prefix.casefold() for prefix in prefixes}
+    for word in _collect_matcher_command_words():
+        key = word.casefold()
+        if key not in matcher_words and key not in boundary_keys and key not in prefix_keys:
+            prefixes.append(word)
+            prefix_keys.add(key)
+    return tuple(prefixes), tuple(boundary_prefixes)
+
+
+def _loaded_plugin_command_prefixes() -> tuple[str, ...]:
+    global _PLUGIN_PREFIX_CACHE_VALUE, _PLUGIN_BOUNDARY_PREFIX_CACHE_VALUE
+    if _PLUGIN_PREFIX_CACHE_VALUE is not None:
+        return _PLUGIN_PREFIX_CACHE_VALUE
+
+    _PLUGIN_PREFIX_CACHE_VALUE, _PLUGIN_BOUNDARY_PREFIX_CACHE_VALUE = _collect_plugin_command_prefixes(scene="all")
     return _PLUGIN_PREFIX_CACHE_VALUE
 
 
 def _loaded_group_plugin_command_prefixes() -> tuple[str, ...]:
-    global _GROUP_PLUGIN_PREFIX_CACHE_VALUE
+    global _GROUP_PLUGIN_PREFIX_CACHE_VALUE, _GROUP_PLUGIN_BOUNDARY_PREFIX_CACHE_VALUE
     if _GROUP_PLUGIN_PREFIX_CACHE_VALUE is not None:
         return _GROUP_PLUGIN_PREFIX_CACHE_VALUE
 
-    prefixes: list[str] = []
-    for plugin in get_loaded_plugins():
-        meta = getattr(plugin, "metadata", None)
-        extra = getattr(meta, "extra", None) if meta is not None else None
-        if not isinstance(extra, dict):
-            continue
-        _append_plugin_extra_prefixes(prefixes, extra, scene="group")
-    prefixes.extend(_collect_matcher_command_words())
-    _GROUP_PLUGIN_PREFIX_CACHE_VALUE = tuple(prefixes)
+    _GROUP_PLUGIN_PREFIX_CACHE_VALUE, _GROUP_PLUGIN_BOUNDARY_PREFIX_CACHE_VALUE = _collect_plugin_command_prefixes(
+        scene="group"
+    )
     return _GROUP_PLUGIN_PREFIX_CACHE_VALUE
 
 
 def clear_plugin_command_plaintext_cache() -> None:
-    global _GROUP_PLUGIN_PREFIX_CACHE_VALUE, _GROUP_PLUGIN_PREFIX_TRIE, _PLUGIN_PREFIX_CACHE_VALUE, _PLUGIN_PREFIX_TRIE
+    global \
+        _GROUP_PLUGIN_BOUNDARY_PREFIX_CACHE_VALUE, \
+        _GROUP_PLUGIN_PREFIX_CACHE_VALUE, \
+        _GROUP_PLUGIN_PREFIX_TRIE, \
+        _PLUGIN_BOUNDARY_PREFIX_CACHE_VALUE, \
+        _PLUGIN_PREFIX_CACHE_VALUE, \
+        _PLUGIN_PREFIX_TRIE
 
     _PLUGIN_PREFIX_CACHE_VALUE = None
     _PLUGIN_PREFIX_TRIE = None
+    _PLUGIN_BOUNDARY_PREFIX_CACHE_VALUE = None
     _GROUP_PLUGIN_PREFIX_CACHE_VALUE = None
     _GROUP_PLUGIN_PREFIX_TRIE = None
+    _GROUP_PLUGIN_BOUNDARY_PREFIX_CACHE_VALUE = None
     is_plugin_command_plaintext.cache_clear()
     is_group_plugin_command_plaintext.cache_clear()
     from pallas.core.foundation.command_prefix import clear_command_start_cache
@@ -180,14 +233,46 @@ def _group_plugin_prefix_trie():
     return _GROUP_PLUGIN_PREFIX_TRIE
 
 
+def _boundary_prefix_matches(text: str, prefix: str) -> bool:
+    plain = text.casefold()
+    prefix = prefix.casefold()
+    return plain == prefix or (plain.startswith(prefix) and len(plain) > len(prefix) and plain[len(prefix)].isspace())
+
+
+def _trie_prefix_match_is_valid(
+    text: str,
+    key: object,
+    prefixes: tuple[str, ...] | None,
+    boundary_prefixes: tuple[str, ...] | None,
+) -> bool:
+    key_text = str(getattr(key, "key", "") or "").strip()
+    normalized_key = key_text.casefold()
+    if any(prefix.casefold() == normalized_key for prefix in prefixes or ()):
+        return True
+    matching_boundary = next(
+        (prefix for prefix in boundary_prefixes or () if prefix.casefold() == normalized_key),
+        None,
+    )
+    return matching_boundary is None or _boundary_prefix_matches(text, matching_boundary)
+
+
 @lru_cache(maxsize=2048)
 def is_plugin_command_plaintext(text: str) -> bool:
     plain = strip_leading_command_marks(text)
     if not plain:
         return False
-    if TrieRule.prefix.longest_prefix(plain):
+    prefixes = _loaded_plugin_command_prefixes()
+    trie_match = TrieRule.prefix.longest_prefix(plain)
+    if trie_match and _trie_prefix_match_is_valid(
+        plain,
+        trie_match,
+        prefixes,
+        _PLUGIN_BOUNDARY_PREFIX_CACHE_VALUE,
+    ):
         return True
-    return _plugin_prefix_trie().has_any_prefix(plain)
+    return _plugin_prefix_trie().has_any_prefix(plain) or any(
+        _boundary_prefix_matches(plain, prefix) for prefix in _PLUGIN_BOUNDARY_PREFIX_CACHE_VALUE or ()
+    )
 
 
 @lru_cache(maxsize=2048)
@@ -195,4 +280,7 @@ def is_group_plugin_command_plaintext(text: str) -> bool:
     plain = strip_leading_command_marks(text)
     if not plain:
         return False
-    return _group_plugin_prefix_trie().has_any_prefix(plain)
+    _loaded_group_plugin_command_prefixes()
+    return _group_plugin_prefix_trie().has_any_prefix(plain) or any(
+        _boundary_prefix_matches(plain, prefix) for prefix in _GROUP_PLUGIN_BOUNDARY_PREFIX_CACHE_VALUE or ()
+    )

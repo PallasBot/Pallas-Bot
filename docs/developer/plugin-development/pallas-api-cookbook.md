@@ -113,6 +113,19 @@ extra = {
 
 不要用于必须让每只 Bot 都执行的工作，例如醒酒、每 Bot 独立状态修复，或按 Bot ID 保存配置的插件开关广播。
 
+### Matcher 命令前缀边界
+
+仍由 NoneBot matcher 处理的插件，可在 `PluginMetadata.extra` 中声明入站命令前缀。短别名若要求整词匹配，将它同时列入 `command_prefixes` 与 `command_prefix_boundaries`：
+
+```python
+extra = {
+    "command_prefixes": ["ef", "zmd"],
+    "command_prefix_boundaries": ["ef", "zmd"],
+}
+```
+
+`command_prefix_boundaries` 只限定已经从 `command_prefixes`、`menu_data` 或 matcher 命令词注册的路由，不会单独创建路由。边界是字符串结尾或空白；标点不视为分隔符。未列入边界字段的前缀仍使用普通 `startswith` 候选规则，实际参数解析仍由 matcher 负责。
+
 ### 外置 durable work handler
 
 扩展可以通过 Python entry point 向 work auxiliary 注册任务 handler：

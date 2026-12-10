@@ -55,27 +55,33 @@ class PrefixModuleTrie:
     def __len__(self) -> int:
         return self._size
 
-    def longest_prefix_modules(self, text: str) -> frozenset[str] | None:
-        """返回与 text 最长前缀匹配的 module 集合；无命中则 None。"""
+    def longest_prefix_modules(self, text: str, *, require_separator: bool = False) -> frozenset[str] | None:
+        """返回最长前缀的 module；require_separator 时只接受结尾或空白分隔。"""
         node = self._root
         best: frozenset[str] | None = None
-        for ch in (text or "").casefold():
+        chars = (text or "").casefold()
+        for index, ch in enumerate(chars):
             nxt = node.children.get(ch)
             if nxt is None:
                 break
             node = nxt
-            if node.modules is not None:
+            if node.modules is not None and (
+                not require_separator or index + 1 == len(chars) or chars[index + 1].isspace()
+            ):
                 best = node.modules
         return best
 
-    def has_any_prefix(self, text: str) -> bool:
-        """text 是否以任一已登记前缀开头（大小写不敏感）。"""
+    def has_any_prefix(self, text: str, *, require_separator: bool = False) -> bool:
+        """text 是否以任一已登记前缀开头（大小写不敏感，可要求结尾或空白分隔）。"""
         node = self._root
-        for ch in (text or "").casefold():
+        chars = (text or "").casefold()
+        for index, ch in enumerate(chars):
             nxt = node.children.get(ch)
             if nxt is None:
                 return False
             node = nxt
-            if node.modules is not None:
+            if node.modules is not None and (
+                not require_separator or index + 1 == len(chars) or chars[index + 1].isspace()
+            ):
                 return True
         return False

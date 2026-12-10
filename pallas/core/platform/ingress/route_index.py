@@ -53,6 +53,8 @@ class RouteIndexSnapshot:
     indexed_modules: frozenset[str]
     required_bot_capabilities: dict[str, str] = field(default_factory=dict)
     prefix_trie: PrefixModuleTrie | None = None
+    boundary_prefix_to_modules: dict[str, frozenset[str]] = field(default_factory=dict)
+    boundary_prefix_trie: PrefixModuleTrie | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -160,6 +162,7 @@ def _add_module_mapping(
 
 def build_route_index() -> RouteIndexSnapshot:
     prefix_map: dict[str, set[str]] = {}
+    boundary_prefix_map: dict[str, set[str]] = {}
     exact_map: dict[str, set[str]] = {}
     regex_entries: list[tuple[str, re.Pattern[str]]] = []
     always_run: set[str] = set()
@@ -186,6 +189,8 @@ def build_route_index() -> RouteIndexSnapshot:
 
         menu_data = extra.get("menu_data")
         route_prefixes = extract_explicit_route_strings(extra.get("command_prefixes"))
+        boundary_prefix_list = extract_explicit_route_strings(extra.get("command_prefix_boundaries"))
+        boundary_prefixes = {prefix.casefold() for prefix in boundary_prefix_list}
         route_exacts = extract_explicit_route_strings(extra.get("exact_plaintexts"))
         if isinstance(menu_data, list):
             if not route_prefixes:
@@ -193,7 +198,8 @@ def build_route_index() -> RouteIndexSnapshot:
             if not route_exacts:
                 route_exacts = extract_exact_plaintexts_from_menu_data(menu_data, scene="group")
         for prefix in route_prefixes:
-            _add_module_mapping(prefix_map, prefix, module_key)
+            target = boundary_prefix_map if prefix.casefold() in boundary_prefixes else prefix_map
+            _add_module_mapping(target, prefix, module_key)
             indexed.add(module_key)
         for exact in route_exacts:
             _add_module_mapping(exact_map, exact, module_key)
@@ -202,7 +208,8 @@ def build_route_index() -> RouteIndexSnapshot:
             for prefix in extract_command_prefixes_from_menu_data(menu_data, scene="group"):
                 if prefix in route_prefixes:
                     continue
-                _add_module_mapping(prefix_map, prefix, module_key)
+                target = boundary_prefix_map if prefix.casefold() in boundary_prefixes else prefix_map
+                _add_module_mapping(target, prefix, module_key)
                 indexed.add(module_key)
             for exact in extract_exact_plaintexts_from_menu_data(menu_data, scene="group"):
                 if exact in route_exacts:
@@ -222,10 +229,12 @@ def build_route_index() -> RouteIndexSnapshot:
         for matcher in getattr(plugin, "matcher", ()) or ():
             for word in collect_command_words_for_matcher(matcher):
                 if word:
-                    _add_module_mapping(prefix_map, word, module_key)
+                    target = boundary_prefix_map if word.casefold() in boundary_prefixes else prefix_map
+                    _add_module_mapping(target, word, module_key)
                     indexed.add(module_key)
 
     prefix_frozen = {key: frozenset(modules) for key, modules in prefix_map.items()}
+    boundary_prefix_frozen = {key: frozenset(modules) for key, modules in boundary_prefix_map.items()}
     exact_frozen = {key: frozenset(modules) for key, modules in exact_map.items()}
     return RouteIndexSnapshot(
         prefix_to_modules=prefix_frozen,
@@ -236,6 +245,8 @@ def build_route_index() -> RouteIndexSnapshot:
         indexed_modules=frozenset(indexed),
         required_bot_capabilities=required_capabilities,
         prefix_trie=PrefixModuleTrie.from_mapping(prefix_frozen),
+        boundary_prefix_to_modules=boundary_prefix_frozen,
+        boundary_prefix_trie=PrefixModuleTrie.from_mapping(boundary_prefix_frozen),
     )
 
 
@@ -246,11 +257,12 @@ def get_route_index() -> RouteIndexSnapshot:
     return _INDEX_CACHE
 
 
-def _prefix_trie_for(index: RouteIndexSnapshot) -> PrefixModuleTrie:
-    trie = index.prefix_trie
+def _prefix_trie_for(index: RouteIndexSnapshot, *, boundaries: bool = False) -> PrefixModuleTrie:
+    trie = index.boundary_prefix_trie if boundaries else index.prefix_trie
     if trie is not None:
         return trie
-    return PrefixModuleTrie.from_mapping(index.prefix_to_modules)
+    mapping = index.boundary_prefix_to_modules if boundaries else index.prefix_to_modules
+    return PrefixModuleTrie.from_mapping(mapping)
 
 
 def resolve_message_route(plain: str) -> RouteResolution:
@@ -271,6 +283,14 @@ def resolve_message_route(plain: str) -> RouteResolution:
         prefix_modules = _prefix_trie_for(index).longest_prefix_modules(text)
         if prefix_modules:
             matched.update(prefix_modules)
+            hit = True
+
+        boundary_modules = _prefix_trie_for(index, boundaries=True).longest_prefix_modules(
+            text,
+            require_separator=True,
+        )
+        if boundary_modules:
+            matched.update(boundary_modules)
             hit = True
 
         for module_key, pattern in index.regex_entries:

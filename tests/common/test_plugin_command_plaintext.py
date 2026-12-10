@@ -157,6 +157,158 @@ def test_is_plugin_command_plaintext_uses_explicit_command_prefixes(monkeypatch)
     assert not is_plugin_command_plaintext("一歌随便聊")
 
 
+def test_group_plugin_command_plaintext_respects_declared_prefix_boundaries(monkeypatch) -> None:
+    fake_plugins = [
+        SimpleNamespace(
+            metadata=SimpleNamespace(
+                extra={
+                    "command_prefixes": ["ef", "zmd", "终末地签到"],
+                    "command_prefix_boundaries": ["ef", "zmd", "终末地签到"],
+                }
+            )
+        ),
+        SimpleNamespace(metadata=SimpleNamespace(extra={"command_prefixes": ["小助手"]})),
+    ]
+    monkeypatch.setattr(
+        "pallas.core.platform.ingress.plugin_command_plaintext.get_loaded_plugins",
+        lambda: fake_plugins,
+    )
+    monkeypatch.setattr(
+        "pallas.core.platform.ingress.plugin_command_plaintext._collect_matcher_command_words",
+        lambda: ["ef", "zmd", "终末地签到"],
+    )
+    monkeypatch.setattr(
+        "pallas.core.platform.ingress.plugin_command_plaintext.TrieRule.prefix.longest_prefix",
+        lambda text: SimpleNamespace(key="ef") if text.casefold().startswith("ef") else None,
+    )
+    clear_plugin_command_plaintext_cache()
+
+    assert is_group_plugin_command_plaintext("ef")
+    assert is_group_plugin_command_plaintext("ef -r 1")
+    assert not is_group_plugin_command_plaintext("eff")
+    assert is_group_plugin_command_plaintext("zmd 123")
+    assert not is_group_plugin_command_plaintext("zmd终末地")
+    assert is_group_plugin_command_plaintext("终末地签到 -r 1")
+    assert not is_group_plugin_command_plaintext("终末地签到活动")
+    assert is_group_plugin_command_plaintext("小助手你好")
+    assert is_plugin_command_plaintext("ef")
+    assert is_plugin_command_plaintext("ef -r 1")
+    assert not is_plugin_command_plaintext("eff")
+    assert is_plugin_command_plaintext("小助手你好")
+
+
+def test_unbounded_matcher_prefix_from_another_plugin_survives_boundary_declaration(monkeypatch) -> None:
+    boundary_plugin = SimpleNamespace(
+        metadata=SimpleNamespace(
+            extra={
+                "command_prefixes": ["ef"],
+                "command_prefix_boundaries": ["ef"],
+            }
+        ),
+        matcher=[],
+    )
+    matcher_plugin = SimpleNamespace(
+        metadata=SimpleNamespace(extra={}),
+        matcher=[object()],
+    )
+    monkeypatch.setattr(
+        "pallas.core.platform.ingress.plugin_command_plaintext.get_loaded_plugins",
+        lambda: [boundary_plugin, matcher_plugin],
+    )
+    monkeypatch.setattr(
+        "pallas.core.platform.ingress.matcher_command_words.collect_command_words_for_matcher",
+        lambda _matcher: ("ef",),
+    )
+    monkeypatch.setattr(
+        "pallas.core.platform.ingress.plugin_command_plaintext._collect_matcher_command_words",
+        lambda: [],
+    )
+    monkeypatch.setattr(
+        "pallas.core.platform.ingress.plugin_command_plaintext.TrieRule.prefix.longest_prefix",
+        lambda _text: None,
+    )
+    clear_plugin_command_plaintext_cache()
+
+    assert is_group_plugin_command_plaintext("eff")
+
+
+def test_segmented_onebot_messages_keep_only_text_segment_whitespace(monkeypatch) -> None:
+    from nonebot.adapters.onebot.v11 import GroupMessageEvent, Message, MessageSegment
+    from nonebot.adapters.onebot.v11.event import Sender
+
+    fake_plugins = [
+        SimpleNamespace(
+            metadata=SimpleNamespace(
+                extra={
+                    "command_prefixes": ["ef"],
+                    "command_prefix_boundaries": ["ef"],
+                }
+            )
+        )
+    ]
+    monkeypatch.setattr(
+        "pallas.core.platform.ingress.plugin_command_plaintext.get_loaded_plugins",
+        lambda: fake_plugins,
+    )
+    monkeypatch.setattr(
+        "pallas.core.platform.ingress.plugin_command_plaintext.TrieRule.prefix.longest_prefix",
+        lambda _text: None,
+    )
+    clear_plugin_command_plaintext_cache()
+
+    def event(message: Message) -> GroupMessageEvent:
+        return GroupMessageEvent(
+            time=1,
+            self_id=1,
+            post_type="message",
+            sub_type="normal",
+            user_id=123,
+            message_type="group",
+            message_id=1,
+            message=message,
+            original_message=message,
+            raw_message="",
+            font=0,
+            sender=Sender(user_id=123, nickname="test"),
+            group_id=456,
+        )
+
+    image_separated = event(
+        Message(
+            [
+                MessageSegment.text("ef"),
+                MessageSegment.image("https://example.com/image.png"),
+                MessageSegment.text("-r 1"),
+            ]
+        )
+    )
+    whitespace_separated_at = event(
+        Message(
+            [
+                MessageSegment.text("ef "),
+                MessageSegment.at("123"),
+                MessageSegment.text(" -r 1"),
+            ]
+        )
+    )
+    adjacent_at = event(
+        Message(
+            [
+                MessageSegment.text("ef"),
+                MessageSegment.at("123"),
+                MessageSegment.text("-r 1"),
+            ]
+        )
+    )
+
+    assert image_separated.get_plaintext() == "ef-r 1"
+    assert not is_group_plugin_command_plaintext(image_separated.get_plaintext())
+    assert whitespace_separated_at.get_plaintext() == "ef  -r 1"
+    assert is_group_plugin_command_plaintext(whitespace_separated_at.get_plaintext())
+    assert adjacent_at.get_plaintext() == "ef-r 1"
+    assert not is_group_plugin_command_plaintext(adjacent_at.get_plaintext())
+
+
 def test_is_plugin_command_plaintext_builds_plugin_prefix_cache_once(monkeypatch) -> None:
     fake_plugins = [
         SimpleNamespace(
