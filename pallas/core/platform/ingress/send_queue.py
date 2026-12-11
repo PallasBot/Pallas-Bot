@@ -4,7 +4,7 @@ import asyncio
 import contextvars
 import re
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
@@ -161,7 +161,7 @@ def should_queue_api(api: str) -> bool:
 
 
 @contextmanager
-def capture_send_queue_wait(observer: SendQueueWaitObserver) -> Iterator[None]:
+def capture_send_queue_wait(observer: SendQueueWaitObserver) -> Generator[None, None, None]:
     token = _QUEUE_WAIT_OBSERVER.set(observer)
     try:
         yield
