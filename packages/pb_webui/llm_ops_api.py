@@ -10,6 +10,7 @@ from fastapi import APIRouter, Header, HTTPException, Query
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from packages.pb_webui.console_openapi_models import LlmOpsConfigData as _LlmOpsConfigData
 from packages.pb_webui.console_openapi_models import _ApiOkResponse
 from pallas.product.persona.group_expression_profile import GroupExpressionProfile
 
@@ -401,7 +402,11 @@ def register_llm_ops_router(
 
         return JSONResponse({"ok": True, "data": get_llm_session_ops_config().model_dump()})
 
-    @router.put(f"{x}/common-config/llm/session", include_in_schema=True)
+    @router.put(
+        f"{x}/common-config/llm/session",
+        include_in_schema=True,
+        response_model=_ApiOkResponse[_LlmOpsConfigData],
+    )
     async def _llm_session_ops_config_put(
         body: dict[str, Any],
         token: str | None = Query(default=None),
@@ -413,8 +418,9 @@ def register_llm_ops_router(
 
         try:
             patch = session_ops_patch_dict(dict(body or {}))
-            apply_webui_env_section_patch("llm", patch)
+            application = apply_webui_env_section_patch("llm", patch)["application"]
             data = get_llm_session_ops_config().model_dump()
+            data["application"] = application
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
         except Exception as e:  # noqa: BLE001
@@ -427,7 +433,11 @@ def register_llm_ops_router(
 
         return JSONResponse({"ok": True, "data": get_llm_memory_ops_config().model_dump()})
 
-    @router.put(f"{x}/common-config/llm/memory", include_in_schema=True)
+    @router.put(
+        f"{x}/common-config/llm/memory",
+        include_in_schema=True,
+        response_model=_ApiOkResponse[_LlmOpsConfigData],
+    )
     async def _llm_memory_ops_config_put(
         body: dict[str, Any],
         token: str | None = Query(default=None),
@@ -439,8 +449,9 @@ def register_llm_ops_router(
 
         try:
             patch = memory_ops_patch_dict(dict(body or {}))
-            apply_webui_env_section_patch("llm", patch)
+            application = apply_webui_env_section_patch("llm", patch)["application"]
             data = get_llm_memory_ops_config().model_dump()
+            data["application"] = application
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
         except Exception as e:  # noqa: BLE001

@@ -290,6 +290,8 @@ def apply_control_plane_patch(patch: dict[str, Any]) -> dict[str, Any]:
         remove_repo_settings_keys(["PALLAS_FEDERATE_COORD_REDIS_URL"])
     repair_misplaced_federate_redis_env()
 
+    runtime_status = "unknown"
+    refresh_scheduled = False
     try:
         from nonebot import logger
 
@@ -310,14 +312,21 @@ def apply_control_plane_patch(patch: dict[str, Any]) -> dict[str, Any]:
         try:
             loop = asyncio.get_running_loop()
             loop.create_task(refresh_control_plane_bootstrap(force=True))
+            refresh_scheduled = True
         except RuntimeError:
             asyncio.run(refresh_control_plane_bootstrap(force=True))
-        logger.info("control_plane: webui config saved, bootstrap refreshed")
+        result = "refresh scheduled" if refresh_scheduled else "bootstrap refreshed"
+        logger.info("control_plane: webui config saved, {}", result)
     except Exception as e:
+        runtime_status = "reload_failed"
         from nonebot import logger
 
         logger.warning("control_plane hot reload failed: {}", e)
 
     out = validated.copy()
     out["enabled"] = str(merged.get("enabled") or _enabled_raw())
-    return control_plane_payload(current_values=out)
+    data = control_plane_payload(current_values=out)
+    from .env_sections import common_config_application
+
+    data["application"] = common_config_application(runtime_status)
+    return data

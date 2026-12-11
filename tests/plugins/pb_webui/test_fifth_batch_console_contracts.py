@@ -162,9 +162,23 @@ def test_fifth_batch_selected_openapi_responses_are_concrete() -> None:
     groups = _resolve_schema(spec, common_get["properties"]["field_groups"]["items"])
     assert {"name", "kind", "required", "description", "env_key", "default", "current"} <= set(fields["properties"])
     assert {"id", "title", "field_names"} <= set(groups["properties"])
-    assert common_put == common_get
+    assert "application" not in common_get["properties"]
+    application = _resolve_schema(spec, common_put["properties"]["application"])
+    assert {"saved", "runtime_status", "message"} <= set(application["properties"])
+    assert set(application["properties"]["runtime_status"]["enum"]) == {
+        "applied",
+        "restart_required",
+        "reload_failed",
+        "unknown",
+    }
     raw_put = _response_data_schema(spec, f"{config_path}/raw", "put")
-    assert raw_put == common_get
+    assert "application" in raw_put["properties"]
+    for path in (
+        "/pallas/api/common-config/llm/session",
+        "/pallas/api/common-config/llm/memory",
+    ):
+        data = _response_data_schema(spec, path, "put")
+        assert "application" in data["properties"]
     assert "/pallas/api/plugins" in paths
 
 
@@ -296,6 +310,14 @@ def test_actual_route_json_preserves_open_config_values_and_absence(monkeypatch)
     }
     group = {"id": "general", "title": "通用", "field_names": ["custom"], "future_group_value": None}
     config = {"plugin": "fixture", "module": "fixture.config", "fields": [field], "field_groups": [group]}
+    apply_config = {
+        **config,
+        "application": {
+            "saved": True,
+            "runtime_status": "unknown",
+            "message": "配置已保存，但无法确认完整运行态已更新。",
+        },
+    }
 
     async def cached(*, key: str, loader, **_kwargs):
         return {"plugins": [row], "instances": instances}[key]
@@ -307,10 +329,13 @@ def test_actual_route_json_preserves_open_config_values_and_absence(monkeypatch)
     monkeypatch.setattr(instances_configs_api, "cached_read", cached_instances)
     monkeypatch.setattr(common_config_api, "check_pallas_write_token", lambda *_a, **_kw: None)
     monkeypatch.setattr("pallas.console.webui.env_sections.webui_env_section_payload", lambda *_a, **_kw: config)
-    monkeypatch.setattr("pallas.console.webui.env_sections.apply_webui_env_section_patch", lambda *_a, **_kw: config)
+    monkeypatch.setattr(
+        "pallas.console.webui.env_sections.apply_webui_env_section_patch",
+        lambda *_a, **_kw: apply_config,
+    )
     monkeypatch.setattr(
         "pallas.console.webui.env_sections.apply_webui_env_section_raw_toml",
-        lambda *_a, **_kw: config,
+        lambda *_a, **_kw: apply_config,
     )
 
     app = FastAPI()
@@ -325,13 +350,14 @@ def test_actual_route_json_preserves_open_config_values_and_absence(monkeypatch)
     assert client.get("/pallas/api/common-config/fixture").json() == {"ok": True, "data": config}
     assert client.put("/pallas/api/common-config/fixture", json={"values": {}}).json() == {
         "ok": True,
-        "data": config,
+        "data": apply_config,
     }
     raw_response = client.put("/pallas/api/common-config/fixture/raw", json={"toml": "[env]"})
     assert raw_response.status_code == 200, raw_response.text
     raw_data = raw_response.json()["data"]
     assert raw_data["fields"] == [field]
     assert raw_data["field_groups"] == [group]
+    assert raw_data["application"] == apply_config["application"]
     assert raw_data["fields"][0]["ui_order"] == {"extension": 1}
     assert "napcat" not in raw_data
 
@@ -369,11 +395,15 @@ def test_actual_route_json_preserves_open_config_values_and_absence(monkeypatch)
     }
     monkeypatch.setattr(
         "pallas.console.webui.env_sections.apply_webui_env_section_raw_toml",
-        lambda *_a, **_kw: minimal_config,
+        lambda *_a, **_kw: {**minimal_config, "application": apply_config["application"]},
     )
     minimal_response = client.put("/pallas/api/common-config/fixture/raw", json={"toml": "[env]"})
     assert minimal_response.status_code == 200, minimal_response.text
-    assert minimal_response.json() == {"ok": True, "error": None, "data": old_config_data}
+    assert minimal_response.json() == {
+        "ok": True,
+        "error": None,
+        "data": {**old_config_data, "application": apply_config["application"]},
+    }
 
 
 def test_governance_get_and_put_routes_keep_their_distinct_json_shapes(monkeypatch) -> None:

@@ -491,6 +491,22 @@ class PluginConfigData(BaseModel):
     command_limits_ui: PluginCommandLimitsUiData | None = None
 
 
+class ConfigApplicationData(BaseModel):
+    saved: Literal[True]
+    runtime_status: Literal["applied", "restart_required", "reload_failed", "unknown"]
+    message: str
+
+
+class CommonConfigApplyData(PluginConfigData):
+    application: ConfigApplicationData
+
+
+class LlmOpsConfigData(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    application: ConfigApplicationData
+
+
 def plugin_config_response(value: dict[str, Any]) -> dict[str, Any]:
     """Keep legacy top-level defaults without serializing open nested rows."""
     return {

@@ -299,6 +299,80 @@ def test_log_level_patch_roundtrip(tmp_path, monkeypatch):
     clear_webui_env_sections_cache()
 
 
+def test_common_config_patch_reports_unverified_runtime_state(isolated_webui_settings, monkeypatch):
+    from pallas.console.webui import env_sections
+
+    monkeypatch.setattr(
+        "pallas.core.foundation.logging.reapply_runtime_log_level",
+        lambda: None,
+    )
+    payload = env_sections.apply_webui_env_section_patch("log_level", {"log_level": "DEBUG"})
+
+    assert payload["application"] == {
+        "saved": True,
+        "runtime_status": "unknown",
+        "message": "配置已保存，但无法确认完整运行态已更新。",
+    }
+
+
+def test_common_config_reload_failure_keeps_saved_status(isolated_webui_settings, monkeypatch):
+    from pallas.console.webui import env_sections
+
+    def fail_reload():
+        raise RuntimeError("failure details are not returned to clients")
+
+    monkeypatch.setattr(
+        "pallas.core.foundation.logging.reapply_runtime_log_level",
+        fail_reload,
+    )
+    payload = env_sections.apply_webui_env_section_patch("log_level", {"log_level": "DEBUG"})
+
+    assert payload["application"] == {
+        "saved": True,
+        "runtime_status": "reload_failed",
+        "message": "配置已保存，但运行态热载失败，请检查服务日志。",
+    }
+    assert isolated_webui_settings.exists()
+
+
+def test_ingress_gate_threshold_reports_applied_after_runtime_readback(isolated_webui_settings):
+    from pallas.console.webui import apply_webui_env_section_patch
+
+    payload = apply_webui_env_section_patch("ingress_dispatch", {"gate_queue_warn_ms": 1750})
+
+    assert payload["application"]["saved"] is True
+    assert payload["application"]["runtime_status"] == "applied"
+
+
+def test_ingress_gate_threshold_is_unknown_when_sharded_workers_exist(isolated_webui_settings, monkeypatch):
+    from pallas.console.webui import apply_webui_env_section_patch
+
+    monkeypatch.setattr("pallas.core.platform.shard.context.sharding_active", lambda: True)
+    payload = apply_webui_env_section_patch("ingress_dispatch", {"gate_queue_warn_ms": 1750})
+
+    assert payload["application"]["runtime_status"] == "unknown"
+
+
+def test_command_start_common_config_reports_restart_requirement(isolated_webui_settings):
+    from pallas.console.webui import apply_webui_env_section_patch
+
+    payload = apply_webui_env_section_patch("command_start", {"command_start": ["!"]})
+
+    assert payload["application"] == {
+        "saved": True,
+        "runtime_status": "restart_required",
+        "message": "配置已保存，需重启 Bot 后生效。",
+    }
+
+
+def test_arknights_resource_budget_common_config_reports_restart_requirement(isolated_webui_settings):
+    from pallas.console.webui import apply_webui_env_section_patch
+
+    payload = apply_webui_env_section_patch("arknights_kb", {"prts_corpus_cache_max_mb": 96})
+
+    assert payload["application"]["runtime_status"] == "restart_required"
+
+
 # control_plane / corpus_federation / service_gateways 走专用 payload/patch，message_scrub 视运行开关注册，
 # 均不套用通用段覆盖约束。
 _GENERIC_SECTION_BUILDERS = (

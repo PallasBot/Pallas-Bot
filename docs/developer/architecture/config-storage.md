@@ -58,7 +58,7 @@ LLM 的 session / memory 运维 API（`pallas/product/llm/ops_config.py`）以 `
 ## 热载与分片
 
 - 插件在 `config.py` 末尾调用 `install_hot_reload_config`；业务通过 `get_*_config()` 读取。
-- Hub 控制台保存：`upsert_repo_settings_items` → `reload_plugin_config`（同进程立即生效）。
+- Hub 插件配置保存：`upsert_repo_settings_items` → `reload_plugin_config`（执行已注册 reload hook，不单独证明所有下游运行态）。
 - 分片 worker 与 hub 共用 `webui.json` 时，`get()` 对比 `repo_settings_disk_revision()`（mtime），磁盘变更后自动清缓存。
 - 有运行时副作用时可传 `on_reload`。
 - 修改 `webui.json` 的读改写共用旁路锁文件 `webui.json.lock`，并通过唯一临时文件原子替换；避免不同进程或线程的更新互相覆盖。常规环境配置保存会在同一锁内写 JSON、导出 TOML 快照并失效缓存。
@@ -70,6 +70,8 @@ LLM 的 session / memory 运维 API（`pallas/product/llm/ops_config.py`）以 `
 | `install_hot_reload_config` | 插件已接热载通道 |
 | 启动层键 | 通常需重启进程 |
 | 分片 | hub / worker 必须读同一合并结果 |
+
+通用配置 PUT 在成功响应的 `data.application` 中分别返回 `saved` 与 `runtime_status`。只有完整应用范围可直接核实时才标记 `applied`；缓存失效、reload hook 正常返回或异步任务排队都不构成完整生效证据。热载步骤抛错返回 `reload_failed`，但保留 `saved: true`；无法确认则为 `unknown`。Section 映射和各自覆盖边界见[通用配置 API](../../common/webui/api/03-common-config.md#section-保存映射与生效覆盖)。该契约不覆盖插件配置路由和 LLM 专用配置接口。
 
 ## 只读导出 TOML
 

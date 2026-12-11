@@ -44,6 +44,13 @@ def test_apply_control_plane_patch_writes_low_risk_fields(monkeypatch, tmp_path)
     monkeypatch.setattr("pallas.product.control_plane.webui_config.repo_env_raw_value", lambda _key: None)
     monkeypatch.setattr("pallas.console.webui.control_plane_section.repo_env_raw_value", lambda _key: None)
 
+    async def refresh(**_kwargs):
+        return None
+
+    monkeypatch.setattr(
+        "pallas.product.control_plane.bootstrap_client.refresh_control_plane_bootstrap",
+        refresh,
+    )
     out = apply_control_plane_patch({
         "claim_ttl_sec": 7200,
         "ingress_bypass_unified": True,
@@ -51,8 +58,35 @@ def test_apply_control_plane_patch_writes_low_risk_fields(monkeypatch, tmp_path)
         "deployment_name": "部署 A",
     })
     assert out["fields"]
+    assert out["application"]["saved"] is True
+    assert out["application"]["runtime_status"] == "unknown"
     raw = webui.read_text(encoding="utf-8")
     assert "PALLAS_FEDERATE_CLAIM_TTL_SEC" in raw
     assert "PALLAS_FEDERATE_INGRESS_BYPASS_UNIFIED" in raw
     assert "PALLAS_FEDERATE_PREFER_LOCAL_OWNER" in raw
     assert "PALLAS_FEDERATE_DEPLOYMENT_NAME" in raw
+
+
+def test_control_plane_reload_failure_keeps_saved_status(monkeypatch, tmp_path):
+    from pallas.core.foundation.config import repo_settings as rs
+
+    webui = tmp_path / "data" / "pallas_config" / "webui.json"
+    webui.parent.mkdir(parents=True, exist_ok=True)
+    webui.write_text(json.dumps({"env": {}}, ensure_ascii=False), encoding="utf-8")
+    monkeypatch.setattr(rs, "repo_webui_settings_path", lambda: webui)
+    monkeypatch.setattr(rs, "_REPO_ROOT", tmp_path)
+    monkeypatch.setattr("pallas.product.control_plane.webui_config.repo_env_raw_value", lambda _key: None)
+    monkeypatch.setattr("pallas.console.webui.control_plane_section.repo_env_raw_value", lambda _key: None)
+
+    async def fail_refresh(**_kwargs):
+        raise RuntimeError("failure details are not returned to clients")
+
+    monkeypatch.setattr(
+        "pallas.product.control_plane.bootstrap_client.refresh_control_plane_bootstrap",
+        fail_refresh,
+    )
+    out = apply_control_plane_patch({"claim_ttl_sec": 7200})
+
+    assert out["application"]["saved"] is True
+    assert out["application"]["runtime_status"] == "reload_failed"
+    assert webui.exists()

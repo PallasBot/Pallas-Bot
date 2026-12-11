@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Pallas-Bot 控制台 API",
-    "version": "v4.4.5-16-g8e449f35",
+    "version": "v4.4.6-15-g8976a4ad",
     "description": "仅包含控制台 API 前缀下的接口。"
   },
   "paths": {
@@ -1656,7 +1656,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/_ApiOkResponse_LlmOpsConfigData_"
+                }
               }
             }
           },
@@ -1824,7 +1826,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/_ApiOkResponse_LlmOpsConfigData_"
+                }
               }
             }
           },
@@ -15839,7 +15843,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/_ApiOkResponse_PluginConfigData_"
+                  "$ref": "#/components/schemas/_ApiOkResponse_CommonConfigApplyData_"
                 }
               }
             }
@@ -16027,7 +16031,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/_ApiOkResponse_PluginConfigData_"
+                  "$ref": "#/components/schemas/_ApiOkResponse_CommonConfigApplyData_"
                 }
               }
             }
@@ -31747,7 +31751,6 @@
             "anyOf": [
               {
                 "type": "string",
-                "format": "binary",
                 "contentMediaType": "application/octet-stream"
               },
               {
@@ -31764,7 +31767,6 @@
         "properties": {
           "file": {
             "type": "string",
-            "format": "binary",
             "contentMediaType": "application/octet-stream",
             "title": "File"
           }
@@ -31929,6 +31931,126 @@
         ],
         "title": "ChangeConsoleLoginBody"
       },
+      "CommonConfigApplyData": {
+        "properties": {
+          "plugin": {
+            "type": "string",
+            "title": "Plugin"
+          },
+          "module": {
+            "type": "string",
+            "title": "Module",
+            "default": ""
+          },
+          "fields": {
+            "items": {
+              "$ref": "#/components/schemas/PluginConfigFieldData"
+            },
+            "type": "array",
+            "title": "Fields"
+          },
+          "unexpected_keys": {
+            "items": {
+              "$ref": "#/components/schemas/PluginConfigUnexpectedKeyData"
+            },
+            "type": "array",
+            "title": "Unexpected Keys"
+          },
+          "field_groups": {
+            "items": {
+              "$ref": "#/components/schemas/PluginConfigFieldGroupData"
+            },
+            "type": "array",
+            "title": "Field Groups"
+          },
+          "hot_reload": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hot Reload"
+          },
+          "gateway_editor": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gateway Editor"
+          },
+          "supports_connectivity_check": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supports Connectivity Check"
+          },
+          "llm_model_admin": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Llm Model Admin"
+          },
+          "dev_mode_hot_reload": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dev Mode Hot Reload"
+          },
+          "command_perm_ui": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PluginCommandPermUiData"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "command_limits_ui": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PluginCommandLimitsUiData"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "application": {
+            "$ref": "#/components/schemas/ConfigApplicationData"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "plugin",
+          "fields",
+          "application"
+        ],
+        "title": "CommonConfigApplyData"
+      },
       "CommunityConnectivityCheckData": {
         "properties": {
           "probes": {
@@ -31952,6 +32074,36 @@
         },
         "type": "object",
         "title": "CommunityConnectivityCheckData"
+      },
+      "ConfigApplicationData": {
+        "properties": {
+          "saved": {
+            "type": "boolean",
+            "const": true,
+            "title": "Saved"
+          },
+          "runtime_status": {
+            "type": "string",
+            "enum": [
+              "applied",
+              "restart_required",
+              "reload_failed",
+              "unknown"
+            ],
+            "title": "Runtime Status"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          }
+        },
+        "type": "object",
+        "required": [
+          "saved",
+          "runtime_status",
+          "message"
+        ],
+        "title": "ConfigApplicationData"
       },
       "GitMirrorApplyPluginBody": {
         "properties": {
@@ -33285,6 +33437,19 @@
           "data"
         ],
         "title": "LifecyclePreviewResponse"
+      },
+      "LlmOpsConfigData": {
+        "properties": {
+          "application": {
+            "$ref": "#/components/schemas/ConfigApplicationData"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "application"
+        ],
+        "title": "LlmOpsConfigData"
       },
       "LlmReplayRunBody": {
         "properties": {
@@ -35296,6 +35461,28 @@
         "title": "_AiServiceHealthProbeData",
         "description": "媒体扩展（AI Runtime）探活；与聊天 Provider 健康分离。"
       },
+      "_ApiOkResponse_CommonConfigApplyData_": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": true,
+            "title": "Ok",
+            "default": true
+          },
+          "data": {
+            "$ref": "#/components/schemas/CommonConfigApplyData"
+          },
+          "error": {
+            "type": "null",
+            "title": "Error"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "title": "_ApiOkResponse[CommonConfigApplyData]"
+      },
       "_ApiOkResponse_CommunityConnectivityCheckData_": {
         "properties": {
           "ok": {
@@ -35405,6 +35592,28 @@
           "data"
         ],
         "title": "_ApiOkResponse[InstancesData]"
+      },
+      "_ApiOkResponse_LlmOpsConfigData_": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": true,
+            "title": "Ok",
+            "default": true
+          },
+          "data": {
+            "$ref": "#/components/schemas/LlmOpsConfigData"
+          },
+          "error": {
+            "type": "null",
+            "title": "Error"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "title": "_ApiOkResponse[LlmOpsConfigData]"
       },
       "_ApiOkResponse_LogsData_": {
         "properties": {

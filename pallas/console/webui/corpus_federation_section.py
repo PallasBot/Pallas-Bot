@@ -245,12 +245,13 @@ def apply_corpus_federation_patch(patch: dict[str, Any]) -> dict[str, Any]:
     items = {_FIELD_TO_ENV[k]: env_value_to_str(validated[k]) for k in patch if k in _FIELD_TO_ENV}
     items.update({_PERF_FIELD_TO_ENV[k]: env_value_to_str(validated_perf[k]) for k in patch if k in _PERF_FIELD_TO_ENV})
     upsert_repo_settings_items(items)
+    reload_failed = False
     try:
         from pallas.product.corpus.config import clear_corpus_config_cache
 
         clear_corpus_config_cache()
     except Exception:
-        pass
+        reload_failed = True
     if "remote_find_enabled" in patch or set(_REPLY_PERF_FIELD_NAMES) & set(patch):
         try:
             import asyncio
@@ -263,7 +264,7 @@ def apply_corpus_federation_patch(patch: dict[str, Any]) -> dict[str, Any]:
             except RuntimeError:
                 asyncio.run(coro)
         except Exception:
-            pass
+            reload_failed = True
     if "remote_find_enabled" in patch:
         try:
             import asyncio
@@ -275,14 +276,14 @@ def apply_corpus_federation_patch(patch: dict[str, Any]) -> dict[str, Any]:
             except RuntimeError:
                 asyncio.run(reload_corpus_prefetch_workers())
         except Exception:
-            pass
+            reload_failed = True
     if set(_REPLY_PERF_FIELD_NAMES) & set(patch):
         try:
             from pallas.product.corpus.reply_perf_config import clear_corpus_reply_perf_config_cache
 
             clear_corpus_reply_perf_config_cache()
         except Exception:
-            pass
+            reload_failed = True
         try:
             import asyncio
 
@@ -294,24 +295,31 @@ def apply_corpus_federation_patch(patch: dict[str, Any]) -> dict[str, Any]:
             except RuntimeError:
                 asyncio.run(coro)
         except Exception:
-            pass
+            reload_failed = True
     if set(_BACKFILL_FIELD_NAMES) & set(patch):
         try:
             schedule_corpus_backfill_reload()
         except Exception:
-            pass
+            reload_failed = True
     try:
         from pallas.core.foundation.db.context_repo_access import invalidate_shared_context_repository
 
         invalidate_shared_context_repository()
     except Exception:
-        pass
+        reload_failed = True
     try:
         from nonebot import logger
 
-        logger.info("corpus_federation: webui config saved, hot reloaded")
+        if reload_failed:
+            logger.warning("corpus_federation: webui config saved, runtime refresh had failures")
+        else:
+            logger.info("corpus_federation: webui config saved, runtime refresh outcome is unverified")
     except Exception as e:
         from nonebot import logger
 
         logger.warning("corpus_federation hot reload failed: {}", e)
-    return corpus_federation_payload(current_values={**validated, **validated_perf})
+    data = corpus_federation_payload(current_values={**validated, **validated_perf})
+    from .env_sections import common_config_application
+
+    data["application"] = common_config_application("reload_failed" if reload_failed else "unknown")
+    return data

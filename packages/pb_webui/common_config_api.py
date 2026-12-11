@@ -9,6 +9,9 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
 from packages.pb_webui.console_openapi_models import (
+    CommonConfigApplyData as _CommonConfigApplyData,
+)
+from packages.pb_webui.console_openapi_models import (
     PluginConfigData as _PluginConfigData,
 )
 from packages.pb_webui.console_openapi_models import (
@@ -521,7 +524,7 @@ def register_common_config_router(
     @router.put(
         f"{x}/common-config/{{section_id}}",
         include_in_schema=True,
-        response_model=_ApiOkResponse[_PluginConfigData],
+        response_model=_ApiOkResponse[_CommonConfigApplyData],
     )
     async def _common_config_put(
         section_id: str,
@@ -558,7 +561,7 @@ def register_common_config_router(
         f"{x}/common-config/{{section_id}}/raw",
         include_in_schema=True,
         response_model=None,
-        responses={200: {"model": _ApiOkResponse[_PluginConfigData]}},
+        responses={200: {"model": _ApiOkResponse[_CommonConfigApplyData]}},
     )
     async def _common_config_raw_put(
         section_id: str,

@@ -255,6 +255,11 @@ def test_memory_ops_put_accepts_partial_body(monkeypatch, tmp_path) -> None:
         data = response.json()["data"]
         assert data["llm_memory_graph_extract_enabled"] is False
         assert data["llm_relationship_affinity_silence_max_penalty"] == 12
+        assert data["application"] == {
+            "saved": True,
+            "runtime_status": "unknown",
+            "message": "配置已保存，但无法确认完整运行态已更新。",
+        }
 
         stored = json.loads(webui_file.read_text(encoding="utf-8"))["env"]
         assert stored["LLM_MEMORY_GRAPH_EXTRACT_ENABLED"] == "false"
@@ -264,6 +269,22 @@ def test_memory_ops_put_accepts_partial_body(monkeypatch, tmp_path) -> None:
         readback = client.get(MEMORY_PATH)
         assert readback.status_code == 200, readback.text
         assert readback.json()["data"]["llm_relationship_affinity_silence_max_penalty"] == 12
+    finally:
+        restore()
+
+
+def test_session_ops_put_returns_common_config_application_status(monkeypatch, tmp_path) -> None:
+    webui_file, restore = _isolate_repo_settings(tmp_path, monkeypatch)
+    try:
+        client = _build_client(monkeypatch)
+        response = client.put(
+            "/pallas/api/common-config/llm/session",
+            json={"llm_session_user_window": 22},
+        )
+
+        assert response.status_code == 200, response.text
+        assert response.json()["data"]["application"]["runtime_status"] == "unknown"
+        assert webui_file.exists()
     finally:
         restore()
 

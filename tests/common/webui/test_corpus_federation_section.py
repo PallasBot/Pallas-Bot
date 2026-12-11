@@ -53,9 +53,31 @@ def test_apply_corpus_federation_patch_writes_env(monkeypatch, tmp_path):
 
     out = apply_corpus_federation_patch({"community_contribute": "false", "community_enabled": False})
     assert out["fields"]
+    assert out["application"]["saved"] is True
+    assert out["application"]["runtime_status"] == "unknown"
     raw = webui.read_text(encoding="utf-8")
     assert "PALLAS_CORPUS_COMMUNITY_CONTRIBUTE" in raw
     assert "PALLAS_CORPUS_COMMUNITY_ENABLED" in raw
+
+
+def test_corpus_federation_reload_failure_keeps_saved_status(monkeypatch, tmp_path):
+    from pallas.core.foundation.config import repo_settings as rs
+
+    webui = tmp_path / "data" / "pallas_config" / "webui.json"
+    webui.parent.mkdir(parents=True, exist_ok=True)
+    webui.write_text('{"env": {}}', encoding="utf-8")
+    monkeypatch.setattr(rs, "repo_webui_settings_path", lambda: webui)
+    monkeypatch.setattr(rs, "_REPO_ROOT", tmp_path)
+
+    def fail_clear_cache():
+        raise RuntimeError("failure details are not returned to clients")
+
+    monkeypatch.setattr("pallas.product.corpus.config.clear_corpus_config_cache", fail_clear_cache)
+    out = apply_corpus_federation_patch({"community_enabled": False})
+
+    assert out["application"]["saved"] is True
+    assert out["application"]["runtime_status"] == "reload_failed"
+    assert webui.exists()
 
 
 def test_apply_corpus_federation_patch_accepts_prefetch(monkeypatch, tmp_path):

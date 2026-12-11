@@ -639,6 +639,22 @@ def _ingress_dispatch_payload_extras() -> dict[str, Any]:
     }
 
 
+def common_config_application(runtime_status: str) -> dict[str, Any]:
+    messages = {
+        "applied": "配置已保存，运行态已更新。",
+        "restart_required": "配置已保存，需重启 Bot 后生效。",
+        "reload_failed": "配置已保存，但运行态热载失败，请检查服务日志。",
+        "unknown": "配置已保存，但无法确认完整运行态已更新。",
+    }
+    if runtime_status not in messages:
+        raise ValueError(f"未知配置生效状态: {runtime_status}")
+    return {
+        "saved": True,
+        "runtime_status": runtime_status,
+        "message": messages[runtime_status],
+    }
+
+
 def apply_webui_env_section_patch(section_id: str, patch: dict[str, Any]) -> dict[str, Any]:
     from .control_plane_section import CONTROL_PLANE_SECTION_ID, apply_control_plane_patch
     from .corpus_federation_section import CORPUS_FEDERATION_SECTION_ID, apply_corpus_federation_patch
@@ -652,7 +668,9 @@ def apply_webui_env_section_patch(section_id: str, patch: dict[str, Any]) -> dic
     if section_id == CORPUS_FEDERATION_SECTION_ID:
         return apply_corpus_federation_patch(patch)
     if section_id == SERVICE_GATEWAYS_SECTION_ID:
-        return apply_service_gateways_patch(patch)
+        data = apply_service_gateways_patch(patch)
+        data["application"] = common_config_application("unknown")
+        return data
     s = _resolve_webui_env_section(section_id)
     current = s.read_current().model_dump(mode="python")
     allowed = set(s.field_to_env.keys()) - set(s.skip_fields)
@@ -663,6 +681,7 @@ def apply_webui_env_section_patch(section_id: str, patch: dict[str, Any]) -> dic
     validated = s.model_cls(**merged).model_dump(mode="python")
     items = {s.field_to_env[k]: env_value_to_str(validated[k]) for k in patch}
     upsert_repo_settings_items(items)
+    runtime_status = "unknown"
     if section_id == "llm":
         from pallas.core.foundation.config.repo_settings import purge_misplaced_ai_env_keys_from_webui
 
@@ -673,6 +692,7 @@ def apply_webui_env_section_patch(section_id: str, patch: dict[str, Any]) -> dic
 
             reload_message_scrub_caches()
         except Exception as e:
+            runtime_status = "reload_failed"
             logger.warning("配置保存后 message_scrub 缓存刷新失败: {}", e)
     if section_id == "ingress_fanout":
         try:
@@ -680,13 +700,16 @@ def apply_webui_env_section_patch(section_id: str, patch: dict[str, Any]) -> dic
 
             clear_ingress_fanout_config_cache()
         except Exception as e:
+            runtime_status = "reload_failed"
             logger.warning("配置保存后 ingress_fanout 缓存刷新失败: {}", e)
     elif section_id == "command_start":
         try:
             from pallas.core.foundation.command_start_config import clear_command_start_config_cache
 
             clear_command_start_config_cache()
+            runtime_status = "restart_required"
         except Exception as e:
+            runtime_status = "reload_failed"
             logger.warning("配置保存后 command_start 缓存刷新失败: {}", e)
     elif section_id == "log_level":
         try:
@@ -696,19 +719,29 @@ def apply_webui_env_section_patch(section_id: str, patch: dict[str, Any]) -> dic
             clear_log_level_config_cache()
             reapply_runtime_log_level()
         except Exception as e:
+            runtime_status = "reload_failed"
             logger.warning("配置保存后日志级别刷新失败: {}", e)
     elif section_id == "ingress_dispatch":
         try:
             from pallas.core.platform.ingress.dispatch_lanes import clear_dispatch_lanes_cache
             from pallas.core.platform.ingress.dispatch_runtime_config import clear_ingress_dispatch_runtime_config_cache
-            from pallas.core.platform.ingress.fast_path import set_gate_queue_warn_ms
+            from pallas.core.platform.ingress.fast_path import gate_queue_warn_ms, set_gate_queue_warn_ms
             from pallas.core.platform.ingress.route_index import clear_route_index_cache
 
             clear_ingress_dispatch_runtime_config_cache()
             clear_dispatch_lanes_cache()
             clear_route_index_cache()
             set_gate_queue_warn_ms(validated["gate_queue_warn_ms"])
+            if set(patch) == {"gate_queue_warn_ms"} and gate_queue_warn_ms() == validated["gate_queue_warn_ms"]:
+                try:
+                    from pallas.core.platform.shard.context import sharding_active
+
+                    if not sharding_active():
+                        runtime_status = "applied"
+                except Exception:
+                    pass
         except Exception as e:
+            runtime_status = "reload_failed"
             logger.warning("配置保存后 ingress_dispatch 缓存刷新失败: {}", e)
     elif section_id == "llm":
         try:
@@ -716,6 +749,7 @@ def apply_webui_env_section_patch(section_id: str, patch: dict[str, Any]) -> dic
 
             clear_llm_config_cache()
         except Exception as e:
+            runtime_status = "reload_failed"
             logger.warning("配置保存后 llm 缓存刷新失败: {}", e)
         if "mcp_servers" in patch or "llm_mcp_http_allowlist" in patch:
             old_mcp = {
@@ -732,6 +766,7 @@ def apply_webui_env_section_patch(section_id: str, patch: dict[str, Any]) -> dic
 
                     ensure_llm_tools_bootstrapped(force=True)
                 except Exception as e:
+                    runtime_status = "reload_failed"
                     logger.warning("配置保存后 LLM 工具重载失败: {}", e)
         if "ai_server_host" in patch or "ai_server_port" in patch:
             try:
@@ -744,6 +779,7 @@ def apply_webui_env_section_patch(section_id: str, patch: dict[str, Any]) -> dic
                     validated.get("ai_server_port") or "",
                 )
             except Exception as e:
+                runtime_status = "reload_failed"
                 logger.warning("配置保存后 AI server 回写失败: {}", e)
     else:
         plugin_module = s.module_label if s.module_label.startswith(("pallas.", "packages.")) else ""
@@ -753,8 +789,21 @@ def apply_webui_env_section_patch(section_id: str, patch: dict[str, Any]) -> dic
 
                 reload_plugin_config(plugin_module)
             except Exception as e:
+                runtime_status = "reload_failed"
                 logger.warning("配置保存后插件配置重载失败 plugin [{}]: {}", plugin_module, e)
-    return webui_env_section_payload(section_id, current_values=validated)
+        if (
+            section_id == "arknights_kb"
+            and {
+                "prts_corpus_cache_max_mb",
+                "prts_corpus_query_max_mb",
+            }
+            & patch.keys()
+            and runtime_status == "unknown"
+        ):
+            runtime_status = "restart_required"
+    data = webui_env_section_payload(section_id, current_values=validated)
+    data["application"] = common_config_application(runtime_status)
+    return data
 
 
 _COMMON_CONFIG_RAW_UNSUPPORTED = frozenset({
