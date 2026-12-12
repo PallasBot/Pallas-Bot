@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from unittest.mock import AsyncMock
 
+import pytest
 from fastapi import FastAPI, Request
 from fastapi.routing import _IncludedRouter
 from fastapi.testclient import TestClient
@@ -473,3 +474,279 @@ def test_plugin_config_get_preserves_field_groups_in_response_model(monkeypatch)
     assert len(groups) == 2
     assert groups[0]["id"] == "core"
     assert data.get("hot_reload") is True
+
+
+def test_plugin_config_put_adds_application_without_changing_get_shape(monkeypatch) -> None:
+    config = {
+        "plugin": "fixture",
+        "module": "fixture.config",
+        "fields": [],
+        "unexpected_keys": [],
+    }
+    application = {
+        "saved": True,
+        "runtime_status": "unknown",
+        "message": "配置已保存，但无法确认完整运行态已更新。",
+    }
+    monkeypatch.setattr(plugins_console_api, "plugin_config_payload", lambda _name: config)
+    monkeypatch.setattr(
+        plugins_console_api,
+        "apply_plugin_config_patch",
+        lambda *_args: {**config, "application": application},
+    )
+    monkeypatch.setattr(plugins_console_api, "check_pallas_write_token", lambda *_a, **_kw: None)
+
+    client = _build_client(monkeypatch)
+    saved = client.put("/pallas/api/plugins/fixture/config", json={"values": {"enabled": True}})
+    fetched = client.get("/pallas/api/plugins/fixture/config")
+
+    assert saved.status_code == 200
+    assert saved.json()["data"]["application"] == application
+    assert "application" not in fetched.json()["data"]
+
+
+def test_pb_core_partial_config_save_is_non_2xx_and_does_not_echo_values(monkeypatch) -> None:
+    from packages.pb_core import config as pb_core_config
+    from pallas.console.webui import env_sections
+
+    def apply_section(section_id, _patch):
+        if section_id == "command_start":
+            return {
+                "fields": [{"name": "command_start", "current": ["!"]}],
+                "application": {
+                    "saved": True,
+                    "runtime_status": "restart_required",
+                    "message": "配置已保存，需重启 Bot 后生效。",
+                },
+            }
+        assert section_id == "mail"
+        raise ValueError("never-echo-this")
+
+    monkeypatch.setattr(env_sections, "apply_webui_env_section_patch", apply_section)
+    monkeypatch.setattr(
+        pb_core_config,
+        "pb_core_webui_payload",
+        lambda **_kwargs: {"plugin": "pb_core", "module": "packages.pb_core", "fields": [], "field_groups": []},
+    )
+    monkeypatch.setattr(plugins_console_api, "check_pallas_write_token", lambda *_a, **_kw: None)
+
+    response = _build_client(monkeypatch).put(
+        "/pallas/api/plugins/pb_core/config",
+        json={"values": {"command_start": ["!"], "smtp_password": "never-echo-this"}},
+    )
+
+    assert response.status_code == 500
+    assert response.json() == {
+        "ok": False,
+        "error": "部分配置已保存；其余配置状态未确认。请保留草稿并检查服务日志。",
+        "detail": {
+            "code": "PLUGIN_CONFIG_PARTIAL_SAVE",
+            "save_state": "partial",
+            "write_state": "partial",
+            "saved_sections": ["command_start"],
+            "failed_section": "mail",
+            "message": "部分配置已保存；其余配置状态未确认。请保留草稿并检查服务日志。",
+        },
+    }
+    assert "never-echo-this" not in response.text
+    assert "sensitive" not in response.text
+
+
+@pytest.mark.parametrize("error_kind", ["value_error", "validation_error"])
+def test_pb_core_first_section_error_after_write_is_unknown_not_validation(error_kind: str, monkeypatch) -> None:
+    from pydantic import BaseModel, ValidationError
+
+    from pallas.console.webui import env_sections
+
+    attempted_writes: list[str] = []
+
+    def write_then_fail(section_id: str, _patch: dict[str, object]) -> dict[str, object]:
+        attempted_writes.append(section_id)
+        if error_kind == "validation_error":
+
+            class InputModel(BaseModel):
+                count: int
+
+            try:
+                InputModel(count="sensitive post-write value")
+            except ValidationError:
+                raise
+        raise ValueError("sensitive post-write value")
+
+    monkeypatch.setattr(env_sections, "apply_webui_env_section_patch", write_then_fail)
+    monkeypatch.setattr(plugins_console_api, "check_pallas_write_token", lambda *_a, **_kw: None)
+
+    response = _build_client(monkeypatch).put(
+        "/pallas/api/plugins/pb_core/config",
+        json={"values": {"smtp_password": "never-echo-this"}},
+    )
+
+    assert attempted_writes == ["mail"]
+    assert response.status_code == 500
+    assert response.json()["detail"] == {
+        "code": "PLUGIN_CONFIG_PARTIAL_SAVE",
+        "save_state": "unknown",
+        "write_state": "unknown",
+        "saved_sections": [],
+        "failed_section": "mail",
+        "message": "配置保存结果无法确认。请保留草稿并检查服务日志。",
+    }
+    assert "sensitive post-write value" not in response.text
+    assert "never-echo-this" not in response.text
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("command_start", "private-prewrite-sentinel"),
+        ("claim_ttl_sec", "private-prewrite-sentinel"),
+        ("community_enabled", "private-prewrite-sentinel"),
+    ],
+)
+def test_pb_core_validation_error_before_write_remains_safe_400(field: str, value: str, monkeypatch) -> None:
+    from pallas.console.webui import control_plane_section, corpus_federation_section, env_sections
+
+    for module in (control_plane_section, corpus_federation_section, env_sections):
+        monkeypatch.setattr(
+            module,
+            "upsert_repo_settings_items",
+            lambda *_args: pytest.fail("invalid input must fail before persistence"),
+        )
+    monkeypatch.setattr(plugins_console_api, "check_pallas_write_token", lambda *_a, **_kw: None)
+
+    response = _build_client(monkeypatch).put(
+        "/pallas/api/plugins/pb_core/config",
+        json={"values": {field: value}},
+    )
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "配置输入无效，请检查字段格式。"
+    assert value not in response.text
+    assert "PLUGIN_CONFIG_PARTIAL_SAVE" not in response.text
+
+
+@pytest.mark.parametrize("malformation", ["runtime_status", "field_row"])
+def test_pb_core_malformed_section_payload_reports_safe_written_state(malformation: str, monkeypatch) -> None:
+    from collections import UserDict
+
+    from pallas.console.webui import env_sections
+
+    class MalformedApplication(UserDict):
+        def get(self, key, default=None):
+            if key == "runtime_status":
+                raise RuntimeError("private-payload-sentinel")
+
+    class MalformedField(UserDict):
+        def __getitem__(self, key):
+            if key == "name":
+                raise RuntimeError("private-payload-sentinel")
+
+    writes: list[str] = []
+
+    def write_then_return_malformed(section_id: str, _patch: dict[str, object]) -> dict[str, object]:
+        writes.append(section_id)
+        if malformation == "runtime_status":
+            return {"application": MalformedApplication({"runtime_status": "unknown"}), "fields": []}
+        return {"application": {"runtime_status": "unknown"}, "fields": [MalformedField()]}
+
+    monkeypatch.setattr(env_sections, "apply_webui_env_section_patch", write_then_return_malformed)
+    monkeypatch.setattr(plugins_console_api, "check_pallas_write_token", lambda *_a, **_kw: None)
+
+    response = _build_client(monkeypatch).put(
+        "/pallas/api/plugins/pb_core/config",
+        json={"values": {"smtp_password": "private-payload-sentinel"}},
+    )
+
+    assert writes == ["mail"]
+    assert response.status_code == 500
+    assert response.json()["detail"] == {
+        "code": "PLUGIN_CONFIG_PARTIAL_SAVE",
+        "save_state": "unknown",
+        "write_state": "written",
+        "saved_sections": ["mail"],
+        "failed_section": "mail",
+        "message": "配置已写入，但响应构造失败，运行状态未知。请刷新配置核对。",
+    }
+    assert "private-payload-sentinel" not in response.text
+
+
+def test_plugin_response_construction_failure_returns_safe_written_state(monkeypatch) -> None:
+    from pydantic import BaseModel
+
+    from pallas.console.webui import plugin_api
+
+    class Config(BaseModel):
+        api_token: str = ""
+
+    writes: list[dict[str, str]] = []
+    monkeypatch.setattr(plugin_api, "plugin_config_model_by_name", lambda _name: (None, "sample_plugin", Config))
+    monkeypatch.setattr(plugin_api, "read_current_plugin_config", lambda _module, _cls: Config())
+    monkeypatch.setattr(plugin_api, "upsert_repo_settings_items", lambda items: writes.append(dict(items)))
+    monkeypatch.setattr(plugin_api, "reload_plugin_config", lambda _module: True)
+    monkeypatch.setattr(
+        "pallas.core.plugin_reload.metadata_index.reload_metadata_after_plugin_config_save",
+        lambda _name: None,
+    )
+    monkeypatch.setattr(
+        plugin_api,
+        "plugin_config_payload",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("sensitive response token")),
+    )
+    monkeypatch.setattr(plugins_console_api, "check_pallas_write_token", lambda *_a, **_kw: None)
+
+    response = _build_client(monkeypatch).put(
+        "/pallas/api/plugins/sample_plugin/config",
+        json={"values": {"api_token": "never-echo-this"}},
+    )
+
+    assert writes == [{"API_TOKEN": "never-echo-this"}]
+    assert response.status_code == 500
+    assert response.json()["detail"] == {
+        "code": "PLUGIN_CONFIG_PARTIAL_SAVE",
+        "save_state": "unknown",
+        "write_state": "written",
+        "saved_sections": ["plugin_config"],
+        "failed_section": "unknown",
+        "message": "配置已写入，但响应构造失败，运行状态未知。请刷新配置核对。",
+    }
+    assert "never-echo-this" not in response.text
+    assert "sensitive response token" not in response.text
+
+
+@pytest.mark.parametrize("method", ["get", "put"])
+def test_pb_core_raw_config_is_explicitly_unsupported_and_safe(method: str, monkeypatch) -> None:
+    from pallas.console.webui import plugin_api
+
+    message = "pb_core 暂不支持 Raw TOML 配置，请使用表单配置。"
+    monkeypatch.setattr(plugins_console_api, "check_pallas_write_token", lambda *_a, **_kw: None)
+    monkeypatch.setattr(
+        plugin_api,
+        "plugin_config_raw_toml",
+        lambda *_args: pytest.fail("unsupported Raw GET must not build a TOML response"),
+    )
+    monkeypatch.setattr(
+        plugin_api,
+        "apply_plugin_config_raw_toml",
+        lambda *_args: pytest.fail("unsupported Raw PUT must not invoke config saving"),
+    )
+
+    client = _build_client(monkeypatch)
+    if method == "get":
+        response = client.get("/pallas/api/plugins/pb_core/config/raw")
+    else:
+        response = client.put(
+            "/pallas/api/plugins/pb_core/config/raw",
+            json={"toml": '[env]\nSMTP_PASSWORD = "never-echo-this"\n'},
+        )
+
+    assert response.status_code == 501
+    assert response.json() == {
+        "ok": False,
+        "error": message,
+        "detail": {
+            "code": "PLUGIN_CONFIG_RAW_UNSUPPORTED",
+            "message": message,
+        },
+    }
+    assert "never-echo-this" not in response.text
+    assert "SMTP_PASSWORD" not in response.text

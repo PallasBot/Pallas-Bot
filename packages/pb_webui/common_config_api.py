@@ -299,6 +299,39 @@ class _LlmProvidersConfigData(BaseModel):
     file_exists: bool = False
 
 
+class _LlmConfigSaveApplication(BaseModel):
+    saved: Literal[True]
+    runtime_status: Literal["unknown", "reload_failed"]
+    message: str
+
+
+class _LlmProvidersConfigSaveData(_LlmProvidersConfigData):
+    application: _LlmConfigSaveApplication
+
+
+class _LlmConfigSaveErrorDetail(BaseModel):
+    code: Literal["LLM_CONFIG_SAVE_UNCONFIRMED"]
+    save_state: Literal["partial", "unknown"]
+    write_state: Literal["written", "partial", "unknown"]
+    saved_steps: list[Literal["providers", "embedding_provider", "local_routing"]]
+    failed_step: Literal[
+        "providers_write",
+        "providers_store_response",
+        "provider_cache_refresh",
+        "embedding_provider",
+        "local_routing_write",
+        "local_routing_store_response",
+        "runtime_model",
+    ]
+    message: str
+
+
+class _LlmConfigSaveErrorResponse(BaseModel):
+    ok: Literal[False] = False
+    error: str
+    detail: _LlmConfigSaveErrorDetail
+
+
 class _LlmProviderTestData(BaseModel):
     provider_id: str
     reachable: bool
@@ -385,7 +418,7 @@ class _LlmModelPricingRowBody(BaseModel):
 class _LlmProviderRowBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    id: str = Field(min_length=1, max_length=64)
+    id: str = Field(min_length=1)
     kind: str = Field(default="remote")
     base_url: str = ""
     api_key: str = ""
@@ -439,7 +472,7 @@ class _LlmProviderModelsDiscoverBody(BaseModel):
 class _LlmProviderRenameBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    new_id: str = Field(min_length=1, max_length=200)
+    new_id: str = Field(min_length=1, max_length=64)
 
 
 class _LlmLocalRoutingModelsBody(BaseModel):
@@ -470,6 +503,10 @@ class _LlmLocalRoutingConfigBody(BaseModel):
     env_file: str = ""
 
 
+class _LlmLocalRoutingConfigSaveData(_LlmLocalRoutingConfigBody):
+    application: _LlmConfigSaveApplication
+
+
 class _PluginConfigRawBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -490,6 +527,20 @@ LlmProvidersDocumentBody = _LlmProvidersDocumentBody
 LlmProviderRowBody = _LlmProviderRowBody
 LlmProviderModelsDiscoverBody = _LlmProviderModelsDiscoverBody
 LlmProviderRenameBody = _LlmProviderRenameBody
+
+
+def _llm_config_save_http_exception(exc: Exception, *, failed_step: str) -> HTTPException:
+    from pallas.product.llm.model_admin import LlmConfigSaveError
+
+    if isinstance(exc, LlmConfigSaveError):
+        detail = exc.detail
+    else:
+        detail = LlmConfigSaveError(
+            write_state="unknown",
+            saved_steps=[],
+            failed_step=failed_step,
+        ).detail
+    return HTTPException(status_code=500, detail=detail)
 
 
 def register_common_config_router(
@@ -759,7 +810,12 @@ def register_common_config_router(
             raise HTTPException(status_code=500, detail=str(e)) from e
         return JSONResponse({"ok": True, "data": data})
 
-    @router.put(f"{x}/common-config/llm/local-routing", include_in_schema=True)
+    @router.put(
+        f"{x}/common-config/llm/local-routing",
+        include_in_schema=True,
+        response_model=_ApiOkResponse[_LlmLocalRoutingConfigSaveData],
+        responses={500: {"model": _LlmConfigSaveErrorResponse}},
+    )
     async def _llm_local_routing_put(
         body: LlmLocalRoutingConfigBody,
         token: str | None = Query(default=None),
@@ -771,10 +827,15 @@ def register_common_config_router(
         try:
             data = await save_local_routing_config(body.model_dump())
         except Exception as e:  # noqa: BLE001
-            raise HTTPException(status_code=500, detail=str(e)) from e
+            raise _llm_config_save_http_exception(e, failed_step="local_routing_write") from None
         return JSONResponse({"ok": True, "data": data})
 
-    @router.put(f"{x}/common-config/llm/providers", include_in_schema=True)
+    @router.put(
+        f"{x}/common-config/llm/providers",
+        include_in_schema=True,
+        response_model=_ApiOkResponse[_LlmProvidersConfigSaveData],
+        responses={500: {"model": _LlmConfigSaveErrorResponse}},
+    )
     async def _llm_providers_put(
         body: LlmProvidersDocumentBody,
         token: str | None = Query(default=None),
@@ -788,10 +849,15 @@ def register_common_config_router(
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
         except Exception as e:  # noqa: BLE001
-            raise HTTPException(status_code=500, detail=str(e)) from e
+            raise _llm_config_save_http_exception(e, failed_step="providers_write") from None
         return JSONResponse({"ok": True, "data": data})
 
-    @router.put(f"{x}/common-config/llm/providers/{{provider_id}}", include_in_schema=True)
+    @router.put(
+        f"{x}/common-config/llm/providers/{{provider_id}}",
+        include_in_schema=True,
+        response_model=_ApiOkResponse[_LlmProvidersConfigSaveData],
+        responses={500: {"model": _LlmConfigSaveErrorResponse}},
+    )
     async def _llm_provider_upsert_put(
         provider_id: str,
         body: LlmProviderRowBody,
@@ -811,10 +877,15 @@ def register_common_config_router(
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
         except Exception as e:  # noqa: BLE001
-            raise HTTPException(status_code=500, detail=str(e)) from e
+            raise _llm_config_save_http_exception(e, failed_step="providers_write") from None
         return JSONResponse({"ok": True, "data": data})
 
-    @router.put(f"{x}/common-config/llm/providers/{{provider_id}}/rename", include_in_schema=True)
+    @router.put(
+        f"{x}/common-config/llm/providers/{{provider_id}}/rename",
+        include_in_schema=True,
+        response_model=_ApiOkResponse[_LlmProvidersConfigSaveData],
+        responses={500: {"model": _LlmConfigSaveErrorResponse}},
+    )
     async def _llm_provider_rename_put(
         provider_id: str,
         body: LlmProviderRenameBody,
@@ -830,7 +901,7 @@ def register_common_config_router(
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
         except Exception as e:  # noqa: BLE001
-            raise HTTPException(status_code=500, detail=str(e)) from e
+            raise _llm_config_save_http_exception(e, failed_step="providers_write") from None
         return JSONResponse({"ok": True, "data": data})
 
     @router.get(f"{x}/common-config/llm/providers/{{provider_id}}/models", include_in_schema=True)

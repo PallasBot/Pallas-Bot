@@ -1,3 +1,5 @@
+import pytest
+
 from pallas.console.webui.corpus_federation_section import (
     CORPUS_FEDERATION_SECTION_ID,
     apply_corpus_federation_patch,
@@ -145,10 +147,27 @@ def test_apply_corpus_federation_patch_reply_perf(monkeypatch, tmp_path):
 
 
 def test_apply_corpus_federation_patch_rejects_unknown():
-    import pytest
-
-    with pytest.raises(ValueError, match="未知配置项"):
+    with pytest.raises(ValueError, match="配置输入无效"):
         apply_corpus_federation_patch({"fed_enabled": "true"})
+
+
+@pytest.mark.parametrize(
+    "patch",
+    [
+        {"reply_messages_cap": "not-an-integer"},
+        {"community_enabled": "maybe"},
+    ],
+)
+def test_corpus_federation_input_errors_are_marked_before_write(monkeypatch, patch) -> None:
+    from pallas.console.webui.env_sections import WebuiConfigInputError
+
+    monkeypatch.setattr(
+        "pallas.console.webui.corpus_federation_section.upsert_repo_settings_items",
+        lambda *_args: pytest.fail("invalid input must fail before persistence"),
+    )
+
+    with pytest.raises(WebuiConfigInputError):
+        apply_corpus_federation_patch(patch)
 
 
 def test_corpus_reply_perf_default_answers_cap_is_128(monkeypatch):

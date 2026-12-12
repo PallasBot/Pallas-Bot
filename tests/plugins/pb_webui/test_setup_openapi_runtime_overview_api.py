@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import json
+
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -99,6 +102,43 @@ def test_export_console_openapi_matches_console_prefix(monkeypatch) -> None:
     assert runtime_schema["$ref"].endswith("_ApiOkResponse__LlmRuntimeOverviewData_")
     assert extension_test_schema["$ref"].endswith("_ApiOkResponse__AiExtensionTestData_")
     assert password_schema["$ref"].endswith("_ApiOkResponse__ConsoleLoginChangeData_")
+    save_error_paths = (
+        ("/pallas/api/common-config/llm/providers", "put"),
+        ("/pallas/api/common-config/llm/providers/{provider_id}", "put"),
+        ("/pallas/api/common-config/llm/providers/{provider_id}/rename", "put"),
+        ("/pallas/api/common-config/llm/local-routing", "put"),
+    )
+    for path, method in save_error_paths:
+        error_schema = payload["paths"][path][method]["responses"]["500"]["content"]["application/json"]["schema"]
+        assert error_schema["$ref"].endswith("_LlmConfigSaveErrorResponse")
+        success_schema = payload["paths"][path][method]["responses"]["200"]["content"]["application/json"]["schema"]
+        assert success_schema["$ref"].endswith("ConfigSaveData_")
+        success_name = success_schema["$ref"].removeprefix("#/components/schemas/")
+        success_data = payload["components"]["schemas"][success_name]["properties"]["data"]
+        success_data_name = success_data["$ref"].removeprefix("#/components/schemas/")
+        application = payload["components"]["schemas"][success_data_name]["properties"]["application"]
+        application_name = application["$ref"].removeprefix("#/components/schemas/")
+        runtime_status = payload["components"]["schemas"][application_name]["properties"]["runtime_status"]
+        statuses = runtime_status.get("const", runtime_status.get("enum"))
+        assert set(statuses if isinstance(statuses, list) else [statuses]) == {"unknown", "reload_failed"}
+    rename_body_schema = payload["paths"]["/pallas/api/common-config/llm/providers/{provider_id}/rename"]["put"][
+        "requestBody"
+    ]["content"]["application/json"]["schema"]
+    rename_body_name = rename_body_schema["$ref"].removeprefix("#/components/schemas/")
+    assert payload["components"]["schemas"][rename_body_name]["properties"]["new_id"]["maxLength"] == 64
+    upsert_provider_id = next(
+        param
+        for param in payload["paths"]["/pallas/api/common-config/llm/providers/{provider_id}"]["put"]["parameters"]
+        if param["name"] == "provider_id"
+    )
+    assert "maxLength" not in upsert_provider_id["schema"]
+    providers_body = payload["paths"]["/pallas/api/common-config/llm/providers"]["put"]["requestBody"]["content"][
+        "application/json"
+    ]["schema"]
+    providers_body_name = providers_body["$ref"].removeprefix("#/components/schemas/")
+    row_ref = payload["components"]["schemas"][providers_body_name]["properties"]["providers"]["items"]["$ref"]
+    row_name = row_ref.removeprefix("#/components/schemas/")
+    assert "maxLength" not in payload["components"]["schemas"][row_name]["properties"]["id"]
     sing_defaults_schema = payload["paths"]["/pallas/api/common-config/llm/media-models/sing/defaults"]["put"][
         "requestBody"
     ]["content"]["application/json"]["schema"]
@@ -369,6 +409,11 @@ def test_llm_providers_put_roundtrips_model_flag_and_rejects_invalid_boolean(mon
 
     response = client.put("/pallas/api/common-config/llm/providers", json=body)
     assert response.status_code == 200, response.text
+    assert response.json()["data"]["application"] == {
+        "saved": True,
+        "runtime_status": "unknown",
+        "message": "配置已保存；运行状态尚未确认。",
+    }
     models = response.json()["data"]["providers"][0]["models"]
     assert models[0]["reasoning_effort_none_on_disable"] is True
 
@@ -390,6 +435,256 @@ def test_llm_providers_put_roundtrips_model_flag_and_rejects_invalid_boolean(mon
     assert "boolean" in response.json()["detail"]
     assert store.read_bytes() == before
     clear_providers_store_cache()
+
+
+@pytest.mark.parametrize("operation", ["rename_body", "upsert_path"])
+def test_provider_ids_over_64_are_rejected_before_save(operation: str, monkeypatch, tmp_path) -> None:
+    async def unexpected_call(*_args, **_kwargs):
+        pytest.fail("oversized provider IDs must fail before persistence")
+
+    long_id = "x" * 65
+
+    if operation == "rename_body":
+        monkeypatch.setattr("pallas.product.llm.ops_api.rename_provider_config", unexpected_call)
+        client = _build_client(monkeypatch)
+        response = client.put(
+            "/pallas/api/common-config/llm/providers/current/rename",
+            json={"new_id": long_id},
+        )
+        assert response.status_code == 422
+    else:
+        from pallas.product.llm.providers_store import clear_providers_store_cache
+
+        store = tmp_path / "llm_providers.json"
+        monkeypatch.setattr("pallas.product.llm.providers_store.providers_store_path", lambda: store)
+        monkeypatch.setattr("pallas.product.llm.providers_store._read_ai_providers_toml", lambda: None)
+        clear_providers_store_cache()
+        client = _build_client(monkeypatch)
+        response = client.put(
+            f"/pallas/api/common-config/llm/providers/{long_id}",
+            json={"id": "valid"},
+        )
+        assert response.status_code == 400
+        assert not store.exists()
+        clear_providers_store_cache()
+
+
+def test_provider_upsert_cache_failure_reports_written_state_safely(monkeypatch, tmp_path) -> None:
+    store = tmp_path / "llm_providers.json"
+    monkeypatch.setattr("pallas.product.llm.providers_store.providers_store_path", lambda: store)
+    monkeypatch.setattr("pallas.product.llm.providers_store._read_ai_providers_toml", lambda: None)
+    from pallas.product.llm.providers_store import clear_providers_store_cache
+
+    clear_providers_store_cache()
+    monkeypatch.setattr(
+        "pallas.product.llm.config.clear_llm_config_cache",
+        lambda: (_ for _ in ()).throw(RuntimeError("private-provider-sentinel")),
+    )
+
+    response = _build_client(monkeypatch).put(
+        "/pallas/api/common-config/llm/providers/gateway",
+        json={
+            "id": "gateway",
+            "base_url": "https://example.test/v1",
+            "api_key": "private-provider-sentinel",
+            "default_model": "model-a",
+        },
+    )
+
+    assert store.is_file()
+    assert json.loads(store.read_text(encoding="utf-8"))["providers"][0]["api_key"] == "private-provider-sentinel"
+    assert response.status_code == 500
+    assert response.json()["detail"] == {
+        "code": "LLM_CONFIG_SAVE_UNCONFIRMED",
+        "save_state": "unknown",
+        "write_state": "written",
+        "saved_steps": ["providers"],
+        "failed_step": "provider_cache_refresh",
+        "message": "配置已写入，但运行状态尚未确认。请刷新核对。",
+    }
+    assert "private-provider-sentinel" not in response.text
+    clear_providers_store_cache()
+
+
+def test_provider_rename_embedding_failure_reports_partial_write_safely(monkeypatch, tmp_path) -> None:
+    from pallas.product.llm.providers_store import (
+        clear_providers_store_cache,
+        load_providers_document,
+        save_providers_document,
+    )
+
+    store = tmp_path / "llm_providers.json"
+    monkeypatch.setattr("pallas.product.llm.providers_store.providers_store_path", lambda: store)
+    monkeypatch.setattr("pallas.product.llm.providers_store._read_ai_providers_toml", lambda: None)
+    clear_providers_store_cache()
+    save_providers_document({
+        "providers": [{"id": "old", "api_key": "private-rename-sentinel", "default_model": "model-a"}],
+        "routing": {"tasks": {"llm_chat": "old"}},
+    })
+    monkeypatch.setattr(
+        "pallas.core.foundation.config.repo_settings.repo_env_raw_value",
+        lambda key: "old" if key == "LLM_EMBEDDING_PROVIDER_ID" else None,
+    )
+    monkeypatch.setattr(
+        "pallas.console.webui.env_sections.apply_webui_env_section_patch",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("private-rename-sentinel")),
+    )
+
+    response = _build_client(monkeypatch).put(
+        "/pallas/api/common-config/llm/providers/old/rename",
+        json={"new_id": "new"},
+    )
+
+    document = load_providers_document(refresh=True)
+    assert document["providers"][0]["id"] == "new"
+    assert document["routing"]["tasks"]["llm_chat"] == "new"
+    assert response.status_code == 500
+    assert response.json()["detail"] == {
+        "code": "LLM_CONFIG_SAVE_UNCONFIRMED",
+        "save_state": "partial",
+        "write_state": "partial",
+        "saved_steps": ["providers"],
+        "failed_step": "embedding_provider",
+        "message": "部分配置已写入，后续步骤失败。请刷新核对后再操作。",
+    }
+    assert "private-rename-sentinel" not in response.text
+    clear_providers_store_cache()
+
+
+def test_provider_rename_returns_saved_reload_failure_status(monkeypatch, tmp_path) -> None:
+    from pallas.product.llm.providers_store import clear_providers_store_cache, save_providers_document
+
+    store = tmp_path / "llm_providers.json"
+    monkeypatch.setattr("pallas.product.llm.providers_store.providers_store_path", lambda: store)
+    monkeypatch.setattr("pallas.product.llm.providers_store._read_ai_providers_toml", lambda: None)
+    clear_providers_store_cache()
+    save_providers_document({
+        "providers": [{"id": "old", "default_model": "model-a"}],
+        "routing": {"tasks": {"llm_chat": "old"}},
+    })
+    monkeypatch.setattr(
+        "pallas.core.foundation.config.repo_settings.repo_env_raw_value",
+        lambda key: "old" if key == "LLM_EMBEDDING_PROVIDER_ID" else None,
+    )
+    monkeypatch.setattr(
+        "pallas.console.webui.env_sections.apply_webui_env_section_patch",
+        lambda *_args, **_kwargs: {
+            "application": {
+                "saved": True,
+                "runtime_status": "reload_failed",
+                "message": "private-reload-sentinel",
+            }
+        },
+    )
+
+    response = _build_client(monkeypatch).put(
+        "/pallas/api/common-config/llm/providers/old/rename",
+        json={"new_id": "new"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["data"]["application"] == {
+        "saved": True,
+        "runtime_status": "reload_failed",
+        "message": "配置已保存，但后续运行时刷新失败。请刷新核对。",
+    }
+    assert json.loads(store.read_text(encoding="utf-8"))["providers"][0]["id"] == "new"
+    assert "private-reload-sentinel" not in response.text
+    clear_providers_store_cache()
+
+
+def test_legacy_long_provider_id_remains_usable_in_bulk_save_and_upsert(monkeypatch, tmp_path) -> None:
+    from pallas.product.llm.providers_store import clear_providers_store_cache
+
+    old_id = "x" * 65
+    store = tmp_path / "llm_providers.json"
+    monkeypatch.setattr("pallas.product.llm.providers_store.providers_store_path", lambda: store)
+    monkeypatch.setattr("pallas.product.llm.providers_store._read_ai_providers_toml", lambda: None)
+    store.write_text(
+        json.dumps({
+            "providers": [{"id": old_id, "kind": "local", "default_model": "legacy-model"}],
+            "routing": {"tasks": {"llm_chat": old_id}},
+        }),
+        encoding="utf-8",
+    )
+    clear_providers_store_cache()
+    client = _build_client(monkeypatch)
+
+    bulk = client.put(
+        "/pallas/api/common-config/llm/providers",
+        json={
+            "providers": [
+                {"id": old_id, "kind": "local", "default_model": "legacy-model"},
+                {"id": "other", "kind": "local", "default_model": "other-model"},
+            ],
+            "routing": {"tasks": {"llm_chat": old_id}},
+        },
+    )
+    assert bulk.status_code == 200, bulk.text
+
+    upsert = client.put(
+        f"/pallas/api/common-config/llm/providers/{old_id}",
+        json={"id": old_id, "kind": "local", "default_model": "updated-model"},
+    )
+    assert upsert.status_code == 200, upsert.text
+    saved = json.loads(store.read_text(encoding="utf-8"))
+    assert [row["id"] for row in saved["providers"]] == [old_id, "other"]
+    assert saved["providers"][0]["default_model"] == "updated-model"
+    assert saved["routing"]["tasks"]["llm_chat"] == old_id
+    clear_providers_store_cache()
+
+
+def test_local_routing_runtime_write_failure_reports_partial_save_safely(monkeypatch, tmp_path) -> None:
+    store = tmp_path / "llm_local_routing.json"
+    monkeypatch.setattr("pallas.product.llm.local_routing_store.local_routing_store_path", lambda: store)
+    from pallas.product.llm.local_routing_store import clear_local_routing_cache
+
+    clear_local_routing_cache()
+    monkeypatch.setattr(
+        "pallas.product.llm.ollama_admin.set_runtime_model_name",
+        lambda _model: (_ for _ in ()).throw(RuntimeError("private-model-sentinel")),
+    )
+
+    response = _build_client(monkeypatch).put(
+        "/pallas/api/common-config/llm/local-routing",
+        json={"llm_model": "private-model-sentinel", "local_multi_model_enabled": False},
+    )
+
+    assert json.loads(store.read_text(encoding="utf-8"))["llm_model"] == "private-model-sentinel"
+    assert response.status_code == 500
+    assert response.json()["detail"] == {
+        "code": "LLM_CONFIG_SAVE_UNCONFIRMED",
+        "save_state": "partial",
+        "write_state": "partial",
+        "saved_steps": ["local_routing"],
+        "failed_step": "runtime_model",
+        "message": "部分配置已写入，后续步骤失败。请刷新核对后再操作。",
+    }
+    assert "private-model-sentinel" not in response.text
+    clear_local_routing_cache()
+
+
+def test_local_routing_save_reports_unknown_runtime_state(monkeypatch, tmp_path) -> None:
+    store = tmp_path / "llm_local_routing.json"
+    runtime = tmp_path / "llm_ollama_runtime.json"
+    monkeypatch.setattr("pallas.product.llm.local_routing_store.local_routing_store_path", lambda: store)
+    monkeypatch.setattr("pallas.product.llm.ollama_admin.ollama_runtime_path", lambda: runtime)
+    from pallas.product.llm.local_routing_store import clear_local_routing_cache
+
+    clear_local_routing_cache()
+    response = _build_client(monkeypatch).put(
+        "/pallas/api/common-config/llm/local-routing",
+        json={"llm_model": "qwen3:8b"},
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["data"]["application"] == {
+        "saved": True,
+        "runtime_status": "unknown",
+        "message": "配置已保存；运行状态尚未确认。",
+    }
+    assert json.loads(runtime.read_text(encoding="utf-8"))["model"] == "qwen3:8b"
+    clear_local_routing_cache()
 
 
 def test_llm_provider_test_accepts_float_latency(monkeypatch) -> None:

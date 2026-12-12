@@ -22,6 +22,10 @@ def register_console_api_exception_handlers(app: FastAPI, *, api_prefix: str) ->
             return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
         detail = exc.detail
         error = detail if isinstance(detail, str) else str(detail)
+        if isinstance(detail, dict):
+            message = detail.get("message")
+            if isinstance(message, str) and message:
+                error = message
         return JSONResponse(
             status_code=exc.status_code,
             content={"ok": False, "error": error, "detail": detail},

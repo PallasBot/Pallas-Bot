@@ -16,7 +16,7 @@ from .env_sections import (
     list_webui_env_sections,
     webui_env_section_payload,
 )
-from .plugin_api import apply_plugin_config_patch, plugin_config_payload
+from .plugin_api import PluginConfigApplyError, apply_plugin_config_patch, plugin_config_payload
 from .plugin_config import (
     PluginConfigProxy,
     PluginWebuiConfigHandle,
@@ -38,6 +38,7 @@ plugin_store_assets: ModuleType
 
 __all__ = [
     "PluginConfigProxy",
+    "PluginConfigApplyError",
     "PluginWebuiConfigHandle",
     "PluginWebuiConfigHooks",
     "apply_plugin_config_patch",

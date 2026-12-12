@@ -8,7 +8,7 @@ from functools import lru_cache
 from typing import Any
 
 from nonebot.log import logger
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 from pydantic_core import PydanticUndefined
 
 from pallas.core.foundation.config.repo_settings import env_value_to_str, upsert_repo_settings_items
@@ -50,6 +50,13 @@ class WebuiEnvSection:
     read_current: Any
     field_to_env: dict[str, str]
     skip_fields: frozenset[str]
+
+
+class WebuiConfigInputError(ValueError):
+    """配置段在持久化前拒绝了用户输入。"""
+
+    def __init__(self) -> None:
+        super().__init__("配置输入无效，请检查字段格式。")
 
 
 def _message_scrub_section() -> WebuiEnvSection:
@@ -676,9 +683,12 @@ def apply_webui_env_section_patch(section_id: str, patch: dict[str, Any]) -> dic
     allowed = set(s.field_to_env.keys()) - set(s.skip_fields)
     for k in patch:
         if k not in allowed:
-            raise ValueError(f"未知配置项: {k}")
+            raise WebuiConfigInputError
     merged = {**current, **patch}
-    validated = s.model_cls(**merged).model_dump(mode="python")
+    try:
+        validated = s.model_cls(**merged).model_dump(mode="python")
+    except ValidationError:
+        raise WebuiConfigInputError from None
     items = {s.field_to_env[k]: env_value_to_str(validated[k]) for k in patch}
     upsert_repo_settings_items(items)
     runtime_status = "unknown"

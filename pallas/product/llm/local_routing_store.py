@@ -87,12 +87,32 @@ def save_local_routing_document(raw: dict[str, Any]) -> dict[str, Any]:
     path = local_routing_store_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")
+    replaced = False
     with _LOCK:
-        tmp.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        tmp.replace(path)
-        _CACHE = dict(doc)
-    logger.info("LLM local routing was saved to path [{}]", path)
-    return export_local_routing_for_api(doc=doc)
+        try:
+            tmp.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            tmp.replace(path)
+            replaced = True
+            _CACHE = dict(doc)
+        except Exception:
+            from .model_admin import LlmConfigSaveError
+
+            raise LlmConfigSaveError(
+                write_state="written" if replaced else "unknown",
+                saved_steps=["local_routing"] if replaced else [],
+                failed_step="local_routing_store_response" if replaced else "local_routing_write",
+            ) from None
+    try:
+        logger.info("LLM local routing was saved to path [{}]", path)
+        return export_local_routing_for_api(doc=doc)
+    except Exception:
+        from .model_admin import LlmConfigSaveError
+
+        raise LlmConfigSaveError(
+            write_state="written",
+            saved_steps=["local_routing"],
+            failed_step="local_routing_store_response",
+        ) from None
 
 
 def export_local_routing_for_api(*, doc: dict[str, Any] | None = None) -> dict[str, Any]:

@@ -36,6 +36,39 @@ _HELP_FIELD_TO_ENV = {
     "renderer": "PALLAS_HELP_RENDERER",
 }
 
+_PLUGIN_CONFIG_PARTIAL_SAVE_MESSAGE = "部分配置已保存；其余配置状态未确认。请保留草稿并检查服务日志。"
+_PLUGIN_CONFIG_SAVE_UNKNOWN_MESSAGE = "配置保存结果无法确认。请保留草稿并检查服务日志。"
+_PLUGIN_CONFIG_RESPONSE_UNKNOWN_MESSAGE = "配置已写入，但响应构造失败，运行状态未知。请刷新配置核对。"
+
+
+class PluginConfigApplyError(RuntimeError):
+    """安全地向客户端描述写入后的插件配置结果异常。"""
+
+    def __init__(
+        self,
+        *,
+        save_state: str,
+        write_state: str,
+        saved_sections: list[str],
+        failed_section: str,
+        message: str | None = None,
+    ) -> None:
+        partial = save_state == "partial"
+        if message is None:
+            if write_state == "written":
+                message = _PLUGIN_CONFIG_RESPONSE_UNKNOWN_MESSAGE
+            else:
+                message = _PLUGIN_CONFIG_PARTIAL_SAVE_MESSAGE if partial else _PLUGIN_CONFIG_SAVE_UNKNOWN_MESSAGE
+        super().__init__(message)
+        self.detail = {
+            "code": "PLUGIN_CONFIG_PARTIAL_SAVE",
+            "save_state": "partial" if partial else "unknown",
+            "write_state": write_state,
+            "saved_sections": list(saved_sections),
+            "failed_section": failed_section,
+            "message": message,
+        }
+
 
 def plugin_field_env_key(plugin_name: str, field_name: str) -> str:
     canonical = canonical_plugin_id((plugin_name or "").strip())
@@ -390,7 +423,7 @@ def apply_plugin_config_raw_toml(plugin_name: str, text: str) -> dict[str, Any]:
     if not raw:
         raise ValueError("TOML 内容为空")
     try:
-        doc = tomllib.loads(raw.encode("utf-8"))
+        doc = tomllib.loads(raw)
     except tomllib.TOMLDecodeError as exc:
         raise ValueError(f"TOML 解析失败: {exc}") from exc
     env_block = doc.get("env") if isinstance(doc.get("env"), dict) else doc
@@ -444,17 +477,38 @@ def apply_plugin_config_patch(
         raise ValueError(format_validation_error(e)) from e
     env_items = {plugin_field_env_key(plugin_name, k): env_value_to_str(_nested_get(validated, k)) for k in normalized}
     upsert_repo_settings_items(env_items)
+    runtime_status = "unknown"
     try:
         reload_plugin_config(module_name)
     except Exception as e:
+        runtime_status = "reload_failed"
         logger.warning("插件配置保存后重载失败，plugin [{}]：{}", plugin_name, e)
     try:
         from pallas.core.plugin_reload.metadata_index import reload_metadata_after_plugin_config_save
 
         reload_metadata_after_plugin_config_save(plugin_name)
     except Exception:
+        runtime_status = "reload_failed"
         logger.exception("Plugin configuration save could not reload the metadata index for plugin [{}]", plugin_name)
     canonical = canonical_plugin_id((plugin_name or "").strip())
     if canonical == "repeater" and {"learn_concurrency", "learn_queue_max_size"} & normalized.keys():
-        schedule_repeater_learn_reload()
-    return plugin_config_payload(plugin_name, current_values=validated)
+        try:
+            schedule_repeater_learn_reload()
+        except Exception:
+            runtime_status = "reload_failed"
+            logger.warning("插件配置保存后 repeater 学习任务重载失败，plugin [{}]", plugin_name)
+    try:
+        payload = plugin_config_payload(plugin_name, current_values=validated)
+        from .env_sections import common_config_application
+
+        payload["application"] = common_config_application(runtime_status)
+    except Exception:
+        logger.warning("插件配置保存后响应构造失败，plugin [{}]", plugin_name)
+        raise PluginConfigApplyError(
+            save_state="unknown",
+            write_state="written",
+            saved_sections=["plugin_config"],
+            failed_section="unknown",
+            message=_PLUGIN_CONFIG_RESPONSE_UNKNOWN_MESSAGE,
+        ) from None
+    return payload

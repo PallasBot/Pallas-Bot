@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from pydantic import ValidationError
 from pydantic_core import PydanticUndefined
 
 from pallas.console.webui.field_help import normalize_field_description
@@ -230,18 +231,28 @@ def _normalize_patch(patch: dict[str, Any]) -> dict[str, Any]:
 
 
 def apply_corpus_federation_patch(patch: dict[str, Any]) -> dict[str, Any]:
-    patch = _normalize_patch(patch)
+    from .env_sections import WebuiConfigInputError
+
+    try:
+        patch = _normalize_patch(patch)
+    except ValueError:
+        raise WebuiConfigInputError from None
     current = get_corpus_federation_webui_config().model_dump(mode="python")
     current_perf = get_corpus_reply_perf_config().model_dump(mode="python")
     allowed = set(_WEBUI_FIELD_NAMES)
     for k in patch:
         if k not in allowed:
-            raise ValueError(f"未知配置项: {k}")
+            raise WebuiConfigInputError
     merged = {**current, **current_perf, **patch}
-    validated = CorpusFederationWebuiConfig(**{
-        k: merged[k] for k in _PHASE1_FIELD_NAMES + _BACKFILL_FIELD_NAMES
-    }).model_dump(mode="python")
-    validated_perf = CorpusReplyPerfConfig(**{k: merged[k] for k in _REPLY_PERF_FIELD_NAMES}).model_dump(mode="python")
+    try:
+        validated = CorpusFederationWebuiConfig(**{
+            k: merged[k] for k in _PHASE1_FIELD_NAMES + _BACKFILL_FIELD_NAMES
+        }).model_dump(mode="python")
+        validated_perf = CorpusReplyPerfConfig(**{k: merged[k] for k in _REPLY_PERF_FIELD_NAMES}).model_dump(
+            mode="python"
+        )
+    except ValidationError:
+        raise WebuiConfigInputError from None
     items = {_FIELD_TO_ENV[k]: env_value_to_str(validated[k]) for k in patch if k in _FIELD_TO_ENV}
     items.update({_PERF_FIELD_TO_ENV[k]: env_value_to_str(validated_perf[k]) for k in patch if k in _PERF_FIELD_TO_ENV})
     upsert_repo_settings_items(items)

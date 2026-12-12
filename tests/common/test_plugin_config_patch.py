@@ -31,6 +31,10 @@ class NestedConfig(BaseModel):
     gacha_render_max: int = 30
 
 
+class RepeaterConfig(BaseModel):
+    learn_concurrency: int = 1
+
+
 def test_normalize_patch_null_list_uses_empty_list() -> None:
     field = SampleConfig.model_fields["tags"]
     assert normalize_patch_value(field, None) == []
@@ -118,7 +122,7 @@ def test_apply_nested_plugin_config_patch_rebuilds_nested(monkeypatch) -> None:
     monkeypatch.setattr(plugin_api, "plugin_config_model_by_name", _fake_model_by_name)
     monkeypatch.setattr(plugin_api, "read_current_plugin_config", _fake_read_current)
     monkeypatch.setattr(plugin_api, "upsert_repo_settings_items", _fake_upsert)
-    monkeypatch.setattr(plugin_api, "reload_plugin_config", lambda _m: False)
+    monkeypatch.setattr(plugin_api, "reload_plugin_config", lambda _m: True)
     monkeypatch.setattr(
         "pallas.core.plugin_reload.metadata_index.reload_metadata_after_plugin_config_save",
         lambda _n: None,
@@ -136,6 +140,150 @@ def test_apply_nested_plugin_config_patch_rebuilds_nested(monkeypatch) -> None:
     by_name = {f["name"]: f for f in payload["fields"]}
     assert by_name["skland.github_proxy_url"]["current"] == "http://new-proxy"
     assert by_name["gacha_render_max"]["current"] == 99
+    assert payload["application"] == {
+        "saved": True,
+        "runtime_status": "unknown",
+        "message": "配置已保存，但无法确认完整运行态已更新。",
+    }
+
+
+def test_apply_plugin_config_patch_reports_saved_reload_failure_without_details(monkeypatch) -> None:
+    from pallas.console.webui import plugin_api
+
+    def _fake_model_by_name(name):
+        return object(), "sample_plugin", NestedConfig
+
+    monkeypatch.setattr(plugin_api, "plugin_config_model_by_name", _fake_model_by_name)
+    monkeypatch.setattr(plugin_api, "read_current_plugin_config", lambda _module, _cls: NestedConfig())
+    monkeypatch.setattr(plugin_api, "upsert_repo_settings_items", lambda _items: None)
+    monkeypatch.setattr(
+        plugin_api,
+        "reload_plugin_config",
+        lambda _module: (_ for _ in ()).throw(RuntimeError("sensitive config value")),
+    )
+    monkeypatch.setattr(
+        "pallas.core.plugin_reload.metadata_index.reload_metadata_after_plugin_config_save",
+        lambda _name: None,
+    )
+
+    payload = plugin_api.apply_plugin_config_patch("sample_plugin", {"gacha_render_max": 99})
+
+    assert payload["application"] == {
+        "saved": True,
+        "runtime_status": "reload_failed",
+        "message": "配置已保存，但运行态热载失败，请检查服务日志。",
+    }
+    assert "sensitive config value" not in repr(payload["application"])
+
+
+def test_repeater_reload_failure_after_write_reports_saved_reload_failed(monkeypatch) -> None:
+    from pallas.console.webui import plugin_api
+
+    upserted: dict[str, str] = {}
+    monkeypatch.setattr(
+        plugin_api, "plugin_config_model_by_name", lambda _name: (None, "repeater.config", RepeaterConfig)
+    )
+    monkeypatch.setattr(plugin_api, "read_current_plugin_config", lambda _module, _cls: RepeaterConfig())
+    monkeypatch.setattr(plugin_api, "upsert_repo_settings_items", lambda items: upserted.update(items))
+    monkeypatch.setattr(plugin_api, "reload_plugin_config", lambda _module: True)
+    monkeypatch.setattr(
+        "pallas.core.plugin_reload.metadata_index.reload_metadata_after_plugin_config_save",
+        lambda _name: None,
+    )
+    monkeypatch.setattr(
+        plugin_api,
+        "schedule_repeater_learn_reload",
+        lambda: (_ for _ in ()).throw(RuntimeError("sensitive reload value")),
+    )
+    monkeypatch.setattr(
+        plugin_api,
+        "plugin_config_payload",
+        lambda name, **_kwargs: {"plugin": name, "fields": []},
+    )
+
+    payload = plugin_api.apply_plugin_config_patch("repeater", {"learn_concurrency": 4})
+
+    assert upserted == {"PALLAS_REPEATER_LEARN_CONCURRENCY": "4"}
+    assert payload["application"]["saved"] is True
+    assert payload["application"]["runtime_status"] == "reload_failed"
+    assert "sensitive reload value" not in repr(payload)
+
+
+def test_plugin_config_response_failure_reports_confirmed_write_safely(monkeypatch) -> None:
+    from pallas.console.webui import plugin_api
+    from pallas.console.webui.plugin_api import PluginConfigApplyError
+
+    monkeypatch.setattr(plugin_api, "plugin_config_model_by_name", lambda _name: (None, "sample_plugin", NestedConfig))
+    monkeypatch.setattr(plugin_api, "read_current_plugin_config", lambda _module, _cls: NestedConfig())
+    monkeypatch.setattr(plugin_api, "upsert_repo_settings_items", lambda _items: None)
+    monkeypatch.setattr(plugin_api, "reload_plugin_config", lambda _module: True)
+    monkeypatch.setattr(
+        "pallas.core.plugin_reload.metadata_index.reload_metadata_after_plugin_config_save",
+        lambda _name: None,
+    )
+    monkeypatch.setattr(
+        plugin_api,
+        "plugin_config_payload",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("sensitive response value")),
+    )
+
+    with pytest.raises(PluginConfigApplyError) as exc:
+        plugin_api.apply_plugin_config_patch("sample_plugin", {"gacha_render_max": 99})
+
+    assert exc.value.detail == {
+        "code": "PLUGIN_CONFIG_PARTIAL_SAVE",
+        "save_state": "unknown",
+        "write_state": "written",
+        "saved_sections": ["plugin_config"],
+        "failed_section": "unknown",
+        "message": "配置已写入，但响应构造失败，运行状态未知。请刷新配置核对。",
+    }
+    assert "sensitive response value" not in repr(exc.value.detail)
+
+
+def test_plugin_without_reload_hook_reports_unknown_not_restart_required(monkeypatch) -> None:
+    from pallas.console.webui import plugin_api
+
+    monkeypatch.setattr(plugin_api, "plugin_config_model_by_name", lambda _name: (None, "sample_plugin", NestedConfig))
+    monkeypatch.setattr(plugin_api, "read_current_plugin_config", lambda _module, _cls: NestedConfig())
+    monkeypatch.setattr(plugin_api, "upsert_repo_settings_items", lambda _items: None)
+    monkeypatch.setattr(plugin_api, "reload_plugin_config", lambda _module: False)
+    monkeypatch.setattr(
+        "pallas.core.plugin_reload.metadata_index.reload_metadata_after_plugin_config_save",
+        lambda _name: None,
+    )
+
+    payload = plugin_api.apply_plugin_config_patch("sample_plugin", {"gacha_render_max": 99})
+
+    assert payload["application"]["saved"] is True
+    assert payload["application"]["runtime_status"] == "unknown"
+
+
+def test_plugin_raw_toml_uses_the_same_application_result(monkeypatch) -> None:
+    from pallas.console.webui import plugin_api
+
+    class Config(BaseModel):
+        enabled: bool = False
+
+    monkeypatch.setattr(plugin_api, "plugin_config_model_by_name", lambda _name: (None, "fixture", Config))
+    seen: dict[str, object] = {}
+
+    def apply_patch(name, patch):
+        seen["name"] = name
+        seen["patch"] = patch
+        return {
+            "plugin": name,
+            "module": "fixture",
+            "fields": [],
+            "application": {"saved": True, "runtime_status": "unknown", "message": "fixed"},
+        }
+
+    monkeypatch.setattr(plugin_api, "apply_plugin_config_patch", apply_patch)
+
+    payload = plugin_api.apply_plugin_config_raw_toml("fixture", "[env]\nENABLED = true\n")
+
+    assert seen == {"name": "fixture", "patch": {"enabled": True}}
+    assert payload["application"]["saved"] is True
 
 
 def test_format_validation_error_includes_field() -> None:

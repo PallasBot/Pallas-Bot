@@ -501,6 +501,48 @@ class CommonConfigApplyData(PluginConfigData):
     application: ConfigApplicationData
 
 
+class PluginConfigApplyData(PluginConfigData):
+    application: ConfigApplicationData
+
+
+PluginConfigSection = Literal[
+    "plugin_config",
+    "command_start",
+    "message_scrub",
+    "ingress_fanout",
+    "ingress_dispatch",
+    "mail",
+    "control_plane",
+    "corpus_federation",
+]
+
+
+class PluginConfigApplyErrorDetail(BaseModel):
+    code: Literal["PLUGIN_CONFIG_PARTIAL_SAVE"]
+    save_state: Literal["partial", "unknown"]
+    write_state: Literal["partial", "written", "unknown"]
+    saved_sections: list[PluginConfigSection]
+    failed_section: PluginConfigSection | Literal["unknown"]
+    message: str
+
+
+class PluginConfigApplyErrorResponse(BaseModel):
+    ok: Literal[False] = False
+    error: str
+    detail: PluginConfigApplyErrorDetail
+
+
+class PluginConfigRawUnsupportedDetail(BaseModel):
+    code: Literal["PLUGIN_CONFIG_RAW_UNSUPPORTED"]
+    message: str
+
+
+class PluginConfigRawUnsupportedResponse(BaseModel):
+    ok: Literal[False] = False
+    error: str
+    detail: PluginConfigRawUnsupportedDetail
+
+
 class LlmOpsConfigData(BaseModel):
     model_config = ConfigDict(extra="allow")
 

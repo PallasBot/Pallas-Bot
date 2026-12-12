@@ -2,12 +2,61 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from nonebot import logger
 
 from .config import LlmConfig, get_llm_config
 from .task_metrics import cluster_llm_task_metrics_snapshot, llm_task_metrics_snapshot, today_key
+
+_LLM_CONFIG_SAVE_UNKNOWN_MESSAGE = "配置保存结果无法确认。请刷新配置核对后再操作。"
+_LLM_CONFIG_SAVE_WRITTEN_MESSAGE = "配置已写入，但运行状态尚未确认。请刷新核对。"
+_LLM_CONFIG_SAVE_PARTIAL_MESSAGE = "部分配置已写入，后续步骤失败。请刷新核对后再操作。"
+_LLM_CONFIG_SAVE_SUCCESS_MESSAGE = "配置已保存；运行状态尚未确认。"
+_LLM_CONFIG_SAVE_RELOAD_FAILED_MESSAGE = "配置已保存，但后续运行时刷新失败。请刷新核对。"
+
+
+class LlmConfigSaveError(RuntimeError):
+    def __init__(
+        self,
+        *,
+        write_state: Literal["written", "partial", "unknown"],
+        saved_steps: list[str],
+        failed_step: str,
+    ) -> None:
+        save_state = "partial" if write_state == "partial" else "unknown"
+        if write_state == "partial":
+            message = _LLM_CONFIG_SAVE_PARTIAL_MESSAGE
+        elif write_state == "written":
+            message = _LLM_CONFIG_SAVE_WRITTEN_MESSAGE
+        else:
+            message = _LLM_CONFIG_SAVE_UNKNOWN_MESSAGE
+        super().__init__(message)
+        self.detail = {
+            "code": "LLM_CONFIG_SAVE_UNCONFIRMED",
+            "save_state": save_state,
+            "write_state": write_state,
+            "saved_steps": list(saved_steps),
+            "failed_step": failed_step,
+            "message": message,
+        }
+
+
+def _saved_config_payload(
+    payload: dict[str, Any],
+    *,
+    runtime_status: Literal["unknown", "reload_failed"] = "unknown",
+) -> dict[str, Any]:
+    payload["application"] = {
+        "saved": True,
+        "runtime_status": runtime_status,
+        "message": (
+            _LLM_CONFIG_SAVE_RELOAD_FAILED_MESSAGE
+            if runtime_status == "reload_failed"
+            else _LLM_CONFIG_SAVE_SUCCESS_MESSAGE
+        ),
+    }
+    return payload
 
 
 def load_llm_daily_stats_range(*, start_day: str, end_day: str) -> tuple[list[dict[str, Any]], str, str]:
@@ -701,12 +750,37 @@ async def save_local_routing_config(
     from pallas.product.llm.local_routing_store import save_local_routing_document
     from pallas.product.llm.ollama_admin import set_runtime_model_name
 
-    payload = save_local_routing_document(document if isinstance(document, dict) else {})
+    try:
+        payload = save_local_routing_document(document if isinstance(document, dict) else {})
+    except LlmConfigSaveError:
+        raise
+    except ValueError:
+        raise
+    except Exception:
+        raise LlmConfigSaveError(
+            write_state="unknown",
+            saved_steps=[],
+            failed_step="local_routing_write",
+        ) from None
     model = str(payload.get("llm_model") or "").strip()
     if model:
-        set_runtime_model_name(model)
-    logger.info("LLM local routing configuration was saved to path [{}]", payload.get("env_file"))
-    return payload
+        try:
+            set_runtime_model_name(model)
+        except Exception:
+            raise LlmConfigSaveError(
+                write_state="partial",
+                saved_steps=["local_routing"],
+                failed_step="runtime_model",
+            ) from None
+    try:
+        logger.info("LLM local routing configuration was saved to path [{}]", payload.get("env_file"))
+        return _saved_config_payload(payload)
+    except Exception:
+        raise LlmConfigSaveError(
+            write_state="written",
+            saved_steps=["local_routing"],
+            failed_step="local_routing_store_response",
+        ) from None
 
 
 async def fetch_providers_config(*, cfg: LlmConfig | None = None, timeout_sec: float = 15.0) -> dict[str, Any]:
@@ -727,10 +801,28 @@ async def save_providers_config(
     from pallas.product.llm.providers_store import save_providers_document
     from pallas.product.llm.task_routing import clear_task_route_cache
 
-    payload = save_providers_document(document)
-    clear_llm_config_cache()
-    clear_task_route_cache()
-    return payload
+    try:
+        payload = save_providers_document(document)
+    except LlmConfigSaveError:
+        raise
+    except ValueError:
+        raise
+    except Exception:
+        raise LlmConfigSaveError(
+            write_state="unknown",
+            saved_steps=[],
+            failed_step="providers_write",
+        ) from None
+    try:
+        clear_llm_config_cache()
+        clear_task_route_cache()
+    except Exception:
+        raise LlmConfigSaveError(
+            write_state="written",
+            saved_steps=["providers"],
+            failed_step="provider_cache_refresh",
+        ) from None
+    return _saved_config_payload(payload)
 
 
 async def upsert_provider_config(
@@ -744,10 +836,28 @@ async def upsert_provider_config(
     from pallas.product.llm.providers_store import upsert_provider_row
     from pallas.product.llm.task_routing import clear_task_route_cache
 
-    payload = upsert_provider_row(provider)
-    clear_llm_config_cache()
-    clear_task_route_cache()
-    return payload
+    try:
+        payload = upsert_provider_row(provider)
+    except LlmConfigSaveError:
+        raise
+    except ValueError:
+        raise
+    except Exception:
+        raise LlmConfigSaveError(
+            write_state="unknown",
+            saved_steps=[],
+            failed_step="providers_write",
+        ) from None
+    try:
+        clear_llm_config_cache()
+        clear_task_route_cache()
+    except Exception:
+        raise LlmConfigSaveError(
+            write_state="written",
+            saved_steps=["providers"],
+            failed_step="provider_cache_refresh",
+        ) from None
+    return _saved_config_payload(payload)
 
 
 async def rename_provider_config(
@@ -765,16 +875,50 @@ async def rename_provider_config(
     from pallas.product.llm.task_routing import clear_task_route_cache
 
     old = str(old_id or "").strip()
-    payload = rename_provider_row(old, new_id)
+    try:
+        payload = rename_provider_row(old, new_id)
+    except LlmConfigSaveError:
+        raise
+    except ValueError:
+        raise
+    except Exception:
+        raise LlmConfigSaveError(
+            write_state="unknown",
+            saved_steps=[],
+            failed_step="providers_write",
+        ) from None
     # 主配置 Embedding 走名册时存的是提供方 ID（LLM_EMBEDDING_PROVIDER_ID），一并改过去
-    embedding_pid = str(repo_env_raw_value("LLM_EMBEDDING_PROVIDER_ID") or "").strip()
-    if embedding_pid == old:
-        from pallas.console.webui.env_sections import apply_webui_env_section_patch
+    saved_steps = ["providers"]
+    runtime_status: Literal["unknown", "reload_failed"] = "unknown"
+    try:
+        embedding_pid = str(repo_env_raw_value("LLM_EMBEDDING_PROVIDER_ID") or "").strip()
+        if embedding_pid == old:
+            from pallas.console.webui.env_sections import apply_webui_env_section_patch
 
-        apply_webui_env_section_patch("llm", {"llm_embedding_provider_id": str(new_id or "").strip()})
-    clear_llm_config_cache()
-    clear_task_route_cache()
-    return payload
+            embedding_result = apply_webui_env_section_patch(
+                "llm",
+                {"llm_embedding_provider_id": str(new_id or "").strip()},
+            )
+            saved_steps.append("embedding_provider")
+            application = embedding_result.get("application") if isinstance(embedding_result, dict) else None
+            if isinstance(application, dict) and application.get("runtime_status") == "reload_failed":
+                runtime_status = "reload_failed"
+    except Exception:
+        raise LlmConfigSaveError(
+            write_state="partial",
+            saved_steps=saved_steps,
+            failed_step="embedding_provider",
+        ) from None
+    try:
+        clear_llm_config_cache()
+        clear_task_route_cache()
+    except Exception:
+        raise LlmConfigSaveError(
+            write_state="written",
+            saved_steps=saved_steps,
+            failed_step="provider_cache_refresh",
+        ) from None
+    return _saved_config_payload(payload, runtime_status=runtime_status)
 
 
 def _resolve_local_ollama_base_url(base_url: str = "", *, cfg: LlmConfig | None = None) -> str:

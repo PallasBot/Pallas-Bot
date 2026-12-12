@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from pydantic import ValidationError
 from pydantic_core import PydanticUndefined
 
 from pallas.console.webui.field_help import field_help, normalize_field_description
@@ -228,10 +229,12 @@ def _coerce_int(value: Any, *, field_name: str, min_v: int) -> int:
 
 
 def apply_control_plane_patch(patch: dict[str, Any]) -> dict[str, Any]:
+    from .env_sections import WebuiConfigInputError
+
     allowed = set(_FIELD_ORDER)
     for k in patch:
         if k not in allowed:
-            raise ValueError(f"未知配置项: {k}")
+            raise WebuiConfigInputError
     cfg = get_control_plane_webui_config()
     merged = cfg.model_dump(mode="python")
     merged["enabled"] = _enabled_raw()
@@ -239,40 +242,52 @@ def apply_control_plane_patch(patch: dict[str, Any]) -> dict[str, Any]:
     if "enabled" in patch:
         en = str(patch["enabled"]).strip().lower()
         if en not in _TRI_CHOICES:
-            raise ValueError("enabled 须为 auto、true 或 false")
+            raise WebuiConfigInputError
         merged["enabled"] = en
     if "federate_ingress_enabled" in patch:
         ing = str(patch["federate_ingress_enabled"]).strip().lower()
         if ing not in _TRI_CHOICES:
-            raise ValueError("federate_ingress_enabled 须为 auto、true 或 false")
+            raise WebuiConfigInputError
         merged["federate_ingress_enabled"] = ing
     if "ingress_bypass_unified" in patch:
-        merged["ingress_bypass_unified"] = _coerce_bool(
-            patch["ingress_bypass_unified"],
-            field_name="ingress_bypass_unified",
-        )
+        try:
+            merged["ingress_bypass_unified"] = _coerce_bool(
+                patch["ingress_bypass_unified"],
+                field_name="ingress_bypass_unified",
+            )
+        except ValueError:
+            raise WebuiConfigInputError from None
     if "prefer_local_owner" in patch:
-        merged["prefer_local_owner"] = _coerce_bool(
-            patch["prefer_local_owner"],
-            field_name="prefer_local_owner",
-        )
+        try:
+            merged["prefer_local_owner"] = _coerce_bool(
+                patch["prefer_local_owner"],
+                field_name="prefer_local_owner",
+            )
+        except ValueError:
+            raise WebuiConfigInputError from None
     if "claim_ttl_sec" in patch:
-        merged["claim_ttl_sec"] = _coerce_int(patch["claim_ttl_sec"], field_name="claim_ttl_sec", min_v=60)
+        try:
+            merged["claim_ttl_sec"] = _coerce_int(patch["claim_ttl_sec"], field_name="claim_ttl_sec", min_v=60)
+        except ValueError:
+            raise WebuiConfigInputError from None
 
     enabled_bool = parse_tristate(str(merged["enabled"]), default=True) is not False
-    validated = ControlPlaneWebuiConfig(
-        enabled=enabled_bool,
-        bootstrap_url=str(merged.get("bootstrap_url") or ""),
-        instance_secret=str(merged.get("instance_secret") or ""),
-        federate_id=str(merged.get("federate_id") or ""),
-        deployment_name=str(merged.get("deployment_name") or "").strip(),
-        federate_ingress_enabled=str(merged.get("federate_ingress_enabled") or "auto"),
-        ingress_bypass_unified=bool(merged.get("ingress_bypass_unified")),
-        prefer_local_owner=bool(merged.get("prefer_local_owner")),
-        federate_redis_prefix=str(merged.get("federate_redis_prefix") or ""),
-        coord_redis_url=str(merged.get("coord_redis_url") or ""),
-        claim_ttl_sec=int(merged.get("claim_ttl_sec") or 86400),
-    ).model_dump(mode="python")
+    try:
+        validated = ControlPlaneWebuiConfig(
+            enabled=enabled_bool,
+            bootstrap_url=str(merged.get("bootstrap_url") or ""),
+            instance_secret=str(merged.get("instance_secret") or ""),
+            federate_id=str(merged.get("federate_id") or ""),
+            deployment_name=str(merged.get("deployment_name") or "").strip(),
+            federate_ingress_enabled=str(merged.get("federate_ingress_enabled") or "auto"),
+            ingress_bypass_unified=bool(merged.get("ingress_bypass_unified")),
+            prefer_local_owner=bool(merged.get("prefer_local_owner")),
+            federate_redis_prefix=str(merged.get("federate_redis_prefix") or ""),
+            coord_redis_url=str(merged.get("coord_redis_url") or ""),
+            claim_ttl_sec=int(merged.get("claim_ttl_sec") or 86400),
+        ).model_dump(mode="python")
+    except ValidationError:
+        raise WebuiConfigInputError from None
 
     items: dict[str, str] = {}
     if "enabled" in patch:

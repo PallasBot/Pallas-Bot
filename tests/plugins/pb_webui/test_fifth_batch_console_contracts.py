@@ -179,6 +179,50 @@ def test_fifth_batch_selected_openapi_responses_are_concrete() -> None:
     ):
         data = _response_data_schema(spec, path, "put")
         assert "application" in data["properties"]
+
+    plugin_config_path = "/pallas/api/plugins/{plugin_name}/config"
+    plugin_config_get = _response_data_schema(spec, plugin_config_path, "get")
+    plugin_config_put = _response_data_schema(spec, plugin_config_path, "put")
+    assert "application" not in plugin_config_get["properties"]
+    application = _resolve_schema(spec, plugin_config_put["properties"]["application"])
+    assert application["properties"]["saved"]["const"] is True
+    assert set(application["properties"]["runtime_status"]["enum"]) == {
+        "applied",
+        "restart_required",
+        "reload_failed",
+        "unknown",
+    }
+    operation = spec["paths"][plugin_config_path]["put"]
+    error = _resolve_schema(
+        spec,
+        operation["responses"]["500"]["content"]["application/json"]["schema"],
+    )
+    detail = _resolve_schema(spec, error["properties"]["detail"])
+    assert set(detail["properties"]) == {
+        "code",
+        "save_state",
+        "write_state",
+        "saved_sections",
+        "failed_section",
+        "message",
+    }
+    assert detail["properties"]["code"]["const"] == "PLUGIN_CONFIG_PARTIAL_SAVE"
+    assert set(detail["properties"]["save_state"]["enum"]) == {"partial", "unknown"}
+    assert set(detail["properties"]["write_state"]["enum"]) == {"partial", "written", "unknown"}
+    assert "plugin_config" in _resolve_schema(
+        spec,
+        detail["properties"]["saved_sections"]["items"],
+    )["enum"]
+
+    raw_config_path = f"{plugin_config_path}/raw"
+    for method in ("get", "put"):
+        unsupported = _resolve_schema(
+            spec,
+            spec["paths"][raw_config_path][method]["responses"]["501"]["content"]["application/json"]["schema"],
+        )
+        unsupported_detail = _resolve_schema(spec, unsupported["properties"]["detail"])
+        assert unsupported_detail["properties"]["code"]["const"] == "PLUGIN_CONFIG_RAW_UNSUPPORTED"
+        assert set(unsupported_detail["properties"]) == {"code", "message"}
     assert "/pallas/api/plugins" in paths
 
 
@@ -367,7 +411,7 @@ def test_actual_route_json_preserves_open_config_values_and_absence(monkeypatch)
     monkeypatch.setattr(plugins_console_api, "check_pallas_write_token", lambda *_a, **_kw: None)
     monkeypatch.setattr(
         "pallas.console.webui.plugin_api.apply_plugin_config_raw_toml",
-        lambda *_a, **_kw: minimal_config,
+        lambda *_a, **_kw: {**minimal_config, "application": apply_config["application"]},
     )
     old_config_data = {
         **minimal_config,
@@ -391,7 +435,7 @@ def test_actual_route_json_preserves_open_config_values_and_absence(monkeypatch)
     assert plugin_raw_response.json() == {
         "ok": True,
         "error": None,
-        "data": old_config_data,
+        "data": {**old_config_data, "application": apply_config["application"]},
     }
     monkeypatch.setattr(
         "pallas.console.webui.env_sections.apply_webui_env_section_raw_toml",

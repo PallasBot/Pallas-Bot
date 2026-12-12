@@ -14,10 +14,19 @@ from packages.pb_webui.console_openapi_models import (
     PluginCatalogRow as _PluginCatalogRow,
 )
 from packages.pb_webui.console_openapi_models import (
+    PluginConfigApplyData as _PluginConfigApplyData,
+)
+from packages.pb_webui.console_openapi_models import (
+    PluginConfigApplyErrorResponse as _PluginConfigApplyErrorResponse,
+)
+from packages.pb_webui.console_openapi_models import (
     PluginConfigData as _PluginConfigData,
 )
 from packages.pb_webui.console_openapi_models import (
     PluginConfigRawData as _PluginConfigRawData,
+)
+from packages.pb_webui.console_openapi_models import (
+    PluginConfigRawUnsupportedResponse as _PluginConfigRawUnsupportedResponse,
 )
 from packages.pb_webui.console_openapi_models import (
     PluginGovernanceData as _PluginGovernanceData,
@@ -29,13 +38,28 @@ from packages.pb_webui.console_openapi_models import (
     _ApiOkResponse,
 )
 from packages.pb_webui.console_openapi_models import plugin_config_response as _plugin_config_response
-from pallas.console.webui import apply_plugin_config_patch, plugin_config_payload
+from pallas.console.webui import PluginConfigApplyError, apply_plugin_config_patch, plugin_config_payload
 
 from .config import Config
 from .console_read_cache import cached_read, drop_read_cache
 from .extended_common import (
     check_pallas_write_token,
 )
+
+_PLUGIN_CONFIG_RAW_UNSUPPORTED_MESSAGE = "pb_core 暂不支持 Raw TOML 配置，请使用表单配置。"
+
+
+def _ensure_plugin_raw_config_supported(plugin_name: str) -> None:
+    from pallas.core.platform.plugin_runtime.plugin_identity import canonical_plugin_id
+
+    if canonical_plugin_id((plugin_name or "").strip()) == "pb_core":
+        raise HTTPException(
+            status_code=501,
+            detail={
+                "code": "PLUGIN_CONFIG_RAW_UNSUPPORTED",
+                "message": _PLUGIN_CONFIG_RAW_UNSUPPORTED_MESSAGE,
+            },
+        )
 
 
 def _metadata_to_dict(meta: object | None) -> dict[str, Any] | None:
@@ -1414,10 +1438,12 @@ def register_plugins_console_router(
         f"{x}/plugins/{{plugin_name}}/config/raw",
         include_in_schema=True,
         response_model=_ApiOkResponse[_PluginConfigRawData],
+        responses={501: {"model": _PluginConfigRawUnsupportedResponse}},
     )
     async def _plugin_config_raw_get(plugin_name: str) -> dict[str, Any]:
         from pallas.console.webui.plugin_api import plugin_config_raw_toml
 
+        _ensure_plugin_raw_config_supported(plugin_name)
         try:
             text = plugin_config_raw_toml(plugin_name)
         except ValueError as e:
@@ -1428,7 +1454,10 @@ def register_plugins_console_router(
         f"{x}/plugins/{{plugin_name}}/config/raw",
         include_in_schema=True,
         response_model=None,
-        responses={200: {"model": _ApiOkResponse[_PluginConfigData]}},
+        responses={
+            200: {"model": _ApiOkResponse[_PluginConfigApplyData]},
+            501: {"model": _PluginConfigRawUnsupportedResponse},
+        },
     )
     async def _plugin_config_raw_put(
         plugin_name: str,
@@ -1439,6 +1468,7 @@ def register_plugins_console_router(
         from pallas.console.webui.plugin_api import apply_plugin_config_raw_toml
 
         check_pallas_write_token(plugin_config, x_pallas_token=x_pallas_token, token=token)
+        _ensure_plugin_raw_config_supported(plugin_name)
         try:
             data = apply_plugin_config_raw_toml(plugin_name, str(body.toml or ""))
         except ValueError as e:
@@ -1448,7 +1478,8 @@ def register_plugins_console_router(
     @router.put(
         f"{x}/plugins/{{plugin_name}}/config",
         include_in_schema=True,
-        response_model=_ApiOkResponse[_PluginConfigData],
+        response_model=_ApiOkResponse[_PluginConfigApplyData],
+        responses={500: {"model": _PluginConfigApplyErrorResponse}},
     )
     async def _plugin_config_put(
         plugin_name: str,
@@ -1459,6 +1490,8 @@ def register_plugins_console_router(
         check_pallas_write_token(plugin_config, x_pallas_token=x_pallas_token, token=token)
         try:
             data = apply_plugin_config_patch(plugin_name, dict(body.values or {}))
+        except PluginConfigApplyError as e:
+            raise HTTPException(status_code=500, detail=e.detail) from None
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
         except Exception as e:  # noqa: BLE001

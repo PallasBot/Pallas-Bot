@@ -579,6 +579,71 @@ def test_rename_provider_row_updates_row_and_routing_references(tmp_path: Path, 
         rename_provider_row("deepseek", "ak")
 
 
+@pytest.mark.parametrize("operation", ["save", "upsert", "rename"])
+def test_provider_id_limit_is_64_and_checked_before_writes(operation: str, tmp_path: Path, monkeypatch) -> None:
+    from pallas.product.llm.providers_store import (
+        rename_provider_row,
+        upsert_provider_row,
+    )
+    from pallas.product.llm.providers_store import save_providers_document as save_document
+
+    store = tmp_path / "llm_providers.json"
+    monkeypatch.setattr("pallas.product.llm.providers_store.providers_store_path", lambda: store)
+    monkeypatch.setattr("pallas.product.llm.providers_store._read_ai_providers_toml", lambda: None)
+    clear_providers_store_cache()
+    long_id = "x" * 65
+
+    if operation == "rename":
+        save_document({"providers": [{"id": "old"}]})
+        original = store.read_bytes()
+
+    if operation == "save":
+        with pytest.raises(ValueError, match="64 characters"):
+            save_document({"providers": [{"id": long_id}]})
+    elif operation == "upsert":
+        with pytest.raises(ValueError, match="64 characters"):
+            upsert_provider_row({"id": long_id})
+    else:
+        with pytest.raises(ValueError, match="64 characters"):
+            rename_provider_row("old", long_id)
+
+    if operation == "rename":
+        assert store.read_bytes() == original
+    else:
+        assert not store.exists()
+
+
+def test_legacy_provider_id_can_be_renamed_to_valid_length(tmp_path: Path, monkeypatch) -> None:
+    from pallas.product.llm.providers_store import rename_provider_row
+    from pallas.product.llm.providers_store import save_providers_document as save_document
+
+    store = tmp_path / "llm_providers.json"
+    old_id = "x" * 65
+    monkeypatch.setattr("pallas.product.llm.providers_store.providers_store_path", lambda: store)
+    monkeypatch.setattr("pallas.product.llm.providers_store._read_ai_providers_toml", lambda: None)
+    store.write_text(
+        json.dumps({
+            "providers": [{"id": old_id}, {"id": "other", "default_model": "old-model"}],
+            "routing": {"tasks": {"llm_chat": old_id}},
+        }),
+        encoding="utf-8",
+    )
+    clear_providers_store_cache()
+
+    saved = save_document({
+        "providers": [{"id": old_id}, {"id": "other", "default_model": "new-model"}],
+        "routing": {"tasks": {"llm_chat": old_id}},
+    })
+    assert [row["id"] for row in saved["providers"]] == [old_id, "other"]
+    assert saved["providers"][1]["default_model"] == "new-model"
+    assert saved["routing"]["tasks"]["llm_chat"] == old_id
+
+    renamed = rename_provider_row(old_id, "valid")
+
+    assert renamed["providers"][0]["id"] == "valid"
+    assert json.loads(store.read_text(encoding="utf-8"))["providers"][0]["id"] == "valid"
+
+
 async def test_rename_provider_config_updates_embedding_provider_id(tmp_path: Path, monkeypatch) -> None:
     from pallas.product.llm.model_admin import rename_provider_config
 

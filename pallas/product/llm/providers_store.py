@@ -47,6 +47,36 @@ def clear_providers_store_cache() -> None:
         _DOC_CACHE_REV = None
 
 
+def _save_provider_document(doc: dict[str, Any], message: str, *values: str) -> dict[str, Any]:
+    global _DOC_CACHE, _DOC_CACHE_REV
+    path = providers_store_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        path.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    except Exception:
+        from .model_admin import LlmConfigSaveError
+
+        raise LlmConfigSaveError(
+            write_state="unknown",
+            saved_steps=[],
+            failed_step="providers_write",
+        ) from None
+    try:
+        with _LOCK:
+            _DOC_CACHE = json.loads(json.dumps(doc))
+            _DOC_CACHE_REV = providers_store_disk_revision()
+        logger.info(message, *values, path)
+        return export_providers_for_api(doc=doc)
+    except Exception:
+        from .model_admin import LlmConfigSaveError
+
+        raise LlmConfigSaveError(
+            write_state="written",
+            saved_steps=["providers"],
+            failed_step="providers_store_response",
+        ) from None
+
+
 def _empty_document() -> dict[str, Any]:
     return {
         "providers": [],
@@ -597,32 +627,35 @@ def load_providers_document(*, refresh: bool = False) -> dict[str, Any]:
 
 
 def save_providers_document(document: dict[str, Any]) -> dict[str, Any]:
-    global _DOC_CACHE, _DOC_CACHE_REV
+    raw_document = document if isinstance(document, dict) else {}
     existing = load_providers_document(refresh=True)
-    normalized = _normalize_document(document if isinstance(document, dict) else {}, existing=existing)
-    path = providers_store_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(normalized, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    with _LOCK:
-        _DOC_CACHE = json.loads(json.dumps(normalized))
-        _DOC_CACHE_REV = providers_store_disk_revision()
-    logger.info("LLM providers were saved to file [{}]", path)
-    return export_providers_for_api(doc=normalized)
+    existing_ids = {
+        str(row.get("id") or "").strip()
+        for row in existing.get("providers") or []
+        if isinstance(row, dict) and str(row.get("id") or "").strip()
+    }
+    for row in raw_document.get("providers") or []:
+        pid = str(row.get("id") or "").strip() if isinstance(row, dict) else ""
+        if len(pid) > 64 and pid not in existing_ids:
+            raise ValueError("provider id must not exceed 64 characters")
+    normalized = _normalize_document(raw_document, existing=existing)
+    return _save_provider_document(normalized, "LLM providers were saved to file [{}]")
 
 
 def upsert_provider_row(provider: dict[str, Any]) -> dict[str, Any]:
     """只更新单个提供方；其余行原样保留（避免整表 PUT 误擦其他密钥）。"""
-    global _DOC_CACHE, _DOC_CACHE_REV
     if not isinstance(provider, dict):
         raise ValueError("provider must be an object")
+    pid = str(provider.get("id") or "").strip()
+    if not pid:
+        raise ValueError("provider id is required")
     existing = load_providers_document(refresh=True)
     existing_rows = [row for row in (existing.get("providers") or []) if isinstance(row, dict)]
     existing_by_id = {
         str(row.get("id") or "").strip(): row for row in existing_rows if str(row.get("id") or "").strip()
     }
-    pid = str(provider.get("id") or "").strip()
-    if not pid:
-        raise ValueError("provider id is required")
+    if len(pid) > 64 and pid not in existing_by_id:
+        raise ValueError("provider id must not exceed 64 characters")
     normalized = _normalize_provider_row(provider, existing_by_id.get(pid))
     if normalized is None:
         raise ValueError("invalid provider")
@@ -652,14 +685,7 @@ def upsert_provider_row(provider: dict[str, Any]) -> dict[str, Any]:
             "cost_currency": str(routing.get("cost_currency") or ""),
         },
     }
-    path = providers_store_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    with _LOCK:
-        _DOC_CACHE = json.loads(json.dumps(doc))
-        _DOC_CACHE_REV = providers_store_disk_revision()
-    logger.info("LLM provider [{}] was upserted in file [{}]", pid, path)
-    return export_providers_for_api(doc=doc)
+    return _save_provider_document(doc, "LLM provider [{}] was upserted in file [{}]", pid)
 
 
 def rename_provider_row(old_id: str, new_id: str) -> dict[str, Any]:
@@ -667,11 +693,12 @@ def rename_provider_row(old_id: str, new_id: str) -> dict[str, Any]:
 
     其余行与密钥原样保留；model 名（task_models / *_backup_models）不涉及提供方 ID，不动。
     """
-    global _DOC_CACHE, _DOC_CACHE_REV
     old = str(old_id or "").strip()
     new = str(new_id or "").strip()
     if not old or not new:
         raise ValueError("provider id is required")
+    if len(new) > 64:
+        raise ValueError("provider id must not exceed 64 characters")
     existing = load_providers_document(refresh=True)
     rows = [row for row in (existing.get("providers") or []) if isinstance(row, dict)]
     index_by_id = {str(row.get("id") or "").strip(): i for i, row in enumerate(rows)}
@@ -708,14 +735,7 @@ def rename_provider_row(old_id: str, new_id: str) -> dict[str, Any]:
             "cost_currency": str(routing.get("cost_currency") or ""),
         },
     }
-    path = providers_store_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    with _LOCK:
-        _DOC_CACHE = json.loads(json.dumps(doc))
-        _DOC_CACHE_REV = providers_store_disk_revision()
-    logger.info("LLM provider [{}] was renamed to [{}] in file [{}]", old, new, path)
-    return export_providers_for_api(doc=doc)
+    return _save_provider_document(doc, "LLM provider [{}] was renamed to [{}] in file [{}]", old, new)
 
 
 def export_providers_for_api(*, doc: dict[str, Any] | None = None) -> dict[str, Any]:

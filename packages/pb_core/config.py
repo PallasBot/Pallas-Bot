@@ -191,23 +191,74 @@ def apply_pb_core_patch(patch: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("patch 为空")
     buckets = _split_patch(patch)
     merged_values: dict[str, Any] = {}
-    last_payload: dict[str, Any] | None = None
-    for section_id, subpatch in buckets.items():
-        if section_id == "control_plane":
-            from pallas.console.webui.control_plane_section import apply_control_plane_patch
+    completed_sections: list[str] = []
+    runtime_statuses: list[str] = []
+    for index, (section_id, subpatch) in enumerate(buckets.items()):
+        section_returned = False
+        try:
+            if section_id == "control_plane":
+                from pallas.console.webui.control_plane_section import apply_control_plane_patch
 
-            last_payload = apply_control_plane_patch(subpatch)
-        elif section_id == "corpus_federation":
-            from pallas.console.webui.corpus_federation_section import apply_corpus_federation_patch
+                last_payload = apply_control_plane_patch(subpatch)
+            elif section_id == "corpus_federation":
+                from pallas.console.webui.corpus_federation_section import apply_corpus_federation_patch
 
-            last_payload = apply_corpus_federation_patch(subpatch)
+                last_payload = apply_corpus_federation_patch(subpatch)
+            else:
+                from pallas.console.webui.env_sections import apply_webui_env_section_patch
+
+                last_payload = apply_webui_env_section_patch(section_id, subpatch)
+            section_returned = True
+            completed_sections.append(section_id)
+            runtime_statuses.append(
+                str((last_payload.get("application") or {}).get("runtime_status") or "unknown"),
+            )
+            for row in last_payload.get("fields") or []:
+                merged_values[str(row["name"])] = row.get("current")
+        except Exception as exc:
+            from pallas.console.webui.env_sections import WebuiConfigInputError
+
+            if not completed_sections and not section_returned and isinstance(exc, WebuiConfigInputError):
+                raise
+            from pallas.console.webui.plugin_api import PluginConfigApplyError
+
+            if section_returned and index == len(buckets) - 1:
+                save_state, write_state = "unknown", "written"
+            elif completed_sections:
+                save_state, write_state = "partial", "partial"
+            else:
+                save_state, write_state = "unknown", "unknown"
+            raise PluginConfigApplyError(
+                save_state=save_state,
+                write_state=write_state,
+                saved_sections=completed_sections,
+                failed_section=section_id,
+            ) from None
+    try:
+        data = pb_core_webui_payload(current_values=merged_values)
+        from pallas.console.webui.env_sections import common_config_application
+
+        if "reload_failed" in runtime_statuses:
+            runtime_status = "reload_failed"
+        elif "unknown" in runtime_statuses:
+            runtime_status = "unknown"
+        elif "restart_required" in runtime_statuses:
+            runtime_status = "restart_required"
+        elif runtime_statuses and all(status == "applied" for status in runtime_statuses):
+            runtime_status = "applied"
         else:
-            from pallas.console.webui.env_sections import apply_webui_env_section_patch
+            runtime_status = "unknown"
+        data["application"] = common_config_application(runtime_status)
+    except Exception:
+        from pallas.console.webui.plugin_api import PluginConfigApplyError
 
-            last_payload = apply_webui_env_section_patch(section_id, subpatch)
-        for row in last_payload.get("fields") or []:
-            merged_values[str(row["name"])] = row.get("current")
-    return pb_core_webui_payload(current_values=merged_values)
+        raise PluginConfigApplyError(
+            save_state="unknown",
+            write_state="written",
+            saved_sections=completed_sections,
+            failed_section="unknown",
+        ) from None
+    return data
 
 
 def get_pb_core_config() -> Config:

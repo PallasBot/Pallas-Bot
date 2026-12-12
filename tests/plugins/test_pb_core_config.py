@@ -2,7 +2,6 @@ import asyncio
 from threading import Event
 
 import pytest
-from pydantic import ValidationError
 
 from pallas.console.webui import plugin_config_payload
 from pallas.console.webui.env_sections import get_webui_env_section, list_webui_env_sections
@@ -58,6 +57,11 @@ def test_pb_core_gate_queue_warn_save_uses_real_webui_chain(tmp_path, monkeypatc
         assert saved["env"]["PALLAS_GATE_QUEUE_WARN_MS"] == "1750.0"
         assert fast_path.gate_queue_warn_ms() == 1750.0
         assert payload["plugin"] == "pb_core"
+        assert payload["application"] == {
+            "saved": True,
+            "runtime_status": "applied",
+            "message": "配置已保存，运行态已更新。",
+        }
     finally:
         fast_path.set_gate_queue_warn_ms(previous_threshold)
         dispatch_runtime_config.clear_ingress_dispatch_runtime_config_cache()
@@ -120,6 +124,7 @@ async def test_webui_save_wins_against_slow_stale_gate_refresh(tmp_path, monkeyp
 
 
 def test_pb_core_gate_queue_warn_rejects_non_finite_value(tmp_path, monkeypatch):
+    from pallas.console.webui.env_sections import WebuiConfigInputError
     from pallas.console.webui.plugin_api import apply_plugin_config_patch
     from pallas.core.foundation.config import repo_settings, webui_export_toml
     from pallas.core.platform.ingress import dispatch_runtime_config
@@ -131,12 +136,68 @@ def test_pb_core_gate_queue_warn_rejects_non_finite_value(tmp_path, monkeypatch)
     repo_settings.clear_merged_repo_settings_cache()
     dispatch_runtime_config.clear_ingress_dispatch_runtime_config_cache()
     try:
-        with pytest.raises(ValidationError):
+        with pytest.raises(WebuiConfigInputError):
             apply_plugin_config_patch("pb_core", {"gate_queue_warn_ms": float("inf")})
         assert not webui_path.exists()
     finally:
         dispatch_runtime_config.clear_ingress_dispatch_runtime_config_cache()
         repo_settings.clear_merged_repo_settings_cache()
+
+
+def test_pb_core_aggregates_section_status_without_overclaiming(monkeypatch):
+    from packages.pb_core import config as pb_core_config
+    from pallas.console.webui import env_sections
+
+    def apply_section(section_id, patch):
+        status = "restart_required" if section_id == "command_start" else "unknown"
+        field_name = next(iter(patch))
+        return {
+            "fields": [{"name": field_name, "current": patch[field_name]}],
+            "application": {"saved": True, "runtime_status": status, "message": ""},
+        }
+
+    monkeypatch.setattr(env_sections, "apply_webui_env_section_patch", apply_section)
+    monkeypatch.setattr(
+        pb_core_config,
+        "pb_core_webui_payload",
+        lambda **_kwargs: {"plugin": "pb_core", "module": "packages.pb_core", "fields": [], "field_groups": []},
+    )
+
+    payload = pb_core_config.apply_pb_core_patch({
+        "command_start": ["!"],
+        "smtp_user": "mail-user",
+    })
+
+    assert payload["application"] == {
+        "saved": True,
+        "runtime_status": "unknown",
+        "message": "配置已保存，但无法确认完整运行态已更新。",
+    }
+
+
+def test_pb_core_first_section_failure_reports_unknown_save_state(monkeypatch):
+    from packages.pb_core import config as pb_core_config
+    from pallas.console.webui import env_sections
+    from pallas.console.webui.plugin_api import PluginConfigApplyError
+
+    monkeypatch.setattr(
+        env_sections,
+        "apply_webui_env_section_patch",
+        lambda *_args: (_ for _ in ()).throw(RuntimeError("private value")),
+    )
+
+    with pytest.raises(PluginConfigApplyError) as exc:
+        pb_core_config.apply_pb_core_patch({"smtp_password": "private value"})
+
+    assert exc.value.detail == {
+        "code": "PLUGIN_CONFIG_PARTIAL_SAVE",
+        "save_state": "unknown",
+        "write_state": "unknown",
+        "saved_sections": [],
+        "failed_section": "mail",
+        "message": "配置保存结果无法确认。请保留草稿并检查服务日志。",
+    }
+    assert "private value" not in repr(exc.value.detail)
 
 
 def test_list_webui_env_sections_excludes_pb_core_migrated():

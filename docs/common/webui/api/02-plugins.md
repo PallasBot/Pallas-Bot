@@ -43,9 +43,52 @@
 PUT 成功后：
 
 - 写入 `data/pallas_config/webui.json` 的 `env`（键为大写）
-- 已注册 `install_hot_reload_config` 的插件会 **立即 reload**，无需重启
+- Form 与 Raw TOML 均返回原有 `data` 字段，并追加 `data.application`
+- `application.saved: true` 仅表示本次请求的所有配置均已落盘；`runtime_status` 为 `applied` / `restart_required` / `reload_failed` / `unknown`
+- 无重载 hook、或 hook 正常返回但缺少运行态读回证据时为 `unknown`；不能仅凭调用过 reload 标为 `applied`。只有配置元数据明确要求时才报告 `restart_required`
+- 重载异常发生在落盘后仍返回 `saved: true` + `reload_failed`，不会把已保存误报成未保存
 
-校验失败：400 + Pydantic 格式化 `detail`。
+校验失败返回 400。`pb_core` 分段配置只返回固定安全文案，不回显输入值或校验异常正文。
+
+### pb_core 不支持 Raw TOML
+
+`GET /plugins/pb_core/config/raw` 与 `PUT /plugins/pb_core/config/raw` 均返回 HTTP 501，不会返回空 TOML 或尝试保存。响应只包含固定错误码与说明，不包含配置字段、配置值或异常正文：
+
+```json
+{
+  "ok": false,
+  "error": "pb_core 暂不支持 Raw TOML 配置，请使用表单配置。",
+  "detail": {
+    "code": "PLUGIN_CONFIG_RAW_UNSUPPORTED",
+    "message": "pb_core 暂不支持 Raw TOML 配置，请使用表单配置。"
+  }
+}
+```
+
+其他支持 Raw TOML 的插件行为不变。
+
+### pb_core 分段保存失败
+
+`pb_core` 一次 PUT 可能依次保存多个配置段。某段失败时，接口保持非 2xx（500），并通过控制台统一错误外壳返回安全的固定内容：
+
+```json
+{
+  "ok": false,
+  "error": "部分配置已保存；其余配置状态未确认。请保留草稿并检查服务日志。",
+  "detail": {
+    "code": "PLUGIN_CONFIG_PARTIAL_SAVE",
+    "save_state": "partial",
+    "write_state": "partial",
+    "saved_sections": ["command_start"],
+    "failed_section": "mail",
+    "message": "部分配置已保存；其余配置状态未确认。请保留草稿并检查服务日志。"
+  }
+}
+```
+
+`saved_sections` 只列已正常完成的段；`failed_section` 为失败段名，无法定位时为 `unknown`。`save_state` 为 `partial` 或 `unknown`，`code` 统一为 `PLUGIN_CONFIG_PARTIAL_SAVE`。`write_state` 表示写入状态：`partial`、`written` 或 `unknown`。错误响应不含配置值或异常正文，不会提供 `data.application.saved: true`。客户端应按失败处理并保留当前草稿。
+
+普通插件配置若落盘成功、但保存后的响应构造失败，也返回同一非 2xx 安全结构：`save_state: "unknown"`、`write_state: "written"`、`saved_sections: ["plugin_config"]`。客户端可据 `write_state` 提示配置已写入，但运行状态/响应未知；刷新并核对配置后再决定是否重试。旧客户端仍通过非 2xx 识别失败。
 
 ## 前端对应
 

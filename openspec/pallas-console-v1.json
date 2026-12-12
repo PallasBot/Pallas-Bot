@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Pallas-Bot 控制台 API",
-    "version": "v4.4.6-15-g8976a4ad",
+    "version": "v4.4.6-16-g15ce8774-dirty",
     "description": "仅包含控制台 API 前缀下的接口。"
   },
   "paths": {
@@ -15290,10 +15290,20 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/_ApiOkResponse_PluginConfigData_"
+                  "$ref": "#/components/schemas/_ApiOkResponse_PluginConfigApplyData_"
                 }
               }
             }
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PluginConfigApplyErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
           },
           "422": {
             "description": "Validation Error",
@@ -15384,6 +15394,16 @@
                 }
               }
             }
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PluginConfigRawUnsupportedResponse"
+                }
+              }
+            },
+            "description": "Not Implemented"
           },
           "422": {
             "description": "Validation Error",
@@ -15478,10 +15498,20 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/_ApiOkResponse_PluginConfigData_"
+                  "$ref": "#/components/schemas/_ApiOkResponse_PluginConfigApplyData_"
                 }
               }
             }
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PluginConfigRawUnsupportedResponse"
+                }
+              }
+            },
+            "description": "Not Implemented"
           },
           "422": {
             "description": "Validation Error",
@@ -17059,9 +17089,21 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/_ApiOkResponse__LlmProvidersConfigSaveData_"
+                }
               }
             }
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_LlmConfigSaveErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
           },
           "422": {
             "description": "Validation Error",
@@ -17225,9 +17267,21 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/_ApiOkResponse__LlmLocalRoutingConfigSaveData_"
+                }
               }
             }
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_LlmConfigSaveErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
           },
           "422": {
             "description": "Validation Error",
@@ -17324,9 +17378,21 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/_ApiOkResponse__LlmProvidersConfigSaveData_"
+                }
               }
             }
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_LlmConfigSaveErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
           },
           "422": {
             "description": "Validation Error",
@@ -17423,9 +17489,21 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/_ApiOkResponse__LlmProvidersConfigSaveData_"
+                }
               }
             }
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_LlmConfigSaveErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
           },
           "422": {
             "description": "Validation Error",
@@ -34072,6 +34150,228 @@
         ],
         "title": "PluginCommandPermUiData"
       },
+      "PluginConfigApplyData": {
+        "properties": {
+          "plugin": {
+            "type": "string",
+            "title": "Plugin"
+          },
+          "module": {
+            "type": "string",
+            "title": "Module",
+            "default": ""
+          },
+          "fields": {
+            "items": {
+              "$ref": "#/components/schemas/PluginConfigFieldData"
+            },
+            "type": "array",
+            "title": "Fields"
+          },
+          "unexpected_keys": {
+            "items": {
+              "$ref": "#/components/schemas/PluginConfigUnexpectedKeyData"
+            },
+            "type": "array",
+            "title": "Unexpected Keys"
+          },
+          "field_groups": {
+            "items": {
+              "$ref": "#/components/schemas/PluginConfigFieldGroupData"
+            },
+            "type": "array",
+            "title": "Field Groups"
+          },
+          "hot_reload": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hot Reload"
+          },
+          "gateway_editor": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gateway Editor"
+          },
+          "supports_connectivity_check": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supports Connectivity Check"
+          },
+          "llm_model_admin": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Llm Model Admin"
+          },
+          "dev_mode_hot_reload": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dev Mode Hot Reload"
+          },
+          "command_perm_ui": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PluginCommandPermUiData"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "command_limits_ui": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PluginCommandLimitsUiData"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "application": {
+            "$ref": "#/components/schemas/ConfigApplicationData"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "plugin",
+          "fields",
+          "application"
+        ],
+        "title": "PluginConfigApplyData"
+      },
+      "PluginConfigApplyErrorDetail": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "const": "PLUGIN_CONFIG_PARTIAL_SAVE",
+            "title": "Code"
+          },
+          "save_state": {
+            "type": "string",
+            "enum": [
+              "partial",
+              "unknown"
+            ],
+            "title": "Save State"
+          },
+          "write_state": {
+            "type": "string",
+            "enum": [
+              "partial",
+              "written",
+              "unknown"
+            ],
+            "title": "Write State"
+          },
+          "saved_sections": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "plugin_config",
+                "command_start",
+                "message_scrub",
+                "ingress_fanout",
+                "ingress_dispatch",
+                "mail",
+                "control_plane",
+                "corpus_federation"
+              ]
+            },
+            "type": "array",
+            "title": "Saved Sections"
+          },
+          "failed_section": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "plugin_config",
+                  "command_start",
+                  "message_scrub",
+                  "ingress_fanout",
+                  "ingress_dispatch",
+                  "mail",
+                  "control_plane",
+                  "corpus_federation"
+                ]
+              },
+              {
+                "type": "string",
+                "const": "unknown"
+              }
+            ],
+            "title": "Failed Section"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          }
+        },
+        "type": "object",
+        "required": [
+          "code",
+          "save_state",
+          "write_state",
+          "saved_sections",
+          "failed_section",
+          "message"
+        ],
+        "title": "PluginConfigApplyErrorDetail"
+      },
+      "PluginConfigApplyErrorResponse": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": false,
+            "title": "Ok",
+            "default": false
+          },
+          "error": {
+            "type": "string",
+            "title": "Error"
+          },
+          "detail": {
+            "$ref": "#/components/schemas/PluginConfigApplyErrorDetail"
+          }
+        },
+        "type": "object",
+        "required": [
+          "error",
+          "detail"
+        ],
+        "title": "PluginConfigApplyErrorResponse"
+      },
       "PluginConfigData": {
         "properties": {
           "plugin": {
@@ -34292,6 +34592,48 @@
         },
         "type": "object",
         "title": "PluginConfigRawData"
+      },
+      "PluginConfigRawUnsupportedDetail": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "const": "PLUGIN_CONFIG_RAW_UNSUPPORTED",
+            "title": "Code"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          }
+        },
+        "type": "object",
+        "required": [
+          "code",
+          "message"
+        ],
+        "title": "PluginConfigRawUnsupportedDetail"
+      },
+      "PluginConfigRawUnsupportedResponse": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": false,
+            "title": "Ok",
+            "default": false
+          },
+          "error": {
+            "type": "string",
+            "title": "Error"
+          },
+          "detail": {
+            "$ref": "#/components/schemas/PluginConfigRawUnsupportedDetail"
+          }
+        },
+        "type": "object",
+        "required": [
+          "error",
+          "detail"
+        ],
+        "title": "PluginConfigRawUnsupportedResponse"
       },
       "PluginConfigUnexpectedKeyData": {
         "properties": {
@@ -35637,6 +35979,28 @@
         ],
         "title": "_ApiOkResponse[LogsData]"
       },
+      "_ApiOkResponse_PluginConfigApplyData_": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": true,
+            "title": "Ok",
+            "default": true
+          },
+          "data": {
+            "$ref": "#/components/schemas/PluginConfigApplyData"
+          },
+          "error": {
+            "type": "null",
+            "title": "Error"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "title": "_ApiOkResponse[PluginConfigApplyData]"
+      },
       "_ApiOkResponse_PluginConfigData_": {
         "properties": {
           "ok": {
@@ -35964,6 +36328,28 @@
         ],
         "title": "_ApiOkResponse[_LlmEmbeddingStatusData]"
       },
+      "_ApiOkResponse__LlmLocalRoutingConfigSaveData_": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": true,
+            "title": "Ok",
+            "default": true
+          },
+          "data": {
+            "$ref": "#/components/schemas/_LlmLocalRoutingConfigSaveData"
+          },
+          "error": {
+            "type": "null",
+            "title": "Error"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "title": "_ApiOkResponse[_LlmLocalRoutingConfigSaveData]"
+      },
       "_ApiOkResponse__LlmProviderTestData_": {
         "properties": {
           "ok": {
@@ -36007,6 +36393,28 @@
           "data"
         ],
         "title": "_ApiOkResponse[_LlmProvidersConfigData]"
+      },
+      "_ApiOkResponse__LlmProvidersConfigSaveData_": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": true,
+            "title": "Ok",
+            "default": true
+          },
+          "data": {
+            "$ref": "#/components/schemas/_LlmProvidersConfigSaveData"
+          },
+          "error": {
+            "type": "null",
+            "title": "Error"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "title": "_ApiOkResponse[_LlmProvidersConfigSaveData]"
       },
       "_ApiOkResponse__LlmRuntimeOverviewData_": {
         "properties": {
@@ -37365,6 +37773,122 @@
         "type": "object",
         "title": "_HelpMenuVisibilityBody"
       },
+      "_LlmConfigSaveApplication": {
+        "properties": {
+          "saved": {
+            "type": "boolean",
+            "const": true,
+            "title": "Saved"
+          },
+          "runtime_status": {
+            "type": "string",
+            "enum": [
+              "unknown",
+              "reload_failed"
+            ],
+            "title": "Runtime Status"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          }
+        },
+        "type": "object",
+        "required": [
+          "saved",
+          "runtime_status",
+          "message"
+        ],
+        "title": "_LlmConfigSaveApplication"
+      },
+      "_LlmConfigSaveErrorDetail": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "const": "LLM_CONFIG_SAVE_UNCONFIRMED",
+            "title": "Code"
+          },
+          "save_state": {
+            "type": "string",
+            "enum": [
+              "partial",
+              "unknown"
+            ],
+            "title": "Save State"
+          },
+          "write_state": {
+            "type": "string",
+            "enum": [
+              "written",
+              "partial",
+              "unknown"
+            ],
+            "title": "Write State"
+          },
+          "saved_steps": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "providers",
+                "embedding_provider",
+                "local_routing"
+              ]
+            },
+            "type": "array",
+            "title": "Saved Steps"
+          },
+          "failed_step": {
+            "type": "string",
+            "enum": [
+              "providers_write",
+              "providers_store_response",
+              "provider_cache_refresh",
+              "embedding_provider",
+              "local_routing_write",
+              "local_routing_store_response",
+              "runtime_model"
+            ],
+            "title": "Failed Step"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          }
+        },
+        "type": "object",
+        "required": [
+          "code",
+          "save_state",
+          "write_state",
+          "saved_steps",
+          "failed_step",
+          "message"
+        ],
+        "title": "_LlmConfigSaveErrorDetail"
+      },
+      "_LlmConfigSaveErrorResponse": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": false,
+            "title": "Ok",
+            "default": false
+          },
+          "error": {
+            "type": "string",
+            "title": "Error"
+          },
+          "detail": {
+            "$ref": "#/components/schemas/_LlmConfigSaveErrorDetail"
+          }
+        },
+        "type": "object",
+        "required": [
+          "error",
+          "detail"
+        ],
+        "title": "_LlmConfigSaveErrorResponse"
+      },
       "_LlmEmbeddingProbeBody": {
         "properties": {
           "text": {
@@ -37731,6 +38255,41 @@
         "additionalProperties": false,
         "type": "object",
         "title": "_LlmLocalRoutingConfigBody"
+      },
+      "_LlmLocalRoutingConfigSaveData": {
+        "properties": {
+          "llm_model": {
+            "type": "string",
+            "maxLength": 200,
+            "title": "Llm Model",
+            "default": ""
+          },
+          "local_multi_model_enabled": {
+            "type": "boolean",
+            "title": "Local Multi Model Enabled",
+            "default": false
+          },
+          "moe_models": {
+            "$ref": "#/components/schemas/_LlmLocalRoutingModelsBody"
+          },
+          "task_models": {
+            "$ref": "#/components/schemas/_LlmLocalRoutingTaskModelsBody"
+          },
+          "env_file": {
+            "type": "string",
+            "title": "Env File",
+            "default": ""
+          },
+          "application": {
+            "$ref": "#/components/schemas/_LlmConfigSaveApplication"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "application"
+        ],
+        "title": "_LlmLocalRoutingConfigSaveData"
       },
       "_LlmLocalRoutingModelsBody": {
         "properties": {
@@ -38130,7 +38689,7 @@
         "properties": {
           "new_id": {
             "type": "string",
-            "maxLength": 200,
+            "maxLength": 64,
             "minLength": 1,
             "title": "New Id"
           }
@@ -38146,7 +38705,6 @@
         "properties": {
           "id": {
             "type": "string",
-            "maxLength": 64,
             "minLength": 1,
             "title": "Id"
           },
@@ -38340,6 +38898,38 @@
         },
         "type": "object",
         "title": "_LlmProvidersConfigData"
+      },
+      "_LlmProvidersConfigSaveData": {
+        "properties": {
+          "providers": {
+            "items": {
+              "$ref": "#/components/schemas/_LlmProviderConfigRowData"
+            },
+            "type": "array",
+            "title": "Providers"
+          },
+          "routing": {
+            "$ref": "#/components/schemas/_LlmProvidersRoutingData"
+          },
+          "providers_file": {
+            "type": "string",
+            "title": "Providers File",
+            "default": ""
+          },
+          "file_exists": {
+            "type": "boolean",
+            "title": "File Exists",
+            "default": false
+          },
+          "application": {
+            "$ref": "#/components/schemas/_LlmConfigSaveApplication"
+          }
+        },
+        "type": "object",
+        "required": [
+          "application"
+        ],
+        "title": "_LlmProvidersConfigSaveData"
       },
       "_LlmProvidersDocumentBody": {
         "properties": {

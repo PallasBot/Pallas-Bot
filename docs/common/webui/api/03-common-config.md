@@ -70,9 +70,10 @@ WebUI「通用配置」各段通过统一 REST 暴露；段定义在 `pallas/con
 
 ### 不共享本状态闭环的保存入口
 
-- 插件表单与 Raw：`PUT /plugins/{plugin_name}/config`、`/config/raw` 走 `plugin_api.apply_plugin_config_patch`，有独立的保存、reload hook 和元数据刷新逻辑；本次状态契约不覆盖该入口。`pb_core` 插件保存会委托若干 section helper，但聚合响应目前不转发 section 生效状态，也不属于上述 common-config PUT 契约。
-- LLM Provider、local routing、模型管理及媒体默认值的主写入走各自专用接口与存储/运行时操作，例如 `/common-config/llm/providers`、`/local-routing`、`/model-admin`、`/media-models/*`；不共享通用 section 保存链，本契约不覆盖。
-- Provider ID 重命名在主配置引用匹配时会额外调用 `apply_webui_env_section_patch("llm", ...)` 更新 Embedding Provider ID，但该 route 的响应仍是专用 rename 结果，不转发 `data.application`。
+- 插件表单与 Raw：`PUT /plugins/{plugin_name}/config`、`/config/raw` 走独立插件配置链，使用 `data.application` 生效状态；`pb_core` Raw TOML GET/PUT 返回 501 不支持，写入状态不明或写后响应构造失败时返回非 2xx 安全错误。具体行为见[插件配置 API](./02-plugins.md)。
+- LLM Provider 与 local routing 的 PUT 专用写入接口（`/common-config/llm/providers`、`/providers/{provider_id}`、`/providers/{provider_id}/rename`、`/local-routing`）成功时返回 `data.application`。`saved: true` 只确认配置写入；`runtime_status: "unknown"` 表示未完整确认运行态，`"reload_failed"` 表示配置已写入但后续刷新失败，不得将其视为保存失败。新增 Provider ID 和 rename 目标限制为 64 字符；现有超长 ID 可原样随整表保存，也可通过单行 upsert 修改，rename 路径中的旧 ID 仅用于定位现有配置。
+- 上述写入在写后刷新或后续步骤失败时返回非 2xx 安全错误：`detail.code` 为 `LLM_CONFIG_SAVE_UNCONFIRMED`，并提供 `save_state`、`write_state`、`saved_steps`、`failed_step` 和固定安全 `message`；不回显配置值或底层异常正文。Provider rename 若主配置引用匹配，会额外更新 Embedding Provider ID，部分完成时 `saved_steps` 会说明已完成的步骤。调用方应按 HTTP 状态处理旧版客户端兼容，不把非 2xx 当作保存成功。
+- 模型管理及媒体默认值仍走 `/model-admin`、`/media-models/*` 等专用入口，不共享通用 section 保存链，本契约不覆盖。
 - Persona 等专用配置接口同样有各自的保存实现，不应从 common-config 状态推断其生效情况。
 
 ## `service_gateways/connectivity-check` 返回要点

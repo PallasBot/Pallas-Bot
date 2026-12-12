@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from pallas.console.webui.control_plane_section import (
     CONTROL_PLANE_SECTION_ID,
     apply_control_plane_patch,
@@ -90,3 +92,17 @@ def test_control_plane_reload_failure_keeps_saved_status(monkeypatch, tmp_path):
     assert out["application"]["saved"] is True
     assert out["application"]["runtime_status"] == "reload_failed"
     assert webui.exists()
+
+
+def test_control_plane_input_error_is_marked_before_write(monkeypatch) -> None:
+    from pallas.console.webui.env_sections import WebuiConfigInputError
+
+    monkeypatch.setattr("pallas.product.control_plane.webui_config.repo_env_raw_value", lambda _key: None)
+    monkeypatch.setattr("pallas.console.webui.control_plane_section.repo_env_raw_value", lambda _key: None)
+    monkeypatch.setattr(
+        "pallas.console.webui.control_plane_section.upsert_repo_settings_items",
+        lambda *_args: pytest.fail("invalid input must fail before persistence"),
+    )
+
+    with pytest.raises(WebuiConfigInputError, match="配置输入无效，请检查字段格式"):
+        apply_control_plane_patch({"enabled": "invalid"})
