@@ -14,7 +14,7 @@
 <div align="center">
 
 [![license](https://img.shields.io/badge/license-AGPL3.0-FE7D37)](./LICENSE)
-[![python](https://img.shields.io/badge/Python-3.12%2B-blue)](https://www.python.org)
+[![python](https://img.shields.io/badge/Python-3.12-blue)](https://www.python.org)
 [![nonebot2](https://img.shields.io/badge/nonebot2-%3E%3D2.4.4-EA5252)](https://nonebot.dev/)
 [![stars](https://img.shields.io/github/stars/PallasBot/Pallas-Bot?style=social)](https://github.com/PallasBot/Pallas-Bot/stargazers)
 
@@ -25,26 +25,36 @@
 
 </div>
 
-<p align="center"><b>牛牛就是复读机</b>——群友说什么牛牛就说什么。</p>
+<p align="center"><b>牛牛是会学习群聊习惯的复读机</b>：她会学着重复群友说过的话，也能结合聊天上下文、记忆和工具与群友对话。</p>
 
 > 喜欢牛牛，就给牛牛点个 **⭐** 吧！
 
 ## ✨ 特性
 
-- **学习型复读**：从群聊语料学习，自动接话、跟复读与贴表情；接话积极度与复读频率可调
-- **语料联邦**：可选接入社区共享语料池，扩充接话短句来源；多部署可共池互认，按群归属与消息抢占去重，避免重复回复
-- **语义风格指导**：由复读引擎按账号与群维度学习「什么场合常说什么」，作为群表达指导注入 LLM 对话；同群不同账号互不干扰
-- **LLM 对话**：明确 `@` 时经 Bot Provider 多轮对话，支持群内长期记忆、人物观察、知识检索、联网搜索与工具调用；输出受账号人格与本群表达风格约束
-- **方舟资料与只读 MCP**：干员、技能、敌人查询与 PRTS 本地资料检索共用查询逻辑，既供 Bot 使用，也供外部 Agent 通过 HTTP 调用；独立查询密钥、权限范围与限流，不开放群聊记录或管理功能
-- **WebUI 控制台**：浏览器管理配置、插件、命令权限与消息审查，并内置 LLM / AI 观测与运维面板
-- **插件生态**：可从内置商店安装插件，原生支持 NoneBot 插件
-- **高并发消息处理**：后台任务可靠投递，慢操作不阻塞消息主路径；多 worker 分片横向扩展
-- **可选能力**：[![唱歌](https://img.shields.io/badge/唱歌-6A5ACD)](https://github.com/PallasBot/Pallas-Bot-AI) [![TTS](https://img.shields.io/badge/TTS-6A5ACD)](https://github.com/PallasBot/Pallas-Bot-AI) [![MAA 远控](https://img.shields.io/badge/MAA%20远控-FE7D37)](https://PallasBot.github.io/Pallas-Bot-Docs/plugins/maa)
+🔁 **学习型复读**：学习群友说过的话，自动接话、跟复读和贴表情。
+
+💬 **群聊对话**：结合上下文、记忆和群聊风格与群友对话，也能查询资料、调用工具。
+
+🔎 **方舟资料与 MCP**：查询明日方舟 PRTS 资料，也可提供给外部 Agent。
+
+🧩 **控制台与插件**：通过 WebUI 管理牛牛，按需安装社区插件与 NoneBot 插件。
+
+🌐 **按需扩展**：支持共享语料、分片部署，以及[唱歌、TTS](https://github.com/PallasBot/Pallas-Bot-AI) 和 [MAA](https://PallasBot.github.io/Pallas-Bot-Docs/plugins/maa) 等可选能力。
+
+<details>
+<summary>笨笨牛牛</summary>
+
+<p align="center">
+  <img alt="牛牛在群聊中发送消息" src="docs/plugins/assets/readme-fun-chat.jpeg" width="520" />
+</p>
+
+</details>
 
 ## 🚀 快速开始
 
 > [!NOTE]
-> 前置：Python 3.12+、PostgreSQL、 OneBot v11 协议端（如 [NapCat](https://github.com/NapNeko/NapCatQQ)）。  
+> 前置：Python 3.12、PostgreSQL、OneBot v11 协议端（如 [NapCat](https://github.com/NapNeko/NapCatQQ)）。
+>
 > 不想装 Python 时，可用 [Docker 部署](https://PallasBot.github.io/Pallas-Bot-Docs/deploy/docker)。
 
 ```bash
@@ -69,7 +79,7 @@ uv run pallas
 
 ## 📚 方舟资料与 MCP
 
-<p><sub>牛牛把方舟资料接成了 MCP：可以查询干员、技能和敌人，也能检索 PRTS 剧情、干员档案与时间线。</sub></p>
+> 牛牛把方舟资料接成了 MCP：可以查询干员、技能和敌人，也能检索 PRTS 剧情、干员档案与时间线。
 
 ### 使用托管 MCP
 
@@ -79,22 +89,13 @@ uv run pallas
 https://mcp.pallasbot.top/mcp
 ```
 
-<sub>提供明日方舟官方剧情、干员档案与参考资料，不含终末地；资料非实时更新，服务设有请求限流。详情见<a href="https://pallasbot.github.io/Pallas-Bot-Docs/common/mcp/">使用说明</a>。</sub>
+> 提供明日方舟官方剧情、干员档案与参考资料，不含终末地；资料非实时更新，服务设有请求限流。详情见[使用说明](https://pallasbot.github.io/Pallas-Bot-Docs/common/mcp/)。
 
 ### 自行部署
 
-资料按需准备，不随安装包分发。PRTS 需显式下载，结构化表沿用方舟知识库数据；来源、缺源提示与使用条件见 [方舟查询与 HTTP MCP](docs/developer/architecture/arknights-mcp.md)。
+资料按需准备，不随安装包分发。部署步骤、数据来源与使用条件见 [方舟查询与 HTTP MCP](docs/developer/architecture/arknights-mcp.md)。
 
-```bash
-uv run pallas mcp corpus status
-uv run pallas mcp corpus update       # 按需下载 PRTS 资料
-uv run pallas mcp token --label agent # 签发查询密钥，仅显示一次
-uv run pallas mcp serve               # 默认仅本机 http://127.0.0.1:8765/mcp，且要求 Bearer 密钥
-```
-
-自行部署默认仍要求 `Authorization: Bearer` 密钥；仅当确认要以公共只读方式对外时，才加 `--public-readonly` 关闭鉴权（此时真实调用方 IP 的限流应由反向代理承担，应用只保留全局共享预算）。远程使用须另行配置 TLS、Host/Origin 和访问边界，不能直接复用控制台密钥。数据来自 [ArknightsGameData](https://github.com/Kengxxiao/ArknightsGameData) 与 [PRTS.chat](https://prts.chat/)，内容仍受各自使用条款约束。
-
-## 📖 文档与进展
+## 📖 文档与项目
 
 > 安装与使用看文档站；想知道牛牛最近在推进什么，可以看公开进展。
 
@@ -113,7 +114,7 @@ uv run pallas mcp serve               # 默认仅本机 http://127.0.0.1:8765/mc
 </tr>
 </table>
 
-## 🧩 相关仓库
+### 相关仓库
 
 | 仓库 | 说明 |
 | --- | --- |
@@ -124,29 +125,10 @@ uv run pallas mcp serve               # 默认仅本机 http://127.0.0.1:8765/mc
 | [Pallas-Bot-Community-Stats](https://github.com/PallasBot/Pallas-Bot-Community-Stats) | 社区统计与语料中心服务 |
 | [community-plugin-index](https://github.com/PallasBot/community-plugin-index) | 社区插件商店索引 |
 
-<details>
-<summary><strong>💭 碎碎念</strong></summary>
-
-> V3 走到后来，市面上那些 Bot 已经能接话、能记上下文、能把模型用得很顺；牛牛多半还是群里那台搞怪用的复读机，冷不丁冒出一句，把气氛带歪一点点。
->
-> <p align="center">
->   <img alt="牛牛复读" src="docs/plugins/assets/readme-fun-chat.jpeg" width="520" />
-> </p>
->
-> 群友喜欢她，也是喜欢牛牛的神鬼搞怪。可若只停在记语料、偶尔抛一句，在 LLM 已经走进日常的今天，再假装什么都没发生，其实也有点说不过去。
->
-> 所以 V4 并不是想给牛牛硬套一张 AI 皮。接上模型，是这个时代绕不开的一步；不接的话，很多「对话」相关的期待，我们自己也接不住。可我仍想把复读放在前面——模型轻轻托一把就好，群友的话才是她真正的声音。这一块也才刚起步，接得还生，偶尔也会闹别扭，还不成熟；但不想让她变成随便哪都能见到的通用聊天壳。
->
-> V3 的内核已经有点撑不住了——配置散、约定乱、控制台和运行时也对不太齐，继续堆只会越来越累。于是 V4 把内核与扩展、配置与控制台重新理了一遍；文档站、WebUI、AI、社区统计、插件索引也各自成仓。生态才刚起了个头，后面怎么长，还盼着大家一起养。
->
-> 一路走来，我更盼的是：维护的人更好配一点，写插件的人更好下手一点；群里那台复读机还在，只是脚下的地，终于更踏实了一些。
-
-</details>
-
 ## 💻 开发与贡献
 
 > [!Important]
-> 想为牛牛做贡献，请先阅读 [贡献指南](CONTRIBUTING.md) 与 [AGENTS.md](AGENTS.md)。若要一起跟进任务，可通过下方邀请加入 Notion 协作区。
+> 想为牛牛做贡献，请先阅读 [贡献指南](CONTRIBUTING.md) 与 [AGENTS.md](AGENTS.md)。也欢迎加入开发者群交流，或加入 Notion 协作区一起跟进任务。
 
 <table>
 <tr>
@@ -158,8 +140,12 @@ uv run pallas mcp serve               # 默认仅本机 http://127.0.0.1:8765/mc
 <td><a href="AGENTS.md"><img src="https://img.shields.io/badge/AGENTS-md-4EA94B" alt="AGENTS.md"></a></td>
 </tr>
 <tr>
+<td><strong>开发者群</strong></td>
+<td><a href="https://qm.qq.com/q/yIiAajYwms"><img src="https://img.shields.io/badge/群-牛牛听话!-red?logo=tencent-qq" alt="开发者群"></a></td>
+</tr>
+<tr>
 <td><strong>协作区邀请</strong></td>
-<td><a href="https://app.notion.com/invite/620c7eed0a3087b751896407b8dc8cbf915f3a22"><img src="https://img.shields.io/badge/Notion-%E5%8A%A0%E5%85%A5%E5%8D%8F%E4%BD%9C%E5%8C%BA-000000?logo=notion&logoColor=white" alt="加入 Notion 协作区"></a></td>
+<td><a href="https://app.notion.com/invite/620c7eed0a3087b751896407b8dc8cbf915f3a22"><img src="https://img.shields.io/badge/Notion-%E5%8A%A0%E5%85%A5%E5%8D%8F%E4%BD%9C%E5%8C%BA-000000?logo=notion" alt="加入 Notion 协作区"></a></td>
 </tr>
 </table>
 
@@ -188,7 +174,6 @@ uv run pallas mcp serve               # 默认仅本机 http://127.0.0.1:8765/mc
 </td>
 </tr>
 </table>
-
 
 <a id="qq-群"></a>
 
@@ -229,27 +214,29 @@ uv run pallas mcp serve               # 默认仅本机 http://127.0.0.1:8765/mc
 
 ## 🙏 致谢
 
-- [**MaiBot**](https://github.com/Mai-with-u/MaiBot)：学习与陪伴向聊天机器人项目
-- [**gsuid_core**](https://github.com/Genshin-bots/gsuid_core)：多 Bot 插件核心框架
-- [**ArknightsGameData**](https://github.com/Kengxxiao/ArknightsGameData)：明日方舟游戏数据；决斗干员表与知识库由远端同步其 `zh_CN/gamedata`
-- [**ArknightsGameResource**](https://github.com/yuanyan3060/ArknightsGameResource)：干员头像等资源；决斗 / 知识库头像由此拉取
-- [**PRTS.chat / PRTS Terrarchive**](https://github.com/HTian-qwq/prts-terrarchive)：PRTS 资料包、检索索引与引用定位；资料按上游声明使用，不随本项目分发
-- [**MaaAssistantArknights**](https://github.com/MaaAssistantArknights/MaaAssistantArknights.git)：明日方舟长草助手 MAA；本项目的远控能力基于其[远程控制协议](https://docs.maa.plus/zh-cn/protocol/remote-control-schema.html)实现
-- [**NoneBot2**](https://github.com/nonebot/nonebot2)：跨平台 Python 异步聊天机器人框架
-- [**jieba_next**](https://github.com/mxcoras/jieba-next)：基于 Rust 加速的现代中文分词库
-- [**beanie**](https://github.com/BeanieODM/beanie)：异步 Python MongoDB ODM
-- [**NapCat**](https://github.com/NapNeko/NapCatQQ)：基于 NTQQ 的现代化 Bot 协议端
-- [**zhenxun_bot**](https://github.com/zhenxun-org/zhenxun_bot.git)：QQ 群聊机器人项目
-- [**Amiya-bot**](https://github.com/AmiyaBot/Amiya-Bot.git)：基于 AmiyaBot 框架的 QQ 聊天机器人
-- [**CustomMarkdownImage**](https://github.com/Monody-S/CustomMarkdownImage.git)：基于 Pillow 的可自定义 Markdown 渲染器
-
-## 📈 数据与贡献者
-
-[![Star History of PallasBot/Pallas-Bot](https://api.star-history.com/svg?repos=PallasBot/Pallas-Bot&type=Date)](https://www.star-history.com/#PallasBot/Pallas-Bot&Date)
-
-感谢各位大佬！
+感谢每一位为牛牛贡献代码、反馈问题和参与社区的朋友。
 
 [![Contributors](https://contributors-img.web.app/image?repo=PallasBot/Pallas-Bot)](https://github.com/PallasBot/Pallas-Bot/graphs/contributors)
+
+**数据与资源**
+
+- [ArknightsGameData](https://github.com/Kengxxiao/ArknightsGameData)：提供明日方舟游戏数据。
+- [ArknightsGameResource](https://github.com/yuanyan3060/ArknightsGameResource)：提供干员头像等资源。
+- [PRTS.chat](https://prts.chat/) 与 [PRTS Terrarchive](https://github.com/HTian-qwq/prts-terrarchive)：提供方舟资料及检索相关资源；资料按上游声明使用，不随本项目分发。
+
+**框架与工具**
+
+- [NoneBot2](https://github.com/nonebot/nonebot2)、[NapCat](https://github.com/NapNeko/NapCatQQ)
+- [jieba_next](https://github.com/mxcoras/jieba-next)、[beanie](https://github.com/BeanieODM/beanie)、[CustomMarkdownImage](https://github.com/Monody-S/CustomMarkdownImage)
+- [MaaAssistantArknights](https://github.com/MaaAssistantArknights/MaaAssistantArknights)：牛牛的 MAA 远控基于其[远程控制协议](https://docs.maa.plus/zh-cn/protocol/remote-control-schema.html)。
+
+## 🔗 开源项目友链
+
+[MaiBot](https://github.com/Mai-with-u/MaiBot) · [gsuid_core](https://github.com/Genshin-bots/gsuid_core) · [zhenxun_bot](https://github.com/zhenxun-org/zhenxun_bot) · [Amiya-Bot](https://github.com/AmiyaBot/Amiya-Bot)
+
+## 📈 Star History
+
+[![Star History of PallasBot/Pallas-Bot](https://api.star-history.com/svg?repos=PallasBot/Pallas-Bot&type=Date)](https://www.star-history.com/#PallasBot/Pallas-Bot&Date)
 
 ## 📄 许可证
 
