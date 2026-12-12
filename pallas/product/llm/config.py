@@ -655,13 +655,9 @@ def clear_llm_config_cache() -> None:
     except Exception:
         pass
     try:
-        from pallas.product.llm.feedback_embedding_cache import (
-            invalidate_feedback_embedding_caches,
-            schedule_feedback_trigger_backfill,
-        )
+        from pallas.product.llm.feedback_embedding_cache import invalidate_feedback_embedding_caches
 
         invalidate_feedback_embedding_caches()
-        schedule_feedback_trigger_backfill()
     except Exception:
         pass
     try:

@@ -30,6 +30,26 @@ def test_current_turn_decision_env_default_is_disabled(monkeypatch: pytest.Monke
         mod.clear_llm_config_cache()
 
 
+def test_clear_llm_config_cache_invalidates_feedback_embeddings_without_backfill(monkeypatch) -> None:
+    from pallas.product.llm import feedback_embedding_cache
+
+    calls: list[str] = []
+    monkeypatch.setattr(
+        feedback_embedding_cache,
+        "invalidate_feedback_embedding_caches",
+        lambda: calls.append("invalidate"),
+    )
+    monkeypatch.setattr(
+        feedback_embedding_cache,
+        "schedule_feedback_trigger_backfill",
+        lambda: calls.append("schedule"),
+    )
+
+    mod.clear_llm_config_cache()
+
+    assert calls == ["invalidate"]
+
+
 def test_runtime_snapshot_env_default_is_disabled_and_can_be_enabled(monkeypatch: pytest.MonkeyPatch) -> None:
     values: dict[str, str] = {}
     monkeypatch.setattr(mod, "repo_env_raw_value", lambda key: values.get(key))
