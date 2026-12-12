@@ -27,17 +27,18 @@ Pallas-Bot 多仓分工与主仓目录。
 
 ## 进程入口
 
-根目录 `bot*.py` 是各进程形态的入口，按部署形态选择：
+根目录进程脚本保留既有启动命令；除统一进程 `bot.py` 外，分片与辅助进程入口是兼容薄壳，具体实现放在对应的 `pallas/` 包内：
 
-| 文件 | 进程形态 | 启动方式 |
-| --- | --- | --- |
-| `bot.py` | unified 单进程（消息 + 控制台） | `uv run pallas` / `uv run pallas run unified` |
-| `bot_hub.py` | 分片 hub（WebUI + 协议端，不接牛牛反向 WS） | `scripts/run_sharded_bot.sh` / `pallas shard` |
-| `bot_worker.py` | 分片 worker（每进程约 5 个牛牛反向 WS） | 同上 |
-| `bot_work_aux.py` | work aux 后台任务消费者 | `uv run pallas` 自动维护；可手动多启 |
-| `bot_embed_aux.py` | 本机 Embedding 辅进程（消费 Redis 队列） | `uv run pallas` 自动维护（local Embedding + Redis 时） |
+| 文件 | 进程形态 | 实现 | 启动方式 |
+| --- | --- | --- | --- |
+| `bot.py` | unified 单进程（消息 + 控制台） | `bot.py` | `uv run pallas` / `uv run pallas run unified` |
+| `bot_hub.py` | 分片 hub（WebUI + 协议端，不接牛牛反向 WS） | `pallas/core/platform/hub_process.py` | `scripts/run_sharded_bot.sh` / `pallas shard` |
+| `bot_worker.py` | 分片 worker（每进程约 5 个牛牛反向 WS） | `pallas/core/platform/worker_process.py` | 同上 |
+| `bot_work_aux.py` | work aux 后台任务消费者 | `pallas/core/platform/work_jobs/entrypoint.py` | `uv run pallas` 自动维护；可手动多启 |
+| `bot_embed_aux.py` | 本机 Embedding 辅进程（消费 Redis 队列） | `pallas/product/llm/knowledge/embed_aux.py` | `uv run pallas` 自动维护（local Embedding + Redis 时） |
 
 `bot_work_aux.py` 与 `bot_worker.py` 职责不同：前者是后台任务消费者（work aux），后者是分片消息 worker。
+旧模块名导入仍指向包内实现，因此既有模块级调用与 monkeypatch 用法保持可用；以脚本方式启动时仍使用根目录文件名。
 
 ## 易混边界
 

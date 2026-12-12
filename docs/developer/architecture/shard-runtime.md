@@ -19,6 +19,8 @@
 
 跨进程 claim 依赖 Redis（`REDIS_URL` / `PALLAS_COORD_REDIS_URL`）；与 AI 仓可共用。详见 [分片部署](/maintainer/deploy/sharded)。
 
+启动仍使用根目录 `bot_hub.py` / `bot_worker.py`，以兼容现有进程守护与部署命令；实现分别位于 `pallas/core/platform/hub_process.py` 与 `pallas/core/platform/worker_process.py`。Worker 注册表路径以项目根目录为锚点，而不是包内模块文件位置。
+
 玩法专属协调（duel、dream、maa、spy 等）在 `pallas/extensions/coord/{duel,dream,maa,spy}/`；`pallas/core/platform/shard/coord/` 下旧路径为兼容 shim。通用 claim/presence 与 `worker_port.py` 仍在 core。
 
 ## 拓扑
