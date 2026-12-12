@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from pallas.product.llm.behavior import (
     BehaviorAction,
     BehaviorOutcome,
@@ -232,11 +234,21 @@ def test_infer_behavior_feedback_includes_derailed_evidence() -> None:
     run = BehaviorRun(
         request_id="req-evidence-1",
         created_at=100,
+        user_id=22,
         scene=BehaviorScene.SMALLTALK,
         reply_text="突然去聊庆典。",
     )
     ambient_turns = [
-        type("Turn", (), {"role": "user", "content": "你别转话题啊，还在说抽卡", "created_at": 118})(),
+        type(
+            "Turn",
+            (),
+            {
+                "role": "user",
+                "user_id": 33,
+                "content": "你别转话题啊，还在说抽卡",
+                "created_at": 118,
+            },
+        )(),
     ]
     outcome, payload = infer_behavior_feedback(run=run, turns=[], ambient_turns=ambient_turns, now=130)
     assert outcome == BehaviorOutcome.DERAILED
@@ -244,6 +256,103 @@ def test_infer_behavior_feedback_includes_derailed_evidence() -> None:
     assert payload["matched_signal"] == "derailed_token"
     assert "别转" in payload["matched_tokens"]
     assert payload["observed_turn_count"] == 1
+    assert payload["shadow_feedback"] == {
+        "status": "insufficient_evidence",
+        "reason": "bystander_only",
+        "observed_turn_count": 1,
+    }
+
+
+def test_infer_behavior_feedback_marks_no_followup_as_shadow_only_evidence() -> None:
+    run = BehaviorRun(
+        request_id="req-shadow-timeout",
+        created_at=100,
+        scene=BehaviorScene.SMALLTALK,
+        selected_pattern_ids=["p1"],
+    )
+
+    outcome, payload = infer_behavior_feedback(run=run, turns=[], now=300)
+
+    assert outcome == BehaviorOutcome.IGNORED
+    assert payload["source"] == "timeout"
+    assert payload["shadow_feedback"] == {
+        "status": "insufficient_evidence",
+        "reason": "timeout_without_followup",
+        "observed_turn_count": 0,
+    }
+    assert map_behavior_outcome_score(outcome) == -1
+
+
+def test_infer_behavior_feedback_marks_bystander_only_as_shadow_evidence() -> None:
+    run = BehaviorRun(
+        request_id="req-shadow-bystander",
+        created_at=100,
+        user_id=22,
+        bot_id=99,
+        scene=BehaviorScene.SMALLTALK,
+    )
+    ambient_turns = [
+        type(
+            "Turn",
+            (),
+            {"role": "user", "user_id": 33, "content": "大家接着聊原来的话题", "created_at": 118},
+        )(),
+    ]
+
+    outcome, payload = infer_behavior_feedback(
+        run=run,
+        turns=[],
+        ambient_turns=ambient_turns,
+        now=130,
+    )
+
+    assert outcome == BehaviorOutcome.IGNORED
+    assert payload["source"] == "ambient"
+    assert payload["shadow_feedback"] == {
+        "status": "insufficient_evidence",
+        "reason": "bystander_only",
+        "observed_turn_count": 1,
+    }
+
+
+@pytest.mark.parametrize(
+    ("ambient_user_id", "bot_id"),
+    [(22, None), (None, None), (99, 99)],
+    ids=["same-user", "unknown-sender", "bot-sender"],
+)
+def test_infer_behavior_feedback_does_not_call_unverified_ambient_a_bystander(
+    ambient_user_id,
+    bot_id,
+) -> None:
+    run = BehaviorRun(
+        request_id="req-shadow-not-bystander",
+        created_at=100,
+        user_id=22,
+        bot_id=bot_id,
+        scene=BehaviorScene.SMALLTALK,
+    )
+    ambient_turns = [
+        type(
+            "Turn",
+            (),
+            {
+                "role": "user",
+                "user_id": ambient_user_id,
+                "content": "大家接着聊原来的话题",
+                "created_at": 118,
+            },
+        )(),
+    ]
+
+    outcome, payload = infer_behavior_feedback(
+        run=run,
+        turns=[],
+        ambient_turns=ambient_turns,
+        now=130,
+    )
+
+    assert outcome == BehaviorOutcome.IGNORED
+    assert "shadow_feedback" not in payload
 
 
 def test_infer_behavior_feedback_source_ignores_out_of_window_ambient() -> None:
@@ -316,6 +425,38 @@ def test_settle_behavior_run_outcome_persists_auto_feedback_payload(tmp_path, mo
         "tool_loop",
         "generate",
     ]
+
+
+def test_shadow_feedback_does_not_change_formal_outcome_score_application(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("PALLAS_DATA_DIR", str(tmp_path))
+    save_behavior_patterns([
+        BehaviorPattern(
+            pattern_id="p1",
+            scene=BehaviorScene.SMALLTALK,
+            action=BehaviorAction.ACK_THEN_SHORT_REPLY,
+            success_score=4,
+        )
+    ])
+    run = BehaviorRun(
+        request_id="req-shadow-score",
+        created_at=100,
+        scene=BehaviorScene.SMALLTALK,
+        selected_pattern_ids=["p1"],
+    )
+    append_behavior_run(run)
+
+    outcome, payload = infer_behavior_feedback(run=run, turns=[], now=300)
+    updated = settle_behavior_run_outcome(
+        run.request_id,
+        final_outcome=outcome,
+        auto_feedback_payload=payload,
+    )
+
+    assert updated is not None
+    assert updated.final_outcome is BehaviorOutcome.IGNORED
+    assert updated.score_delta == map_behavior_outcome_score(BehaviorOutcome.IGNORED)
+    assert updated.auto_feedback_payload["shadow_feedback"]["reason"] == "timeout_without_followup"
+    assert list_behavior_patterns()[0].success_score == 4 + map_behavior_outcome_score(BehaviorOutcome.IGNORED)
 
 
 def test_behavior_store_round_trip(tmp_path, monkeypatch) -> None:

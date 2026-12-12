@@ -37,6 +37,49 @@ def should_include_group_timeline(*, is_to_me: bool, speak_trigger: str) -> bool
     return bool(is_to_me or speak_trigger in _TIMELINE_TRIGGERS)
 
 
+def build_current_reply_context(
+    *,
+    reply_to_message_id: int | None,
+    reply_candidates: list[object],
+    self_bot_id: int,
+    explicitly_addressed: bool,
+    bot_reply_context_found: bool = False,
+) -> str:
+    """Describe the current reply recipient only when its exact candidate is known."""
+    if (
+        reply_to_message_id is None
+        or isinstance(reply_to_message_id, bool)
+        or reply_to_message_id == 0
+        or self_bot_id <= 0
+    ):
+        return ""
+    if bot_reply_context_found:
+        return "【当前引用关系】当前消息引用的是牛牛刚才发出的内容，按接着这段对话理解。"
+    target = next(
+        (item for item in reply_candidates if getattr(item, "message_id", None) == reply_to_message_id),
+        None,
+    )
+    if target is None:
+        return ""
+    try:
+        sender_id = int(getattr(target, "sender_id", 0))
+    except (TypeError, ValueError, OverflowError):
+        return ""
+    if sender_id <= 0:
+        return ""
+    if sender_id == self_bot_id:
+        return "【当前引用关系】当前消息引用的是牛牛刚才发出的内容，按接着这段对话理解。"
+    if explicitly_addressed:
+        return (
+            "【当前引用关系】当前消息引用的是群内另一位发言者，但本轮已明确点名或接续指向牛牛；"
+            "按当前指向承接，不要把引用目标认作牛牛。"
+        )
+    return (
+        "【当前引用关系】当前消息引用的是群内另一位发言者；引用关系本身不表示在对牛牛说话，"
+        "只有当前消息另有点名或直问牛牛时才按对牛牛说话理解。"
+    )
+
+
 def format_group_timeline_context(
     messages: list[Message],
     *,

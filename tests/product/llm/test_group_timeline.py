@@ -5,9 +5,11 @@ import pytest
 
 from pallas.core.foundation.db import Message
 from pallas.product.llm import group_timeline
+from pallas.product.llm.current_turn_decision import ReplyTargetCandidate
 from pallas.product.llm.group_timeline import (
     GroupTimelineContext,
     GroupTimelineImage,
+    build_current_reply_context,
     format_group_timeline,
     format_group_timeline_context,
     should_include_group_timeline,
@@ -116,6 +118,92 @@ def test_format_group_timeline_skips_reply_id_when_target_absent() -> None:
     ])
 
     assert timeline == "【刚才的群聊】\n- 醉湖：@牛牛"
+
+
+def test_current_reply_context_distinguishes_recipients_by_exact_target() -> None:
+    candidates = [
+        ReplyTargetCandidate(message_id=101, sender_id=11, text="同一句话"),
+        ReplyTargetCandidate(message_id=102, sender_id=99, text="同一句话"),
+    ]
+
+    other_person = build_current_reply_context(
+        reply_to_message_id=101,
+        reply_candidates=candidates,
+        self_bot_id=99,
+        explicitly_addressed=False,
+    )
+    bot = build_current_reply_context(
+        reply_to_message_id=102,
+        reply_candidates=candidates,
+        self_bot_id=99,
+        explicitly_addressed=False,
+    )
+
+    assert "引用的是群内另一位发言者" in other_person
+    assert "不表示在对牛牛说话" in other_person
+    assert "引用的是牛牛刚才发出的内容" in bot
+
+
+def test_current_reply_context_preserves_explicit_address_and_does_not_carry_forward() -> None:
+    candidates = [ReplyTargetCandidate(message_id=101, sender_id=11, text="前一条话题")]
+
+    addressed = build_current_reply_context(
+        reply_to_message_id=101,
+        reply_candidates=candidates,
+        self_bot_id=99,
+        explicitly_addressed=True,
+    )
+    after_topic_switch = build_current_reply_context(
+        reply_to_message_id=None,
+        reply_candidates=candidates,
+        self_bot_id=99,
+        explicitly_addressed=True,
+    )
+
+    assert "明确点名或接续指向牛牛" in addressed
+    assert "按当前指向承接" in addressed
+    assert after_topic_switch == ""
+
+
+def test_current_reply_context_ignores_unmatched_or_unknown_targets() -> None:
+    candidates = [
+        ReplyTargetCandidate(message_id=101, sender_id=11, text="群友甲"),
+        ReplyTargetCandidate(message_id=102, sender_id=0, text="发送者未知"),
+    ]
+
+    assert (
+        build_current_reply_context(
+            reply_to_message_id=999,
+            reply_candidates=candidates,
+            self_bot_id=99,
+            explicitly_addressed=False,
+        )
+        == ""
+    )
+    assert (
+        build_current_reply_context(
+            reply_to_message_id=102,
+            reply_candidates=candidates,
+            self_bot_id=99,
+            explicitly_addressed=False,
+        )
+        == ""
+    )
+
+
+def test_current_reply_context_does_not_contradict_bot_reply_lookup() -> None:
+    context = build_current_reply_context(
+        reply_to_message_id=101,
+        reply_candidates=[
+            ReplyTargetCandidate(message_id=101, sender_id=11, text="群友消息"),
+        ],
+        self_bot_id=99,
+        explicitly_addressed=False,
+        bot_reply_context_found=True,
+    )
+
+    assert "引用的是牛牛刚才发出的内容" in context
+    assert "群内另一位发言者" not in context
 
 
 @pytest.mark.asyncio

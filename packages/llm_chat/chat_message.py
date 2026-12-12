@@ -63,6 +63,7 @@ from pallas.product.llm.governance import check_llm_chat_gate, refresh_llm_chat_
 from pallas.product.llm.group_timeline import (
     GroupTimelineContext,
     ambient_snapshot_from_timeline,
+    build_current_reply_context,
     build_recent_group_timeline_context,
     should_include_group_timeline,
     timeline_other_sender_count_bucket,
@@ -1400,6 +1401,15 @@ async def prepare_and_submit_llm_chat_turn(
             reply_context = sanitize_prompt_literal(replied_text, max_len=500)
             if reply_context:
                 group_timeline = "\n".join(part for part in (group_timeline, "【牛牛刚才说】", reply_context) if part)
+        current_reply_context = build_current_reply_context(
+            reply_to_message_id=replied_message_id,
+            reply_candidates=reply_candidates,
+            self_bot_id=int(bot.self_id),
+            explicitly_addressed=is_to_me or speak_trigger in {"alias", "mention", "to_me"},
+            bot_reply_context_found=bool(replied_text),
+        )
+        if current_reply_context:
+            group_timeline = "\n".join(part for part in (group_timeline, current_reply_context) if part)
         # 时间线已覆盖最近群聊渲染时跳过群环境摘录，避免同轮注入两份同源
         # 上下文；注入快照改由时间线消息产出（时间线在 system prompt 内，
         # 不受消息裁剪影响，快照始终与实际注入一致）。

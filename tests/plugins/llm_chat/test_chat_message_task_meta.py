@@ -971,12 +971,24 @@ async def test_handle_llm_chat_submits_required_tool_intent_despite_low_social_s
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("observation_enabled", [False, True], ids=["shadow-off", "shadow-on"])
+@pytest.mark.parametrize(
+    ("incoming_reply_id", "explicitly_addressed", "reply_lookup_text"),
+    [
+        pytest.param(40003, False, "", id="other-user-reply"),
+        pytest.param(40003, False, "引用回查的牛牛原话", id="bot-reply-context-hit"),
+        pytest.param(70001, True, "复读的原话", id="explicit-mention-with-distinct-final-quote"),
+    ],
+)
 async def test_handle_llm_chat_records_route_and_fallback_meta(
     monkeypatch: pytest.MonkeyPatch,
     capture_create_task: list[object],
     observation_enabled: bool,
+    incoming_reply_id: int,
+    explicitly_addressed: bool,
+    reply_lookup_text: str,
 ) -> None:
     from packages.llm_chat import chat_message as mod
+    from pallas.product.llm.config import LlmConfig
     from pallas.product.llm.event_observation import current_event_observation
     from pallas.product.llm.reply_target_candidates import (
         clear_reply_target_candidates,
@@ -987,15 +999,21 @@ async def test_handle_llm_chat_records_route_and_fallback_meta(
     record_reply_target_candidate(group_id=20002, message_id=40003, sender_id=30004, text="配置好像有问题")
 
     event = SimpleNamespace(
-        to_me=True,
+        to_me=explicitly_addressed,
         self_id="10001",
         group_id=20002,
         user_id=30003,
         message_id=40004,
         time=123456,
-        raw_message="[CQ:reply,id=70001][CQ:at,qq=10001] 你还在吗",
+        raw_message=(
+            f"[CQ:reply,id={incoming_reply_id}][CQ:at,qq=10001] 你还在吗"
+            if explicitly_addressed
+            else f"[CQ:reply,id={incoming_reply_id}] 你还在吗"
+        ),
         get_plaintext=lambda: "你还在吗",
-        get_message=lambda: "[CQ:at,qq=10001] 你还在吗",
+        get_message=lambda: (
+            "[CQ:at,qq=10001] 你还在吗" if explicitly_addressed else "你还在吗"
+        ),
         get_session_id=lambda: "group_20002_30003",
     )
     bot = SimpleNamespace(self_id="10001")
@@ -1015,20 +1033,33 @@ async def test_handle_llm_chat_records_route_and_fallback_meta(
             llm_chat_min_priority=40,
         ),
     )
+    llm_cfg = LlmConfig(
+        llm_memory_rag_enabled=False,
+        llm_relationship_notes_enabled=False,
+        llm_chat_enabled=True,
+        llm_chat_cooldown_sec=3,
+        llm_chat_queue_merge=True,
+        llm_speak_followup_enabled=True,
+        llm_speak_followup_window_sec=30,
+        llm_speak_followup_max_total_sec=120,
+        llm_speak_perception_enabled=True,
+        llm_speak_mention_enabled=True,
+    )
+    monkeypatch.setattr(mod, "get_llm_config", lambda: llm_cfg)
+    monkeypatch.setattr(mod, "in_followup_window", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(mod, "_resolve_speak_aliases", AsyncMock(return_value=[]))
+    monkeypatch.setattr(
+        "pallas.product.llm.ambient_turn_window.note_ambient_turn_and_should_flush",
+        lambda **_kwargs: (True, None),
+    )
+    monkeypatch.setattr(
+        "pallas.product.llm.speak_perception.text_mentions_aliases",
+        lambda *_args, **_kwargs: False,
+    )
     monkeypatch.setattr(
         mod,
-        "get_llm_config",
-        lambda: SimpleNamespace(
-            llm_memory_rag_enabled=False,
-            llm_relationship_notes_enabled=False,
-            llm_chat_enabled=True,
-            llm_chat_cooldown_sec=3,
-            llm_chat_queue_merge=True,
-            llm_speak_followup_enabled=False,
-            llm_speak_followup_window_sec=30,
-            llm_speak_followup_max_total_sec=120,
-            llm_speak_perception_enabled=False,
-        ),
+        "evaluate_speak_perception",
+        lambda **_kwargs: SimpleNamespace(should_speak=True, reason="followup", score=80),
     )
     # 措辞提示并入 prepared_messages：至少返回当前用户轮，模拟真实最小消息集。
     monkeypatch.setattr(
@@ -1055,11 +1086,20 @@ async def test_handle_llm_chat_records_route_and_fallback_meta(
         ),
     )
     decision_called: list[bool] = []
+    current_reply_relation = (
+        f"【牛牛刚才说】\n{reply_lookup_text}\n"
+        "【当前引用关系】当前消息引用的是牛牛刚才发出的内容，按接着这段对话理解。"
+        if reply_lookup_text
+        else (
+            "【当前引用关系】当前消息引用的是群内另一位发言者；引用关系本身不表示在对牛牛说话，"
+            "只有当前消息另有点名或直问牛牛时才按对牛牛说话理解。"
+        )
+    )
 
     async def fake_context(*_args, **kwargs) -> SimpleNamespace:
         assert decision_called, "current turn decision must run before context assembly"
         assert kwargs["allow_persistent_memory"] is True
-        assert kwargs["group_timeline"] == "【刚才的群聊】\n- 兔兔：还是笨蛋欸\n【牛牛刚才说】\n复读的原话"
+        assert kwargs["group_timeline"] == f"【刚才的群聊】\n- 兔兔：还是笨蛋欸\n{current_reply_relation}"
         return SimpleNamespace(
             system_prompt="sys",
             knowledge_retrieval_trace={"hit_count": 1},
@@ -1107,7 +1147,7 @@ async def test_handle_llm_chat_records_route_and_fallback_meta(
         "pallas.product.llm.sender_identity.peer_bot_ids",
         peer_ids,
     )
-    reply_context_lookup = Mock(return_value="复读的原话")
+    reply_context_lookup = Mock(return_value=reply_lookup_text)
     monkeypatch.setattr(mod, "lookup_bot_reply_context", reply_context_lookup, raising=False)
     monkeypatch.setattr(mod, "recent_group_bot_speaker", lambda **_kwargs: 10001, raising=False)
     monkeypatch.setattr(
@@ -1211,7 +1251,11 @@ async def test_handle_llm_chat_records_route_and_fallback_meta(
     assert payload["message_id"] == 40004
     assert payload["reply_to_message_id"] == 40003
     assert payload["reply_candidate_ids"] == [40003, 40004]
-    reply_context_lookup.assert_called_once_with(group_id=20002, bot_id=10001, message_id=70001)
+    reply_context_lookup.assert_called_once_with(
+        group_id=20002,
+        bot_id=10001,
+        message_id=incoming_reply_id,
+    )
     assert payload["reply_total_length_band"] == "complete"
     submit_request = submit_mock.await_args.args[0]
     assert submit_request.llm_rewrite_metadata["user_text"] == "你还在吗"
@@ -1230,6 +1274,13 @@ async def test_handle_llm_chat_records_route_and_fallback_meta(
     assert "【群表达指导】" in submit_request.system_prompt
     assert "刚才的群聊" in submit_request.system_prompt
     assert "兔兔：还是笨蛋欸" in submit_request.system_prompt
+    if reply_lookup_text:
+        assert "引用的是牛牛刚才发出的内容" in submit_request.system_prompt
+        assert reply_lookup_text in submit_request.system_prompt
+        assert "群内另一位发言者" not in submit_request.system_prompt
+    else:
+        assert "引用关系本身不表示在对牛牛说话" in submit_request.system_prompt
+        assert "本轮已明确点名" not in submit_request.system_prompt
     assert "【同伴牛牛】" in submit_request.system_prompt
     assert "你不是其他牛牛。" in submit_request.system_prompt
     assert "短句轻怼。" not in submit_request.system_prompt
@@ -1261,6 +1312,9 @@ async def test_handle_llm_chat_records_route_and_fallback_meta(
     assert submit_request.llm_rewrite_metadata["social_action"] == "ACK"
     assert submit_request.llm_rewrite_metadata["reply_target"] == "fact"
     assert submit_request.llm_rewrite_metadata["reply_total_length_band"] == "complete"
+    assert submit_request.llm_rewrite_metadata["speak_trigger"] == (
+        "to_me" if explicitly_addressed else "followup"
+    )
     assert "semantic_style_prompt_block" not in submit_request.llm_rewrite_metadata
     assert submit_request.llm_rewrite_metadata["semantic_style_direct_candidate"] == "没救了"
     assert submit_request.llm_rewrite_metadata["semantic_style_source_example_id"] == "semantic:source:1"

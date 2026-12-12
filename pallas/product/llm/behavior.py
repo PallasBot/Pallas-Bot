@@ -402,6 +402,11 @@ def infer_behavior_feedback(
                 "matched_signal": "timeout_without_followup",
                 "matched_tokens": [],
                 "observed_turn_count": 0,
+                "shadow_feedback": {
+                    "status": "insufficient_evidence",
+                    "reason": "timeout_without_followup",
+                    "observed_turn_count": 0,
+                },
             }
         return None, {}
     window_limit = max(20, int(window_sec))
@@ -421,6 +426,11 @@ def infer_behavior_feedback(
             "matched_signal": "followup_outside_window",
             "matched_tokens": [],
             "observed_turn_count": 0,
+            "shadow_feedback": {
+                "status": "insufficient_evidence",
+                "reason": "followup_outside_window",
+                "observed_turn_count": 0,
+            },
         }
     merged = " ".join(str(getattr(item, "content", "") or "").strip() for item in window_turns)
     if window_ambient_turns and window_session_turns:
@@ -429,40 +439,54 @@ def infer_behavior_feedback(
         source = "ambient"
     else:
         source = "session"
+    run_user_id = int(run.user_id or 0)
+    run_bot_id = int(run.bot_id or 0)
+    confirmed_bystanders = (
+        run_user_id > 0
+        and bool(window_ambient_turns)
+        and all(
+            isinstance(sender_id := getattr(item, "user_id", None), int)
+            and not isinstance(sender_id, bool)
+            and sender_id > 0
+            and sender_id not in {run_user_id, run_bot_id}
+            for item in window_ambient_turns
+        )
+    )
+    shadow_feedback = (
+        {
+            "status": "insufficient_evidence",
+            "reason": "bystander_only",
+            "observed_turn_count": len(window_ambient_turns),
+        }
+        if confirmed_bystanders and not window_session_turns
+        else None
+    )
     if any(token in merged for token in _DERAILED_TOKENS):
         matched = [token for token in _DERAILED_TOKENS if token in merged]
-        return BehaviorOutcome.DERAILED, {
-            "source": source,
-            "matched_signal": "derailed_token",
-            "matched_tokens": matched,
-            "observed_turn_count": len(window_turns),
-        }
-    if any(token in merged for token in _NEGATIVE_OUTCOME_TOKENS):
+        outcome = BehaviorOutcome.DERAILED
+        matched_signal = "derailed_token"
+    elif any(token in merged for token in _NEGATIVE_OUTCOME_TOKENS):
         matched = [token for token in _NEGATIVE_OUTCOME_TOKENS if token in merged]
-        return BehaviorOutcome.AWKWARD, {
-            "source": source,
-            "matched_signal": "negative_token",
-            "matched_tokens": matched,
-            "observed_turn_count": len(window_turns),
-        }
-    if any(token in merged for token in _ENGAGED_TOKENS):
+        outcome = BehaviorOutcome.AWKWARD
+        matched_signal = "negative_token"
+    elif any(token in merged for token in _ENGAGED_TOKENS):
         matched = [token for token in _ENGAGED_TOKENS if token in merged]
-        return BehaviorOutcome.ENGAGED, {
-            "source": source,
-            "matched_signal": "engaged_token",
-            "matched_tokens": matched,
-            "observed_turn_count": len(window_turns),
-        }
-    if window_ambient_turns and not window_session_turns:
-        return BehaviorOutcome.IGNORED, {
-            "source": "ambient",
-            "matched_signal": "ambient_continued_without_pickup",
-            "matched_tokens": [],
-            "observed_turn_count": len(window_turns),
-        }
-    return BehaviorOutcome.NEUTRAL, {
+        outcome = BehaviorOutcome.ENGAGED
+        matched_signal = "engaged_token"
+    elif window_ambient_turns and not window_session_turns:
+        outcome = BehaviorOutcome.IGNORED
+        matched_signal = "ambient_continued_without_pickup"
+        matched = []
+    else:
+        outcome = BehaviorOutcome.NEUTRAL
+        matched_signal = "default_neutral"
+        matched = []
+    payload = {
         "source": source,
-        "matched_signal": "default_neutral",
-        "matched_tokens": [],
+        "matched_signal": matched_signal,
+        "matched_tokens": matched,
         "observed_turn_count": len(window_turns),
     }
+    if shadow_feedback is not None:
+        payload["shadow_feedback"] = shadow_feedback
+    return outcome, payload
