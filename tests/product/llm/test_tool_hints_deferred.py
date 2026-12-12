@@ -92,6 +92,42 @@ def test_deferred_tool_excluded_until_hint_or_activate(monkeypatch) -> None:
     assert {spec.name for spec in filtered} == {"sing.request_song", "sing.deep_cut"}
 
 
+def test_task_status_soft_recall_is_narrow_and_selective(monkeypatch) -> None:
+    reset_llm_tools_bootstrap_for_tests()
+    monkeypatch.setattr(
+        "pallas.product.llm.tools.registry.get_llm_config",
+        lambda: type(
+            "Cfg",
+            (),
+            {
+                "llm_tools_enabled": True,
+                "llm_tools_selective": True,
+                "llm_tools_soft_recall_enabled": True,
+                "llm_tools_soft_recall_min_score": 6,
+                "llm_tools_soft_recall_max_candidates": 3,
+                "llm_tools_blacklist": [],
+                "llm_tools_desc_max_len": 200,
+            },
+        )(),
+    )
+    monkeypatch.setattr("pallas.product.llm.tools.registry.ensure_tools_loaded", lambda: None)
+    clear_tool_registry()
+    from pallas.product.llm.tools.tasks import register_task_tools
+
+    register_task_tools()
+
+    for text in (
+        "查一下任务状态 task-abcdabcdabcd",
+        "task.status task-abcdabcdabcd",
+        "查看提醒 task-abcdabcdabcd",
+    ):
+        catalog = tool_catalog_for_chat(task="llm_chat", user_text=text)
+        assert catalog is not None
+        assert {item.name for item in catalog.tools} == {"task.status"}
+
+    assert tool_catalog_for_chat(task="llm_chat", user_text="随便聊聊今天的天气") is None
+
+
 def test_search_deferred_tools_by_query() -> None:
     reset_llm_tools_bootstrap_for_tests()
     clear_tool_registry()

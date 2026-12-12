@@ -71,9 +71,17 @@ WebUI 可覆盖单工具的描述、hints 与可见性（**AI 配置 → 接话 
 | 关系便签与好感度 | 对用户的稳定关系备注；好感度分档注入对话、低好感度提高静默概率。正文来源：人工教导、规则观察句式、以及好感度 LLM 兜底顺带归纳的稳定特征句（仅限当前消息直接表达的身份/称呼/偏好/关系事实，经确定性准入拦截推断与人格评判，与好感度强弱解耦）；`person.profile.correct` 写入关系便签，不是人物事实纠正 | AI 观测 → 人物 |
 | 教学写入防线 | 记忆/关系便签写入前过下流词表 + 贬损教学审查（`vulgar_lexicon.memory_guidance_block_reason`）；裸「记住XX」教学变体拒沉淀；同用户教学式消息短窗累计触发相加热冷却（`teach.py`） | — |
 | 怒气与静默 | 按 `(bot, group, user)` 短期累积攻击压力；达到阈值后在统一 ingress 静默，但仍保留时间线消息；24h 内静默 ≥2 次升级为自动群内拉黑并通知号主/超管（私聊失败转邮件兜底） | AI 观测 → 人物 |
-| 任务编排 | 提醒、周期与异步调研；结果只回群 | AI 观测 → 任务 |
+| 任务编排 | 一次性提醒；到期结果由原会话查询，不主动发送 | `pallas/product/llm/orchestration/` |
 
 HTTP 契约见 [Agent Platform API](/common/webui/api/09-agent-platform)。主要代码：`pallas/product/llm/memory/`、`sticker_habit.py`、`orchestration/`、`persona/`。
+
+**一次性提醒任务**
+
+控制台人工入口与 LLM 工具共用 `task_store.create_reminder()`：任务必须归属 `(bot_id, group_id, user_id)`，私聊的 `group_id` 统一为 `0`；提醒文本去除首尾空白后限 1–200 字，计划时间须在未来 7 天内。`task.create` 保留 `approval_required`；现有生产上下文不会授予 `approved_tools`，模型不能自行授权，创建由有写令牌校验的控制台人工入口触发。到期后 24 小时仍未处理的提醒会标记为失败。
+
+`packages/llm_chat/startup.py` 与 `packages/help/startup.py` 共用的工具启动钩子每 15 秒在线程池调用 `settle_due_reminders()`。轮询只处理有完整归属、类型为 `reminder` 的任务；提醒到期后仅将原文写入 `Artifact(kind="reminder")` 并标记 `done`，不主动发消息、不调用工具或外网。锁内同一次读改写使取消与到期结算只有一个胜者，文件以原子替换保存；进程重启后未结算任务仍可继续处理，已结算任务不会重复完成。原会话使用 `task.status` 查询状态和结果，状态尚未结算前保持 `pending`；查询和取消均按完整三元组隔离。旧无主任务不能通过会话工具读取或取消。
+
+`task.status` 通过「任务状态」「查看提醒」等提示词参与工具选择。查询成功后，工具结果保留提醒正文供当前会话使用；工具日志和 `agent_trace` 的 `result_preview` 只记任务状态。
 
 表情包习惯是独立于 LLM 归纳的确定性沉淀管线：bot 进程每 30 分钟增量扫描 `message` 表（按 `(time, message_id)` 复合游标），把消息里的 CQ:image 码（与采集同源截断）join `image_cache` 取 `content_hash`，累加进 `user_sticker_stat`（按 `(group_id, user_id, content_hash)` 唯一，不带 bot 维度）；跨过 `llm_sticker_habit_min_count` 的最爱图经 `sticker_label` 的 caption 投影为人物事实，归属每群解析出的语义采集 bot，未标注的图主动借用 realtime 标注预算补标。`send_count` 是「可归因发送次数下界」（图片采集限流、下载失败、缓存周期清理均造成漏计）；QQ 商城表情（mface）暂不计入。
 
@@ -93,5 +101,6 @@ HTTP 契约见 [Agent Platform API](/common/webui/api/09-agent-platform)。主�
 | 工具循环或发现 | `tests/product/llm/test_tool_discovery_loop.py`、相关工具测试 |
 | 检索或 embedding | `tests/features/test_embedding_client.py`、`test_vector_retrieve_backend.py` |
 | 投递、会话或接话 | `tests/features/test_llm_client.py`、`test_conversation_kernel.py`、`tests/plugins/repeater/` |
+| 任务存储与到期提醒 | `tests/product/llm/test_agent_platform_foundations.py`、`test_tools_startup.py` |
 
 完成局部验证后，执行仓库约定的 Ruff 检查。完整的入口与投递接线见 [LLM 输出路径](llm-output-path.md)。

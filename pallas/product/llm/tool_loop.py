@@ -720,13 +720,17 @@ async def complete_with_tool_loop(
                 completed_tool_calls += 1
             result_dict = tool_result if isinstance(tool_result, dict) else {"ok": True, "result": tool_result}
             summary = summarize_tool_result(result_dict)
+            trace_preview = summary["result_preview"]
+            payload = result_dict.get("result")
+            if isinstance(payload, dict) and "result_preview" in payload:
+                trace_preview = str(payload.get("result_preview") or "")[:160] or None
             round_trace["calls"].append({
                 "tool": resolved_name,
                 "provider_name": tool_name,
                 "args_keys": sorted(args.keys()),
                 "ok": summary["ok"],
                 "error": summary["error"],
-                "result_preview": summary["result_preview"],
+                "result_preview": trace_preview,
                 "execution_mode": "background" if run_in_background else "inline",
             })
             if summary["ok"]:

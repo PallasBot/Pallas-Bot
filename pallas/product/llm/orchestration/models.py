@@ -18,12 +18,15 @@ class TaskRecord(BaseModel):
     name: str
     status: str = "pending"
     payload: dict[str, Any] = Field(default_factory=dict)
-    group_id: int | None = None
-    user_id: int | None = None
-    run_at: int | None = None
+    bot_id: int | None = Field(default=None, strict=True)
+    group_id: int | None = Field(default=None, strict=True)
+    user_id: int | None = Field(default=None, strict=True)
+    run_at: int | None = Field(default=None, strict=True)
+    expires_at: int | None = Field(default=None, strict=True)
     interval_sec: int = 0
     created_at: int = Field(default_factory=lambda: int(time.time()))
     updated_at: int = Field(default_factory=lambda: int(time.time()))
+    error: str | None = None
     artifacts: list[Artifact] = Field(default_factory=list)
 
 

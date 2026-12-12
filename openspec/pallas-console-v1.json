@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Pallas-Bot 控制台 API",
-    "version": "v4.4.6-16-g15ce8774-dirty",
+    "version": "v4.4.6-21-g8b4ac380-dirty",
     "description": "仅包含控制台 API 前缀下的接口。"
   },
   "paths": {
@@ -8422,6 +8422,23 @@
         "operationId": "tasks_list_pallas_api_llm_agent_platform_tasks_get",
         "parameters": [
           {
+            "name": "bot_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Bot Id"
+            }
+          },
+          {
             "name": "group_id",
             "in": "query",
             "required": false,
@@ -8436,6 +8453,32 @@
                 }
               ],
               "title": "Group Id"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "all",
+                "open",
+                "closed"
+              ],
+              "type": "string",
+              "default": "all",
+              "title": "State"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
             }
           },
           {
@@ -8521,6 +8564,95 @@
         }
       }
     },
+    "/pallas/api/llm/agent-platform/tasks/reminder": {
+      "post": {
+        "tags": [
+          "Pallas-Bot 控制台"
+        ],
+        "summary": "Create Agent Reminder",
+        "operationId": "create_agent_reminder_pallas_api_llm_agent_platform_tasks_reminder_post",
+        "parameters": [
+          {
+            "name": "token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Token"
+            }
+          },
+          {
+            "name": "X-Pallas-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Pallas-Token"
+            }
+          },
+          {
+            "name": "X-Pallas-Api-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Pallas-Api-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentReminderCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/pallas/api/llm/agent-platform/tasks/cancel": {
       "post": {
         "tags": [
@@ -8583,9 +8715,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object",
-                "additionalProperties": true,
-                "title": "Body"
+                "$ref": "#/components/schemas/AgentTaskCancel"
               }
             }
           }
@@ -31786,6 +31916,79 @@
           "source"
         ],
         "title": "AccountPersonaProfileData"
+      },
+      "AgentReminderCreate": {
+        "properties": {
+          "bot_id": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Bot Id"
+          },
+          "group_id": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Group Id"
+          },
+          "user_id": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "User Id"
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Text"
+          },
+          "run_at": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Run At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "bot_id",
+          "group_id",
+          "user_id",
+          "text",
+          "run_at"
+        ],
+        "title": "AgentReminderCreate"
+      },
+      "AgentTaskCancel": {
+        "properties": {
+          "bot_id": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Bot Id"
+          },
+          "group_id": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Group Id"
+          },
+          "user_id": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "User Id"
+          },
+          "task_id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Task Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "bot_id",
+          "group_id",
+          "user_id",
+          "task_id"
+        ],
+        "title": "AgentTaskCancel"
       },
       "Body__community_gallery_create_pallas_api_community_gallery_post": {
         "properties": {

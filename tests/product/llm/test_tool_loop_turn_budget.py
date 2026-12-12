@@ -40,11 +40,20 @@ class _OkResponse:
         return {"choices": [{"message": self._message}]}
 
 
-def _patch_http(monkeypatch: pytest.MonkeyPatch, responder) -> list[int]:
+def _patch_http(
+    monkeypatch: pytest.MonkeyPatch,
+    responder,
+    *,
+    sent_tool_messages: list[dict] | None = None,
+) -> list[int]:
     posts: list[int] = []
 
     class FakeClient:
         async def post(self, *_args, **_kwargs):
+            if sent_tool_messages is not None:
+                sent_tool_messages.extend(
+                    dict(message) for message in _kwargs["json"]["messages"] if message.get("role") == "tool"
+                )
             posts.append(len(posts) + 1)
             return _OkResponse(responder(len(posts) - 1))
 
@@ -178,6 +187,70 @@ def _stub_history_repo(monkeypatch: pytest.MonkeyPatch, *, count: int = 8) -> No
         "pallas.product.llm.tools.history._daily_budget",
         SimpleNamespace(ok=lambda _budget: True, bump=lambda _budget: None),
     )
+
+
+@pytest.mark.asyncio
+async def test_task_status_trace_uses_preview_without_changing_tool_result(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    import json
+
+    from pallas.product.llm.orchestration import task_store
+    from pallas.product.llm.tools.reply import register_reply_tools
+    from pallas.product.llm.tools.tasks import register_task_tools
+
+    secret_text = "PRIVATE_REMINDER_BODY"
+    monkeypatch.setattr(task_store, "plugin_data_dir", lambda _name, create=True: tmp_path)
+    tasks = [
+        task_store.create_reminder(
+            bot_id=1,
+            group_id=3,
+            user_id=2,
+            text=text,
+            run_at=int(time.time()) + 3600,
+        )
+        for text in (secret_text, "another reminder")
+    ]
+    register_task_tools()
+    register_reply_tools()
+
+    calls = [
+        _tool_call("task__status", f'{{"task_id": "{task.task_id}"}}', call_id=f"c{index}")
+        for index, task in enumerate(tasks, 1)
+    ]
+    calls.append(_tool_call("chat__reply", '{"text": "提醒已查到"}', call_id="c3"))
+
+    def responder(index: int) -> dict:
+        if index < len(calls):
+            return {"role": "assistant", "content": "", "tool_calls": [calls[index]]}
+        return {"role": "assistant", "content": "最终回复"}
+
+    sent_tool_messages: list[dict] = []
+    posts = _patch_http(monkeypatch, responder, sent_tool_messages=sent_tool_messages)
+    budget = LlmTurnBudget(deadline_monotonic=time.monotonic() + 60, max_http_attempts=4)
+    cfg = LlmConfig(llm_tools_enabled=True, llm_model="m", llm_tools_max_rounds=3)
+
+    content, assistant = await _run_loop(
+        monkeypatch,
+        budget,
+        responder,
+        cfg,
+        tool_names=("task__status", "chat__reply"),
+    )
+
+    trace = assistant["_agent_trace"]
+    traced_calls = [call for round_trace in trace["rounds"] for call in round_trace["calls"]]
+    assert posts == [1, 2, 3]
+    assert content == "提醒已查到"
+    assert trace["tool_call_count"] == 3
+    assert [call["result_preview"] for call in traced_calls[:2]] == ["pending", "pending"]
+    assert secret_text not in str(trace)
+    first_tool_result = next(
+        json.loads(message["content"])["result"]["result"]
+        for message in sent_tool_messages
+        if secret_text in message["content"]
+    )
+    assert first_tool_result == {**tasks[0].model_dump(mode="json"), "result_preview": "pending"}
 
 
 @pytest.mark.asyncio

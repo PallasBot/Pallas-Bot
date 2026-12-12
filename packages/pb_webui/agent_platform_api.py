@@ -3,13 +3,67 @@
 from __future__ import annotations
 
 import asyncio
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from fastapi import APIRouter, Header, HTTPException, Query
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field
 
 if TYPE_CHECKING:
     from packages.pb_webui.config import Config
+
+
+class AgentTaskOwner(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    bot_id: int = Field(strict=True, ge=1)
+    group_id: int = Field(strict=True, ge=0)
+    user_id: int = Field(strict=True, ge=1)
+
+
+class AgentTaskCancel(AgentTaskOwner):
+    task_id: str = Field(min_length=1)
+
+
+class AgentReminderCreate(AgentTaskOwner):
+    text: str = Field(min_length=1, max_length=200)
+    run_at: int = Field(strict=True, ge=1)
+
+
+def task_view(
+    bot_id: int | None, group_id: int | None, state: str = "all", offset: int = 0, limit: int = 0
+) -> dict[str, Any]:
+    from pallas.product.llm.orchestration.task_store import TaskStoreError, list_tasks
+
+    try:
+        tasks = list_tasks()
+    except TaskStoreError as exc:
+        raise HTTPException(status_code=503, detail="任务存储暂不可用") from exc
+    if bot_id is not None or group_id is not None:
+        tasks = [
+            item
+            for item in tasks
+            if (item.bot_id or 0) > 0
+            and (item.user_id or 0) > 0
+            and item.group_id is not None
+            and item.group_id >= 0
+            and (bot_id is None or item.bot_id == bot_id)
+            and (group_id is None or item.group_id == group_id)
+        ]
+    open_states = {"pending", "running"}
+    result = {
+        "scope": {"bot_id": bot_id, "group_id": group_id},
+        "task_count": len(tasks),
+        "open_tasks": sum(item.status in open_states for item in tasks),
+    }
+    if not limit:
+        return result
+    if state != "all":
+        tasks = [item for item in tasks if (item.status in open_states) == (state == "open")]
+    tasks.reverse()
+    rows = [item.model_dump() for item in tasks[offset : offset + limit]]
+    result.update(items=rows, count=len(rows), total=len(tasks))
+    return result
 
 
 def register_agent_platform_router(
@@ -24,20 +78,17 @@ def register_agent_platform_router(
         bot_id: int | None = Query(default=None, ge=1),
         group_id: int | None = Query(default=None, ge=0),
     ) -> JSONResponse:
-        from pallas.product.llm.orchestration.task_store import list_tasks
         from pallas.product.llm.tools.registry import build_tools_catalog_ui, ensure_tools_loaded
 
         ensure_tools_loaded()
         catalog = build_tools_catalog_ui()
-        tasks = [item for item in list_tasks() if group_id is None or item.group_id in (None, int(group_id))][:50]
+        summary = await asyncio.to_thread(task_view, bot_id, group_id)
         tools = catalog.get("items") if isinstance(catalog, dict) else None
         return JSONResponse({
             "ok": True,
             "data": {
                 "tool_count": len(tools) if isinstance(tools, list) else int(catalog.get("count") or 0),
-                "task_count": len(tasks),
-                "open_tasks": sum(1 for item in tasks if item.status not in {"done", "cancelled"}),
-                "scope": {"bot_id": bot_id, "group_id": group_id},
+                **summary,
             },
         })
 
@@ -201,28 +252,47 @@ def register_agent_platform_router(
 
     @router.get(f"{x}/llm/agent-platform/tasks", include_in_schema=True)
     async def tasks_list(
+        bot_id: int | None = Query(default=None, ge=1),
         group_id: int | None = Query(default=None, ge=0),
+        state: Literal["all", "open", "closed"] = "all",
+        offset: int = Query(default=0, ge=0),
         limit: int = Query(default=50, ge=1, le=200),
     ) -> JSONResponse:
-        from pallas.product.llm.orchestration.task_store import list_tasks
+        data = await asyncio.to_thread(task_view, bot_id, group_id, state, offset, limit)
+        return JSONResponse({"ok": True, "data": data})
 
-        items = [
-            item.model_dump() for item in list_tasks() if group_id is None or item.group_id in (None, int(group_id))
-        ][:limit]
-        return JSONResponse({"ok": True, "data": {"items": items, "count": len(items)}})
-
-    @router.post(f"{x}/llm/agent-platform/tasks/cancel", include_in_schema=True)
-    async def tasks_cancel(
-        body: dict[str, Any],
+    @router.post(f"{x}/llm/agent-platform/tasks/reminder", include_in_schema=True)
+    async def create_agent_reminder(
+        body: AgentReminderCreate,
         token: str | None = Query(default=None),
         x_pallas_token: str | None = Header(default=None, alias="X-Pallas-Token"),
     ) -> JSONResponse:
         check_write_token(plugin_config, x_pallas_token=x_pallas_token, token=token)
-        from pallas.product.llm.orchestration.task_store import cancel_task
+        from pallas.product.llm.orchestration.task_store import TaskStoreError, create_reminder
 
-        item = cancel_task(str(body.get("task_id") or ""))
+        try:
+            item = await asyncio.to_thread(create_reminder, **body.model_dump())
+        except TaskStoreError as exc:
+            raise HTTPException(status_code=503, detail="任务存储暂不可用") from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail="请输入提醒内容，并选择未来 7 天内的时间") from exc
+        return JSONResponse({"ok": True, "data": item.model_dump()})
+
+    @router.post(f"{x}/llm/agent-platform/tasks/cancel", include_in_schema=True)
+    async def tasks_cancel(
+        body: AgentTaskCancel,
+        token: str | None = Query(default=None),
+        x_pallas_token: str | None = Header(default=None, alias="X-Pallas-Token"),
+    ) -> JSONResponse:
+        check_write_token(plugin_config, x_pallas_token=x_pallas_token, token=token)
+        from pallas.product.llm.orchestration.task_store import TaskStoreError, cancel_task
+
+        try:
+            item = await asyncio.to_thread(cancel_task, body.task_id, owner=(body.bot_id, body.group_id, body.user_id))
+        except TaskStoreError as exc:
+            raise HTTPException(status_code=503, detail="任务存储暂不可用") from exc
         if item is None:
-            raise HTTPException(status_code=404, detail="task not found")
+            raise HTTPException(status_code=404, detail="未找到该范围内可取消的任务")
         return JSONResponse({"ok": True, "data": item.model_dump()})
 
     @router.get(f"{x}/llm/agent-platform/tools", include_in_schema=True)
