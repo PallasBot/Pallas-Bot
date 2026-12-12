@@ -56,4 +56,4 @@
 
 WebUI：`src/api/agentPlatformApi.ts`；页面 `AiPeoplePage` / `AiToolsPage` / `AiTasksPage`。
 
-离线 Schema：`openspec/pallas-console-v1.json`（`uv run python tools/sync_console_openapi.py`）。
+离线 Schema：`openspec/pallas-console-v1.json`（`bash tools/run_console_openapi.sh sync`）。

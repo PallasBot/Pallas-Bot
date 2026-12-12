@@ -206,7 +206,7 @@ jobs:
 
       - name: Check console OpenAPI spec drift
         run: |
-          uv run python tools/check_console_openapi_drift.py
+          bash tools/run_console_openapi.sh check
 
       - name: Type check with mypy
         run: |

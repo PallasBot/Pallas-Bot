@@ -27,7 +27,7 @@
     {
       "label": "OpenAPI: sync console",
       "type": "shell",
-      "command": "uv run python tools/sync_console_openapi.py",
+      "command": "bash tools/run_console_openapi.sh sync",
       "problemMatcher": []
     },
     {

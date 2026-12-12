@@ -184,7 +184,7 @@ packages/<name>/
 
 - 基础文件卫生检查覆盖全仓；Ruff 覆盖 `pallas/`、`packages/`、`local/plugins/`；`check_plugin_imports.py` 校验 import 规则；`.env` 全局排除。详见 [workflow.md](docs/developer/workflow.md)。
 - 每次 commit 会跑 **`sync-console-openapi`**（写出 `openspec/pallas-console-v1.json`；同级有 WebUI 则 gen 类型；有改动需重新 stage）。手动同步见下。
-- 控制台 OpenAPI（改 API / 路由后）：`uv run python tools/sync_console_openapi.py` → `openspec/pallas-console-v1.json`；在线 `/pallas/api/openapi.json`；契约细则见 [webui.md · OpenAPI](docs/developer/webui.md#openapi-契约)。合并顺序：先合 Bot（含 openspec）→ 再合 WebUI 类型。
+- 控制台 OpenAPI（改 API / 路由后）：`bash tools/run_console_openapi.sh sync` → `openspec/pallas-console-v1.json`；在线 `/pallas/api/openapi.json`；契约细则见 [webui.md · OpenAPI](docs/developer/webui.md#openapi-契约)。合并顺序：先合 Bot（含 openspec）→ 再合 WebUI 类型。
 
 **hooks 版本手动更新**（不启 pre-commit.ci 自动升级；默认会 weekly，且需 org 装 App）：
 

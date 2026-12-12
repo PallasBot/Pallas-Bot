@@ -51,6 +51,6 @@ async def example_fail():
 
 ## 相关链接
 
-- `openspec/pallas-console-v1.json`（`uv run python tools/sync_console_openapi.py`）
+- `openspec/pallas-console-v1.json`（`bash tools/run_console_openapi.sh sync`）
 - WebUI `src/api/generated/pallasConsoleOpenapi.ts` · `src/api/http.ts` · `unwrap()`
 - [OpenAPI 双仓同步](../webui.md#openapi-契约)

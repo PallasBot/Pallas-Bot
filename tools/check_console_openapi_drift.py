@@ -23,7 +23,7 @@ def main() -> int:
         return 0
 
     print("console OpenAPI drift detected: re-run", file=sys.stderr)
-    print("  uv run python tools/sync_console_openapi.py", file=sys.stderr)
+    print("  bash tools/run_console_openapi.sh sync", file=sys.stderr)
     return 1
 
 

@@ -60,7 +60,7 @@ repos:
       - id: sync-console-openapi
         name: 同步控制台 OpenAPI
         description: "每次 commit 导出 openspec；同级有 WebUI 仓时一并 gen 类型"
-        entry: uv run python tools/sync_console_openapi.py --pre-commit
+        entry: bash tools/run_console_openapi.sh sync --pre-commit
         language: system
         # schema 可能随 pallas/console、product 等间接变化；不依赖 files 白名单
         always_run: true

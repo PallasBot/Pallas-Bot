@@ -1,0 +1,18 @@
+[project]
+name = "pallas-console-openapi-tools"
+version = "0.1.0"
+requires-python = ">=3.12,<3.13"
+dependencies = ["pallas-bot"]
+
+[dependency-groups]
+codegen = [
+    "fastapi==0.168.0",
+    "pydantic==2.14.4",
+    "starlette==1.10.0",
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+pallas-bot = { path = "../.." }

@@ -20,7 +20,7 @@
 | API 前缀 | `/pallas/api`（与 `pallas.toml` / WebUI 配置中的 `base` 一致时为 `{base}/api`） |
 | 响应信封 | `{"ok": true, "data": ...}` 或 HTTP 4xx/5xx + `detail` |
 | 在线 Schema | Bot 运行时可访问 `/pallas/api/openapi.json`（仅控制台前缀下接口） |
-| 离线导出 | `uv run python tools/sync_console_openapi.py` → `openspec/pallas-console-v1.json`（同级有 WebUI 仓时一并 gen 类型） |
+| 离线导出 | `bash tools/run_console_openapi.sh sync` → `openspec/pallas-console-v1.json`（同级有 WebUI 仓时一并 gen 类型） |
 
 前端类型：WebUI 仓 `src/api/generated/pallasConsoleOpenapi.ts`（由 openspec 生成）与 `src/api/pallasTypes.ts`；请求封装见 `src/api/consoleApi.ts`。更完整的双仓流程见 [WebUI 前端开发 · OpenAPI 契约](../../../developer/webui.md#openapi-契约)。
 
@@ -71,7 +71,7 @@
 
 ```bash
 # Bot：导出 openspec（同级 WebUI 可一并 gen）
-uv run python tools/sync_console_openapi.py
+bash tools/run_console_openapi.sh sync
 
 # 或仅 WebUI（同级需有 Pallas-Bot）
 cd ../Pallas-Bot-WebUI

@@ -60,16 +60,18 @@ unzip -d data/pb_webui dist.zip
 
 ```bash
 cd Pallas-Bot
-uv run python tools/sync_console_openapi.py
+bash tools/run_console_openapi.sh sync
 # 写出 openspec/pallas-console-v1.json
 # 同级存在 Pallas-Bot-WebUI 且已 npm ci 时，一并 gen 类型
 ```
 
+契约工具使用 `tools/console-openapi/uv.lock` 和独立 `.venv`，不修改 Bot 的 `.venv` 或根目录 `uv.lock`。首次调用会初始化该环境，后续复用锁定环境；离线且缓存缺包时会直接失败。更新 FastAPI、Pydantic、Starlette 或项目依赖后，运行 `uv lock --project tools/console-openapi` 并提交该目录下更新的锁文件。
+
 仅导出 / 仅校验：
 
 ```bash
-uv run python tools/export_pb_webui_openapi.py
-uv run python tools/check_console_openapi_drift.py
+bash tools/run_console_openapi.sh export
+bash tools/run_console_openapi.sh check
 
 cd ../Pallas-Bot-WebUI
 npm run sync:console-openapi-types   # 或 gen / check
