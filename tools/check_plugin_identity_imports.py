@@ -58,7 +58,7 @@ def iter_python_files(base: Path) -> list[Path]:
         return [base] if base.suffix == ".py" else []
     if not base.is_dir():
         return []
-    return sorted(p for p in base.rglob("*.py") if p.is_file())
+    return sorted(p for p in base.rglob("*.py") if p.is_file() and ".venv" not in p.parts)
 
 
 def main() -> int:
