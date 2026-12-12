@@ -240,6 +240,7 @@ https://mcp.pallasbot.top/mcp
 
 - [NoneBot2](https://github.com/nonebot/nonebot2)、[NapCat](https://github.com/NapNeko/NapCatQQ)
 - [jieba_next](https://github.com/mxcoras/jieba-next)、[beanie](https://github.com/BeanieODM/beanie)、[CustomMarkdownImage](https://github.com/Monody-S/CustomMarkdownImage)
+- [nonebot-plugin-skland](https://github.com/FrostN0v0/nonebot-plugin-skland)：感谢原作者 [FrostN0v0](https://github.com/FrostN0v0)，牛牛的森空岛插件基于该项目适配。
 - [MaaAssistantArknights](https://github.com/MaaAssistantArknights/MaaAssistantArknights)：牛牛的 MAA 远控基于其[远程控制协议](https://docs.maa.plus/zh-cn/protocol/remote-control-schema.html)。
 
 ## 🔗 开源项目友链
