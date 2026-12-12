@@ -1,3 +1,8 @@
+import os
+import subprocess
+import sys
+from pathlib import Path
+
 import pytest
 
 from pallas.core.platform.shard.registry.config import get_shard_registry_settings
@@ -87,3 +92,45 @@ def test_rebalance_production_assignments_activity_strategy_spreads_hot_bots(mon
     assert result["worker_shards"] == 2
     assert len({reg.assignments["1"], reg.assignments["2"], reg.assignments["3"]}) == 2
     assert result["moved"] >= 1
+
+
+@pytest.mark.parametrize("initial_contents", [None, "{invalid json"])
+def test_cold_start_recovers_missing_or_corrupt_registry_in_subprocess(
+    tmp_path: Path,
+    initial_contents: str | None,
+):
+    registry_path = tmp_path / "pallas_shard" / "registry.json"
+    registry_path.parent.mkdir(parents=True, exist_ok=True)
+    if initial_contents is not None:
+        registry_path.write_text(initial_contents, encoding="utf-8")
+
+    script = """
+import json
+import os
+from pathlib import Path
+from unittest.mock import patch
+
+from pallas.core.platform.shard.registry import store
+from pallas.core.platform.shard.registry.config import ShardRegistrySettings
+
+path = Path(os.environ["SHARD_REGISTRY_TEST_PATH"])
+settings = ShardRegistrySettings(enabled=True, role="hub", bots_per_shard=5)
+with (
+    patch.object(store, "_registry_path", return_value=path),
+    patch.object(store, "get_shard_registry_settings", return_value=settings),
+    patch("pallas.core.platform.shard.data_sync.refresh_shard_data_caches_if_stale"),
+):
+    registry = store.get_shard_registry()
+assert json.loads(path.read_text(encoding="utf-8")) == registry.model_dump(mode="json")
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=Path.cwd(),
+        env={**os.environ, "SHARD_REGISTRY_TEST_PATH": str(registry_path)},
+        capture_output=True,
+        text=True,
+        timeout=5,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
