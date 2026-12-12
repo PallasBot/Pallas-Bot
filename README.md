@@ -25,7 +25,7 @@
 
 </div>
 
-<p align="center"><b>牛牛是会学习群聊习惯的复读机</b>：她会学着重复群友说过的话，也能结合聊天上下文、记忆和工具与群友对话。</p>
+<p align="center"><b>牛牛是会学习群聊习惯的复读机</b>：群友说什么牛牛就说什么，也能结合聊天上下文、记忆和工具与群友对话。</p>
 
 > 喜欢牛牛，就给牛牛点个 **⭐** 吧！
 
@@ -35,11 +35,11 @@
 
 💬 **群聊对话**：结合上下文、记忆和群聊风格与群友对话，也能查询资料、调用工具。
 
-🔎 **方舟资料与 MCP**：查询明日方舟 PRTS 资料，也可提供给外部 Agent。
+🔎 **明日方舟检索与 MCP**：查询明日方舟 PRTS 资料，也可提供给外部 Agent。
 
 🧩 **控制台与插件**：通过 WebUI 管理牛牛，按需安装社区插件与 NoneBot 插件。
 
-🌐 **按需扩展**：支持共享语料、分片部署，以及[唱歌、TTS](https://github.com/PallasBot/Pallas-Bot-AI) 和 [MAA](https://PallasBot.github.io/Pallas-Bot-Docs/plugins/maa) 等可选能力。
+🌐 **按需部署**：支持接入社区共享语料池，也支持多 worker 分片运行。
 
 <details>
 <summary>笨笨牛牛</summary>
@@ -49,6 +49,18 @@
 </p>
 
 </details>
+
+## 🎮 牛牛还能做什么
+
+> 以下能力需要另行安装插件或配置服务。
+
+🎵 **让牛牛唱歌**：点一首歌，让牛牛唱给群友听；也支持文字转语音。了解 [AI 媒体服务](https://github.com/PallasBot/Pallas-Bot-AI)。
+
+🏝️ **森空岛**：通过[森空岛插件](https://github.com/PallasBot/pallas-plugin-skland)查询明日方舟游戏数据。
+
+🤖 **MAA 远控**：在群聊中远程操作 MAA。了解 [MAA 插件](https://PallasBot.github.io/Pallas-Bot-Docs/plugins/maa)。
+
+🎲 **更多玩法**：在控制台的插件商店安装其他插件，也可以接入 NoneBot 插件。
 
 ## 🚀 快速开始
 
@@ -77,7 +89,7 @@ uv run pallas
 浏览器打开 `http://<主机>:8088/pallas/`，使用启动日志中的密钥登录。  
 更完整的上手说明见文档站 [快速开始](https://PallasBot.github.io/Pallas-Bot-Docs/guide/quickstart)。
 
-## 📚 方舟资料与 MCP
+## 📚 明日方舟检索与 MCP
 
 > 牛牛把方舟资料接成了 MCP：可以查询干员、技能和敌人，也能检索 PRTS 剧情、干员档案与时间线。
 
