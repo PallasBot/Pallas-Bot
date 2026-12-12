@@ -434,13 +434,13 @@ async def init_postgresql_db() -> None:
     else:
         host = _cfg("MONGO_HOST", "127.0.0.1")
         if host != "127.0.0.1":
-            logger.warning("PostgreSQL host is unset; falling back to MongoDB host [{}].", host)
+            logger.warning("PostgreSQL host is unset; falling back to the configured MongoDB host.")
     port = int(_cfg("PG_PORT", "5432"))
     user = _cfg("PG_USER", "")
     password = _cfg("PG_PASSWORD", "")
     db_name = _cfg("PG_DB", "PallasBot")
     if not re.match(r"^[A-Za-z0-9_\-]+$", db_name):
-        raise ValueError(f"非法的 PG_DB: {db_name!r}")
+        raise ValueError("非法的 PG_DB")
     auth = f"{quote_plus(user)}:{quote_plus(password)}@" if user and password else ""
     base_url = f"postgresql+asyncpg://{auth}{host}:{port}"
 
@@ -454,10 +454,10 @@ async def init_postgresql_db() -> None:
             async with admin_engine.connect() as conn:
                 result = await conn.execute(text("SELECT 1 FROM pg_database WHERE datname = :db"), {"db": db_name})
                 if result.scalar() is None:
-                    logger.info("[DB] PostgreSQL {} 不存在，正在创建（PG_AUTO_CREATE_DB）", db_name)
+                    logger.info("[DB] PostgreSQL 数据库不存在，正在创建（PG_AUTO_CREATE_DB）")
                     # PG 不支持给 identifier 绑占位符；db_name 已由上方正则约束。
                     await conn.execute(text(f'CREATE DATABASE "{db_name}"'))  # noqa: S608
-                    logger.info("[DB] PostgreSQL {} 已创建", db_name)
+                    logger.info("[DB] PostgreSQL 数据库已创建")
         finally:
             await admin_engine.dispose()
 
@@ -472,29 +472,29 @@ async def init_postgresql_db() -> None:
     try:
         await init_pg(engine)
     except Exception as exc:
-        await engine.dispose()
+        try:
+            await engine.dispose()
+        except Exception as dispose_exc:  # noqa: BLE001
+            logger.warning("PostgreSQL engine cleanup failed ({})", type(dispose_exc).__name__)
         if _pg_init_failure_looks_like_dropped_connection(exc):
             logger.error(
-                "[DB] 初始化 PostgreSQL 库 {!r} 时连接中断（常见：idle_in_transaction 超时或对端断开）。"
-                "请查 PG 日志与当时事件循环负载；默认 idle_in_transaction_session_timeout=15s。详情: {}",
-                db_name,
-                exc,
+                "[DB] PostgreSQL 初始化时连接中断；请查 PG 日志与事件循环负载。"
+                "默认 idle_in_transaction_session_timeout=15s。异常类型: {}",
+                type(exc).__name__,
             )
         elif _pg_init_failure_looks_like_missing_db(exc):
             logger.error(
-                "[DB] 无法初始化 PostgreSQL 库 {!r}。请确认库已存在，或设置 PG_AUTO_CREATE_DB=true "
-                "（需 CREATEDB）。托管 PG 请先手动建库，见 deploy/pg/README.md",
-                db_name,
+                "[DB] PostgreSQL 数据库不存在。请确认库已存在，或设置 PG_AUTO_CREATE_DB=true "
+                "（需 CREATEDB）。托管 PG 请先手动建库，见 deploy/pg/README.md。异常类型: {}",
+                type(exc).__name__,
             )
         else:
-            logger.error("[DB] 初始化 PostgreSQL 库 {!r} 失败: {}", db_name, exc)
+            logger.error("[DB] PostgreSQL 初始化失败（异常类型: {}）", type(exc).__name__)
         raise
     if _cfg_bool("PG_STAT_STATEMENTS_ENABLED"):
         await try_enable_pg_stat_statements(engine)
     logger.info(
-        "[DB] PostgreSQL [{}] 已连接：地址 [{}:{}] | 连接池 [{}] | 回收周期 [{}s]",
-        db_name,
-        host,
+        "[DB] PostgreSQL 已连接：端口 [{}] | 连接池 [{}] | 回收周期 [{}s]",
         port,
         f"{pool_size}+{max_overflow}",
         pool_recycle,

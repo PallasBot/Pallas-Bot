@@ -39,9 +39,10 @@ def run_schema_ensure_step(name: str, fn: Callable[[Any], None], connection: Any
         fn(connection)
     except Exception as e:  # noqa: BLE001
         _failed += 1
-        _last_error = f"{name}: {e}"
-        _steps.append({"name": name, "ok": False, "error": str(e)})
-        logger.warning("schema ensure failed: {} ({})", name, e)
+        error = f"schema ensure failed ({type(e).__name__})"
+        _last_error = f"{name}: {error}"
+        _steps.append({"name": name, "ok": False, "error": error})
+        logger.warning("schema ensure failed: {} ({})", name, type(e).__name__)
         raise
     _ok += 1
     _steps.append({"name": name, "ok": True, "error": ""})

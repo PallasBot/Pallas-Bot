@@ -8,7 +8,10 @@ fixture来自 ``tests/common/conftest.py``；未设置
 
 from __future__ import annotations
 
+import asyncio
 from operator import itemgetter
+from unittest.mock import AsyncMock, MagicMock
+from urllib.parse import quote_plus
 
 from .conftest import _load_migrate_module
 
@@ -492,3 +495,50 @@ async def test_migrate_image_cache_upsert(pg_env):
     # 历史 base64 字符串已被解码为 BYTEA（issue #223）
     assert rows[0].blob_data == png_payload
     assert stats.failed >= 1
+
+
+def test_migration_warning_summary_and_cli_error_hide_connection_secrets(monkeypatch, capsys):
+    migrate = _load_migrate_module()
+    raw_password = "p@ss /word%"
+    encoded_password = quote_plus(raw_password)
+    secret = (
+        f"mongodb://mongo-user:{encoded_password}@mongo.example/"
+        f"?sslpassword={encoded_password} SQL UPDATE users SET token='{raw_password}'"
+    )
+    monkeypatch.setenv("MONGO_USER", "mongo-user")
+    monkeypatch.setenv("MONGO_PASSWORD", raw_password)
+    monkeypatch.setenv("PG_USER", "pg-user")
+    monkeypatch.setenv("PG_PASSWORD", raw_password)
+    monkeypatch.setenv("PG_HOST", f"pg.example?sslpassword={encoded_password}")
+
+    class BadInt:
+        def __int__(self):
+            raise RuntimeError(secret)
+
+    client = MagicMock()
+    client.__getitem__.return_value = _FakeDb({"message": [{"_id": secret, "group_id": BadInt()}]})
+    client.close = AsyncMock()
+    engine = MagicMock()
+    engine.dispose = AsyncMock()
+    monkeypatch.setattr("pymongo.AsyncMongoClient", lambda *_args, **_kwargs: client)
+    monkeypatch.setattr("sqlalchemy.ext.asyncio.create_async_engine", lambda *_args, **_kwargs: engine)
+
+    progress: list[str] = []
+    result = asyncio.run(migrate.migrate(100, True, {"message"}, None, None, False, progress=progress))
+    output = capsys.readouterr().out + repr(result) + repr(progress)
+    assert result["tables"][0]["failed"] == 1
+    assert result["tables"][0]["warnings"]
+    assert "RuntimeError" in output
+    assert not any(value in output for value in (secret, raw_password, encoded_password, "sslpassword="))
+
+    async def fail_migration(*_args, **_kwargs):
+        raise RuntimeError(secret)
+
+    monkeypatch.setattr(migrate, "apply_migrate_env_from_repo", lambda: None)
+    monkeypatch.setattr(migrate, "migrate", fail_migration)
+    assert migrate.main(["--dry-run", "--tables", "message"]) == 1
+    cli_output = capsys.readouterr()
+    rendered_cli = cli_output.out + cli_output.err
+    assert "RuntimeError" in rendered_cli
+    assert "Traceback" not in rendered_cli
+    assert not any(value in rendered_cli for value in (secret, raw_password, encoded_password))

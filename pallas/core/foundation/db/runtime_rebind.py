@@ -27,7 +27,7 @@ async def try_rebind_runtime_backend(target: str | None = None) -> dict[str, Any
     try:
         await dispose_pg()
     except Exception as e:  # noqa: BLE001
-        logger.warning("dispose_pg during rebind failed: {}", e)
+        logger.warning("dispose_pg during rebind failed ({})", type(e).__name__)
 
     reset_mongodb_initialized_flag()
     clear_pool_budget_runtime_cache()
@@ -51,7 +51,7 @@ async def try_rebind_runtime_backend(target: str | None = None) -> dict[str, Any
                 "restart_required": True,
                 "previous": previous,
                 "backend": wanted,
-                "message": f"已写入配置，但热切换后健康检查未通过：{health.reason or 'unknown'}；请重启 Bot",
+                "message": "已写入配置，但热切换后健康检查未通过；请重启 Bot",
             }
         return {
             "ok": True,
@@ -62,12 +62,14 @@ async def try_rebind_runtime_backend(target: str | None = None) -> dict[str, Any
             "message": "已热切换到新后端",
         }
     except Exception as e:  # noqa: BLE001
-        logger.exception("runtime rebind failed")
+        error_type = type(e).__name__
+        logger.error("runtime rebind failed ({})", error_type)
         return {
             "ok": False,
             "hot_ready": False,
             "restart_required": True,
             "previous": previous,
             "backend": wanted,
-            "message": f"热切换失败：{e}；配置已保存，请重启 Bot",
+            "error_type": error_type,
+            "message": f"热切换失败 ({error_type})；配置已保存，请重启 Bot",
         }

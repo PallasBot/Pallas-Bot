@@ -125,10 +125,6 @@ def _append_log(job: MigrateJobState, line: str) -> None:
 
 
 async def _run_migrate_job(job: MigrateJobState) -> None:
-    from pallas.core.foundation.db.backend_config import save_db_backend_config
-    from pallas.core.foundation.db.runtime_rebind import try_rebind_runtime_backend
-    from pallas.core.foundation.db.schema_registry import list_pg_schema_ensure_steps
-
     job.status = "running"
     job.started_at = time.time()
     job.phase = "preflight"
@@ -139,6 +135,10 @@ async def _run_migrate_job(job: MigrateJobState) -> None:
         len(job.tables or []),
     )
     try:
+        from pallas.core.foundation.db.backend_config import save_db_backend_config
+        from pallas.core.foundation.db.runtime_rebind import try_rebind_runtime_backend
+        from pallas.core.foundation.db.schema_registry import list_pg_schema_ensure_steps
+
         mod = _load_migrate_module()
         mod.apply_migrate_env_from_repo()
         tables = set(job.tables) if job.tables else set(mod.ALL_TABLES)
@@ -188,11 +188,12 @@ async def _run_migrate_job(job: MigrateJobState) -> None:
         job.finished_at = time.time()
         logger.info("mongo→pg 迁移完成，job [{}]、switch [{}]", job.job_id, job.switch_backend)
     except Exception as e:  # noqa: BLE001
-        logger.exception("mongo→pg migrate job failed")
+        error = f"迁移任务失败 ({type(e).__name__})"
+        logger.error("mongo→pg migrate job failed ({})", type(e).__name__)
         job.status = "failed"
-        job.error = str(e)
+        job.error = error
         job.finished_at = time.time()
-        _append_log(job, f"ERROR: {e}")
+        _append_log(job, f"ERROR: {error}")
     finally:
         prune_migrate_jobs()
 

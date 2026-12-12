@@ -173,7 +173,7 @@ async def probe_runtime_db_health() -> DbHealthSnapshot:
                 return note_db_pool_pressure(under_pressure=True, pool=pool)
             return snap
         except Exception as e:  # noqa: BLE001
-            return note_db_probe_result(False, reason=f"PostgreSQL 探测失败: {e}", pool=pool)
+            return note_db_probe_result(False, reason=f"PostgreSQL 探测失败 ({type(e).__name__})", pool=pool)
 
     if is_mongodb_backend(backend):
         try:

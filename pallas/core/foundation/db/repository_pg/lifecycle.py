@@ -516,8 +516,8 @@ async def try_enable_pg_stat_statements(engine: AsyncEngine) -> bool:
         return True
     except Exception as exc:
         logger.warning(
-            "数据库：跳过 pg_stat_statements（需扩展权限或 shared_preload_libraries），诊断将降级。详情: {}",
-            exc,
+            "数据库：跳过 pg_stat_statements（需扩展权限或 shared_preload_libraries），诊断将降级。异常类型: {}",
+            type(exc).__name__,
         )
         return False
 

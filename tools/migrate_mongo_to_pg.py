@@ -144,6 +144,10 @@ class _TableStats:
             self.warnings.append(msg)
 
 
+def _failure_detail(operation: str, exc: BaseException) -> str:
+    return f"{operation} ({type(exc).__name__})"
+
+
 def _as_int(x: Any, default: int = 0) -> int:
     if isinstance(x, bool):
         return int(x)
@@ -234,7 +238,7 @@ async def _ensure_db() -> None:
     u, pw = os.getenv("PG_USER", "") or None, os.getenv("PG_PASSWORD", "") or None
     db = os.getenv("PG_DB", "PallasBot")
     if not re.match(r"^[A-Za-z0-9_\-]+$", db):
-        raise ValueError(f"非法数据库名: {db!r}")
+        raise ValueError("非法数据库名")
     # 未显式指定 PG_USER/PG_PASSWORD 时省掉这两个参数，让 libpq 走默认用户
     # 和 .pgpass，否则很多本地 trust / peer 鉴权环境
     # 会因为 user=None 直接连不上。
@@ -249,9 +253,9 @@ async def _ensure_db() -> None:
             # PG 不支持用占位符绑定 identifier，只能拼接；上面的正则已保证 db 仅含
             # [A-Za-z0-9_-]，不存在注入风险。
             await conn.execute(f'CREATE DATABASE "{db}"')  # noqa: S608
-            print(f"已创建数据库 {db}")
+            print("已创建目标数据库")
         else:
-            print(f"数据库 {db} 已存在")
+            print("目标数据库已存在")
     finally:
         await conn.close()
 
@@ -360,7 +364,7 @@ def _prepare_context_batch(docs: list[dict], stats: _TableStats) -> dict[str, di
         try:
             kw = _as_str(doc.get("keywords"))
             if not kw:
-                stats.warn(f"context skipped: empty keywords, _id={doc.get('_id')}")
+                stats.warn("context skipped: empty keywords")
                 continue
             h = _kw_hash(kw)
             time_v = _as_int(doc.get("time"))
@@ -410,7 +414,7 @@ def _prepare_context_batch(docs: list[dict], stats: _TableStats) -> dict[str, di
                     "time": _as_int(b.get("time")),
                 })
         except Exception as e:
-            stats.warn(f"context parse failed _id={doc.get('_id')}: {e}")
+            stats.warn(_failure_detail("context parse failed", e))
     return merged
 
 
@@ -455,7 +459,7 @@ async def _migrate_context(db, sf, ContextRow, AnsRow, AnsMsgRow, BanRow, ins, b
         async with sf() as session:
             last_id_str = await _get_state(session, "context")
         if last_id_str:
-            print(f"  [Context] resume from _id > {last_id_str}")
+            print("  [Context] resuming from checkpoint")
 
     t0 = time.time()
     async for batch in _stream_batches(col, last_id_str, batch_size):
@@ -510,7 +514,7 @@ async def _migrate_context(db, sf, ContextRow, AnsRow, AnsMsgRow, BanRow, ins, b
                 for h, g in merged.items():
                     cid = h2id.get(h)
                     if cid is None:
-                        stats.warn(f"context_id missing after upsert: hash={h}")
+                        stats.warn("context_id missing after upsert")
                         continue
                     for a in _dedupe_answers(g["answers"]):
                         kh = _kw_hash(a["keywords"])
@@ -590,7 +594,7 @@ async def _migrate_message(db, sf, MsgRow, ins, batch_size, dry_run) -> _TableSt
         async with sf() as session:
             last_id_str = await _get_state(session, "message")
         if last_id_str:
-            print(f"  [Message] resume from _id > {last_id_str}")
+            print("  [Message] resuming from checkpoint")
 
     t0 = time.time()
     async for batch in _stream_batches(col, last_id_str, max(batch_size, _MSG_ROW_BATCH)):
@@ -609,7 +613,7 @@ async def _migrate_message(db, sf, MsgRow, ins, batch_size, dry_run) -> _TableSt
                     "time": _as_int(doc.get("time")),
                 })
             except Exception as e:
-                stats.warn(f"message parse failed _id={doc.get('_id')}: {e}")
+                stats.warn(_failure_detail("message parse failed", e))
 
         if rows and not dry_run:
             async with sf() as session:
@@ -655,7 +659,7 @@ async def _migrate_blacklist(db, sf, BLRow, ins, batch_size, dry_run) -> _TableS
                     "answers_reserve": [_strip_null(_as_str(x)) for x in _as_list(doc.get("answers_reserve"))],
                 })
             except Exception as e:
-                stats.warn(f"blacklist parse failed _id={doc.get('_id')}: {e}")
+                stats.warn(_failure_detail("blacklist parse failed", e))
 
         if rows and not dry_run:
             rows = _dedupe_by_key(rows, ("group_id",))
@@ -703,7 +707,7 @@ async def _migrate_blacklist_audit(db, sf, audit_row, ins, batch_size, dry_run) 
                     "created_at": _as_int(doc.get("created_at")),
                 })
             except Exception as e:
-                stats.warn(f"blacklist_audit parse failed _id={doc.get('_id')}: {e}")
+                stats.warn(_failure_detail("blacklist_audit parse failed", e))
 
         if rows and not dry_run:
             async with sf() as session:
@@ -756,7 +760,7 @@ async def _migrate_bot_config(db, sf, BCRow, ins, batch_size, dry_run) -> _Table
                     try:
                         admins.append(int(x))
                     except (TypeError, ValueError):
-                        stats.warn(f"botconfig account={raw.get('account')} admins 非法值: {x!r}")
+                        stats.warn("botconfig admins entry skipped (invalid integer)")
                 tn = _as_dict(raw.get("taken_name"))
                 dk = _as_dict(raw.get("drunk"))
                 rows.append({
@@ -773,7 +777,7 @@ async def _migrate_bot_config(db, sf, BCRow, ins, batch_size, dry_run) -> _Table
                     ],
                 })
             except Exception as e:
-                stats.warn(f"botconfig parse failed _id={raw.get('_id')}: {e}")
+                stats.warn(_failure_detail("botconfig parse failed", e))
 
         if rows and not dry_run:
             rows = _dedupe_by_key(rows, ("account",))
@@ -832,7 +836,7 @@ async def _migrate_group_config(db, sf, GCRow, ins, batch_size, dry_run) -> _Tab
                     ],
                 })
             except Exception as e:
-                stats.warn(f"groupconfig parse failed _id={raw.get('_id')}: {e}")
+                stats.warn(_failure_detail("groupconfig parse failed", e))
 
         if rows and not dry_run:
             rows = _dedupe_by_key(rows, ("group_id",))
@@ -883,7 +887,7 @@ async def _migrate_user_config(db, sf, UCRow, ins, batch_size, dry_run) -> _Tabl
                     "banned_at": _as_int(raw.get("banned_at")),
                 })
             except Exception as e:
-                stats.warn(f"userconfig parse failed _id={raw.get('_id')}: {e}")
+                stats.warn(_failure_detail("userconfig parse failed", e))
 
         if rows and not dry_run:
             rows = _dedupe_by_key(rows, ("user_id",))
@@ -932,7 +936,7 @@ async def _migrate_image_cache(db, sf, ICRow, ins, batch_size, dry_run) -> _Tabl
             try:
                 cq = _as_str(doc.get("cq_code"))
                 if not cq:
-                    stats.warn(f"imagecache empty cq_code _id={doc.get('_id')}")
+                    stats.warn("imagecache empty cq_code")
                     continue
                 # blob_data 优先（新代码写入的）；回退 base64_data 字符串
                 raw_blob = doc.get("blob_data")
@@ -944,7 +948,7 @@ async def _migrate_image_cache(db, sf, ICRow, ins, batch_size, dry_run) -> _Tabl
                         try:
                             blob = _b64.b64decode(_strip_null(raw_b64) or "", validate=True)
                         except Exception as decode_err:
-                            stats.warn(f"imagecache base64 decode failed _id={doc.get('_id')}: {decode_err}")
+                            stats.warn(_failure_detail("imagecache base64 decode failed", decode_err))
                             blob = None
                     else:
                         blob = None
@@ -955,7 +959,7 @@ async def _migrate_image_cache(db, sf, ICRow, ins, batch_size, dry_run) -> _Tabl
                     "date": _as_int(doc.get("date")),
                 })
             except Exception as e:
-                stats.warn(f"imagecache parse failed _id={doc.get('_id')}: {e}")
+                stats.warn(_failure_detail("imagecache parse failed", e))
 
         if rows and not dry_run:
             rows = _dedupe_by_key(rows, ("cq_code",))
@@ -998,7 +1002,7 @@ async def _migrate_admin_members(db, sf, AdminRow, ins, batch_size: int, dry_run
                     "updated_at": _as_int(d.get("updated_at")),
                 })
             except Exception as e:  # noqa: BLE001
-                stats.warn(f"adminmembers parse failed _id={d.get('_id')}: {e}")
+                stats.warn(_failure_detail("adminmembers parse failed", e))
         if rows and not dry_run:
             rows = _dedupe_by_key(rows, ("scope", "bot_id", "user_id"))
             async with sf() as session:
@@ -1046,7 +1050,7 @@ async def _migrate_acl_rules(db, sf, AclRow, ins, batch_size: int, dry_run: bool
                     "updated_at": _as_int(d.get("updated_at")),
                 })
             except Exception as e:  # noqa: BLE001
-                stats.warn(f"aclrules parse failed _id={d.get('_id')}: {e}")
+                stats.warn(_failure_detail("aclrules parse failed", e))
         if rows and not dry_run:
             rows = _dedupe_by_key(rows, ("role", "subject", "action", "target_scope", "target"))
             async with sf() as session:
@@ -1081,7 +1085,7 @@ def apply_migrate_env_from_repo() -> None:
 
         apply_repo_settings_to_environ()
     except Exception as e:  # noqa: BLE001
-        print(f"[env] 合并仓库配置失败，继续使用现有环境变量: {e}")
+        print(f"[env] 合并仓库配置失败 ({type(e).__name__})，继续使用现有环境变量")
 
 
 async def verify_migration_counts(
@@ -1183,11 +1187,11 @@ async def migrate(
         init_pg,
     )
 
-    _log(f"[Mongo] {_mongo_dsn()} db={_mongo_db_name()}")
+    _log("[Mongo] source configured")
     mongo_client = AsyncMongoClient(_mongo_dsn(), unicode_decode_error_handler="ignore")
     db = mongo_client[_mongo_db_name()]
 
-    _log(f"[PG] {_pg_dsn()}")
+    _log("[PG] target configured")
     if not dry_run:
         await _ensure_db()
 
@@ -1262,7 +1266,7 @@ async def migrate(
     }
 
 
-if __name__ == "__main__":
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="MongoDB → PostgreSQL 数据迁移",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -1276,25 +1280,33 @@ if __name__ == "__main__":
         "--tables", nargs="+", choices=ALL_TABLES, metavar="TABLE", help="仅迁移指定表（空格分隔），不指定则迁移全部"
     )
     parser.add_argument("--restart", action="store_true", help="清空 pallas_migration_state 从头迁移")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
-    apply_migrate_env_from_repo()
     selected = set(args.tables) if args.tables else set(ALL_TABLES)
     if args.dry_run:
         print("dry-run 模式，不会写入 PostgreSQL")
     if args.tables:
         print(f"仅迁移：{', '.join(t for t in ALL_TABLES if t in selected)}")
 
-    result = asyncio.run(migrate(args.batch, args.dry_run, selected, args.pg_db, args.mongo_db, args.restart))
-    if not args.dry_run and result.get("ok"):
-        verify = asyncio.run(verify_migration_counts(selected, mongo_db=args.mongo_db, pg_db=args.pg_db))
-        print("\n========== 行数校验 ==========")
-        for row in verify.get("tables") or []:
-            mark = "ok" if row.get("ok") else "DIFF"
-            print(
-                f"  [{mark}] {row['table']:<14} mongo={row['mongo']:<10} pg={row['postgres']:<10} {row.get('note') or ''}"
-            )
-        if not verify.get("ok"):
-            sys.exit(2)
-    if not result.get("ok"):
-        sys.exit(1)
+    try:
+        apply_migrate_env_from_repo()
+        result = asyncio.run(migrate(args.batch, args.dry_run, selected, args.pg_db, args.mongo_db, args.restart))
+        if not args.dry_run and result.get("ok"):
+            verify = asyncio.run(verify_migration_counts(selected, mongo_db=args.mongo_db, pg_db=args.pg_db))
+            print("\n========== 行数校验 ==========")
+            for row in verify.get("tables") or []:
+                mark = "ok" if row.get("ok") else "DIFF"
+                print(
+                    f"  [{mark}] {row['table']:<14} mongo={row['mongo']:<10} pg={row['postgres']:<10} "
+                    f"{row.get('note') or ''}"
+                )
+            if not verify.get("ok"):
+                return 2
+        return 0 if result.get("ok") else 1
+    except Exception as exc:  # noqa: BLE001
+        print(f"迁移执行失败 ({type(exc).__name__})", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
