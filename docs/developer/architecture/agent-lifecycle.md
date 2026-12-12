@@ -81,6 +81,8 @@ HTTP 契约见 [Agent Platform API](/common/webui/api/09-agent-platform)。主�
 
 `packages/llm_chat/startup.py` 与 `packages/help/startup.py` 共用的工具启动钩子每 15 秒在线程池调用 `settle_due_reminders()`。轮询只处理有完整归属、类型为 `reminder` 的任务；提醒到期后仅将原文写入 `Artifact(kind="reminder")` 并标记 `done`，不主动发消息、不调用工具或外网。锁内同一次读改写使取消与到期结算只有一个胜者，文件以原子替换保存；进程重启后未结算任务仍可继续处理，已结算任务不会重复完成。原会话使用 `task.status` 查询状态和结果，状态尚未结算前保持 `pending`；查询和取消均按完整三元组隔离。旧无主任务不能通过会话工具读取或取消。
 
+轮询在文件锁内缓存文件身份与最近待结算时间：文件未变化且未到期时跳过 JSON 解析；文件变化或到期时重新读取。缓存不持有任务正文，进程重启后重新建立；跨进程正确性要求写入方使用同一把文件锁。任务创建、取消和到期结算仍需全量读取或写入，不自动删除历史。
+
 `task.status` 通过「任务状态」「查看提醒」等提示词参与工具选择。查询成功后，工具结果保留提醒正文供当前会话使用；工具日志和 `agent_trace` 的 `result_preview` 只记任务状态。
 
 表情包习惯是独立于 LLM 归纳的确定性沉淀管线：bot 进程每 30 分钟增量扫描 `message` 表（按 `(time, message_id)` 复合游标），把消息里的 CQ:image 码（与采集同源截断）join `image_cache` 取 `content_hash`，累加进 `user_sticker_stat`（按 `(group_id, user_id, content_hash)` 唯一，不带 bot 维度）；跨过 `llm_sticker_habit_min_count` 的最爱图经 `sticker_label` 的 caption 投影为人物事实，归属每群解析出的语义采集 bot，未标注的图主动借用 realtime 标注预算补标。`send_count` 是「可归因发送次数下界」（图片采集限流、下载失败、缓存周期清理均造成漏计）；QQ 商城表情（mface）暂不计入。

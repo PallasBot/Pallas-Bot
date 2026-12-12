@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import threading
 import time
 import uuid
 from contextlib import contextmanager
@@ -18,6 +19,10 @@ if TYPE_CHECKING:
 
 class TaskStoreError(RuntimeError):
     """Task storage could not be read or safely updated."""
+
+
+_poll_cache_lock = threading.Lock()
+_poll_cache: tuple[tuple[str, int, int, int, int, int], int | None] | None = None
 
 
 def _path() -> Path:
@@ -88,6 +93,41 @@ def _has_valid_owner(task: TaskRecord) -> bool:
         and type(task.user_id) is int
         and task.user_id > 0
     )
+
+
+def _file_identity(path: Path) -> tuple[str, int, int, int, int, int] | None:
+    try:
+        info = path.stat()
+    except FileNotFoundError:
+        return None
+    return (str(path), info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def _earliest_pending_reminder(rows: list[TaskRecord]) -> int | None:
+    return min(
+        (
+            task.run_at
+            for task in rows
+            if task.status == "pending"
+            and task.name == "reminder"
+            and task.run_at is not None
+            and _has_valid_owner(task)
+        ),
+        default=None,
+    )
+
+
+def _clear_poll_cache() -> None:
+    global _poll_cache
+    # Store lock is always acquired before the cache lock.
+    with _poll_cache_lock:
+        _poll_cache = None
+
+
+def _remember_poll_cache(identity: tuple[str, int, int, int, int, int], due_at: int | None) -> None:
+    global _poll_cache
+    with _poll_cache_lock:
+        _poll_cache = (identity, due_at)
 
 
 def create_task(
@@ -209,7 +249,29 @@ def settle_due_reminders(*, now: int | None = None) -> int:
     current = int(time.time()) if now is None else int(now)
     settled = 0
     with _locked_store() as path:
+        try:
+            identity = _file_identity(path)
+        except Exception:
+            _clear_poll_cache()
+            raise
+        with _poll_cache_lock:
+            cached = _poll_cache
+        if (
+            identity is not None
+            and cached is not None
+            and cached[0] == identity
+            and (cached[1] is None or current < cached[1])
+        ):
+            return 0
+
+        _clear_poll_cache()
         rows = _load_unlocked(path)
+        try:
+            read_identity = _file_identity(path)
+        except Exception:
+            _clear_poll_cache()
+            raise
+        read_stable = identity is not None and read_identity == identity
         changed = False
         for index, task in enumerate(rows):
             if (
@@ -250,4 +312,6 @@ def settle_due_reminders(*, now: int | None = None) -> int:
             changed = True
         if changed:
             _save_unlocked(path, rows)
+        elif read_stable and read_identity is not None:
+            _remember_poll_cache(read_identity, _earliest_pending_reminder(rows))
     return settled
