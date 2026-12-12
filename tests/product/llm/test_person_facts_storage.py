@@ -414,7 +414,7 @@ def test_scope_batch_commits_multiple_groups_with_one_read_and_write(monkeypatch
     existing = person_facts.save_person_fact(
         bot_id=1, group_id=10, user_id=3, source="sticker_habit:2", content="stale"
     )
-    original_read = person_facts._read_facts_unlocked
+    original_read = person_facts._read_person_fact_store_unlocked
     original_write = person_facts._write_facts_unlocked
     counts = {"read": 0, "write": 0}
 
@@ -422,11 +422,11 @@ def test_scope_batch_commits_multiple_groups_with_one_read_and_write(monkeypatch
         counts["read"] += 1
         return original_read(store_path)
 
-    def count_write(facts, store_path):
+    def count_write(facts, store_path, **kwargs):
         counts["write"] += 1
-        return original_write(facts, store_path)
+        return original_write(facts, store_path, **kwargs)
 
-    monkeypatch.setattr(person_facts, "_read_facts_unlocked", count_read)
+    monkeypatch.setattr(person_facts, "_read_person_fact_store_unlocked", count_read)
     monkeypatch.setattr(person_facts, "_write_facts_unlocked", count_write)
 
     created = person_facts.replace_person_facts_by_scope_batch(
@@ -455,7 +455,7 @@ def test_scope_batch_interleaves_safely_with_concurrent_fact_write(monkeypatch, 
         source="sticker_habit:2",
         content="stale",
     )
-    original_read = person_facts._read_facts_unlocked
+    original_read = person_facts._read_person_fact_store_unlocked
     batch_read = threading.Event()
     release_batch = threading.Event()
     concurrent_started = threading.Event()
@@ -470,7 +470,7 @@ def test_scope_batch_interleaves_safely_with_concurrent_fact_write(monkeypatch, 
                 raise TimeoutError("test batch release timed out")
         return original_read(store_path)
 
-    monkeypatch.setattr(person_facts, "_read_facts_unlocked", block_batch_read)
+    monkeypatch.setattr(person_facts, "_read_person_fact_store_unlocked", block_batch_read)
 
     def run_batch() -> None:
         try:
@@ -519,3 +519,222 @@ def test_scope_batch_interleaves_safely_with_concurrent_fact_write(monkeypatch, 
         (20, "Dog"),
         (30, "concurrent"),
     }
+
+
+def test_person_fact_correction_is_scoped_versioned_and_does_not_reactivate(monkeypatch, tmp_path) -> None:
+    from pallas.product.llm.memory import person_facts
+
+    path = tmp_path / "person_facts.json"
+    monkeypatch.setattr(person_facts, "_store_path", lambda: path)
+    target = person_facts.save_person_fact(
+        bot_id=1, group_id=2, user_id=3, source="sticker_habit", content="likes cats"
+    )
+    duplicate = person_facts.save_person_fact(bot_id=1, group_id=2, user_id=3, content="likes cats")
+    frozen = person_facts.save_person_fact(bot_id=1, group_id=2, user_id=3, content="likes cats")
+    person_facts.freeze_person_fact(frozen.fact_id)
+    other_group = person_facts.save_person_fact(bot_id=1, group_id=4, user_id=3, content="likes cats")
+    other_bot = person_facts.save_person_fact(bot_id=2, group_id=2, user_id=3, content="likes cats")
+    other_user = person_facts.save_person_fact(bot_id=1, group_id=2, user_id=4, content="likes cats")
+    forgotten = person_facts.save_person_fact(bot_id=1, group_id=2, user_id=3, content="likes cats")
+    person_facts.forget_person_fact(forgotten.fact_id)
+    before_preview = path.read_bytes()
+
+    preview = person_facts.preview_person_fact_correction(
+        target.fact_id,
+        "likes dogs",
+        expected_version=1,
+        expected_bot_id=1,
+        expected_group_id=2,
+        expected_user_id=3,
+        expected_scope="group",
+    )
+
+    assert preview["affected_scope_versions"] == [
+        {
+            "fact_id": target.fact_id,
+            "bot_id": 1,
+            "group_id": 2,
+            "user_id": 3,
+            "scope": "group",
+            "from_version": 1,
+            "to_version": 2,
+            "action": "correct",
+        },
+        {
+            "fact_id": duplicate.fact_id,
+            "bot_id": 1,
+            "group_id": 2,
+            "user_id": 3,
+            "scope": "group",
+            "from_version": 1,
+            "to_version": 2,
+            "action": "forget_duplicate",
+        },
+    ]
+    assert preview["unknown_ranges"]
+    assert "likes cats" not in repr(preview)
+    assert path.read_bytes() == before_preview
+
+    updated = person_facts.correct_person_fact(
+        target.fact_id,
+        "likes dogs",
+        expected_version=1,
+        expected_bot_id=1,
+        expected_group_id=2,
+        expected_user_id=3,
+        expected_scope="group",
+    )
+    assert updated is not None
+    assert (updated.content, updated.status, updated.version) == ("likes dogs", "active", 2)
+    assert person_facts.replace_person_facts_by_source_batch(
+        bot_id=1,
+        group_id=2,
+        replacements=[(3, "sticker_habit", "likes cats", 0.8)],
+    ) == []
+    facts = {fact.fact_id: fact for fact in person_facts.list_person_facts(status=None)}
+    assert (facts[duplicate.fact_id].status, facts[duplicate.fact_id].version) == ("forgotten", 2)
+    assert facts[frozen.fact_id].status == "frozen"
+    assert facts[forgotten.fact_id].status == "forgotten"
+    assert facts[other_group.fact_id].status == "active"
+    assert facts[other_bot.fact_id].status == "active"
+    assert facts[other_user.fact_id].status == "active"
+
+    guard_rows = json.loads(path.read_text(encoding="utf-8"))["correction_guards"]
+    assert all("content" not in guard for guard in guard_rows)
+    assert "likes cats" not in json.dumps(guard_rows)
+
+    before_retry = path.read_bytes()
+    retried = person_facts.correct_person_fact(
+        target.fact_id,
+        "likes dogs",
+        expected_version=2,
+        expected_bot_id=1,
+        expected_group_id=2,
+        expected_user_id=3,
+        expected_scope="group",
+    )
+    assert retried == updated
+    assert path.read_bytes() == before_retry
+
+    with pytest.raises(person_facts.PersonFactCorrectionConflictError):
+        person_facts.correct_person_fact(
+            target.fact_id,
+            "likes birds",
+            expected_version=1,
+        )
+    assert person_facts.correct_person_fact(
+        target.fact_id,
+        "likes birds",
+        expected_version=2,
+        expected_group_id=4,
+    ) is None
+    with pytest.raises(ValueError, match="content required"):
+        person_facts.correct_person_fact(target.fact_id, "  ")
+    with pytest.raises(person_facts.PersonFactCorrectionConflictError):
+        person_facts.correct_person_fact(frozen.fact_id, "likes birds")
+    with pytest.raises(person_facts.PersonFactCorrectionConflictError):
+        person_facts.correct_person_fact(forgotten.fact_id, "likes birds")
+    assert person_facts.list_person_facts(
+        bot_id=1, group_id=2, user_id=3, status=None
+    )[2].status == "frozen"
+
+
+def test_global_correction_guard_does_not_block_group_projection_after_consent_revocation(
+    monkeypatch, tmp_path
+) -> None:
+    from pallas.product.llm.memory import consent, person_facts
+
+    monkeypatch.setattr(person_facts, "_store_path", lambda: tmp_path / "person_facts.json")
+    monkeypatch.setattr(consent, "_store_path", lambda: tmp_path / "person_consent.json")
+    consent.set_consent(3, granted=True, scopes=["stable_preferences"])
+    global_fact = person_facts.save_person_fact(
+        bot_id=1,
+        group_id=0,
+        user_id=3,
+        content="old global fact",
+        scope="global",
+    )
+    person_facts.correct_person_fact(global_fact.fact_id, "corrected global fact")
+    consent.set_consent(3, granted=False, scopes=["stable_preferences"])
+
+    group_fact = person_facts.save_person_fact_unless_corrected(
+        bot_id=1,
+        group_id=2,
+        user_id=3,
+        content="old global fact",
+        source="conversation",
+    )
+
+    assert group_fact is not None
+    assert (group_fact.group_id, group_fact.scope, group_fact.content) == (2, "group", "old global fact")
+    projected = person_facts.replace_person_facts_by_source_batch(
+        bot_id=1,
+        group_id=2,
+        replacements=[(3, "sticker_habit", "old global fact", 0.8)],
+    )
+    assert len(projected) == 1
+
+
+def test_group_correction_guard_does_not_block_another_group_projection(monkeypatch, tmp_path) -> None:
+    from pallas.product.llm.memory import person_facts
+
+    monkeypatch.setattr(person_facts, "_store_path", lambda: tmp_path / "person_facts.json")
+    group_fact = person_facts.save_person_fact(
+        bot_id=1,
+        group_id=2,
+        user_id=3,
+        content="old group fact",
+    )
+    person_facts.correct_person_fact(group_fact.fact_id, "corrected group fact")
+
+    other_group_fact = person_facts.save_person_fact_unless_corrected(
+        bot_id=1,
+        group_id=4,
+        user_id=3,
+        content="old group fact",
+    )
+    other_bot_fact = person_facts.save_person_fact_unless_corrected(
+        bot_id=2,
+        group_id=2,
+        user_id=3,
+        content="old group fact",
+    )
+    other_user_fact = person_facts.save_person_fact_unless_corrected(
+        bot_id=1,
+        group_id=2,
+        user_id=4,
+        content="old group fact",
+    )
+
+    assert other_group_fact is not None
+    assert other_group_fact.group_id == 4
+    assert other_bot_fact is not None
+    assert other_user_fact is not None
+
+
+def test_person_fact_prompt_retrieval_filters_before_limit_and_keeps_consent(monkeypatch, tmp_path) -> None:
+    from pallas.product.llm.memory import consent, person_facts
+
+    monkeypatch.setattr(person_facts, "_store_path", lambda: tmp_path / "person_facts.json")
+    monkeypatch.setattr(consent, "_store_path", lambda: tmp_path / "person_consent.json")
+    for group_id in range(1000, 1205):
+        person_facts.save_person_fact(
+            bot_id=1,
+            group_id=group_id,
+            user_id=3,
+            content=f"other group fact {group_id}",
+        )
+    person_facts.save_person_fact(bot_id=1, group_id=2, user_id=3, content="current group fact")
+    consent.set_consent(3, granted=True, scopes=["stable_preferences"])
+    person_facts.save_person_fact(
+        bot_id=1,
+        group_id=0,
+        user_id=3,
+        content="global fact",
+        scope="global",
+    )
+
+    assert person_facts.retrieve_person_facts_for_prompt(bot_id=1, group_id=2, user_id=3) == [
+        "current group fact",
+        "global fact",
+    ]

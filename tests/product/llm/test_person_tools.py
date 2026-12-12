@@ -54,3 +54,41 @@ async def test_query_returns_facts_without_profile(monkeypatch, tmp_path) -> Non
     result = await handle_person_profile_query({"user_id": USER_ID}, make_context())
 
     assert result == {"ok": True, "result": {"user_id": USER_ID, "facts": []}}
+
+
+@pytest.mark.asyncio
+async def test_corrected_fact_is_absent_from_prompt_and_person_query(monkeypatch, tmp_path) -> None:
+    from pallas.product.llm.memory import consent, person_facts
+    from pallas.product.llm.memory.inject import enrich_system_with_person_facts
+
+    monkeypatch.setattr(person_facts, "_store_path", lambda: tmp_path / "person_facts.json")
+    monkeypatch.setattr(consent, "_store_path", lambda: tmp_path / "person_consent.json")
+    original = person_facts.save_person_fact(
+        bot_id=BOT_ID,
+        group_id=GROUP_ID,
+        user_id=USER_ID,
+        content="likes cats",
+    )
+    person_facts.save_person_fact(
+        bot_id=BOT_ID,
+        group_id=GROUP_ID,
+        user_id=USER_ID,
+        content="likes cats",
+    )
+    person_facts.correct_person_fact(original.fact_id, "likes dogs")
+
+    async def no_profile(*_args):
+        return None
+
+    monkeypatch.setattr("pallas.product.llm.tools.person.retrieve_relationship_profile", no_profile)
+    result = await handle_person_profile_query({"user_id": USER_ID}, make_context())
+    context = await enrich_system_with_person_facts(
+        "base prompt",
+        bot_id=BOT_ID,
+        group_id=GROUP_ID,
+        user_id=USER_ID,
+    )
+
+    assert result["result"]["facts"] == ["likes dogs"]
+    assert "likes dogs" in context.system_prompt
+    assert "likes cats" not in context.system_prompt

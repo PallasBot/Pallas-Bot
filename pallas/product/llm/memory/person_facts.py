@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import time
@@ -34,8 +35,20 @@ class PersonFact(BaseModel):
     version: int = 1
 
 
+class PersonFactCorrectionGuard(BaseModel):
+    bot_id: int
+    group_id: int
+    user_id: int
+    scope: PersonFactScope
+    content_digest: str
+
+
 class PersonFactsStoreError(ValueError):
     """Stored person facts are not safe to mutate."""
+
+
+class PersonFactCorrectionConflictError(ValueError):
+    """A person fact changed or became inactive since it was selected."""
 
 
 def _unique_json_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -53,13 +66,13 @@ def _store_path() -> Path:
     return _data_dir() / "person_facts.json"
 
 
-def _read_fact_items_unlocked(path: Path) -> list[object] | None:
+def _read_store_data_unlocked(path: Path) -> tuple[list[object] | None, object]:
     try:
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
         if os.path.lexists(path):
             raise PersonFactsStoreError("person facts store target is missing") from None
-        return None
+        return None, []
     except Exception:
         raise PersonFactsStoreError("person facts store could not be read") from None
     try:
@@ -67,22 +80,37 @@ def _read_fact_items_unlocked(path: Path) -> list[object] | None:
     except Exception:
         raise PersonFactsStoreError("person facts store contains invalid JSON") from None
     if isinstance(raw, list):
-        return raw
+        return raw, []
     if isinstance(raw, dict) and isinstance(raw.get("items"), list):
-        return raw["items"]
+        return raw["items"], raw.get("correction_guards", [])
     raise PersonFactsStoreError("person facts store has an invalid structure")
 
 
-def _read_facts_unlocked(path: Path) -> list[PersonFact]:
-    items = _read_fact_items_unlocked(path)
-    if items is None:
-        return []
+def _read_fact_items_unlocked(path: Path) -> list[object] | None:
+    items, _ = _read_store_data_unlocked(path)
+    return items
+
+
+def _read_person_fact_store_unlocked(path: Path) -> tuple[list[PersonFact], list[PersonFactCorrectionGuard]]:
+    items, raw_guards = _read_store_data_unlocked(path)
     facts: list[PersonFact] = []
-    for item in items:
-        try:
-            facts.append(PersonFact.model_validate(item))
-        except Exception:
-            raise PersonFactsStoreError("person facts store contains invalid records") from None
+    if items is not None:
+        for item in items:
+            try:
+                facts.append(PersonFact.model_validate(item))
+            except Exception:
+                raise PersonFactsStoreError("person facts store contains invalid records") from None
+    if not isinstance(raw_guards, list):
+        raise PersonFactsStoreError("person facts store contains invalid correction guards")
+    try:
+        guards = [PersonFactCorrectionGuard.model_validate(item) for item in raw_guards]
+    except Exception:
+        raise PersonFactsStoreError("person facts store contains invalid correction guards") from None
+    return facts, guards
+
+
+def _read_facts_unlocked(path: Path) -> list[PersonFact]:
+    facts, _ = _read_person_fact_store_unlocked(path)
     return facts
 
 
@@ -116,14 +144,35 @@ def _read_facts() -> list[PersonFact]:
     return facts
 
 
-def _write_facts_unlocked(facts: list[PersonFact], path: Path) -> None:
+def _write_facts_unlocked(
+    facts: list[PersonFact],
+    path: Path,
+    *,
+    correction_guards: list[PersonFactCorrectionGuard],
+) -> None:
     atomic_write_text(
         path,
-        json.dumps({"items": [fact.model_dump(mode="json") for fact in facts]}, ensure_ascii=False, indent=2) + "\n",
+        json.dumps(
+            {
+                "items": [fact.model_dump(mode="json") for fact in facts],
+                "correction_guards": [guard.model_dump(mode="json") for guard in correction_guards],
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+        + "\n",
     )
 
 
-def save_person_fact(
+def _content_key(content: str) -> str:
+    return content.strip().rstrip("。").strip().casefold()
+
+
+def _content_digest(content: str) -> str:
+    return hashlib.sha256(_content_key(content).encode("utf-8")).hexdigest()
+
+
+def _save_person_fact(
     *,
     bot_id: int,
     group_id: int,
@@ -132,7 +181,8 @@ def save_person_fact(
     source: str = "conversation",
     confidence: float = 0.5,
     scope: PersonFactScope = "group",
-) -> PersonFact:
+    reject_corrected_content: bool = False,
+) -> PersonFact | None:
     safe_scope: PersonFactScope = scope if scope in ("group", "global") else "group"
     if safe_scope == "global":
         from pallas.product.llm.memory.consent import can_use_global_person_facts
@@ -154,10 +204,85 @@ def save_person_fact(
     path = _store_path()
     # ponytail: a single lock covers the shared JSON file; partition only if writer contention warrants it.
     with interprocess_file_lock(path.with_suffix(".lock")):
-        facts = _read_facts_unlocked(path)
+        facts, correction_guards = _read_person_fact_store_unlocked(path)
+        if reject_corrected_content and _has_correction_guard(
+            correction_guards,
+            bot_id=fact.bot_id,
+            group_id=fact.group_id,
+            user_id=fact.user_id,
+            scope=fact.scope,
+            content=fact.content,
+        ):
+            return None
         facts.append(fact)
-        _write_facts_unlocked(facts, path)
+        _write_facts_unlocked(facts, path, correction_guards=correction_guards)
     return fact
+
+
+def save_person_fact(
+    *,
+    bot_id: int,
+    group_id: int,
+    user_id: int,
+    content: str,
+    source: str = "conversation",
+    confidence: float = 0.5,
+    scope: PersonFactScope = "group",
+) -> PersonFact:
+    fact = _save_person_fact(
+        bot_id=bot_id,
+        group_id=group_id,
+        user_id=user_id,
+        content=content,
+        source=source,
+        confidence=confidence,
+        scope=scope,
+    )
+    assert fact is not None
+    return fact
+
+
+def save_person_fact_unless_corrected(
+    *,
+    bot_id: int,
+    group_id: int,
+    user_id: int,
+    content: str,
+    source: str = "conversation",
+    confidence: float = 0.5,
+    scope: PersonFactScope = "group",
+) -> PersonFact | None:
+    """Save an auto-extracted fact unless that exact scope/content was corrected."""
+    return _save_person_fact(
+        bot_id=bot_id,
+        group_id=group_id,
+        user_id=user_id,
+        content=content,
+        source=source,
+        confidence=confidence,
+        scope=scope,
+        reject_corrected_content=True,
+    )
+
+
+def _has_correction_guard(
+    guards: list[PersonFactCorrectionGuard],
+    *,
+    bot_id: int,
+    group_id: int,
+    user_id: int,
+    scope: PersonFactScope,
+    content: str,
+) -> bool:
+    digest = _content_digest(content)
+    return any(
+        guard.bot_id == bot_id
+        and guard.group_id == group_id
+        and guard.user_id == user_id
+        and guard.scope == scope
+        and guard.content_digest == digest
+        for guard in guards
+    )
 
 
 def replace_person_fact_by_source(
@@ -215,7 +340,7 @@ def replace_person_facts_by_scope_batch(
         return []
     path = _store_path()
     with interprocess_file_lock(path.with_suffix(".lock")):
-        facts = _read_facts_unlocked(path)
+        facts, correction_guards = _read_person_fact_store_unlocked(path)
         active_by_source: dict[tuple[int, int, int, str], list[int]] = {}
         active_by_group_source: dict[tuple[int, int, str], list[int]] = {}
         for index, fact in enumerate(facts):
@@ -231,6 +356,15 @@ def replace_person_facts_by_scope_batch(
             if not normalized:
                 continue
             bot_id, group_id, user_id = int(bot_id), int(group_id), int(user_id)
+            if _has_correction_guard(
+                correction_guards,
+                bot_id=bot_id,
+                group_id=group_id,
+                user_id=user_id,
+                scope="group",
+                content=normalized,
+            ):
+                continue
             key = (bot_id, group_id, user_id, source)
             indexes = active_by_source.get(key, [])
             if any(facts[index].content.casefold() == normalized.casefold() for index in indexes):
@@ -268,7 +402,7 @@ def replace_person_facts_by_scope_batch(
                         changed = True
 
         if changed:
-            _write_facts_unlocked(facts, path)
+            _write_facts_unlocked(facts, path, correction_guards=correction_guards)
         return created
 
 
@@ -282,7 +416,7 @@ def forget_person_facts_by_source(*, bot_id: int, group_id: int, user_id: int, s
         return 0
     path = _store_path()
     with interprocess_file_lock(path.with_suffix(".lock")):
-        facts = _read_facts_unlocked(path)
+        facts, correction_guards = _read_person_fact_store_unlocked(path)
         now = int(time.time())
         hit = 0
         for index, fact in enumerate(facts):
@@ -296,7 +430,7 @@ def forget_person_facts_by_source(*, bot_id: int, group_id: int, user_id: int, s
                 facts[index] = fact.model_copy(update={"status": "forgotten", "updated_at": now})
                 hit += 1
         if hit:
-            _write_facts_unlocked(facts, path)
+            _write_facts_unlocked(facts, path, correction_guards=correction_guards)
     return hit
 
 
@@ -307,7 +441,7 @@ def forget_group_person_facts_by_source(*, bot_id: int, group_id: int, sources: 
         return 0
     path = _store_path()
     with interprocess_file_lock(path.with_suffix(".lock")):
-        facts = _read_facts_unlocked(path)
+        facts, correction_guards = _read_person_fact_store_unlocked(path)
         now = int(time.time())
         hit = 0
         for index, fact in enumerate(facts):
@@ -320,7 +454,7 @@ def forget_group_person_facts_by_source(*, bot_id: int, group_id: int, sources: 
                 facts[index] = fact.model_copy(update={"status": "forgotten", "updated_at": now})
                 hit += 1
         if hit:
-            _write_facts_unlocked(facts, path)
+            _write_facts_unlocked(facts, path, correction_guards=correction_guards)
     return hit
 
 
@@ -343,37 +477,204 @@ def list_person_facts(
     ][: max(1, min(limit, 200))]
 
 
-def correct_person_fact(fact_id: str, content: str, *, confidence: float | None = None) -> PersonFact | None:
+def _find_correction_target(
+    facts: list[PersonFact],
+    fact_id: str,
+    *,
+    expected_version: int | None,
+    expected_bot_id: int | None,
+    expected_group_id: int | None,
+    expected_user_id: int | None,
+    expected_scope: PersonFactScope | None,
+) -> tuple[int, PersonFact] | None:
+    matches = [(index, fact) for index, fact in enumerate(facts) if fact.fact_id == fact_id]
+    if not matches:
+        return None
+    if len(matches) != 1:
+        raise PersonFactCorrectionConflictError("fact id is ambiguous")
+    index, fact = matches[0]
+    if (
+        (expected_bot_id is not None and fact.bot_id != expected_bot_id)
+        or (expected_group_id is not None and fact.group_id != expected_group_id)
+        or (expected_user_id is not None and fact.user_id != expected_user_id)
+        or (expected_scope is not None and fact.scope != expected_scope)
+    ):
+        return None
+    if expected_version is not None and fact.version != expected_version:
+        raise PersonFactCorrectionConflictError("fact version changed")
+    if fact.status != "active":
+        raise PersonFactCorrectionConflictError("only active facts can be corrected")
+    return index, fact
+
+
+def _correction_scope_matches(left: PersonFact, right: PersonFact) -> bool:
+    return (
+        left.bot_id == right.bot_id
+        and left.group_id == right.group_id
+        and left.user_id == right.user_id
+        and left.scope == right.scope
+    )
+
+
+def _correction_version_row(fact: PersonFact, *, action: str) -> dict[str, int | str]:
+    return {
+        "fact_id": fact.fact_id,
+        "bot_id": fact.bot_id,
+        "group_id": fact.group_id,
+        "user_id": fact.user_id,
+        "scope": fact.scope,
+        "from_version": fact.version,
+        "to_version": fact.version + 1,
+        "action": action,
+    }
+
+
+def preview_person_fact_correction(
+    fact_id: str,
+    content: str,
+    *,
+    expected_version: int | None = None,
+    expected_bot_id: int | None = None,
+    expected_group_id: int | None = None,
+    expected_user_id: int | None = None,
+    expected_scope: PersonFactScope | None = None,
+) -> dict[str, object] | None:
+    normalized = content.strip()
+    if not normalized:
+        raise ValueError("content required")
+    facts = _read_facts_unlocked(_store_path())
+    target = _find_correction_target(
+        facts,
+        fact_id,
+        expected_version=expected_version,
+        expected_bot_id=expected_bot_id,
+        expected_group_id=expected_group_id,
+        expected_user_id=expected_user_id,
+        expected_scope=expected_scope,
+    )
+    if target is None:
+        return None
+    _, fact = target
+    changed = _content_key(fact.content) != _content_key(normalized)
+    affected: list[dict[str, int | str]] = []
+    if changed:
+        old_key = _content_key(fact.content)
+        affected = [
+            _correction_version_row(
+                candidate,
+                action="correct" if candidate.fact_id == fact_id else "forget_duplicate",
+            )
+            for candidate in facts
+            if candidate.status == "active"
+            and _correction_scope_matches(candidate, fact)
+            and _content_key(candidate.content) == old_key
+        ]
+    return {
+        "fact_id": fact.fact_id,
+        "preview_only": True,
+        "would_change": changed,
+        "current_version": fact.version,
+        "affected_scope_versions": affected,
+        "unknown_ranges": (
+            [{"path": "untracked_derived_records", "scope": "unknown", "version_range": "unknown"}] if changed else []
+        ),
+    }
+
+
+def correct_person_fact(
+    fact_id: str,
+    content: str,
+    *,
+    confidence: float | None = None,
+    expected_version: int | None = None,
+    expected_bot_id: int | None = None,
+    expected_group_id: int | None = None,
+    expected_user_id: int | None = None,
+    expected_scope: PersonFactScope | None = None,
+) -> PersonFact | None:
+    normalized = content.strip()
+    if not normalized:
+        raise ValueError("content required")
     path = _store_path()
     with interprocess_file_lock(path.with_suffix(".lock")):
-        facts = _read_facts_unlocked(path)
-        for index, fact in enumerate(facts):
-            if fact.fact_id != fact_id:
-                continue
-            updated = fact.model_copy(
+        facts, correction_guards = _read_person_fact_store_unlocked(path)
+        target = _find_correction_target(
+            facts,
+            fact_id,
+            expected_version=expected_version,
+            expected_bot_id=expected_bot_id,
+            expected_group_id=expected_group_id,
+            expected_user_id=expected_user_id,
+            expected_scope=expected_scope,
+        )
+        if target is None:
+            return None
+        index, fact = target
+        next_confidence = fact.confidence if confidence is None else max(0.0, min(1.0, confidence))
+        content_changed = _content_key(fact.content) != _content_key(normalized)
+        if not content_changed and next_confidence == fact.confidence:
+            return fact
+
+        now = int(time.time())
+        if content_changed:
+            guard = PersonFactCorrectionGuard(
+                bot_id=fact.bot_id,
+                group_id=fact.group_id,
+                user_id=fact.user_id,
+                scope=fact.scope,
+                content_digest=_content_digest(fact.content),
+            )
+            if guard not in correction_guards:
+                correction_guards.append(guard)
+            old_key = _content_key(fact.content)
+            for duplicate_index, candidate in enumerate(facts):
+                if (
+                    candidate.status == "active"
+                    and _correction_scope_matches(candidate, fact)
+                    and _content_key(candidate.content) == old_key
+                ):
+                    if duplicate_index == index:
+                        facts[duplicate_index] = candidate.model_copy(
+                            update={
+                                "content": normalized,
+                                "confidence": next_confidence,
+                                "updated_at": now,
+                                "version": candidate.version + 1,
+                            }
+                        )
+                    else:
+                        facts[duplicate_index] = candidate.model_copy(
+                            update={
+                                "status": "forgotten",
+                                "updated_at": now,
+                                "version": candidate.version + 1,
+                            }
+                        )
+        else:
+            facts[index] = fact.model_copy(
                 update={
-                    "content": content.strip(),
-                    "confidence": fact.confidence if confidence is None else max(0.0, min(1.0, confidence)),
-                    "updated_at": int(time.time()),
+                    "confidence": next_confidence,
+                    "updated_at": now,
                     "version": fact.version + 1,
-                    "status": "active",
                 }
             )
-            facts[index] = updated
-            _write_facts_unlocked(facts, path)
-            return updated
-    return None
+        _write_facts_unlocked(facts, path, correction_guards=correction_guards)
+        return facts[index]
 
 
 def update_person_fact_status(fact_id: str, status: PersonFactStatus) -> PersonFact | None:
     path = _store_path()
     with interprocess_file_lock(path.with_suffix(".lock")):
-        facts = _read_facts_unlocked(path)
+        facts, correction_guards = _read_person_fact_store_unlocked(path)
         for index, fact in enumerate(facts):
             if fact.fact_id == fact_id:
-                updated = fact.model_copy(update={"status": status, "updated_at": int(time.time())})
+                if fact.status == status:
+                    return fact
+                updated = fact.model_copy(
+                    update={"status": status, "updated_at": int(time.time()), "version": fact.version + 1}
+                )
                 facts[index] = updated
-                _write_facts_unlocked(facts, path)
+                _write_facts_unlocked(facts, path, correction_guards=correction_guards)
                 return updated
     return None
 
@@ -393,14 +694,16 @@ def retrieve_person_facts_for_prompt(
     user_id: int,
     limit: int = 8,
 ) -> list[str]:
-    facts = list_person_facts(bot_id=bot_id, user_id=user_id, limit=200)
-    allow_global = False
+    facts = _read_facts()
     from pallas.product.llm.memory.consent import can_use_global_person_facts
 
     allow_global = can_use_global_person_facts(user_id, platform="qq")
     lines = [
         fact.content
         for fact in facts
-        if (fact.scope == "group" and fact.group_id == group_id) or (fact.scope == "global" and allow_global)
+        if fact.bot_id == bot_id
+        and fact.user_id == user_id
+        and fact.status == "active"
+        and ((fact.scope == "group" and fact.group_id == group_id) or (fact.scope == "global" and allow_global))
     ]
     return lines[: max(1, min(limit, 20))]

@@ -53,7 +53,14 @@ def register_agent_platform_router(
         items = await asyncio.to_thread(
             list_person_facts, bot_id=bot_id, group_id=group_id, user_id=user_id, limit=limit
         )
-        return JSONResponse({"ok": True, "data": {"items": [item.model_dump() for item in items], "count": len(items)}})
+        return JSONResponse({
+            "ok": True,
+            "data": {
+                "items": [item.model_dump() for item in items],
+                "count": len(items),
+                "supports_correction_preview": True,
+            },
+        })
 
     @router.post(f"{x}/llm/agent-platform/person-facts", include_in_schema=True)
     async def person_facts_save(
@@ -91,16 +98,78 @@ def register_agent_platform_router(
         x_pallas_token: str | None = Header(default=None, alias="X-Pallas-Token"),
     ) -> JSONResponse:
         check_write_token(plugin_config, x_pallas_token=x_pallas_token, token=token)
-        from pallas.product.llm.memory.person_facts import PersonFactsStoreError, correct_person_fact
+        from pallas.product.llm.memory.person_facts import (
+            PersonFactCorrectionConflictError,
+            PersonFactsStoreError,
+            correct_person_fact,
+            preview_person_fact_correction,
+        )
+
+        content = body.get("content")
+        if not isinstance(content, str) or not content.strip():
+            raise HTTPException(status_code=400, detail="content must be a non-empty string")
+        preview_only = body.get("preview_only", False)
+        if not isinstance(preview_only, bool):
+            raise HTTPException(status_code=400, detail="preview_only must be a boolean")
+        expected_version = None
+        if "expected_version" in body:
+            raw_version = body.get("expected_version")
+            if isinstance(raw_version, bool) or not isinstance(raw_version, int):
+                raise HTTPException(status_code=400, detail="expected_version must be a positive integer")
+            expected_version = raw_version
+            if expected_version < 1:
+                raise HTTPException(status_code=400, detail="expected_version must be a positive integer")
+
+        scope_fields = ("bot_id", "group_id", "user_id", "scope")
+        supplied_scope_fields = [field for field in scope_fields if field in body]
+        expected_scope: dict[str, Any] = {}
+        if supplied_scope_fields:
+            if len(supplied_scope_fields) != len(scope_fields):
+                raise HTTPException(
+                    status_code=400,
+                    detail="bot_id, group_id, user_id, scope must be supplied together",
+                )
+            try:
+                for field in ("bot_id", "group_id", "user_id"):
+                    raw_id = body.get(field)
+                    if isinstance(raw_id, bool) or not isinstance(raw_id, int):
+                        raise ValueError
+                    expected_scope[field] = raw_id
+            except (TypeError, ValueError):
+                raise HTTPException(status_code=400, detail="invalid correction scope") from None
+            scope = body.get("scope")
+            if (
+                expected_scope["bot_id"] < 1
+                or expected_scope["group_id"] < 0
+                or expected_scope["user_id"] < 1
+                or not isinstance(scope, str)
+                or scope not in {"group", "global"}
+            ):
+                raise HTTPException(status_code=400, detail="invalid correction scope")
+            expected_scope["scope"] = scope
 
         try:
+            correction = preview_person_fact_correction if preview_only else correct_person_fact
             item = await asyncio.to_thread(
-                correct_person_fact, str(body.get("fact_id") or ""), str(body.get("content") or "")
+                correction,
+                str(body.get("fact_id") or ""),
+                content.strip(),
+                expected_version=expected_version,
+                expected_bot_id=expected_scope.get("bot_id"),
+                expected_group_id=expected_scope.get("group_id"),
+                expected_user_id=expected_scope.get("user_id"),
+                expected_scope=expected_scope.get("scope"),
             )
+        except PersonFactCorrectionConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except PersonFactsStoreError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         if item is None:
             raise HTTPException(status_code=404, detail="fact not found")
+        if preview_only:
+            return JSONResponse({"ok": True, "data": item})
         return JSONResponse({"ok": True, "data": item.model_dump()})
 
     @router.get(f"{x}/llm/agent-platform/consent", include_in_schema=True)

@@ -458,7 +458,7 @@ async def test_run_pass_reads_person_facts_once_for_many_users(habit_env, monkey
     monkeypatch.setattr(mod, "make_message_repository", lambda: _DummyMessageRepo(messages))
 
     fact_path = habit_env.tmp_path / "person_facts.json"
-    original_read = person_facts._read_fact_items_unlocked
+    original_read = person_facts._read_store_data_unlocked
     fact_reads = 0
 
     def count_fact_reads(path, *args, **kwargs):
@@ -467,7 +467,7 @@ async def test_run_pass_reads_person_facts_once_for_many_users(habit_env, monkey
             fact_reads += 1
         return original_read(path, *args, **kwargs)
 
-    monkeypatch.setattr(person_facts, "_read_fact_items_unlocked", count_fact_reads)
+    monkeypatch.setattr(person_facts, "_read_store_data_unlocked", count_fact_reads)
 
     totals = await mod.run_sticker_habit_pass()
 
@@ -523,7 +523,7 @@ async def test_run_pass_batches_noop_projection_for_300_groups_and_large_store(h
         return False
 
     monkeypatch.setattr("pallas.product.llm.availability.llm_plugin_disabled_for_scope", scope_enabled)
-    original_read = person_facts._read_fact_items_unlocked
+    original_read = person_facts._read_store_data_unlocked
     fact_reads = 0
 
     def count_fact_reads(path):
@@ -532,7 +532,7 @@ async def test_run_pass_batches_noop_projection_for_300_groups_and_large_store(h
             fact_reads += 1
         return original_read(path)
 
-    monkeypatch.setattr(person_facts, "_read_fact_items_unlocked", count_fact_reads)
+    monkeypatch.setattr(person_facts, "_read_store_data_unlocked", count_fact_reads)
 
     totals = await habit_env.mod.run_sticker_habit_pass()
 

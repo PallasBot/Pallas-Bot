@@ -21,9 +21,11 @@
 | --- | --- | --- | --- |
 | GET | `/llm/agent-platform/person-facts` | | Query：`bot_id`（必填）、`group_id`、`user_id`、`limit` |
 | POST | `/llm/agent-platform/person-facts` | 是 | Body：`bot_id`、`user_id`、`content`；可选 `group_id`、`scope`、`source`、`confidence` |
-| POST | `/llm/agent-platform/person-facts/correct` | 是 | Body：`fact_id`、`content` |
+| POST | `/llm/agent-platform/person-facts/correct` | 是 | Body：`fact_id`、`content`；可选 `preview_only`、`expected_version` 与完整作用域 `bot_id`、`group_id`、`user_id`、`scope` |
 | GET | `/llm/agent-platform/consent` | | Query：`user_id`；可选 `platform`（默认 `qq`） |
 | POST | `/llm/agent-platform/consent` | 是 | Body：`user_id`、`granted`；可选 `platform`、`scopes` |
+
+客户端必须先读取人物事实 GET 响应中的 `data.supports_correction_preview`，且仅在其为 `true` 时发送 `preview_only: true`；旧版服务会忽略该字段并执行真实写入。预览仍需写入密钥，不会修改人物事实或 consent。预览返回直接命中的同作用域事实及版本变化；无来源血缘的派生记录列为未知范围，不会被全局文本替换。确认写入时可提交预览所得 `current_version` 作为 `expected_version`，并携带完整作用域四元组；版本冲突返回 `409`，作用域不匹配按未找到处理。旧客户端省略这些保护字段时仍兼容。
 
 ## 观察队列
 
