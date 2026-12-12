@@ -48,9 +48,11 @@ curl -fsS -o pallas-logs.txt \
 
 ## LLM 观测文件自动保留
 
-自动清理只处理 `data/pb_webui/llm_runtime/` 中的 v2 快照分片，以及 `data/pb_webui/llm_telemetry/v2/` 中的事件分片和日报。恢复、搬迁或手工替换这些目录、分片或锁文件前，先停止 Bot / 自动保留任务；其他进程不得绕过应用锁修改 v2 目录或替换锁 inode。锁是协作式的，目录权限只能约束无写权限的其他账号，不能防有写权限的同 UID / root 非合作进程。
+自动清理只处理 `data/pb_webui/llm_runtime/` 中的 v2 快照分片、`llm_runtime/runtime_traces/v2/` 中的脱敏 trace 分片，以及 `data/pb_webui/llm_telemetry/v2/` 中的事件分片和日报。快照保留 7 个本地日，trace 与 telemetry 保留 14 个本地日。恢复、搬迁或手工替换这些目录、分片或锁文件前，先停止 Bot / 自动保留任务；其他进程不得绕过应用锁修改 v2 目录或替换锁 inode。锁是协作式的，目录权限只能约束无写权限的其他账号，不能防有写权限的同 UID / root 非合作进程。
 
-清理要求安全 dirfd、no-follow 和文件锁能力；Windows 等缺少所需原语的平台会 fail-closed 跳过，不承诺 7 / 14 日自动回收。
+legacy `runtime_traces.jsonl`、旧 snapshots、旧 telemetry 与 `hmac.key` 不会被自动改写或删除。显式 `tools/observe_runtime.py --prune` 仍按 TTL 处理 legacy trace 与 snapshots，不负责 v2 trace。清理要求安全 dirfd、no-follow 和文件锁能力；Windows 等缺少所需原语的平台会 fail-closed 跳过，不承诺 7 / 14 日自动回收。
+
+版本化快照、trace 与 turn event 追加要求 no-follow、non-blocking 打开及普通文件校验；平台缺少安全原语或目标不是普通文件时，会限频记录并跳过本次旁路写入，不影响聊天，也不写入 legacy 文件。
 
 ## 相关阅读
 

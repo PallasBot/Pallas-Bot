@@ -18,6 +18,31 @@ if TYPE_CHECKING:
 _WIN_LOCK_TIMEOUT_SEC = 10.0
 
 
+def append_regular_file(path: Path, text: str) -> None:
+    """Append UTF-8 text through a non-blocking, no-follow open to a regular file."""
+    if not hasattr(os, "O_NOFOLLOW") or not hasattr(os, "O_NONBLOCK"):
+        raise NotImplementedError("safe non-blocking append is unavailable")
+
+    flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK
+    if hasattr(os, "O_CLOEXEC"):
+        flags |= os.O_CLOEXEC
+    fd = os.open(path, flags, 0o666)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(errno.EINVAL, "append target is not a regular file", os.fspath(path))
+        remaining = memoryview(text.encode("utf-8"))
+        while remaining:
+            try:
+                written = os.write(fd, remaining)
+            except InterruptedError:
+                continue
+            if written <= 0:
+                raise OSError(errno.EIO, "short append write", os.fspath(path))
+            remaining = remaining[written:]
+    finally:
+        os.close(fd)
+
+
 def _open_lock_file(lock_path: Path) -> int:
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     try:

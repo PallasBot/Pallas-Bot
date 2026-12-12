@@ -19,6 +19,7 @@ if TYPE_CHECKING:
 _SNAPSHOT_NAME = re.compile(r"request_snapshots-(\d{4}-\d{2}-\d{2})-v2-[a-zA-Z0-9_-]+\.jsonl")
 _TELEMETRY_NAME = re.compile(r"turn_events-(\d{4}-\d{2}-\d{2})-v2-[a-zA-Z0-9_-]+\.jsonl")
 _TELEMETRY_REPORT_NAME = re.compile(r"turn_report-(\d{4}-\d{2}-\d{2})-v2\.json")
+_TRACE_NAME = re.compile(r"runtime_traces-(\d{4}-\d{2}-\d{2})-v2-[a-zA-Z0-9_-]+\.jsonl")
 _DIRECTORY_FLAGS = (
     os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
 )
@@ -28,12 +29,14 @@ def prune_llm_observability_files(
     *,
     snapshot_root: Path | None = None,
     telemetry_root: Path | None = None,
+    trace_root: Path | None = None,
     today: date | None = None,
 ) -> dict[str, int]:
-    """Keep today's and preceding 6/13 local calendar dates for v2 files only."""
+    """Keep snapshot files for 7 days and telemetry/trace files for 14 days."""
     data_root = plugin_data_dir("pb_webui", create=False)
     snapshot_root = snapshot_root or data_root / "llm_runtime"
     telemetry_root = telemetry_root or data_root / "llm_telemetry"
+    trace_root = trace_root or snapshot_root / "runtime_traces" / "v2"
     current_day = today or date.today()
     snapshot_cutoff = current_day - timedelta(days=6)
     telemetry_cutoff = current_day - timedelta(days=13)
@@ -57,7 +60,8 @@ def prune_llm_observability_files(
         telemetry_cutoff,
         lock_name=".turn_reports.lock",
     )
-    return {"snapshots": snapshots, "telemetry": telemetry}
+    traces = _prune_v2_files(trace_root, _TRACE_NAME, telemetry_cutoff, lock_name=".shards.lock")
+    return {"snapshots": snapshots, "telemetry": telemetry, "traces": traces}
 
 
 def _log_skip(path: Path, exc: Exception) -> None:

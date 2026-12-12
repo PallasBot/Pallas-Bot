@@ -101,9 +101,9 @@ def _route_candidate_history() -> dict[str, Any]:
 def _list_request_ids() -> list[str]:
     """从快照与 trace 文件收集关联 ID，不输出记录内容。"""
     try:
-        from pallas.product.llm.runtime_debug import request_snapshot_paths, runtime_trace_path
+        from pallas.product.llm.runtime_debug import request_snapshot_paths, runtime_trace_paths
 
-        paths = [*request_snapshot_paths(), runtime_trace_path()]
+        paths = [*request_snapshot_paths(), *runtime_trace_paths()]
     except Exception as exc:
         print(
             f"Unable to list observability files, exception [{type(exc).__name__}]",

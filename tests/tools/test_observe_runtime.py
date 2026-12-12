@@ -1,5 +1,8 @@
 import json
+import sys
+import time
 from pathlib import Path
+from types import ModuleType
 
 from tools import observe_runtime as tool
 
@@ -111,6 +114,27 @@ def test_list_request_ids_includes_trace_only_without_exposing_trace_data(tmp_pa
     assert "PRIVATE_TRACE_BODY" not in json.dumps(request_ids)
 
 
+def test_list_request_ids_includes_new_trace_shards(tmp_path, monkeypatch):
+    snapshot = tmp_path / "request_snapshots.jsonl"
+    trace = tmp_path / "runtime_traces.jsonl"
+    shard = tmp_path / "runtime_traces" / "v2" / "runtime_traces-2026-12-12-v2-host-1-shard.jsonl"
+    snapshot.write_text('{"request_id":"snapshot-id"}\n', encoding="utf-8")
+    trace.write_text('{"request_id":"shared-id"}\n', encoding="utf-8")
+    shard.parent.mkdir(parents=True)
+    shard.write_text(
+        '{"request_id":"shared-id","trace":{"provider_calls":"PRIVATE_TRACE_BODY"}}\n'
+        '{"request_id":"trace-only"}\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("pallas.product.llm.runtime_debug.request_snapshot_paths", lambda: [snapshot])
+    monkeypatch.setattr("pallas.product.llm.runtime_debug.runtime_trace_path", lambda: trace)
+
+    request_ids = tool._list_request_ids()
+
+    assert request_ids == ["snapshot-id", "shared-id", "trace-only"]
+    assert "PRIVATE_TRACE_BODY" not in json.dumps(request_ids)
+
+
 def test_list_request_ids_reports_read_errors(tmp_path, monkeypatch, capsys):
     trace = tmp_path / "runtime_traces.jsonl"
     trace.write_text("", encoding="utf-8")
@@ -131,7 +155,7 @@ def test_list_request_ids_reports_read_errors(tmp_path, monkeypatch, capsys):
             return BrokenReader()
         return original_open(path, *args, **kwargs)
 
-    monkeypatch.setattr("pallas.product.llm.runtime_debug.request_snapshot_paths", lambda: [])
+    monkeypatch.setattr("pallas.product.llm.runtime_debug.request_snapshot_paths", list)
     monkeypatch.setattr("pallas.product.llm.runtime_debug.runtime_trace_path", lambda: trace)
     monkeypatch.setattr(Path, "open", fail_trace_read)
 
@@ -152,8 +176,40 @@ def test_prune_jsonl_removes_stale(tmp_path):
     )
     removed = tool._prune_jsonl(path, cutoff=now - 100)
     assert removed == 1
-    remaining = [__import__("json").loads(l) for l in path.read_text(encoding="utf-8").splitlines() if l.strip()]
+    remaining = [
+        __import__("json").loads(line)
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
     assert remaining == [fresh]
+
+
+def test_explicit_prune_keeps_legacy_behavior_without_rewriting_v2(tmp_path, monkeypatch):
+    legacy = tmp_path / "runtime_traces.jsonl"
+    fresh = {"created_at": int(time.time()), "request_id": "fresh"}
+    legacy.write_text(
+        json.dumps({"created_at": 1, "request_id": "stale"}) + "\n" + json.dumps(fresh) + "\n",
+        encoding="utf-8",
+    )
+    shard = tmp_path / "runtime_traces" / "v2" / "runtime_traces-2026-12-12-v2-host-1-shard.jsonl"
+    shard.parent.mkdir(parents=True)
+    shard.write_bytes(b'{"created_at":1,"request_id":"v2"}\n')
+    shard_before = shard.read_bytes()
+    monkeypatch.setattr("pallas.product.llm.runtime_debug.request_snapshot_path", lambda: tmp_path / "missing.jsonl")
+    monkeypatch.setattr("pallas.product.llm.runtime_debug.runtime_trace_path", lambda: legacy)
+    monkeypatch.setattr(tool, "_ensure_nonebot", lambda: None)
+    pb_webui = ModuleType("packages.pb_webui")
+    pb_webui.__path__ = []
+    ingress_history = ModuleType("packages.pb_webui.ingress_metrics_history")
+    ingress_history.prune_ingress_metrics_history = lambda: 0
+    monkeypatch.setitem(sys.modules, "packages.pb_webui", pb_webui)
+    monkeypatch.setitem(sys.modules, "packages.pb_webui.ingress_metrics_history", ingress_history)
+
+    result = tool._prune_observe_store()
+
+    assert result["runtime_traces"] == 1
+    assert [json.loads(line) for line in legacy.read_text(encoding="utf-8").splitlines()] == [fresh]
+    assert shard.read_bytes() == shard_before
 
 
 def test_build_observation_snapshot_shape(monkeypatch):

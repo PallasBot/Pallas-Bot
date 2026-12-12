@@ -9,6 +9,7 @@ import os
 import re
 import secrets
 import socket
+import stat
 import threading
 import time
 import unicodedata
@@ -19,7 +20,7 @@ from typing import TYPE_CHECKING
 
 from nonebot import logger
 
-from pallas.core.foundation.fs_lock import interprocess_file_lock, try_interprocess_file_lock
+from pallas.core.foundation.fs_lock import append_regular_file, interprocess_file_lock, try_interprocess_file_lock
 from pallas.core.foundation.logging import log_rate_limited
 from pallas.core.foundation.paths import plugin_data_dir
 
@@ -434,6 +435,8 @@ class TurnTelemetryWriter:
     def _load_key(self) -> bytes | None:
         try:
             self.root.mkdir(parents=True, exist_ok=True)
+            if not stat.S_ISDIR(self.root.lstat().st_mode):
+                return None
             path = self._key_path()
             if path.is_file():
                 value = path.read_bytes()
@@ -471,21 +474,27 @@ class TurnTelemetryWriter:
             if safe_event.get("stage") not in _STAGES or safe_event.get("decision") not in _DECISIONS:
                 raise ValueError("invalid telemetry event")
             line = json.dumps(safe_event, ensure_ascii=False, separators=(",", ":"))
-            if not _LOCK.acquire(timeout=0.05):
+            self.root.mkdir(parents=True, exist_ok=True)
+            if not stat.S_ISDIR(self.root.lstat().st_mode):
+                raise OSError("telemetry root is not a real directory")
+            v2_dir = self.root / "v2"
+            v2_dir.mkdir(exist_ok=True)
+            if not stat.S_ISDIR(v2_dir.lstat().st_mode):
+                raise OSError("telemetry v2 path is not a real directory")
+            lock_deadline = time.monotonic() + 0.05
+            if not _LOCK.acquire(timeout=max(0.0, lock_deadline - time.monotonic())):
                 self._log_failure()
                 return
             try:
                 with try_interprocess_file_lock(
-                    self.root / "v2" / ".shards.lock",
-                    timeout_sec=0.05,
+                    v2_dir / ".shards.lock",
+                    timeout_sec=max(0.0, lock_deadline - time.monotonic()),
                 ) as acquired:
                     if not acquired:
                         self._log_failure()
                         return
                     path = self._event_path()
-                    path.parent.mkdir(parents=True, exist_ok=True)
-                    with path.open("a", encoding="utf-8") as handle:
-                        handle.write(line + "\n")
+                    append_regular_file(path, line + "\n")
             finally:
                 _LOCK.release()
         except Exception:

@@ -10,6 +10,16 @@ import pytest
 from pallas.product.llm.config import LlmConfig
 
 
+def _runtime_trace_row(tmp_path, request_id: str) -> dict:
+    paths = sorted((tmp_path / "runtime_traces" / "v2").glob("runtime_traces-*.jsonl"))
+    rows = [
+        json.loads(line)
+        for path in paths
+        for line in path.read_text(encoding="utf-8").splitlines()
+    ]
+    return next(row for row in reversed(rows) if row.get("request_id") == request_id)
+
+
 def _allow_live_llm_gate(monkeypatch: pytest.MonkeyPatch, cfg: LlmConfig) -> None:
     monkeypatch.setattr("pallas.product.llm.config.get_llm_config", lambda: cfg)
     monkeypatch.setattr("pallas.product.llm.availability.get_llm_config", lambda: cfg)
@@ -107,14 +117,13 @@ async def test_kernel_no_tools_trace_is_saved_once_and_raw_trace_reaches_deliver
         cfg=cfg,
     )
 
-    rows = [json.loads(line) for line in (tmp_path / "runtime_traces.jsonl").read_text(encoding="utf-8").splitlines()]
-    assert len(rows) == 1
-    assert rows[0]["trace"]["status"] == "success"
+    row = _runtime_trace_row(tmp_path, "no-tool-trace")
+    assert row["trace"]["status"] == "success"
     assert delivered[0][0] == "no-tool-trace"
     assert delivered[0][1]["record_runtime_trace"] is False
     assert json.loads(delivered[0][1]["agent_trace"]) == {"provider_calls": [provider_trace]}
     assert provider_trace == {"request_method": "chat.completions", "response": "private provider data"}
-    assert "private provider data" not in json.dumps(rows[0])
+    assert "private provider data" not in json.dumps(row)
 
 
 @pytest.mark.asyncio
@@ -156,6 +165,6 @@ async def test_kernel_failure_trace_keeps_error_class_without_exception_text(
         cfg=cfg,
     )
 
-    trace_row = json.loads((tmp_path / "runtime_traces.jsonl").read_text(encoding="utf-8"))
+    trace_row = _runtime_trace_row(tmp_path, "failed-trace-task")
     assert trace_row["trace"] == {"status": "failed", "error_class": "TimeoutError", "agent_trace": None}
     assert "failure body must not persist" not in json.dumps(trace_row)

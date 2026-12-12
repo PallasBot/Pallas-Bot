@@ -23,6 +23,16 @@ from pallas.product.llm.config import LlmConfig
 from pallas.product.llm.output_filter import CHAT_HARD_BLOCK_PHRASES
 
 
+def _runtime_trace_row(tmp_path, request_id: str) -> dict:
+    paths = sorted((tmp_path / "runtime_traces" / "v2").glob("runtime_traces-*.jsonl"))
+    rows = [
+        json.loads(line)
+        for path in paths
+        for line in path.read_text(encoding="utf-8").splitlines()
+    ]
+    return next(row for row in reversed(rows) if row.get("request_id") == request_id)
+
+
 @pytest.fixture(autouse=True)
 def allow_enabled_llm_delivery(monkeypatch: pytest.MonkeyPatch) -> None:
     cfg = LlmConfig(llm_chat_enabled=True)
@@ -93,13 +103,16 @@ async def test_callback_runtime_trace_records_trusted_status(
         agent_trace=json.dumps(raw_trace),
     )
 
-    row = json.loads((tmp_path / "runtime_traces.jsonl").read_text(encoding="utf-8").splitlines()[-1])
+    row = _runtime_trace_row(tmp_path, f"callback-{callback_status}")
     assert row["trace"]["status"] == expected_status
     assert row["trace"]["callback_status"] == expected_status
     assert ("trace_state" in row["trace"]) == (not raw_trace or set(raw_trace) == {"status"})
     if not raw_trace or set(raw_trace) == {"status"}:
         assert row["trace"]["trace_state"] == "content_redacted"
-    assert load_runtime_debug_bundle(request_id=f"callback-{callback_status}")["tool_trace"]["status"] == expected_status
+    assert (
+        load_runtime_debug_bundle(request_id=f"callback-{callback_status}")["tool_trace"]["status"]
+        == expected_status
+    )
 
 
 def test_should_suppress_llm_duplicate_reply_for_short_parasitic_tail() -> None:
@@ -497,7 +510,7 @@ async def test_run_ai_callback_attaches_raw_trace_to_behavior_run(tmp_path, monk
     assert run.auto_feedback_payload["agent_trace"]["tool_call_count"] == 1
     assert run.auto_feedback_payload["agent_trace"]["agent_stage_plan"] == ["plan", "tool_loop", "generate"]
     assert run.auto_feedback_payload["agent_trace"] == raw_trace
-    persisted = json.loads((tmp_path / "runtime_traces.jsonl").read_text(encoding="utf-8"))
+    persisted = _runtime_trace_row(tmp_path, "task-agent-trace-1")
     assert persisted["trace"]["tool_call_count"] == 1
     assert "private provider response" not in json.dumps(persisted)
 
@@ -522,7 +535,7 @@ async def test_external_callback_empty_safe_trace_remains_queryable(tmp_path, mo
         agent_trace='{"provider_calls":[{"response":"private"}]}',
     )
 
-    persisted = json.loads((tmp_path / "runtime_traces.jsonl").read_text(encoding="utf-8"))
+    persisted = _runtime_trace_row(tmp_path, "task-trace-only")
     assert persisted["request_id"] == "task-trace-only"
     assert persisted["trace"] == {
         "callback_status": "failed",

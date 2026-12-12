@@ -28,11 +28,12 @@ async def run_llm_observability_retention_round() -> None:
     except Exception:
         logger.exception("LLM observability retention failed; chat behavior is unchanged")
         return
-    if report["snapshots"] or report["telemetry"]:
+    if report["snapshots"] or report["telemetry"] or report["traces"]:
         logger.info(
-            "LLM observability retention removed [{}] snapshots and [{}] telemetry files",
+            "LLM observability retention removed [{}] snapshots, [{}] telemetry files, and [{}] trace files",
             report["snapshots"],
             report["telemetry"],
+            report["traces"],
         )
 
 

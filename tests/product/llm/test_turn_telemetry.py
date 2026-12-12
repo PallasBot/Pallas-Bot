@@ -2,6 +2,10 @@ from __future__ import annotations
 
 import json
 import sys
+import threading
+import time
+
+import pytest
 
 import pallas.product.llm.turn_telemetry as turn_telemetry
 from pallas.product.llm.turn_telemetry import (
@@ -169,6 +173,142 @@ def test_writer_failure_is_contained(tmp_path, monkeypatch) -> None:
     writer = TurnTelemetryWriter(tmp_path, instance_id="test")
     monkeypatch.setattr(writer, "_event_path", lambda: tmp_path / "missing" / "events.jsonl")
     writer.emit({"schema_version": 1, "turn_id": "turn-1", "stage": "ingress"})
+
+
+@pytest.mark.parametrize("missing_nofollow", [False, True])
+def test_writer_does_not_follow_event_symlink(tmp_path, monkeypatch, missing_nofollow) -> None:
+    writer = TurnTelemetryWriter(tmp_path, instance_id="test")
+    event_path = tmp_path / "v2" / "turn_events-2026-12-12-v2-test-1-shard.jsonl"
+    event_path.parent.mkdir(parents=True)
+    legacy = tmp_path / "turn_events.jsonl"
+    legacy.write_bytes(b"legacy bytes stay unchanged\n")
+    try:
+        event_path.symlink_to(legacy)
+    except (NotImplementedError, OSError) as exc:
+        pytest.skip(f"symlink creation is unavailable: {exc}")
+    monkeypatch.setattr(writer, "_event_path", lambda: event_path)
+    logged = []
+    monkeypatch.setattr(turn_telemetry, "log_rate_limited", lambda *args, **_kwargs: logged.append(args))
+    if missing_nofollow:
+        monkeypatch.delattr(turn_telemetry.os, "O_NOFOLLOW", raising=False)
+
+    writer.emit({"turn_id": "turn-symlink", "stage": "ingress", "decision": "proceed"})
+
+    assert legacy.read_bytes() == b"legacy bytes stay unchanged\n"
+    assert logged
+
+
+def test_writer_rejects_v2_directory_symlink(tmp_path, monkeypatch) -> None:
+    root = tmp_path / "telemetry"
+    legacy_dir = tmp_path / "legacy"
+    root.mkdir()
+    legacy_dir.mkdir()
+    event_path = root / "v2" / "turn_events-2026-12-12-v2-test-1-shard.jsonl"
+    legacy_event = legacy_dir / event_path.name
+    legacy_event.write_bytes(b"legacy event bytes stay unchanged\n")
+    try:
+        (root / "v2").symlink_to(legacy_dir, target_is_directory=True)
+    except (NotImplementedError, OSError) as exc:
+        pytest.skip(f"symlink creation is unavailable: {exc}")
+
+    writer = TurnTelemetryWriter(root, instance_id="test")
+    monkeypatch.setattr(writer, "_event_path", lambda: event_path)
+    logged = []
+    monkeypatch.setattr(turn_telemetry, "log_rate_limited", lambda *args, **_kwargs: logged.append(args))
+
+    writer.emit({"turn_id": "turn-v2-symlink", "stage": "ingress", "decision": "proceed"})
+
+    assert legacy_event.read_bytes() == b"legacy event bytes stay unchanged\n"
+    assert sorted(path.name for path in legacy_dir.iterdir()) == [legacy_event.name]
+    assert logged
+
+
+def test_writer_rejects_telemetry_root_symlink(tmp_path, monkeypatch) -> None:
+    legacy_root = tmp_path / "legacy"
+    legacy_v2 = legacy_root / "v2"
+    legacy_v2.mkdir(parents=True)
+    legacy_event = legacy_v2 / "turn_events-2026-12-12-v2-test-1-shard.jsonl"
+    legacy_event.write_bytes(b"legacy event bytes stay unchanged\n")
+    root = tmp_path / "telemetry"
+    try:
+        root.symlink_to(legacy_root, target_is_directory=True)
+    except (NotImplementedError, OSError) as exc:
+        pytest.skip(f"symlink creation is unavailable: {exc}")
+    writer = TurnTelemetryWriter(root, instance_id="test")
+    monkeypatch.setattr(
+        writer,
+        "_event_path",
+        lambda: root / "v2" / legacy_event.name,
+    )
+    logged = []
+    monkeypatch.setattr(turn_telemetry, "log_rate_limited", lambda *args, **_kwargs: logged.append(args))
+
+    writer.record(turn_id="turn-root-symlink", stage="ingress", decision="proceed")
+
+    assert legacy_event.read_bytes() == b"legacy event bytes stay unchanged\n"
+    assert sorted(path.name for path in legacy_root.iterdir()) == ["v2"]
+    assert sorted(path.name for path in legacy_v2.iterdir()) == [legacy_event.name]
+    assert logged
+
+
+def test_telemetry_lock_waits_share_one_deadline(tmp_path, monkeypatch) -> None:
+    from pallas.core.foundation.fs_lock import interprocess_file_lock
+
+    root = tmp_path / "telemetry"
+    v2_dir = root / "v2"
+    v2_dir.mkdir(parents=True)
+    writer = TurnTelemetryWriter(root, instance_id="test")
+    monkeypatch.setattr(
+        writer,
+        "_event_path",
+        lambda: v2_dir / "turn_events-2026-12-12-v2-test-1-shard.jsonl",
+    )
+    timeouts = []
+    original_try_lock = turn_telemetry.try_interprocess_file_lock
+    real_thread_lock = turn_telemetry._LOCK
+    acquire_started = threading.Event()
+
+    def observe_try_lock(lock_path, *, timeout_sec=0.0, dir_fd=None):
+        timeouts.append(timeout_sec)
+        return original_try_lock(lock_path, timeout_sec=timeout_sec, dir_fd=dir_fd)
+
+    monkeypatch.setattr(turn_telemetry, "try_interprocess_file_lock", observe_try_lock)
+
+    class TrackingLock:
+        def acquire(self, timeout: float = -1) -> bool:
+            acquire_started.set()
+            if timeout < 0:
+                return real_thread_lock.acquire()
+            return real_thread_lock.acquire(timeout=timeout)
+
+        def release(self) -> None:
+            real_thread_lock.release()
+
+    monkeypatch.setattr(turn_telemetry, "_LOCK", TrackingLock())
+    held = threading.Event()
+
+    def hold_thread_lock() -> None:
+        real_thread_lock.acquire()
+        try:
+            held.set()
+            acquire_started.wait(timeout=1)
+            time.sleep(0.04)
+        finally:
+            real_thread_lock.release()
+
+    with interprocess_file_lock(v2_dir / ".shards.lock"):
+        holder = threading.Thread(target=hold_thread_lock)
+        holder.start()
+        assert held.wait(timeout=1)
+        started_at = time.monotonic()
+        writer.emit({"turn_id": "turn-lock", "stage": "ingress", "decision": "proceed"})
+        elapsed = time.monotonic() - started_at
+        holder.join(timeout=1)
+
+    assert timeouts
+    assert timeouts[0] < 0.04
+    assert elapsed < 0.075
+    assert list(v2_dir.glob("turn_events-*.jsonl")) == []
 
 
 def test_report_joins_out_of_order_events_and_counts_provider_retries(tmp_path, monkeypatch) -> None:

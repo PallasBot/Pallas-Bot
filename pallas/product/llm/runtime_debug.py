@@ -7,6 +7,7 @@ import json
 import os
 import re
 import socket
+import stat
 import threading
 import time
 import uuid
@@ -15,7 +16,7 @@ from typing import Any
 
 from nonebot import logger
 
-from pallas.core.foundation.fs_lock import try_interprocess_file_lock
+from pallas.core.foundation.fs_lock import append_regular_file, try_interprocess_file_lock
 from pallas.core.foundation.logging import log_rate_limited
 from pallas.core.foundation.paths import plugin_data_dir
 
@@ -120,11 +121,15 @@ _TRACE_PRE_SUBMIT_CONTEXT_STAGES = frozenset({
     "login_nickname",
 })
 _TRACE_SNAPSHOT_ID_RE = re.compile(r"reqsnap_[0-9a-f]{16}")
+_TRACE_SHARD_NAME = re.compile(r"runtime_traces-(\d{4}-\d{2}-\d{2})-v2-[a-zA-Z0-9_-]+\.jsonl")
 _TRACE_MAX_COUNT = 1_000_000
 _TRACE_MAX_DURATION_MS = 86_400_000
 _SNAPSHOT_WRITE_LOCK = threading.RLock()
 _SNAPSHOT_SHARD_DAY = ""
 _SNAPSHOT_SHARD_ID = ""
+_TRACE_WRITE_LOCK = threading.RLock()
+_TRACE_SHARD_DAY = ""
+_TRACE_SHARD_ID = ""
 
 
 def runtime_debug_dir() -> Path:
@@ -138,11 +143,12 @@ def request_snapshot_path() -> Path:
     return runtime_debug_dir() / "request_snapshots.jsonl"
 
 
-def request_snapshot_write_path() -> Path:
+def request_snapshot_write_path(created_at: int | None = None) -> Path:
     global _SNAPSHOT_SHARD_DAY, _SNAPSHOT_SHARD_ID
 
     host = re.sub(r"[^a-zA-Z0-9_-]+", "_", socket.gethostname())[:48] or "host"
-    day = time.strftime("%Y-%m-%d", time.localtime())
+    timestamp = int(time.time()) if created_at is None else created_at
+    day = time.strftime("%Y-%m-%d", time.localtime(timestamp))
     with _SNAPSHOT_WRITE_LOCK:
         if day != _SNAPSHOT_SHARD_DAY:
             _SNAPSHOT_SHARD_DAY = day
@@ -159,6 +165,57 @@ def request_snapshot_paths() -> list[Path]:
 
 def runtime_trace_path() -> Path:
     return runtime_debug_dir() / "runtime_traces.jsonl"
+
+
+def runtime_trace_write_path(created_at: int | None = None) -> Path:
+    global _TRACE_SHARD_DAY, _TRACE_SHARD_ID
+
+    host = re.sub(r"[^a-zA-Z0-9_-]+", "_", socket.gethostname())[:48] or "host"
+    timestamp = int(time.time()) if created_at is None else created_at
+    day = time.strftime("%Y-%m-%d", time.localtime(timestamp))
+    with _TRACE_WRITE_LOCK:
+        if day != _TRACE_SHARD_DAY:
+            _TRACE_SHARD_DAY = day
+            _TRACE_SHARD_ID = uuid.uuid4().hex[:12]
+        return (
+            runtime_debug_dir()
+            / "runtime_traces"
+            / "v2"
+            / f"runtime_traces-{day}-v2-{host}-{os.getpid()}-{_TRACE_SHARD_ID}.jsonl"
+        )
+
+
+def runtime_trace_paths() -> list[Path]:
+    legacy = runtime_trace_path()
+    trace_parent = legacy.parent / "runtime_traces"
+    root = trace_parent / "v2"
+    try:
+        if not stat.S_ISDIR(trace_parent.lstat().st_mode) or not stat.S_ISDIR(root.lstat().st_mode):
+            return [legacy]
+        entries = sorted(root.iterdir())
+    except FileNotFoundError:
+        return [legacy]
+    except OSError:
+        logger.exception("Failed to list runtime trace directory [{}]", root.name)
+        raise
+
+    paths = [legacy]
+    for path in entries:
+        match = _TRACE_SHARD_NAME.fullmatch(path.name)
+        if match is None:
+            continue
+        try:
+            time.strptime(match.group(1), "%Y-%m-%d")
+            if stat.S_ISREG(path.lstat().st_mode):
+                paths.append(path)
+        except ValueError:
+            continue
+        except FileNotFoundError:
+            continue
+        except OSError:
+            logger.exception("Failed to inspect runtime trace shard [{}]", path.name)
+            raise
+    return paths
 
 
 def select_pool_observation_path() -> Path:
@@ -273,6 +330,7 @@ def append_request_snapshot(
     if not enabled:
         return None
     snapshot_id = f"reqsnap_{uuid.uuid4().hex[:16]}"
+    created_at = int(time.time())
     thread_lock_acquired = False
     try:
         stage_inputs = build_stage_inputs(
@@ -283,7 +341,7 @@ def append_request_snapshot(
         row = {
             "request_snapshot_id": snapshot_id,
             "request_id": request_id,
-            "created_at": int(time.time()),
+            "created_at": created_at,
             "task": task,
             "system_prompt": system_prompt,
             "messages": messages,
@@ -301,16 +359,18 @@ def append_request_snapshot(
             },
         }
         line = json.dumps(row, ensure_ascii=False) + "\n"
-        thread_lock_acquired = _SNAPSHOT_WRITE_LOCK.acquire(timeout=0.05)
+        lock_deadline = time.monotonic() + 0.05
+        thread_lock_acquired = _SNAPSHOT_WRITE_LOCK.acquire(timeout=max(0.0, lock_deadline - time.monotonic()))
         if not thread_lock_acquired:
             raise TimeoutError("runtime snapshot thread lock is busy")
-        path = request_snapshot_write_path()
-        with try_interprocess_file_lock(path.parent / ".shards.lock", timeout_sec=0.05) as acquired:
+        path = request_snapshot_write_path(created_at)
+        with try_interprocess_file_lock(
+            path.parent / ".shards.lock",
+            timeout_sec=max(0.0, lock_deadline - time.monotonic()),
+        ) as acquired:
             if not acquired:
                 raise BlockingIOError("runtime snapshot shard lock is busy")
-            with path.open("a", encoding="utf-8") as f:
-                if f.write(line) != len(line):
-                    raise OSError("short runtime snapshot write")
+            append_regular_file(path, line)
     except Exception as exc:
         log_rate_limited(
             logger,
@@ -328,18 +388,35 @@ def append_request_snapshot(
 
 
 def append_runtime_trace(*, request_id: str, trace: dict[str, Any]) -> None:
+    thread_lock_acquired = False
+    lock_deadline = time.monotonic() + 0.05
     try:
+        created_at = int(time.time())
         safe_trace = _sanitize_runtime_trace(trace)
         if not safe_trace:
             safe_trace = {"trace_state": "content_redacted"}
         row = {
             "request_id": request_id,
             "request_snapshot_id": _safe_snapshot_id(trace.get("request_snapshot_id")),
-            "created_at": int(time.time()),
+            "created_at": created_at,
             "trace": safe_trace,
         }
-        with runtime_trace_path().open("a", encoding="utf-8") as f:
-            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+        line = json.dumps(row, ensure_ascii=False) + "\n"
+        thread_lock_acquired = _TRACE_WRITE_LOCK.acquire(timeout=max(0.0, lock_deadline - time.monotonic()))
+        if not thread_lock_acquired:
+            raise TimeoutError("runtime trace thread lock is busy")
+        path = runtime_trace_write_path(created_at)
+        for directory in (path.parent.parent, path.parent):
+            directory.mkdir(exist_ok=True)
+            if not stat.S_ISDIR(directory.lstat().st_mode):
+                raise OSError("runtime trace directory is not a real directory")
+        with try_interprocess_file_lock(
+            path.parent / ".shards.lock",
+            timeout_sec=max(0.0, lock_deadline - time.monotonic()),
+        ) as acquired:
+            if not acquired:
+                raise BlockingIOError("runtime trace shard lock is busy")
+            append_regular_file(path, line)
     except Exception as exc:
         log_rate_limited(
             logger,
@@ -349,6 +426,9 @@ def append_runtime_trace(*, request_id: str, trace: dict[str, Any]) -> None:
             request_id,
             type(exc).__name__,
         )
+    finally:
+        if thread_lock_acquired:
+            _TRACE_WRITE_LOCK.release()
 
 
 def _safe_snapshot_id(value: object) -> str | None:
@@ -631,31 +711,43 @@ def find_request_snapshot(*, request_id: str) -> dict[str, Any] | None:
 
 
 def find_runtime_trace(*, request_id: str) -> dict[str, Any] | None:
-    path = runtime_trace_path()
-    try:
-        handle = path.open("rb")
-    except FileNotFoundError:
-        return None
-    except OSError:
-        logger.exception("Failed to open runtime trace file [{}]", path.name)
-        raise
     matched: dict[str, Any] | None = None
-    try:
-        with handle:
-            for raw_line in handle:
-                try:
-                    line = raw_line.decode("utf-8").strip()
-                except UnicodeDecodeError:
-                    continue
-                if not line:
-                    continue
-                try:
-                    row = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if isinstance(row, dict) and str(row.get("request_id") or "") == request_id:
-                    matched = row
-    except OSError:
-        logger.exception("Failed to read runtime trace file [{}]", path.name)
-        raise
+    matched_priority: tuple[bool, int, bool, int, int] | None = None
+    for path_index, path in enumerate(runtime_trace_paths()):
+        try:
+            handle = path.open("rb")
+        except FileNotFoundError:
+            continue
+        except OSError:
+            logger.exception("Failed to open runtime trace file [{}]", path.name)
+            raise
+        try:
+            with handle:
+                for line_index, raw_line in enumerate(handle):
+                    try:
+                        line = raw_line.decode("utf-8").strip()
+                    except UnicodeDecodeError:
+                        continue
+                    if not line:
+                        continue
+                    try:
+                        row = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(row, dict) and str(row.get("request_id") or "") == request_id:
+                        created_at = row.get("created_at")
+                        has_created_at = type(created_at) is int and 0 <= created_at <= 2**63 - 1
+                        priority = (
+                            has_created_at,
+                            created_at if has_created_at else 0,
+                            path_index > 0,
+                            path_index,
+                            line_index,
+                        )
+                        if matched_priority is None or priority >= matched_priority:
+                            matched = row
+                            matched_priority = priority
+        except OSError:
+            logger.exception("Failed to read runtime trace file [{}]", path.name)
+            raise
     return matched

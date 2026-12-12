@@ -636,7 +636,7 @@ async def test_submit_chat_task_schedules_kernel_when_snapshot_persistence_fails
     monkeypatch.setattr("pallas.product.llm.client.is_llm_session_store_available", lambda: False)
     monkeypatch.setattr("pallas.product.llm.runtime_debug.runtime_debug_dir", lambda: tmp_path / "runtime")
 
-    def broken_snapshot_path():
+    def broken_snapshot_path(*_args, **_kwargs):
         raise OSError("snapshot path unavailable")
 
     monkeypatch.setattr("pallas.product.llm.runtime_debug.request_snapshot_write_path", broken_snapshot_path)

@@ -20,7 +20,7 @@ def _write_idle_shards(
     snapshot_root: str, telemetry_root: str, ready_queue, rotate_event, rotated_queue, release_event
 ) -> None:
     from pallas.product.llm import runtime_debug, turn_telemetry
-    from pallas.product.llm.runtime_debug import append_request_snapshot
+    from pallas.product.llm.runtime_debug import append_request_snapshot, append_runtime_trace
     from pallas.product.llm.turn_telemetry import TurnTelemetryWriter
 
     runtime_debug.runtime_debug_dir = lambda: Path(snapshot_root)
@@ -37,11 +37,16 @@ def _write_idle_shards(
             messages=[],
             metadata={},
         )
+        append_runtime_trace(request_id=f"trace-{day[0]}", trace={"status": "success"})
         writer = TurnTelemetryWriter(root=Path(telemetry_root), instance_id="active")
         writer.emit({"stage": "ingress", "decision": "proceed", "turn_id": day[0], "ts": 1})
         return [
             str(path)
-            for root in (Path(snapshot_root), Path(telemetry_root) / "v2")
+            for root in (
+                Path(snapshot_root),
+                Path(snapshot_root) / "runtime_traces" / "v2",
+                Path(telemetry_root) / "v2",
+            )
             for path in root.glob("*.jsonl")
         ]
 
@@ -54,7 +59,7 @@ def _write_idle_shards(
 
 def _write_and_hold_shard_locks(snapshot_root: str, telemetry_root: str, ready_queue, release_event) -> None:
     from pallas.product.llm import runtime_debug
-    from pallas.product.llm.runtime_debug import append_request_snapshot
+    from pallas.product.llm.runtime_debug import append_request_snapshot, append_runtime_trace
     from pallas.product.llm.turn_telemetry import TurnTelemetryWriter
 
     runtime_debug.runtime_debug_dir = lambda: Path(snapshot_root)
@@ -66,17 +71,23 @@ def _write_and_hold_shard_locks(snapshot_root: str, telemetry_root: str, ready_q
         messages=[],
         metadata={},
     )
+    append_runtime_trace(request_id="trace-crash", trace={"status": "success"})
     writer = TurnTelemetryWriter(root=Path(telemetry_root), instance_id="active")
     writer.emit({"stage": "ingress", "decision": "proceed", "turn_id": "turn-crash", "ts": 1})
     paths = [
         str(path)
-        for root in (Path(snapshot_root), Path(telemetry_root) / "v2")
+        for root in (
+            Path(snapshot_root),
+            Path(snapshot_root) / "runtime_traces" / "v2",
+            Path(telemetry_root) / "v2",
+        )
         for path in root.glob("*.jsonl")
     ]
     with interprocess_file_lock(Path(snapshot_root) / ".shards.lock"):
-        with interprocess_file_lock(Path(telemetry_root) / "v2" / ".shards.lock"):
-            ready_queue.put(paths)
-            release_event.wait(timeout=15)
+        with interprocess_file_lock(Path(snapshot_root) / "runtime_traces" / "v2" / ".shards.lock"):
+            with interprocess_file_lock(Path(telemetry_root) / "v2" / ".shards.lock"):
+                ready_queue.put(paths)
+                release_event.wait(timeout=15)
 
 
 def _prune_in_child(snapshot_root: str, telemetry_root: str, result_queue) -> None:
@@ -102,7 +113,7 @@ def _write_telemetry_batch(telemetry_root: str, instance_id: str, count: int) ->
         )
 
 
-def test_retention_keeps_calendar_windows_and_never_touches_legacy_or_trace(tmp_path) -> None:
+def test_retention_keeps_calendar_windows_and_never_touches_legacy_files(tmp_path) -> None:
     snapshot_root = tmp_path / "llm_runtime"
     telemetry_root = tmp_path / "llm_telemetry"
     snapshot_root.mkdir()
@@ -137,7 +148,7 @@ def test_retention_keeps_calendar_windows_and_never_touches_legacy_or_trace(tmp_
         today=date(2026, 12, 12),
     )
 
-    assert result == {"snapshots": 2, "telemetry": 3}
+    assert result == {"snapshots": 2, "telemetry": 3, "traces": 0}
     assert not files["stale_snapshot"].exists()
     assert not files["second_stale_snapshot"].exists()
     assert not files["stale_event"].exists()
@@ -186,13 +197,13 @@ def test_retention_preserves_every_legacy_v2_prefixed_event_byte(tmp_path) -> No
         today=date(2026, 12, 12),
     )
 
-    assert result == {"snapshots": 0, "telemetry": 2}
+    assert result == {"snapshots": 0, "telemetry": 2, "traces": 0}
     assert all(path.read_bytes() == payload for path, payload in legacy_files.items())
     assert not stale_versioned.exists()
     assert not stale_report.exists()
 
 
-@pytest.mark.parametrize("linked_root", ["snapshot", "telemetry", "telemetry_v2"])
+@pytest.mark.parametrize("linked_root", ["snapshot", "telemetry", "telemetry_v2", "trace"])
 def test_retention_never_follows_symlink_directories(tmp_path, linked_root) -> None:
     snapshot_root = tmp_path / "llm_runtime"
     telemetry_root = tmp_path / "llm_telemetry"
@@ -206,6 +217,11 @@ def test_retention_never_follows_symlink_directories(tmp_path, linked_root) -> N
             telemetry_root.symlink_to(target, target_is_directory=True)
             (target / "v2").mkdir()
             victim = target / "v2" / "turn_events-2026-11-01-v2-host-1-a.jsonl"
+        elif linked_root == "trace":
+            snapshot_root.mkdir()
+            (snapshot_root / "runtime_traces").mkdir()
+            (snapshot_root / "runtime_traces" / "v2").symlink_to(target, target_is_directory=True)
+            victim = target / "runtime_traces-2026-11-01-v2-host-1-a.jsonl"
         else:
             telemetry_root.mkdir()
             (telemetry_root / "v2").symlink_to(".", target_is_directory=True)
@@ -220,11 +236,37 @@ def test_retention_never_follows_symlink_directories(tmp_path, linked_root) -> N
         today=date(2026, 12, 12),
     )
 
-    assert result == {"snapshots": 0, "telemetry": 0}
+    assert result == {"snapshots": 0, "telemetry": 0, "traces": 0}
     assert victim.read_bytes() == b"must remain untouched"
 
 
-@pytest.mark.parametrize("replaced_root", ["snapshot", "telemetry", "telemetry_v2"])
+@pytest.mark.parametrize("linked_entry", ["shard", "lock"])
+def test_trace_retention_never_follows_symlink_files(tmp_path, linked_entry) -> None:
+    snapshot_root = tmp_path / "llm_runtime"
+    trace_root = snapshot_root / "runtime_traces" / "v2"
+    trace_root.mkdir(parents=True)
+    target = tmp_path / "target"
+    target.write_bytes(b"must remain untouched")
+    if linked_entry == "shard":
+        victim = trace_root / "runtime_traces-2026-11-01-v2-host-1-a.jsonl"
+        victim.symlink_to(target)
+    else:
+        victim = trace_root / "runtime_traces-2026-11-01-v2-host-1-a.jsonl"
+        victim.write_bytes(b"stale")
+        (trace_root / ".shards.lock").symlink_to(target)
+
+    result = prune_llm_observability_files(
+        snapshot_root=snapshot_root,
+        telemetry_root=tmp_path / "llm_telemetry",
+        today=date(2026, 12, 12),
+    )
+
+    assert result["traces"] == 0
+    assert target.read_bytes() == b"must remain untouched"
+    assert victim.is_symlink() if linked_entry == "shard" else victim.is_file()
+
+
+@pytest.mark.parametrize("replaced_root", ["snapshot", "telemetry", "telemetry_v2", "trace"])
 def test_retention_skips_when_parent_is_replaced_after_scan(tmp_path, monkeypatch, replaced_root) -> None:
     snapshot_root = tmp_path / "llm_runtime"
     telemetry_root = tmp_path / "llm_telemetry"
@@ -246,6 +288,14 @@ def test_retention_skips_when_parent_is_replaced_after_scan(tmp_path, monkeypatc
         kwargs = {"snapshot_root": snapshot_root, "telemetry_root": telemetry_root}
         target_parent = target / "v2"
         target_parent.mkdir()
+    elif replaced_root == "trace":
+        snapshot_root.mkdir()
+        parent = snapshot_root / "runtime_traces" / "v2"
+        parent.mkdir(parents=True)
+        replaced_path = parent
+        candidate = parent / "runtime_traces-2026-11-01-v2-host-1-a.jsonl"
+        kwargs = {"snapshot_root": snapshot_root, "telemetry_root": telemetry_root}
+        target_parent = target
     else:
         telemetry_root.mkdir()
         parent = telemetry_root / "v2"
@@ -288,6 +338,7 @@ def test_retention_skips_when_parent_is_replaced_after_scan(tmp_path, monkeypatc
     assert displaced_candidate.read_bytes() == b"same inode after replacement"
     assert result["snapshots"] == 0
     assert result["telemetry"] == 0
+    assert result["traces"] == 0
 
 
 def test_retention_fails_closed_without_secure_directory_operations(tmp_path, monkeypatch) -> None:
@@ -295,6 +346,10 @@ def test_retention_fails_closed_without_secure_directory_operations(tmp_path, mo
     snapshot_root.mkdir()
     stale = snapshot_root / "request_snapshots-2026-12-01-v2-host-1-a.jsonl"
     stale.write_bytes(b"must remain untouched")
+    trace_root = snapshot_root / "runtime_traces" / "v2"
+    trace_root.mkdir(parents=True)
+    stale_trace = trace_root / "runtime_traces-2026-11-01-v2-host-1-a.jsonl"
+    stale_trace.write_bytes(b"trace must remain untouched")
     monkeypatch.setattr(runtime_retention, "_supports_secure_directory_ops", lambda: False)
     warnings = []
     monkeypatch.setattr(runtime_retention.logger, "warning", lambda *args: warnings.append(args))
@@ -305,8 +360,9 @@ def test_retention_fails_closed_without_secure_directory_operations(tmp_path, mo
         today=date(2026, 12, 12),
     )
 
-    assert result == {"snapshots": 0, "telemetry": 0}
+    assert result == {"snapshots": 0, "telemetry": 0, "traces": 0}
     assert stale.read_bytes() == b"must remain untouched"
+    assert stale_trace.read_bytes() == b"trace must remain untouched"
     assert warnings
 
 
@@ -364,7 +420,7 @@ def test_retention_skips_bad_files_and_continues(tmp_path, monkeypatch) -> None:
         today=date(2026, 12, 12),
     )
 
-    assert result == {"snapshots": 1, "telemetry": 0}
+    assert result == {"snapshots": 1, "telemetry": 0, "traces": 0}
     assert denied.read_text(encoding="utf-8") == "denied"
     assert not stale.exists()
     assert non_regular.is_dir()
@@ -399,7 +455,7 @@ def test_retention_lock_error_does_not_block_other_roots(tmp_path, monkeypatch) 
         today=date(2026, 12, 12),
     )
 
-    assert result == {"snapshots": 0, "telemetry": 1}
+    assert result == {"snapshots": 0, "telemetry": 1, "traces": 0}
     assert stale_snapshot.is_file()
     assert not stale_event.exists()
     assert warnings
@@ -423,7 +479,7 @@ def test_retention_reaps_idle_shards_and_live_writer_rotates_after_midnight(tmp_
     process.start()
     try:
         stale_paths = [Path(path) for path in ready_queue.get(timeout=10)]
-        assert len(stale_paths) == 2
+        assert len(stale_paths) == 3
 
         result = prune_llm_observability_files(
             snapshot_root=snapshot_root,
@@ -431,12 +487,12 @@ def test_retention_reaps_idle_shards_and_live_writer_rotates_after_midnight(tmp_
             today=date(2026, 12, 12),
         )
 
-        assert result == {"snapshots": 1, "telemetry": 1}
+        assert result == {"snapshots": 1, "telemetry": 1, "traces": 1}
         assert all(not path.exists() for path in stale_paths)
         assert process.is_alive()
         rotate_event.set()
         rotated_paths = [Path(path) for path in rotated_queue.get(timeout=10)]
-        assert len(rotated_paths) == 2
+        assert len(rotated_paths) == 3
         assert all(path.exists() for path in rotated_paths)
         assert all("2026-12-12" in path.name for path in rotated_paths)
     finally:
@@ -476,7 +532,7 @@ def test_retention_reaps_shards_after_crashed_writer_releases_stable_locks(tmp_p
             today=date.today() + timedelta(days=30),
         )
 
-        assert result == {"snapshots": 1, "telemetry": 1}
+        assert result == {"snapshots": 1, "telemetry": 1, "traces": 1}
         assert all(not path.exists() for path in active_paths)
         assert all(path.is_file() for path in lock_paths)
         assert [path.stat().st_ino for path in lock_paths] == lock_inodes
@@ -509,7 +565,11 @@ def test_writer_skips_lock_held_by_another_process_without_blocking(tmp_path, mo
         writer = TurnTelemetryWriter(telemetry_root, instance_id="contended")
         warnings = []
         monkeypatch.setattr(writer, "_log_failure", lambda: warnings.append("telemetry"))
-        monkeypatch.setattr(runtime_debug, "log_rate_limited", lambda *args, **kwargs: warnings.append("snapshot"))
+        monkeypatch.setattr(
+            runtime_debug,
+            "log_rate_limited",
+            lambda _logger, _level, key, *_args, **_kwargs: warnings.append(key),
+        )
         completed = threading.Event()
 
         def append_while_locked() -> None:
@@ -521,6 +581,7 @@ def test_writer_skips_lock_held_by_another_process_without_blocking(tmp_path, mo
                 messages=[],
                 metadata={},
             )
+            runtime_debug.append_runtime_trace(request_id="contended-trace", trace={"status": "success"})
             writer.emit({"stage": "ingress", "decision": "proceed", "turn_id": "contended"})
             completed.set()
 
@@ -528,7 +589,11 @@ def test_writer_skips_lock_held_by_another_process_without_blocking(tmp_path, mo
         thread.start()
         returned_while_locked = completed.wait(timeout=1)
         assert returned_while_locked
-        assert warnings == ["snapshot", "telemetry"]
+        assert warnings == [
+            "llm_runtime_debug_snapshot",
+            "llm_runtime_debug_trace",
+            "telemetry",
+        ]
         assert {path: path.read_bytes() for path in active_paths} == before
     finally:
         release_event.set()
