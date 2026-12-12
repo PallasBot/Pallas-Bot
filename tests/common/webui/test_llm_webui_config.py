@@ -23,6 +23,17 @@ def test_llm_webui_config_defaults_current_turn_model_decision_off() -> None:
     assert config.llm_current_turn_decision_enabled is False
 
 
+def test_runtime_snapshot_opt_in_defaults_off_and_reads_llm_config(monkeypatch) -> None:
+    assert LlmConfig().llm_runtime_snapshot_enabled is False
+    assert LlmWebuiConfig().llm_runtime_snapshot_enabled is False
+    monkeypatch.setattr(
+        "pallas.product.llm.webui_config.get_llm_config",
+        lambda: LlmConfig(llm_runtime_snapshot_enabled=True),
+    )
+
+    assert get_llm_webui_config().llm_runtime_snapshot_enabled is True
+
+
 def test_get_llm_webui_config_keeps_saved_persona_output_firewall(monkeypatch) -> None:
     saved_policy = {
         "version": 1,

@@ -94,6 +94,8 @@ async def test_submit_chat_task_unified_settings_schedule_kernel(monkeypatch: py
     assert metadata["task_route"]["task"] == "drunk"
     assert metadata["task_route"]["source"] == "config"
     assert metadata["token_count"] == 240
+    assert metadata["runtime_debug"]["request_snapshot_id"] is None
+    assert metadata["runtime_debug"]["replay_enabled"] is False
     assert submit_kernel.await_args.kwargs["messages"][-1]["content"].startswith("【用户消息")
 
 
@@ -611,16 +613,33 @@ async def test_delete_llm_chat_session_unified(monkeypatch: pytest.MonkeyPatch) 
 
 @pytest.mark.asyncio
 async def test_submit_chat_task_schedules_kernel_when_snapshot_persistence_fails(
+    tmp_path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    import json
+
+    from pallas.core.foundation.config import repo_settings
+
+    settings_path = tmp_path / "webui.json"
+    settings_path.write_text(
+        json.dumps({"env": {"LLM_RUNTIME_SNAPSHOT_ENABLED": "true"}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(repo_settings, "repo_config_path", lambda: tmp_path / "missing.toml")
+    monkeypatch.setattr(repo_settings, "repo_webui_settings_path", lambda: settings_path)
+    monkeypatch.setattr(repo_settings, "repo_env_path", lambda: tmp_path / "missing.env")
+    monkeypatch.setattr(repo_settings, "_REPO_ROOT", tmp_path)
+    monkeypatch.setattr(repo_settings, "nonebot_repo_dotenv_environment", lambda: "prod")
+    monkeypatch.delenv("LLM_RUNTIME_SNAPSHOT_ENABLED", raising=False)
     submit_kernel = AsyncMock(return_value=ChatSubmitResult(task_id="task-snap-fail", status="processing", ok=True))
     monkeypatch.setattr("pallas.product.llm.kernel_runner.submit_kernel_llm_chat_task", submit_kernel)
     monkeypatch.setattr("pallas.product.llm.client.is_llm_session_store_available", lambda: False)
+    monkeypatch.setattr("pallas.product.llm.runtime_debug.runtime_debug_dir", lambda: tmp_path / "runtime")
 
     def broken_snapshot_path():
         raise OSError("snapshot path unavailable")
 
-    monkeypatch.setattr("pallas.product.llm.runtime_debug.request_snapshot_path", broken_snapshot_path)
+    monkeypatch.setattr("pallas.product.llm.runtime_debug.request_snapshot_write_path", broken_snapshot_path)
 
     result = await submit_chat_task(
         ChatSubmitRequest(
@@ -632,13 +651,69 @@ async def test_submit_chat_task_schedules_kernel_when_snapshot_persistence_fails
             group_id=20002,
             user_id=30003,
         ),
-        cfg=LlmConfig(use_unified_chat_api=True, llm_chat_enabled=True, llm_governance_enabled=False),
+        cfg=LlmConfig(
+            use_unified_chat_api=True,
+            llm_chat_enabled=True,
+            llm_governance_enabled=False,
+            llm_runtime_snapshot_enabled=True,
+        ),
     )
 
     assert result.ok is True
     assert submit_kernel.await_count == 1
     metadata = submit_kernel.await_args.kwargs["metadata"]
+    assert metadata["runtime_debug"]["request_snapshot_id"] is None
+    assert metadata["runtime_debug"]["replay_enabled"] is False
+
+
+@pytest.mark.asyncio
+async def test_submit_chat_task_writes_snapshot_only_when_opted_in(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import json
+
+    from pallas.core.foundation.config import repo_settings
+
+    settings_path = tmp_path / "webui.json"
+    settings_path.write_text(
+        json.dumps({"env": {"LLM_RUNTIME_SNAPSHOT_ENABLED": "true"}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(repo_settings, "repo_config_path", lambda: tmp_path / "missing.toml")
+    monkeypatch.setattr(repo_settings, "repo_webui_settings_path", lambda: settings_path)
+    monkeypatch.setattr(repo_settings, "repo_env_path", lambda: tmp_path / "missing.env")
+    monkeypatch.setattr(repo_settings, "_REPO_ROOT", tmp_path)
+    monkeypatch.setattr(repo_settings, "nonebot_repo_dotenv_environment", lambda: "prod")
+    monkeypatch.delenv("LLM_RUNTIME_SNAPSHOT_ENABLED", raising=False)
+    submit_kernel = AsyncMock(return_value=ChatSubmitResult(task_id="task-snapshot", status="processing", ok=True))
+    monkeypatch.setattr("pallas.product.llm.kernel_runner.submit_kernel_llm_chat_task", submit_kernel)
+    monkeypatch.setattr("pallas.product.llm.client.is_llm_session_store_available", lambda: False)
+    monkeypatch.setattr("pallas.product.llm.runtime_debug.runtime_debug_dir", lambda: tmp_path)
+
+    result = await submit_chat_task(
+        ChatSubmitRequest(
+            request_id="req-snapshot",
+            session_id="sess-snapshot",
+            user_text="你好",
+            system_prompt="system",
+            bot_id=10001,
+            group_id=20002,
+            user_id=30003,
+        ),
+        cfg=LlmConfig(
+            use_unified_chat_api=True,
+            llm_chat_enabled=True,
+            llm_governance_enabled=False,
+            llm_runtime_snapshot_enabled=True,
+        ),
+    )
+
+    metadata = submit_kernel.await_args.kwargs["metadata"]
+    assert result.ok is True
     assert metadata["runtime_debug"]["request_snapshot_id"].startswith("reqsnap_")
+    assert metadata["runtime_debug"]["replay_enabled"] is True
+    assert len(list(tmp_path.glob("request_snapshots-*-v2-*.jsonl"))) == 1
 
 
 @pytest.mark.asyncio

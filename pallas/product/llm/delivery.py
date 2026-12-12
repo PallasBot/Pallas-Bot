@@ -1046,6 +1046,7 @@ async def deliver_llm_chat_result(
     status: str,
     text: str | None = None,
     agent_trace: str | None = None,
+    record_runtime_trace: bool = True,
     history_summary: str | None = None,
     history_keep_messages: int | None = None,
 ) -> dict[str, str]:
@@ -1057,6 +1058,7 @@ async def deliver_llm_chat_result(
         status=status,
         text=text,
         agent_trace=agent_trace,
+        record_runtime_trace=record_runtime_trace,
         history_summary=history_summary,
         history_keep_messages=history_keep_messages,
     )

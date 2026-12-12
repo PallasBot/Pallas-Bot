@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 from io import BytesIO
@@ -44,6 +45,61 @@ def test_llm_delivery_import_does_not_eagerly_import_callback_runner() -> None:
     )
 
     assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("callback_status", "raw_trace", "expected_status"),
+    [
+        ("failed", {"status": "success", "tool_call_count": 1}, "failed"),
+        ("failed", {}, "failed"),
+        ("success", {"status": "failed", "tool_call_count": 1}, "success"),
+    ],
+)
+async def test_callback_runtime_trace_records_trusted_status(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    callback_status: str,
+    raw_trace: dict,
+    expected_status: str,
+) -> None:
+    from types import SimpleNamespace
+
+    from pallas.product.llm import runtime_debug
+    from pallas.product.llm.runtime_debug import load_runtime_debug_bundle
+
+    monkeypatch.setattr(runtime_debug, "runtime_debug_dir", lambda: tmp_path)
+    monkeypatch.setattr(ai_callback_runner, "get_bot", lambda _bot_id: None)
+    monkeypatch.setattr(
+        ai_callback_runner.TaskManager,
+        "claim_task",
+        AsyncMock(return_value={"task_type": "other"}),
+    )
+
+    async def silent_delivery(*_args, **_kwargs):
+        return SimpleNamespace(
+            status="silent",
+            reply_text="",
+            text_delivered=False,
+            delivered=False,
+            sent_bubble_count=0,
+            total_bubble_count=0,
+        )
+
+    monkeypatch.setattr(ai_callback_runner, "deliver_llm_callback_success", silent_delivery)
+    await ai_callback_runner.run_ai_callback(
+        f"callback-{callback_status}",
+        status=callback_status,
+        agent_trace=json.dumps(raw_trace),
+    )
+
+    row = json.loads((tmp_path / "runtime_traces.jsonl").read_text(encoding="utf-8").splitlines()[-1])
+    assert row["trace"]["status"] == expected_status
+    assert row["trace"]["callback_status"] == expected_status
+    assert ("trace_state" in row["trace"]) == (not raw_trace or set(raw_trace) == {"status"})
+    if not raw_trace or set(raw_trace) == {"status"}:
+        assert row["trace"]["trace_state"] == "content_redacted"
+    assert load_runtime_debug_bundle(request_id=f"callback-{callback_status}")["tool_trace"]["status"] == expected_status
 
 
 def test_should_suppress_llm_duplicate_reply_for_short_parasitic_tail() -> None:
@@ -395,9 +451,12 @@ async def test_run_ai_callback_appends_behavior_run(monkeypatch: pytest.MonkeyPa
 
 
 @pytest.mark.asyncio
-async def test_run_ai_callback_attaches_agent_trace_to_behavior_run(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_run_ai_callback_attaches_raw_trace_to_behavior_run(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import json
+
     bot = MagicMock()
     bot.call_api = AsyncMock(return_value=None)
+    monkeypatch.setattr("pallas.product.llm.runtime_debug.runtime_debug_dir", lambda: tmp_path)
     monkeypatch.setattr(ai_callback_runner, "get_bot", lambda _bot_id: bot)
     monkeypatch.setattr(
         ai_callback_runner.TaskManager,
@@ -420,11 +479,16 @@ async def test_run_ai_callback_attaches_agent_trace_to_behavior_run(monkeypatch:
     recorded: list[object] = []
     monkeypatch.setattr(llm_delivery, "append_behavior_run", lambda run: recorded.append(run))
 
+    raw_trace = {
+        "agent_stage_plan": ["plan", "tool_loop", "generate"],
+        "tool_call_count": 1,
+        "provider_calls": [{"response": "private provider response"}],
+    }
     result = await ai_callback_runner.run_ai_callback(
         "task-agent-trace-1",
         status="success",
         text="银灰是谢拉格阵营近卫干员。",
-        agent_trace='{"agent_stage_plan":["plan","tool_loop","generate"],"tool_call_count":1}',
+        agent_trace=json.dumps(raw_trace),
     )
 
     assert result == {"message": "ok"}
@@ -432,6 +496,40 @@ async def test_run_ai_callback_attaches_agent_trace_to_behavior_run(monkeypatch:
     run = recorded[0]
     assert run.auto_feedback_payload["agent_trace"]["tool_call_count"] == 1
     assert run.auto_feedback_payload["agent_trace"]["agent_stage_plan"] == ["plan", "tool_loop", "generate"]
+    assert run.auto_feedback_payload["agent_trace"] == raw_trace
+    persisted = json.loads((tmp_path / "runtime_traces.jsonl").read_text(encoding="utf-8"))
+    assert persisted["trace"]["tool_call_count"] == 1
+    assert "private provider response" not in json.dumps(persisted)
+
+
+@pytest.mark.asyncio
+async def test_external_callback_empty_safe_trace_remains_queryable(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import json
+
+    monkeypatch.setattr("pallas.product.llm.runtime_debug.runtime_debug_dir", lambda: tmp_path)
+    monkeypatch.setattr(
+        ai_callback_runner.TaskManager,
+        "claim_task",
+        AsyncMock(return_value={"bot_id": "111", "group_id": 222}),
+    )
+    monkeypatch.setattr(ai_callback_runner, "get_bot", lambda _bot_id: None)
+    monkeypatch.setattr(ai_callback_runner, "track_llm_callback", lambda *_args: None)
+    monkeypatch.setattr(ai_callback_runner, "invoke_media_task_failure", lambda *_args: None)
+
+    await ai_callback_runner.run_ai_callback(
+        "task-trace-only",
+        status="failed",
+        agent_trace='{"provider_calls":[{"response":"private"}]}',
+    )
+
+    persisted = json.loads((tmp_path / "runtime_traces.jsonl").read_text(encoding="utf-8"))
+    assert persisted["request_id"] == "task-trace-only"
+    assert persisted["trace"] == {
+        "callback_status": "failed",
+        "status": "failed",
+        "trace_state": "content_redacted",
+    }
+    assert "private" not in json.dumps(persisted)
 
 
 @pytest.mark.asyncio
@@ -1014,7 +1112,7 @@ async def test_resolve_callback_task_local_claim_is_one_shot(monkeypatch) -> Non
         await allow_remove.wait()
         return function(*args)
 
-    monkeypatch.setattr("pallas.core.platform.coord.redis_settings.coord_redis_enabled", lambda: False)
+    monkeypatch.setattr("pallas.core.platform.coord.redis_settings.coord_redis_task_required", lambda: False)
     monkeypatch.setattr(
         "pallas.core.platform.shard.coord.ai_task_registry.remove_ai_task",
         lambda _task_id: None,

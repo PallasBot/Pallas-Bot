@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import re
+import socket
+import threading
 import time
 import uuid
 from pathlib import Path  # noqa: TC003
@@ -12,6 +15,7 @@ from typing import Any
 
 from nonebot import logger
 
+from pallas.core.foundation.fs_lock import try_interprocess_file_lock
 from pallas.core.foundation.logging import log_rate_limited
 from pallas.core.foundation.paths import plugin_data_dir
 
@@ -20,6 +24,107 @@ _RETIRED_PERSONA_DEBUG_SECTION_RE = re.compile(
 )
 _RETIRED_PERSONA_DEBUG_SECTION_NAMES = ("本轮牛格塑形", "情境触发", "语料收尾参考", "收尾变化参考")
 _RETIRED_PERSONA_DEBUG_FIELDS = ("dynamic_expression", "compare_note", "corpus_ending")
+_TRACE_STATUSES = frozenset({
+    "success",
+    "skipped",
+    "budget_exhausted",
+    "failed",
+    "required_tool_missing",
+    "required_tool_failed",
+    "max_rounds",
+})
+_CALLBACK_STATUSES = frozenset({"success", "failed"})
+_TRACE_FINAL_STAGES = frozenset({
+    "generate",
+    "budget_exhausted",
+    "final_answer",
+    "required_tool_missing",
+    "required_tool_failed",
+    "chat.reply",
+    "silence_after_side_effect",
+    "budget_truncated",
+    "max_rounds_fallback",
+})
+_TRACE_REPLY_SOURCES = _TRACE_FINAL_STAGES - {"budget_exhausted", "final_answer"}
+_TRACE_SKIP_REASONS = frozenset({"global_disabled_after_submit", "scope_disabled_after_submit"})
+_TRACE_BUDGET_REASONS = frozenset({"deadline_exceeded", "http_attempts_exhausted"})
+_TRACE_ERROR_CLASSES = frozenset({
+    "APIConnectionError",
+    "APIError",
+    "APIStatusError",
+    "APITimeoutError",
+    "AuthenticationError",
+    "BadRequestError",
+    "ConnectionError",
+    "ConnectError",
+    "ConnectTimeout",
+    "Exception",
+    "FileNotFoundError",
+    "HTTPError",
+    "HTTPStatusError",
+    "InternalServerError",
+    "KeyError",
+    "LookupError",
+    "NotFoundError",
+    "OtherError",
+    "OSError",
+    "PermissionError",
+    "PermissionDeniedError",
+    "RateLimitError",
+    "ReadTimeout",
+    "RequestError",
+    "RuntimeError",
+    "TimeoutError",
+    "TimeoutException",
+    "TypeError",
+    "UnprocessableEntityError",
+    "ValueError",
+    "ValidationError",
+    "WriteTimeout",
+})
+_TRACE_COUNTERS = frozenset({
+    "tool_call_count",
+    "proposed_tool_call_count",
+    "successful_query_call_count",
+    "successful_side_effect_call_count",
+    "failed_tool_call_count",
+    "query_tool_failed_count",
+    "query_tool_empty_count",
+    "query_tool_hit_count",
+    "duplicate_tool_call_blocked",
+    "query_budget_blocked",
+    "tool_schema_count",
+    "budget_http_attempts_used",
+    "budget_http_attempts_max",
+    "budget_completed_tool_calls",
+})
+_TRACE_FLAGS = frozenset({
+    "semantic_protocol_direct",
+    "semantic_style_direct",
+    "tool_loop_enabled",
+    "budget_exhausted",
+    "side_effect_started",
+})
+_TRACE_DURATION_FIELDS = frozenset({"generate", "output_firewall", "total", "pre_submit"})
+_TRACE_PRE_SUBMIT_STAGES = frozenset({"routing_and_persona", "history", "context", "task_registration", "submit"})
+_TRACE_PRE_SUBMIT_CONTEXT_STAGES = frozenset({
+    "before_turn_decision",
+    "turn_decision",
+    "direct_context",
+    "memory",
+    "knowledge",
+    "relationship",
+    "person_facts",
+    "mid_term",
+    "last_assistant_reply",
+    "login_nickname",
+})
+_TRACE_SNAPSHOT_ID_RE = re.compile(r"reqsnap_[0-9a-f]{16}")
+_TRACE_MAX_COUNT = 1_000_000
+_TRACE_MAX_DURATION_MS = 86_400_000
+_SNAPSHOT_WRITE_LOCK = threading.RLock()
+_SNAPSHOT_SHARD_DAY = ""
+_SNAPSHOT_SHARD_ID = ""
 
 
 def runtime_debug_dir() -> Path:
@@ -29,7 +134,27 @@ def runtime_debug_dir() -> Path:
 
 
 def request_snapshot_path() -> Path:
+    """Legacy snapshot path, retained for explicit historical tools."""
     return runtime_debug_dir() / "request_snapshots.jsonl"
+
+
+def request_snapshot_write_path() -> Path:
+    global _SNAPSHOT_SHARD_DAY, _SNAPSHOT_SHARD_ID
+
+    host = re.sub(r"[^a-zA-Z0-9_-]+", "_", socket.gethostname())[:48] or "host"
+    day = time.strftime("%Y-%m-%d", time.localtime())
+    with _SNAPSHOT_WRITE_LOCK:
+        if day != _SNAPSHOT_SHARD_DAY:
+            _SNAPSHOT_SHARD_DAY = day
+            _SNAPSHOT_SHARD_ID = uuid.uuid4().hex[:12]
+        return runtime_debug_dir() / f"request_snapshots-{day}-v2-{host}-{os.getpid()}-{_SNAPSHOT_SHARD_ID}.jsonl"
+
+
+def request_snapshot_paths() -> list[Path]:
+    root = runtime_debug_dir()
+    paths = [root / "request_snapshots.jsonl"]
+    paths.extend(sorted(root.glob("request_snapshots-*-v2-*.jsonl")))
+    return [path for path in paths if path.is_file()]
 
 
 def runtime_trace_path() -> Path:
@@ -138,13 +263,17 @@ def build_stage_inputs(
 
 def append_request_snapshot(
     *,
+    enabled: bool = False,
     request_id: str,
     task: str,
     system_prompt: str,
     messages: list[dict[str, Any]],
     metadata: dict[str, Any],
-) -> str:
+) -> str | None:
+    if not enabled:
+        return None
     snapshot_id = f"reqsnap_{uuid.uuid4().hex[:16]}"
+    thread_lock_acquired = False
     try:
         stage_inputs = build_stage_inputs(
             system_prompt=system_prompt,
@@ -171,8 +300,17 @@ def append_request_snapshot(
                 "persona_shaping_active": metadata.get("persona_shaping_active"),
             },
         }
-        with request_snapshot_path().open("a", encoding="utf-8") as f:
-            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+        line = json.dumps(row, ensure_ascii=False) + "\n"
+        thread_lock_acquired = _SNAPSHOT_WRITE_LOCK.acquire(timeout=0.05)
+        if not thread_lock_acquired:
+            raise TimeoutError("runtime snapshot thread lock is busy")
+        path = request_snapshot_write_path()
+        with try_interprocess_file_lock(path.parent / ".shards.lock", timeout_sec=0.05) as acquired:
+            if not acquired:
+                raise BlockingIOError("runtime snapshot shard lock is busy")
+            with path.open("a", encoding="utf-8") as f:
+                if f.write(line) != len(line):
+                    raise OSError("short runtime snapshot write")
     except Exception as exc:
         log_rate_limited(
             logger,
@@ -182,16 +320,23 @@ def append_request_snapshot(
             request_id,
             type(exc).__name__,
         )
+        return None
+    finally:
+        if thread_lock_acquired:
+            _SNAPSHOT_WRITE_LOCK.release()
     return snapshot_id
 
 
 def append_runtime_trace(*, request_id: str, trace: dict[str, Any]) -> None:
     try:
+        safe_trace = _sanitize_runtime_trace(trace)
+        if not safe_trace:
+            safe_trace = {"trace_state": "content_redacted"}
         row = {
             "request_id": request_id,
-            "request_snapshot_id": trace.get("request_snapshot_id"),
+            "request_snapshot_id": _safe_snapshot_id(trace.get("request_snapshot_id")),
             "created_at": int(time.time()),
-            "trace": trace,
+            "trace": safe_trace,
         }
         with runtime_trace_path().open("a", encoding="utf-8") as f:
             f.write(json.dumps(row, ensure_ascii=False) + "\n")
@@ -204,6 +349,86 @@ def append_runtime_trace(*, request_id: str, trace: dict[str, Any]) -> None:
             request_id,
             type(exc).__name__,
         )
+
+
+def _safe_snapshot_id(value: object) -> str | None:
+    return value if isinstance(value, str) and _TRACE_SNAPSHOT_ID_RE.fullmatch(value) else None
+
+
+def _bounded_int(value: object, *, maximum: int) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return min(max(0, value), maximum)
+
+
+def _safe_trace_summary(source: dict[str, Any], *, include_callback_status: bool = False) -> dict[str, Any]:
+    safe: dict[str, Any] = {}
+    enum_fields = {
+        "status": _TRACE_STATUSES,
+        "final_stage": _TRACE_FINAL_STAGES,
+        "reply_source": _TRACE_REPLY_SOURCES,
+        "skip_reason": _TRACE_SKIP_REASONS,
+        "budget_exhaust_reason": _TRACE_BUDGET_REASONS,
+    }
+    if include_callback_status:
+        enum_fields["callback_status"] = _CALLBACK_STATUSES
+    for field, allowed in enum_fields.items():
+        value = source.get(field)
+        if isinstance(value, str) and value in allowed:
+            safe[field] = value
+    error_class = source.get("error_class")
+    if isinstance(error_class, str) and error_class:
+        safe["error_class"] = error_class if error_class in _TRACE_ERROR_CLASSES else "OtherError"
+    snapshot_id = _safe_snapshot_id(source.get("request_snapshot_id"))
+    if snapshot_id is not None:
+        safe["request_snapshot_id"] = snapshot_id
+    for field in _TRACE_COUNTERS:
+        value = _bounded_int(source.get(field), maximum=_TRACE_MAX_COUNT)
+        if value is not None:
+            safe[field] = value
+    for field in _TRACE_FLAGS:
+        value = source.get(field)
+        if isinstance(value, bool):
+            safe[field] = value
+    return safe
+
+
+def _display_count(value: object) -> int:
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
+def _safe_duration_map(value: object, allowed_fields: frozenset[str]) -> dict[str, int]:
+    if not isinstance(value, dict):
+        return {}
+    safe: dict[str, int] = {}
+    for field in sorted(allowed_fields):
+        duration = _bounded_int(value.get(field), maximum=_TRACE_MAX_DURATION_MS)
+        if duration is not None:
+            safe[field] = duration
+    return safe
+
+
+def _sanitize_runtime_trace(trace: dict[str, Any]) -> dict[str, Any]:
+    safe = _safe_trace_summary(trace, include_callback_status=True)
+    for field, allowed in (
+        ("stage_durations_ms", _TRACE_DURATION_FIELDS),
+        ("pre_submit_stage_durations_ms", _TRACE_PRE_SUBMIT_STAGES),
+        ("pre_submit_context_durations_ms", _TRACE_PRE_SUBMIT_CONTEXT_STAGES),
+    ):
+        durations = _safe_duration_map(trace.get(field), allowed)
+        if durations:
+            safe[field] = durations
+    raw_agent_trace = trace.get("agent_trace")
+    if isinstance(raw_agent_trace, dict):
+        safe["agent_trace"] = _safe_trace_summary(raw_agent_trace)
+    elif "agent_trace" in trace and raw_agent_trace is None:
+        safe["agent_trace"] = None
+    if safe.get("callback_status") and safe.keys() <= {"status", "callback_status"}:
+        safe["trace_state"] = "content_redacted"
+    return safe
 
 
 def _tool_names_from_catalog(tools: list[Any]) -> list[str]:
@@ -244,15 +469,20 @@ def build_tool_trace_ui(
         if str(item).strip()
     ][:24]
     selection = catalog.get("selection") if isinstance(catalog.get("selection"), dict) else {}
+    callback_status = trace.get("callback_status")
     return {
         "tools_enabled": bool(stage_tool.get("tools_enabled") or names or tools),
-        "tool_schema_count": int(
+        "tool_schema_count": _display_count(
             trace.get("tool_schema_count") or stage_tool.get("tool_schema_count") or len(tools) or len(names) or 0
         ),
         "tool_names": names,
         "selection": selection,
-        "tool_call_count": int(trace.get("tool_call_count") or 0),
-        "status": trace.get("status"),
+        "tool_call_count": _display_count(trace.get("tool_call_count")),
+        "status": (
+            callback_status
+            if isinstance(callback_status, str) and callback_status in _CALLBACK_STATUSES
+            else trace.get("status")
+        ),
         "agent_trace": trace or None,
     }
 
@@ -348,10 +578,11 @@ def _sanitize_persona_shaping_summary(value: object) -> tuple[str, ...]:
 
 
 def build_replay_payload(*, request_id: str, mode: str = "mock_tools") -> dict[str, Any]:
-    bundle = load_runtime_debug_bundle(request_id=request_id)
-    snapshot = bundle.get("snapshot")
+    snapshot = find_request_snapshot(request_id=request_id)
     if not isinstance(snapshot, dict):
         return {"request_id": request_id, "mode": mode, "error": "snapshot_not_found"}
+    trace_row = find_runtime_trace(request_id=request_id)
+    trace = trace_row.get("trace") if isinstance(trace_row, dict) else None
     return {
         "request_id": request_id,
         "request_snapshot_id": snapshot.get("request_snapshot_id"),
@@ -364,41 +595,67 @@ def build_replay_payload(*, request_id: str, mode: str = "mock_tools") -> dict[s
         "tool_catalog": snapshot.get("tool_catalog"),
         "metadata_subset": snapshot.get("metadata_subset"),
         "persona_shaping": snapshot.get("persona_shaping"),
-        "trace": bundle.get("trace"),
+        "trace": trace,
     }
 
 
 def find_request_snapshot(*, request_id: str) -> dict[str, Any] | None:
-    path = request_snapshot_path()
-    if not path.is_file():
-        return None
     matched: dict[str, Any] | None = None
-    for line in path.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if not line:
-            continue
+    for path in request_snapshot_paths():
         try:
-            row = json.loads(line)
-        except json.JSONDecodeError:
+            handle = path.open("rb")
+        except FileNotFoundError:
             continue
-        if str(row.get("request_id") or "") == request_id:
-            matched = row
+        except OSError:
+            logger.exception("Failed to open runtime request snapshot file [{}]", path.name)
+            raise
+        try:
+            with handle:
+                for raw_line in handle:
+                    try:
+                        line = raw_line.decode("utf-8").strip()
+                    except UnicodeDecodeError:
+                        continue
+                    if not line:
+                        continue
+                    try:
+                        row = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if isinstance(row, dict) and str(row.get("request_id") or "") == request_id:
+                        matched = row
+        except OSError:
+            logger.exception("Failed to read runtime request snapshot file [{}]", path.name)
+            raise
     return matched
 
 
 def find_runtime_trace(*, request_id: str) -> dict[str, Any] | None:
     path = runtime_trace_path()
-    if not path.is_file():
+    try:
+        handle = path.open("rb")
+    except FileNotFoundError:
         return None
+    except OSError:
+        logger.exception("Failed to open runtime trace file [{}]", path.name)
+        raise
     matched: dict[str, Any] | None = None
-    for line in path.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            row = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if str(row.get("request_id") or "") == request_id:
-            matched = row
+    try:
+        with handle:
+            for raw_line in handle:
+                try:
+                    line = raw_line.decode("utf-8").strip()
+                except UnicodeDecodeError:
+                    continue
+                if not line:
+                    continue
+                try:
+                    row = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(row, dict) and str(row.get("request_id") or "") == request_id:
+                    matched = row
+    except OSError:
+        logger.exception("Failed to read runtime trace file [{}]", path.name)
+        raise
     return matched

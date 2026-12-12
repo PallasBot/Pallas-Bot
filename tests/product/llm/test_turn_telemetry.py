@@ -81,6 +81,7 @@ def test_build_event_accepts_only_cpa_no_output_shapes() -> None:
 
 def test_writer_emits_one_privacy_safe_json_line(tmp_path) -> None:
     writer = TurnTelemetryWriter(tmp_path, instance_id="test")
+    assert writer.hash_key
     writer.emit(
         build_turn_event(
             turn_id="turn-1",
@@ -94,8 +95,11 @@ def test_writer_emits_one_privacy_safe_json_line(tmp_path) -> None:
         )
     )
 
-    files = list(tmp_path.glob("turn_events-*.jsonl"))
+    files = list((tmp_path / "v2").glob("turn_events-*.jsonl"))
     assert len(files) == 1
+    assert files[0].name.startswith(f"turn_events-{turn_telemetry._day_key()}-v2-test-")
+    assert (tmp_path / "hmac.key").is_file()
+    assert not (tmp_path / "v2" / "hmac.key").exists()
     row = json.loads(files[0].read_text(encoding="utf-8"))
     assert row["turn_id"] == "turn-1"
     assert row["shape"]["text_len"] == 4
@@ -143,7 +147,9 @@ def test_writer_direct_emit_validates_no_output_shape_before_writing(tmp_path) -
         "no_output_shape": "unknown",
     })
 
-    output = "\n".join(path.read_text(encoding="utf-8") for path in tmp_path.glob("turn_events-*.jsonl"))
+    output = "\n".join(
+        path.read_text(encoding="utf-8") for path in (tmp_path / "v2").glob("turn_events-*.jsonl")
+    )
     rows = [json.loads(line) for line in output.splitlines()]
     assert rows[0]["no_output_shape"] == "json_empty_choices"
     assert rows[0]["attempt"] == 1
@@ -231,6 +237,7 @@ def test_report_joins_out_of_order_events_and_counts_provider_retries(tmp_path, 
 
     report = first.report(day_key)
 
+    assert (tmp_path / "v2" / f"turn_report-{day_key}-v2.json").is_file()
     assert report["funnel"]["turns"] == 1
     assert report["funnel"]["completed"] == 1
     assert report["provider"]["attempts"] == 2
@@ -261,7 +268,7 @@ def test_report_counts_incomplete_turns_and_ignores_bad_lines(tmp_path, monkeypa
             hash_key=b"test-key",
         )
     )
-    event_file = next(tmp_path.glob(f"turn_events-{day_key}-*.jsonl"))
+    event_file = next((tmp_path / "v2").glob(f"turn_events-{day_key}-*.jsonl"))
     event_file.write_text(event_file.read_text(encoding="utf-8") + "not-json\n", encoding="utf-8")
 
     report = writer.report(day_key)
@@ -375,6 +382,12 @@ def test_latency_report_cli_skips_bad_jsonl_and_never_emits_body(tmp_path, monke
         '{"stage":"delivery","delivery_status":"sent","first_reply_latency_ms":17,"text":"private body"}\n{bad json\n',
         encoding="utf-8",
     )
+    versioned_root = tmp_path / "v2"
+    versioned_root.mkdir()
+    (versioned_root / f"turn_events-{day}-v2-worker-1-shard.jsonl").write_text(
+        '{"stage":"provider","latency_ms":35,"text":"private second body"}\n',
+        encoding="utf-8",
+    )
     monkeypatch.setattr(sys, "argv", ["report_llm_latency", "--root", str(tmp_path), "--day", day])
 
     main()
@@ -382,9 +395,12 @@ def test_latency_report_cli_skips_bad_jsonl_and_never_emits_body(tmp_path, monke
     output = capsys.readouterr().out
     report = json.loads(output)
     assert report["metrics"]["first_effective_reply_ms"]["p50_ms"] == 17
+    assert report["metrics"]["provider_request_ms"]["p50_ms"] == 35
+    assert report["window"]["source_files"] == 2
     assert report["metrics"]["first_effective_reply_ms"]["unknown_count"] == 0
     assert report["metrics"]["send_queue_wait_ms"]["sample_count"] == 0
     assert report["metrics"]["send_queue_wait_ms"]["unknown_count"] == 1
     assert report["metrics"]["send_queue_wait_ms"]["p50_ms"] is None
     assert "missing" in report["metrics"]["send_queue_wait_ms"]["basis"]
     assert "private body" not in output
+    assert "private second body" not in output

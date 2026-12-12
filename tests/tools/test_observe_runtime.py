@@ -1,3 +1,6 @@
+import json
+from pathlib import Path
+
 from tools import observe_runtime as tool
 
 
@@ -45,14 +48,97 @@ def test_failure_classification_handles_missing():
     assert out["error_class"] is None
 
 
+def test_failure_classification_reads_sanitized_trace_fields():
+    out = tool._failure_classification({
+        "request_id": "v2",
+        "snapshot": {"created_at": 456, "task": "llm_chat"},
+        "trace": {
+            "status": "failed",
+            "stage_durations_ms": {"generate": 42, "total": 57},
+            "tool_call_count": 3,
+            "budget_exhausted": True,
+            "error_class": "TimeoutError",
+        },
+    })
+
+    assert out["status"] == "failed"
+    assert out["stages"] == [{"name": "generate", "duration_ms": 42}, {"name": "total", "duration_ms": 57}]
+    assert out["stage_durations_ms"] == {"generate": 42, "total": 57}
+    assert out["tool_call_count"] == 3
+    assert out["budget_exhausted"] is True
+    assert out["error_class"] == "TimeoutError"
+    assert out["created_at"] == 456
+    assert out["task"] == "llm_chat"
+
+
 def test_list_request_ids_parses_jsonl(tmp_path, monkeypatch):
-    path = tmp_path / "request_snapshots.jsonl"
-    path.write_text(
+    legacy = tmp_path / "request_snapshots.jsonl"
+    shard = tmp_path / "request_snapshots-2026-12-12-v2-host-1-nonce.jsonl"
+    legacy.write_text(
         '{"request_id": "a"}\n{"request_id": "b"}\n{"request_id": "a"}\nnot-json\n',
         encoding="utf-8",
     )
-    monkeypatch.setattr("pallas.product.llm.runtime_debug.request_snapshot_path", lambda: path)
-    assert tool._list_request_ids() == ["a", "b"]
+    shard.write_text('{"request_id": "c"}\n', encoding="utf-8")
+    monkeypatch.setattr("pallas.product.llm.runtime_debug.request_snapshot_paths", lambda: [legacy, shard])
+    monkeypatch.setattr(
+        "pallas.product.llm.runtime_debug.runtime_trace_path", lambda: tmp_path / "missing-traces.jsonl"
+    )
+    original_read_text = Path.read_text
+
+    def reject_shard_read_text(path, *args, **kwargs):
+        if path == shard:
+            raise AssertionError("v2 snapshot shard must be streamed")
+        return original_read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", reject_shard_read_text)
+    assert tool._list_request_ids() == ["a", "b", "c"]
+
+
+def test_list_request_ids_includes_trace_only_without_exposing_trace_data(tmp_path, monkeypatch):
+    snapshot = tmp_path / "request_snapshots.jsonl"
+    trace = tmp_path / "runtime_traces.jsonl"
+    snapshot.write_text('{"request_id":"snapshot-id"}\n', encoding="utf-8")
+    trace.write_bytes(
+        b'[]\n{"request_id":"trace-only","trace":{"provider_calls":"PRIVATE_TRACE_BODY"}}\xff\n'
+        b'{"request_id":"trace-only","trace":{"trace_state":"content_redacted"}}\n'
+    )
+    monkeypatch.setattr("pallas.product.llm.runtime_debug.request_snapshot_paths", lambda: [snapshot])
+    monkeypatch.setattr("pallas.product.llm.runtime_debug.runtime_trace_path", lambda: trace)
+
+    request_ids = tool._list_request_ids()
+
+    assert request_ids == ["snapshot-id", "trace-only"]
+    assert "PRIVATE_TRACE_BODY" not in json.dumps(request_ids)
+
+
+def test_list_request_ids_reports_read_errors(tmp_path, monkeypatch, capsys):
+    trace = tmp_path / "runtime_traces.jsonl"
+    trace.write_text("", encoding="utf-8")
+    original_open = Path.open
+
+    class BrokenReader:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def __iter__(self):
+            raise PermissionError("read denied")
+
+    def fail_trace_read(path, *args, **kwargs):
+        if path == trace:
+            return BrokenReader()
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr("pallas.product.llm.runtime_debug.request_snapshot_paths", lambda: [])
+    monkeypatch.setattr("pallas.product.llm.runtime_debug.runtime_trace_path", lambda: trace)
+    monkeypatch.setattr(Path, "open", fail_trace_read)
+
+    assert tool._list_request_ids() == []
+    error = capsys.readouterr().err
+    assert "runtime_traces.jsonl" in error
+    assert "PermissionError" in error
 
 
 def test_prune_jsonl_removes_stale(tmp_path):

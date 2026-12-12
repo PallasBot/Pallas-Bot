@@ -9,7 +9,7 @@ from pallas.core.shared.utils import HTTPXClient
 
 from .availability import llm_plugin_disabled_for_scope
 from .budget import trim_messages_to_char_budget
-from .config import LlmConfig, get_llm_config, llm_server_base_url
+from .config import LlmConfig, get_llm_config, llm_server_base_url, runtime_snapshot_enabled_for_request
 from .kernel.memory_governance import can_write_runtime_state_summary, runtime_state_summary_metadata
 from .legacy_guard import assess_legacy_chat_submit
 from .message_guard import format_user_turn
@@ -262,6 +262,7 @@ async def submit_chat_task(
 
     message_dicts = [{"role": item.role, "content": item.content} for item in messages]
     snapshot_id = append_request_snapshot(
+        enabled=runtime_snapshot_enabled_for_request(),
         request_id=request.request_id,
         task=task_name,
         system_prompt=request.system_prompt,
@@ -270,7 +271,7 @@ async def submit_chat_task(
     )
     metadata.setdefault("runtime_debug", {})
     metadata["runtime_debug"]["request_snapshot_id"] = snapshot_id
-    metadata["runtime_debug"]["replay_enabled"] = True
+    metadata["runtime_debug"]["replay_enabled"] = snapshot_id is not None
     metadata["runtime_debug"]["trace_level"] = "standard"
     from pallas.product.llm.kernel_runner import submit_kernel_llm_chat_task
 

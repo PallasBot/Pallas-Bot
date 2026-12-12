@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from unittest.mock import AsyncMock
 
 import pytest
@@ -62,3 +63,99 @@ async def test_kernel_success_delivers_when_runtime_debug_persistence_fails(
     )
 
     assert delivered == [("trace-fail-task", "success", "内核回复")]
+
+
+@pytest.mark.asyncio
+async def test_kernel_no_tools_trace_is_saved_once_and_raw_trace_reaches_delivery(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pallas.product.llm import kernel_runner
+
+    cfg = LlmConfig(
+        llm_base_url="http://example.test/v1",
+        llm_model="demo",
+        llm_chat_enabled=True,
+        use_unified_chat_api=True,
+        llm_governance_enabled=False,
+        llm_tools_enabled=False,
+        llm_persona_output_firewall={"enabled": False},
+    )
+    _allow_live_llm_gate(monkeypatch, cfg)
+    monkeypatch.setattr("pallas.product.llm.runtime_debug.runtime_debug_dir", lambda: tmp_path)
+
+    provider_trace = {"request_method": "chat.completions", "response": "private provider data"}
+
+    async def fake_provider(_messages, **_kwargs):
+        return {"role": "assistant", "content": "reply", "_provider_trace": provider_trace}
+
+    delivered = []
+
+    async def capture_delivery(task_id, **kwargs):
+        delivered.append((task_id, kwargs))
+        return {"message": "ok"}
+
+    monkeypatch.setattr("pallas.product.llm.tool_loop.complete_chat_message", fake_provider)
+    monkeypatch.setattr(kernel_runner, "deliver_llm_chat_result", capture_delivery)
+    monkeypatch.setattr(kernel_runner.TaskManager, "remove_task", AsyncMock())
+
+    await kernel_runner.run_kernel_chat_job(
+        "no-tool-trace",
+        system_prompt="sys",
+        messages=[{"role": "user", "content": "hello"}],
+        metadata={"bot_id": 1, "group_id": 2},
+        cfg=cfg,
+    )
+
+    rows = [json.loads(line) for line in (tmp_path / "runtime_traces.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert len(rows) == 1
+    assert rows[0]["trace"]["status"] == "success"
+    assert delivered[0][0] == "no-tool-trace"
+    assert delivered[0][1]["record_runtime_trace"] is False
+    assert json.loads(delivered[0][1]["agent_trace"]) == {"provider_calls": [provider_trace]}
+    assert provider_trace == {"request_method": "chat.completions", "response": "private provider data"}
+    assert "private provider data" not in json.dumps(rows[0])
+
+
+@pytest.mark.asyncio
+async def test_kernel_failure_trace_keeps_error_class_without_exception_text(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import json
+
+    from pallas.product.llm import kernel_runner
+
+    cfg = LlmConfig(
+        llm_base_url="http://example.test/v1",
+        llm_model="demo",
+        llm_chat_enabled=True,
+        use_unified_chat_api=True,
+        llm_governance_enabled=False,
+        llm_tools_enabled=False,
+        llm_persona_output_firewall={"enabled": False},
+    )
+    _allow_live_llm_gate(monkeypatch, cfg)
+
+    async def fail_complete(**_kwargs):
+        raise TimeoutError("failure body must not persist")
+
+    async def fake_deliver(*_args, **_kwargs):
+        return {"message": "ok"}
+
+    monkeypatch.setattr(kernel_runner, "complete_with_tool_loop", fail_complete)
+    monkeypatch.setattr(kernel_runner, "deliver_llm_chat_result", fake_deliver)
+    monkeypatch.setattr(kernel_runner.TaskManager, "remove_task", AsyncMock())
+    monkeypatch.setattr("pallas.product.llm.runtime_debug.runtime_debug_dir", lambda: tmp_path)
+
+    await kernel_runner.run_kernel_chat_job(
+        "failed-trace-task",
+        system_prompt="sys",
+        messages=[{"role": "user", "content": "hi"}],
+        metadata={"bot_id": 1, "group_id": 2},
+        cfg=cfg,
+    )
+
+    trace_row = json.loads((tmp_path / "runtime_traces.jsonl").read_text(encoding="utf-8"))
+    assert trace_row["trace"] == {"status": "failed", "error_class": "TimeoutError", "agent_trace": None}
+    assert "failure body must not persist" not in json.dumps(trace_row)

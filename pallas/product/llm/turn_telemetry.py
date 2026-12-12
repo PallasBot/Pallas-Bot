@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING
 
 from nonebot import logger
 
+from pallas.core.foundation.fs_lock import interprocess_file_lock, try_interprocess_file_lock
 from pallas.core.foundation.logging import log_rate_limited
 from pallas.core.foundation.paths import plugin_data_dir
 
@@ -414,7 +415,11 @@ def _sanitize_event(event: dict[str, object]) -> dict[str, object]:
 class TurnTelemetryWriter:
     def __init__(self, root: Path | None = None, *, instance_id: str | None = None):
         self.root = root or (plugin_data_dir("pb_webui", create=False) / _DEFAULT_ROOT_NAME)
-        self.instance_id = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(instance_id or _default_instance_id()))[:80]
+        self.instance_id = (
+            re.sub(r"[^a-zA-Z0-9_-]+", "_", str(instance_id or _default_instance_id()))[:80] or "instance"
+        )
+        self._shard_id = secrets.token_hex(6)
+        self._shard_day = ""
         self._key: bytes | None | object = _UNLOADED_KEY
 
     @property
@@ -445,10 +450,14 @@ class TurnTelemetryWriter:
             return None
 
     def _event_path(self) -> Path:
-        return self.root / f"turn_events-{_day_key()}-{self.instance_id}.jsonl"
+        day = _day_key()
+        if day != self._shard_day:
+            self._shard_day = day
+            self._shard_id = secrets.token_hex(6)
+        return self.root / "v2" / f"turn_events-{day}-v2-{self.instance_id}-{os.getpid()}-{self._shard_id}.jsonl"
 
     def _report_path(self, day_key: str) -> Path:
-        return self.root / f"turn_report-{day_key}.json"
+        return self.root / "v2" / f"turn_report-{day_key}-v2.json"
 
     def record(self, **fields: object) -> None:
         try:
@@ -461,12 +470,24 @@ class TurnTelemetryWriter:
             safe_event = _sanitize_event(event)
             if safe_event.get("stage") not in _STAGES or safe_event.get("decision") not in _DECISIONS:
                 raise ValueError("invalid telemetry event")
-            path = self._event_path()
-            path.parent.mkdir(parents=True, exist_ok=True)
             line = json.dumps(safe_event, ensure_ascii=False, separators=(",", ":"))
-            with _LOCK:
-                with path.open("a", encoding="utf-8") as handle:
-                    handle.write(line + "\n")
+            if not _LOCK.acquire(timeout=0.05):
+                self._log_failure()
+                return
+            try:
+                with try_interprocess_file_lock(
+                    self.root / "v2" / ".shards.lock",
+                    timeout_sec=0.05,
+                ) as acquired:
+                    if not acquired:
+                        self._log_failure()
+                        return
+                    path = self._event_path()
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    with path.open("a", encoding="utf-8") as handle:
+                        handle.write(line + "\n")
+            finally:
+                _LOCK.release()
         except Exception:
             self._log_failure()
 
@@ -481,7 +502,10 @@ class TurnTelemetryWriter:
     def report(self, day_key: str) -> dict[str, object]:
         turns: dict[str, list[dict[str, object]]] = defaultdict(list)
         try:
-            paths = sorted(self.root.glob(f"turn_events-{day_key}-*.jsonl"))
+            paths = sorted([
+                *self.root.glob(f"turn_events-{day_key}-*.jsonl"),
+                *(self.root / "v2").glob(f"turn_events-{day_key}-*.jsonl"),
+            ])
         except Exception:
             paths = []
         for path in paths:
@@ -499,11 +523,13 @@ class TurnTelemetryWriter:
                 turns[row["turn_id"]].append(row)
         report = _build_report(turns, day_key=day_key)
         try:
-            self.root.mkdir(parents=True, exist_ok=True)
-            self._report_path(day_key).write_text(
-                json.dumps(report, ensure_ascii=False, indent=2) + "\n",
-                encoding="utf-8",
-            )
+            report_path = self._report_path(day_key)
+            report_path.parent.mkdir(parents=True, exist_ok=True)
+            with interprocess_file_lock(report_path.parent / ".turn_reports.lock"):
+                report_path.write_text(
+                    json.dumps(report, ensure_ascii=False, indent=2) + "\n",
+                    encoding="utf-8",
+                )
         except Exception:
             self._log_failure()
         return report

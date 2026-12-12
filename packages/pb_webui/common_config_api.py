@@ -1482,7 +1482,8 @@ def register_common_config_router(
         rid = str(request_id or "").strip()
         if not rid:
             raise HTTPException(status_code=400, detail="缺少 request_id")
-        data = build_runtime_debug_webui_view(load_runtime_debug_bundle(request_id=rid))
+        bundle = await asyncio.to_thread(load_runtime_debug_bundle, request_id=rid)
+        data = build_runtime_debug_webui_view(bundle)
         if not data.get("snapshot") and not data.get("trace"):
             raise HTTPException(status_code=404, detail="未找到 runtime debug 记录")
         return JSONResponse({"ok": True, "data": data})
@@ -1497,7 +1498,7 @@ def register_common_config_router(
         rid = str(request_id or "").strip()
         if not rid:
             raise HTTPException(status_code=400, detail="缺少 request_id")
-        payload = build_replay_payload(request_id=rid, mode=str(mode or "mock_tools"))
+        payload = await asyncio.to_thread(build_replay_payload, request_id=rid, mode=str(mode or "mock_tools"))
         if payload.get("error") == "snapshot_not_found":
             raise HTTPException(status_code=404, detail="未找到 request snapshot")
         return JSONResponse({"ok": True, "data": payload})
@@ -1512,7 +1513,7 @@ def register_common_config_router(
         rid = str(request_id or "").strip()
         if not rid:
             raise HTTPException(status_code=400, detail="缺少 request_id")
-        payload = build_replay_payload(request_id=rid, mode=str(body.mode or "mock_tools"))
+        payload = await asyncio.to_thread(build_replay_payload, request_id=rid, mode=str(body.mode or "mock_tools"))
         if payload.get("error") == "snapshot_not_found":
             raise HTTPException(status_code=404, detail="未找到 request snapshot")
         replay_result = await ai_extension_http_json(method="POST", path="/v1/chat/replay", body=payload)

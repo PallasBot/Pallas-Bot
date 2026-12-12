@@ -417,6 +417,80 @@ def repo_env_raw_value(key_upper: str) -> str | None:
     return None
 
 
+def _merge_repo_setting_sources(
+    config_text: str | None,
+    dotenv_texts: list[str | None],
+    webui_text: str | None,
+) -> dict[str, str]:
+    merged: dict[str, str] = {}
+    if config_text is not None:
+        config = tomllib.loads(config_text)
+        if "env" in config and not isinstance(config["env"], dict):
+            raise ValueError("invalid pallas.toml env settings shape")
+        merged.update(_flatten_bootstrap(config.get("bootstrap")))
+        merged.update(_flatten_community_stats(config.get("community_stats")))
+        merged.update(_flatten_control_plane(config.get("control_plane")))
+        merged.update(_flatten_corpus(config.get("corpus")))
+        merged.update(_flatten_env_section(config.get("env")))
+    if any(text is not None for text in dotenv_texts):
+        from io import StringIO
+
+        from dotenv import dotenv_values
+
+        for text in dotenv_texts:
+            if text is None:
+                continue
+            for env_key, value in (dotenv_values(stream=StringIO(text)) or {}).items():
+                if env_key:
+                    merged[str(env_key).upper()] = "" if value is None else str(value)
+    if webui_text is not None:
+        webui = json.loads(webui_text)
+        if not isinstance(webui, dict) or ("env" in webui and not isinstance(webui["env"], dict)):
+            raise ValueError("invalid webui settings shape")
+        env = webui.get("env")
+        if isinstance(env, dict):
+            for env_key, value in env.items():
+                if env_key:
+                    merged[str(env_key).upper()] = "" if value is None else str(value)
+    return merged
+
+
+def repo_env_raw_value_fresh(key_upper: str) -> str | None:
+    """Read the requested setting from current disk sources without process caches or environment fallback."""
+    key = (key_upper or "").strip().upper()
+    if not key:
+        return None
+    config_path = repo_config_path()
+    webui_path = repo_webui_settings_path()
+    dotenv_paths = (
+        repo_env_path(),
+        _REPO_ROOT / f".env.{nonebot_repo_dotenv_environment()}",
+    )
+
+    def read_source(path: Path) -> str | None:
+        try:
+            fd = os.open(
+                str(path),
+                os.O_RDONLY | getattr(os, "O_NONBLOCK", 0),
+            )
+        except FileNotFoundError:
+            return None
+        with os.fdopen(fd, encoding="utf-8") as source:
+            if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+                raise OSError(errno.EINVAL, "repository setting source is not a regular file", str(path))
+            return source.read()
+
+    for _ in range(2):
+        revision = repo_settings_disk_revision()
+        config_text = read_source(config_path)
+        dotenv_texts = [read_source(path) for path in dotenv_paths]
+        webui_text = read_source(webui_path)
+        merged = _merge_repo_setting_sources(config_text, dotenv_texts, webui_text)
+        if revision == repo_settings_disk_revision():
+            return merged.get(key)
+    raise OSError("repository settings changed while reading")
+
+
 def apply_repo_settings_to_environ() -> None:
     """在 ``nonebot.init()`` 前调用：将磁盘配置写入 ``os.environ``。"""
     from pallas.core.foundation.command_start_config import DEFAULT_COMMAND_START_JSON

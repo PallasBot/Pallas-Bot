@@ -441,6 +441,7 @@ def test_llm_section_maps_memory_graph_and_affinity_fields() -> None:
         "llm_memory_hiergraph_max_layers": "LLM_MEMORY_HIERGRAPH_MAX_LAYERS",
         "llm_relationship_affinity_enabled": "LLM_RELATIONSHIP_AFFINITY_ENABLED",
         "llm_relationship_affinity_silence_max_penalty": "LLM_RELATIONSHIP_AFFINITY_SILENCE_MAX_PENALTY",
+        "llm_runtime_snapshot_enabled": "LLM_RUNTIME_SNAPSHOT_ENABLED",
     }
     for key, env_key in expected.items():
         assert section.field_to_env.get(key) == env_key
@@ -505,3 +506,14 @@ def test_llm_memory_ops_patch_roundtrip(isolated_webui_settings) -> None:
     fields = {f["name"]: f for f in payload["fields"]}
     assert fields["llm_memory_graph_extract_enabled"]["current"] is False
     assert fields["llm_relationship_affinity_silence_max_penalty"]["current"] == 12
+
+
+def test_runtime_snapshot_webui_opt_in_roundtrip(isolated_webui_settings) -> None:
+    from pallas.console.webui import apply_webui_env_section_patch
+
+    payload = apply_webui_env_section_patch("llm", {"llm_runtime_snapshot_enabled": True})
+
+    stored = json.loads(isolated_webui_settings.read_text(encoding="utf-8"))["env"]
+    assert stored["LLM_RUNTIME_SNAPSHOT_ENABLED"] == "true"
+    fields = {field["name"]: field for field in payload["fields"]}
+    assert fields["llm_runtime_snapshot_enabled"]["current"] is True

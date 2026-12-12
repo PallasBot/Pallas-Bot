@@ -254,18 +254,24 @@ def clear_poisoned_apscheduler_import(*, role_label: str) -> bool:
 
 
 def load_apscheduler_plugin_first(*, role_label: str, loaded_short: set[str]) -> bool:
-    if _load_slot_key(_APSCHEDULER_MODULE) in loaded_short:
-        return True
-    clear_poisoned_apscheduler_import(role_label=role_label)
-    if _load_plugin_module(_APSCHEDULER_MODULE, role_label=role_label, loaded_short=loaded_short):
+    already_loaded = _load_slot_key(_APSCHEDULER_MODULE) in loaded_short
+    if not already_loaded:
+        clear_poisoned_apscheduler_import(role_label=role_label)
+        if not _load_plugin_module(_APSCHEDULER_MODULE, role_label=role_label, loaded_short=loaded_short):
+            logger.error(
+                "启动：{} 无法加载 {}；依赖 scheduler 的插件会报 Cannot load plugin",
+                role_label,
+                _APSCHEDULER_MODULE,
+            )
+            return False
         register_apscheduler_startup_hook()
-        return True
-    logger.error(
-        "启动：{} 无法加载 {}；依赖 scheduler 的插件会报 Cannot load plugin",
-        role_label,
-        _APSCHEDULER_MODULE,
-    )
-    return False
+    try:
+        from pallas.product.llm.runtime_retention_scheduler import bind_llm_observability_retention_lifecycle
+
+        bind_llm_observability_retention_lifecycle()
+    except Exception:
+        logger.exception("LLM observability retention lifecycle binding failed; scheduler startup will continue")
+    return True
 
 
 def load_required_dependency_plugin(*, role_label: str, loaded_short: set[str]) -> None:

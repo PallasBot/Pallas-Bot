@@ -177,7 +177,12 @@ async def run_kernel_chat_job(
             if gate_reason := await exit_gate_reason():
                 await record_exit_gate_skip(gate_reason)
                 return
-            await deliver_llm_chat_result(request_id, status="success", text=protocol_candidate)
+            await deliver_llm_chat_result(
+                request_id,
+                status="success",
+                text=protocol_candidate,
+                record_runtime_trace=False,
+            )
             return
 
         from pallas.product.llm.repeater_semantic_style import should_deliver_semantic_style_direct_candidate
@@ -205,7 +210,12 @@ async def run_kernel_chat_job(
             if gate_reason := await exit_gate_reason():
                 await record_exit_gate_skip(gate_reason)
                 return
-            await deliver_llm_chat_result(request_id, status="success", text=direct_candidate)
+            await deliver_llm_chat_result(
+                request_id,
+                status="success",
+                text=direct_candidate,
+                record_runtime_trace=False,
+            )
             return
         from pallas.product.llm.tool_loop import has_query_tool_schemas
 
@@ -370,7 +380,12 @@ async def run_kernel_chat_job(
         from pallas.product.llm.runtime_debug import append_runtime_trace
 
         append_runtime_trace(request_id=request_id, trace=trace)
-        delivery_kwargs = {"status": "success", "text": content, "agent_trace": agent_trace}
+        delivery_kwargs = {
+            "status": "success",
+            "text": content,
+            "agent_trace": agent_trace,
+            "record_runtime_trace": False,
+        }
         if decision.action == "silent":
             from pallas.product.llm.task_metrics import record_bot_llm_task
 
@@ -415,12 +430,16 @@ async def run_kernel_chat_job(
 
             append_runtime_trace(
                 request_id=request_id,
-                trace={"status": "failed", "error": str(exc)[:240], "agent_trace": None},
+                trace={
+                    "status": "failed",
+                    "error_class": type(exc).__name__,
+                    "agent_trace": None,
+                },
             )
         except Exception:
             logger.exception("LLM kernel runtime trace failed for request [{}]", request_id)
         try:
-            await deliver_llm_chat_result(request_id, status="failed")
+            await deliver_llm_chat_result(request_id, status="failed", record_runtime_trace=False)
         except Exception:
             logger.exception("LLM kernel delivery failed for request [{}]", request_id)
     finally:

@@ -1112,7 +1112,7 @@ async def test_tool_loop_one_round(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_submit_chat_task_kernel_schedules_deliver(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_submit_chat_task_kernel_schedules_deliver(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
     clear_llm_config_cache()
     delivered: list[tuple[str, str, str]] = []
 
@@ -1135,6 +1135,7 @@ async def test_submit_chat_task_kernel_schedules_deliver(monkeypatch: pytest.Mon
         status,
         text=None,
         agent_trace=None,
+        record_runtime_trace=True,
         history_summary=None,
         history_keep_messages=None,
     ):
@@ -1152,6 +1153,7 @@ async def test_submit_chat_task_kernel_schedules_deliver(monkeypatch: pytest.Mon
     monkeypatch.setattr("pallas.product.llm.kernel_runner.deliver_llm_chat_result", fake_deliver)
     monkeypatch.setattr("pallas.product.llm.client.is_llm_session_store_available", lambda: False)
     monkeypatch.setattr("pallas.product.llm.tools.registry.tool_metadata_for_chat", lambda **kwargs: {})
+    monkeypatch.setattr("pallas.product.llm.runtime_debug.runtime_debug_dir", lambda: tmp_path)
     monkeypatch.setattr("pallas.product.llm.runtime_debug.append_request_snapshot", lambda **kwargs: "snap")
 
     from pallas.product.llm.client import submit_chat_task

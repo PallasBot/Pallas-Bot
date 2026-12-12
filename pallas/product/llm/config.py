@@ -6,7 +6,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from pallas.core.foundation.config.repo_settings import repo_env_raw_value
+from pallas.core.foundation.config.repo_settings import repo_env_raw_value, repo_env_raw_value_fresh
 
 _config_lock = Lock()
 _cached_llm_config: LlmConfig | None = None
@@ -65,6 +65,17 @@ def _env_bool(key: str, default: bool = False) -> bool:
     raw = repo_env_raw_value(key)
     if raw is None:
         return default
+    return raw.strip().lower() in ("1", "true", "yes", "on")
+
+
+def runtime_snapshot_enabled_for_request() -> bool:
+    """Resolve the privacy-sensitive snapshot switch from current settings per request."""
+    try:
+        raw = repo_env_raw_value_fresh("LLM_RUNTIME_SNAPSHOT_ENABLED")
+    except Exception:
+        return False
+    if raw is None:
+        return False
     return raw.strip().lower() in ("1", "true", "yes", "on")
 
 
@@ -282,6 +293,7 @@ class LlmConfig(BaseModel):
     llm_feedback_retention_scheduled_enabled: bool = Field(default=True)
     llm_feedback_retention_days: int = Field(default=7, ge=1, le=90)
     llm_feedback_retention_interval_sec: int = Field(default=86400, ge=3600, le=604800)
+    llm_runtime_snapshot_enabled: bool = Field(default=False)
     llm_tools_blacklist: list[str] = Field(default_factory=list)
     llm_tools_desc_max_len: int = Field(default=120, ge=32, le=512)
     llm_tools_history_daily_budget: int = Field(default=2000, ge=0, le=100000)
@@ -546,6 +558,7 @@ def get_llm_config() -> LlmConfig:
             llm_feedback_retention_scheduled_enabled=_env_bool("LLM_FEEDBACK_RETENTION_SCHEDULED", True),
             llm_feedback_retention_days=_env_int("LLM_FEEDBACK_RETENTION_DAYS", 7),
             llm_feedback_retention_interval_sec=_env_int("LLM_FEEDBACK_RETENTION_INTERVAL_SEC", 86400),
+            llm_runtime_snapshot_enabled=_env_bool("LLM_RUNTIME_SNAPSHOT_ENABLED", False),
             llm_tools_blacklist=_env_str_list("LLM_TOOLS_BLACKLIST"),
             llm_tools_desc_max_len=_env_int("LLM_TOOLS_DESC_MAX_LEN", 120),
             llm_tools_history_daily_budget=_env_int("LLM_TOOLS_HISTORY_DAILY_BUDGET", 2000),

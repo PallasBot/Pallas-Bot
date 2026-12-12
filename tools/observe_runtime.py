@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 import time
 from pathlib import Path
 from typing import Any
@@ -98,27 +99,46 @@ def _route_candidate_history() -> dict[str, Any]:
 
 
 def _list_request_ids() -> list[str]:
-    """从 LLM runtime debug 的 request snapshot 文件收集关联 ID。"""
+    """从快照与 trace 文件收集关联 ID，不输出记录内容。"""
     try:
-        from pallas.product.llm.runtime_debug import request_snapshot_path
+        from pallas.product.llm.runtime_debug import request_snapshot_paths, runtime_trace_path
 
-        path = request_snapshot_path()
-    except Exception:
-        return []
-    if not path.is_file():
+        paths = [*request_snapshot_paths(), runtime_trace_path()]
+    except Exception as exc:
+        print(
+            f"Unable to list observability files, exception [{type(exc).__name__}]",
+            file=sys.stderr,
+        )
         return []
     ids: list[str] = []
-    for line in path.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if not line:
-            continue
+    seen: set[str] = set()
+    for path in paths:
         try:
-            row = json.loads(line)
-        except json.JSONDecodeError:
+            with path.open("rb") as handle:
+                for raw_line in handle:
+                    try:
+                        line = raw_line.decode("utf-8").strip()
+                    except UnicodeDecodeError:
+                        continue
+                    if not line:
+                        continue
+                    try:
+                        row = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if not isinstance(row, dict):
+                        continue
+                    request_id = str(row.get("request_id") or "").strip()
+                    if request_id and request_id not in seen:
+                        seen.add(request_id)
+                        ids.append(request_id)
+        except FileNotFoundError:
             continue
-        request_id = str(row.get("request_id") or "").strip()
-        if request_id and request_id not in ids:
-            ids.append(request_id)
+        except OSError as exc:
+            print(
+                f"Unable to read observability file [{path.name}], exception [{type(exc).__name__}]",
+                file=sys.stderr,
+            )
     return ids
 
 
@@ -126,14 +146,27 @@ def _failure_classification(bundle: dict[str, Any]) -> dict[str, Any]:
     """从 LLM runtime bundle 提取失败分类（阶段/耗时/错误类）。"""
     trace = bundle.get("trace") if isinstance(bundle.get("trace"), dict) else {}
     snapshot = bundle.get("snapshot") if isinstance(bundle.get("snapshot"), dict) else {}
-    stages = trace.get("stages") if isinstance(trace.get("stages"), list) else []
+    stage_durations_ms = trace.get("stage_durations_ms")
+    stages = trace.get("stages")
+    if not isinstance(stages, list):
+        stages = []
+        if isinstance(stage_durations_ms, dict):
+            stages = [
+                {"name": name, "duration_ms": duration}
+                for name, duration in stage_durations_ms.items()
+                if isinstance(name, str) and isinstance(duration, int) and not isinstance(duration, bool)
+            ]
     error = trace.get("error")
     error_class = trace.get("error_class")
     if not error_class and isinstance(error, dict):
         error_class = error.get("class")
     return {
         "request_id": bundle.get("request_id"),
+        "status": trace.get("status"),
         "stages": stages,
+        "stage_durations_ms": stage_durations_ms if isinstance(stage_durations_ms, dict) else {},
+        "tool_call_count": trace.get("tool_call_count"),
+        "budget_exhausted": trace.get("budget_exhausted"),
         "error": error,
         "error_class": error_class,
         "created_at": snapshot.get("created_at"),

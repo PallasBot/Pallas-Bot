@@ -46,6 +46,12 @@ curl -fsS -o pallas-logs.txt \
 
 容器侧也可用 `docker compose logs pallasbot` 看编排 stdout；完整落盘仍以卷内 `data/` 为准。
 
+## LLM 观测文件自动保留
+
+自动清理只处理 `data/pb_webui/llm_runtime/` 中的 v2 快照分片，以及 `data/pb_webui/llm_telemetry/v2/` 中的事件分片和日报。恢复、搬迁或手工替换这些目录、分片或锁文件前，先停止 Bot / 自动保留任务；其他进程不得绕过应用锁修改 v2 目录或替换锁 inode。锁是协作式的，目录权限只能约束无写权限的其他账号，不能防有写权限的同 UID / root 非合作进程。
+
+清理要求安全 dirfd、no-follow 和文件锁能力；Windows 等缺少所需原语的平台会 fail-closed 跳过，不承诺 7 / 14 日自动回收。
+
 ## 相关阅读
 
 - [排障](troubleshooting.md)

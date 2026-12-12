@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import asyncio
+import threading
+
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -7,6 +10,24 @@ from packages.pb_webui import common_config_api as common_config
 from packages.pb_webui import extended_api as mod
 from packages.pb_webui.config import Config
 from pallas.product.llm.session_store import LlmChatTurn
+
+
+def _track_to_thread(monkeypatch):
+    calls = []
+    original_to_thread = asyncio.to_thread
+
+    async def tracked_to_thread(function, *args, **kwargs):
+        caller_thread = threading.get_ident()
+
+        def invoke():
+            worker_thread = threading.get_ident()
+            calls.append((function.__name__, caller_thread, worker_thread))
+            return function(*args, **kwargs)
+
+        return await original_to_thread(invoke)
+
+    monkeypatch.setattr(common_config.asyncio, "to_thread", tracked_to_thread)
+    return calls
 
 
 def _build_client(monkeypatch) -> TestClient:
@@ -199,6 +220,7 @@ def test_llm_runtime_debug_api_returns_snapshot_and_trace(tmp_path, monkeypatch)
         lambda: tmp_path,
     )
     snapshot_id = append_request_snapshot(
+        enabled=True,
         request_id="req-1",
         task="llm_chat",
         system_prompt="你是牛牛\n【本轮牛格塑形】\n- 旧塑形\n【情境触发】\n- 旧动态表达\n【收尾变化参考】\n- 旧收尾",
@@ -216,6 +238,7 @@ def test_llm_runtime_debug_api_returns_snapshot_and_trace(tmp_path, monkeypatch)
     )
 
     client = _build_client(monkeypatch)
+    offloads = _track_to_thread(monkeypatch)
     response = client.get("/pallas/api/common-config/llm/runtime-debug/req-1")
     assert response.status_code == 200, response.text
     payload = response.json()
@@ -244,12 +267,31 @@ def test_llm_runtime_debug_api_returns_snapshot_and_trace(tmp_path, monkeypatch)
     assert replay_payload["data"]["request_snapshot_id"] == snapshot_id
     assert replay_payload["data"]["mode"] == "mock_tools"
     assert "【本轮牛格塑形】" in replay_payload["data"]["system_prompt"]
+    assert {name for name, _, _ in offloads} == {"load_runtime_debug_bundle", "build_replay_payload"}
+    assert all(caller != worker for _, caller, worker in offloads)
+
+
+def test_trace_only_runtime_debug_is_queryable_but_not_replayable(tmp_path, monkeypatch) -> None:
+    from pallas.product.llm.runtime_debug import append_runtime_trace
+
+    monkeypatch.setattr("pallas.product.llm.runtime_debug.runtime_debug_dir", lambda: tmp_path)
+    append_runtime_trace(
+        request_id="trace-only",
+        trace={"provider_calls": [{"response": "private"}]},
+    )
+    client = _build_client(monkeypatch)
+
+    debug = client.get("/pallas/api/common-config/llm/runtime-debug/trace-only")
+    replay = client.get("/pallas/api/common-config/llm/runtime-debug/trace-only/replay")
+
+    assert debug.status_code == 200, debug.text
+    assert debug.json()["data"]["trace"] == {"trace_state": "content_redacted"}
+    assert replay.status_code == 404
 
 
 def test_llm_runtime_replay_run_api_proxies_to_ai_extension(monkeypatch) -> None:
-    monkeypatch.setattr(
-        "pallas.product.llm.ops_api.build_replay_payload",
-        lambda *, request_id, mode="mock_tools": {
+    def fake_build_replay_payload(*, request_id, mode="mock_tools"):
+        return {
             "request_id": request_id,
             "request_snapshot_id": "snap-1",
             "mode": mode,
@@ -259,8 +301,9 @@ def test_llm_runtime_replay_run_api_proxies_to_ai_extension(monkeypatch) -> None
             "agent_stage_plan": ["plan", "tool_loop", "generate"],
             "tool_catalog": {"version": "tool_catalog/v1", "tools": []},
             "metadata_subset": {"task": "llm_chat", "bot_id": 10001, "group_id": 20002, "user_id": 30003},
-        },
-    )
+        }
+
+    monkeypatch.setattr("pallas.product.llm.ops_api.build_replay_payload", fake_build_replay_payload)
 
     async def fake_ai_http_json(*, method, path, body=None):
         assert method == "POST"
@@ -285,6 +328,7 @@ def test_llm_runtime_replay_run_api_proxies_to_ai_extension(monkeypatch) -> None
     monkeypatch.setattr(common_config, "ai_extension_http_json", fake_ai_http_json)
 
     client = _build_client(monkeypatch)
+    offloads = _track_to_thread(monkeypatch)
     response = client.post(
         "/pallas/api/common-config/llm/runtime-debug/req-1/replay/run",
         json={"mode": "mock_tools"},
@@ -295,3 +339,5 @@ def test_llm_runtime_replay_run_api_proxies_to_ai_extension(monkeypatch) -> None
     assert payload["ok"] is True
     assert payload["data"]["reply"] == "查到了"
     assert payload["data"]["trace"]["tool_call_count"] == 1
+    assert any(name == "fake_build_replay_payload" for name, _, _ in offloads)
+    assert all(caller != worker for _, caller, worker in offloads)

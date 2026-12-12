@@ -279,6 +279,7 @@ def _llm_section() -> WebuiEnvSection:
             "ai_server_host": "AI_SERVER_HOST",
             "ai_server_port": "AI_SERVER_PORT",
             "llm_chat_enabled": "LLM_CHAT_ENABLED",
+            "llm_runtime_snapshot_enabled": "LLM_RUNTIME_SNAPSHOT_ENABLED",
             "chat_enable": "CHAT_ENABLE",
             "chat_tts_enable": "CHAT_TTS_ENABLE",
             "drunk_tts_min_drunkenness": "DRUNK_TTS_MIN_DRUNKENNESS",

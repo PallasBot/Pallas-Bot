@@ -58,6 +58,31 @@ def test_repo_env_raw_value_prefers_disk_over_environ(tmp_path: Path, monkeypatc
         os.environ.pop("FOO", None)
 
 
+def test_fresh_repo_env_value_rejects_unreadable_cached_source(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    webui = tmp_path / "webui.json"
+    webui.write_text(json.dumps({"env": {"LLM_RUNTIME_SNAPSHOT_ENABLED": "true"}}), encoding="utf-8")
+    monkeypatch.setattr(rs, "repo_webui_settings_path", lambda: webui)
+    monkeypatch.setattr(rs, "repo_config_path", lambda: tmp_path / "missing.toml")
+    monkeypatch.setattr(rs, "repo_env_path", lambda: tmp_path / "missing.env")
+    monkeypatch.setattr(rs, "_REPO_ROOT", tmp_path)
+    monkeypatch.setattr(rs, "nonebot_repo_dotenv_environment", lambda: "prod")
+    assert rs.repo_env_raw_value_fresh("LLM_RUNTIME_SNAPSHOT_ENABLED") == "true"
+
+    original_open = os.open
+
+    def deny_webui(path, *args, **kwargs):
+        if Path(path) == webui:
+            raise PermissionError("settings read denied")
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", deny_webui)
+    with pytest.raises(PermissionError, match="settings read denied"):
+        rs.repo_env_raw_value_fresh("LLM_RUNTIME_SNAPSHOT_ENABLED")
+
+
 def test_upsert_writes_webui_json(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from pallas.core.foundation.config import webui_export_toml
 

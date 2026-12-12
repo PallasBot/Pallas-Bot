@@ -67,6 +67,14 @@ class LlmWebuiConfig(BaseModel):
             "须先在「接入」配置可用模型；本开关只管对话总闸，不负责唱歌/TTS",
         ),
     )
+    llm_runtime_snapshot_enabled: bool = Field(
+        default=False,
+        description=field_help(
+            "是否保存完整 LLM 请求快照以供历史回放",
+            "默认关闭；开启后会保存系统提示词、会话消息和工具目录，新快照最多保留 7 个本地日（含当天）",
+            "快照可能包含用户正文及敏感内容；运行轨迹仍独立记录，不受此开关影响",
+        ),
+    )
     chat_enable: bool = Field(
         default=False,
         description=field_help(
@@ -1257,6 +1265,7 @@ def get_llm_webui_config() -> LlmWebuiConfig:
         ai_server_host=cfg.ai_server_host,
         ai_server_port=cfg.ai_server_port,
         llm_chat_enabled=cfg.llm_chat_enabled,
+        llm_runtime_snapshot_enabled=cfg.llm_runtime_snapshot_enabled,
         chat_enable=resolve_legacy_rwkv_drunk_chat_enabled(),
         chat_tts_enable=resolve_chat_tts_enabled(),
         drunk_tts_min_drunkenness=cfg.drunk_tts_min_drunkenness,

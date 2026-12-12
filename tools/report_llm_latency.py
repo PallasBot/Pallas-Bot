@@ -143,7 +143,12 @@ def main() -> None:
     parser.add_argument("--day", default=date.today().isoformat(), help="Local event day (YYYY-MM-DD)")
     args = parser.parse_args()
     day_key = date.fromisoformat(args.day).isoformat()
-    paths = sorted(args.root.glob(f"turn_events-{day_key}-*.jsonl"))
+    paths = sorted(
+        [
+            *args.root.glob(f"turn_events-{day_key}-*.jsonl"),
+            *(args.root / "v2").glob(f"turn_events-{day_key}-*.jsonl"),
+        ]
+    )
     events = []
     for path in paths:
         try:

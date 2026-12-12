@@ -126,6 +126,7 @@ async def run_ai_callback(
     status: str,
     text: str | None = None,
     agent_trace: str | None = None,
+    record_runtime_trace: bool = True,
     song_id: str | None = None,
     chunk_index: int | None = None,
     key: int | None = None,
@@ -152,9 +153,13 @@ async def run_ai_callback(
         if isinstance(raw_trace, dict):
             parsed_agent_trace = raw_trace
             task["agent_trace"] = raw_trace
-            from pallas.product.llm.runtime_debug import append_runtime_trace
+            if record_runtime_trace:
+                from pallas.product.llm.runtime_debug import append_runtime_trace
 
-            append_runtime_trace(request_id=task_id, trace=raw_trace)
+                append_runtime_trace(
+                    request_id=task_id,
+                    trace={**raw_trace, "status": status, "callback_status": status},
+                )
 
     bot_id = task.get("bot_id")
     group_id = task.get("group_id")
