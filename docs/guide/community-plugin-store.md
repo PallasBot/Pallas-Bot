@@ -52,8 +52,7 @@ extra_plugin_dirs = ["local/plugins"]
 
 ## 收录第三方插件
 
-向 [**community-plugin-index**](https://github.com/PallasBot/community-plugin-index) 提 PR，在 `index.json` 追加条目。  
-索引只存元数据，不托管源码。未收录仍可用 **从 Git 安装** 或手工目录。
+通过[社区插件收录申请表](https://github.com/PallasBot/community-plugin-index/issues/new?template=community-plugin-intake.yml)提交信息；维护者审核后生成并复核索引草稿 PR，合并后商店即可展示。索引只存元数据，不托管源码。未收录仍可用 **从 Git 安装** 或手工目录。
 
 官方索引仓启用版本快照后，符合签名与元数据校验的已收录插件版本可自动发现，无须为版本展示单独维护索引 PR；快照不可用或校验不通过时，仍可按 [作者指南](community-plugin-author.md#步骤-6发版后同步索引) 手工更新条目的 `version`。
 

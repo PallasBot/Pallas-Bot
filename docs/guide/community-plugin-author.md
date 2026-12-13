@@ -2,7 +2,7 @@
 
 > **目标**：把仓库整理成商店可识别的形态，自检通过后上架到社区插件商店  
 > **准备**：已完成插件开发；了解 [Golden Plugin](/developer/plugin-development/golden-plugin) 代码合同  
-> **完成之后**：向 [community-plugin-index](https://github.com/PallasBot/community-plugin-index) 提 PR，收录后用户可安装
+> **完成之后**：向社区插件索引提交收录申请，审核合并后用户可安装
 
 用户安装见 [社区插件商店](community-plugin-store.md)。
 
@@ -12,13 +12,13 @@
 | --- | --- |
 | 开发 | 符合 NoneBot 包结构的独立仓库 |
 | 自检 | 可用 `metadata` 生成命令声明，再运行 `check`（可选 L2 画像） |
-| 收录 | 向 [community-plugin-index](https://github.com/PallasBot/community-plugin-index) 追加 `index.json` 条目并提 PR |
+| 收录 | 提交 [社区插件收录 Issue](https://github.com/PallasBot/community-plugin-index/issues/new?template=community-plugin-intake.yml)，由维护者审核 |
 
 ## 三种接入方式（落点相同）
 
 | 方式 | 适用 | 做法 |
 | --- | --- |
-| 索引收录 | 希望公开展示、被商店发现 | 向 community-plugin-index 提 PR |
+| 索引收录 | 希望公开展示、被商店发现 | 提交收录 Issue，由维护者审核 |
 | Git 直装 | 运维自行安装，不进公共索引 | WebUI **插件商店 → 社区插件 → 从 Git 安装** |
 | 手工投放 | 内网或本地调试 | 复制目录到 `local/plugins/<id>/` |
 
@@ -159,7 +159,7 @@ uv run pallas plugin community author index-entry ./my_plugin \
   --tags "工具,示例"
 ```
 
-默认只输出单条 JSON。**首次收录**时，在上述命令后加 `--add-to ../community-plugin-index/index.json`，即可运行 L1 自检、校验目标索引、追加条目并更新 `updated_at`。不会覆盖同名 ID，不会提交、推送或自动创建 PR。请确认目标是从索引仓最新 `main` 检出的工作副本，再检查差异。
+默认只输出单条 JSON，供核对或手工收录使用。在上述命令后加 `--add-to ../community-plugin-index/index.json`，可运行 L1 自检、校验目标索引、追加条目并更新 `updated_at`。不会覆盖同名 ID，不会提交、推送或自动创建 PR。请确认目标是从索引仓最新 `main` 检出的工作副本，再检查差异。
 
 版本优先读取仓库 `[project].version`，其次是插件的 `extra["version"]` 字面量，也可指定 `--version`。显式版本与本地声明或版本号形式的 `--ref` 不一致时会报错。未指定 `--ref` 时仍跟踪 `main`；展示版本不会自动固定安装代码，工具也不联网验证 tag 是否存在。
 
@@ -177,7 +177,7 @@ uv run pallas plugin community author index-entry \
 
 ### README 插件列表（索引仓 CI 自动）
 
-**不用手改 README 表格。** 索引仓 CI 在 PR / push `main` 时跑 `tools/sync_readme.py`，更新 `<!-- PLUGIN_LIST_START -->` … `<!-- PLUGIN_LIST_END -->`。
+**不用手改 README 表格。** 索引合并到 `main` 后，CI 运行 `tools/sync_readme.py`，更新 `<!-- PLUGIN_LIST_START -->` … `<!-- PLUGIN_LIST_END -->`。
 
 本地预览（在 community-plugin-index 仓库根目录）：
 
@@ -196,19 +196,20 @@ uv run pallas plugin community author validate-index /path/to/index.json
 
 不指定路径时默认校验主仓的 `config/community_plugin_index.json`。索引仓另有 `python tools/validate_index.py`（与 CI 一致）。
 
-## 步骤 5：提交收录 PR
+## 步骤 5：申请收录
 
-合并前对照：
+通过[收录申请表](https://github.com/PallasBot/community-plugin-index/issues/new?template=community-plugin-intake.yml)提交插件信息。机器人只检查表单格式，不运行插件，也不会自动批准。维护者检查申请后触发工作流，审批后生成草稿 PR；复核并合并后才正式收录。也可按索引仓要求手工提交 PR。
 
-- [ ] 开源仓库，HTTPS clone 可访问（GitHub / Gitee / GitLab / Codeberg）
+申请前对照：
+
+- [ ] 公开 GitHub 仓库，HTTPS clone 可访问；其他来源可通过 Git 直装或自建索引
 - [ ] 插件 ID 全局唯一，符合命名规范
 - [ ] 直接用仓库根目录执行 `check`，确认能定位唯一的 NoneBot 插件包
 - [ ] `assets/icon.png` 或索引中提供 `icon`
 - [ ] `description` 一句说清功能；`min_pallas_version` 如实填写
 - [ ] 建议维护 `CHANGELOG.md`（Keep a Changelog），发布打 `vX.Y.Z` tag，条目可填 `version`
-- [ ] 更新 `index.json` 的 `updated_at`
 
-合并后 CI 同步 README 插件列表；Bot 拉远程 `index.json` 即可在商店展示。
+人工填写索引 PR 时还须更新 `index.json` 的 `updated_at`。合并后 CI 同步 README 插件列表；Bot 拉远程 `index.json` 即可在商店展示。
 
 ## 步骤 6：发版后同步索引
 
