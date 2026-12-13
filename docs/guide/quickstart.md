@@ -16,7 +16,7 @@ Release 或源码路径先完成 [环境准备](prepare-environment.md)。本页
 ## 第 1 步：选择部署方式
 
 - **[Docker 部署](/maintainer/deploy/docker)**：适合 Windows、macOS、Linux；Docker Desktop 或 Docker Engine 会同时启动 Bot、PostgreSQL 和控制台。没有源码开发需求时优先选此路径。
-- **[Release 部署包](/maintainer/install/bot)**：适合 Windows、macOS、Linux；准备 Python 3.12、`uv` 和 PostgreSQL，得到包含 WebUI、可更新的精简部署目录。
+- **[Release 部署包](/maintainer/install/bot)**：适合不使用 Docker、也不修改本体的部署。下载的是命令行使用的 `.tar.gz` 部署目录，不是 Windows `.exe` 或 macOS `.dmg` 安装器；需准备 Python 3.12、`uv` 和 PostgreSQL。
 - **[源码安装](install-source.md)**：适合修改代码、调试或参与开发；准备 Git、Python 3.12、`uv` 和 PostgreSQL。
 
 ::: tip 新手推荐

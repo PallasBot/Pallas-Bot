@@ -284,15 +284,9 @@ jobs:
 
             ## 非 Docker 部署包
 
-            下载 **`pallas-bot-${{ steps.get_version.outputs.version }}.tar.gz`** 后解压。部署包已包含本次 WebUI、浅层 Git 元数据和运行/运维所需文件，不需要执行 `git init`；安装依赖后即可配置并启动：
+            下载 **`pallas-bot-${{ steps.get_version.outputs.version }}.tar.gz`**，按[本版本的完整安装步骤](https://github.com/${{ github.repository }}/blob/${{ steps.get_version.outputs.version }}/docs/maintainer/install/bot.md)操作；环境准备、数据库和后续配置链接到持续更新的公开文档站。该 `.tar.gz` 是命令行部署目录，不是 Windows `.exe` 或 macOS `.dmg` 安装器；需要 Python 3.12、`uv` 和可连接的 PostgreSQL。安装指南包含 Windows PowerShell 与 Linux / macOS 命令。
 
-            ```bash
-            tar -xzf pallas-bot-${{ steps.get_version.outputs.version }}.tar.gz
-            cd pallas-bot-${{ steps.get_version.outputs.version }}
-            uv sync --extra perf
-            cp config/pallas.example.toml config/pallas.toml
-            uv run pallas
-            ```
+            部署包已包含本次 WebUI、浅层 Git 元数据和运行/运维所需文件，不需要执行 `git init`。`dist.zip` 是单独的网页控制台静态资源，不是 Bot 安装包。
 
             Bot 与 WebUI 更新保持独立；部署包可继续使用控制台或 `uv run pallas update bot --restart` 跟踪后续 Release。
 
