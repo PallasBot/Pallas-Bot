@@ -1,8 +1,8 @@
 # 写社区插件并上架
 
-> **目标**：把仓库整理成商店可识别的形态，自检通过后上架到社区插件商店  
+> **目标**：把仓库整理成商店可识别的形态，供作者自检与维护者审核
 > **准备**：已完成插件开发；了解 [Golden Plugin](/developer/plugin-development/golden-plugin) 代码合同  
-> **完成之后**：向社区插件索引提交收录申请，审核合并后用户可安装
+> **完成之后**：提交社区插件收录 Issue；维护者审核并合并候选索引 PR 后，用户可安装
 
 用户安装见 [社区插件商店](community-plugin-store.md)。
 
@@ -11,7 +11,7 @@
 | 阶段 | 产出 |
 | --- | --- |
 | 开发 | 符合 NoneBot 包结构的独立仓库 |
-| 自检 | 可用 `metadata` 生成命令声明，再运行 `check`（可选 L2 画像） |
+| 自检 | 命令型插件可用 `metadata` 生成声明并做 L1/L2 自检；画像适用范围见下文 |
 | 收录 | 提交 [社区插件收录 Issue](https://github.com/PallasBot/community-plugin-index/issues/new?template=community-plugin-intake.yml)，由维护者审核 |
 
 ## 三种接入方式（落点相同）
@@ -40,10 +40,10 @@ my_plugin/
 
 | 项 | 规则 |
 | --- | --- |
-| 插件 ID | 小写字母开头，仅 `a-z` / `0-9` / `_`，最长 64；与 `local/plugins/<id>/` 目录名一致 |
+| 插件 ID | 小写字母开头，仅 `a-z` / `0-9` / `_`，最长 64。建议与包目录名一致；不一致时作者 CLI 只给 warning。安装落点由索引条目或直装时填写的 ID 决定，安装器会将选中的包内容放到 `local/plugins/<id>/`，请确认包内导入在该落点可用 |
 | `PLUGIN_ID` | 可在 `__init__.py` 定义，便于与目录名对齐 |
 | 最低版本 | 依赖 Pallas-Bot 内核时在 README 注明（如 **4.0.0**） |
-| 权限 | 接入 [cmd_perm](/common/cmd_perm) 的 `command_permissions` 后，帮助图自动展示「何人可用」 |
+| 命令权限与帮助 | 命令型插件按 [cmd_perm](/common/cmd_perm) 声明 `command_permissions` 与帮助菜单；无命令插件无需伪造命令声明 |
 
 ## 步骤 2：维护版本与更新日志
 
@@ -65,16 +65,16 @@ my_plugin/
 
 示范仓库：[`pallas-community-plugin-interact`](https://github.com/TogetsuDo/pallas-community-plugin-interact)（含 `community-index.entry.json`，发版时同步其 `version`）。
 
-### 社区插件画像（L1 / L2）
+### 作者 CLI 自检画像（L1 / L2）
 
-公开收录与 WebUI「指令与能力」看 **metadata 完整度**：
+L1/L2 是主仓作者工具用于自检的 metadata 画像，也可供维护者审核参考，不是社区索引的线上门槛或统一收录条件。收录 Issue 的预检只校验表单格式，不下载、安装或运行插件；维护者仍会人工审核申请与候选索引 PR。
 
 | 档位 | 要点 |
 | --- | --- |
-| L1（索引默认门槛） | `command_permissions` + `menu_data` + 规范 `usage` |
-| L2（优选） | L1 + `command_limits` + 鉴权 ID 一致；命令推荐 `plugin_sdk` |
+| L1（本地自检） | 检查 `description`、`usage`、`command_permissions`、`menu_data` 及其中的命令 ID；目前面向命令型插件 |
+| L2（本地加强自检） | L1 + `command_limits` 与权限 ID 对齐；命令推荐 `plugin_sdk` |
 
-`check --profile L1|L2` 校验 metadata 与命令 ID 一致性；目录、图标、README 仍是基础结构检查。
+当前 `check --profile L1|L2` 对所有插件目录都会检查上述字段，不会识别无命令插件；因此无命令插件自检会因缺少命令 metadata 报缺项。此时画像不适用，交由维护者人工审核；不要把本地报错当成索引自动拒收，也不要为通过自检伪造命令声明。对命令型插件，metadata 声明本身也不证明处理器已接入运行时鉴权；需另行确认 matcher/handler 使用相同命令 ID 并实际执行权限检查。
 
 ## 步骤 3：准备图标与索引元数据
 
@@ -106,7 +106,7 @@ my_plugin/
 }
 ```
 
-提 PR 前更新根级 **`updated_at`**（ISO 日期），便于客户端刷新图标缓存。
+手工编辑索引 PR 前更新根级 **`updated_at`**（ISO 日期），便于客户端刷新图标缓存；收录 Issue 工作流会自动写入该字段。
 
 索引条目声明 `min_pallas_version` 后，Bot 的社区 Git 安装和更新（包括自动更新）会在改动本地插件前校验当前版本；低于下限或当前版本 / 非空下限无法解析时拒绝。缺少声明、插件未收录或索引暂不可用时仍可操作，但成功结果会提示兼容性未验证。
 
@@ -116,7 +116,7 @@ my_plugin/
 
 ### 一份清单生成权限、帮助与入站路由
 
-新接入的插件可以准备 `commands.json`，每条命令写一次 ID、名称、权限、场景，以及 `exact`（完整命令）或 `prefix`（命令前缀）之一：
+命令型插件可以准备 `commands.json`，每条命令写一次 ID、名称、权限、场景，以及 `exact`（完整命令）或 `prefix`（命令前缀）之一：
 
 ```json
 [
@@ -198,13 +198,13 @@ uv run pallas plugin community author validate-index /path/to/index.json
 
 ## 步骤 5：申请收录
 
-通过[收录申请表](https://github.com/PallasBot/community-plugin-index/issues/new?template=community-plugin-intake.yml)提交插件信息。机器人只检查表单格式，不运行插件，也不会自动批准。维护者检查申请后触发工作流，审批后生成草稿 PR；复核并合并后才正式收录。也可按索引仓要求手工提交 PR。
+通过[收录申请表](https://github.com/PallasBot/community-plugin-index/issues/new?template=community-plugin-intake.yml)提交插件信息。自动预检只检查表单格式，不下载、安装或运行插件，也不会自动批准。维护者人工审核申请后，若索引仓已启用收录工作流，则手动触发工作流并完成审批，由工作流生成草稿 PR；维护者复核并合并后才正式收录。若工作流未启用或不可用，也可按索引仓要求手工提交 PR。
 
 申请前对照：
 
 - [ ] 公开 GitHub 仓库，HTTPS clone 可访问；其他来源可通过 Git 直装或自建索引
 - [ ] 插件 ID 全局唯一，符合命名规范
-- [ ] 直接用仓库根目录执行 `check`，确认能定位唯一的 NoneBot 插件包
+- [ ] 直接用仓库根目录执行 `check`，确认能定位唯一的 NoneBot 插件包；命令型插件可按 L1/L2 自检，无命令插件会因当前 CLI 未豁免命令字段而报缺项，交由维护者人工审核
 - [ ] `assets/icon.png` 或索引中提供 `icon`
 - [ ] `description` 一句说清功能；`min_pallas_version` 如实填写
 - [ ] 建议维护 `CHANGELOG.md`（Keep a Changelog），发布打 `vX.Y.Z` tag，条目可填 `version`
