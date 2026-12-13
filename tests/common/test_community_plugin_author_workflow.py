@@ -1,17 +1,15 @@
 import ast
 import json
-import sys
 from types import SimpleNamespace
 
 import pytest
 
+from pallas.console.cli.main import main
 from pallas.console.webui.community_plugin_author import validate_index_file
-from tools.community_plugin_author import main
 
 
-def run_cli(monkeypatch, *args):
-    monkeypatch.setattr(sys, "argv", ["community_plugin_author.py", *map(str, args)])
-    return main()
+def run_cli(_monkeypatch, *args):
+    return main(["plugin", "community", "author", *map(str, args)])
 
 
 @pytest.fixture

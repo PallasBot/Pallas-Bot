@@ -128,19 +128,21 @@ my_plugin/
 `permission` 见[权限等级](/common/cmd_perm)，不能省略。`scene` 可填 `群内`、`私聊` 或 `群内或私聊`。`usage` 是帮助中展示的触发方式，`description` 是简短说明，默认分别取触发词和名称。
 
 ```bash
-uv run python tools/community_plugin_author.py metadata commands.json
-uv run python tools/community_plugin_author.py metadata commands.json --apply ./my_plugin
+uv run pallas plugin community author metadata commands.json
+uv run pallas plugin community author metadata commands.json --apply ./my_plugin
 ```
 
 第一条只预览。第二条静态修改 `__init__.py` 中直接赋值的 `__plugin_meta__ = PluginMetadata(...)`，生成 `command_permissions`、`menu_data` 及 `exact_plaintexts` / `command_prefixes`，缺少 `usage` 时一并补齐。已有同类声明、动态 `extra` 或展开项时不会覆盖，请根据预览手工合并。工具不会导入或执行插件。
+
+也可用 `uv run python tools/community_plugin_author.py ...` 调用兼容入口；该入口转调相同的 Pallas CLI 实现。
 
 **声明不等于鉴权。** 必须让实际 matcher 使用相同 ID 调用 `permission_for_command` 或接入命令 SDK，并在处理器中限制群聊/私聊和实际匹配条件。入站路由用于预筛，菜单或 matcher 也可能贡献前缀。任意邀请文本、正则、被动监听等不自动推断。
 
 ### 校验插件目录
 
 ```bash
-uv run python tools/community_plugin_author.py check path/to/my_plugin
-uv run python tools/community_plugin_author.py check path/to/my_plugin --profile L2
+uv run pallas plugin community author check path/to/my_plugin
+uv run pallas plugin community author check path/to/my_plugin --profile L2
 ```
 
 检查 `__init__.py`、ID 规范、推荐 `assets/icon.png` 与 README，并输出画像摘要 JSON。
@@ -150,7 +152,7 @@ uv run python tools/community_plugin_author.py check path/to/my_plugin --profile
 从插件目录读 `PluginMetadata` 草稿：
 
 ```bash
-uv run python tools/community_plugin_author.py index-entry ./my_plugin \
+uv run pallas plugin community author index-entry ./my_plugin \
   --repository https://github.com/you/my_plugin.git \
   --ref v0.1.0 --min-pallas-version 4.0.0 \
   --author your_github_id \
@@ -164,7 +166,7 @@ uv run python tools/community_plugin_author.py index-entry ./my_plugin \
 无本地目录时也可只按仓库生成：
 
 ```bash
-uv run python tools/community_plugin_author.py index-entry \
+uv run pallas plugin community author index-entry \
   --repository https://github.com/you/my_plugin.git \
   --id my_plugin \
   --name "我的插件" \
@@ -187,12 +189,12 @@ python tools/sync_readme.py --check
 ### 校验 index.json
 
 ```bash
-uv run python tools/community_plugin_author.py validate-index
+uv run pallas plugin community author validate-index
 # 或指定路径
-uv run python tools/community_plugin_author.py validate-index /path/to/index.json
+uv run pallas plugin community author validate-index /path/to/index.json
 ```
 
-索引仓另有 `python tools/validate_index.py`（与 CI 一致）。
+不指定路径时默认校验主仓的 `config/community_plugin_index.json`。索引仓另有 `python tools/validate_index.py`（与 CI 一致）。
 
 ## 步骤 5：提交收录 PR
 
@@ -218,7 +220,7 @@ uv run python tools/community_plugin_author.py validate-index /path/to/index.jso
    - `version` → 与本次 tag 一致（不要带 `v` 前缀，如 `0.1.3`）
    - 根级 `updated_at` → 当天 ISO 日期或时间
    - 若说明、图标、`min_pallas_version`、`ref` 等有变，一并改
-4. 本地校验：`python tools/validate_index.py`（或主仓 `uv run python tools/community_plugin_author.py validate-index path/to/index.json`）。
+4. 本地校验：`python tools/validate_index.py`（或主仓 `uv run pallas plugin community author validate-index path/to/index.json`）。
 5. 向索引仓提 PR，标题建议：`chore(index): <id> 升至 vX.Y.Z`。
 
 ::: tip
@@ -242,7 +244,7 @@ uv run python tools/community_plugin_author.py validate-index /path/to/index.jso
 
 ## 成功信号
 
-- `community_plugin_author.py check`（及可选 L2）通过。
+- `pallas plugin community author check`（及可选 L2）通过。
 - 索引 PR 合并后，商店能看到该插件；发版后索引 `version` 与 tag 一致。
 
 ## 私有 / 公会索引
@@ -264,4 +266,4 @@ COMMUNITY_PLUGIN_INDEX_URL = "https://example.com/my-guild-index.json"
 | 站点 `local/plugins` | [站点定制](/maintainer/deploy/upgrade) |
 | 索引加载 | `src/console/webui/community_plugin_index.py` |
 | Git 安装 | `src/console/webui/community_plugin_install.py` |
-| 作者工具 | `tools/community_plugin_author.py` |
+| 作者工具 | `pallas/console/cli/commands/community_plugin_author_cmd.py`（旧入口 `tools/community_plugin_author.py`） |

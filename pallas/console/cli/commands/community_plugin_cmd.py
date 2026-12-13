@@ -4,6 +4,7 @@ import argparse  # noqa: TC003
 import asyncio
 import sys
 
+from pallas.console.cli.commands.community_plugin_author_cmd import register as register_author
 from pallas.console.cli.community_plugin_ops import (
     CommunityPluginInstallError,
     install_community_plugin_with_options,
@@ -20,6 +21,7 @@ from pallas.console.webui.community_plugin_install import (
 def register(parent: argparse._SubParsersAction) -> None:
     community = parent.add_parser("community", help="社区插件 git 安装与管理")
     community_sub = community.add_subparsers(dest="community_command", required=True)
+    register_author(community_sub)
 
     list_parser = community_sub.add_parser("list", help="列出社区索引与本地安装状态")
     list_parser.set_defaults(handler=run_list)
