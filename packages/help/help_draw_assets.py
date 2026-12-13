@@ -86,6 +86,8 @@ def draw_page_header_band(
     title: str,
     right: str = "",
     scale: int = 1,
+    accent: str = "",
+    note: str = "",
 ) -> int:
     """C：满宽浅色顶栏 + 底边品牌紫细线。返回顶栏下沿 y。"""
     h = ht.PAGE_HEADER_H * scale
@@ -93,7 +95,18 @@ def draw_page_header_band(
     line_w = max(2, 2 * scale)
     draw.rectangle((x1, y1 + h - line_w, x2, y1 + h), fill=ht.ACCENT)
     title_font = help_font(28)
-    draw.text((x1 + 24 * scale, y1 + h // 2), title, fill=ht.HEADER_FG, font=title_font, anchor="lm")
+    text_x = x1 + 24 * scale
+    text_y = y1 + h // 2
+    draw.text((text_x, text_y), title, fill=ht.HEADER_FG, font=title_font, anchor="lm")
+    if accent:
+        text_x += round(draw.textlength(f"{title} ", font=title_font))
+        draw.text((text_x, text_y), accent, fill=ht.ACCENT, font=title_font, anchor="lm")
+        text_x += round(draw.textlength(accent, font=title_font))
+    if note:
+        note_font = help_font(16)
+        ascent, descent = title_font.getmetrics()
+        baseline_y = text_y + (ascent - descent) // 2
+        draw.text((text_x, baseline_y), note, fill=ht.HEADER_MUTED, font=note_font, anchor="ls")
     if right:
         right_font = help_font(16)
         draw.text((x2 - 24 * scale, y1 + h // 2), right, fill=ht.HEADER_MUTED, font=right_font, anchor="rm")

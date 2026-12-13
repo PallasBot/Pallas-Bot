@@ -94,6 +94,13 @@
       line-height: 1.18;
       overflow-wrap: anywhere;
     }
+    h1.hero-title .hl { color: var(--accent); }
+    h1.hero-title .hl-note {
+      color: var(--header-muted);
+      font-size: 18px;
+      font-weight: 600;
+      letter-spacing: 0;
+    }
     .hero-sub {
       max-width: 540px;
       margin-top: 10px;
@@ -673,7 +680,7 @@
       <header class="hero">
         <div class="hero-copy">
           <div class="eyebrow">{{ eyebrow }}</div>
-          <h1 class="hero-title">{{ title }}</h1>
+          <h1 class="hero-title">{{ title_head }} <span class="hl">{{ title_accent }}</span>{% if title_note %}<span class="hl-note">{{ title_note }}</span>{% endif %}</h1>
           <p class="hero-sub">发送「牛牛帮助 + 插件名」即可查看完整用法。</p>
         </div>
         <div class="hero-aside">

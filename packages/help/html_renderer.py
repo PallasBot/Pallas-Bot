@@ -14,6 +14,12 @@ if TYPE_CHECKING:
     from PIL import Image
 
 from . import help_theme as ht
+from .help_constants import (
+    HELP_PAGE_TITLE,
+    HELP_PAGE_TITLE_ACCENT,
+    HELP_PAGE_TITLE_HEAD,
+    HELP_PAGE_TITLE_SUPERUSER,
+)
 from .help_draw_common import strip_help_markdown
 from .help_tags import group_rows_by_help_tag, help_tag_label
 from .html_theme import get_html_theme, html_theme_revision
@@ -234,7 +240,15 @@ def build_menu_context(
             "layout_columns": layout_columns,
         })
 
-    context = _base_context("menu", title="牛牛帮助" if not show_ignored else "牛牛帮助（超级用户）")
+    context = _base_context(
+        "menu",
+        title=HELP_PAGE_TITLE + (HELP_PAGE_TITLE_SUPERUSER if show_ignored else ""),
+    )
+    context.update({
+        "title_head": HELP_PAGE_TITLE_HEAD,
+        "title_accent": HELP_PAGE_TITLE_ACCENT,
+        "title_note": HELP_PAGE_TITLE_SUPERUSER if show_ignored else "",
+    })
     first_open = next(
         (row["display_name"] for group in groups for row in group["rows"] if row["enabled"]),
         None,
