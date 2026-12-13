@@ -116,10 +116,10 @@
    - 仅「邀请牛牛进群」这一 chunk 在非邀请语境下被过滤，其它 FAQ / 知识源照常检索。
    - 保守软启发式：只缓解可见混合窗口，不保证更早未落盘入站的严格顺序；知识块只作参考，不授权任何审批动作。
    - 作用域仅清醒 `llm_chat`：醉酒轮无本源会话历史，独立 preview 探测不载入实时用户历史，二者均不在承接范围内。
-3. 群聊且用户有效时：`enrich_system_with_relationship_context`（关系便签；`include_fallback` 取决于本轮是否允许持久记忆）。
+3. 允许持久记忆且群聊用户有效时：`enrich_system_with_relationship_context`。清醒群聊不补「打过照面的群友」。称呼、沟通偏好等已有完整指导时，不再重复原文；未被指导覆盖的角色、禁称和自由备注仍保留。仅有非零好感度时仍显示好感提示。上述规则作用于自动生成的 `relationship` 段，之后仍应用段覆盖。
 4. 允许持久记忆时：`enrich_system_with_person_facts` + `recall_mid_term_block`。
 
-每一步记录耗时 `stage_durations_ms` 与检索 trace，汇入 `ChatContextBundle`。「短社交话」（无实质内容，见下）不再关闭检索——`should_read_persistent_memory_for_turn` 恒为 True，关系 / 人物事实 / 旧话题与用户历史每轮照常注入。记忆 / 关系 / 人物事实的检索 query 仍是当前句本身，不受知识语境承接影响。
+每一步记录耗时 `stage_durations_ms` 与检索 trace，汇入 `ChatContextBundle`。`should_read_persistent_memory_for_turn` 恒为 True，短社交话不会一并关闭用户历史、关系、人物事实和旧话题。关系和人物事实按当前对象读取，有内容才注入；群记忆另有短社交过滤，旧话题按当前句匹配，不受知识语境承接影响。
 
 ## 群聊相邻语境（走 system prompt）
 
@@ -167,7 +167,7 @@ Provider 已显式声明 `image` 时，`vision_messages` 在请求前下载这�
 
 发出前先做一轮「本轮决策」（`current_turn_decision.py`）：
 
-- 问候 / 昵称 / 调侃等社交动作（`social_action`），或 ≤24 字的疲惫感慨（「烦死了」「唉」等）——不再关闭记忆检索（`should_read_persistent_memory_for_turn` 恒 True），记忆 / 关系 / 人物事实 / 旧话题与用户历史照常注入，群环境摘录与群时间线仍保留。
+- 问候 / 昵称 / 调侃等社交动作（`social_action`），或 ≤24 字的疲惫感慨（「烦死了」「唉」等）不会关闭用户历史；各参考段按上文的装配条件选择。
 - 这类话若显式朝向 Bot、且发生在 Bot 刚回过同一位用户之后（`should_include_recent_pair_for_turn=True`），仍会把该用户完整的有界会话窗口（`llm_session_user_window`）一并带入，只是关闭群环境摘录——不再像旧版那样裁剪成最近 1 对，避免连续短对话（如「漂亮牛牛→看看→不给看→…」）因前文锚点被裁掉而断链。
 
 ### 低投入出口（PASS 分支）

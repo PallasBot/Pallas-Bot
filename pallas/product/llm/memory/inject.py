@@ -18,7 +18,7 @@ from pallas.product.llm.memory.person_facts import retrieve_person_facts_for_pro
 from pallas.product.llm.memory.planner import plan_memory_retrieval
 from pallas.product.llm.memory.policy import classify_memory_candidate, normalize_episode_note
 from pallas.product.llm.memory.relationship_profile import (
-    build_relationship_guidance_lines,
+    build_relationship_render_parts,
     parse_relationship_fact_view,
 )
 from pallas.product.llm.memory.relationship_store import (
@@ -377,6 +377,7 @@ async def enrich_system_with_relationship_context(
     user_id: int,
     cfg: LlmConfig | None = None,
     include_fallback: bool = True,
+    compact: bool = False,
 ) -> RelationshipInjectionResult:
     c = cfg or get_llm_config()
     empty_trace = {"hit_count": 0, "sources": [], "entries": [], "fallback": False}
@@ -393,8 +394,9 @@ async def enrich_system_with_relationship_context(
         if safe:
             view = parse_relationship_fact_view(safe)
             preferred_name = view.preferred_name
-            lines.extend(f"- {item}" for item in view.facts)
-            lines.extend(f"- {hint}" for hint in build_relationship_guidance_lines(view))
+            facts, guidance = build_relationship_render_parts(view, compact=compact)
+            lines.extend(f"- {item}" for item in facts)
+            lines.extend(f"- {hint}" for hint in guidance)
             if lines:
                 sources.append("relationship_note")
                 entries.append({"source": "relationship_note", "content": safe[:120]})

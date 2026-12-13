@@ -43,6 +43,7 @@ def test_assembler_applies_replace_append_and_disable_overrides() -> None:
         section_overrides={
             "persona": {"mode": "replace", "content": "覆盖人格"},
             "identity": {"mode": "append", "content": "补充身份"},
+            "relationship": {"mode": "append", "content": "空关系段的群内补充"},
             "turn_policy": {"mode": "disable", "content": ""},
         },
     )
@@ -51,6 +52,7 @@ def test_assembler_applies_replace_append_and_disable_overrides() -> None:
     assert "原始人格" not in prompt
     assert "原始身份" in prompt
     assert "补充身份" in prompt
+    assert prompt.count("空关系段的群内补充") == 1
     assert "【本轮策略】" not in prompt
 
 

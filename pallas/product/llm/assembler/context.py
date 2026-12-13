@@ -84,7 +84,8 @@ async def assemble_direct_chat_context(
             group_id=group_id,
             user_id=user_id,
             cfg=cfg,
-            include_fallback=allow_persistent_memory,
+            include_fallback=False,
+            compact=True,
         )
         stage_durations_ms["relationship"] = int((time.perf_counter() - started) * 1000)
     else:
