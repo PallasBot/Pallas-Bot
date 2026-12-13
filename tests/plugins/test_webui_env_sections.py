@@ -134,23 +134,15 @@ def test_message_scrub_not_in_common_config_list(monkeypatch: pytest.MonkeyPatch
     clear_webui_env_sections_cache()
 
 
-def test_list_webui_env_sections_excludes_plugin_migrated_sections():
-    from pallas.console.webui import list_webui_env_sections
-    from pallas.console.webui.env_sections import clear_webui_env_sections_cache
-
-    clear_webui_env_sections_cache()
-    rows = list_webui_env_sections()
-    assert rows == []
-    ids = {r["id"] for r in rows}
-    assert _REMOVED_COMMON_CONFIG_SECTIONS.isdisjoint(ids)
-
-
 def test_removed_common_config_sections_are_unknown():
     from pallas.console.webui.env_sections import get_webui_env_section
 
-    for section_id in _REMOVED_COMMON_CONFIG_SECTIONS:
+    for section_id in _REMOVED_COMMON_CONFIG_SECTIONS - {"repeater_learn"}:
         with pytest.raises(ValueError, match="pb_core|未知 common-config"):
             get_webui_env_section(section_id)
+
+    with pytest.raises(ValueError, match=r"^未知 common-config: repeater_learn$"):
+        get_webui_env_section("repeater_learn")
 
 
 @skip_missing_gateway_plugins

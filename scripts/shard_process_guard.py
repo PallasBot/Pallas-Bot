@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""分片启停：识别本仓库 bot_hub / bot_worker 孤儿进程与 TCP 监听者。"""
+"""分片启停：识别本仓库旧脚本/模块进程与 TCP 监听者。"""
 
 from __future__ import annotations
 

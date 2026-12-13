@@ -2,7 +2,7 @@ from __future__ import annotations
 
 
 def test_work_entrypoint_initializes_nonebot_before_loading_handlers(monkeypatch) -> None:
-    import bot_work_aux
+    from pallas.core.platform.work_jobs import entrypoint as bot_work_aux
 
     calls: list[str] = []
     monkeypatch.setattr(bot_work_aux.nonebot, "init", lambda: calls.append("init"))
@@ -14,7 +14,7 @@ def test_work_entrypoint_initializes_nonebot_before_loading_handlers(monkeypatch
 
 
 def test_work_entrypoint_puts_interactive_jobs_before_repeater_backlog(monkeypatch) -> None:
-    import bot_work_aux
+    from pallas.core.platform.work_jobs import entrypoint as bot_work_aux
 
     captured: dict = {}
 

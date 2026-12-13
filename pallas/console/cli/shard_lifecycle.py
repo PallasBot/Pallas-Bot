@@ -346,7 +346,7 @@ def start_hub(opts: ShardOptions) -> int:
     return start_one(
         "hub",
         f"hub  控制台 :{hub_port}",
-        cmd=uv_run_python_cmd("bot_hub.py"),
+        cmd=uv_run_python_cmd("-m", "pallas.core.platform.hub_process"),
         env=env,
         opts=opts,
     )
@@ -372,7 +372,7 @@ def start_workers(opts: ShardOptions, *, missing_only: bool) -> int:
         rc = start_one(
             f"worker-{sid}",
             f"worker-{sid}  WS:{wport}",
-            cmd=uv_run_python_cmd("bot_worker.py"),
+            cmd=uv_run_python_cmd("-m", "pallas.core.platform.worker_process"),
             env=env,
             opts=opts,
         )

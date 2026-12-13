@@ -31,7 +31,6 @@ def test_console_stats_excluded_matches_help_hidden_infra():
     excluded = _visibility.resolve_console_stats_excluded_plugin_names()
     assert "pb_webui" in excluded
     assert "ingress_gate" in excluded
-    assert "ingress_gate" in excluded
 
 
 def test_get_help_menu_plugins_hidden_matches_pip_module_name(monkeypatch):

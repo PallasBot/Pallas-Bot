@@ -214,3 +214,16 @@ def test_normalize_plain_markdown_fail_closed() -> None:
 
 def test_parse_structured_reply_rejects_markdown_segment() -> None:
     assert parse_structured_reply('{"reply_segments":["第一是**林**"]}').reply_segments == ()
+
+
+def test_structured_reply_keeps_send_sticker_request() -> None:
+    reply = parse_structured_reply('{"reply":"行，我收下了。","sticker":"send"}')
+
+    assert reply.reply == "行，我收下了。"
+    assert reply.sticker == "send"
+
+
+def test_structured_reply_rejects_unknown_sticker_request() -> None:
+    reply = parse_structured_reply('{"reply":"行。","sticker":"cat"}')
+
+    assert reply.sticker == "none"

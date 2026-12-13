@@ -26,7 +26,7 @@ PostgreSQL work-job 的单条入队、批量入队与终态重入队共用 JSONB
 
 `uv run pallas`、`uv run pallas run unified` 会同时维护消息实例与一个 `work aux`；`uv run pallas status` 显示它的 pid 和日志。完整分片启动也只维护一个 aux，避免每个 worker 重复拉起消费者。
 
-CLI 与容器继续通过根目录 `bot_work_aux.py` 启动；该兼容入口保留既有脚本名，消费者实现位于 `pallas/core/platform/work_jobs/entrypoint.py`。
+CLI 与容器通过 `python -m pallas.core.platform.work_jobs.entrypoint` 启动消费者。
 
 当并发槽至少为 2、且首个 `priority_tiers` 分桶中存在可运行的非短链路 handler 时，work aux 会为交互任务保留一个独立消费者。该 lane 只通过 `kinds` 领取首个 priority tier 中的 kind（生产入口为 `sing.submit`、`sing.request_song`、`tts.submit`），使用单任务批次；普通后台任务通过 `exclude_kinds` 排除这些 kind，不能占用该 lane。默认并发 4 时容量拆为交互 1、短链路 2、通用 1；并发 3 时各 1。若并发只有 2 且三类 handler 都存在，无法同时隔离三条 lane，则保留 1 个交互槽，剩余槽在短链路与其他任务间共享，并让短链路通过 priority tier 优先。
 
@@ -42,7 +42,7 @@ CLI 与容器继续通过根目录 `bot_work_aux.py` 启动；该兼容入口保
 
 消费者池和状态发布器由 `asyncio.TaskGroup` 托管；服务取消或任一子任务异常时，会取消并等待所有同级任务清理后再退出。
 
-多机或更高吞吐时可手动启动更多 `bot_work_aux.py` 消费者。数据库领取使用租约，多个消费者不会领取同一条正在持有租约的任务。先观察 outbox 积压与数据库写入能力，再增加消费者；不要把 worker 数与 QQ 账号数绑定。
+多机或更高吞吐时可手动启动更多 `pallas.core.platform.work_jobs.entrypoint` 消费者。数据库领取使用租约，多个消费者不会领取同一条正在持有租约的任务。先观察 outbox 积压与数据库写入能力，再增加消费者；不要把 worker 数与 QQ 账号数绑定。
 
 ## Redis
 

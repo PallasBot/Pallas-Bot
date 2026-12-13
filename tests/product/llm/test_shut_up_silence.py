@@ -7,7 +7,11 @@ from nonebot.adapters.onebot.v11 import GroupMessageEvent, PokeNotifyEvent
 from nonebot.exception import IgnoredException
 
 from pallas.product.llm.config import LlmConfig
-from pallas.product.llm.reply_gate import evaluate_llm_reply_gate_result
+from pallas.product.llm.reply_gate import (
+    evaluate_llm_reply_gate,
+    evaluate_llm_reply_gate_result,
+    is_shut_up_request,
+)
 from pallas.product.llm.shut_up import is_shut_up_text, is_speak_request_text
 from pallas.product.llm.silence import (
     clear_all_silences,
@@ -206,3 +210,19 @@ async def test_gate_suppresses_poke_in_silenced_group() -> None:
     with pytest.raises(IgnoredException):
         await suppress_group_silence(bot, poke)
     clear_all_silences()
+
+
+def test_is_shut_up_request() -> None:
+    assert is_shut_up_request("牛牛，你能不能不要说话") is True
+    assert is_shut_up_request("闭嘴") is True
+    assert is_shut_up_request("今天吃什么") is False
+
+
+def test_reply_gate_skips_shut_up_and_incomplete(monkeypatch) -> None:
+    monkeypatch.setattr(
+        "pallas.product.llm.config.get_llm_config",
+        lambda: LlmConfig(llm_reply_gate_enabled=True, llm_reply_gate_min_chars=0),
+    )
+    assert evaluate_llm_reply_gate("你能不能不要说话") == "skip"
+    assert evaluate_llm_reply_gate("你是") == "skip"
+    assert evaluate_llm_reply_gate("在吗") == "proceed"

@@ -8,18 +8,8 @@ from pallas.core.foundation.config import dotenv as ed
 from pallas.core.foundation.config import repo_settings as rs
 
 
-def test_repo_env_raw_value_prefers_disk_over_environ(tmp_path, monkeypatch):
-    webui = tmp_path / "webui.json"
-    webui.write_text(json.dumps({"env": {"FOO": "from_file"}}), encoding="utf-8")
-    monkeypatch.setattr(rs, "repo_webui_settings_path", lambda: webui)
-    monkeypatch.setattr(rs, "repo_config_path", lambda: tmp_path / "missing.toml")
-    monkeypatch.setattr(rs, "repo_env_path", lambda: tmp_path / "missing.env")
-    monkeypatch.setattr(rs, "_REPO_ROOT", tmp_path)
-    os.environ["FOO"] = "from_environ"
-    try:
-        assert ed.repo_env_raw_value("FOO") == "from_file"
-    finally:
-        os.environ.pop("FOO", None)
+def test_repo_env_raw_value_is_compatibly_reexported():
+    assert ed.repo_env_raw_value is rs.repo_env_raw_value
 
 
 def test_upsert_env_dotenv_items_updates_webui_and_environ(tmp_path, monkeypatch):

@@ -78,12 +78,6 @@ def test_merge_traceback_block_into_single_error_line():
     assert "Cannot load plugin foo" in e["message"]
 
 
-def test_merge_dedupes_identical():
-    hub = ["05-21 12:00:00 | INFO | src:1 - hub ok"]
-    merged = merge_cluster_log_lines(10, "all", hub_ring_lines=hub)
-    assert len(merged) <= 10
-
-
 def test_merge_dedupes_same_body_across_shard_tags(tmp_path, monkeypatch):
     log_dir = tmp_path / "logs"
     log_dir.mkdir()

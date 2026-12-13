@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections import UserList
 from types import SimpleNamespace
 
-import bot_work_aux
+from pallas.core.platform.work_jobs import entrypoint as bot_work_aux
 
 
 async def first_handler(_payload):

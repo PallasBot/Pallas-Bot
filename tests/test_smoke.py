@@ -1,13 +1,8 @@
-"""Smoke tests to verify pytest and beanie fixture setup."""
+"""Smoke test for the beanie fixture."""
 
 import pytest
 
 from pallas.core.foundation.db.modules import Context
-
-
-def test_pytest_works() -> None:
-    """Basic smoke test to verify pytest runs."""
-    assert True
 
 
 @pytest.mark.asyncio

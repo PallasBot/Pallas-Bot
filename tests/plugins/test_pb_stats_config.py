@@ -1,3 +1,5 @@
+import json
+
 from packages.pb_stats.config import Config
 from pallas.console.webui import apply_plugin_config_patch, plugin_config_payload
 from pallas.product.community_stats.config import read_roster_public_flags
@@ -66,10 +68,10 @@ def test_apply_pb_stats_plugin_config_patch(monkeypatch, tmp_path):
     assert roster_qq["current"] is True
     assert roster_profile["current"] is False
     assert interval["current"] == 1800
-    raw = webui.read_text(encoding="utf-8")
-    assert '"PALLAS_COMMUNITY_STATS_ROSTER_PUBLIC_QQ": "true"' in raw
-    assert '"PALLAS_COMMUNITY_STATS_ROSTER_PUBLIC_PROFILE": "false"' in raw
-    assert '"PALLAS_COMMUNITY_STATS_INTERVAL_SEC": "1800"' in raw
+    persisted_env = json.loads(webui.read_text(encoding="utf-8"))["env"]
+    assert persisted_env["PALLAS_COMMUNITY_STATS_ROSTER_PUBLIC_QQ"] == "true"
+    assert persisted_env["PALLAS_COMMUNITY_STATS_ROSTER_PUBLIC_PROFILE"] == "false"
+    assert persisted_env["PALLAS_COMMUNITY_STATS_INTERVAL_SEC"] == "1800"
 
 
 def test_community_stats_config_delegates_to_pb_stats(monkeypatch):

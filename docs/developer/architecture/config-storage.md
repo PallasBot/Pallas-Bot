@@ -30,7 +30,7 @@ pallas.toml  →  .env / .env.{ENVIRONMENT}  →  webui.json
 黑名单状态分别保存在 `user_config` / `group_config`；拉黑、解禁及群内用户屏蔽的操作历史统一追加到
 `blacklist_audit`，记录目标、动作、操作者、原因与时间，不参与配置合并。
 
-启动：`bot.py` / `bot_hub.py` / `bot_worker.py` 在 `nonebot.init()` 前调用 `apply_repo_settings_to_environ()`，仅填充环境中尚未存在的键（保留 Docker Compose 注入）。
+启动：`bot.py`、`pallas.core.platform.hub_process` 与 `pallas.core.platform.worker_process` 在 `nonebot.init()` 前调用 `apply_repo_settings_to_environ()`，仅填充环境中尚未存在的键（保留 Docker Compose 注入）。
 
 数据库备份 CLI 在解析参数后也调用 `apply_repo_settings_to_environ()`，读取同一合并配置；它不初始化 NoneBot，已有进程环境变量仍优先。
 

@@ -2,8 +2,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from pallas.console.cli import runtime_mode
-from pallas.console.cli.runtime_mode import pid_alive, read_pid_file, resolve_bot_mode
+from pallas.console.cli import process_util, runtime_mode
+from pallas.console.cli.runtime_mode import read_pid_file, resolve_bot_mode
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -13,8 +13,9 @@ def test_read_pid_file_missing(tmp_path: Path):
     assert read_pid_file(tmp_path / "missing.pid") is None
 
 
-def test_pid_alive_zero():
-    assert pid_alive(0) is False
+def test_pid_alive_compatibility_export():
+    assert "pid_alive" in runtime_mode.__all__
+    assert runtime_mode.pid_alive is process_util.pid_alive
 
 
 def test_resolve_bot_mode_explicit():

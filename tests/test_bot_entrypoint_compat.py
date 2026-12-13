@@ -1,12 +1,11 @@
 from __future__ import annotations
 
+import ast
 import importlib
 import os
-import runpy
 import subprocess
 import sys
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -19,37 +18,35 @@ ENTRYPOINTS = (
 )
 
 
+def test_unified_root_entrypoint_remains() -> None:
+    assert (ROOT / "bot.py").is_file()
+
+
 @pytest.mark.parametrize(("filename", "module_name"), ENTRYPOINTS)
-def test_legacy_script_runs_packaged_main_with_legacy_argv(
-    filename: str, module_name: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    entrypoint = ROOT / filename
-    source = entrypoint.read_text(encoding="utf-8")
-    assert "import_module(" in source
-
-    imported: list[str] = []
-    argv0: list[str] = []
-    implementation = SimpleNamespace(main=lambda: argv0.append(Path(sys.argv[0]).name))
-
-    def import_implementation(name: str):
-        imported.append(name)
-        return implementation
-
-    monkeypatch.setattr(importlib, "import_module", import_implementation)
-    runpy.run_path(str(entrypoint), run_name="__main__")
-
-    assert imported == [module_name]
-    assert argv0 == [filename]
+def test_root_bot_script_removed_and_package_module_is_executable(filename: str, module_name: str) -> None:
+    assert not (ROOT / filename).exists()
+    module_file = ROOT.joinpath(*module_name.split(".")).with_suffix(".py")
+    assert module_file.is_file()
+    tree = ast.parse(module_file.read_text(encoding="utf-8"))
+    assert any(isinstance(node, ast.FunctionDef) and node.name == "main" for node in tree.body)
+    assert any(
+        isinstance(node, ast.If)
+        and isinstance(node.test, ast.Compare)
+        and isinstance(node.test.left, ast.Name)
+        and node.test.left.id == "__name__"
+        and any(isinstance(value, ast.Constant) and value.value == "__main__" for value in node.test.comparators)
+        and any(isinstance(call, ast.Expr) and isinstance(call.value, ast.Call) for call in node.body)
+        for node in tree.body
+    )
 
 
-def test_legacy_work_aux_import_is_packaged_module() -> None:
-    legacy = importlib.import_module("bot_work_aux")
+def test_work_aux_import_uses_package_module() -> None:
     implementation = importlib.import_module("pallas.core.platform.work_jobs.entrypoint")
 
-    assert legacy is implementation
+    assert callable(implementation.main)
 
 
-def test_worker_registry_path_uses_project_root_not_module_file(
+def test_worker_registry_path_uses_package_root_not_module_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from pallas.core.platform import worker_config
@@ -69,6 +66,9 @@ def test_worker_registry_path_uses_project_root_not_module_file(
 
 def test_worker_registry_path_ignores_another_pallas_root_as_cwd(tmp_path: Path) -> None:
     other_root = tmp_path / "other-pallas"
+    module_dir = other_root / "pallas" / "core" / "platform"
+    module_dir.mkdir(parents=True)
+    (module_dir / "hub_process.py").touch()
     (other_root / "scripts").mkdir(parents=True)
     (other_root / "bot_hub.py").touch()
     (other_root / "scripts" / "run_sharded_bot.sh").touch()

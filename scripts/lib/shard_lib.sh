@@ -271,31 +271,51 @@ is_running() {
   [[ -n "${pid}" ]] && kill -0 "${pid}" 2>/dev/null
 }
 
-# 当前仓库内的 bot_hub.py / bot_worker.py（兼容相对/绝对解释器路径，不限于 uv run）
+# 当前仓库内旧脚本与包模块进程；cwd 边界避免命中其他仓库。
 shard_pid_is_repo_python_script() {
   local pid="$1"
   local script_name="$2"
   [[ -n "${pid}" && "${pid}" =~ ^[0-9]+$ ]] || return 1
   kill -0 "${pid}" 2>/dev/null || return 1
-  local cwd cmdline
+  local module_name cwd index interpreter
+  case "${script_name}" in
+    bot_hub.py) module_name="pallas.core.platform.hub_process" ;;
+    bot_worker.py) module_name="pallas.core.platform.worker_process" ;;
+    *) return 1 ;;
+  esac
   cwd="$(readlink -f "/proc/${pid}/cwd" 2>/dev/null || true)"
   [[ "${cwd}" == "${REPO_ROOT}" ]] || return 1
-  cmdline="$(tr '\0' ' ' < "/proc/${pid}/cmdline" 2>/dev/null || true)"
-  [[ "${cmdline}" == *"${script_name}"* ]] || return 1
-  [[ "${cmdline}" == *python* ]] || return 1
-  return 0
+  local -a argv=()
+  mapfile -d '' -t argv <"/proc/${pid}/cmdline" 2>/dev/null || return 1
+  for ((index = 1; index < ${#argv[@]}; index++)); do
+    interpreter="${argv[index - 1]##*/}"
+    [[ "${interpreter,,}" == python* ]] || continue
+    if [[ "${argv[index]##*/}" == "${script_name}" ]]; then
+      return 0
+    fi
+    if [[ "${argv[index]}" == "-m" && "${argv[index + 1]:-}" == "${module_name}" ]]; then
+      return 0
+    fi
+  done
+  return 1
 }
 
 kill_repo_script_orphans() {
   local script_name="$1"
   local signal_name="$2"
+  local module_name
+  case "${script_name}" in
+    bot_hub.py) module_name="pallas.core.platform.hub_process" ;;
+    bot_worker.py) module_name="pallas.core.platform.worker_process" ;;
+    *) return 0 ;;
+  esac
   local guard="${REPO_ROOT}/scripts/shard_process_guard.py"
   if [[ -f "${guard}" ]]; then
     python3 "${guard}" --repo "${REPO_ROOT}" --script "${script_name}" --signal "${signal_name}" 2>/dev/null || true
     return 0
   fi
   local pid
-  for pid in $(pgrep -f "${script_name}" 2>/dev/null || true); do
+  for pid in $({ pgrep -f "${script_name}" 2>/dev/null || true; pgrep -f "${module_name}" 2>/dev/null || true; } | sort -u); do
     shard_pid_is_repo_python_script "${pid}" "${script_name}" || continue
     kill "-${signal_name}" "${pid}" 2>/dev/null || true
     pkill "-${signal_name}" -P "${pid}" 2>/dev/null || true
@@ -491,7 +511,7 @@ start_hub_process() {
     "${common[@]}" \
     PALLAS_BOT_ROLE=hub \
     PORT="${HUB_PORT}" \
-    "${START_CMD[@]}" bot_hub.py
+    "${START_CMD[@]}" -m pallas.core.platform.hub_process
 }
 
 stop_hub_process() {
@@ -553,7 +573,7 @@ start_production_workers() {
       PALLAS_BOT_ROLE=worker \
       PALLAS_SHARD_ID="${sid}" \
       PORT="${wport}" \
-      "${START_CMD[@]}" bot_worker.py
+      "${START_CMD[@]}" -m pallas.core.platform.worker_process
     sid=$((sid + 1))
   done
 }
@@ -579,7 +599,7 @@ start_missing_production_workers() {
       PALLAS_BOT_ROLE=worker \
       PALLAS_SHARD_ID="${sid}" \
       PORT="${wport}" \
-      "${START_CMD[@]}" bot_worker.py
+      "${START_CMD[@]}" -m pallas.core.platform.worker_process
     sid=$((sid + 1))
   done
 }
@@ -808,7 +828,7 @@ cmd_test_start() {
     PALLAS_BOT_ROLE=worker \
     PALLAS_SHARD_ID="${tsid}" \
     PORT="${tport}" \
-    "${START_CMD[@]}" bot_worker.py
+    "${START_CMD[@]}" -m pallas.core.platform.worker_process
   if [[ "${DRY_RUN}" -eq 1 ]]; then
     return 0
   fi
@@ -894,7 +914,7 @@ cmd_test2_start() {
     PALLAS_BOT_ROLE=worker \
     PALLAS_SHARD_ID="${tsid}" \
     PORT="${tport}" \
-    "${START_CMD[@]}" bot_worker.py
+    "${START_CMD[@]}" -m pallas.core.platform.worker_process
   if [[ "${DRY_RUN}" -eq 1 ]]; then
     return 0
   fi

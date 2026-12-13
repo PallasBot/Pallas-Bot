@@ -199,7 +199,6 @@ async def test_hook_overlong_digit_page_does_not_raise(monkeypatch: pytest.Monke
 
     event = _group_event("/查看屏蔽词 " + _HUGE_PAGE)
     await gate.message_scrub_global_hook(SimpleNamespace(self_id="100", type="onebot.v11"), event)
-    assert True
 
 
 # ---------------------------------------------------------------------------

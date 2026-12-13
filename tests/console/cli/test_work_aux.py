@@ -18,7 +18,24 @@ def test_work_aux_starts_detached_service_when_database_is_supported(monkeypatch
     assert work_aux.start_work_aux() == 0
 
     assert work_aux.PID_FILE.read_text(encoding="utf-8") == "321\n"
-    assert spawn.call_args.args[0][-1] == "bot_work_aux.py"
+    assert spawn.call_args.args[0][-2:] == ["-m", "pallas.core.platform.work_jobs.entrypoint"]
+
+
+def test_embed_aux_starts_as_package_module(monkeypatch, tmp_path):
+    from pallas.console.cli import embedding_aux
+
+    monkeypatch.setattr(embedding_aux, "RUN_DIR", tmp_path / "run")
+    monkeypatch.setattr(embedding_aux, "LOG_DIR", tmp_path / "logs")
+    monkeypatch.setattr(embedding_aux, "PID_FILE", tmp_path / "run" / "embed.pid")
+    monkeypatch.setattr(embedding_aux, "LOG_FILE", tmp_path / "logs" / "embed.log")
+    monkeypatch.setattr(embedding_aux, "embed_aux_should_run", lambda: True)
+    monkeypatch.setattr(embedding_aux, "embed_aux_running", lambda: False)
+    spawn = Mock(return_value=654)
+    monkeypatch.setattr(embedding_aux, "spawn_detached", spawn)
+
+    assert embedding_aux.start_embed_aux() == 0
+
+    assert spawn.call_args.args[0][-2:] == ["-m", "pallas.product.llm.knowledge.embed_aux"]
 
 
 def test_work_aux_skips_when_database_backend_is_not_supported(monkeypatch):

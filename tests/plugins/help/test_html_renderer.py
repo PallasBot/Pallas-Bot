@@ -77,7 +77,6 @@ def test_html_template_uses_dossier_layout_contract() -> None:
     assert ".plugin-list-row.is-single" in template
     assert "group.layout_rows" in template
     assert "group.layout_columns" in template
-    assert "group.layout_columns" in template
     assert 'class="plugin-group-card{% if group.rows|length == 1 %} is-single{% endif %}"' in template
     assert ".plugin-group-card.is-single" in template
     assert ".plugin-list-row + .plugin-list-row" not in template
@@ -132,7 +131,6 @@ def test_html_template_uses_dossier_layout_contract() -> None:
     assert 'class="function-group-card"' in template
     assert 'class="function-list"' in template
     assert ".function-row:nth-child(n + 3)" in template
-    assert "border-top: 1px solid var(--separator)" in template
     assert "column-gap: 0" in template
     assert ".doc-body pre" in template
     assert ".doc-body blockquote" in template

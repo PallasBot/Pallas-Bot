@@ -52,5 +52,5 @@ RUN if [ -n "$UV_DEFAULT_INDEX" ]; then \
 
 COPY . .
 
-# 与 compose 的 APP_MODULE（如 bot:app）配合；本地开发入口为 `uv run pallas`
+# `nb run` 默认执行 bot.py；分片容器通过 Compose command 覆盖为包模块入口。
 CMD ["nb", "run"]

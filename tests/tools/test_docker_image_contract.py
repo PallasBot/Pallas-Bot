@@ -21,6 +21,19 @@ def test_compose_keeps_host_docker_access_explicit_and_protocol_scoped() -> None
     assert "不用于管理 AI、数据库或 Bot 自身容器" in text
 
 
+def test_docker_services_use_package_process_modules() -> None:
+    compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+    docker_docs = (ROOT / "docs" / "maintainer" / "deploy" / "docker.md").read_text(encoding="utf-8")
+    dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+
+    assert 'command: ["python", "-m", "pallas.core.platform.work_jobs.entrypoint"]' in compose
+    assert "APP_MODULE:" not in compose
+    assert "APP_MODULE:" not in docker_docs
+    assert 'command: ["python", "-m", "pallas.core.platform.hub_process"]' in docker_docs
+    assert 'command: ["python", "-m", "pallas.core.platform.worker_process"]' in docker_docs
+    assert 'CMD ["nb", "run"]' in dockerfile
+
+
 def test_docker_images_embed_full_bot_commit_provenance() -> None:
     dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
     release_workflow = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")

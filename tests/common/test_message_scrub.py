@@ -1,7 +1,6 @@
 """message_scrub：Aho-Corasick 与入口行为。"""
 
 import os
-import re
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -275,14 +274,6 @@ def test_lexicon_file_oserror_logs_warning(tmp_path: Path) -> None:
         with patch.object(local_lexicon.logger, "warning") as mock_warn:
             assert local_lexicon._read_lexicon_file_lines(str(p)) == []
     mock_warn.assert_called_once()
-
-
-def test_dream_cq_image_normalization_regex() -> None:
-    """与 dream 捕获路径一致：只折叠 [CQ:image,...] 段，不误伤其它文本。"""
-    pat = r"\[CQ:image,[^\]]*\]"
-    s = "hello[CQ:image,file=https://x/y?q=1]]tail"
-    assert re.sub(pat, "[CQ:image]", s) == "hello[CQ:image]]tail"
-    assert re.sub(pat, "[CQ:image]", "plain .image,foo]") == "plain .image,foo]"
 
 
 def test_build_review_providers_explicit_order(

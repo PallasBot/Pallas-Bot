@@ -203,7 +203,6 @@ services:
     environment:
       TZ: Asia/Shanghai
       ENVIRONMENT: prod
-      APP_MODULE: bot:app
       MAX_WORKERS: 1
       UV_DEFAULT_INDEX: ${UV_DEFAULT_INDEX:-https://pypi.org/simple}
       PORT: ${BOT_LISTEN_PORT:-8088}
@@ -413,7 +412,7 @@ docker compose --env-file ./pallas-bot/config/compose.env --profile mongo up -d
 :::
 
 ::: details 多进程分片
-官方根目录 Compose 面向单进程。分片可使用源码脚本（见 [分片部署](/maintainer/deploy/sharded)），也可将下面示例另存为 `docker-compose.shard.yml`（hub + 2 worker；按需复制 worker 段并改端口 / `PALLAS_SHARD_ID`）。协议端反向 WS 须连 **worker** 端口（8090+），不是 hub 8088。`pallas.toml` 的 `[env]` 可设 `REDIS_URL=redis://redis:6379/0`，或依赖下方环境变量。
+官方根目录 Compose 面向单进程。镜像默认执行 `nb run`（默认入口文件 `bot.py`）；`APP_MODULE` 不由该命令消费。分片可使用源码脚本（见 [分片部署](/maintainer/deploy/sharded)），也可将下面示例另存为 `docker-compose.shard.yml`（hub + 2 worker；按需复制 worker 段并改端口 / `PALLAS_SHARD_ID`）。示例通过 `command` 覆盖镜像默认命令，直接运行包模块入口。协议端反向 WS 须连 **worker** 端口（8090+），不是 hub 8088。`pallas.toml` 的 `[env]` 可设 `REDIS_URL=redis://redis:6379/0`，或依赖下方环境变量。
 
 ```yaml
 name: pallas-bot-shard
@@ -447,11 +446,11 @@ services:
   pallas-hub:
     <<: *pallas-common
     container_name: pallas-hub
+    command: ["python", "-m", "pallas.core.platform.hub_process"]
     ports:
       - "8088:8088"
     environment:
       <<: *pallas-env
-      APP_MODULE: bot_hub:app
       PALLAS_BOT_ROLE: hub
       PORT: "8088"
       PALLAS_SHARD_WORKER_BASE_PORT: "8090"
@@ -460,11 +459,11 @@ services:
   pallas-worker-0:
     <<: *pallas-common
     container_name: pallas-worker-0
+    command: ["python", "-m", "pallas.core.platform.worker_process"]
     ports:
       - "8090:8090"
     environment:
       <<: *pallas-env
-      APP_MODULE: bot_worker:app
       PALLAS_BOT_ROLE: worker
       PALLAS_SHARD_ID: "0"
       PORT: "8090"
@@ -472,11 +471,11 @@ services:
   pallas-worker-1:
     <<: *pallas-common
     container_name: pallas-worker-1
+    command: ["python", "-m", "pallas.core.platform.worker_process"]
     ports:
       - "8091:8091"
     environment:
       <<: *pallas-env
-      APP_MODULE: bot_worker:app
       PALLAS_BOT_ROLE: worker
       PALLAS_SHARD_ID: "1"
       PORT: "8091"

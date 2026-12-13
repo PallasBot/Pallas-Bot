@@ -1,4 +1,4 @@
-"""Bot 启动链：供 bot.py / bot_hub.py / bot_worker.py 调用。"""
+"""Bot 启动链：供 unified、shard hub 与 worker 进程模块调用。"""
 
 from __future__ import annotations
 

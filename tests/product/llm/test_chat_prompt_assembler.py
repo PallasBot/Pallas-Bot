@@ -219,3 +219,11 @@ def test_chat_prompt_complete_band_keeps_light_tone() -> None:
     assert "语气别收干" in prompt
     assert "别写成书面语或客服腔" in prompt
     assert "先发即时反应" not in prompt
+
+
+def test_current_time_prompt_block_identifies_shanghai_time() -> None:
+    block = ChatPromptAssembler.current_time_block("2026-08-26 12:34:56")
+
+    assert "Asia/Shanghai" in block
+    assert "2026-08-26 12:34:56" in block
+    assert "本轮" in block

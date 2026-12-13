@@ -10,7 +10,27 @@ from pathlib import Path
 
 from pallas.console.cli.process_util import is_windows, stop_pid
 
-_SCRIPT_RE = re.compile(r"bot_(hub|worker)\.py")
+_PROCESS_MODULES = {
+    "bot_hub.py": "pallas.core.platform.hub_process",
+    "bot_worker.py": "pallas.core.platform.worker_process",
+}
+
+
+def _is_python_process_for_role(argv: list[str], script_name: str) -> bool:
+    module_name = _PROCESS_MODULES.get(script_name)
+    if module_name is None:
+        return False
+    for index, argument in enumerate(argv):
+        if index == 0:
+            continue
+        interpreter = argv[index - 1].replace("\\", "/").rsplit("/", 1)[-1].lower()
+        if not interpreter.startswith("python"):
+            continue
+        if argument.replace("\\", "/").rsplit("/", 1)[-1] == script_name:
+            return True
+        if argument == "-m" and index + 1 < len(argv) and argv[index + 1] == module_name:
+            return True
+    return False
 
 
 def repo_python_script_pids(repo_root: Path, script_name: str) -> list[int]:
@@ -40,10 +60,8 @@ def _repo_python_script_pids_proc(repo_root: Path, script_name: str) -> list[int
             raw = (entry / "cmdline").read_bytes()
         except OSError:
             continue
-        cmdline = raw.replace(b"\0", b" ").decode("utf-8", errors="replace")
-        if script_name not in cmdline or "python" not in cmdline.lower():
-            continue
-        if not _SCRIPT_RE.search(cmdline):
+        argv = [part.decode("utf-8", errors="replace") for part in raw.split(b"\0") if part]
+        if not _is_python_process_for_role(argv, script_name):
             continue
         out.append(pid)
     out.sort()
@@ -56,19 +74,13 @@ def _repo_python_script_pids_psutil(repo_root: Path, script_name: str) -> list[i
     except ImportError:
         return []
     out: list[int] = []
-    for proc in psutil.process_iter(["pid", "cwd", "cmdline", "name"]):
+    for proc in psutil.process_iter(["pid", "cwd", "cmdline"]):
         try:
             cwd = proc.info.get("cwd")
             if not cwd or Path(cwd).resolve() != repo_root:
                 continue
-            cmdline_list = proc.info.get("cmdline") or []
-            cmdline = " ".join(str(x) for x in cmdline_list)
-            name = (proc.info.get("name") or "").lower()
-            if script_name not in cmdline:
-                continue
-            if "python" not in cmdline.lower() and "python" not in name:
-                continue
-            if not _SCRIPT_RE.search(cmdline):
+            cmdline = [str(x) for x in (proc.info.get("cmdline") or [])]
+            if not _is_python_process_for_role(cmdline, script_name):
                 continue
             out.append(int(proc.info["pid"]))
         except (psutil.Error, OSError, TypeError, ValueError):
