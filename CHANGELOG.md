@@ -4,6 +4,7 @@
 
 ### Added
 
+- 官方社区索引的签名 tag 版本快照可更新商店展示版本；仅覆盖匹配仓库的 `index_version`，不改变安装 ref 或 Git 更新判定
 - 社区插件商店支持安装和更新 `src/` 布局的插件；作者工具接入 `pallas plugin community author`，可生成命令声明、自检并追加本地收录索引。
 - 控制台支持创建一次性本地提醒，到期后可查询，不主动发消息。任务按 Bot 和群筛选，取消时须同时提供 Bot、群和用户；旧版控制台需同步更新才能取消。
 - `web.search` 支持可选 Keenable 后端；保留 `WEB_SEARCH_API_URL` + `TAVILY_API_KEY` 兼容配置，按配置顺序回退。

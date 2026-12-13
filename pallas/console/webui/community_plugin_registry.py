@@ -7,7 +7,10 @@ from typing import Any
 
 from pallas.console.cli.bot_process import bot_lifecycle_available
 from pallas.console.webui.community_plugin_assets import resolve_community_plugin_cover, resolve_community_plugin_icon
-from pallas.console.webui.community_plugin_index import load_community_plugin_index_safe
+from pallas.console.webui.community_plugin_index import (
+    is_official_community_index,
+    load_community_plugin_index_safe,
+)
 from pallas.console.webui.community_plugin_install import (
     COMMUNITY_PLUGINS_DIR,
     PLUGIN_ID_RE,
@@ -15,6 +18,11 @@ from pallas.console.webui.community_plugin_install import (
     extra_plugin_dirs_ready,
     local_plugin_installed,
     webui_community_install_enabled,
+)
+from pallas.console.webui.community_plugin_releases import (
+    apply_latest_release_versions,
+    load_cached_latest_releases,
+    schedule_latest_releases_refresh,
 )
 from pallas.console.webui.plugin_registry import loaded_extra_plugin_ids
 
@@ -141,7 +149,12 @@ async def build_community_plugin_store(*, force_refresh: bool = False) -> dict[s
     else:
         index = await load_community_plugin_index_safe()
     update_snapshot = load_snapshot()
-    rows = [build_community_plugin_row(entry, update_snapshot=update_snapshot) for entry in index.get("plugins") or []]
+    plugins = index.get("plugins") or []
+    if is_official_community_index(index):
+        latest_releases = load_cached_latest_releases()
+        schedule_latest_releases_refresh(force=force_refresh)
+        plugins = apply_latest_release_versions(plugins, latest_releases)
+    rows = [build_community_plugin_row(entry, update_snapshot=update_snapshot) for entry in plugins]
     rows = apply_asset_snapshot_to_rows("community", rows)
     return {
         "source": index.get("source"),

@@ -37,6 +37,8 @@ extra_plugin_dirs = ["local/plugins"]
 - **README**：仓库根目录 `README.md`
 - **更新日志**：优先 `CHANGELOG.md`；没有则按 git 提交标题兜底
 
+`index_version` 是展示版本：默认取索引条目的 `version`；官方默认索引有通过校验的版本快照时，只有插件 ID 和 GitHub 仓库身份都匹配才显示快照版本。快照依据经 GitHub 验证的签名 tag 和静态版本声明生成；刷新失败时沿用此前同来源的有效快照，没有可用快照或仓库不匹配时保留索引版本，私有索引不会融合官方快照。它不会改变安装仓库、`ref` 或 Git 更新判定，也不保证安装目录中的代码对应此 tag；`installed_version` 来自本地插件声明，`latest_ref` 仍是 Git commit。
+
 官方与社区卡片详情形态相同（示意：官方插件 MAA）：
 
 ![插件商店 · 卡片详情（README）](/assets/plugin-store-detail.png)
@@ -53,7 +55,7 @@ extra_plugin_dirs = ["local/plugins"]
 向 [**community-plugin-index**](https://github.com/PallasBot/community-plugin-index) 提 PR，在 `index.json` 追加条目。  
 索引只存元数据，不托管源码。未收录仍可用 **从 Git 安装** 或手工目录。
 
-已收录插件发版后，改索引里同 `id` 条目的 `version`（不要重复追加），步骤见 [写社区插件并上架 · 发版后同步索引](community-plugin-author.md#步骤-6发版后同步索引)。
+官方索引仓启用版本快照后，符合签名与元数据校验的已收录插件版本可自动发现，无须为版本展示单独维护索引 PR；快照不可用或校验不通过时，仍可按 [作者指南](community-plugin-author.md#步骤-6发版后同步索引) 手工更新条目的 `version`。
 
 ## 成功信号
 

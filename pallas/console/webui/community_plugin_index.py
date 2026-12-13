@@ -10,6 +10,7 @@ import httpx
 from nonebot import logger
 
 from pallas.core.foundation.config.repo_settings import repo_env_raw_value
+from pallas.core.foundation.fs_lock import atomic_write_text
 from pallas.core.foundation.paths import PROJECT_ROOT
 
 INDEX_FETCH_TIMEOUT_S = 15.0
@@ -19,6 +20,7 @@ LOCAL_INDEX_REL = "data/pallas_config/community_plugin_index.json"
 DEFAULT_COMMUNITY_PLUGIN_INDEX_URL = (
     "https://raw.githubusercontent.com/PallasBot/community-plugin-index/main/index.json"
 )
+OFFICIAL_INDEX_CACHE_SOURCE = "official_default"
 
 
 class CommunityIndexError(Exception):
@@ -32,6 +34,14 @@ def community_plugin_index_url() -> str | None:
     if raw:
         return raw
     return DEFAULT_COMMUNITY_PLUGIN_INDEX_URL
+
+
+def is_official_community_index(index: object) -> bool:
+    return (
+        community_plugin_index_url() == DEFAULT_COMMUNITY_PLUGIN_INDEX_URL
+        and isinstance(index, dict)
+        and index.get("origin_source") == OFFICIAL_INDEX_CACHE_SOURCE
+    )
 
 
 def normalize_index_entry(raw: object) -> dict[str, Any] | None:
@@ -101,7 +111,7 @@ def parse_index_document(raw: object) -> tuple[dict[str, Any], list[dict[str, An
     return meta, plugins
 
 
-def load_index_from_path(path: object) -> tuple[str, dict[str, Any], list[dict[str, Any]]]:
+def _load_index_from_path(path: object) -> tuple[str, dict[str, Any], list[dict[str, Any]], str | None]:
     file_path = PROJECT_ROOT / str(path)
     if not file_path.is_file():
         msg = f"索引文件不存在：{file_path.relative_to(PROJECT_ROOT)}"
@@ -112,15 +122,33 @@ def load_index_from_path(path: object) -> tuple[str, dict[str, Any], list[dict[s
         msg = f"读取索引失败：{e}"
         raise CommunityIndexError(msg) from e
     meta, plugins = parse_index_document(raw)
-    return f"file:{file_path.relative_to(PROJECT_ROOT).as_posix()}", meta, plugins
+    cache_source = None
+    if file_path == PROJECT_ROOT / LOCAL_INDEX_REL and isinstance(raw, dict):
+        if raw.get("_cache_source") == OFFICIAL_INDEX_CACHE_SOURCE:
+            cache_source = OFFICIAL_INDEX_CACHE_SOURCE
+    return f"file:{file_path.relative_to(PROJECT_ROOT).as_posix()}", meta, plugins, cache_source
+
+
+def load_index_from_path(path: object) -> tuple[str, dict[str, Any], list[dict[str, Any]]]:
+    source, meta, plugins, _cache_source = _load_index_from_path(path)
+    return source, meta, plugins
 
 
 async def fetch_index_from_url(url: str) -> tuple[str, dict[str, Any], list[dict[str, Any]]]:
+    follow_redirects = url != DEFAULT_COMMUNITY_PLUGIN_INDEX_URL
     try:
-        async with httpx.AsyncClient(timeout=INDEX_FETCH_TIMEOUT_S, follow_redirects=True) as client:
+        async with httpx.AsyncClient(timeout=INDEX_FETCH_TIMEOUT_S, follow_redirects=follow_redirects) as client:
             resp = await client.get(url)
+            if not follow_redirects and 300 <= resp.status_code < 400:
+                msg = "官方社区索引不接受重定向"
+                raise CommunityIndexError(msg)
+            if not follow_redirects and str(resp.url) != url:
+                msg = "官方社区索引请求最终地址不匹配"
+                raise CommunityIndexError(msg)
             resp.raise_for_status()
             raw = resp.json()
+    except CommunityIndexError:
+        raise
     except httpx.HTTPError as e:
         msg = f"拉取社区索引失败：{e}"
         raise CommunityIndexError(msg) from e
@@ -131,7 +159,12 @@ async def fetch_index_from_url(url: str) -> tuple[str, dict[str, Any], list[dict
     return f"url:{url}", meta, plugins
 
 
-def cache_community_plugin_index(meta: dict[str, Any], plugins: list[dict[str, Any]]) -> None:
+def cache_community_plugin_index(
+    meta: dict[str, Any],
+    plugins: list[dict[str, Any]],
+    *,
+    source: str | None = None,
+) -> None:
     path = PROJECT_ROOT / LOCAL_INDEX_REL
     payload_plugins: list[dict[str, Any]] = []
     for plugin in plugins:
@@ -140,17 +173,12 @@ def cache_community_plugin_index(meta: dict[str, Any], plugins: list[dict[str, A
         cached["repository"] = cached.pop("repository_url", "")
         payload_plugins.append(cached)
     payload = {**meta, "plugins": payload_plugins}
-    temp_path = path.with_name(f".{path.name}.tmp")
+    if source == f"url:{DEFAULT_COMMUNITY_PLUGIN_INDEX_URL}":
+        payload["_cache_source"] = OFFICIAL_INDEX_CACHE_SOURCE
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temp_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        temp_path.replace(path)
+        atomic_write_text(path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
     except OSError as e:
         logger.warning("社区插件索引缓存写入失败：{}", e)
-        try:
-            temp_path.unlink(missing_ok=True)
-        except OSError:
-            pass
 
 
 async def refresh_community_plugin_index() -> dict[str, Any]:
@@ -158,8 +186,9 @@ async def refresh_community_plugin_index() -> dict[str, Any]:
     url = community_plugin_index_url()
     if url:
         source, meta, plugins = await fetch_index_from_url(url)
-        cache_community_plugin_index(meta, plugins)
-        return {"source": source, "meta": meta, "plugins": plugins}
+        cache_community_plugin_index(meta, plugins, source=source)
+        origin_source = OFFICIAL_INDEX_CACHE_SOURCE if source == f"url:{DEFAULT_COMMUNITY_PLUGIN_INDEX_URL}" else None
+        return {"source": source, "origin_source": origin_source, "meta": meta, "plugins": plugins}
 
     msg = "社区插件索引未配置远程地址"
     raise CommunityIndexError(msg)
@@ -176,19 +205,19 @@ async def load_community_plugin_index(*, force_refresh: bool = False) -> dict[st
     """返回 { source, meta, plugins }。本地快照优先，后台刷新远程索引。"""
     local_path = PROJECT_ROOT / LOCAL_INDEX_REL
     if local_path.is_file() and not force_refresh:
-        source, meta, plugins = load_index_from_path(local_path)
+        source, meta, plugins, cache_source = _load_index_from_path(local_path)
         asyncio.create_task(refresh_community_plugin_index_in_background())
-        return {"source": source, "meta": meta, "plugins": plugins}
+        return {"source": source, "origin_source": cache_source, "meta": meta, "plugins": plugins}
 
     try:
         return await refresh_community_plugin_index()
     except CommunityIndexError as e:
         logger.warning("社区插件索引远程拉取失败，回退本地：{}", e.detail)
     if local_path.is_file():
-        source, meta, plugins = load_index_from_path(local_path)
-        return {"source": source, "meta": meta, "plugins": plugins}
+        source, meta, plugins, cache_source = _load_index_from_path(local_path)
+        return {"source": source, "origin_source": cache_source, "meta": meta, "plugins": plugins}
     source, meta, plugins = load_index_from_path(DEFAULT_INDEX_REL)
-    return {"source": source, "meta": meta, "plugins": plugins}
+    return {"source": source, "origin_source": None, "meta": meta, "plugins": plugins}
 
 
 async def load_community_plugin_index_safe(*, force_refresh: bool = False) -> dict[str, Any]:
@@ -196,4 +225,4 @@ async def load_community_plugin_index_safe(*, force_refresh: bool = False) -> di
         return await load_community_plugin_index(force_refresh=force_refresh)
     except CommunityIndexError as e:
         logger.warning("社区插件索引：{}", e.detail)
-        return {"source": "error", "meta": {}, "plugins": [], "error": e.detail}
+        return {"source": "error", "origin_source": None, "meta": {}, "plugins": [], "error": e.detail}
