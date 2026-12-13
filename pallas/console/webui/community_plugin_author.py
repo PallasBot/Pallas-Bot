@@ -8,10 +8,14 @@ import re
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
-from pallas.console.webui.community_plugin_assets import infer_community_plugin_icon, parse_git_host_repo
+from packaging.version import InvalidVersion, Version
+
+from pallas.console.webui.community_plugin_assets import infer_community_plugin_icon, parse_git_host_repo, raw_file_url
 from pallas.console.webui.community_plugin_index import normalize_index_entry
-from pallas.console.webui.community_plugin_install import PLUGIN_ID_RE
+from pallas.console.webui.community_plugin_install import PLUGIN_ID_RE, find_plugin_package
+from pallas.console.webui.plugin_catalog.version import local_plugin_declared_version, pyproject_version
 from pallas.core.commands.metadata_stub import parse_plugin_metadata_extra_stub
+from pallas.core.foundation.fs_lock import atomic_write_text
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -23,7 +27,7 @@ ICON_ASSET_PATHS = (
     "assets/avatar.png",
     "assets/avatar.jpg",
 )
-INDEX_VERSION_RE = re.compile(r"^v?\d+\.\d+\.\d+([.-].+)?$")
+INDEX_VERSION_RE = re.compile(r"v?[0-9]+\.[0-9]+\.[0-9]+(?:[.-][a-zA-Z0-9-]+)*")
 
 # ---- import 规则（L1 社区插件） ----
 FORBIDDEN_PREFIXES_L1 = (
@@ -79,14 +83,18 @@ def read_plugin_metadata_from_init(init_path: Path) -> dict[str, str]:
     text = init_path.read_text(encoding="utf-8")
     out: dict[str, str] = {}
 
-    pid_match = re.search(r'^\s*PLUGIN_ID\s*=\s*["\']([^"\']+)["\']', text, flags=re.MULTILINE)
-    if pid_match:
-        out["plugin_id"] = pid_match.group(1).strip()
-
     try:
         tree = ast.parse(text)
     except SyntaxError:
         return out
+
+    for node in tree.body:
+        if not isinstance(node, (ast.Assign, ast.AnnAssign)):
+            continue
+        targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+        if any(isinstance(t, ast.Name) and t.id == "PLUGIN_ID" for t in targets):
+            if isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
+                out["plugin_id"] = node.value.value.strip()
 
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
@@ -207,6 +215,22 @@ def parse_plugin_metadata_contract(init_path: Path) -> dict[str, Any]:
     return contract
 
 
+def author_package(root: Path) -> Path:
+    package = find_plugin_package(root) if root.is_dir() else None
+    if package is None:
+        raise ValueError(f"未找到唯一插件包：{root}，请检查 __init__.py 与 pyproject.toml 中的插件声明")
+    return package
+
+
+def author_icon_path(root: Path, package: Path) -> str | None:
+    for base in (root, package):
+        for rel in ICON_ASSET_PATHS:
+            path = base / rel
+            if path.is_file():
+                return path.relative_to(root).as_posix()
+    return None
+
+
 def validate_community_plugin_dir(plugin_dir: Path) -> tuple[list[str], list[str]]:
     """返回 (errors, warnings)。"""
     errors: list[str] = []
@@ -215,11 +239,14 @@ def validate_community_plugin_dir(plugin_dir: Path) -> tuple[list[str], list[str
         errors.append(f"目录不存在：{plugin_dir}")
         return errors, warnings
 
-    init_path = plugin_dir / "__init__.py"
-    if not init_path.is_file():
-        errors.append("缺少 __init__.py")
+    root = plugin_dir
+    try:
+        plugin_dir = author_package(root)
+    except ValueError as exc:
+        errors.append(str(exc))
         return errors, warnings
 
+    init_path = plugin_dir / "__init__.py"
     text = init_path.read_text(encoding="utf-8")
     if "__plugin_meta__" not in text and "PluginMetadata" not in text:
         warnings.append("未找到 __plugin_meta__ / PluginMetadata，NoneBot 可能无法识别插件元数据")
@@ -238,17 +265,17 @@ def validate_community_plugin_dir(plugin_dir: Path) -> tuple[list[str], list[str
             f"安装到 local/plugins/ 时目录须为 {plugin_id}/",
         )
 
-    if not any((plugin_dir / rel).is_file() for rel in ICON_ASSET_PATHS):
+    if not author_icon_path(root, plugin_dir):
         warnings.append(
             "未找到 assets/icon.png 等图标文件；索引可省略 icon，Bot 会尝试推断 GitHub/Gitee raw URL",
         )
 
     readme_names = ("README.md", "readme.md", "Readme.md")
-    if not any((plugin_dir / name).is_file() for name in readme_names):
+    if not any((root / name).is_file() for name in readme_names):
         warnings.append("建议提供 README.md，便于商店详情页展示")
 
     changelog_names = ("CHANGELOG.md", "changelog.md", "CHANGELOG.MD")
-    if not any((plugin_dir / name).is_file() for name in changelog_names):
+    if not any((root / name).is_file() for name in changelog_names):
         warnings.append(
             "建议提供 CHANGELOG.md（Keep a Changelog 格式），商店「更新日志」分栏会优先展示；"
             "缺失时仅能按 git 提交历史兜底",
@@ -277,11 +304,11 @@ def validate_community_plugin_dir_profile(
             "limits": [],
         },
     }
-    init_path = plugin_dir / "__init__.py"
-    if not init_path.is_file():
+    package = find_plugin_package(plugin_dir) if plugin_dir.is_dir() else None
+    if package is None:
         return errors, warnings, profile_data
 
-    contract = parse_plugin_metadata_contract(init_path)
+    contract = parse_plugin_metadata_contract(package / "__init__.py")
     usage = str(contract.get("usage") or "").strip()
     description = str(contract.get("description") or "").strip()
     command_permissions = list(contract.get("command_permissions") or [])
@@ -363,6 +390,7 @@ def build_index_entry(
     author: str = "",
     tags: list[str] | None = None,
     min_pallas_version: str = "4.0.0",
+    version: str | None = None,
     icon: str | None = None,
     homepage: str | None = None,
 ) -> dict[str, Any]:
@@ -378,7 +406,10 @@ def build_index_entry(
         "tags": [str(t).strip() for t in (tags or []) if str(t).strip()],
         "min_pallas_version": (min_pallas_version or "").strip() or "4.0.0",
     }
-    resolved_icon = (icon or "").strip() or infer_community_plugin_icon(repo, entry["ref"])
+    if version is not None:
+        entry["version"] = version.strip().removeprefix("v")
+    validate_entry_versions(entry, pid)
+    resolved_icon = infer_community_plugin_icon(repo, entry["ref"]) if icon is None else icon.strip()
     if resolved_icon:
         entry["icon"] = resolved_icon
     if homepage and str(homepage).strip():
@@ -393,10 +424,17 @@ def build_index_entry_from_dir(
     ref: str = "main",
     author: str = "",
     tags: list[str] | None = None,
+    version: str | None = None,
+    min_pallas_version: str = "4.0.0",
 ) -> dict[str, Any]:
-    init_path = plugin_dir / "__init__.py"
-    meta = read_plugin_metadata_from_init(init_path) if init_path.is_file() else {}
-    plugin_id = meta.get("plugin_id") or plugin_dir.name
+    package = author_package(plugin_dir)
+    meta = read_plugin_metadata_from_init(package / "__init__.py")
+    plugin_id = meta.get("plugin_id") or package.name
+    declared = pyproject_version(plugin_dir) or local_plugin_declared_version(package)
+    if version and declared and version.removeprefix("v") != declared.removeprefix("v"):
+        raise ValueError(f"--version 与插件声明不一致：{version} / {declared}")
+    repo = parse_git_host_repo(repository)
+    icon = author_icon_path(plugin_dir, package)
     return build_index_entry(
         plugin_id=plugin_id,
         name=meta.get("name") or plugin_id,
@@ -406,6 +444,9 @@ def build_index_entry_from_dir(
         author=author,
         tags=tags,
         homepage=meta.get("homepage"),
+        icon=raw_file_url(*repo, ref, icon) if repo and icon else "",
+        version=version if version is not None else declared,
+        min_pallas_version=min_pallas_version,
     )
 
 
@@ -413,8 +454,25 @@ def format_index_entry_json(entry: dict[str, Any], *, indent: int = 2) -> str:
     return json.dumps(entry, ensure_ascii=False, indent=indent) + "\n"
 
 
-def validate_index_file(path: Path) -> tuple[dict[str, Any], list[dict[str, Any]], list[str]]:
-    raw = json.loads(path.read_text(encoding="utf-8"))
+def validate_entry_versions(entry: dict[str, Any], location: str) -> None:
+    version = entry.get("version")
+    if version is not None:
+        if not isinstance(version, str) or not INDEX_VERSION_RE.fullmatch(version):
+            raise ValueError(f"{location}.version 非法（如 0.1.0）：{version!r}")
+        ref = str(entry.get("ref") or "").strip()
+        if INDEX_VERSION_RE.fullmatch(ref) and ref.removeprefix("v") != version.removeprefix("v"):
+            raise ValueError(f"{location}.ref 与 version 不一致：{ref} / {version}")
+    minimum = entry.get("min_pallas_version")
+    if minimum is not None:
+        if not isinstance(minimum, str):
+            raise ValueError(f"{location}.min_pallas_version 须为版本字符串")
+        try:
+            Version(minimum)
+        except InvalidVersion as exc:
+            raise ValueError(f"{location}.min_pallas_version 非法：{minimum!r}") from exc
+
+
+def validate_index_document(raw: object) -> tuple[dict[str, Any], list[dict[str, Any]], list[str]]:
     if not isinstance(raw, dict):
         raise ValueError("根对象须为 JSON 对象")
     if type(raw.get("version")) is not int or raw["version"] != 1:
@@ -442,9 +500,7 @@ def validate_index_file(path: Path) -> tuple[dict[str, Any], list[dict[str, Any]
         ref = item.get("ref")
         if ref is not None and not str(ref).strip():
             raise ValueError(f"{location}.ref 不能为空字符串")
-        version = item.get("version")
-        if version is not None and not INDEX_VERSION_RE.fullmatch(str(version).strip()):
-            raise ValueError(f"{location}.version 非法（应为语义化版本，如 0.1.0）：{version!r}")
+        validate_entry_versions(item, location)
         normalized = normalize_index_entry(item)
         if normalized is None:
             raise ValueError(f"{location} 无法归一化")
@@ -459,6 +515,19 @@ def validate_index_file(path: Path) -> tuple[dict[str, Any], list[dict[str, Any]
                 f"{pid}: 未设置 icon，将自动推断 {ICON_ASSET_PATHS[0]}（请确保仓库中存在该文件）",
             )
     return meta, plugins, issues
+
+
+def validate_index_file(path: Path) -> tuple[dict[str, Any], list[dict[str, Any]], list[str]]:
+    return validate_index_document(json.loads(path.read_text(encoding="utf-8")))
+
+
+def append_index_entry(path: Path, entry: dict[str, Any]) -> None:
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    validate_index_document(raw)
+    raw["plugins"].append(entry)
+    raw["updated_at"] = today_index_updated_at()
+    validate_index_document(raw)
+    atomic_write_text(path, json.dumps(raw, ensure_ascii=False, indent=2) + "\n")
 
 
 def today_index_updated_at() -> str:

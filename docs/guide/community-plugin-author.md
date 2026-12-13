@@ -11,7 +11,7 @@
 | 阶段 | 产出 |
 | --- | --- |
 | 开发 | 符合 NoneBot 包结构的独立仓库 |
-| 自检 | `community_plugin_author.py check` 通过（可选 L2 画像） |
+| 自检 | 可用 `metadata` 生成命令声明，再运行 `check`（可选 L2 画像） |
 | 收录 | 向 [community-plugin-index](https://github.com/PallasBot/community-plugin-index) 追加 `index.json` 条目并提 PR |
 
 ## 三种接入方式（落点相同）
@@ -26,7 +26,9 @@
 
 ## 步骤 1：整理插件目录
 
-最小结构（与 NoneBot 一致）：
+安装器和作者工具都可以从仓库根目录识别根包、直接子包或 `src/<包名>/`。优先使用 `pyproject.toml` 中的 NoneBot 插件声明；有多个候选时请明确指定唯一插件。安装器会把选中的包内容移至 `local/plugins/<id>/`，因此包内请使用相对导入，并避免包内文件与仓库根目录重名。
+
+最小结构：
 
 ```text
 my_plugin/
@@ -112,6 +114,28 @@ my_plugin/
 
 在 **Pallas-Bot 仓库根目录**执行。
 
+### 一份清单生成权限、帮助与入站路由
+
+新接入的插件可以准备 `commands.json`，每条命令写一次 ID、名称、权限、场景，以及 `exact`（完整命令）或 `prefix`（命令前缀）之一：
+
+```json
+[
+  {"id":"my_plugin.show","label":"查看状态","permission":"everyone","scene":"私聊","exact":"牛牛状态查询"},
+  {"id":"my_plugin.set","label":"修改状态","permission":"staff","scene":"群内","prefix":"牛牛设置状态","usage":"牛牛设置状态 <值>"}
+]
+```
+
+`permission` 见[权限等级](/common/cmd_perm)，不能省略。`scene` 可填 `群内`、`私聊` 或 `群内或私聊`。`usage` 是帮助中展示的触发方式，`description` 是简短说明，默认分别取触发词和名称。
+
+```bash
+uv run python tools/community_plugin_author.py metadata commands.json
+uv run python tools/community_plugin_author.py metadata commands.json --apply ./my_plugin
+```
+
+第一条只预览。第二条静态修改 `__init__.py` 中直接赋值的 `__plugin_meta__ = PluginMetadata(...)`，生成 `command_permissions`、`menu_data` 及 `exact_plaintexts` / `command_prefixes`，缺少 `usage` 时一并补齐。已有同类声明、动态 `extra` 或展开项时不会覆盖，请根据预览手工合并。工具不会导入或执行插件。
+
+**声明不等于鉴权。** 必须让实际 matcher 使用相同 ID 调用 `permission_for_command` 或接入命令 SDK，并在处理器中限制群聊/私聊和实际匹配条件。入站路由用于预筛，菜单或 matcher 也可能贡献前缀。任意邀请文本、正则、被动监听等不自动推断。
+
 ### 校验插件目录
 
 ```bash
@@ -128,9 +152,14 @@ uv run python tools/community_plugin_author.py check path/to/my_plugin --profile
 ```bash
 uv run python tools/community_plugin_author.py index-entry ./my_plugin \
   --repository https://github.com/you/my_plugin.git \
+  --ref v0.1.0 --min-pallas-version 4.0.0 \
   --author your_github_id \
   --tags "工具,示例"
 ```
+
+默认只输出单条 JSON。**首次收录**时，在上述命令后加 `--add-to ../community-plugin-index/index.json`，即可运行 L1 自检、校验目标索引、追加条目并更新 `updated_at`。不会覆盖同名 ID，不会提交、推送或自动创建 PR。请确认目标是从索引仓最新 `main` 检出的工作副本，再检查差异。
+
+版本优先读取仓库 `[project].version`，其次是插件的 `extra["version"]` 字面量，也可指定 `--version`。显式版本与本地声明或版本号形式的 `--ref` 不一致时会报错。未指定 `--ref` 时仍跟踪 `main`；展示版本不会自动固定安装代码，工具也不联网验证 tag 是否存在。
 
 无本地目录时也可只按仓库生成：
 
@@ -142,7 +171,7 @@ uv run python tools/community_plugin_author.py index-entry \
   --description "简介"
 ```
 
-把 stdout 里的 JSON 追加到 community-plugin-index 的 `index.json`。
+无本地目录时只能生成草稿。未使用 `--add-to` 时，请把 stdout 中的 JSON 手动追加到 community-plugin-index 的 `index.json`。
 
 ### README 插件列表（索引仓 CI 自动）
 
@@ -171,7 +200,7 @@ uv run python tools/community_plugin_author.py validate-index /path/to/index.jso
 
 - [ ] 开源仓库，HTTPS clone 可访问（GitHub / Gitee / GitLab / Codeberg）
 - [ ] 插件 ID 全局唯一，符合命名规范
-- [ ] 仓库根即为 NoneBot 插件包（含 `__init__.py`），或 README 说明 clone 后路径
+- [ ] 直接用仓库根目录执行 `check`，确认能定位唯一的 NoneBot 插件包
 - [ ] `assets/icon.png` 或索引中提供 `icon`
 - [ ] `description` 一句说清功能；`min_pallas_version` 如实填写
 - [ ] 建议维护 `CHANGELOG.md`（Keep a Changelog），发布打 `vX.Y.Z` tag，条目可填 `version`

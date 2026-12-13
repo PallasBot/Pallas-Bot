@@ -6,6 +6,7 @@ import asyncio
 import json
 import re
 import shutil
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from nonebot import logger
@@ -25,7 +26,6 @@ from pallas.core.shared.utils.git_mirror import (
 
 if TYPE_CHECKING:
     from collections.abc import Callable
-    from pathlib import Path
 
     ProgressReporter = Callable[[int, str], None]
 
@@ -36,7 +36,7 @@ PLUGIN_ID_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 ALLOWED_GIT_HOSTS = ("github.com", "gitlab.com", "gitee.com", "codeberg.org")
 # 子目录插件包布局的安装元数据（放仓库壳外，避免被 git clean 误删）
 _INSTALL_META_DIR = ".pallas-install"
-_NON_PLUGIN_SUBDIRS = frozenset({"tests", "test"})
+_NON_PLUGIN_SUBDIRS = frozenset({"tests", "test", ".git", ".pallas-install"})
 
 
 def _report(on_progress: ProgressReporter | None, percent: int, message: str) -> None:
@@ -202,41 +202,125 @@ def _clear_install_meta(plugin_id: str) -> None:
         pass
 
 
-def _find_subdir_plugin_package(dest: Path) -> Path | None:
-    """仓库根目录无 __init__.py 时，定位子目录插件包（pyproject 声明优先）。"""
+def _directory_path(root: Path, candidate: Path) -> Path | None:
+    try:
+        root_real = root.resolve(strict=True)
+        candidate_real = candidate.resolve(strict=True)
+        candidate_real.relative_to(root_real)
+    except (OSError, RuntimeError, ValueError):
+        return None
+    return candidate_real if candidate_real.is_dir() else None
+
+
+def _plugin_package_path(root: Path, candidate: Path) -> Path | None:
+    """返回仓库内有效插件包的真实路径，拒绝越界包和嵌套 Git 仓库。"""
+    if candidate != root and candidate.is_symlink():
+        return None
+    candidate_real = _directory_path(root, candidate)
+    if candidate_real is None:
+        return None
+    init_path = candidate_real / "__init__.py"
+    if init_path.is_symlink():
+        return None
+    try:
+        root_real = root.resolve(strict=True)
+        init_real = init_path.resolve(strict=True)
+        init_real.relative_to(root_real)
+    except (OSError, RuntimeError, ValueError):
+        return None
+    if not init_real.is_file():
+        return None
+    if ".git" in candidate_real.relative_to(root_real).parts:
+        return None
+    if candidate_real != root_real:
+        git_metadata = candidate_real / ".git"
+        if git_metadata.exists() or git_metadata.is_symlink():
+            return None
+    return candidate_real
+
+
+def find_plugin_package(root: Path) -> Path | None:
+    """定位插件包；先按 pyproject 声明，再对根目录和 src 做唯一候选兜底。"""
     from pallas.core.platform.bot_runtime.pyproject_plugins import parse_nonebot_plugin_config
 
-    modules, _dirs = parse_nonebot_plugin_config(dest / "pyproject.toml")
+    if not root.is_dir():
+        return None
+    root_real = _directory_path(root, root)
+    if root_real is None:
+        return None
+    root_init = root / "__init__.py"
+    if root_init.is_file() or root_init.is_symlink():
+        return root if _plugin_package_path(root, root_init.parent) is not None else None
+
+    modules, plugin_dirs = parse_nonebot_plugin_config(root / "pyproject.toml")
+    search_dirs: list[Path] = []
+    for plugin_dir in plugin_dirs:
+        relative = Path(plugin_dir.replace("\\", "/"))
+        if relative.is_absolute() or ".." in relative.parts:
+            continue
+        resolved = _directory_path(root_real, root_real / relative)
+        if resolved is not None and resolved.is_dir() and resolved not in search_dirs:
+            search_dirs.append(resolved)
+
+    src_dir = _directory_path(root_real, root_real / "src")
+    for directory in (root_real, src_dir):
+        if directory is not None and directory.is_dir() and directory not in search_dirs:
+            search_dirs.append(directory)
+
+    declared: set[Path] = set()
     for mod in modules:
-        top = mod.split(".", 1)[0]
-        candidate = dest / top
-        if candidate.is_dir() and (candidate / "__init__.py").is_file():
-            return candidate
-    candidates = [
-        entry
-        for entry in dest.iterdir()
-        if entry.is_dir() and entry.name not in _NON_PLUGIN_SUBDIRS and (entry / "__init__.py").is_file()
-    ]
-    return candidates[0] if len(candidates) == 1 else None
+        top = mod.strip().split(".", 1)[0]
+        if not top.isidentifier():
+            continue
+        for directory in search_dirs:
+            package = _plugin_package_path(root_real, directory / top)
+            if package is not None:
+                declared.add(package)
+    if len(declared) == 1:
+        return next(iter(declared))
+    if declared:
+        return None
+
+    candidates: set[Path] = set()
+    for directory in search_dirs:
+        try:
+            entries = directory.iterdir()
+            for entry in entries:
+                if entry.name in _NON_PLUGIN_SUBDIRS or (directory == root_real and entry.name == "src"):
+                    continue
+                package = _plugin_package_path(root_real, entry)
+                if package is not None:
+                    candidates.add(package)
+        except OSError:
+            continue
+    return next(iter(candidates)) if len(candidates) == 1 else None
 
 
 def _promote_subdir_plugin(dest: Path, subdir: Path) -> None:
     """把子目录插件包内容提升到仓库根目录，使 local/plugins/<id>/__init__.py 直接存在。"""
-    for item in sorted(subdir.iterdir(), key=lambda p: p.name):
+    try:
+        dest_real = dest.resolve(strict=True)
+        subdir_real = subdir.resolve(strict=True)
+        subdir_real.relative_to(dest_real)
+    except (OSError, RuntimeError, ValueError) as e:
+        raise CommunityPluginInstallError("插件包路径越出仓库目录，拒绝自动适配", status_code=502) from e
+    if subdir_real == dest_real or (subdir_real / ".git").exists() or (subdir_real / ".git").is_symlink():
+        raise CommunityPluginInstallError("插件包路径包含 Git 元数据，拒绝自动适配", status_code=502)
+    for item in sorted(subdir_real.iterdir(), key=lambda p: p.name):
         target = dest / item.name
-        if target.exists():
+        if target.exists() or target.is_symlink():
             raise CommunityPluginInstallError(
-                f"插件包子目录 {subdir.name} 与仓库根目录存在同名文件 {item.name}，无法自动适配",
+                f"插件包子目录 {subdir_real.name} 与仓库根目录存在同名文件 {item.name}，无法自动适配",
                 status_code=502,
             )
         try:
             shutil.move(str(item), str(target))
         except OSError as e:
             raise CommunityPluginInstallError(
-                f"插件包子目录 {subdir.name} 提升失败：{e}",
+                f"插件包子目录 {subdir_real.name} 提升失败：{e}",
                 status_code=502,
             ) from e
-    shutil.rmtree(subdir)
+    shutil.rmtree(subdir_real)
 
 
 async def install_community_plugin(
@@ -257,6 +341,7 @@ async def install_community_plugin(
             status_code=409,
         )
     compatibility_warning = await ensure_community_plugin_compatible(pid)
+    _clear_install_meta(pid)
     dest.parent.mkdir(parents=True, exist_ok=True)
     logger.info(
         "Community plugin [{}] is being installed from repository [{}] at ref [{}]",
@@ -292,28 +377,36 @@ async def install_community_plugin(
             status_code=502,
         )
     _report(on_progress, 80, "校验插件包…")
-    if not (dest / "__init__.py").is_file():
-        subdir = _find_subdir_plugin_package(dest)
-        if subdir is None:
-            shutil.rmtree(dest, ignore_errors=True)
-            raise CommunityPluginInstallError(
-                "clone 完成但目录缺少 __init__.py，不是有效 NoneBot 插件包",
-                status_code=502,
-            )
+    package = find_plugin_package(dest)
+    package_meta: dict[str, str] | None = None
+    if package is None:
+        shutil.rmtree(dest, ignore_errors=True)
+        raise CommunityPluginInstallError(
+            "未找到唯一且安全的插件包，请检查 __init__.py 和 pyproject.toml 声明（不是有效 NoneBot 插件包）",
+            status_code=502,
+        )
+    if package != dest:
+        package_meta = {
+            "layout": "subdir",
+            "subdir": package.relative_to(dest.resolve()).as_posix(),
+            "plugin_id": pid,
+        }
         try:
-            _promote_subdir_plugin(dest, subdir)
+            _promote_subdir_plugin(dest, package)
         except CommunityPluginInstallError:
             shutil.rmtree(dest, ignore_errors=True)
             raise
-        _write_install_meta(pid, {"layout": "subdir", "subdir": subdir.name, "plugin_id": pid})
     _report(on_progress, 85, "安装依赖…")
     installed_deps, still_missing, deps_error = await install_missing_dependencies(dest, on_progress=on_progress)
     if still_missing:
+        _clear_install_meta(pid)
         shutil.rmtree(dest, ignore_errors=True)
         raise CommunityPluginInstallError(
             f"依赖安装失败：{deps_error}。请手动执行：uv pip install {' '.join(still_missing)}",
             status_code=502,
         )
+    if package_meta is not None:
+        _write_install_meta(pid, package_meta)
     _report(on_progress, 92, "依赖安装完成")
     dirs_ready = extra_plugin_dirs_ready()
     msg = f"已安装到 local/plugins/{pid}/。"
@@ -407,23 +500,32 @@ async def update_community_plugin(
     _report(on_progress, 85, "校验插件包…")
     meta = _read_install_meta(pid)
     if meta and meta.get("layout") == "subdir":
-        subdir_name = str(meta.get("subdir") or "")
-        if subdir_name:
-            code, _out, _err = await run_git_command(
-                INSTALL_TIMEOUT_S,
-                "clean",
-                "-fdx",
-                cwd=str(dest),
+        code, clean_out, clean_err = await run_git_command(
+            INSTALL_TIMEOUT_S,
+            "clean",
+            "-fdx",
+            cwd=str(dest),
+        )
+        if code != 0:
+            raise CommunityPluginInstallError(
+                f"更新后清理旧插件包失败：{tail_output(clean_err or clean_out or '无输出')}",
+                status_code=502,
             )
-            if code == 0:
-                subdir = dest / subdir_name
-                if subdir.is_dir() and (subdir / "__init__.py").is_file():
-                    _promote_subdir_plugin(dest, subdir)
-    if not (dest / "__init__.py").is_file():
+    _clear_install_meta(pid)
+    package = find_plugin_package(dest)
+    if package is None:
         raise CommunityPluginInstallError(
-            "更新后目录缺少 __init__.py，不是有效 NoneBot 插件包",
+            "未找到唯一且安全的插件包，请检查 __init__.py 和 pyproject.toml 声明（不是有效 NoneBot 插件包）",
             status_code=502,
         )
+    if package != dest:
+        package_meta = {
+            "layout": "subdir",
+            "subdir": package.relative_to(dest.resolve()).as_posix(),
+            "plugin_id": pid,
+        }
+        _promote_subdir_plugin(dest, package)
+        _write_install_meta(pid, package_meta)
     _report(on_progress, 90, "安装依赖…")
     installed_deps, still_missing, deps_error = await install_missing_dependencies(dest, on_progress=on_progress)
     if still_missing:
