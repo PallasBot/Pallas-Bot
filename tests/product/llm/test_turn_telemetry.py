@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import sys
 import threading
 import time
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -52,6 +54,108 @@ def test_build_event_does_not_accept_arbitrary_payload_fields() -> None:
     assert event["context_assembly_ms"] == 18
     assert event["delivery_latency_ms"] == 30
     assert event["send_queue_wait_ms"] == 11
+
+
+def test_submit_event_keeps_injection_counts_and_omits_unknown_counts() -> None:
+    event = build_turn_event(
+        turn_id="turn-1",
+        stage="submit",
+        decision="accepted",
+        auto_person_facts_injected_count=0,
+        personal_old_topics_injected_count=2,
+        prompt="PRIVATE-PROMPT-SENTINEL",
+        fact="PRIVATE-FACT-SENTINEL",
+    )
+    missing = build_turn_event(
+        turn_id="turn-2",
+        stage="submit",
+        decision="accepted",
+    )
+
+    invalid = [
+        build_turn_event(
+            turn_id=f"turn-{index}",
+            stage="submit",
+            decision="accepted",
+            auto_person_facts_injected_count=value,
+        )
+        for index, value in enumerate((-1, True, "2"), start=3)
+    ]
+
+    assert event["auto_person_facts_injected_count"] == 0
+    assert event["personal_old_topics_injected_count"] == 2
+    assert "auto_person_facts_injected_count" not in missing
+    assert "personal_old_topics_injected_count" not in missing
+    assert all("auto_person_facts_injected_count" not in item for item in invalid)
+    serialized = json.dumps(event)
+    assert "PRIVATE-PROMPT-SENTINEL" not in serialized
+    assert "PRIVATE-FACT-SENTINEL" not in serialized
+
+
+def test_assemble_context_reports_actual_fact_and_old_topic_counts(monkeypatch) -> None:
+    from pallas.product.llm.assembler import context
+    from pallas.product.llm.config import LlmConfig
+    from pallas.product.llm.knowledge.models import KnowledgeInjectionResult
+    from pallas.product.llm.memory.inject import (
+        MemoryInjectionResult,
+        PersonFactsInjectionResult,
+        RelationshipInjectionResult,
+    )
+
+    monkeypatch.setattr(context, "group_reference_query", lambda query, **_kwargs: query)
+    monkeypatch.setattr(
+        context,
+        "enrich_system_with_memory_context",
+        AsyncMock(return_value=MemoryInjectionResult(system_prompt="", trace={"entries": []})),
+    )
+    monkeypatch.setattr(
+        context,
+        "enrich_system_with_knowledge_sources",
+        AsyncMock(return_value=KnowledgeInjectionResult(system_prompt="")),
+    )
+    monkeypatch.setattr(
+        context,
+        "enrich_system_with_relationship_context",
+        AsyncMock(return_value=RelationshipInjectionResult(system_prompt="")),
+    )
+    monkeypatch.setattr(
+        context,
+        "enrich_system_with_person_facts",
+        AsyncMock(
+            return_value=PersonFactsInjectionResult(
+                system_prompt="【当前对话者的稳定偏好】\n- fact one\n- fact two",
+                trace={"hit_count": 2},
+            )
+        ),
+    )
+    monkeypatch.setattr(
+        "pallas.product.llm.memory.mid_term.recall_related_mid_term_summaries",
+        AsyncMock(
+            return_value=[
+                {"bot_id": 1, "group_id": 42, "user_id": 7, "summary": "old topic one"},
+                {"bot_id": 1, "group_id": 42, "user_id": 8, "summary": "other user's topic"},
+                {"bot_id": 1, "group_id": 42, "user_id": 7, "summary": "old topic two"},
+            ]
+        ),
+    )
+    monkeypatch.setattr("pallas.product.llm.knowledge.embedding_client.embedding_capability_trace", lambda _cfg: {})
+    monkeypatch.setattr("pallas.product.llm.knowledge.vector_backend.vector_retrieve_mode", lambda _cfg: "keyword")
+
+    result = asyncio.run(
+        context.assemble_direct_chat_context(
+            bot_id=1,
+            group_id=42,
+            user_id=7,
+            query_text="记得上次聊过什么吗？",
+            cfg=LlmConfig(llm_chat_enabled=True, llm_knowledge_sources_enabled=False),
+        )
+    )
+
+    assert result.auto_person_facts_injected_count == 2
+    assert result.personal_old_topics_injected_count == 2
+    assert "fact one" in result.person_facts
+    assert "old topic one" in result.mid_term
+    assert "other user's topic" not in result.mid_term
 
 
 def test_build_event_accepts_only_cpa_no_output_shapes() -> None:

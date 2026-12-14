@@ -135,7 +135,8 @@ def seed_group_references(monkeypatch, tmp_path, profile, recall):
         AsyncMock(return_value=MemoryInjectionResult(system_prompt="群内约定" if recall else "")),
     )
     monkeypatch.setattr(
-        "pallas.product.llm.assembler.context.recall_mid_term_block", AsyncMock(return_value="旧话题" if recall else "")
+        "pallas.product.llm.assembler.context.recall_mid_term_block",
+        AsyncMock(return_value=("旧话题", 1) if recall else ("", 0)),
     )
 
 
@@ -320,7 +321,7 @@ def test_followup_does_not_search_past_invalid_anchor(event_time, previous):
 @pytest.mark.asyncio
 async def test_private_mid_term_query_unchanged_for_greeting(monkeypatch, tmp_path):
     seed_group_references(monkeypatch, tmp_path, "empty", False)
-    topics = AsyncMock(return_value="旧话题")
+    topics = AsyncMock(return_value=("旧话题", 2))
     monkeypatch.setattr("pallas.product.llm.assembler.context.recall_mid_term_block", topics)
     context = await assemble_direct_chat_context(
         bot_id=1,
@@ -331,6 +332,7 @@ async def test_private_mid_term_query_unchanged_for_greeting(monkeypatch, tmp_pa
     )
     topics.assert_awaited_once_with(bot_id=1, group_id=None, user_id=7, query_text="早")
     assert context.mid_term == "旧话题"
+    assert context.personal_old_topics_injected_count == 2
 
 
 @pytest.mark.asyncio
@@ -574,7 +576,7 @@ async def test_scoped_context_reaches_provider_without_other_group_or_bot_data(
     )
     monkeypatch.setattr(knowledge_registry, "_BUILTIN_SOURCES", [])
     monkeypatch.setattr("pallas.product.llm.memory.inject.retrieve_relationship_profile", AsyncMock(return_value=None))
-    monkeypatch.setattr("pallas.product.llm.assembler.context.recall_mid_term_block", AsyncMock(return_value=""))
+    monkeypatch.setattr("pallas.product.llm.assembler.context.recall_mid_term_block", AsyncMock(return_value=("", 0)))
 
     cfg = LlmConfig(
         llm_chat_enabled=True,

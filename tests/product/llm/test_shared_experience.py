@@ -145,9 +145,10 @@ async def test_private_mid_term_recall_keeps_existing_duplicate_behavior(monkeyp
         ),
     )
 
-    block = await recall_mid_term_block(bot_id=1, group_id=None, user_id=7, query_text="摘要")
+    block, injected_count = await recall_mid_term_block(bot_id=1, group_id=None, user_id=7, query_text="摘要")
 
     assert block.count("私聊中的同一条摘要") == 2
+    assert injected_count == 2
 
 
 @pytest.mark.asyncio

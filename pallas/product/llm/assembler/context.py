@@ -155,7 +155,7 @@ async def assemble_group_experience_context(
     existing_context: Sequence[str],
     explicit_memory_recall: bool,
     max_len: int,
-) -> tuple[str, str]:
+) -> tuple[str, str, int]:
     can_recall_shared = _allow_shared_experiences(query_text, group_timeline)
     selected = (
         _select_group_experiences(
@@ -191,8 +191,8 @@ async def assemble_group_experience_context(
         injected_experiences=[*selected, *selected_global],
     )
     if not can_recall_shared or (selected and not explicit_memory_recall):
-        return memory, ""
-    mid_term = await recall_mid_term_block(
+        return memory, "", 0
+    mid_term, injected_count = await recall_mid_term_block(
         bot_id=bot_id,
         group_id=group_id,
         user_id=user_id,
@@ -205,7 +205,7 @@ async def assemble_group_experience_context(
         ],
         require_group_scope=True,
     )
-    return memory, mid_term
+    return memory, mid_term, injected_count
 
 
 @dataclass(frozen=True)
@@ -221,6 +221,8 @@ class ChatContextBundle:
     knowledge_retrieval_trace: dict[str, Any] = field(default_factory=dict)
     hybrid_retrieval_trace: dict[str, Any] = field(default_factory=dict)
     relationship_trace: dict[str, Any] = field(default_factory=dict)
+    auto_person_facts_injected_count: int | None = None
+    personal_old_topics_injected_count: int | None = None
     stage_durations_ms: dict[str, int] = field(default_factory=dict)
 
     def blocks(self) -> list[str]:
@@ -304,6 +306,8 @@ async def assemble_direct_chat_context(
             },
         )
         stage_durations_ms["relationship"] = 0
+    auto_person_facts_injected_count: int | None = None
+    personal_old_topics_injected_count: int | None = None
     if allow_persistent_memory and (not group_id or topic):
         started = time.perf_counter()
         person_facts_result = await enrich_system_with_person_facts(
@@ -315,6 +319,11 @@ async def assemble_direct_chat_context(
             query_text=topic,
             exclude_facts=() if relationship_override in {"disable", "replace"} else relationship_result.source_facts,
         )
+        hit_count = person_facts_result.trace.get("hit_count")
+        if isinstance(hit_count, int) and not isinstance(hit_count, bool) and hit_count >= 0:
+            auto_person_facts_injected_count = hit_count
+        elif not person_facts_result.system_prompt:
+            auto_person_facts_injected_count = 0
         stage_durations_ms["person_facts"] = int((time.perf_counter() - started) * 1000)
         started = time.perf_counter()
         if group_experience_context:
@@ -328,7 +337,7 @@ async def assemble_direct_chat_context(
                 person_facts_result.system_prompt,
                 *(turn.content for turn in recent_user_turns or ()),
             ]
-            memory_text, mid_term_block = await assemble_group_experience_context(
+            memory_text, mid_term_block, personal_old_topics_injected_count = await assemble_group_experience_context(
                 memory_result=memory_result,
                 bot_id=bot_id,
                 group_id=int(group_id),
@@ -342,7 +351,7 @@ async def assemble_direct_chat_context(
             )
         else:
             memory_text = memory_result.system_prompt
-            mid_term_block = await recall_mid_term_block(
+            mid_term_block, personal_old_topics_injected_count = await recall_mid_term_block(
                 bot_id=bot_id,
                 group_id=group_id,
                 user_id=user_id,
@@ -352,6 +361,8 @@ async def assemble_direct_chat_context(
     else:
         skipped_trace = {"hit_count": 0, "sources": [], "skipped_short_social_turn": True}
         person_facts_result = PersonFactsInjectionResult(system_prompt="", trace=skipped_trace)
+        auto_person_facts_injected_count = 0
+        personal_old_topics_injected_count = 0
         stage_durations_ms["person_facts"] = 0
         memory_text = memory_result.system_prompt
         mid_term_block = ""
@@ -393,6 +404,8 @@ async def assemble_direct_chat_context(
         knowledge_retrieval_trace=knowledge_result.trace,
         hybrid_retrieval_trace=hybrid_trace,
         relationship_trace=relationship_result.trace,
+        auto_person_facts_injected_count=auto_person_facts_injected_count,
+        personal_old_topics_injected_count=personal_old_topics_injected_count,
         stage_durations_ms=stage_durations_ms,
     )
 
@@ -406,7 +419,7 @@ async def recall_mid_term_block(
     max_items: int = 3,
     exclude_texts: Sequence[str] = (),
     require_group_scope: bool = False,
-) -> str:
+) -> tuple[str, int]:
     """按当前话题召回历史会话摘要，拼成「【相关旧话题】」注入块。"""
     from pallas.product.llm.memory.mid_term import recall_related_mid_term_summaries
 
@@ -418,7 +431,7 @@ async def recall_mid_term_block(
         limit=3,
     )
     if not recalled:
-        return ""
+        return "", 0
     lines = ["【相关旧话题】", "- 以下来自更早的对话摘要，仅在话题相关时参考："]
     if require_group_scope:
         lines[1] = "- 以下来自当前用户在本群的历史会话摘要，仅作为个人旧话题线索，不证明全群共同经历："
@@ -443,4 +456,4 @@ async def recall_mid_term_block(
         selected += 1
         if selected >= max(1, min(int(max_items), 3)):
             break
-    return "\n".join(lines) if selected else ""
+    return ("\n".join(lines), selected) if selected else ("", 0)

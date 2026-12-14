@@ -1,6 +1,6 @@
 import asyncio
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 
 from nonebot import logger, on_message
 from nonebot.adapters import Bot, Event
@@ -190,6 +190,27 @@ def emit_turn_telemetry(
         factors=factors,
         **fields,
     )
+
+
+def actual_context_injection_counts(
+    context: object,
+    section_overrides: object,
+) -> dict[str, int | None]:
+    overrides = section_overrides if isinstance(section_overrides, Mapping) else {}
+
+    def count_for(section: str, field: str) -> int | None:
+        override = overrides.get(section)
+        if isinstance(override, Mapping) and override.get("mode") in {"disable", "replace"}:
+            return 0
+        value = getattr(context, field, None)
+        if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+            return value
+        return None
+
+    return {
+        "auto_person_facts_injected_count": count_for("person_facts", "auto_person_facts_injected_count"),
+        "personal_old_topics_injected_count": count_for("mid_term", "personal_old_topics_injected_count"),
+    }
 
 
 def _semantic_injection_types(semantic_style: object) -> list[str]:
@@ -874,6 +895,10 @@ async def prepare_and_submit_llm_chat_turn(
 ) -> None:
     source = event if source_event is _EVENT_CONTEXT_UNSET else source_event
     pending_retry_delay = 0.5
+    context_injection_counts: dict[str, int | None] = {
+        "auto_person_facts_injected_count": None,
+        "personal_old_topics_injected_count": None,
+    }
     try:
         turn_id = turn_id or new_turn_id()
         route_started = time.perf_counter()
@@ -1492,8 +1517,13 @@ async def prepare_and_submit_llm_chat_turn(
                 knowledge_retrieval_trace=dict(getattr(assembled_context, "knowledge_retrieval_trace", {}) or {}),
                 hybrid_retrieval_trace=dict(getattr(assembled_context, "hybrid_retrieval_trace", {}) or {}),
                 relationship_trace=dict(getattr(assembled_context, "relationship_trace", {}) or {}),
+                auto_person_facts_injected_count=getattr(assembled_context, "auto_person_facts_injected_count", None),
+                personal_old_topics_injected_count=getattr(
+                    assembled_context, "personal_old_topics_injected_count", None
+                ),
                 stage_durations_ms=dict(getattr(assembled_context, "stage_durations_ms", {}) or {}),
             )
+        context_injection_counts = actual_context_injection_counts(chat_context, section_overrides)
         knowledge_retrieval_trace = chat_context.knowledge_retrieval_trace
         hybrid_retrieval_trace = chat_context.hybrid_retrieval_trace
         direct_decision = decide_direct_chat_action(
@@ -1826,6 +1856,7 @@ async def prepare_and_submit_llm_chat_turn(
                 speak_trigger=speak_trigger,
                 request_id=request_id,
                 context_assembly_ms=pre_submit_context_durations_ms.get("direct_context"),
+                **context_injection_counts,
             )
             await TaskManager.remove_task(request_id)
             record_bot_llm_task(LLM_CHAT_TASK_TYPE, "submit_skip")
@@ -1854,6 +1885,7 @@ async def prepare_and_submit_llm_chat_turn(
             speak_trigger=speak_trigger,
             request_id=request_id,
             context_assembly_ms=pre_submit_context_durations_ms.get("direct_context"),
+            **context_injection_counts,
         )
         record_bot_llm_task(LLM_CHAT_TASK_TYPE, "submit_ok")
         logger.info(
@@ -1917,6 +1949,7 @@ async def prepare_and_submit_llm_chat_turn(
             user_id=user_id,
             is_to_me=is_to_me,
             speak_trigger=speak_trigger,
+            **context_injection_counts,
         )
         logger.warning(
             "llm chat background prepare failed bot={} group={} user={} err={}: {}",

@@ -95,6 +95,55 @@ def test_semantic_injection_types_ignore_content_removed_by_prompt_sanitization(
     assert _semantic_injection_types(style) == []
 
 
+@pytest.mark.parametrize(
+    ("section", "field"),
+    [
+        ("person_facts", "auto_person_facts_injected_count"),
+        ("mid_term", "personal_old_topics_injected_count"),
+    ],
+)
+@pytest.mark.parametrize("mode", ["disable", "replace"])
+def test_actual_context_injection_counts_exclude_replaced_or_disabled_sections(section, field, mode) -> None:
+    from packages.llm_chat.chat_message import actual_context_injection_counts
+
+    context = SimpleNamespace(
+        auto_person_facts_injected_count=2,
+        personal_old_topics_injected_count=3,
+    )
+
+    counts = actual_context_injection_counts(
+        context,
+        {section: {"mode": mode, "content": "MANUAL-SECTION-SENTINEL"}},
+    )
+
+    assert counts[field] == 0
+    assert "MANUAL-SECTION-SENTINEL" not in json.dumps(counts)
+    other = "personal_old_topics_injected_count" if section == "person_facts" else "auto_person_facts_injected_count"
+    assert counts[other] == (3 if other == "personal_old_topics_injected_count" else 2)
+
+
+def test_actual_context_injection_counts_keep_append_auto_items_and_unknowns_missing() -> None:
+    from packages.llm_chat.chat_message import actual_context_injection_counts
+
+    counts = actual_context_injection_counts(
+        SimpleNamespace(
+            auto_person_facts_injected_count=0,
+            personal_old_topics_injected_count=2,
+        ),
+        {"person_facts": {"mode": "append", "content": "MANUAL-SECTION-SENTINEL"}},
+    )
+    unknown = actual_context_injection_counts(SimpleNamespace(), {})
+
+    assert counts == {
+        "auto_person_facts_injected_count": 0,
+        "personal_old_topics_injected_count": 2,
+    }
+    assert unknown == {
+        "auto_person_facts_injected_count": None,
+        "personal_old_topics_injected_count": None,
+    }
+
+
 def test_build_recent_reply_variation_hint_flags_repeated_structure_without_exact_duplicate() -> None:
     turns = [
         LlmChatTurn(role="assistant", content="其实这事可以慢慢来，你先别急。", user_id=1, created_at=1),
@@ -1109,6 +1158,8 @@ async def test_handle_llm_chat_records_route_and_fallback_meta(
             knowledge_retrieval_trace={"hit_count": 1},
             hybrid_retrieval_trace={"sources": ["memory"]},
             relationship_trace={},
+            auto_person_facts_injected_count=2,
+            personal_old_topics_injected_count=1,
         )
 
     async def fake_current_turn_decision(turn, **_kwargs):
@@ -1132,6 +1183,7 @@ async def test_handle_llm_chat_records_route_and_fallback_meta(
 
     monkeypatch.setattr(mod, "decide_current_turn_with_model", fake_current_turn_decision)
     monkeypatch.setattr(mod, "assemble_direct_chat_context", fake_context)
+    monkeypatch.setattr(mod, "load_chat_prompt_overrides", lambda *_args: {})
     timeline = AsyncMock(
         return_value=SimpleNamespace(
             text="【刚才的群聊】\n- 兔兔：还是笨蛋欸",
@@ -1285,6 +1337,9 @@ async def test_handle_llm_chat_records_route_and_fallback_meta(
     assert payload["reply_to_message_id"] == 40003
     assert payload["reply_candidate_ids"] == [40003, 40004]
     assert payload["reply_total_length_band"] == "complete"
+    submit_event = next(event for event in turn_events if event["stage"] == "submit")
+    assert submit_event["auto_person_facts_injected_count"] == 2
+    assert submit_event["personal_old_topics_injected_count"] == 1
     submit_request = submit_mock.await_args.args[0]
     assert submit_request.llm_rewrite_metadata["user_text"] == "你还在吗"
     assert submit_request.llm_rewrite_metadata["recent_group_bot_speaker"] == 10001
