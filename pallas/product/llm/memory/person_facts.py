@@ -687,23 +687,152 @@ def forget_person_fact(fact_id: str) -> PersonFact | None:
     return update_person_fact_status(fact_id, "forgotten")
 
 
+def _person_fact_matches_prompt_scope(
+    fact: PersonFact,
+    *,
+    bot_id: int,
+    group_id: int,
+    user_id: int,
+    allow_global: bool,
+) -> bool:
+    return (
+        fact.bot_id == bot_id
+        and fact.user_id == user_id
+        and fact.status == "active"
+        and ((fact.scope == "group" and fact.group_id == group_id) or (fact.scope == "global" and allow_global))
+    )
+
+
+def _person_fact_prompt_slot(content: str) -> str | None:
+    from pallas.product.llm.memory.relationship_profile import relationship_fact_slot
+
+    return relationship_fact_slot(_content_key(content))
+
+
+def _person_fact_prompt_name(content: str, prefix: str) -> str:
+    return content.removeprefix(prefix).strip().strip(" ，,。.!！?？").casefold()
+
+
+def _person_fact_query_exclusions(
+    exclude_facts: tuple[str, ...],
+) -> tuple[set[str], set[str], set[str], set[str]]:
+    excluded_texts = {_content_key(content) for content in exclude_facts}
+    excluded_slots = {slot for content in exclude_facts if (slot := _person_fact_prompt_slot(content))}
+    excluded_call_names = {
+        _person_fact_prompt_name(content, "希望被叫作")
+        for content in exclude_facts
+        if _person_fact_prompt_slot(content) == "call_as"
+    }
+    excluded_avoid_names = {
+        slot.removeprefix("avoid_call:")
+        for content in exclude_facts
+        if (slot := _person_fact_prompt_slot(content)) and slot.startswith("avoid_call:")
+    }
+    return excluded_texts, excluded_slots, excluded_call_names, excluded_avoid_names
+
+
+def _person_fact_query_candidate_is_excluded(
+    fact: PersonFact,
+    content: str,
+    slot: str | None,
+    exclusions: tuple[set[str], set[str], set[str], set[str]],
+    forbidden_names: set[str],
+) -> bool:
+    excluded_texts, excluded_slots, excluded_call_names, excluded_avoid_names = exclusions
+    if not content or _content_key(content) in excluded_texts or (slot is not None and slot in excluded_slots):
+        return True
+    if slot is not None and fact.source.strip().casefold() == "conversation":
+        return True
+    if slot == "avoid_call":
+        return True
+    if slot == "call_as":
+        name = _person_fact_prompt_name(content, "希望被叫作")
+        return name in excluded_avoid_names or name in forbidden_names
+    return bool(slot and slot.startswith("avoid_call:") and slot.removeprefix("avoid_call:") in excluded_call_names)
+
+
+def _person_fact_query_candidates(
+    facts: list[PersonFact],
+    *,
+    query_text: str,
+    exclude_facts: tuple[str, ...],
+) -> list[tuple[int, PersonFact, str, str | None]]:
+    from pallas.product.llm.memory.retrieve import memory_relevance_score
+
+    exclusions = _person_fact_query_exclusions(exclude_facts)
+    forbidden_names = {
+        slot.removeprefix("avoid_call:")
+        for fact in facts
+        if fact.source.strip().casefold() == "explicit"
+        and (slot := _person_fact_prompt_slot(fact.content))
+        and slot.startswith("avoid_call:")
+    }
+    candidates: list[tuple[int, PersonFact, str, str | None]] = []
+    slot_contents: dict[str, set[str]] = {}
+    for fact in facts:
+        content = fact.content.strip()
+        slot = _person_fact_prompt_slot(content)
+        if _person_fact_query_candidate_is_excluded(fact, content, slot, exclusions, forbidden_names):
+            continue
+        score = memory_relevance_score(query_text.strip(), keywords=content, content=content)
+        if score <= 0:
+            continue
+        candidates.append((score, fact, content, slot))
+        if slot:
+            slot_contents.setdefault(slot, set()).add(_content_key(content))
+
+    ambiguous_slots = {slot for slot, values in slot_contents.items() if len(values) > 1}
+    return [candidate for candidate in candidates if candidate[3] not in ambiguous_slots]
+
+
+def _select_person_fact_candidates(
+    candidates: list[tuple[int, PersonFact, str, str | None]],
+    *,
+    limit: int,
+) -> list[str]:
+    if limit <= 0:
+        return []
+    candidates.sort(key=lambda item: (-item[0], -item[1].confidence, -item[1].updated_at, item[1].fact_id))
+    selected: list[str] = []
+    seen: set[str] = set()
+    total_chars = 0
+    for _, _, content, _ in candidates:
+        content_key = _content_key(content)
+        if content_key in seen or len(content) > 120 or total_chars + len(content) > 120:
+            continue
+        seen.add(content_key)
+        selected.append(content)
+        total_chars += len(content)
+        if len(selected) >= min(limit, 2):
+            break
+    return selected
+
+
 def retrieve_person_facts_for_prompt(
     *,
     bot_id: int,
     group_id: int,
     user_id: int,
     limit: int = 8,
+    query_text: str | None = None,
+    exclude_facts: tuple[str, ...] = (),
 ) -> list[str]:
     facts = _read_facts()
     from pallas.product.llm.memory.consent import can_use_global_person_facts
 
     allow_global = can_use_global_person_facts(user_id, platform="qq")
-    lines = [
-        fact.content
+    scoped_facts = [
+        fact
         for fact in facts
-        if fact.bot_id == bot_id
-        and fact.user_id == user_id
-        and fact.status == "active"
-        and ((fact.scope == "group" and fact.group_id == group_id) or (fact.scope == "global" and allow_global))
+        if _person_fact_matches_prompt_scope(
+            fact,
+            bot_id=bot_id,
+            group_id=group_id,
+            user_id=user_id,
+            allow_global=allow_global,
+        )
     ]
-    return lines[: max(1, min(limit, 20))]
+    if query_text is None:
+        return [fact.content for fact in scoped_facts][: max(1, min(limit, 20))]
+    candidates = _person_fact_query_candidates(scoped_facts, query_text=query_text, exclude_facts=exclude_facts)
+    return _select_person_fact_candidates(candidates, limit=limit)

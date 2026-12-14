@@ -357,17 +357,19 @@ async def test_prepare_cooldown_retry_keeps_missing_source_unknown(monkeypatch: 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("source_kind", "expected_time"),
-    [("pending", 100), ("missing", None), ("untimed", None)],
+    ("source_kind", "expected_time", "expected_topic"),
+    [("pending", 100, "下周考试"), ("other", 100, ""), ("missing", None, None), ("untimed", None, None)],
 )
 @pytest.mark.parametrize("timeline_fails", [False, True], ids=["timeline-empty", "query-failed"])
 async def test_prepare_uses_only_source_event_time_for_group_timeline(
     monkeypatch: pytest.MonkeyPatch,
     source_kind: str,
     expected_time: int | None,
+    expected_topic: str | None,
     timeline_fails: bool,
 ) -> None:
     from packages.llm_chat import chat_message as mod
+    from pallas.product.llm.current_turn_decision import ReplyTargetCandidate
     from pallas.product.llm.event_observation import current_event_observation
 
     event = SimpleNamespace(
@@ -376,8 +378,8 @@ async def test_prepare_uses_only_source_event_time_for_group_timeline(
         get_session_id=lambda: "group_20002_30003",
     )
     source_event = (
-        SimpleNamespace(time=100)
-        if source_kind == "pending"
+        SimpleNamespace(time=100, raw_message="[CQ:reply,id=900]然后呢")
+        if source_kind in {"pending", "other"}
         else None
         if source_kind == "missing"
         else SimpleNamespace()
@@ -404,7 +406,6 @@ async def test_prepare_uses_only_source_event_time_for_group_timeline(
     monkeypatch.setattr(mod, "check_llm_chat_gate", AsyncMock(return_value=None))
     monkeypatch.setattr(mod, "list_user_llm_messages", AsyncMock(return_value=[]))
     monkeypatch.setattr(mod, "load_recent_bot_plain_replies", AsyncMock(return_value=[]))
-    monkeypatch.setattr(mod, "list_reply_target_candidates", lambda **_kwargs: [])
     monkeypatch.setattr(mod, "classify_behavior_scene", lambda **_kwargs: "normal")
     monkeypatch.setattr(mod, "behavior_scene_to_conversation_scene", lambda _scene: "normal")
     monkeypatch.setattr(
@@ -439,6 +440,9 @@ async def test_prepare_uses_only_source_event_time_for_group_timeline(
     monkeypatch.setattr(mod, "should_read_persistent_memory_for_turn", lambda *_args: True)
     monkeypatch.setattr(mod, "should_include_recent_pair_for_turn", lambda *_args, **_kwargs: False)
     monkeypatch.setattr(mod, "build_recent_group_timeline_context", timeline)
+    quoted = ReplyTargetCandidate(message_id=900, sender_id=30004 if source_kind == "other" else 30003, text="下周考试")
+    monkeypatch.setattr(mod, "list_reply_target_candidates", lambda **_kwargs: [quoted])
+    monkeypatch.setattr(mod, "lookup_bot_reply_context", lambda **_kwargs: None)
     monkeypatch.setattr(
         "pallas.product.llm.repeater_semantic_style.resolve_cached_semantic_style",
         lambda *_args, **_kwargs: None,
@@ -453,9 +457,7 @@ async def test_prepare_uses_only_source_event_time_for_group_timeline(
         lambda _trace: None,
     )
 
-    async def stop_after_timeline(*_args: object, **_kwargs: object) -> None:
-        raise RuntimeError("stop after timeline")
-
+    stop_after_timeline = AsyncMock(side_effect=RuntimeError("stop after timeline"))
     monkeypatch.setattr(mod, "assemble_direct_chat_context", stop_after_timeline)
 
     observation = SimpleNamespace(stages=[], prompt_hits=[])
@@ -479,6 +481,8 @@ async def test_prepare_uses_only_source_event_time_for_group_timeline(
         current_event_observation.reset(observation_token)
 
     assert timeline.await_args.kwargs["current_message_time"] == expected_time
+    assert stop_after_timeline.await_args.kwargs["event_time"] == expected_time
+    assert stop_after_timeline.await_args.kwargs["quoted_topic"] == expected_topic
     assert observation.stages == [
         {
             "stage": "timeline_visible_senders_shadow",

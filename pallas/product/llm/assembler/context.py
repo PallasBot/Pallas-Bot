@@ -12,12 +12,200 @@ from pallas.product.llm.memory import (
     enrich_system_with_person_facts,
     enrich_system_with_relationship_context,
 )
-from pallas.product.llm.memory.inject import PersonFactsInjectionResult, RelationshipInjectionResult
+from pallas.product.llm.memory.inject import (
+    MemoryInjectionResult,
+    PersonFactsInjectionResult,
+    RelationshipInjectionResult,
+    format_memory_blocks,
+    is_global_experience,
+    is_group_shared_experience,
+    memory_source_section,
+    memory_trace_entry,
+)
+from pallas.product.llm.memory.planner import group_reference_query
+from pallas.product.persona.prompt_guard import sanitize_prompt_block
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from pallas.product.llm.session_models import LlmChatTurn
+
+
+_EXPLICIT_RECALL_CUES = ("记得", "以前", "上次", "曾经", "之前", "过去", "那次", "当时", "那天", "回忆")
+_PERSON_SWITCH_CUES = ("换人", "换一个人", "换个对象")
+_STOP_JOKE_CUES = ("停梗", "别拿", "别再", "不要再", "别提", "不想再聊", "到此为止")
+_JOKE_CUES = ("梗", "玩笑", "开玩笑")
+
+
+def _is_explicit_memory_recall(query_text: str) -> bool:
+    text = str(query_text or "").casefold()
+    return any(cue in text for cue in _EXPLICIT_RECALL_CUES)
+
+
+def _allow_shared_experiences(query_text: str, group_timeline: str) -> bool:
+    current = str(query_text or "").casefold()
+    if any(cue in current for cue in _PERSON_SWITCH_CUES):
+        return False
+
+    def explicitly_stops_joke(text: str) -> bool:
+        return "停梗" in text or (
+            any(cue in text for cue in _STOP_JOKE_CUES) and any(cue in text for cue in _JOKE_CUES)
+        )
+
+    return not any(
+        explicitly_stops_joke(line.casefold())
+        for line in (current.splitlines() or [current]) + str(group_timeline or "").splitlines()
+    )
+
+
+def _normalized_context_text(text: str) -> str:
+    return " ".join(str(text or "").split()).strip().rstrip("。！？!?，,、").strip()
+
+
+def _contains_exact_context_text(candidate: str, blocks: Sequence[str]) -> bool:
+    needle = _normalized_context_text(candidate)
+    if not needle:
+        return False
+    for block in blocks:
+        for raw_line in str(block or "").splitlines():
+            line = raw_line.strip()
+            if line.startswith("- "):
+                line = line[2:].strip()
+            if _normalized_context_text(line) == needle:
+                return True
+            for separator in ("：", ":"):
+                if separator in line and _normalized_context_text(line.split(separator, 1)[1]) == needle:
+                    return True
+    return False
+
+
+def _select_group_experiences(
+    candidates: Sequence[dict[str, Any]],
+    *,
+    bot_id: int,
+    group_id: int,
+    max_items: int | None,
+    max_len: int,
+    exclude_texts: Sequence[str],
+) -> list[dict[str, Any]]:
+    selected: list[dict[str, Any]] = []
+    excluded = list(exclude_texts)
+    for item in candidates:
+        if not is_group_shared_experience(item, bot_id=bot_id, group_id=group_id):
+            continue
+        content = sanitize_prompt_block(str(item.get("content") or ""), max_len=max_len)
+        if not content or _contains_exact_context_text(content, excluded):
+            continue
+        selected.append({**item, "content": content})
+        excluded.append(content)
+        if max_items is not None and len(selected) >= max_items:
+            break
+    return selected
+
+
+def _select_global_experiences(
+    candidates: Sequence[dict[str, Any]],
+    *,
+    bot_id: int,
+    max_len: int,
+    exclude_texts: Sequence[str],
+) -> list[dict[str, Any]]:
+    selected: list[dict[str, Any]] = []
+    excluded = list(exclude_texts)
+    for item in candidates:
+        if not is_global_experience(item, bot_id=bot_id):
+            continue
+        content = sanitize_prompt_block(str(item.get("content") or ""), max_len=max_len)
+        if not content or _contains_exact_context_text(content, excluded):
+            continue
+        selected.append({**item, "content": content})
+        excluded.append(content)
+    return selected
+
+
+def _update_memory_injection_trace(
+    memory_result: MemoryInjectionResult,
+    *,
+    injected_experiences: Sequence[dict[str, Any]],
+) -> None:
+    entries = memory_result.trace.get("entries")
+    if not isinstance(entries, list):
+        return
+    injected_ids = {str(memory_trace_entry(item)["entry_id"]) for item in injected_experiences}
+    actual_entries = [
+        entry
+        for entry in entries
+        if memory_source_section(str(entry.get("source") or "")) != "【已确认群事件】"
+        or str(entry.get("entry_id") or "") in injected_ids
+    ]
+    memory_result.trace["entries"] = actual_entries
+    memory_result.trace["hit_count"] = len(actual_entries)
+    memory_result.trace["sources"] = sorted({str(entry.get("source") or "memory") for entry in actual_entries})
+
+
+async def assemble_group_experience_context(
+    *,
+    memory_result: MemoryInjectionResult,
+    bot_id: int,
+    group_id: int,
+    user_id: int,
+    query_text: str,
+    topic: str,
+    group_timeline: str,
+    existing_context: Sequence[str],
+    explicit_memory_recall: bool,
+    max_len: int,
+) -> tuple[str, str]:
+    can_recall_shared = _allow_shared_experiences(query_text, group_timeline)
+    selected = (
+        _select_group_experiences(
+            memory_result.shared_experiences,
+            bot_id=bot_id,
+            group_id=group_id,
+            max_items=None if explicit_memory_recall else 1,
+            max_len=max_len,
+            exclude_texts=existing_context,
+        )
+        if can_recall_shared
+        else []
+    )
+    selected_global = (
+        _select_global_experiences(
+            memory_result.other_scope_experiences,
+            bot_id=bot_id,
+            max_len=max_len,
+            exclude_texts=[*existing_context, *(str(item.get("content") or "") for item in selected)],
+        )
+        if can_recall_shared and explicit_memory_recall
+        else []
+    )
+    memory = memory_result.system_prompt
+    if selected:
+        block = format_memory_blocks(selected, max_len=max_len, group_scoped_experience=True)
+        memory = "\n\n".join(part for part in (memory, block) if part)
+    if selected_global:
+        block = format_memory_blocks(selected_global, max_len=max_len, other_scope_experience=True)
+        memory = "\n\n".join(part for part in (memory, block) if part)
+    _update_memory_injection_trace(
+        memory_result,
+        injected_experiences=[*selected, *selected_global],
+    )
+    if not can_recall_shared or (selected and not explicit_memory_recall):
+        return memory, ""
+    mid_term = await recall_mid_term_block(
+        bot_id=bot_id,
+        group_id=group_id,
+        user_id=user_id,
+        query_text=topic,
+        max_items=3 if explicit_memory_recall else 1,
+        exclude_texts=[
+            *existing_context,
+            *(str(item.get("content") or "") for item in selected),
+            *(str(item.get("content") or "") for item in selected_global),
+        ],
+        require_group_scope=True,
+    )
+    return memory, mid_term
 
 
 @dataclass(frozen=True)
@@ -51,10 +239,24 @@ async def assemble_direct_chat_context(
     allow_persistent_memory: bool = True,
     group_timeline: str = "",
     recent_user_turns: Sequence[LlmChatTurn] | None = None,
+    quoted_topic: str | None = None,
+    event_time: int | None = None,
+    relationship_override: str | None = None,
 ) -> ChatContextBundle:
     """Retrieve each context source without deciding prompt order or layout."""
 
     stage_durations_ms: dict[str, int] = {}
+    topic = query_text
+    if allow_persistent_memory and group_id:
+        topic = group_reference_query(
+            query_text,
+            quoted_topic=quoted_topic,
+            recent_turns=recent_user_turns,
+            user_id=user_id,
+            event_time=event_time,
+        )
+    group_experience_context = bool(allow_persistent_memory and group_id and int(group_id) > 0)
+    explicit_memory_recall = _is_explicit_memory_recall(query_text)
     started = time.perf_counter()
     memory_result = await enrich_system_with_memory_context(
         "",
@@ -63,6 +265,8 @@ async def assemble_direct_chat_context(
         query_text=query_text,
         cfg=cfg,
         allow_persistent_memory=allow_persistent_memory,
+        defer_shared_experiences=group_experience_context,
+        include_global_experiences=explicit_memory_recall,
     )
     stage_durations_ms["memory"] = int((time.perf_counter() - started) * 1000)
     started = time.perf_counter()
@@ -100,7 +304,7 @@ async def assemble_direct_chat_context(
             },
         )
         stage_durations_ms["relationship"] = 0
-    if allow_persistent_memory:
+    if allow_persistent_memory and (not group_id or topic):
         started = time.perf_counter()
         person_facts_result = await enrich_system_with_person_facts(
             "",
@@ -108,22 +312,52 @@ async def assemble_direct_chat_context(
             group_id=group_id,
             user_id=user_id,
             cfg=cfg,
+            query_text=topic,
+            exclude_facts=() if relationship_override in {"disable", "replace"} else relationship_result.source_facts,
         )
         stage_durations_ms["person_facts"] = int((time.perf_counter() - started) * 1000)
         started = time.perf_counter()
-        mid_term_block = await recall_mid_term_block(
-            bot_id=bot_id,
-            group_id=group_id,
-            user_id=user_id,
-            query_text=query_text,
-        )
+        if group_experience_context:
+            existing_context = [
+                query_text,
+                quoted_topic or "",
+                group_timeline,
+                memory_result.system_prompt,
+                knowledge_result.system_prompt,
+                relationship_result.system_prompt,
+                person_facts_result.system_prompt,
+                *(turn.content for turn in recent_user_turns or ()),
+            ]
+            memory_text, mid_term_block = await assemble_group_experience_context(
+                memory_result=memory_result,
+                bot_id=bot_id,
+                group_id=int(group_id),
+                user_id=user_id,
+                query_text=query_text,
+                topic=topic,
+                group_timeline=group_timeline,
+                existing_context=existing_context,
+                explicit_memory_recall=explicit_memory_recall,
+                max_len=cfg.llm_memory_content_max_len,
+            )
+        else:
+            memory_text = memory_result.system_prompt
+            mid_term_block = await recall_mid_term_block(
+                bot_id=bot_id,
+                group_id=group_id,
+                user_id=user_id,
+                query_text=topic,
+            )
         stage_durations_ms["mid_term"] = int((time.perf_counter() - started) * 1000)
     else:
         skipped_trace = {"hit_count": 0, "sources": [], "skipped_short_social_turn": True}
         person_facts_result = PersonFactsInjectionResult(system_prompt="", trace=skipped_trace)
         stage_durations_ms["person_facts"] = 0
+        memory_text = memory_result.system_prompt
         mid_term_block = ""
         stage_durations_ms["mid_term"] = 0
+        if group_experience_context:
+            _update_memory_injection_trace(memory_result, injected_experiences=[])
     from pallas.product.llm.knowledge.embedding_client import embedding_capability_trace
     from pallas.product.llm.knowledge.vector_backend import vector_retrieve_mode
 
@@ -150,7 +384,7 @@ async def assemble_direct_chat_context(
         "relationship": relationship_result.trace,
     }
     return ChatContextBundle(
-        memory=memory_result.system_prompt,
+        memory=memory_text,
         group_timeline=group_timeline,
         knowledge=knowledge_result.system_prompt,
         relationship=relationship_result.system_prompt,
@@ -169,6 +403,9 @@ async def recall_mid_term_block(
     group_id: int | None,
     user_id: int,
     query_text: str,
+    max_items: int = 3,
+    exclude_texts: Sequence[str] = (),
+    require_group_scope: bool = False,
 ) -> str:
     """按当前话题召回历史会话摘要，拼成「【相关旧话题】」注入块。"""
     from pallas.product.llm.memory.mid_term import recall_related_mid_term_summaries
@@ -178,12 +415,32 @@ async def recall_mid_term_block(
         group_id=group_id,
         user_id=int(user_id),
         query_text=query_text,
+        limit=3,
     )
     if not recalled:
         return ""
     lines = ["【相关旧话题】", "- 以下来自更早的对话摘要，仅在话题相关时参考："]
-    for item in recalled[:3]:
-        body = str(item.get("summary") or "").strip()
-        if body:
-            lines.append(f"- {body[:160]}")
-    return "\n".join(lines)
+    if require_group_scope:
+        lines[1] = "- 以下来自当前用户在本群的历史会话摘要，仅作为个人旧话题线索，不证明全群共同经历："
+    selected = 0
+    for item in recalled:
+        if require_group_scope:
+            try:
+                in_scope = (
+                    int(item.get("bot_id") or 0) == int(bot_id)
+                    and int(item.get("group_id") or 0) == int(group_id or 0)
+                    and int(item.get("user_id") or 0) == int(user_id)
+                    and int(group_id or 0) > 0
+                )
+            except (TypeError, ValueError):
+                in_scope = False
+            if not in_scope:
+                continue
+        body = str(item.get("summary") or "").strip()[:160]
+        if not body or (require_group_scope and _contains_exact_context_text(body, (*exclude_texts, *lines))):
+            continue
+        lines.append(f"- {body}")
+        selected += 1
+        if selected >= max(1, min(int(max_items), 3)):
+            break
+    return "\n".join(lines) if selected else ""

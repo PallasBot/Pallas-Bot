@@ -1077,6 +1077,7 @@ async def prepare_and_submit_llm_chat_turn(
             if group_id is not None
             else []
         )
+        original_candidates = reply_candidates
         if force_quote_message_id and not any(item.message_id == force_quote_message_id for item in reply_candidates):
             candidate_text = str(plain or msg).strip()
             if candidate_text:
@@ -1095,6 +1096,15 @@ async def prepare_and_submit_llm_chat_turn(
             extract_reply_id_from_raw_message(str(getattr(source, "raw_message", "") or ""))
             if source is not None
             else None
+        )
+        replied_text = lookup_bot_reply_context(
+            group_id=group_id or 0,
+            bot_id=int(bot.self_id),
+            message_id=replied_message_id,
+        )
+        replied_candidate = next(
+            (item for item in original_candidates if item.message_id == replied_message_id and not item.is_current),
+            None,
         )
         replied_recent_message = bool(replied_message_id) and any(
             item.message_id == replied_message_id for item in reply_candidates
@@ -1392,11 +1402,6 @@ async def prepare_and_submit_llm_chat_turn(
                     "observed",
                     other_sender_bucket=other_sender_bucket,
                 )
-        replied_text = lookup_bot_reply_context(
-            group_id=group_id or 0,
-            bot_id=int(bot.self_id),
-            message_id=replied_message_id,
-        )
         if replied_text:
             reply_context = sanitize_prompt_literal(replied_text, max_len=500)
             if reply_context:
@@ -1423,6 +1428,15 @@ async def prepare_and_submit_llm_chat_turn(
             if timeline_context is not None and timeline_context.text
             else []
         )
+        quoted_topic = None
+        if replied_message_id:
+            # 未知或他人引用不能借用当前用户的上一段对话；不使用补造的强制引用候选。
+            quoted_topic = replied_text or (
+                replied_candidate.text
+                if replied_candidate is not None and replied_candidate.sender_id == user_id
+                else ""
+            )
+        section_overrides = load_chat_prompt_overrides(int(bot.self_id), group_id) or {}
         assembled_context = await assemble_direct_chat_context(
             bot_id=int(bot.self_id),
             group_id=group_id,
@@ -1432,6 +1446,9 @@ async def prepare_and_submit_llm_chat_turn(
             allow_persistent_memory=include_persistent_history,
             group_timeline=group_timeline,
             recent_user_turns=recent_turns,
+            quoted_topic=quoted_topic,
+            event_time=source_event_time,
+            relationship_override=section_overrides.get("relationship", {}).get("mode"),
         )
         pre_submit_context_durations_ms["direct_context"] = int((time.perf_counter() - direct_context_started) * 1000)
         for stage, duration in getattr(assembled_context, "stage_durations_ms", {}).items():
@@ -1564,7 +1581,7 @@ async def prepare_and_submit_llm_chat_turn(
                 ask_before_call=bool(tool_meta.get("ask_before_call")),
                 missing_required_params=dict(tool_meta.get("missing_required_params") or {}),
             ),
-            section_overrides=load_chat_prompt_overrides(int(bot.self_id), group_id),
+            section_overrides=section_overrides,
         )
         login_nickname_started = time.perf_counter()
         login_nick = await resolve_login_nickname(int(bot.self_id))

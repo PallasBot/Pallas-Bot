@@ -2,7 +2,16 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from pydantic import BaseModel, Field
+
+from pallas.product.llm.session_models import is_session_summary_turn
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from pallas.product.llm.session_models import LlmChatTurn
 
 _SHORT_SOCIAL_TURNS = frozenset({
     "在吗",
@@ -37,6 +46,44 @@ class MemoryPlan(BaseModel):
 def is_short_social_memory_turn(query_text: str) -> bool:
     normalized = (query_text or "").casefold().strip().rstrip("。！？!?，,、")
     return normalized in _SHORT_SOCIAL_TURNS
+
+
+_TOPIC_FOLLOWUPS = {"然后呢", "后来呢", "接着呢", "之后呢", "那呢", "还有呢", "继续"}
+
+
+def reference_topic(text: str) -> str:
+    topic = text.strip().rstrip("。！？!?，,、").strip()
+    if is_short_social_memory_turn(topic) or topic in _TOPIC_FOLLOWUPS:
+        return ""
+    if topic.startswith(("他呢", "她呢", "他的", "她的", "他们", "她们")):
+        return ""
+    return topic
+
+
+def group_reference_query(
+    query_text: str,
+    *,
+    quoted_topic: str | None,
+    recent_turns: Sequence[LlmChatTurn] | None,
+    user_id: int,
+    event_time: int | None,
+) -> str:
+    """只为无实义的短追问承接话题。空引用表示有引用但无法确认，不回退到历史。"""
+    text = query_text.strip().rstrip("。！？!?，,、").strip()
+    if text not in _TOPIC_FOLLOWUPS:
+        return reference_topic(text)
+    if quoted_topic is not None:
+        return reference_topic(quoted_topic)
+    if type(event_time) is not int or event_time <= 0:
+        return ""
+    for turn in reversed(recent_turns or ()):
+        if turn.role != "user":
+            continue
+        if turn.user_id != user_id or is_session_summary_turn(turn) or not 0 < event_time - turn.created_at <= 600:
+            return ""
+        topic = turn.content.strip()
+        return reference_topic(topic) if len(topic) <= 120 else ""
+    return ""
 
 
 def plan_memory_retrieval(
