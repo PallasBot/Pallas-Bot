@@ -235,3 +235,15 @@ def test_replied_recent_without_recent_message_stays_skip() -> None:
     )
     assert gate.decision == "skip"
     assert "replied_recent" not in gate.detail
+
+
+@pytest.mark.parametrize("text", ["然后呢", "后来呢。", "接着呢", "还有呢", "之后呢"])
+@pytest.mark.parametrize("recent", [0, 4])
+def test_followup_question_without_punctuation_keeps_reply_priority(text, recent):
+    def gate(message, followup):
+        return evaluate_reply_necessity_gate(text=message, is_followup=followup, recent_bot_reply_count=recent)
+
+    assert gate(text, True).decision == gate(text + "？", True).decision == "proceed"
+    assert gate(text, False).decision == "skip"
+    assert gate("他说然后呢就走了", True).decision == "skip"
+    assert gate("哈哈", True).decision == "skip"

@@ -889,15 +889,52 @@ async def test_prepare_low_engagement_outbound_outcomes(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("rule_pass", [False, True])
+async def test_skipped_vision_turn_never_sends_a_blind_reaction(monkeypatch, rule_pass):
+    from packages.llm_chat import chat_message as mod
+
+    events = []
+    send, submit = _install_offline_prepare_stubs(monkeypatch, mod, events)
+    draws = _fix_low_engagement_random(monkeypatch, roll=0.0)
+    if rule_pass:
+        monkeypatch.setattr(
+            mod, "evaluate_reply_necessity_gate", lambda **kw: SimpleNamespace(decision="proceed", score=60, detail="")
+        )
+        monkeypatch.setattr(
+            mod, "decide_current_turn_with_model", AsyncMock(return_value=_forced_current_turn_pass("rule"))
+        )
+    await _run_offline_prepare_turn(
+        mod,
+        text="看这个",
+        raw_message="[CQ:image,file=test.jpg]看这个",
+        speak_trigger="vision",
+        turn_id="vision-skipped",
+        llm_cfg=_llm_config(),
+    )
+    assert any(e["stage"] == "necessity" and e["decision"] == ("proceed" if rule_pass else "skip") for e in events)
+    send.assert_not_awaited()
+    submit.assert_not_awaited()
+    assert not draws
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("text", "trigger"),
+    [("今天要下雨吗", "to_me"), ("然后呢", "followup"), ("还有呢？", "followup"), ("能不能帮我看看这是谁", "vision")],
+)
 async def test_prepare_normal_reply_submits_offline_without_low_engagement_send(
     monkeypatch: pytest.MonkeyPatch,
+    text: str,
+    trigger: str,
 ) -> None:
     from packages.llm_chat import chat_message as mod
     from pallas.product.llm.config import LlmConfig
     from pallas.product.llm.group_timeline import GroupTimelineContext
+    from pallas.product.llm.reply_variation import should_wait_for_more
 
     events: list[dict[str, object]] = []
     send, submit = _install_offline_prepare_stubs(monkeypatch, mod, events)
+    monkeypatch.setattr(mod, "should_wait_for_more", should_wait_for_more)
     llm_cfg = LlmConfig(llm_chat_enabled=True, llm_current_turn_decision_enabled=False)
     monkeypatch.setattr(
         "pallas.product.llm.reply_shape.random",
@@ -946,10 +983,11 @@ async def test_prepare_normal_reply_submits_offline_without_low_engagement_send(
 
     await _run_offline_prepare_turn(
         mod,
-        text="今天要下雨吗",
+        text=text,
         turn_id="turn-normal-reply",
         llm_cfg=llm_cfg,
-        is_to_me=True,
+        is_to_me=trigger == "to_me",
+        speak_trigger=trigger,
     )
 
     send.assert_not_awaited()

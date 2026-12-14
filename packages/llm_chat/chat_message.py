@@ -950,7 +950,7 @@ async def prepare_and_submit_llm_chat_turn(
             )
             record_event_stage("reply_gate", "skipped", reason=str(gate_result.reason))
             return
-        if should_wait_for_more(plain or msg, is_to_me=is_to_me):
+        if should_wait_for_more(plain or msg, is_to_me=is_to_me, is_followup=speak_trigger == "followup"):
             emit_turn_telemetry(
                 turn_id=turn_id,
                 stage="reply_gate",
@@ -1214,10 +1214,14 @@ async def prepare_and_submit_llm_chat_turn(
             )
 
             emitted_low_engagement = False
-            if group_id is not None and can_bubble_low_engagement_on_necessity_skip(
-                text=focus_text,
-                bot_id=int(bot.self_id),
-                recent_bot_reply_count=recent_bot_reply_count,
+            if (
+                speak_trigger != "vision"
+                and group_id is not None
+                and can_bubble_low_engagement_on_necessity_skip(
+                    text=focus_text,
+                    bot_id=int(bot.self_id),
+                    recent_bot_reply_count=recent_bot_reply_count,
+                )
             ):
                 try:
                     emitted = await dispatch_low_engagement(
@@ -1321,7 +1325,7 @@ async def prepare_and_submit_llm_chat_turn(
                 **current_turn_decision.trace.model_dump(mode="json"),
             })
         if current_turn_decision.action is CurrentTurnAction.PASS:
-            if not is_to_me and current_turn_decision.trace.source == "rule":
+            if not is_to_me and speak_trigger != "vision" and current_turn_decision.trace.source == "rule":
                 from pallas.product.llm.low_engagement import dispatch_low_engagement
 
                 try:

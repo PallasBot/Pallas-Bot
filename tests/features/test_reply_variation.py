@@ -131,3 +131,11 @@ def test_compile_self_identity_prompt_mentions_niu_niu() -> None:
 def test_explicit_mention_question_does_not_wait_for_more() -> None:
     assert should_wait_for_more("你是不是只会哞哞叫？", is_to_me=True) is False
     assert should_wait_for_more("你是不是只会哞哞叫？") is True
+
+
+def test_complete_topic_followup_is_not_an_unfinished_fragment() -> None:
+    for text in ("然后呢", "还有呢？", "后来呢?", "之后呢", "接着呢"):
+        assert not should_wait_for_more(text, is_followup=True)
+    for text in ("然后", "然后……", "还有一件事", "等等我补一句", "先别说"):
+        assert should_wait_for_more(text, is_followup=True)
+    assert should_wait_for_more("然后呢")

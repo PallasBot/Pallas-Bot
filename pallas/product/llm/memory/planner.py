@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, Field
 
+from pallas.product.llm.followup_window import is_topic_followup
 from pallas.product.llm.memory.retrieve import strip_memory_template_noise
 from pallas.product.llm.session_models import is_session_summary_turn
 
@@ -49,12 +50,9 @@ def is_short_social_memory_turn(query_text: str) -> bool:
     return normalized in _SHORT_SOCIAL_TURNS
 
 
-_TOPIC_FOLLOWUPS = {"然后呢", "后来呢", "接着呢", "之后呢", "那呢", "还有呢", "继续"}
-
-
 def reference_topic(text: str) -> str:
     topic = strip_memory_template_noise(text).rstrip("。！？!?，,、").strip()
-    if is_short_social_memory_turn(topic) or topic in _TOPIC_FOLLOWUPS:
+    if is_short_social_memory_turn(topic) or is_topic_followup(topic):
         return ""
     if topic.startswith(("他呢", "她呢", "他的", "她的", "他们", "她们")):
         return ""
@@ -71,7 +69,7 @@ def group_reference_query(
 ) -> str:
     """只为无实义的短追问承接话题。空引用表示有引用但无法确认，不回退到历史。"""
     text = query_text.strip().rstrip("。！？!?，,、").strip()
-    if text not in _TOPIC_FOLLOWUPS:
+    if not is_topic_followup(text):
         return reference_topic(text)
     if quoted_topic is not None:
         return reference_topic(quoted_topic)

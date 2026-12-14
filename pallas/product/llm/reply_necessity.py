@@ -6,6 +6,8 @@ import re
 from dataclasses import dataclass
 from typing import Literal
 
+from pallas.product.llm.followup_window import is_topic_followup
+
 REPLY_NECESSITY_TRIGGER_SCORE = 50
 # 无 reply cue 时，低于此分不抢话（避免仅靠 back_forth+pool 刷到 25~30）
 REPLY_NECESSITY_NO_CUE_FLOOR = 45
@@ -181,7 +183,8 @@ def score_reply_necessity(
     if any(term in plain for term in _DIRECT_REQUEST_TERMS):
         score += 25
         parts.append("request+25")
-    if has_reply_obligation(plain):
+    reply_obligation = has_reply_obligation(plain) or (is_followup and is_topic_followup(plain))
+    if reply_obligation:
         score += 20
         parts.append("obligation+20")
     if is_low_value_social_turn(plain) and not (is_mentioned or is_followup) and not replied_recent_message:
@@ -198,7 +201,7 @@ def score_reply_necessity(
         parts.append("replied_recent+55")
     recent_presence = max(0, min(6, int(recent_bot_reply_count)))
     if recent_presence:
-        if (is_to_me or is_mentioned or is_followup or replied_recent_message) and has_reply_obligation(plain):
+        if (is_to_me or is_mentioned or is_followup or replied_recent_message) and reply_obligation:
             parts.append("bot_presence_exempt")
         else:
             penalty = recent_presence * 8

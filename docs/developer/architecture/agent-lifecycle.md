@@ -67,6 +67,8 @@ WebUI 可覆盖单工具的描述、hints 与可见性（**AI 配置 → 接话 
 
 `to_me` 及上述硬触发均注入完整群聊时间线；`ambient` 感知接话只注入最近 4 条短时间线，其余上下文（会话、记忆、关系、知识）组装与 `to_me` 一致。实现见 `packages/llm_chat/chat_message.py` 的 `build_recent_group_timeline_context` 调用。
 
+`followup` 下，等待补话与必要性评分共用 `is_topic_followup` 识别完整短追问。「然后呢」不因缺少问号被降级，「然后……」仍可等待补话。这不延长续聊窗口，也不绕过引用对象检查。`vision` 触发后，必要性跳过或当轮规则选择 `PASS` 时不从本地短句池随机发言；正常生成路径不变。
+
 ### 观察队列、人物事实与口癖
 
 除传统群记忆条目外，运行时还可维护：
