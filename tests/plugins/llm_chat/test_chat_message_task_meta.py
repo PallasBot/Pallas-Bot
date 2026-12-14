@@ -972,11 +972,12 @@ async def test_handle_llm_chat_submits_required_tool_intent_despite_low_social_s
 @pytest.mark.asyncio
 @pytest.mark.parametrize("observation_enabled", [False, True], ids=["shadow-off", "shadow-on"])
 @pytest.mark.parametrize(
-    ("incoming_reply_id", "explicitly_addressed", "reply_lookup_text"),
+    ("incoming_reply_id", "explicitly_addressed", "reply_lookup_text", "speak_trigger", "expect_followup_skip"),
     [
-        pytest.param(40003, False, "", id="other-user-reply"),
-        pytest.param(40003, False, "引用回查的牛牛原话", id="bot-reply-context-hit"),
-        pytest.param(70001, True, "复读的原话", id="explicit-mention-with-distinct-final-quote"),
+        pytest.param(40003, False, "", "ambient", False, id="other-user-reply"),
+        pytest.param(40003, False, "引用回查的牛牛原话", "followup", False, id="bot-reply-context-hit"),
+        pytest.param(70001, True, "复读的原话", "followup", False, id="explicit-mention-with-distinct-final-quote"),
+        pytest.param(40003, False, "", "followup", True, id="other-user-followup-skipped"),
     ],
 )
 async def test_handle_llm_chat_records_route_and_fallback_meta(
@@ -986,6 +987,8 @@ async def test_handle_llm_chat_records_route_and_fallback_meta(
     incoming_reply_id: int,
     explicitly_addressed: bool,
     reply_lookup_text: str,
+    speak_trigger: str,
+    expect_followup_skip: bool,
 ) -> None:
     from packages.llm_chat import chat_message as mod
     from pallas.product.llm.config import LlmConfig
@@ -995,6 +998,10 @@ async def test_handle_llm_chat_records_route_and_fallback_meta(
         record_reply_target_candidate,
     )
 
+    turn_events: list[dict[str, object]] = []
+    monkeypatch.setattr(mod, "record_turn_event", lambda **fields: turn_events.append(fields))
+    send_mock = AsyncMock()
+    monkeypatch.setattr(mod.llm_chat_msg, "send", send_mock)
     clear_reply_target_candidates()
     record_reply_target_candidate(group_id=20002, message_id=40003, sender_id=30004, text="配置好像有问题")
 
@@ -1011,9 +1018,7 @@ async def test_handle_llm_chat_records_route_and_fallback_meta(
             else f"[CQ:reply,id={incoming_reply_id}] 你还在吗"
         ),
         get_plaintext=lambda: "你还在吗",
-        get_message=lambda: (
-            "[CQ:at,qq=10001] 你还在吗" if explicitly_addressed else "你还在吗"
-        ),
+        get_message=lambda: "[CQ:at,qq=10001] 你还在吗" if explicitly_addressed else "你还在吗",
         get_session_id=lambda: "group_20002_30003",
     )
     bot = SimpleNamespace(self_id="10001")
@@ -1059,7 +1064,7 @@ async def test_handle_llm_chat_records_route_and_fallback_meta(
     monkeypatch.setattr(
         mod,
         "evaluate_speak_perception",
-        lambda **_kwargs: SimpleNamespace(should_speak=True, reason="followup", score=80),
+        lambda **_kwargs: SimpleNamespace(should_speak=True, reason=speak_trigger, score=80),
     )
     # 措辞提示并入 prepared_messages：至少返回当前用户轮，模拟真实最小消息集。
     monkeypatch.setattr(
@@ -1087,8 +1092,7 @@ async def test_handle_llm_chat_records_route_and_fallback_meta(
     )
     decision_called: list[bool] = []
     current_reply_relation = (
-        f"【牛牛刚才说】\n{reply_lookup_text}\n"
-        "【当前引用关系】当前消息引用的是牛牛刚才发出的内容，按接着这段对话理解。"
+        f"【牛牛刚才说】\n{reply_lookup_text}\n【当前引用关系】当前消息引用的是牛牛刚才发出的内容，按接着这段对话理解。"
         if reply_lookup_text
         else (
             "【当前引用关系】当前消息引用的是群内另一位发言者；引用关系本身不表示在对牛牛说话，"
@@ -1231,6 +1235,35 @@ async def test_handle_llm_chat_records_route_and_fallback_meta(
     finally:
         current_event_observation.reset(observation_token)
 
+    reply_context_lookup.assert_called_once_with(
+        group_id=20002,
+        bot_id=10001,
+        message_id=incoming_reply_id,
+    )
+    if expect_followup_skip:
+        assert added == {}
+        assert decision_called == []
+        timeline.assert_not_awaited()
+        submit_mock.assert_not_awaited()
+        send_mock.assert_not_awaited()
+        skip_event = next(
+            event for event in turn_events if event["stage"] == "reply_gate" and event["decision"] == "skip"
+        )
+        assert skip_event["reason"] == "followup_reply_to_other_sender"
+        assert skip_event["speak_trigger"] == "followup"
+        assert observation.stages == (
+            [
+                {
+                    "stage": "reply_gate",
+                    "status": "skipped",
+                    "reason": "followup_reply_to_other_sender",
+                }
+            ]
+            if observation_enabled
+            else []
+        )
+        return
+
     payload = added["payload"]
     assert isinstance(payload, dict)
     assert payload["task_type"] == "llm_chat"
@@ -1251,11 +1284,6 @@ async def test_handle_llm_chat_records_route_and_fallback_meta(
     assert payload["message_id"] == 40004
     assert payload["reply_to_message_id"] == 40003
     assert payload["reply_candidate_ids"] == [40003, 40004]
-    reply_context_lookup.assert_called_once_with(
-        group_id=20002,
-        bot_id=10001,
-        message_id=incoming_reply_id,
-    )
     assert payload["reply_total_length_band"] == "complete"
     submit_request = submit_mock.await_args.args[0]
     assert submit_request.llm_rewrite_metadata["user_text"] == "你还在吗"
@@ -1312,9 +1340,7 @@ async def test_handle_llm_chat_records_route_and_fallback_meta(
     assert submit_request.llm_rewrite_metadata["social_action"] == "ACK"
     assert submit_request.llm_rewrite_metadata["reply_target"] == "fact"
     assert submit_request.llm_rewrite_metadata["reply_total_length_band"] == "complete"
-    assert submit_request.llm_rewrite_metadata["speak_trigger"] == (
-        "to_me" if explicitly_addressed else "followup"
-    )
+    assert submit_request.llm_rewrite_metadata["speak_trigger"] == ("to_me" if explicitly_addressed else speak_trigger)
     assert "semantic_style_prompt_block" not in submit_request.llm_rewrite_metadata
     assert submit_request.llm_rewrite_metadata["semantic_style_direct_candidate"] == "没救了"
     assert submit_request.llm_rewrite_metadata["semantic_style_source_example_id"] == "semantic:source:1"

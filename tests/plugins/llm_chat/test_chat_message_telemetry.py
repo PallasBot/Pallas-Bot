@@ -741,3 +741,465 @@ async def test_prepare_emits_low_engagement_necessity_event(
     assert necessity_event["reason"] == "low_engagement"
     assert necessity_event["necessity"] == {"score": -35, "factors": ["low_social-35"]}
     assert necessity_event["turn_id"] == "turn-low-engagement"
+
+
+def _install_offline_prepare_stubs(
+    monkeypatch: pytest.MonkeyPatch,
+    mod,
+    events: list[dict[str, object]],
+) -> tuple[AsyncMock, AsyncMock]:
+    monkeypatch.setattr(
+        mod,
+        "time",
+        SimpleNamespace(perf_counter=lambda: 123.0, time=lambda: 1_700_000_000.0),
+    )
+    monkeypatch.setattr(mod, "ULID", lambda: "01ARZ3NDEKTSV4RRFFQ69G5FAV")
+    monkeypatch.setattr(mod, "record_turn_event", _capture_events(events))
+    monkeypatch.setattr(mod, "record_bot_llm_task", lambda *_args: None)
+    monkeypatch.setattr(
+        mod,
+        "build_persona_llm_context",
+        AsyncMock(return_value=(SimpleNamespace(system="sys", metadata=SimpleNamespace(persona={})), None, None)),
+    )
+    monkeypatch.setattr(mod, "get_system_prompt", lambda: "sys")
+    monkeypatch.setattr(
+        mod,
+        "evaluate_llm_reply_gate_result",
+        lambda *_args, **_kwargs: SimpleNamespace(decision="proceed", reason="ok"),
+    )
+    monkeypatch.setattr(mod, "should_wait_for_more", lambda *_args, **_kwargs: False)
+    monkeypatch.setattr(mod, "check_llm_chat_gate", AsyncMock(return_value=None))
+    monkeypatch.setattr(mod, "list_user_llm_messages", AsyncMock(return_value=[]))
+    monkeypatch.setattr(mod, "load_recent_bot_plain_replies", AsyncMock(return_value=[]))
+    monkeypatch.setattr(
+        mod,
+        "assemble_tool_bundle",
+        lambda **_kwargs: {"tools_enabled": False, "tool_schemas": []},
+    )
+    monkeypatch.setattr(mod, "list_reply_target_candidates", lambda **_kwargs: [])
+    monkeypatch.setattr(mod, "lookup_bot_reply_context", lambda **_kwargs: None)
+    monkeypatch.setattr(mod, "finish_chat_turn", lambda *_args: None)
+    monkeypatch.setattr(mod, "schedule_pending_chat", lambda **_kwargs: None)
+    monkeypatch.setattr(
+        "pallas.product.llm.memory.relationship_store.retrieve_relationship_profile",
+        AsyncMock(return_value=None),
+    )
+    monkeypatch.setattr(
+        "packages.repeater.opportunity_trace.append_conversation_decision_trace",
+        lambda _trace: None,
+    )
+    monkeypatch.setattr("pallas.product.llm.task_metrics.record_bot_llm_task", lambda *_args: None)
+    send = AsyncMock()
+    submit = AsyncMock(return_value=SimpleNamespace(ok=True, task_id="offline-task"))
+    monkeypatch.setattr(mod.llm_chat_msg, "send", send)
+    monkeypatch.setattr(mod, "submit_chat_task", submit)
+    return send, submit
+
+
+def _fix_low_engagement_random(monkeypatch: pytest.MonkeyPatch, *, roll: float) -> list[float]:
+    from pallas.product.llm import low_engagement
+
+    draws: list[float] = []
+
+    def fixed_roll() -> float:
+        draws.append(roll)
+        return roll
+
+    monkeypatch.setattr(
+        low_engagement,
+        "random",
+        SimpleNamespace(random=fixed_roll, choice=lambda choices: choices[0]),
+    )
+    monkeypatch.setattr(low_engagement, "_last_used_cache", {})
+    return draws
+
+
+async def _run_offline_prepare_turn(
+    mod,
+    *,
+    text: str,
+    turn_id: str,
+    llm_cfg: object,
+    is_to_me: bool = False,
+    speak_trigger: str | None = None,
+    raw_message: str | None = None,
+    force_quote_message_id: int | None = None,
+) -> None:
+    event = _event(text, to_me=is_to_me, group_id=20002)
+    event.time = 1_700_000_000
+    if raw_message is not None:
+        event.raw_message = raw_message
+    await mod.prepare_and_submit_llm_chat_turn(
+        bot=SimpleNamespace(self_id="10001"),
+        event=event,
+        msg=text,
+        plain=text,
+        group_id=20002,
+        user_id=30003,
+        message_id=40004,
+        is_to_me=is_to_me,
+        speak_trigger=speak_trigger or ("to_me" if is_to_me else "ambient"),
+        turn_id=turn_id,
+        llm_cfg=llm_cfg,
+        chat_cfg=SimpleNamespace(llm_chat_system_prompt_path=""),
+        force_quote_message_id=force_quote_message_id,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("roll", "send_error", "expected_decision"),
+    [
+        (0.0, None, "low_engagement"),
+        (1.0, None, "skip"),
+        (0.0, "offline send", "skip"),
+    ],
+    ids=["emitted", "roll-miss", "send-failure"],
+)
+async def test_prepare_low_engagement_outbound_outcomes(
+    monkeypatch: pytest.MonkeyPatch,
+    roll: float,
+    send_error: str | None,
+    expected_decision: str,
+) -> None:
+    from packages.llm_chat import chat_message as mod
+
+    events: list[dict[str, object]] = []
+    send, submit = _install_offline_prepare_stubs(monkeypatch, mod, events)
+    if send_error:
+        send.side_effect = RuntimeError(send_error)
+    draws = _fix_low_engagement_random(monkeypatch, roll=roll)
+
+    await _run_offline_prepare_turn(
+        mod,
+        text="今天好闲",
+        turn_id="turn-low-engagement-outbound",
+        llm_cfg=_llm_config(),
+    )
+
+    if roll == 0.0:
+        send.assert_awaited_once_with("哈哈")
+    else:
+        send.assert_not_awaited()
+    submit.assert_not_awaited()
+    assert draws == [roll]
+    necessity = next(event for event in events if event["stage"] == "necessity")
+    assert necessity["decision"] == expected_decision
+    assert necessity["reason"] == ("low_engagement" if expected_decision == "low_engagement" else "reply_necessity")
+
+
+@pytest.mark.asyncio
+async def test_prepare_normal_reply_submits_offline_without_low_engagement_send(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from packages.llm_chat import chat_message as mod
+    from pallas.product.llm.config import LlmConfig
+    from pallas.product.llm.group_timeline import GroupTimelineContext
+
+    events: list[dict[str, object]] = []
+    send, submit = _install_offline_prepare_stubs(monkeypatch, mod, events)
+    llm_cfg = LlmConfig(llm_chat_enabled=True, llm_current_turn_decision_enabled=False)
+    monkeypatch.setattr(
+        "pallas.product.llm.reply_shape.random",
+        SimpleNamespace(random=lambda: 0.0, choice=lambda choices: choices[0]),
+    )
+    monkeypatch.setattr(mod, "classify_behavior_scene", lambda **_kwargs: "smalltalk")
+    monkeypatch.setattr(mod, "build_recent_group_timeline_context", AsyncMock(return_value=GroupTimelineContext()))
+    monkeypatch.setattr(mod, "assemble_direct_chat_context", AsyncMock(return_value=SimpleNamespace()))
+    monkeypatch.setattr(mod, "load_chat_prompt_overrides", lambda *_args: {})
+    monkeypatch.setattr(
+        "pallas.product.llm.repeater_semantic_style.resolve_cached_semantic_style",
+        lambda *_args, **_kwargs: SimpleNamespace(
+            matched_examples=[],
+            matched_example_sources=[],
+            prompt_block="",
+            behavior_strategies=[],
+            behavior_patterns=[],
+            continuation_patterns=[],
+            style_profile=None,
+            source_example_id="",
+            direct_candidate="",
+        ),
+    )
+    monkeypatch.setattr("pallas.product.llm.semantic_style_experiment.semantic_style_bucket", lambda *_args: 0)
+    monkeypatch.setattr(mod, "ensure_default_behavior_patterns", lambda: [])
+    monkeypatch.setattr(mod, "select_behavior_patterns", lambda **_kwargs: [])
+    monkeypatch.setattr(mod, "build_behavior_hint_text", lambda **_kwargs: "")
+    monkeypatch.setattr(mod, "detect_attack_pressure", lambda **_kwargs: None)
+    monkeypatch.setattr(mod, "build_retaliation_hint", lambda **_kwargs: "")
+    monkeypatch.setattr(mod, "latest_llm_assistant_reply", AsyncMock(return_value=""))
+    monkeypatch.setattr(mod, "resolve_login_nickname", AsyncMock(return_value=""))
+    monkeypatch.setattr(mod, "resolve_cached_login_nickname", lambda *_args: "")
+    monkeypatch.setattr(mod, "resolve_managed_display_name", lambda *_args: "")
+    monkeypatch.setattr(mod, "current_time_text", lambda: "2026-12-14 12:00")
+    monkeypatch.setattr(mod, "build_llm_chat_messages", AsyncMock(return_value=[]))
+    monkeypatch.setattr(
+        "pallas.product.llm.tools.command_invoke.serialize_event_source_segments",
+        lambda *_args, **_kwargs: [],
+    )
+    monkeypatch.setattr(mod.TaskManager, "add_task", AsyncMock())
+    monkeypatch.setattr(mod, "refresh_llm_chat_cooldown", AsyncMock())
+    monkeypatch.setattr(mod, "maybe_auto_save_episode", AsyncMock())
+    monkeypatch.setattr(mod, "schedule_auto_save_ip_knowledge", lambda **_kwargs: None)
+    monkeypatch.setattr(mod, "schedule_auto_save_person_facts", lambda **_kwargs: None)
+    monkeypatch.setattr(mod, "schedule_session_summary", lambda **_kwargs: None)
+
+    await _run_offline_prepare_turn(
+        mod,
+        text="今天要下雨吗",
+        turn_id="turn-normal-reply",
+        llm_cfg=llm_cfg,
+        is_to_me=True,
+    )
+
+    send.assert_not_awaited()
+    submit.assert_awaited_once()
+    assert submit.await_args.kwargs["cfg"] is llm_cfg
+    necessity = next(event for event in events if event["stage"] == "necessity")
+    assert necessity["decision"] == "proceed"
+    assert any(event["stage"] == "submit" and event["decision"] == "accepted" for event in events)
+
+
+def _forced_current_turn_pass(source: str):
+    from pallas.product.llm.current_turn_decision import (
+        CurrentTurnAction,
+        CurrentTurnDecision,
+        CurrentTurnDecisionTrace,
+        CurrentTurnDeliveryStyle,
+        CurrentTurnSocialAction,
+    )
+
+    return CurrentTurnDecision(
+        action=CurrentTurnAction.PASS,
+        social_action=CurrentTurnSocialAction.ACK,
+        delivery_style=CurrentTurnDeliveryStyle.PLAIN,
+        trace=CurrentTurnDecisionTrace(
+            action=CurrentTurnAction.PASS,
+            social_action=CurrentTurnSocialAction.ACK,
+            delivery_style=CurrentTurnDeliveryStyle.PLAIN,
+            source=source,
+            reason="forced_pass_test",
+        ),
+    )
+
+
+def _install_isolated_low_engagement_sayings(monkeypatch: pytest.MonkeyPatch) -> None:
+    from pallas.product.llm import low_engagement
+
+    monkeypatch.setattr(
+        low_engagement,
+        "list_gentle_short_sayings",
+        lambda _group_id: ["隔离短句"],
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("roll", "expected_send"),
+    [(0.0, True), (1.0, False)],
+    ids=["hit", "miss"],
+)
+async def test_prepare_non_direct_forced_rule_pass_low_engagement(
+    monkeypatch: pytest.MonkeyPatch,
+    roll: float,
+    expected_send: bool,
+) -> None:
+    from packages.llm_chat import chat_message as mod
+
+    events: list[dict[str, object]] = []
+    send, submit = _install_offline_prepare_stubs(monkeypatch, mod, events)
+    _install_isolated_low_engagement_sayings(monkeypatch)
+    draws = _fix_low_engagement_random(monkeypatch, roll=roll)
+    monkeypatch.setattr(
+        mod,
+        "evaluate_reply_necessity_gate",
+        lambda **_kwargs: SimpleNamespace(decision="proceed", score=60, detail="forced_test_proceed"),
+    )
+    decide = AsyncMock(return_value=_forced_current_turn_pass("rule"))
+    monkeypatch.setattr(mod, "decide_current_turn_with_model", decide)
+
+    # Force the PASS return to reach chat_message.py's PASS branch; this does not
+    # establish that the default rule PASS is reachable after the necessity gate.
+    await _run_offline_prepare_turn(
+        mod,
+        text="聊得真开心",
+        turn_id="turn-rule-pass",
+        llm_cfg=_llm_config(llm_current_turn_decision_enabled=False),
+    )
+
+    decide.assert_awaited_once()
+    assert decide.return_value.trace.source == "rule"
+    decision_input = decide.await_args.args[0]
+    assert decision_input.is_to_me is False
+    assert decide.await_args.kwargs["enabled"] is False
+    if expected_send:
+        send.assert_awaited_once_with("隔离短句")
+    else:
+        send.assert_not_awaited()
+    submit.assert_not_awaited()
+    assert draws == [roll]
+
+
+@pytest.mark.asyncio
+async def test_prepare_non_direct_forced_model_pass_does_not_send_short_phrase(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from packages.llm_chat import chat_message as mod
+
+    events: list[dict[str, object]] = []
+    send, submit = _install_offline_prepare_stubs(monkeypatch, mod, events)
+    _install_isolated_low_engagement_sayings(monkeypatch)
+    draws = _fix_low_engagement_random(monkeypatch, roll=0.0)
+    monkeypatch.setattr(
+        mod,
+        "evaluate_reply_necessity_gate",
+        lambda **_kwargs: SimpleNamespace(decision="proceed", score=60, detail="forced_test_proceed"),
+    )
+    decide = AsyncMock(return_value=_forced_current_turn_pass("model"))
+    monkeypatch.setattr(mod, "decide_current_turn_with_model", decide)
+
+    # As above, the upstream necessity gate is forced so this isolates the model-PASS guard.
+    await _run_offline_prepare_turn(
+        mod,
+        text="聊得真开心",
+        turn_id="turn-model-pass",
+        llm_cfg=_llm_config(llm_current_turn_decision_enabled=True),
+    )
+
+    decide.assert_awaited_once()
+    assert decide.return_value.trace.source == "model"
+    assert decide.await_args.args[0].is_to_me is False
+    assert decide.await_args.kwargs["enabled"] is True
+    send.assert_not_awaited()
+    submit.assert_not_awaited()
+    assert draws == []
+
+
+@pytest.mark.asyncio
+async def test_prepare_followup_quote_to_other_sender_exits_before_fallbacks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from packages.llm_chat import chat_message as mod
+    from pallas.product.llm.current_turn_decision import ReplyTargetCandidate
+
+    events: list[dict[str, object]] = []
+    send, submit = _install_offline_prepare_stubs(monkeypatch, mod, events)
+    _install_isolated_low_engagement_sayings(monkeypatch)
+    draws = _fix_low_engagement_random(monkeypatch, roll=0.0)
+    monkeypatch.setattr(
+        mod,
+        "list_reply_target_candidates",
+        lambda **_kwargs: [ReplyTargetCandidate(message_id=900, sender_id=30004, text="原话")],
+    )
+    monkeypatch.setattr(
+        mod,
+        "evaluate_reply_necessity_gate",
+        lambda **_kwargs: SimpleNamespace(decision="proceed", score=60, detail="forced_test_proceed"),
+    )
+    decide = AsyncMock(return_value=_forced_current_turn_pass("rule"))
+    monkeypatch.setattr(mod, "decide_current_turn_with_model", decide)
+
+    await _run_offline_prepare_turn(
+        mod,
+        text="然后呢",
+        turn_id="turn-followup-other-sender",
+        llm_cfg=_llm_config(),
+        speak_trigger="followup",
+        raw_message="[CQ:reply,id=900]然后呢",
+    )
+
+    send.assert_not_awaited()
+    submit.assert_not_awaited()
+    assert draws == []
+    assert decide.await_count == 0
+    assert not any(event["stage"] == "necessity" for event in events)
+    reply_gate = next(event for event in events if event["stage"] == "reply_gate" and event["decision"] == "skip")
+    assert reply_gate["reason"] == "followup_reply_to_other_sender"
+    assert reply_gate["turn_id"] == "turn-followup-other-sender"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("case", "reply_id", "candidate_sender_id", "candidate_is_current", "is_to_me", "force_quote_message_id"),
+    [
+        ("missing", None, 30004, False, False, None),
+        ("unknown", 901, 30004, False, False, None),
+        ("same-sender", 900, 30003, False, False, None),
+        ("bot-sender", 900, 10001, False, False, None),
+        ("current-message", 900, 30004, True, False, None),
+        ("invalid-sender", 900, 0, False, False, None),
+        ("direct-mention", 900, 30004, False, True, None),
+        ("synthetic-candidate", 900, None, False, False, 900),
+    ],
+    ids=lambda value: str(value),
+)
+async def test_prepare_followup_quote_exceptions_keep_existing_path(
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+    reply_id: int | None,
+    candidate_sender_id: int | None,
+    candidate_is_current: bool,
+    is_to_me: bool,
+    force_quote_message_id: int | None,
+) -> None:
+    from packages.llm_chat import chat_message as mod
+    from pallas.product.llm.current_turn_decision import ReplyTargetCandidate
+
+    events: list[dict[str, object]] = []
+    send, submit = _install_offline_prepare_stubs(monkeypatch, mod, events)
+    _install_isolated_low_engagement_sayings(monkeypatch)
+    _fix_low_engagement_random(monkeypatch, roll=0.0)
+    candidate = (
+        ReplyTargetCandidate(
+            message_id=900,
+            sender_id=candidate_sender_id,
+            text="原话",
+            is_current=candidate_is_current,
+        )
+        if candidate_sender_id is not None
+        else None
+    )
+    monkeypatch.setattr(
+        mod,
+        "list_reply_target_candidates",
+        lambda **_kwargs: [candidate] if candidate is not None else [],
+    )
+    monkeypatch.setattr(
+        mod,
+        "evaluate_reply_necessity_gate",
+        lambda **_kwargs: SimpleNamespace(decision="proceed", score=60, detail="forced_test_proceed"),
+    )
+    decide = AsyncMock(return_value=_forced_current_turn_pass("rule"))
+    monkeypatch.setattr(mod, "decide_current_turn_with_model", decide)
+
+    raw_message = (
+        "[CQ:reply,id=900]然后呢"
+        if reply_id == 900
+        else (f"[CQ:reply,id={reply_id}]然后呢" if reply_id is not None else "然后呢")
+    )
+    await _run_offline_prepare_turn(
+        mod,
+        text="然后呢",
+        turn_id=f"turn-followup-{case}",
+        llm_cfg=_llm_config(),
+        is_to_me=is_to_me,
+        speak_trigger="followup",
+        raw_message=raw_message,
+        force_quote_message_id=force_quote_message_id,
+    )
+
+    decide.assert_awaited_once()
+    assert not any(
+        event["stage"] == "reply_gate"
+        and event["decision"] == "skip"
+        and event["reason"] == "followup_reply_to_other_sender"
+        for event in events
+    )
+    if is_to_me:
+        send.assert_not_awaited()
+    else:
+        send.assert_awaited_once_with("隔离短句")
+    submit.assert_not_awaited()
+    if case == "synthetic-candidate":
+        candidates = decide.await_args.args[0].reply_candidates
+        assert [(item.message_id, item.sender_id) for item in candidates] == [(900, 30003)]

@@ -1106,6 +1106,31 @@ async def prepare_and_submit_llm_chat_turn(
             (item for item in original_candidates if item.message_id == replied_message_id and not item.is_current),
             None,
         )
+        if (
+            speak_trigger == "followup"
+            and not is_to_me
+            and not replied_text
+            and replied_candidate is not None
+            and replied_candidate.sender_id > 0
+            and replied_candidate.sender_id not in (user_id, int(bot.self_id))
+        ):
+            emit_turn_telemetry(
+                turn_id=turn_id,
+                stage="reply_gate",
+                decision="skip",
+                reason="followup_reply_to_other_sender",
+                text=plain or msg,
+                msg=msg,
+                message_id=message_id,
+                bot_id=int(bot.self_id),
+                group_id=group_id,
+                user_id=user_id,
+                is_to_me=is_to_me,
+                speak_trigger=speak_trigger,
+            )
+            record_bot_llm_task(LLM_CHAT_TASK_TYPE, "reply_gate_skip")
+            record_event_stage("reply_gate", "skipped", reason="followup_reply_to_other_sender")
+            return
         replied_recent_message = bool(replied_message_id) and any(
             item.message_id == replied_message_id for item in reply_candidates
         )
