@@ -17,7 +17,7 @@
 
 社区插件索引若声明 `min_pallas_version`，共享 Git 安装与更新入口（含自动更新）会在 clone / fetch 前拦截不满足版本的请求；显式仓库地址或 ref 不绕过该门槛。当前版本或非空下限无法解析时拒绝；索引未声明、未找到插件或加载失败时继续操作，但结果会标注兼容性未验证。
 
-社区商店的 `index_version` 默认来自索引条目；只有当前使用默认官方索引、来源标记匹配且版本快照通过 schema v2 校验时，才按插件 ID 与规范化 GitHub 仓库身份匹配，用快照 `version` 覆盖展示值。索引仓扫描 GitHub 验证通过的签名 tag，并静态核对版本声明与更新日志；私有索引、无来源标记的旧缓存或无匹配记录不会融合该版本。刷新失败时沿用此前同来源的有效快照，无有效缓存时回退索引条目版本。此值仅用于展示，不改变安装仓库或 `ref`，也不保证已安装代码就是该 tag；`installed_version` 仍只从本地插件根目录读取，优先 `[project].version`，再回退到 `PluginMetadata.extra['version']` 字面量。更新快照中的 `installed_ref` / `latest_ref` 仍表示 Git commit。
+社区商店的 `index_version` 默认来自索引条目；仅使用默认官方索引、来源标记匹配且版本快照通过 schema v2 校验时，Bot 才按插件 ID 与规范化 GitHub 仓库身份匹配，且快照版本不低于有效索引版本时，用快照 `version` 覆盖展示值。索引工作流动态发现符合条件的 annotated `vX.Y.Z` tag（允许未签名），并静态核对对应 commit 的版本声明与 CHANGELOG。v2 不含签名状态，Bot 不据此推断 tag 是否签名，也不独立验证安装目录或安装 tag。私有索引、无来源标记的旧缓存或无匹配记录不会融合该版本；刷新失败时沿用此前同来源的有效快照，无有效缓存时回退索引条目版本。快照版本仅用于展示，不改变安装仓库或 `ref`，也不保证已安装代码就是该 tag。`installed_version` 仍只从本地插件根目录读取，优先 `[project].version`，再回退到 `PluginMetadata.extra['version']` 字面量；更新快照中的 `installed_ref` / `latest_ref` 仍表示 Git commit。
 
 Git 安装器和[社区作者工具](/guide/community-plugin-author)共享插件包定位逻辑，识别仓库根、单层子包和 `src/<包名>/`。安装时子包提升到插件目录，更新时重新定位。作者工具按显式清单生成权限、帮助和路由元数据，不注册 matcher、不代替运行时鉴权；本地追加索引前执行 L1 和索引校验，收录仍走人工 PR。
 

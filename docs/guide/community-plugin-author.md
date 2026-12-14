@@ -47,10 +47,10 @@ my_plugin/
 
 ## 步骤 2：维护版本与更新日志
 
-1. **版本号**：遵循[语义化版本](https://semver.org/lang/zh-CN/)（如 `0.1.0`）。官方索引仓启用版本快照后，可自动发现已收录仓库符合条件的 tag；`index.json` 的 `version` 是快照不可用时的回退值。
+1. **版本号**：遵循[语义化版本](https://semver.org/lang/zh-CN/)（如 `0.1.0`）。官方索引仓启用版本快照后，可自动发现已收录仓库符合条件的 annotated tag（签名可选），并静态核对对应 commit 的版本声明与 CHANGELOG；`index.json` 的 `version` 是快照不可用时的回退值。
 2. **git tag**：发布时打 `vX.Y.Z`（如 `v0.1.0`），便于按 ref 安装。
 3. **`CHANGELOG.md`**：仓库根目录维护，推荐 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)：日常记到 `## [Unreleased]`，发布时按版本归档。
-4. **已收录插件**：官方版本快照启用且 tag 校验通过后，无须为版本展示逐次更新索引；快照不可用时商店继续显示索引里的 `version`。商店分别展示索引版本与本地安装版本。
+4. **已收录插件**：官方版本快照启用且 tag 与其静态元数据检查通过后，无须为版本展示逐次更新索引；未签名 tag 可通过，但无效签名仍会被拒绝。快照不可用时商店继续显示索引里的 `version`。商店分别展示索引版本与本地安装版本。
 
 本地安装版本优先读取插件根目录 `pyproject.toml` 的 `[project].version`；没有有效声明时读取 `__plugin_meta__.extra['version']` 字面量。没有声明时返回空版本，界面显示提交或未知；不会用索引版本冒充。
 
@@ -213,7 +213,7 @@ uv run pallas plugin community author validate-index /path/to/index.json
 
 ## 步骤 6：发版后同步索引
 
-插件**已经收录**后，官方索引仓启用版本快照时，可自动发现经 GitHub 验证有效的 annotated 签名 `vX.Y.Z` tag；对应 commit 的版本声明和 CHANGELOG 还须通过静态校验。符合条件后无须为版本展示单独创建索引 PR；签名或声明异常时保留旧值并需人工处理。Pallas 仅在使用官方默认索引、快照通过校验且插件 ID 与 GitHub 仓库身份匹配时，用快照版本覆盖商店 `index_version`；不会因此固定安装 `ref` 到 tag，也不保证安装目录中的代码对应该 tag。
+插件**已经收录**后，官方索引仓启用版本快照时，索引工作流会动态发现符合条件的 annotated `vX.Y.Z` tag（签名可选），并静态核对 tag 对应 commit 的版本声明与 CHANGELOG。通过检查的版本进入 schema v2 快照。Pallas 仅在使用默认官方索引、快照通过校验、插件 ID 与 GitHub 仓库身份匹配且快照版本不低于有效索引版本时，用快照版本覆盖商店 `index_version`；schema v2 不含签名状态，Bot 不据此推断 tag 是否签名，也不独立验证安装目录或安装 tag。快照版本只用于展示，不会固定安装 `ref` 到 tag，也不保证安装目录中的代码对应该 tag。
 
 快照尚不可用、插件未被发现或使用私有索引时，商店仍以索引条目的 `version` 为回退展示值。以下手工同步步骤保留作回退方式：
 
