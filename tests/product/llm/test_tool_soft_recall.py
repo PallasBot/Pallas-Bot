@@ -178,12 +178,22 @@ def test_soft_recall_idle_chat_empty(monkeypatch) -> None:
     monkeypatch.setattr("pallas.product.llm.tools.registry.get_llm_config", lambda: _cfg())
     monkeypatch.setattr(
         "pallas.product.llm.tools.registry.get_arknights_kb_config",
-        lambda: type("Kb", (), {"arknights_kb_enabled": True})(),
+        lambda: type("Kb", (), {"arknights_kb_enabled": True, "prts_corpus_enabled": True})(),
     )
     clear_llm_task_metrics_for_tests()
     _register_song_and_duel()
     assert tool_catalog_for_chat(task="llm_chat", user_text="今天天气不错") is None
     assert tool_metadata_for_chat(task="llm_chat", user_text="今天天气不错") == {}
+
+    monkeypatch.setattr(
+        "pallas.product.llm.tools.registry.get_llm_config",
+        lambda: _cfg(llm_tools_selective=False),
+    )
+    all_tools_meta = tool_metadata_for_chat(task="llm_chat", user_text="嗨")
+    assert all_tools_meta.get("ask_before_call") is False
+    selected_missing_meta = tool_metadata_for_chat(task="llm_chat", user_text="我想听")
+    assert selected_missing_meta.get("ask_before_call") is True
+
     snap = llm_task_metrics_snapshot()
     assert snap["by_task"]["llm_chat"]["selective_empty"] == 1
     assert snap["by_task"]["llm_chat"]["soft_recall_empty"] == 1
