@@ -132,7 +132,7 @@ async def test_tool_loop_side_effect_discards_freeform(monkeypatch: pytest.Monke
                 ],
             }
         second_tools.append(tools)
-        return {"role": "assistant", "content": "已经派发指令去画了，等结果出来看看是不是我本人。"}
+        return {"role": "assistant", "content": "我还没执行，要不要我再画一张？"}
 
     monkeypatch.setattr("pallas.product.llm.tool_loop.complete_chat_message", fake_complete)
 

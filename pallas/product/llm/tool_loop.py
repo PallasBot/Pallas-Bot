@@ -327,6 +327,7 @@ async def complete_with_tool_loop(
         return result
 
     from pallas.product.llm.providers_store import find_provider, resolve_endpoint_for_task
+    from pallas.product.llm.tools.registry import from_provider_tool_name
     from pallas.product.llm.vision_messages import prepare_messages_for_provider_capabilities
 
     user_text = ""
@@ -447,7 +448,7 @@ async def complete_with_tool_loop(
     if schema_names and working and str(working[0].get("role") or "") == "system":
         from pallas.product.llm.assembler import ChatPromptAssembler, ToolPromptContext
 
-        mention_tokens_enabled = any(str(name).startswith("social.") for name in schema_names)
+        mention_tokens_enabled = any(from_provider_tool_name(str(name)).startswith("social.") for name in schema_names)
         working[0] = {
             **working[0],
             "content": ChatPromptAssembler.with_tool_context(

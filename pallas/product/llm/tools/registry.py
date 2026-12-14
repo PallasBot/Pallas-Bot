@@ -411,6 +411,19 @@ def tool_catalog_for_chat(
                 selection_source = f"{selection_source}+semantic"
     if not specs_list:
         return None
+    from pallas.product.llm.tools.soft_recall import missing_required_params_for_text
+
+    missing_required = {
+        spec.name: list(missing)
+        for spec in specs_list
+        if str(user_text or "").strip() and (missing := missing_required_params_for_text(spec, user_text))
+    }
+    if missing_required:
+        soft_fields["missing_required_params"] = {
+            **dict(soft_fields.get("missing_required_params") or {}),
+            **missing_required,
+        }
+        soft_fields["ask_before_call"] = True
     entries = [catalog_entry_for_spec(spec) for spec in specs_list]
     return ToolCatalogSnapshot(
         tools=entries,
