@@ -8,7 +8,6 @@ from nonebot import get_loaded_plugins, logger
 
 from pallas.api.logging import format_plugin_event
 from pallas.console.cli.bot_process import bot_lifecycle_available, schedule_bot_restart
-from pallas.console.cli.runtime_mode import resolve_bot_mode
 
 if TYPE_CHECKING:
     from pallas.api.commands import PluginHandlerContext
@@ -135,15 +134,15 @@ async def handle_add_bot_admin(ctx: PluginHandlerContext) -> None:
 
 async def handle_restart(ctx: PluginHandlerContext) -> None:
     if not bot_lifecycle_available():
-        await ctx.finish("当前环境未检测到 run_unified_bot / run_sharded_bot，无法自动重启。")
+        await ctx.finish("当前环境无法自动重启 Bot。")
         return
-    mode = resolve_bot_mode("auto")
+    mode = "unified"
     record_restart_notify(
         user_id=int(ctx.user_id),
         bot_id=int(ctx.event.self_id),
         mode=mode,
     )
-    scheduled = schedule_bot_restart(mode=mode, delay_s=3.0)
+    scheduled = schedule_bot_restart(delay_s=3.0)
     if not scheduled:
         await ctx.finish("重启调度失败，请改用 WebUI 或 pallas restart。")
         return

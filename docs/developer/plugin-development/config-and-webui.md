@@ -63,7 +63,7 @@ UI 字段元数据见 [DynamicConfigPanel](dynamic-config-panel.md)。
 | 启动层还是运行态？ | `pallas.toml` vs 插件页 / 通用段 |
 | 是否 WebUI 可改？ | 是 → 热载模型；否 → 启动层 |
 | 单插件还是横切？ | 插件页 vs 通用段 |
-| 分片下是否全 worker 一致？ | MUST 走统一读取入口 |
+| 多 Bot 或多部署是否需要一致？ | 明确配置归属；跨部署配置不会自动同步 |
 
 ## 禁止
 

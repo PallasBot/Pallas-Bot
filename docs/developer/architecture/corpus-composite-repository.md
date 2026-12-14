@@ -85,7 +85,7 @@ Repeater 接话（bundle_lookup → Responder）
 | 链路 | 触发 | 行为 | 门禁 |
 | --- | --- | --- | --- |
 | local_hot 热词（`local_hot.py`） | WebUI `GET /api/local-corpus-hot`（`stats_dashboard_api.py:181-198`，60s 缓存）/ community_stats heartbeat 附带 `corpus_hot_snapshot`（每 900s） | PG 一次 CTE SQL（top_ctx 按 `SUM(answer.count)` + 每词 top N），Mongo 两段聚合管道 | `aggregate_local_hot_keywords(limit≤80, answers≤8)` |
-| backfill 历史同步（`backfill.py`） | `should_run_corpus_backfill`（`backfill.py:66-76`）= 非分片 worker ∧ `BACKFILL_ENABLED` ∧ contribute_enabled ∧ enroll 有效 ∧ `build_community_repository()` 非 None | 按 `cursor_keywords` 升序翻页 → 每 context 取首条有效 message 逐 Answer `upsert_answer(group_id=0, append_on_existing=True)` 上传 | `consume_backfill_rate_slot` 每分钟 ≤ `MAX_PER_MINUTE`；每 item 前池压 >0.78 或 mirror 队列满则跳过 |
+| backfill 历史同步（`backfill.py`） | `should_run_corpus_backfill`（`backfill.py:66-76`）= 统一运行时 ∧ `BACKFILL_ENABLED` ∧ contribute_enabled ∧ enroll 有效 ∧ `build_community_repository()` 非 None | 按 `cursor_keywords` 升序翻页 → 每 context 取首条有效 message 逐 Answer `upsert_answer(group_id=0, append_on_existing=True)` 上传 | `consume_backfill_rate_slot` 每分钟 ≤ `MAX_PER_MINUTE`；每 item 前池压 >0.78 或 mirror 队列满则跳过 |
 | backfill 调度（`backfill_scheduler.py`） | apscheduler interval（默认 1800s，首跑延迟 120s，coalesce/max_instances=1） | 经 repeater startup `bind_corpus_backfill_lifecycle` 注册；WebUI 保存配置时 `reload_corpus_backfill_job` 重挂 | — |
 | prefetch 预热（`prefetch.py`） | 热路径 local miss 且 mode=prefetch → `schedule_corpus_prefetch(keywords)`（`composite_repo.py:68-71`，`put_nowait` **不阻塞**） | `import_remote_context_to_local`：local 已有答案则跳过；不存在整条 insert，否则逐 Answer upsert（group_id 原样保留，走 local insert 不经 mirror，**防回环**） | 三重：①全局 池压>0.15/learn 队列压力/队列水位（`_QUEUE_MAX=4096`，>64 算压力）②短词延迟：≤6 词 45s 内 miss ≥2 次才拉 ③key 级 90s 去重 |
 
@@ -120,7 +120,7 @@ Repeater 接话（bundle_lookup → Responder）
   2. 已有效落盘跳过；**例外**：本机希望贡献但中心策略 `contribute=false` 时强制重登记（防锁死，`enroll.py:71-76`）。
   3. POST `{heartbeat}/corpus/enroll`，payload `{deployment_id}`（多候选：自动模式官方 endpoint 推导，手动模式仅手工 URL）。
   4. 成功 → 落盘 `corpus_community` → `clear_corpus_config_cache()` → `invalidate_shared_context_repository()`（下次取 repo 用新 token 重建）。
-  - 启动入口：`packages/pb_stats/startup.py:21` `ensure_corpus_community_enrolled()`（非分片 worker），失败仅告警。
+  - 启动入口：`packages/pb_stats/startup.py:21` `ensure_corpus_community_enrolled()`，失败仅告警。
 - 401 兜底：`maybe_refresh_corpus_community_enrolled_on_auth_failure`（`community_source.py:99-103` 读 401 → create_task 调度；`enroll.py:147-155`，5 分钟冷却防风暴，`force=True` 忽略有效期）。
 - 上传贡献路径四类：①日常学习 mirror（write_fanout，实时异步）②backfill 历史同步（周期渐进）③`/v1/corpus/hot` 快照（仅热词 score，不传消息）④无独立手动提交接口；`community_contribute_enabled` = 本机意图 ∧ 中心 enroll policy。
 - on_remote_failure=`local_only`：远端异常跳过该源，非 local 源全失败则返回 merged 到当前为止。

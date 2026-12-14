@@ -56,14 +56,14 @@ _FIELD_ORDER: tuple[str, ...] = (
 )
 
 
-def _shard_redis_hint() -> str:
+def _coord_redis_hint() -> str:
     try:
-        shard = str(repo_env_raw_value("REDIS_URL") or "").strip()
+        redis_url = str(repo_env_raw_value("REDIS_URL") or "").strip()
     except Exception:
-        shard = ""
-    if shard:
-        return f"当前分片用的 Redis 是 {shard}，不要填到本项。"
-    return "分片模式下的 REDIS_URL 与本项无关，勿混填。"
+        redis_url = ""
+    if redis_url:
+        return "通用 REDIS_URL 不会自动用于多机协同；需单独配置各部署共享的联邦 Redis。"
+    return "留空时使用专用的联邦 Redis 配置，通常由中心下发；不会自动复用通用 REDIS_URL。"
 
 
 def _enabled_raw() -> str:
@@ -127,7 +127,7 @@ def _field_row(key: str, cur: Any) -> dict[str, Any]:
         row["description"] = field_help(
             "避免多套牛牛对同一条群消息各回复一遍，并发布本站账号供对方识别为 bot",
             "选「自动」：已有协同池编号且去重服务可用时开启",
-            "单进程与分片均可；对方也须入同一池并发布名单，AI/复读才会当 bot 忽略",
+            "各部署均可启用；对方也须入同一池并发布名单，AI/复读才会当 bot 忽略",
         )
     elif key == "ingress_bypass_unified":
         row["kind"] = "bool"
@@ -149,13 +149,13 @@ def _field_row(key: str, cur: Any) -> dict[str, Any]:
         row["description"] = field_help(
             "各套牛牛共用的去重服务器地址",
             "一般留空，由中心自动下发；调试时可手填",
-            _shard_redis_hint(),
+            _coord_redis_hint(),
         )
     elif key == "federate_redis_prefix":
         row["description"] = field_help(
             "去重记录在服务器里的键名前缀",
             "一般留空，由中心或池编号自动生成",
-            "与分片协调用的键前缀不是一回事",
+            "仅影响多机去重记录，不影响其它 Redis 功能",
         )
     elif key == "claim_ttl_sec":
         row["kind"] = "number"

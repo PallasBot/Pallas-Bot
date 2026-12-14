@@ -9,7 +9,6 @@ from nonebot import get_driver, logger
 from nonebot_plugin_apscheduler import scheduler
 
 from pallas.core.foundation.startup_report import register_startup_scheduled, register_startup_skipped
-from pallas.core.platform.bot_runtime.roles import is_sharded_worker
 from pallas.product.llm.repeater_feedback import compact_feedback_entries
 
 _JOB_ID = "llm_feedback_retention_compaction"
@@ -35,8 +34,6 @@ def feedback_retention_interval_sec() -> int:
 
 
 def should_run_feedback_retention_scheduler() -> bool:
-    if is_sharded_worker():
-        return False
     return feedback_retention_scheduled_enabled()
 
 

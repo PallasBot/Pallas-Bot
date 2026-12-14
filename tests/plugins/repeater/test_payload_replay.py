@@ -146,7 +146,6 @@ def _answer_state():
 async def test_answer_from_bundle_skips_bad_items_before_recording_and_keeps_valid_followups(monkeypatch) -> None:
     from packages.repeater.responder import ReplyBundle, Responder
 
-    monkeypatch.setattr("packages.repeater.reply_record_sync.publish_reply_record", lambda *_args: None)
     bad_markdown = "[CQ:markdown]"
     bad_mface = "[CQ:mface,name=smile]"
     answers = [
@@ -191,7 +190,6 @@ async def test_answer_from_bundle_skips_bad_items_before_recording_and_keeps_val
 async def test_answer_from_bundle_with_only_invalid_items_writes_no_reply_record(monkeypatch) -> None:
     from packages.repeater.responder import ReplyBundle, Responder
 
-    monkeypatch.setattr("packages.repeater.reply_record_sync.publish_reply_record", lambda *_args: None)
     answers = ["[CQ:markdown]", "[CQ:mface,name=smile]"]
     bundle = ReplyBundle(answer_list=answers, answer_keywords="answer", message_pool=answers)
     reply_dict, recent_topics, chat_data = _answer_state()

@@ -27,20 +27,9 @@ def usage_ledger_dir() -> Path:
     return plugin_data_dir("pb_webui", create=True) / "llm_usage"
 
 
-def _part_suffix() -> str:
-    try:
-        from pallas.core.platform.shard import context as shard_ctx
-
-        if shard_ctx.sharding_active() and shard_ctx.is_worker():
-            return f".w{int(shard_ctx.shard_id())}"
-    except Exception:
-        pass
-    return ""
-
-
 def ledger_path_for_day(day: str) -> Path:
     day_key = str(day or "").strip()[:10]
-    return usage_ledger_dir() / f"{day_key}{_part_suffix()}.jsonl"
+    return usage_ledger_dir() / f"{day_key}.jsonl"
 
 
 def append_usage_record(

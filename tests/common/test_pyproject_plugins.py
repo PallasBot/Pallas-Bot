@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path  # noqa: TC003
 
 from pallas.core.platform.bot_runtime.pyproject_plugins import (
-    extra_plugin_dirs_for_role,
+    extra_plugin_dirs,
     parse_nonebot_plugin_config,
 )
 
@@ -44,4 +44,4 @@ plugin_dirs = []
 
 
 def test_extra_plugin_dirs_skips_default():
-    assert extra_plugin_dirs_for_role(["packages", "./extra"]) == ["./extra"]
+    assert extra_plugin_dirs(["packages", "./extra"]) == ["./extra"]

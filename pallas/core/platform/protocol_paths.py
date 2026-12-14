@@ -1,9 +1,8 @@
 """协议端（NapCat / SnowLuma 等）共享数据路径锚点。
 
 协议端插件 ``pallas_plugin_protocol`` 将账号数据写入 ``data/pallas_protocol/``，
-其中 ``accounts.json`` 是全集群舰队/分片注册的账号清单来源。内核多处（分片 data_sync、
-fleet 集合、worker 扩容、控制台只读快照）都需要解析该目录与文件，统一收敛到此处，
-避免散落的字符串常量与硬编码路径漂移。
+其中 ``accounts.json`` 是协议账号与本地 fleet 的清单来源。内核的 fleet 集合和
+控制台只读快照都需要解析该目录与文件，统一收敛到此处，避免散落的字符串常量与硬编码路径漂移。
 """
 
 from __future__ import annotations

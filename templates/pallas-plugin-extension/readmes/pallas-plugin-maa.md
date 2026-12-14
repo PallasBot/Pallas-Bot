@@ -4,7 +4,7 @@
 
 # pallas-plugin-maa
 
-Pallas-Bot 4.0 官方扩展：**MAA 远控**（含 worker 插件 `pallas_plugin_maa` 与分片 hub 入口 `pallas_plugin_maa_hub`）。
+Pallas-Bot 4.0 官方扩展：**MAA 远控**。
 
 ## 安装
 
@@ -22,17 +22,9 @@ uv pip install pallas-plugin-maa
 
 开发联调：clone 本仓库后 `uv pip install -e .`（`pyproject.toml` 可配置本体 path 依赖）。
 
-## 多进程分片
+## Bot 接入
 
-Pallas-Bot 支持单进程，也支持 **hub + 多个 worker** 的多进程部署。启用分片时：
-
-- **hub 与每个 worker 须安装相同版本的本扩展包**；
-- 各进程共享同一路径的 **`data/`**（注册表、协调状态、WebUI 落盘等）；
-- MAA 任务队列与路由状态走 Redis 协调层；对外 HTTP 基址通常配置在 **hub**。
-
-本插件通过本体 **`plugin_coord`** 与启动时的 **`register_maa_coord()`** 接入协调层；hub 角色加载 **`pallas_plugin_maa_hub`** 转发 MAA HTTP。
-
-详见：[多进程分片 · 架构说明](https://PallasBot.github.io/Pallas-Bot-Docs/maintainer/deploy/sharded)
+MAA HTTP 接口由当前 Bot 运行时提供；将 `maa_public_base_url` 配置为 MAA 端可访问的地址。多个 Bot 账号使用统一运行时接入。
 
 ## 功能说明
 
@@ -80,8 +72,8 @@ Pallas-Bot 支持单进程，也支持 **hub + 多个 worker** 的多进程部�
 
 | 现象 | 处理 |
 | --- | --- |
-| 未检测到轮询 | MAA 端点不可达或 URL 错误；分片须 hub 配置 `maa_public_base_url` 且各 worker 共用 `data/` |
-| 状态有待拉取、MAA 无任务 | 分片时队列走 Redis `pallas:coord:maa_pending:*`；须 hub 能访问各 worker 端口并保证 Redis 可用 |
+| 未检测到轮询 | MAA 端点不可达或 `maa_public_base_url` 错误；检查反向代理与网络 |
+| 状态有待拉取、MAA 无任务 | 确认 MAA 请求到达当前 Bot、反向代理路由正确且 Bot 仍在线 |
 | 下发后无任务 | 未绑定或用户标识符非 QQ；查 `牛牛MAA状态` |
 | 队列有、MAA 无 | 设备 id 与「当前选用」不一致；可清空队列重试 |
 | 截图失败 | 调大反代 `client_max_body_size` |
@@ -125,9 +117,8 @@ Pallas-Bot 支持单进程，也支持 **hub + 多个 worker** 的多进程部�
 | --- | --- |
 | MAA 远控 · 用户文档 | [文档站 · maa](https://PallasBot.github.io/Pallas-Bot-Docs/plugins/maa) |
 | 插件开发入门 | [developer/plugin-development/getting-started](https://PallasBot.github.io/Pallas-Bot-Docs/developer/plugin-development/getting-started) |
-| 多进程分片 | [分片部署](https://PallasBot.github.io/Pallas-Bot-Docs/maintainer/deploy/sharded) |
+| 多 Bot 协同 | [多 Bot 协同面](https://PallasBot.github.io/Pallas-Bot-Docs/developer/architecture/multi-bot-collaboration) |
 
 ## 源码
 
-- worker：[`src/pallas_plugin_maa/`](src/pallas_plugin_maa/)
-- hub 入口：[`src/pallas_plugin_maa_hub/`](src/pallas_plugin_maa_hub/)
+- 插件源码：[`src/pallas_plugin_maa/`](src/pallas_plugin_maa/)

@@ -31,9 +31,9 @@ FILE_MAP: dict[str, str] = {
     "maintainer/install/ai-runtime.md": "maintainer/install/ai-runtime.md",
     "maintainer/install/ga-install-checklist.md": "maintainer/install/ga-install-checklist.md",
     "maintainer/deploy/single-process.md": "maintainer/deploy/single-process.md",
+    "maintainer/deploy/sharded.md": "maintainer/deploy/sharded.md",
     "maintainer/deploy/deployment.md": "maintainer/deploy/deployment.md",
     "maintainer/deploy/docker.md": "maintainer/deploy/docker.md",
-    "maintainer/deploy/sharded.md": "maintainer/deploy/sharded.md",
     "maintainer/deploy/upgrade.md": "maintainer/deploy/upgrade.md",
     "maintainer/operate/webui.md": "maintainer/operate/webui.md",
     "maintainer/operate/logs.md": "maintainer/operate/logs.md",
@@ -57,7 +57,6 @@ FILE_MAP: dict[str, str] = {
     "developer/architecture/core-vs-extensions.md": "developer/architecture/core-vs-extensions.md",
     "developer/architecture/config-storage.md": "developer/architecture/config-storage.md",
     "developer/architecture/plugin-governance.md": "developer/architecture/plugin-governance.md",
-    "developer/architecture/shard-runtime.md": "developer/architecture/shard-runtime.md",
     "developer/architecture/llm-output-path.md": "developer/architecture/llm-output-path.md",
     "developer/architecture/agent-lifecycle.md": "developer/architecture/agent-lifecycle.md",
     "developer/architecture/plugin-event-logging.md": (
@@ -339,11 +338,6 @@ def transform_for_vitepress(text: str) -> str:
         text,
     )
     text = re.sub(
-        r"\]\(architecture/bot_process_sharding\.md([^)]*)\)",
-        r"](/maintainer/deploy/sharded\1)",
-        text,
-    )
-    text = re.sub(
         r"\]\(architecture/settings-storage\.md([^)]*)\)",
         r"](/developer/architecture/config-storage\1)",
         text,
@@ -499,11 +493,6 @@ def transform_for_vitepress(text: str) -> str:
         text,
     )
     text = re.sub(
-        r"\]\(\.\./maintainer/deploy/sharded\.md([^)]*)\)",
-        r"](/maintainer/deploy/sharded\1)",
-        text,
-    )
-    text = re.sub(
         r"\]\(\.\./common/community_stats\.md([^)]*)\)",
         r"](/common/community_stats\1)",
         text,
@@ -585,7 +574,6 @@ def sync(dest_root: Path) -> set[str]:
             "assets/architecture-system-topology.svg",
             "public/assets/architecture-system-topology.svg",
         ),
-        ("assets/shard-runtime-topology.svg", "public/assets/shard-runtime-topology.svg"),
     ]
     for rel_src, rel_dst in single_assets:
         source = DOCS / rel_src

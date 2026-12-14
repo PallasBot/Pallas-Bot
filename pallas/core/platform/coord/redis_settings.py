@@ -5,7 +5,6 @@ from __future__ import annotations
 from functools import lru_cache
 
 from pallas.core.foundation.config.repo_settings import repo_env_raw_value, repo_root
-from pallas.core.platform.shard import context as shard_ctx
 
 _CLAIM_TTL_SEC = 86400
 
@@ -73,21 +72,6 @@ def coord_redis_claim_ttl_sec() -> int:
 def clear_coord_redis_settings_cache() -> None:
     coord_redis_claim_ttl_sec.cache_clear()
     coord_redis_enabled.cache_clear()
-
-
-def sharding_requires_coord_redis() -> bool:
-
-    return shard_ctx.sharding_active()
-
-
-def ensure_coord_redis_ready_for_sharding() -> None:
-    if not sharding_requires_coord_redis():
-        return
-    if coord_redis_enabled():
-        return
-    url = resolve_coord_redis_url()
-    detail = f" (configured url: {url})" if url else ""
-    raise RuntimeError(f"Sharding requires coord Redis, but Redis is unavailable{detail}")
 
 
 @lru_cache(maxsize=1)

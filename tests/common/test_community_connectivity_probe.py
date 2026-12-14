@@ -143,7 +143,6 @@ async def test_heartbeat_success_records_last_ok_unix(
             return_value=1,
         ),
         patch("pallas.product.community_stats.reporter.httpx.AsyncClient", return_value=mock_client),
-        patch("pallas.product.community_stats.reporter.is_sharded_worker", return_value=False),
     ):
         assert await send_community_stats_heartbeat() is True
 

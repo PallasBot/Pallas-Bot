@@ -2,7 +2,7 @@
 
 本页描述一层插件在收到消息后，平台按什么顺序、用什么机制，为其附加权限、冷却、存储与重载等「横切」能力。写插件前先读 [Golden Plugin](/developer/plugin-development/golden-plugin)，需要排障时看运维侧 [命令权限](/maintainer/operate/command-permissions) 与 [插件治理](/maintainer/operate/plugin-governance)。
 
-一句话模型：**声明在 metadata（`extra` 或 `PluginMetadata`），合并落在 `pallas.core.*.schema`，生效路径走 ACL / permission / cooldown / storage / reload 五条独立通道**——每条通道的「默认」都可被 WebUI 覆盖，分片下多条进程共享同一覆盖结果。
+一句话模型：**声明在 metadata（`extra` 或 `PluginMetadata`），合并落在 `pallas.core.*.schema`，生效路径走 ACL / permission / cooldown / storage / reload 五条独立通道**——每条通道的「默认」都可被 WebUI 覆盖。
 
 ## 判定顺序（一次消息经历什么）
 
@@ -17,12 +17,12 @@
 
 ## 能力全景
 
-| 能力 | 声明位置 | 合并与读取 | WebUI 覆盖 | 生效时间 | 分片 |
+| 能力 | 声明位置 | 合并与读取 | WebUI 覆盖 | 生效时间 |
 | --- | --- | --- | --- | --- | --- |
 | 命令权限 | `extra["command_permissions"]` / 插件级 <br> `command_perm_list`、`command_perm_row` | `perm/schema.py` `merged_default_levels()`；<br>读取 `resolved_level()` | `PALLAS_COMMAND_PERMISSION_OVERRIDES`<br>（通用配置 → 命令权限） | 改动即生效 | 共享同一覆盖结果 |
 | 命令冷却 | `extra["command_limits"]` <br> `command_limit_list`、`command_limit_row` | `limits/schema.py` `merged_default_command_limits()`；<br>读取 `effective_command_limit_for()` | `PALLAS_COMMAND_LIMIT_OVERRIDES`<br>（通用配置 → 命令冷却） | 改动即生效 | 同上 |
 | 插件数据 | `extra["plugin_storage"]` <br> `plugin_storage_list`、`plugin_storage_row` | `storage/schema.py` `merged_storage_registry()`；<br>读取 `get_plugin_storage()` | 控制台「插件数据」（只读视角） | 声明改动需重启加载 | 内存值按进程；持久值共享 DB |
-| 热重载配置 | `install_hot_reload_config`（插件 `config.py`） | `foundation.config.repo_settings` → `webui.json`；<br>读取 `get_*_config()` | 控制台配置页保存 | 同进程立即；worker 比对磁盘 revision | 见 [配置存储](config-storage.md) |
+| 热重载配置 | `install_hot_reload_config`（插件 `config.py`） | `foundation.config.repo_settings` → `webui.json`；<br>读取 `get_*_config()` | 控制台配置页保存 | 同进程立即 | 见 [配置存储](config-storage.md) |
 
 > `everyone` / `bot_moderator` / `group_moderator` / `staff` / `superuser` 等级含义与「何人可用」帮助文案见 [命令权限（cmd_perm）](/common/cmd_perm)。
 
@@ -38,7 +38,7 @@ ACL 是全局访问控制层，在 cmd_perm 之前最外层判定。三层规则
 
 - 插件被「禁用」时治理页写 `plugin.<package>` deny 规则（priority 1500），即 `sync_plugin_blocked_user_ids`。
 - 缓存分级 TTL：decision 60s（上限 5 万条）、rules 180s（空缓存 600s）、admin_ids 180s；webhook/治理页写入后调 `invalidate_acl_rules_cache()`。
-- 启动迁移：`run_acl_startup_migrations()` 幂等执行（`migrate_bot_admins_to_admin_members_once`、`derive_acl_from_legacy`），hub/worker 各跑一次。
+- 启动迁移：`run_acl_startup_migrations()` 幂等执行（`migrate_bot_admins_to_admin_members_once`、`derive_acl_from_legacy`）。
 
 配置与实现：[ACL 与治理](/maintainer/operate/plugin-governance)。
 
@@ -84,7 +84,7 @@ ACL 是全局访问控制层，在 cmd_perm 之前最外层判定。三层规则
 - `extra["reload_policy"]`：`config_only`（默认）/ `metadata` / `full`。参见 [重载与激活](/developer/plugin-development/reload-and-activation)。
 - `metadata`：控制台保存配置后重建 `plugin_command_plaintext`、`local_federate_metadata`、`plugin_storage_registry`、`perm`、help 五类索引（`reload_plugin_metadata_index`）——不重载代码。
 - `full`：额外尝试 `importlib.reload`；失败则回落 metadata-only。**matcher 热卸载仍受限**，代码级变更保险做法是重启。
-- 配置热载见 [配置存储](config-storage.md) 的「热载与分片」。
+- 配置热载见 [配置存储](config-storage.md) 的「热载与运行态」。
 
 ## 禁止
 

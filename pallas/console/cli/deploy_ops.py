@@ -51,6 +51,4 @@ def apply_deploy_profile(profile: str, *, dry_run: bool = False) -> int:
     print(f"已写入 {webui_path.relative_to(PROJECT_ROOT)}")
     print(f"已记录 {marker['profiles']}（extras: {marker['extras']}）")
 
-    if name == "shard":
-        print("下一步: pallas run shard  或  ./scripts/run_sharded_bot.sh start")
     return 0

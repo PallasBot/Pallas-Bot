@@ -17,10 +17,6 @@ from pallas.console.webui.update_apply_progress import (
 def state_dir(tmp_path, monkeypatch: pytest.MonkeyPatch):
     clear_update_apply_jobs_for_tests()
     monkeypatch.setattr(auto, "auto_update_state_path", lambda: tmp_path / "auto_update_state.json")
-    monkeypatch.setattr(
-        "pallas.core.platform.bot_runtime.roles.is_sharded_worker",
-        lambda: False,
-    )
     return tmp_path
 
 

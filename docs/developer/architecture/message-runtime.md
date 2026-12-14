@@ -2,7 +2,7 @@
 
 本页面向维护 Pallas-Bot 内核与内置插件的开发者，说明统一运行时如何在 `direct` 与 NoneBot `matcher` 之间规划消息，并统一提交可见副作用。插件作者应依赖 [`pallas.api.runtime`](/developer/plugin-development/pallas-api-cookbook#精确命令与统一运行时)，不要直接导入本页提到的内部类型。
 
-这套入口不是对 NoneBot 的整体替换，不要求所有插件迁移，也不改变单机统一运行时的默认部署方式。分片只负责扩展部署拓扑，与消息选择 direct 还是 matcher 是两个维度。
+这套入口不是对 NoneBot 的整体替换，不要求所有插件迁移，不改变现行统一运行时。Bot 账号数量与消息选择 direct 还是 matcher 是两个维度。
 
 ## 主流程
 
@@ -21,7 +21,7 @@ flowchart LR
 
 入口位于现有 OneBot / NoneBot 入站门控之后。它保留协议适配、插件加载和 NoneBot 生命周期，只将适合的消息提前交给受约束的 direct handler。`ActionCommitter` 负责 direct 的结构化结果；matcher 仍按 NoneBot 语义执行，二者随后共用发送队列等既有设施。
 
-入站门控中的主持活动判定保留同步规则与原执行顺序；可能访问分片 Redis 的决策经 `fast_path.run_gate_blocking` 在专用线程池执行，避免 socket 等待阻塞消息事件循环，也不与默认 executor 的 DB / 文件调用争抢线程。该池有 6 个 worker、最多 12 个排队任务；最多 64 个调用等待准入。250ms 初始 deadline 从调用开始计时，覆盖准入等待和 executor 排队；到期时任务尚未开始则跳过并返回未开始结果。联邦 claim 另从 Redis 操作实际开始时计运行超时；到期即保守拒绝，但同步操作仍可能在后台完成。因此池满、排队超时或运行超时都不会套用 Redis 错误的 fail-open 策略，过载时可能丢弃本条消息。gate 池归属首个使用它的 event loop，其他 loop 会保守拒绝，且不会因关闭而转移或重建。黑名单快照轮询的远端世代 GET 与变更通知 INCR 也在工作线程执行；本地快照 patch 仍先立即生效。
+入站门控中的主持活动判定保留同步规则与原执行顺序；可能访问 Redis 的联邦决策经 `fast_path.run_gate_blocking` 在专用线程池执行，避免 socket 等待阻塞消息事件循环，也不与默认 executor 的 DB / 文件调用争抢线程。该池有 6 个 worker、最多 12 个排队任务；最多 64 个调用等待准入。250ms 初始 deadline 从调用开始计时，覆盖准入等待和 executor 排队；到期时任务尚未开始则跳过并返回未开始结果。联邦 claim 另从 Redis 操作实际开始时计运行超时；到期即保守拒绝，但同步操作仍可能在后台完成。因此池满、排队超时或运行超时都不会套用 Redis 错误的 fail-open 策略，过载时可能丢弃本条消息。gate 池归属首个使用它的 event loop，其他 loop 会保守拒绝，且不会因关闭而转移或重建。黑名单快照轮询的远端世代 GET 与变更通知 INCR 也在工作线程执行；本地快照 patch 仍先立即生效。
 
 取消或关闭时，尚未开始的 gate 任务会跳过；已经运行的同步 Redis 操作无法强制取消，调用方停止等待后它仍可能完成并写入 claim。关闭不会等待这些在途线程，也不会重建已关闭的 gate 池。
 
@@ -29,7 +29,7 @@ flowchart LR
 
 黑名单快照停止或重置时取消后台任务，并等待已提交的 Redis 线程操作结束；生命周期世代校验阻止旧刷新覆盖新快照。线程中的同步操作不能强制取消，线程池排队与 Redis 超时可能延长停止等待，3 秒的后台任务等待不是整个停止过程的总时限。
 
-入站 message_scrub 在全局本地词库之外叠加**群级追加屏蔽词**与**Bot 级追加屏蔽词**：门控只读进程内快照，命中即拦，不查 DB、不发远程请求。群快照与 Bot 快照各自独立（数字 id 相同也不串），保存后当前进程立即 patch，其他进程正常约 30 秒由周期刷新同步一次（加载失败保留旧快照，故障期间不保证硬期限）；加载期间发生的本地 patch 以版本号挡住旧快照回写，清空也增版本以免旧 load 复活。全局总开关 `PALLAS_MESSAGE_SCRUB_ENABLED` 关闭时，群词与 Bot 词一并失效。群内 `添加屏蔽词` / `删除屏蔽词` / `查看屏蔽词` 命令（`packages/blacklist`，默认群管/群主）读写 `group_config.message_scrub_extra`；私聊同命令字读写 `bot_config.message_scrub_extra`，作用于该 Bot 所有群与私聊，仅**当前 Bot 号主**可管理（除可配置命令权限外另有号主硬条件，其它 Bot 号主、未绑定的超管、群管、ACL 与 everyone 覆盖都不能越过；群临时会话不能管理）。两条命令路径写后同样 patch 本进程对应快照，并受每群 / 每 Bot 锁序列化以避免并发丢词（仅同进程；多 worker / 多部署与 WebUI 整数组保存为后写覆盖）。严格合法且已授权的命令在入站即被标记，只放行准确目标 matcher（群与私聊同命令字互不串号），并在 run_preprocessor 围栏跳过其余 matcher，避免落入 LLM / 复读 / direct runtime。
+入站 message_scrub 在全局本地词库之外叠加**群级追加屏蔽词**与**Bot 级追加屏蔽词**：门控只读进程内快照，命中即拦，不查 DB、不发远程请求。群快照与 Bot 快照各自独立（数字 id 相同也不串），保存后当前进程立即 patch；不同部署各自读取本地配置，不会自动同步（加载失败保留旧快照，故障期间不保证硬期限）；加载期间发生的本地 patch 以版本号挡住旧快照回写，清空也增版本以免旧 load 复活。全局总开关 `PALLAS_MESSAGE_SCRUB_ENABLED` 关闭时，群词与 Bot 词一并失效。群内 `添加屏蔽词` / `删除屏蔽词` / `查看屏蔽词` 命令（`packages/blacklist`，默认群管/群主）读写 `group_config.message_scrub_extra`；私聊同命令字读写 `bot_config.message_scrub_extra`，作用于该 Bot 所有群与私聊，仅**当前 Bot 号主**可管理（除可配置命令权限外另有号主硬条件，其它 Bot 号主、未绑定的超管、群管、ACL 与 everyone 覆盖都不能越过；群临时会话不能管理）。两条命令路径写后同样 patch 本进程对应快照，并受每群 / 每 Bot 锁序列化以避免同进程并发丢词；跨部署配置彼此独立，WebUI 整数组保存仍按后写覆盖。严格合法且已授权的命令在入站即被标记，只放行准确目标 matcher（群与私聊同命令字互不串号），并在 run_preprocessor 围栏跳过其余 matcher，避免落入 LLM / 复读 / direct runtime。
 
 ## Matcher 候选路由与前缀边界
 
@@ -43,7 +43,7 @@ direct 路径按以下顺序工作：
 2. 生命周期从 `pallas.api.runtime` 的精确文本或前缀命令声明构造 registry snapshot。运行中的一次规划只读取该快照，不让插件注册变化破坏当前决策。
 3. `MessagePlanner` 根据消息分类、路由候选与 handler 声明生成 `HandlingPlan`。只有唯一且满足约束的 direct handler 才会进入 direct 执行；其他情况明确交回 matcher。
 4. `MessageRuntime` 执行 handler，并将公共 `DirectCommandResult` 转换为内部 `HandlingOutcome`。
-5. `ActionCommitter` 统一提交回复、持久任务、跨 worker 动作和完成效果；提交结果随后写入 telemetry。
+5. `ActionCommitter` 统一提交回复、持久任务、多 Bot 动作和完成效果；提交结果随后写入 telemetry。
 
 planner、registry、`HandlingPlan`、`HandlingOutcome` 和 `ActionCommitter` 都是内部 ABI。插件只声明“哪些命令文本或前缀由谁处理”以及“处理结果包含哪些受支持效果”。前缀声明仍由框架执行 `startswith` 匹配，不接受插件自定义 planner predicate。
 
@@ -61,7 +61,7 @@ planner、registry、`HandlingPlan`、`HandlingOutcome` 和 `ActionCommitter` �
 
 一旦 `ActionCommitter` 开始提交，下游可能已经接受任务或发送动作。此时提交失败会记录为 `SideEffectCommitError`，但运行时仍把本次消息视为已经由 direct 取得所有权，不再用 matcher 重试。这避免“发送成功但确认失败”一类情况造成重复回复或重复执行。
 
-durable work handler 可以返回 `DirectWorkResult`，其中的 `DirectBotAction` 由 work auxiliary 按顺序交给现有 `bot_action` 设施，单机直接投递，分片时路由到持有目标 Bot 连接的 worker。handler 在返回结果前失败仍使用 work job 的重试策略；结果提交一旦开始便可能已经产生可见动作，此后失败会直接 dead-letter，不再重跑整个 job。
+durable work handler 可以返回 `DirectWorkResult`，其中的 `DirectBotAction` 由 work auxiliary 按顺序交给现有 `bot_action` 设施，由统一运行时中的本地 Bot adapter 投递。handler 在返回结果前失败仍使用 work job 的重试策略；结果提交一旦开始便可能已经产生可见动作，此后失败会直接 dead-letter，不再重跑整个 job。
 
 ## 出站发送队列
 
@@ -73,7 +73,7 @@ durable work handler 可以返回 `DirectWorkResult`，其中的 `DirectBotActio
 
 命令、闲聊、数据库、外呼各档位的 controller、占用计数与等待者属于运行期资源。WebUI 保存配置或插件元数据刷新只清空路由映射与前缀缓存，并在原 controller 上应用新的上限：已持有档位的执行不会被打断，下调上限后新请求按新上限阻塞，释放后占用归零。重新安装或替换 controller 会让旧任务的 release 落到新对象上，因此不允许在刷新时重建。
 
-上限随配置快照热载：准入入口发现新快照（例如分片 worker 从磁盘 revision 看到配置变化）时原地同步上限，不需要广播或重启；同步只比较配置值，不覆盖聊天档的自适应扩容。
+上限随配置快照热载：准入入口发现新快照（例如运行时配置快照变更）时原地同步上限，不需要广播或重启；同步只比较配置值，不覆盖聊天档的自适应扩容。
 
 `PALLAS_DISPATCH_LANES_ENABLED` 是启动开关：进程首次初始化档位时读取一次，之后 wrapper 与准入使用同一运行态，不会因保存期间读到不同值而出现“未计数却释放”。关闭期间新请求直接放行、已持有档位照常释放；启动时关闭后需重启才能开启。storage 档位在 PostgreSQL 压力下动态减半，属实时判断；PG 连接池容量与按舰队规模计算的默认上限在配置快照生成时确定，改动这些启动期参数需要重启。
 

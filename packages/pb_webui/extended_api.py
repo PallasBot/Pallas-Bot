@@ -16,7 +16,6 @@ from .console_metrics_runtime import (
     _scheduled_refresh_plugin_update_snapshot,
     enforce_matcher_duration_log_limits,
     ensure_console_metrics_hooks,
-    start_worker_shard_console_stats_sync,
 )
 from .console_read_cache import clear_extended_read_cache
 from .extended_common import (
@@ -34,7 +33,7 @@ _require_pallas_token_configured = _require_pallas_token_configured_impl
 if TYPE_CHECKING:
     from .config import Config
 
-# Re-export metrics runtime symbols for tests / shard workers (stable import path).
+# Re-export metrics runtime symbols for tests and API handlers.
 from . import console_metrics_runtime as _metrics  # noqa: E402
 
 _MSG_STATS = _metrics._MSG_STATS
@@ -45,9 +44,8 @@ _MATCHER_DURATION_LOG_PER_PLUGIN_CAP = _metrics._MATCHER_DURATION_LOG_PER_PLUGIN
 _LOG_ERROR_JSONL_LOCK = _metrics._LOG_ERROR_JSONL_LOCK
 _LOG_ERROR_BUFFER = _metrics._LOG_ERROR_BUFFER
 
-_message_stats_mem_from_shard_blob = _metrics._message_stats_mem_from_shard_blob
-_msg_stats_shard_export = _metrics._msg_stats_shard_export
-_msg_stats_shard_import = _metrics._msg_stats_shard_import
+_msg_stats_for_snapshot = _metrics._msg_stats_for_snapshot
+_msg_stats_from_snapshot = _metrics._msg_stats_from_snapshot
 _matcher_elapsed_ms = _metrics._matcher_elapsed_ms
 mark_matcher_run_started = _metrics.mark_matcher_run_started
 take_matcher_run_started = _metrics.take_matcher_run_started
@@ -57,15 +55,11 @@ _log_error_log_meta = _metrics._log_error_log_meta
 _log_errors_payload = _metrics._log_errors_payload
 _invalidate_log_error_public_cache = _metrics._invalidate_log_error_public_cache
 _plugin_run_stats_overview = _metrics._plugin_run_stats_overview
-_unified_console_live_stats_enabled = _metrics._unified_console_live_stats_enabled
 _restore_unified_console_stats_from_live_file = _metrics._restore_unified_console_stats_from_live_file
 _collect_console_daily_flush_entries = _metrics._collect_console_daily_flush_entries
-_console_daily_stats_disk_enabled = _metrics._console_daily_stats_disk_enabled
 _flush_today_console_daily_stats_disk = _metrics._flush_today_console_daily_stats_disk
 flush_repeater_metrics_history_sync = _metrics.flush_repeater_metrics_history_sync
 flush_ingress_metrics_history_sync = _metrics.flush_ingress_metrics_history_sync
-flush_worker_shard_console_stats_sync = _metrics.flush_worker_shard_console_stats_sync
-flush_worker_shard_console_stats_async = _metrics.flush_worker_shard_console_stats_async
 flush_today_console_daily_stats_disk_async = _metrics.flush_today_console_daily_stats_disk_async
 
 _message_stats_overview = _metrics._message_stats_overview
@@ -274,14 +268,11 @@ from pallas.product.llm.repeater_feedback import (  # noqa: F401
 
 from .ai_extension_api import _load_ai_extension_config, ai_extension_http_json  # noqa: F401
 from .console_read_cache import drop_read_cache  # noqa: F401
-from .extended_common import shard_hub_console as _shard_hub_console  # noqa: F401
-from .extended_common import shard_worker_console as _shard_worker_console  # noqa: F401
 from .instances_configs_api import _instances_payload  # noqa: F401
 from .plugins_console_api import _list_plugins_dict, _resolve_community_plugin_target  # noqa: F401
 from .repeater_metrics_history import repeater_metrics_history_path  # noqa: F401
 from .social_api import (  # noqa: F401
     _console_bot_connection_meta,
-    _console_bot_online_in_cluster,
     _doubt_friends_for_self_id_safe,
     _enrich_friend_request_rows_nicknames_for_self_id,
     _fetch_group_list_for_self_id,
@@ -297,7 +288,6 @@ __all__ = [
     "ensure_console_metrics_hooks",
     "enforce_matcher_duration_log_limits",
     "register_extended_api",
-    "start_worker_shard_console_stats_sync",
     "warm_console_read_caches",
     "_ensure_log_sink",
 ]

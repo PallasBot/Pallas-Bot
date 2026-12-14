@@ -22,6 +22,9 @@ from pallas.console.cli.process_util import (
     uv_run_python_cmd,
     write_pid_file,
 )
+from pallas.core.foundation.legacy_shard_process_guard import (
+    guard_legacy_shard_processes as detect_legacy_shard_processes,
+)
 from pallas.core.foundation.paths import PROJECT_ROOT
 from pallas.core.platform.shard.registry.sync_unified_protocol_ports import (
     format_unified_sync_user_message,
@@ -31,6 +34,7 @@ from pallas.core.platform.shard.registry.sync_unified_protocol_ports import (
 
 RUN_DIR = PROJECT_ROOT / "data" / "pallas_unified" / "run"
 LOG_DIR = PROJECT_ROOT / "data" / "pallas_unified" / "logs"
+LEGACY_SHARD_RUN_DIR = PROJECT_ROOT / "data" / "pallas_shard" / "run"
 ACCOUNTS_JSON = PROJECT_ROOT / "data" / "pallas_protocol" / "accounts.json"
 PID_FILE = RUN_DIR / "bot.pid"
 LOG_FILE = LOG_DIR / "bot.log"
@@ -77,6 +81,13 @@ def is_bot_running() -> bool:
     return pid is not None and pid_alive(pid)
 
 
+def guard_legacy_shard_processes() -> bool:
+    return detect_legacy_shard_processes(
+        repo_root=PROJECT_ROOT,
+        run_dir=LEGACY_SHARD_RUN_DIR,
+    )
+
+
 def read_listen_port() -> int:
     raw = os.environ.get("PORT", "").strip()
     if raw.isdigit():
@@ -111,7 +122,6 @@ def prepare_unified_ports(port: int, *, skip_port_sync: bool) -> int:
 
 def bot_environment(port: int) -> dict[str, str]:
     return {
-        "PALLAS_SHARD_ENABLED": "false",
         "PALLAS_BOT_ROLE": "unified",
         "PORT": str(port),
     }
@@ -163,6 +173,8 @@ def print_startup_failure(log_path: Path) -> None:
 
 
 def start_bot(*, skip_port_sync: bool = False, detach: bool = False) -> int:
+    if guard_legacy_shard_processes():
+        return 1
     RUN_DIR.mkdir(parents=True, exist_ok=True)
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     if is_bot_running():
@@ -244,6 +256,8 @@ def start_bot(*, skip_port_sync: bool = False, detach: bool = False) -> int:
 
 
 def stop_bot() -> int:
+    if guard_legacy_shard_processes():
+        return 1
     stop_aux_services()
     pid = read_pid_file(PID_FILE)
     if pid is None or not pid_alive(pid):
@@ -301,7 +315,9 @@ def run_unified_action(
     if normalized == "stop":
         return stop_bot()
     if normalized == "restart":
-        stop_bot()
+        stop_rc = stop_bot()
+        if stop_rc != 0:
+            return stop_rc
         return start_bot(skip_port_sync=skip_port_sync, detach=detach)
     if normalized == "status":
         return status_bot()

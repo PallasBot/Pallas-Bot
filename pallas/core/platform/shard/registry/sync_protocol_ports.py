@@ -347,7 +347,15 @@ def format_sync_user_message(result: ProtocolPortSyncResult, *, backup_path: Pat
         for row in result.details[:15]:
             qq = row.get("qq")
             port = row.get("port")
-            new = row.get("new")
+            try:
+                parsed_url = urlparse(str(row.get("new") or ""))
+                new = parsed_url._replace(
+                    netloc=parsed_url.netloc.rsplit("@", 1)[-1],
+                    query="",
+                    fragment="",
+                ).geturl()
+            except ValueError:
+                new = "<invalid URL>"
             lines.append(f"  · QQ {qq} -> 端口 {port}  {new}")
         if len(result.details) > 15:
             lines.append(f"  · … 另有 {len(result.details) - 15} 个账号")

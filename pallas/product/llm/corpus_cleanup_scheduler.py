@@ -1,4 +1,4 @@
-"""Hub 周期语料扫库。"""
+"""周期语料扫库。"""
 
 from __future__ import annotations
 
@@ -8,7 +8,6 @@ from nonebot import get_driver, logger
 from nonebot_plugin_apscheduler import scheduler
 
 from pallas.core.foundation.startup_report import register_startup_scheduled, register_startup_skipped
-from pallas.core.platform.bot_runtime.roles import is_sharded_worker
 from pallas.product.llm.corpus_contamination import (
     corpus_cleanup_interval_sec,
     corpus_cleanup_scheduled_enabled,
@@ -20,8 +19,6 @@ _LIFECYCLE_BOUND = False
 
 
 def should_run_corpus_cleanup_scheduler() -> bool:
-    if is_sharded_worker():
-        return False
     if not corpus_cleanup_scheduled_enabled():
         return False
     from pallas.core.foundation.db import is_mongodb_backend, is_postgresql_backend

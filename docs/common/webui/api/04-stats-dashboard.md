@@ -1,12 +1,14 @@
 # 仪表盘与统计
 
-## 系统与分片
+## 系统观测与入站调度
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/shard-registry` | 分片注册表、rebalance 提示 |
-| GET | `/shard-observability` | 分片 worker 观测聚合 |
+| GET | `/shard-registry` | 旧版部署兼容接口；不代表当前支持分片运行 |
+| GET | `/shard-observability` | 旧版观测兼容接口；不作为当前运行态依据 |
 | GET | `/ingress-dispatch` | 中央入站调度指标（lane、matcher 预激活等） |
+
+前两项仅为旧版 API / 控制台客户端兼容保留；新部署使用统一运行时，不应依赖其推断进程拓扑。
 
 ## 消息与控制台统计
 
@@ -32,10 +34,8 @@
 
 ## 前端对应
 
-- 首页：`fetchSystem`、`fetchMessageStats`、`fetchConsoleDailyStats`、`fetchShardObservability`、`fetchIngressDispatch`
+- 首页：`fetchSystem`、`fetchMessageStats`、`fetchConsoleDailyStats`、`fetchShardObservability`（旧版兼容）、`fetchIngressDispatch`
 - 社区页：`fetchCommunityStats`、`fetchCommunityCorpusHot`、`fetchLocalCorpusHot`、`fetchCommunityGallery`
 - 日志错误：`fetchPluginRunStats`、`postLogErrorsCleanup`
 
-实现：`stats_dashboard_api.py`、`console_metrics_runtime.py`；社区 `pallas/product/community_stats/`、语料 `pallas/product/corpus/`、分片 `pallas/core/platform/shard/`。
-
-架构说明：[分片运行时](../../../developer/architecture/shard-runtime.md)、[分片部署](../../../maintainer/deploy/sharded.md)。
+实现：`stats_dashboard_api.py`、`console_metrics_runtime.py`；社区 `pallas/product/community_stats/`、语料 `pallas/product/corpus/`。旧版兼容接口不属于当前运行时架构。

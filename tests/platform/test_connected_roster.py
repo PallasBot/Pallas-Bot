@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 
 import pytest
@@ -23,7 +24,6 @@ async def test_bot_connect_ensures_runtime_storage(monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(mod, "clear_protocol_bot_offline", clear_protocol_bot_offline)
     monkeypatch.setattr(mod, "ensure_bot_runtime_storage", ensure_bot_runtime_storage)
     monkeypatch.setattr(mod, "note_bot_session_seen", lambda _qq: None)
-    monkeypatch.setattr(mod.shard_ctx, "sharding_active", lambda: False)
     monkeypatch.setattr(mod.logger, "info", lambda msg, *args: info_calls.append((msg, args)))
 
     bot = SimpleNamespace(self_id="1354970010", type="OneBot V11")
@@ -48,7 +48,6 @@ async def test_bot_connect_logs_when_runtime_storage_already_ready(monkeypatch: 
     monkeypatch.setattr(mod, "clear_protocol_bot_offline", clear_protocol_bot_offline)
     monkeypatch.setattr(mod, "ensure_bot_runtime_storage", ensure_bot_runtime_storage)
     monkeypatch.setattr(mod, "note_bot_session_seen", lambda _qq: None)
-    monkeypatch.setattr(mod.shard_ctx, "sharding_active", lambda: False)
     monkeypatch.setattr(mod.logger, "debug", lambda msg, *args: debug_calls.append((msg, args)))
 
     bot = SimpleNamespace(self_id="1354970010", type="OneBot V11")
@@ -76,7 +75,6 @@ async def test_bot_connect_ignores_runtime_storage_failure(monkeypatch: pytest.M
     monkeypatch.setattr(mod, "ensure_bot_runtime_storage", ensure_bot_runtime_storage)
     monkeypatch.setattr(mod, "ensure_bot_config_row", ensure_bot_config_row)
     monkeypatch.setattr(mod, "note_bot_session_seen", lambda _qq: None)
-    monkeypatch.setattr(mod.shard_ctx, "sharding_active", lambda: False)
     monkeypatch.setattr(mod.logger, "warning", lambda msg, *args: warnings.append((msg, args)))
 
     bot = SimpleNamespace(self_id="1354970010", type="OneBot V11")
@@ -111,7 +109,6 @@ async def test_bot_connect_ensures_bot_config_row(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(mod, "ensure_bot_runtime_storage", ensure_bot_runtime_storage)
     monkeypatch.setattr(mod, "ensure_bot_config_row", ensure_bot_config_row)
     monkeypatch.setattr(mod, "note_bot_session_seen", lambda _qq: None)
-    monkeypatch.setattr(mod.shard_ctx, "sharding_active", lambda: False)
     monkeypatch.setattr(mod.logger, "info", lambda msg, *args: info_calls.append((msg, args)))
     monkeypatch.setattr(mod.logger, "debug", lambda *_args, **_kwargs: None)
 
@@ -141,7 +138,6 @@ async def test_bot_connect_ignores_bot_config_failure(monkeypatch: pytest.Monkey
     monkeypatch.setattr(mod, "ensure_bot_runtime_storage", ensure_bot_runtime_storage)
     monkeypatch.setattr(mod, "ensure_bot_config_row", ensure_bot_config_row)
     monkeypatch.setattr(mod, "note_bot_session_seen", lambda _qq: None)
-    monkeypatch.setattr(mod.shard_ctx, "sharding_active", lambda: False)
     monkeypatch.setattr(mod.logger, "info", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(mod.logger, "debug", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(mod.logger, "warning", lambda msg, *args: warnings.append((msg, args)))
@@ -161,23 +157,49 @@ async def test_bot_connect_ignores_bot_config_failure(monkeypatch: pytest.Monkey
 @pytest.mark.asyncio
 async def test_bot_disconnect_is_idempotent(monkeypatch: pytest.MonkeyPatch) -> None:
     mod._connected_bots.clear()
-    disconnect_calls: list[int] = []
     info_calls: list[tuple[str, tuple[object, ...]]] = []
 
     async def clear_protocol_bot_offline(_qq: int) -> None:
         return None
 
-    async def note_worker_bot_disconnected(qq: int) -> None:
-        disconnect_calls.append(qq)
-
     monkeypatch.setattr(mod, "clear_protocol_bot_offline", clear_protocol_bot_offline)
-    monkeypatch.setattr(mod, "note_worker_bot_disconnected", note_worker_bot_disconnected)
-    monkeypatch.setattr(mod.shard_ctx, "sharding_active", lambda: True)
     monkeypatch.setattr(mod.logger, "info", lambda msg, *args: info_calls.append((msg, args)))
 
     bot = SimpleNamespace(self_id="1354970010", type="OneBot V11")
 
     await mod.on_bot_disconnect(bot)
 
-    assert disconnect_calls == [1354970010]
+    assert 1354970010 not in mod.connected_bot_ids()
     assert info_calls == []
+
+
+@pytest.mark.asyncio
+async def test_bot_disconnect_updates_roster_and_syncs_federation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pallas.core.platform.federate import peer_bots
+
+    qq = 1354970010
+    sync_finished = asyncio.Event()
+    sync_calls: list[int] = []
+
+    async def clear_protocol_bot_offline(_qq: int) -> None:
+        return None
+
+    async def sync_roster() -> None:
+        sync_calls.append(qq)
+        sync_finished.set()
+
+    monkeypatch.setattr(mod, "_connected_bots", {qq})
+    monkeypatch.setattr(mod, "clear_protocol_bot_offline", clear_protocol_bot_offline)
+    monkeypatch.setattr(peer_bots, "sync_federate_peer_bot_roster", sync_roster)
+    monkeypatch.setattr(
+        "pallas.core.platform.multi_bot.group_admin_capability.invalidate_bot_group_admin_capabilities",
+        lambda _qq: None,
+    )
+
+    await mod.on_bot_disconnect(SimpleNamespace(self_id=str(qq), type="OneBot V11"))
+    await asyncio.wait_for(sync_finished.wait(), timeout=2)
+
+    assert mod.connected_bot_ids() == set()
+    assert sync_calls == [qq]

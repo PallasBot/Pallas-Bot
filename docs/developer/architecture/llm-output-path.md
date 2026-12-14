@@ -63,7 +63,7 @@ LLM turn telemetry 从消息进入 `llm_chat` handler 后开始，以随机 `tur
 
 事件写入独立的 `data/pb_webui/llm_telemetry/v2/` JSONL 文件，并由按日 report 聚合；旧事件继续留在父目录并参与 report 读取。`hmac.key` 保留在父目录原路径。事件只保留固定 allowlist、文本形态与长度分桶，以及运行时 HMAC hash；不写入用户消息、Bot 回复、prompt、异常正文或原始 Bot/群/用户/消息 ID。`turn_id` 会随异步 TaskManager metadata 贯穿到 Provider 和 callback delivery。数值延迟分别表示上下文装配、每次 Provider 请求、任务登记至首条成功发送的文本气泡（不含进度泡）、投递入口至最后一次文本气泡发送尝试，以及首条文本气泡的队列等待。队列等待从 queue-call 入场计至首次 worker 开始处理，包含容量等待，不含限速等待、网络发送与重试退避；仅在 observer 实际收到首次 worker 回调时记录。直发、未测量、队列超时 / 丢弃、首个 worker 前取消和旧事件缺少该字段时均保持未知，按已存在的 delivery event 计为 unknown 并排除出 P50/P95；report 无法推断未写入 telemetry 的 delivery event，也无法区分混合的新旧进程、直发来源及非 LLM delivery。
 
-新事件写入 `llm_telemetry/v2/turn_events-<本地日期>-v2-*.jsonl` 分片，生成的日报写入同目录的 `turn_report-<本地日期>-v2.json`。Hub / unified 启动后约 5 分钟开始每 6 小时检查一次，只扫描该 v2 子目录并自动删除超过 14 个本地日的事件分片和日报；保留当天及此前 13 个本地日（含当天共 14 日），父目录内任何旧命名文件都不会被自动清理。快照 / 事件追加以同一个 50ms 单调时钟 deadline 累计限制线程锁与进程锁等待；竞争时跳过本次旁路写入并限频记录，不阻塞聊天。该期限只约束锁等待，不保证目录或文件 I/O 的耗时；清理先在锁外枚举，删除前通过稳定锁复核文件状态，锁文件不会删除或重建。空闲的旧日期分片可回收，进程崩溃后操作系统会释放锁。分片部署的 Hub / worker 按部署约定共用数据卷；多主机共享卷仍需正确传播 `flock` / 文件锁，本地多进程测试不能证明任意网络文件系统的锁语义。
+新事件写入 `llm_telemetry/v2/turn_events-<本地日期>-v2-*.jsonl` 分片，生成的日报写入同目录的 `turn_report-<本地日期>-v2.json`。Bot 进程启动后约 5 分钟开始每 6 小时检查一次，只扫描该 v2 子目录并自动删除超过 14 个本地日的事件分片和日报；保留当天及此前 13 个本地日（含当天共 14 日），父目录内任何旧命名文件都不会被自动清理。快照 / 事件追加以同一个 50ms 单调时钟 deadline 累计限制线程锁与进程锁等待；竞争时跳过本次旁路写入并限频记录，不阻塞聊天。该期限只约束锁等待，不保证目录或文件 I/O 的耗时；清理先在锁外枚举，删除前通过稳定锁复核文件状态，锁文件不会删除或重建。空闲的旧日期分片可回收，进程崩溃后操作系统会释放锁。旧版多进程部署共用数据卷时，仍须确认共享文件系统正确传播 `flock` / 文件锁；本地多进程测试不能证明任意网络文件系统的锁语义。
 
 可用 `uv run python tools/report_llm_latency.py --day YYYY-MM-DD` 只读汇总父目录旧事件与 `v2/` 新事件的样本数和 P50/P95；Provider 以每次请求尝试计数（重试单独计样），其他已接线指标以事件计数。报告中的 `provider_no_output_shapes` 只聚合上述固定枚举；旧事件缺字段、非法值及非 CPA 的类别均计入固定 `unknown`，原始值不会成为报告 key 或输出。队列等待每个 LLM delivery event 至多一个样本，只对应首泡；报告按所有已记录 delivery event 计 unknown_count，因此还包括非 LLM delivery、缺字段的旧事件及直发 / 未测量 / 队列超时或丢弃事件，不表示发送失败。脚本不调用或覆写线上按日报告。
 
@@ -71,7 +71,7 @@ Telemetry 与 runtime trace 都是 best-effort 旁路观测：写 key、序列�
 
 新 runtime trace 在持久化边界投影固定 allowlist：仅保留固定状态 / 阶段 / 错误类枚举、受限的计数与耗时、布尔诊断值和格式受限的快照 ID；未知错误类归为 `OtherError`。外部 callback 另以可信固定枚举 `callback_status` 记录实际 callback 状态，不允许 raw trace 覆盖；其他任意 callback 字段不会保存。若 provider trace 内容全部被投影掉，保留 `trace_state=content_redacted`，同时仍可查询 callback 状态；没有 snapshot 时 replay 仍返回 snapshot 缺失。Replay 直接读取 snapshot 与 trace，不依赖 WebUI 工具摘要。投影只用于 runtime trace 文件，不修改传递给聊天 / 行为观测的原始对象。observer 报告同时读取新 trace 的状态、阶段耗时、工具计数、预算标志、错误类，以及 legacy trace 的 `stages` / `error.class`。新 trace 写入 `llm_runtime/runtime_traces/v2/runtime_traces-<本地日期>-v2-*.jsonl`；reader 同时读取 legacy 与 v2，优先选择合法 `created_at` 最新的记录，同时间时 v2 优先，再按稳定文件名与行序取最后一条；缺少或非法时间的行仍可读取，并按稳定来源顺序兜底。历史 `runtime_traces.jsonl` 不迁移、不重写，旧内容仍可能含正文并继续可读。
 
-Hub / unified 启动后约 5 分钟开始的同一 6 小时清理任务，只扫描上述 trace v2 目录内严格命名的分片，自动保留当天及此前 13 个本地日（共 14 日）；不会自动迁移、重写或删除 legacy trace、snapshot、`hmac.key`。runtime trace 追加与清理共用稳定 `.shards.lock`，写锁最多等待 50ms，竞争或落盘失败时跳过旁路写入，不阻断聊天。清理使用安全 dirfd、no-follow 与身份复核；所需原语不可用时 fail-closed 跳过，7 / 14 日是支持环境中的回收目标，不是所有平台保证。显式 `tools/observe_runtime.py --prune` 保留原行为，可按 TTL 重写 legacy trace 和 legacy snapshots；该操作不由自动调度调用，也不负责 v2 trace 清理。
+Bot 进程启动后约 5 分钟开始的同一 6 小时清理任务，只扫描上述 trace v2 目录内严格命名的分片，自动保留当天及此前 13 个本地日（共 14 日）；不会自动迁移、重写或删除 legacy trace、snapshot、`hmac.key`。runtime trace 追加与清理共用稳定 `.shards.lock`，写锁最多等待 50ms，竞争或落盘失败时跳过旁路写入，不阻断聊天。清理使用安全 dirfd、no-follow 与身份复核；所需原语不可用时 fail-closed 跳过，7 / 14 日是支持环境中的回收目标，不是所有平台保证。显式 `tools/observe_runtime.py --prune` 保留原行为，可按 TTL 重写 legacy trace 和 legacy snapshots；该操作不由自动调度调用，也不负责 v2 trace 清理。
 
 这不是“没有正文落盘”的全局保证：快照关闭只停止新的完整请求快照；runtime trace allowlist 也不覆盖其他持久化路径。AI callback 的原始 `agent_trace` 仍会传给 delivery / behavior feedback，`llm_behavior/runs.jsonl` 的 `auto_feedback_payload.agent_trace` 以及 behavior run 的用户消息 / 回复字段仍可能含正文。runtime-debug / observe 工具读取 legacy trace 时也仍可能返回历史正文；自动保留不清理这些 trace 或既有数据。完整 prompt 与消息内容属于独立的快照 / trace 调试路径，不能把它们与无正文的 turn telemetry 混为一谈。
 
@@ -133,8 +133,8 @@ provider.task_models[task] / default_model → 该提供方下的具体模型
 - **解析前有界**：`boundary_guard.py` 对上述入口先 header 鉴权、再按实际 ASGI receive 字节累计，超限 413（Content-Length 仅快速拒绝，chunked 同样有界）；JSON 2MiB、回调单文件 64MiB、字段/文本/trace/history 另有限额，初值可用 repo 设置覆盖。鉴权相关 header（`Authorization` / `X-Pallas-Internal-Token` / `X-Pallas-Api-Key`）重复出现视为歧义直接 400；畸形或超长 Content-Length 记 400/413，不做无界 `int()`。
 - **原子领取与终态**：有 Redis 协调时，登记、领取、取消各自用单个短 Lua 脚本原子完成——登记在同一次调用内检查终态、比较不可变绑定与受保护内容（`song_id`/来源消息段）后创建；领取一次完成取记录、删键与写终态（无独立门，空记录不触碰键）；取消写终态并删键。同一 ID 至多领取一次、终态在 TTL 内不得复活；协调已启用但不可用（client 缺失/读写异常）统一抛 `AiTaskRedisError` 映射 503，不静默降级。无协调 unified 仍在本地锁内领取并即落终态。
 - **协调意图与健康分离**：任务路径以配置意图判定是否必须走 Redis（`coord_redis_configured`：mode 非 `false` 且有 URL），ping 健康（`coord_redis_enabled`）只决定该次调用能否成功，不用它决定本地权威；要求协调而不可用时登记/领取/取消一律失败关闭，本地已有记录也不获胜。其他 coord 消费者仍按「配置 + ping」做可用性降级。
-- **pending 查询纯读**：待处理任务查询（song 绑定 peek、hub 路由、tools 上下文）缺失或过期返回「未找到」，不写终态、不取消该 ID；读取故障抛 `AiTaskRedisError`，在 song peek / hub / tools 边界映射 503（不降级为 404/500），且不产生写。取消只有在共享终态提交成功后才确认成功（DELETE 失败映射 503），失败后本地不落终态。
-- **hub→worker 转发**：hub 先认证/校验/限字节再转发，只构造必需 auth header、不转 Cookie/Forwarded，`trust_env=False` 且不跟随重定向；worker 侧同样校验 AI Bearer，保留 413 等不可重试状态。
+- **pending 查询纯读**：待处理任务查询（song 绑定 peek、Bot callback、tools 上下文）缺失或过期返回「未找到」，不写终态、不取消该 ID；读取故障抛 `AiTaskRedisError`，在 song peek / Bot callback / tools 边界映射 503（不降级为 404/500），且不产生写。取消只有在共享终态提交成功后才确认成功（DELETE 失败映射 503），失败后本地不落终态。
+- **旧版 hub→worker 转发兼容**：仅用于识别历史分片部署的 AI callback 路径；统一运行时不依赖该跨进程转发。旧路径会先认证/校验/限字节，只构造必需 auth header、不转 Cookie/Forwarded，`trust_env=False` 且不跟随重定向。
 
 ## 约束
 

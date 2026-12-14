@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 
@@ -8,21 +9,16 @@ from packages.pb_webui import extended_api as mod
 
 
 @pytest.mark.asyncio
-async def test_friend_requests_overview_parallel_doubt(monkeypatch) -> None:
+async def test_friend_requests_overview_parallel_doubt_for_local_bots(monkeypatch) -> None:
     monkeypatch.setattr("packages.pb_webui.social_api._read_pending_friend_requests_disk", dict)
     monkeypatch.setattr(
-        mod,
-        "get_bots",
-        dict,
-    )
-    monkeypatch.setattr("packages.pb_webui.social_api.shard_hub_console", lambda: True)
-    monkeypatch.setattr(
-        "pallas.core.platform.shard.presence.read_presence_bots",
+        "packages.pb_webui.social_api.get_bots",
         lambda: {
-            "10001": {"qq": 10001, "connection_key": "c1", "adapter": "OneBot V11"},
-            "10002": {"qq": 10002, "connection_key": "c2", "adapter": "OneBot V11"},
+            "c1": SimpleNamespace(self_id="10001"),
+            "c2": SimpleNamespace(self_id="10002"),
         },
     )
+    monkeypatch.setattr("packages.pb_webui.social_api._bot_adapter_label", lambda _bot: "OneBot V11")
 
     calls: list[int] = []
 
@@ -53,7 +49,6 @@ async def test_friend_requests_overview_self_id_filter(monkeypatch) -> None:
         lambda: {"10001": {"9": "f1"}, "10002": {"8": "f2"}},
     )
     monkeypatch.setattr("packages.pb_webui.social_api.get_bots", dict)
-    monkeypatch.setattr("packages.pb_webui.social_api.shard_hub_console", lambda: False)
 
     out = await mod._friend_requests_overview(self_id="10001", include_doubt=False)
     assert [b["self_id"] for b in out["bots"]] == ["10001"]

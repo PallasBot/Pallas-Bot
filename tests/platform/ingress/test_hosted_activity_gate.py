@@ -134,7 +134,6 @@ def test_hosted_ingress_in_room_requires_host(monkeypatch) -> None:
 def test_hosted_ingress_speak_traffic_uses_unified_owned_gate(monkeypatch) -> None:
     from pallas.core.platform.multi_bot.dedup import bind_group_owned_gate_sync, release_group_owned_gate_sync
 
-    monkeypatch.setattr("pallas.core.platform.multi_bot.dedup.sharding_active", lambda: False)
     monkeypatch.setattr(
         "pallas.core.platform.ingress.hosted_activity_gate.needs_group_host_bot_gate",
         lambda: True,

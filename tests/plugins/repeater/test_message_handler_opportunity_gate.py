@@ -112,7 +112,7 @@ async def test_repeater_dispatches_locally_without_llm_select(monkeypatch: pytes
     monkeypatch.setattr(
         mod,
         "build_repeater_event_context",
-        AsyncMock(return_value=SimpleNamespace(plain_body="今天又炸了", norm_raw="今天又炸了", sharding_active=False)),
+        AsyncMock(return_value=SimpleNamespace(plain_body="今天又炸了", norm_raw="今天又炸了")),
     )
     monkeypatch.setattr(mod, "is_message_scrub_blocked_async", AsyncMock(return_value=False))
     monkeypatch.setattr(mod, "enqueue_repeater_learn", AsyncMock())
@@ -147,7 +147,7 @@ async def test_message_handler_uses_reply_preparation_seam(monkeypatch: pytest.M
     monkeypatch.setattr(
         mod,
         "build_repeater_event_context",
-        AsyncMock(return_value=SimpleNamespace(plain_body="好耶", norm_raw="好耶", sharding_active=False)),
+        AsyncMock(return_value=SimpleNamespace(plain_body="好耶", norm_raw="好耶")),
     )
     monkeypatch.setattr(mod, "is_message_scrub_blocked_async", AsyncMock(return_value=False))
     monkeypatch.setattr(mod, "Chat", MagicMock(return_value=chat_instance))
@@ -162,6 +162,5 @@ async def test_message_handler_uses_reply_preparation_seam(monkeypatch: pytest.M
         event,
         chat_instance,
         plain_body="好耶",
-        sharding_active=False,
     )
     learn.assert_awaited_once_with(chat_instance, event)

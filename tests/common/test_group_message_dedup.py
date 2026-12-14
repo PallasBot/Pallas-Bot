@@ -17,7 +17,6 @@ from pallas.core.platform.multi_bot.group import (
     try_claim_cross_bot_message_memory,
     try_claim_group_message_once,
 )
-from pallas.core.platform.shard.registry import config as shard_cfg
 
 
 def test_normalize_group_raw_message_matches_chatdata_pattern() -> None:
@@ -70,9 +69,7 @@ def claim_plugin_data(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 @pytest.mark.asyncio
 async def test_group_message_once_single_process_skips_claim_file(
     claim_plugin_data: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(shard_cfg, "is_sharding_active", lambda: False)
     gid, uid, body, t = 12345, 999, "单进程", 100
     assert await try_claim_group_message_once("repeater_ingress", gid, uid, body, t) is True
     assert await try_claim_group_message_once("repeater_ingress", gid, uid, body, t) is False
@@ -83,9 +80,7 @@ async def test_group_message_once_single_process_skips_claim_file(
 @pytest.mark.asyncio
 async def test_cross_bot_single_process_skips_claim_file(
     claim_plugin_data: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(shard_cfg, "is_sharding_active", lambda: False)
     gid, uid, body, t = 12345, 999, "单进程跨牛", 100
     assert await try_claim_cross_bot_message("draw", gid, uid, body, t, 111) is True
     assert await try_claim_cross_bot_message("draw", gid, uid, body, t, 222) is False

@@ -4,7 +4,7 @@
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/instances` | Bot 进程、协议端快照（NapCat/Snowluma）、分片角色 |
+| GET | `/instances` | Bot 进程、协议端快照（NapCat/Snowluma）；旧客户端可能仍收到统一角色字段 |
 
 响应合并协议端快照与控制台元信息；WebUI 对 `/instances` 有 45s 内存缓存，写操作后应 `invalidateInstancesCache`。
 

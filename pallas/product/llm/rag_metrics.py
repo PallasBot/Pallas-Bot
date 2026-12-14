@@ -75,21 +75,6 @@ def _hydrate_from_disk_locked() -> None:
                 if sid:
                     _by_source[sid] = int(value or 0)
 
-    try:
-        from pallas.product.llm.shard_metric_hydrate import (
-            allow_shared_stats_file_hydrate,
-            load_worker_day_metric,
-        )
-
-        worker_raw = load_worker_day_metric(metric_key="llm_rag", day_key=today)
-        if isinstance(worker_raw, dict):
-            apply_raw(worker_raw)
-            return
-        if not allow_shared_stats_file_hydrate():
-            return
-    except Exception:
-        pass
-
     raw = load_stats_file()
     if not isinstance(raw, dict) or not raw.get("day_key"):
         return
@@ -189,54 +174,6 @@ def _snapshot_locked(*, day_override: str | None = None) -> dict[str, Any]:
     }
 
 
-def merge_llm_rag_snapshots(rows: list[dict[str, Any]]) -> dict[str, Any]:
-    hit_count = 0
-    miss_count = 0
-    skip_count = 0
-    by_document: dict[str, int] = {}
-    by_source: dict[str, int] = {}
-    day_key = ""
-    updated_at = 0.0
-    source = "bot"
-    for row in rows:
-        if not isinstance(row, dict):
-            continue
-        day_key = str(row.get("day_key") or day_key)
-        source = str(row.get("source") or source)
-        try:
-            updated_at = max(updated_at, float(row.get("updated_at") or 0))
-        except (TypeError, ValueError):
-            pass
-        hit_count += int(row.get("hit_count") or 0)
-        miss_count += int(row.get("miss_count") or 0)
-        skip_count += int(row.get("skip_count") or 0)
-        docs = row.get("by_document")
-        if isinstance(docs, dict):
-            for key, value in docs.items():
-                name = str(key or "").strip()
-                if not name:
-                    continue
-                by_document[name] = int(by_document.get(name) or 0) + int(value or 0)
-        sources = row.get("by_source")
-        if isinstance(sources, dict):
-            for key, value in sources.items():
-                sid = str(key or "").strip()
-                if not sid:
-                    continue
-                by_source[sid] = int(by_source.get(sid) or 0) + int(value or 0)
-    return {
-        "source": source or "bot",
-        "day_key": day_key or today_key(),
-        "updated_at": updated_at or time.time(),
-        "hit_count": hit_count,
-        "miss_count": miss_count,
-        "skip_count": skip_count,
-        "hit_rate": _hit_rate(hit_count, miss_count),
-        "by_document": by_document,
-        "by_source": by_source,
-    }
-
-
 def llm_rag_metrics_snapshot(*, include_persisted: bool = True) -> dict[str, Any]:
     with _lock:
         rollover_if_needed()
@@ -245,47 +182,8 @@ def llm_rag_metrics_snapshot(*, include_persisted: bool = True) -> dict[str, Any
         return _snapshot_locked()
 
 
-def cluster_llm_rag_metrics_snapshot(*, max_stale_sec: float = 300.0) -> dict[str, Any]:
-    rows = [llm_rag_metrics_snapshot(include_persisted=True)]
-    try:
-        from pallas.core.platform.shard import context as shard_ctx
-
-        if shard_ctx.sharding_active() and shard_ctx.is_hub():
-            from pallas.core.platform.shard.console_stats import iter_worker_shard_ids, read_worker_stats_file
-
-            for shard_id in iter_worker_shard_ids(max_stale_sec=max_stale_sec):
-                blob = read_worker_stats_file(shard_id)
-                rag = blob.get("llm_rag")
-                if not isinstance(rag, dict):
-                    continue
-                if (
-                    int(rag.get("hit_count") or 0) <= 0
-                    and int(rag.get("miss_count") or 0) <= 0
-                    and int(rag.get("skip_count") or 0) <= 0
-                ):
-                    continue
-                rows.append(rag)
-    except Exception:
-        pass
-    if len(rows) <= 1:
-        out = rows[0]
-        if isinstance(out, dict):
-            return {**out, "source": "bot_cluster" if len(rows) > 1 else out.get("source") or "bot"}
-        return out
-    merged = merge_llm_rag_snapshots(rows)
-    merged["source"] = "bot_cluster"
-    return merged
-
-
 def flush_rag_stats_sync() -> None:
-    try:
-        from pallas.core.platform.shard import context as shard_ctx
-
-        if shard_ctx.sharding_active() and shard_ctx.is_worker():
-            return
-        snapshot = llm_rag_metrics_snapshot(include_persisted=True)
-    except Exception:
-        snapshot = llm_rag_metrics_snapshot(include_persisted=True)
+    snapshot = llm_rag_metrics_snapshot(include_persisted=True)
     if int(snapshot.get("hit_count") or 0) <= 0 and int(snapshot.get("miss_count") or 0) <= 0:
         return
     path = stats_file_path()

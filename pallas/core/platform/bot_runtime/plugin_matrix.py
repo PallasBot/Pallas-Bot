@@ -89,12 +89,12 @@ OFFICIAL_EXTENSION_REPOS: dict[str, str] = {
 
 OFFICIAL_EXTENSION_ACTIVATION_POLICY: dict[str, ActivationPolicy] = {
     "pallas-plugin-protocol": "full-restart",
-    "pallas-plugin-duel": "workers-restart",
+    "pallas-plugin-duel": "full-restart",
     "pallas-plugin-maa": "full-restart",
-    "pallas-plugin-who-is-spy": "workers-restart",
-    "pallas-plugin-dream": "workers-restart",
+    "pallas-plugin-who-is-spy": "full-restart",
+    "pallas-plugin-dream": "full-restart",
     "pallas-plugin-draw": "hot-reloadable",
-    "pallas-plugin-ai-media": "workers-restart",
+    "pallas-plugin-ai-media": "full-restart",
     "pallas-plugin-bot-status": "hot-reloadable",
 }
 
@@ -114,9 +114,9 @@ OFFICIAL_EXTENSION_TITLES: dict[str, str] = {
 OFFICIAL_EXTENSION_DESCRIPTIONS: dict[str, str] = {
     "pallas-plugin-duel": "牛牛决斗。",
     "pallas-plugin-draw": "牛牛画画（AI 生图网关）。",
-    "pallas-plugin-dream": "牛牛做梦（群内旁路、分片漂移）。",
-    "pallas-plugin-maa": "MAA 远控（含 worker 插件 pallas_plugin_maa 与分片 hub 入口 pallas_plugin_maa_hub）。",
-    "pallas-plugin-protocol": "协议端管理（NapCat / SnowLuma）与 牛牛重新上号（含分片 worker 转发）。",
+    "pallas-plugin-dream": "牛牛做梦（群内旁路）。",
+    "pallas-plugin-maa": "MAA 远控。",
+    "pallas-plugin-protocol": "协议端管理（NapCat / SnowLuma）与牛牛重新上号。",
     "pallas-plugin-who-is-spy": "谁是卧底。",
     "pallas-plugin-ai-media": "牛牛唱歌（翻唱 / 点歌）与牛牛说（TTS）。",
     "pallas-plugin-bot-status": "牛牛状态（在吗、报数、离线邮件）。",
@@ -355,28 +355,14 @@ def pip_module_installed(module_path: str) -> bool:
     return importlib.util.find_spec(root) is not None
 
 
-PIP_MODULE_LOAD_ROLE: dict[str, str] = {
-    "pallas_plugin_protocol": "hub",
-    "pallas_plugin_relogin_bot": "hub",
-    "pallas_plugin_relogin_forward": "worker",
-    "pallas_plugin_maa": "worker",
-    "pallas_plugin_maa_hub": "hub",
-}
-
-
-def installed_extra_plugin_modules(*, hub: bool | None = None) -> list[str]:
-    """已安装的 pip 扩展模块；hub 为 None 时不按角色过滤。"""
+def installed_extra_plugin_modules() -> list[str]:
+    """返回已安装的官方扩展模块。"""
     out: list[str] = []
     seen: set[str] = set()
     for modules in EXTRA_PACKAGE_MODULES.values():
         for mod in modules:
             if mod in seen or not pip_module_installed(mod):
                 continue
-            if hub is not None:
-                load_role = PIP_MODULE_LOAD_ROLE.get(mod, "both")
-                role = "hub" if hub else "worker"
-                if load_role != "both" and load_role != role:
-                    continue
             seen.add(mod)
             out.append(mod)
     return out
@@ -398,22 +384,6 @@ def discover_installed_nonebot_plugin_modules(*, skip: set[str] | frozenset[str]
             continue
         out.append(name)
     return sorted(out)
-
-
-def resolve_hub_bundled_module_paths(*, load_bundled_extra: bool | str | None = None) -> list[str]:
-    from pallas.core.foundation.config.repo_settings import normalize_load_bundled_extra_mode
-    from pallas.core.platform.bot_runtime.roles import HUB_PLUGIN_MODULES
-
-    mode = normalize_load_bundled_extra_mode(load_bundled_extra)
-    out: list[str] = []
-    for mod in HUB_PLUGIN_MODULES:
-        short = mod.rsplit(".", 1)[-1]
-        if is_extra_plugin(short) and not should_load_bundled_plugin(short, load_bundled_extra=mode):
-            continue
-        if importlib.util.find_spec(mod) is None:
-            continue
-        out.append(mod)
-    return out
 
 
 def protocol_plugin_loaded() -> bool:

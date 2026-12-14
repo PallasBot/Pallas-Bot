@@ -11,7 +11,6 @@ from pallas.core.platform.bot_runtime.plugin_matrix import (
     official_extension_description,
     official_extension_display_name,
     official_extension_visuals,
-    resolve_hub_bundled_module_paths,
     should_load_bundled_plugin,
     uv_extra_for_plugin,
 )
@@ -147,13 +146,6 @@ def test_retired_protocol_modules_remain_runtime_discoverable(monkeypatch):
     monkeypatch.setattr(plugin_matrix, "pip_module_installed", lambda module: module in modules)
 
     assert set(plugin_matrix.installed_extra_plugin_modules()) == modules
-    assert set(plugin_matrix.installed_extra_plugin_modules(hub=True)) == {
-        "pallas_plugin_protocol",
-        "pallas_plugin_relogin_bot",
-    }
-    assert set(plugin_matrix.installed_extra_plugin_modules(hub=False)) == {
-        "pallas_plugin_relogin_forward",
-    }
 
 
 def test_is_core_and_extra_helpers():
@@ -169,33 +161,14 @@ def test_is_core_and_extra_helpers():
     assert not is_extra_plugin("community_stats")
 
 
-def test_installed_extra_plugin_modules_maa_role_split(monkeypatch):
+def test_installed_extra_plugin_modules_includes_both_maa_entrypoints(monkeypatch):
     monkeypatch.setattr(
         "pallas.core.platform.bot_runtime.plugin_matrix.pip_module_installed",
         lambda mod: mod in {"pallas_plugin_maa", "pallas_plugin_maa_hub"},
     )
-    hub_mods = installed_extra_plugin_modules(hub=True)
-    worker_mods = installed_extra_plugin_modules(hub=False)
-    assert "pallas_plugin_maa_hub" in hub_mods
-    assert "pallas_plugin_maa" not in hub_mods
-    assert "pallas_plugin_maa" in worker_mods
-    assert "pallas_plugin_maa_hub" not in worker_mods
-
-
-def test_resolve_hub_bundled_module_paths_skips_missing_extra(monkeypatch):
-    monkeypatch.setattr(
-        "pallas.core.platform.bot_runtime.plugin_matrix.should_load_bundled_plugin",
-        lambda name, load_bundled_extra=None: True,
-    )
-    monkeypatch.setattr(
-        "pallas.core.platform.bot_runtime.plugin_matrix.importlib.util.find_spec",
-        lambda mod: object() if mod != "packages.relogin_bot" else None,
-    )
-
-    mods = resolve_hub_bundled_module_paths()
-
-    assert "packages.pb_webui" in mods
-    assert "packages.relogin_bot" not in mods
+    modules = installed_extra_plugin_modules()
+    assert "pallas_plugin_maa_hub" in modules
+    assert "pallas_plugin_maa" in modules
 
 
 def test_community_stats_canonical_alias():
@@ -235,7 +208,7 @@ def test_official_extension_description_prefers_readme_summary():
 def test_retired_protocol_extension_falls_back_to_static_description():
     """已下架的协议端插件不再有 README，描述回退到静态表。"""
     assert official_extension_description("pallas-plugin-protocol") == (
-        "协议端管理（NapCat / SnowLuma）与 牛牛重新上号（含分片 worker 转发）。"
+        "协议端管理（NapCat / SnowLuma）与牛牛重新上号。"
     )
 
 

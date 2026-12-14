@@ -6,7 +6,7 @@ Pallas-Bot 多仓分工与主仓目录。
 
 | 仓库 | 责任 |
 | --- | --- |
-| `Pallas-Bot` | 运行时、内核、内置插件、WebUI 后端、分片与治理 |
+| `Pallas-Bot` | 运行时、内核、内置插件、WebUI 后端与治理 |
 | `Pallas-Bot-WebUI` | 控制台前端源码 |
 | `Pallas-Bot-AI` | AI / 媒体任务 runtime |
 | 官方插件仓 | 独立能力包（如 duel、draw、maa、who-is-spy） |
@@ -27,17 +27,15 @@ Pallas-Bot 多仓分工与主仓目录。
 
 ## 进程入口
 
-`bot.py` 是保留的根目录进程入口；分片与辅助进程直接通过包模块启动：
+`bot.py` 是保留的根目录进程入口；辅助进程直接通过包模块启动：
 
 | 入口 | 进程形态 | 实现 | 启动方式 |
 | --- | --- | --- | --- |
 | `bot.py` | unified 单进程（消息 + 控制台） | `bot.py` | `uv run pallas` / `uv run pallas run unified` |
-| `python -m pallas.core.platform.hub_process` | 分片 hub（WebUI + 协议端，不接牛牛反向 WS） | `pallas/core/platform/hub_process.py` | `scripts/run_sharded_bot.sh` / `pallas shard` |
-| `python -m pallas.core.platform.worker_process` | 分片 worker（每进程约 5 个牛牛反向 WS） | `pallas/core/platform/worker_process.py` | 同上 |
 | `python -m pallas.core.platform.work_jobs.entrypoint` | work aux 后台任务消费者 | `pallas/core/platform/work_jobs/entrypoint.py` | `uv run pallas` 自动维护；可手动多启 |
 | `python -m pallas.product.llm.knowledge.embed_aux` | 本机 Embedding 辅进程（消费 Redis 队列） | `pallas/product/llm/knowledge/embed_aux.py` | `uv run pallas` 自动维护（local Embedding + Redis 时） |
 
-work aux 与 shard worker 职责不同：前者是后台任务消费者，后者是分片消息 worker。升级时进程守护仍可识别旧脚本启动的存量 Hub / Worker。
+work aux 是后台任务消费者，与承载消息处理的 Bot 进程分工不同。
 
 ## 易混边界
 

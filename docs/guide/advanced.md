@@ -23,7 +23,7 @@
 ## 原理与开发
 
 - [牛是怎么拼起来的](/guide/concepts)：组件结构。
-- [运行架构](/guide/concepts#运行方式)：统一运行时与分片。
+- [运行架构](/guide/concepts#运行方式)：统一运行时与多 Bot 接入。
 - [配置存储](/developer/architecture/config-storage)
-- [分片部署](/maintainer/deploy/sharded)
+- [多 Bot 协同](/developer/architecture/multi-bot-collaboration)
 - [写第一个插件](/developer/plugin-development/first-plugin)

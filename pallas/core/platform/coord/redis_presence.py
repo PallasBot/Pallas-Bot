@@ -6,8 +6,6 @@ import json
 import time
 from typing import Any
 
-from pallas.core.platform.shard import context as shard_ctx
-
 _HASH_KEY = "pallas:presence:bots"
 _UPDATED_AT_KEY = "pallas:presence:updated_at"
 _FILE_IMPORTED_KEY = "pallas:presence:file_imported"
@@ -17,8 +15,6 @@ def presence_uses_redis_only() -> bool:
     from pallas.core.platform.coord.redis_claim import get_coord_redis_client
     from pallas.core.platform.coord.redis_settings import coord_redis_enabled
 
-    if shard_ctx.sharding_active():
-        return True
     return coord_redis_enabled() and get_coord_redis_client() is not None
 
 

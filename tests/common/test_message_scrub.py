@@ -290,34 +290,6 @@ def test_build_review_providers_explicit_order(
     assert ids == ["json_http", "baidu"]
 
 
-def test_startup_log_skips_sharded_worker(monkeypatch: pytest.MonkeyPatch) -> None:
-    import asyncio
-
-    import pallas.product.message_scrub.startup_log as startup_log
-
-    monkeypatch.setattr(startup_log, "_hook_installed", False)
-    callbacks: list = []
-
-    def on_startup(fn):
-        callbacks.append(fn)
-        return fn
-
-    monkeypatch.setattr(
-        "pallas.product.message_scrub.startup_log.get_driver",
-        lambda: SimpleNamespace(on_startup=on_startup),
-    )
-    monkeypatch.setattr(
-        "pallas.core.platform.bot_runtime.roles.is_sharded_worker",
-        lambda: True,
-    )
-    with patch.object(startup_log.logger, "info") as mock_info:
-        startup_log.install_message_scrub_startup_log()
-        assert callbacks
-        asyncio.run(callbacks[0]())
-    mock_info.assert_not_called()
-    monkeypatch.setattr(startup_log, "_hook_installed", False)
-
-
 def test_startup_log_moves_filter_details_into_startup_summary(monkeypatch: pytest.MonkeyPatch) -> None:
     import asyncio
 
@@ -337,7 +309,6 @@ def test_startup_log_moves_filter_details_into_startup_summary(monkeypatch: pyte
         inbound_filter_api_fail_open=True,
     )
     monkeypatch.setattr(startup_log, "get_driver", lambda: SimpleNamespace(on_startup=lambda fn: callbacks.append(fn)))
-    monkeypatch.setattr("pallas.core.platform.bot_runtime.roles.is_sharded_worker", lambda: False)
     monkeypatch.setattr("pallas.product.message_scrub.config.get_message_scrub_config", lambda: cfg)
     monkeypatch.setattr("pallas.product.message_scrub.api_chain.build_review_providers", list)
 

@@ -365,7 +365,6 @@ def test_gate_registration_installs_fence(monkeypatch: pytest.MonkeyPatch) -> No
     from pallas.core.platform.ingress import scrub_command_fence as fence_mod
 
     monkeypatch.setattr(gate, "_GATE_REGISTERED", False)
-    monkeypatch.setattr("pallas.core.platform.bot_runtime.roles.is_hub_role", lambda: False)
     monkeypatch.setattr("nonebot.message.event_preprocessor", lambda fn: fn)
     monkeypatch.setattr(
         "nonebot.get_driver", lambda: SimpleNamespace(on_startup=lambda fn: fn, on_shutdown=lambda fn: fn)

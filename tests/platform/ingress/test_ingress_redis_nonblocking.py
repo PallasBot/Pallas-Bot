@@ -46,7 +46,6 @@ def _event() -> GroupMessageEvent:
 
 def _prepare_gate(monkeypatch: pytest.MonkeyPatch, redis: BlockingRedis, decision: str):
     monkeypatch.setattr(gate, "ingress_gate_active", lambda: True)
-    monkeypatch.setattr(gate.shard_ctx, "sharding_active", lambda: False)
     monkeypatch.setattr(gate, "remember_local_group_bot", lambda *_args: None)
     monkeypatch.setattr(gate, "should_record_ingress_metrics", lambda _self_id: False)
     monkeypatch.setattr(gate, "known_bot_sender", lambda **_kwargs: False)

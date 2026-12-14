@@ -305,12 +305,6 @@ def local_federate_deployment_name() -> str:
 
 
 def collect_local_federate_online_bot_ids() -> frozenset[int]:
-    from pallas.core.platform.shard import context as shard_ctx
-
-    if shard_ctx.sharding_active():
-        from pallas.core.platform.shard.presence import get_cluster_online_bot_ids
-
-        return get_cluster_online_bot_ids()
     from pallas.core.platform.multi_bot.connected_roster import connected_bot_ids
 
     return frozenset(int(qq) for qq in connected_bot_ids())

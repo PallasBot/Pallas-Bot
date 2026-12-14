@@ -158,11 +158,9 @@ def policy_matches_text(entry: FanoutPolicyEntry, plain: str) -> bool:
     return any(pattern.match(text) for pattern in entry.regexes)
 
 
-def fanout_policy_bypasses_claim(plain: str, *, sharding_active: bool) -> bool:
+def fanout_policy_bypasses_claim(plain: str) -> bool:
     for entry in loaded_fanout_policies():
-        if entry.scope == FanoutScope.UNIFIED_ONLY and sharding_active:
-            continue
-        if entry.scope == FanoutScope.SHARD_ONLY and not sharding_active:
+        if entry.scope == FanoutScope.SHARD_ONLY:
             continue
         if policy_matches_text(entry, plain):
             return True

@@ -9,7 +9,7 @@
 | 层 | 对象 | 社区插件 |
 | --- | --- | --- |
 | L1 | `pallas.api.commands` / `config` / `perm` / … | MUST |
-| L2 | `pallas.api.platform` | 默认禁止；仅当确需舰队 / 分片 / callback |
+| L2 | `pallas.api.platform` | 默认禁止；仅当确需多 Bot 舰队 / 联邦 / callback |
 | L3 | `pallas.core.*` / `console.*` / 深层 `product.*` | 禁止 |
 
 社区插件若大量依赖 L2，通常边界过深，应提缺口升级为 L1 或改设计。
@@ -19,15 +19,17 @@
 | 分组 | 代表符号 |
 | --- | --- |
 | AI callback | `register_media_task_hooks`、`DRAW_IMAGE_TASK_TYPE` |
-| Bot 角色 | `bot_role`、`is_sharded_hub`、`is_sharded_worker`、`is_sharding_active` |
+| 旧进程角色兼容 API | `bot_role`、`is_sharded_hub`、`is_sharded_worker`、`is_sharding_active` |
 | 发送不可用 | `is_bot_send_unavailable`、`log_bot_send_unavailable` |
 | Ingress | `text_matches_plugin_fanout`、`dream_session_ingress_passes` |
 | 多 Bot / claim | `try_claim_group_message_once`、`begin_group_exclusive_activity`、`claim_group_handler` |
 | 舰队 | `get_fleet_bot_ids`、`connected_bot_ids`、`list_local_fleet_bots_in_group` |
-| 分片在线 / 代发 | `get_cluster_online_bot_ids`、`send_group_message_as_bot`、`send_group_forward_message_as_bot`、`invoke_bot_action` |
+| 在线态兼容 / 多 Bot 代发 | `get_cluster_online_bot_ids`、`send_group_message_as_bot`、`send_group_forward_message_as_bot`、`invoke_bot_action` |
 | LLM（平台协作） | `get_llm_config`、`llm_server_base_url`、`llm_command_tool_row`、`register_llm_tool` |
 
 完整列表以模块 `__all__` 为准；新增导出需同步本表。
+
+旧进程角色与集群在线态符号仅为兼容 API：统一运行时始终报告 `unified`，`get_cluster_online_bot_ids()` 不提供旧 worker 集群名册。新代码应按当前 Bot 连接与多机联邦名册判断，不要据此实现 hub / worker 分支。
 
 ## 准入（进入本页的平台边界）
 
@@ -48,5 +50,5 @@
 
 - [Internal API](internal-api.md)
 - [pallas.api Cookbook](/developer/plugin-development/pallas-api-cookbook)
-- [分片运行时](/developer/architecture/shard-runtime)
+- [多 Bot 协同面](/developer/architecture/multi-bot-collaboration)
 - [包布局](/developer/reference/repo-layout)

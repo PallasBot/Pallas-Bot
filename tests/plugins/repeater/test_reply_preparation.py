@@ -27,7 +27,6 @@ async def test_prepare_repeater_reply_skips_bundle_lookup_after_lost_fanout(
         event,
         chat,
         plain_body="好耶",
-        sharding_active=False,
     )
 
     assert result.bundle is None

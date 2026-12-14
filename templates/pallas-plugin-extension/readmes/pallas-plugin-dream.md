@@ -4,7 +4,7 @@
 
 # pallas-plugin-dream
 
-Pallas-Bot 4.0 官方扩展：**牛牛做梦**（群内旁路、分片漂移）。
+Pallas-Bot 4.0 官方扩展：**牛牛做梦**（群内旁路、跨群漂流）。
 
 ## 安装
 
@@ -18,12 +18,9 @@ uv run pallas ext install pallas-plugin-dream
 
 开发联调：clone 本仓库后 `uv pip install -e .`。
 
-## 多进程分片
+## 多 Bot 协同
 
-- **hub 与每个 worker 须安装相同版本**；共享 **`data/`** 与 Redis 协调层。
-- 梦话漂流经本体 **`plugin_coord.dream`**；未安装扩展时不影响 core。
-
-详见：[多进程分片](https://PallasBot.github.io/Pallas-Bot-Docs/maintainer/deploy/sharded)
+多个 Bot 账号由统一运行时接入。跨部署协同边界见[多 Bot 协同面](https://PallasBot.github.io/Pallas-Bot-Docs/developer/architecture/multi-bot-collaboration)。
 
 ## 功能说明
 

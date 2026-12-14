@@ -2,9 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from pallas.core.platform.shard import context as shard_ctx
 from pallas.core.platform.shard.coord import group_activity as ga_mod
-from pallas.core.platform.shard.registry import config as shard_cfg
 
 
 def spy_lock() -> ga_mod.GroupActivityLock:
@@ -15,13 +13,7 @@ def spy_lock() -> ga_mod.GroupActivityLock:
     )
 
 
-def test_spy_group_lock_exclusive(fake_coord_redis, monkeypatch) -> None:
-    monkeypatch.setattr(shard_ctx, "sharding_active", lambda: True)
-    monkeypatch.setattr(
-        shard_cfg,
-        "get_shard_registry_settings",
-        lambda: type("S", (), {"shard_id": 0})(),
-    )
+def test_spy_group_lock_exclusive() -> None:
     lock = spy_lock()
     assert lock.try_begin(10086) is True
     assert lock.try_begin(10086) is False
@@ -29,8 +21,7 @@ def test_spy_group_lock_exclusive(fake_coord_redis, monkeypatch) -> None:
     assert lock.try_begin(10086) is True
 
 
-def test_spy_group_local_fallback(monkeypatch) -> None:
-    monkeypatch.setattr(shard_ctx, "sharding_active", lambda: False)
+def test_spy_group_local_fallback() -> None:
     lock = spy_lock()
     lock.local_busy.clear()
     assert lock.try_begin(1) is True
@@ -41,22 +32,10 @@ def test_spy_group_local_fallback(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_reclaim_orphan_spy_group_without_session(fake_coord_redis, monkeypatch) -> None:
-    monkeypatch.setattr(shard_ctx, "sharding_active", lambda: True)
-    monkeypatch.setattr(
-        shard_cfg,
-        "get_shard_registry_settings",
-        lambda: type("S", (), {"shard_id": 0})(),
-    )
+async def test_reclaim_stale_local_spy_group_lock() -> None:
     lock = spy_lock()
-    lock.orphan_min_age_sec = 0.0
 
     assert lock.try_begin(42) is True
-    assert lock.try_begin(42) is False
-    data = lock.read(42) or {}
-    data["acquired_at"] = 1.0
-    lock.store(42, data)
-    assert lock.is_orphan_lock(lock.read(42)) is True
     assert await lock.try_reclaim_orphan(42, has_local=False) is True
     assert lock.try_begin(42) is True
     lock.end(42)
@@ -66,12 +45,6 @@ def test_spy_prep_room_metadata(fake_coord_redis, monkeypatch) -> None:
     pytest.importorskip("packages.who_is_spy.group_lock")
     from packages.who_is_spy.group_lock import mark_spy_prep_room, read_spy_prep_room
 
-    monkeypatch.setattr(shard_ctx, "sharding_active", lambda: True)
-    monkeypatch.setattr(
-        shard_cfg,
-        "get_shard_registry_settings",
-        lambda: type("S", (), {"shard_id": 0})(),
-    )
     lock = spy_lock()
     assert lock.try_begin(9001) is True
     mark_spy_prep_room(9001, owner_id=3023094357, host_bot_id=2927116873)
@@ -86,12 +59,6 @@ def test_spy_prep_players_and_snapshot(fake_coord_redis, monkeypatch) -> None:
     from packages.who_is_spy.coord_store import read_prep_players, write_game_snapshot, write_prep_players
     from packages.who_is_spy.models import Game, Player
 
-    monkeypatch.setattr(shard_ctx, "sharding_active", lambda: True)
-    monkeypatch.setattr(
-        shard_cfg,
-        "get_shard_registry_settings",
-        lambda: type("S", (), {"shard_id": 0})(),
-    )
     lock = ga_mod.get_group_activity_lock(
         "spy_group",
         session_extra_keys=frozenset({
@@ -118,20 +85,9 @@ def test_spy_prep_players_and_snapshot(fake_coord_redis, monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_reclaim_skips_live_session(fake_coord_redis, monkeypatch) -> None:
-    monkeypatch.setattr(shard_ctx, "sharding_active", lambda: True)
-    monkeypatch.setattr(
-        shard_cfg,
-        "get_shard_registry_settings",
-        lambda: type("S", (), {"shard_id": 0})(),
-    )
+async def test_reclaim_skips_live_local_session() -> None:
     lock = spy_lock()
-    lock.orphan_min_age_sec = 0.0
 
     assert lock.try_begin(7) is True
-    lock.mark_session(7, session_active=True)
-    data = lock.read(7) or {}
-    data["acquired_at"] = 1.0
-    lock.store(7, data)
-    assert await lock.try_reclaim_orphan(7, has_local=False) is False
+    assert await lock.try_reclaim_orphan(7, local_alive=lambda: True) is False
     lock.end(7)

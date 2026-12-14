@@ -1,4 +1,4 @@
-"""Embedding 辅进程启停（unified / shard 共用，非分片专属）。"""
+"""Embedding 辅进程启停。"""
 
 from __future__ import annotations
 

@@ -164,7 +164,7 @@ def test_should_run_bootstrap_without_secret_when_control_plane_enabled(monkeypa
 
     clear_control_plane_config_cache()
     monkeypatch.setattr(
-        "pallas.core.platform.bot_runtime.roles.is_sharded_worker",
-        lambda: False,
+        "pallas.core.platform.shard.context.is_sharded_worker",
+        lambda: True,
     )
     assert should_run_bootstrap_refresh() is True

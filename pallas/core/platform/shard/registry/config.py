@@ -111,5 +111,4 @@ def get_shard_registry_settings() -> ShardRegistrySettings:
 
 
 def is_sharding_active() -> bool:
-    s = get_shard_registry_settings()
-    return s.enabled and s.role != "unified"
+    return False

@@ -1,13 +1,11 @@
 from __future__ import annotations
 
 import argparse  # noqa: TC003
-import os
 import shutil
 import sys
 
-from pallas.console.cli.bot_process import bot_lifecycle_available, shard_lifecycle_available
-from pallas.console.cli.runtime_mode import detect_running_bot_mode, resolve_bot_mode
-from pallas.console.cli.shard_redis_check import shard_redis_doctor_lines
+from pallas.console.cli.bot_process import bot_lifecycle_available
+from pallas.console.cli.runtime_mode import runtime_instance_summary
 from pallas.core.foundation.config.repo_settings import repo_config_path
 from pallas.core.foundation.paths import PROJECT_ROOT
 
@@ -47,24 +45,10 @@ def run(_args: argparse.Namespace) -> int:
         print("lifecycle unified: 不可用", file=sys.stderr)
         issues += 1
 
-    if shard_lifecycle_available():
-        print("lifecycle shard: ok (Python)")
-    else:
-        print("lifecycle shard: 不可用", file=sys.stderr)
-        issues += 1
-
-    running = detect_running_bot_mode()
-    if running:
-        print(f"bot runtime: 运行中 ({running})")
+    summary = runtime_instance_summary()
+    if summary["running_instances"]:
+        print("bot runtime: 运行中 (unified)")
     else:
         print("bot runtime: 未运行")
-
-    resolved = resolve_bot_mode("auto")
-    shard_env = os.environ.get("PALLAS_SHARD_ENABLED", "").strip().lower() in ("1", "true", "yes", "on")
-    if resolved == "shard" or running == "shard" or shard_env:
-        for line in shard_redis_doctor_lines():
-            print(line)
-            if "不可达" in line or line.endswith("coord redis: 未配置 REDIS_URL"):
-                issues += 1
 
     return 1 if issues else 0

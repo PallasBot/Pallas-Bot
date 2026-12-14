@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import inspect
 import sys
 
 import nonebot
 import pytest
 
 from pallas.core.foundation.paths import PROJECT_ROOT
+from pallas.core.platform.bot_runtime import plugin_loader
 from pallas.core.platform.bot_runtime.plugin_loader import (
     _discover_plugin_modules,
     _short_name,
@@ -98,28 +100,68 @@ def test_unified_role_loads_core_and_skips_shard_only(
     assert "ingress_gate" not in loaded
 
 
+def test_plugin_loader_has_no_role_specific_dispatch() -> None:
+    source = inspect.getsource(load_plugins_for_role)
+    assert "is_unified_role" not in source
+    assert "is_hub_role" not in source
+    assert 'role_label="hub"' not in source
+    assert 'role_label="worker"' not in source
+
+
+def test_plugin_loader_loads_kernel_and_external_plugins_without_packages_dir(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+) -> None:
+    from pallas.core.platform.bot_runtime import kernel_runtime
+
+    calls: list[tuple[str, object]] = []
+    monkeypatch.setattr(plugin_loader, "_PLUGINS_ROOT", tmp_path / "missing-packages")
+    monkeypatch.setattr(plugin_loader, "reset_startup_plugin_load_diagnostics", lambda: None)
+    monkeypatch.setattr(plugin_loader, "load_apscheduler_plugin_first", lambda **_: 1)
+    monkeypatch.setattr(
+        kernel_runtime,
+        "register_kernel_runtime",
+        lambda: calls.append(("kernel", None)),
+    )
+    monkeypatch.setattr(plugin_loader, "resolve_extra_plugin_dirs", lambda: ["local/plugins", "external"])
+    monkeypatch.setattr(
+        plugin_loader,
+        "load_extra_plugin_dirs_by_source",
+        lambda dirs, **_: calls.append(("dirs", dirs)) or (1, 1, 0),
+    )
+    monkeypatch.setattr(
+        plugin_loader,
+        "load_pyproject_extra_plugins",
+        lambda **_: calls.append(("pyproject", None)) or (0, 0, 0, 0),
+    )
+    monkeypatch.setattr(plugin_loader, "merge_startup_skip_plugins", lambda names: names)
+    monkeypatch.setattr(plugin_loader, "_discover_plugin_modules", list)
+    monkeypatch.setattr(plugin_loader, "installed_extra_plugin_modules", list)
+    monkeypatch.setattr(plugin_loader, "load_required_dependency_plugin", lambda **_: None)
+    monkeypatch.setattr(plugin_loader, "discover_installed_nonebot_plugin_modules", list)
+    monkeypatch.setattr(plugin_loader, "_load_discovered_plugin_modules", lambda **_: 0)
+    monkeypatch.setattr(plugin_loader, "startup_plugin_skip_source_fact", lambda: "")
+    monkeypatch.setattr(plugin_loader, "register_startup_fact", lambda *_: None)
+    monkeypatch.setattr(plugin_loader, "register_startup_plugin_load_diagnostics", lambda: None)
+    monkeypatch.setattr(
+        plugin_loader.nonebot,
+        "load_from_toml",
+        lambda *_: pytest.fail("must not fall back to NoneBot's incomplete loader"),
+    )
+
+    load_plugins_for_role()
+
+    assert ("kernel", None) in calls
+    assert ("dirs", ["local/plugins", "external"]) in calls
+    assert ("pyproject", None) in calls
+
+
 def test_unified_role_slim_skips_bundled_extra(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.delenv("PALLAS_LOAD_BUNDLED_EXTRA", raising=False)
     names = {_short_name(m) for m in _discover_plugin_modules(load_bundled_extra=False)}
     assert "repeater" in names
     assert "duel" not in names
     assert "draw" not in names
-
-
-def test_worker_role_skips_maa_hub(monkeypatch: pytest.MonkeyPatch, isolated_nonebot_plugin_state):
-    if not (_PACKAGES / "maa").is_dir():
-        pytest.skip("maa 未捆绑于 4.0 slim packages/")
-    monkeypatch.setenv("PALLAS_SHARD_ENABLED", "true")
-    monkeypatch.setenv("PALLAS_BOT_ROLE", "worker")
-    monkeypatch.setenv("PALLAS_LOAD_BUNDLED_EXTRA", "1")
-    get_shard_registry_settings.cache_clear()
-
-    nonebot.init()
-    load_plugins_for_role()
-
-    loaded = {p.name for p in nonebot.get_loaded_plugins()}
-    assert "maa_hub" not in loaded
-    assert "maa" in loaded
 
 
 def test_register_kernel_runtime_does_not_preimport_repeater_plugin(
@@ -166,21 +208,3 @@ def test_register_kernel_runtime_does_not_preimport_pb_webui_plugin(
     kernel_runtime.register_kernel_runtime()
 
     assert "packages.pb_webui" not in sys.modules
-
-
-def test_register_worker_console_metrics_only_on_worker(monkeypatch: pytest.MonkeyPatch):
-    from pallas.core.platform.shard import worker_console_metrics as wcm
-
-    monkeypatch.setenv("PALLAS_SHARD_ENABLED", "true")
-    monkeypatch.setenv("PALLAS_BOT_ROLE", "hub")
-    get_shard_registry_settings.cache_clear()
-    wcm._registered = False
-    wcm.register_worker_console_metrics_startup()
-    assert wcm._registered is False
-
-    monkeypatch.setenv("PALLAS_BOT_ROLE", "worker")
-    get_shard_registry_settings.cache_clear()
-    nonebot.init()
-    wcm._registered = False
-    wcm.register_worker_console_metrics_startup()
-    assert wcm._registered is True

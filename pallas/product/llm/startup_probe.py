@@ -103,11 +103,6 @@ def install_llm_startup_probe() -> None:
     @driver.on_startup
     async def _llm_probe_ai_service_on_startup() -> None:
         global _llm_provider_ready
-        from pallas.core.platform.bot_runtime.roles import is_sharded_worker
-
-        if is_sharded_worker():
-            return
-
         from pallas.product.llm.config import get_llm_config
 
         cfg = get_llm_config()

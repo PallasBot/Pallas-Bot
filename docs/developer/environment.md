@@ -2,7 +2,7 @@
 
 本页帮你在本机装好可运行的开发环境：uv、配置、启停和质量检查。配好之后，下一步通常是 [写第一个插件](/developer/plugin-development/first-plugin) 或按 [贡献流程](workflow.md) 提 PR。
 
-适合第一次克隆主仓、要跑 Bot 或改内核 / 插件的开发者。分片部署、WebUI 前端源码、生产排障可以稍后再看。
+适合第一次克隆主仓、要跑 Bot 或改内核 / 插件的开发者。WebUI 前端源码与生产排障可以稍后再看。
 
 ## 先完成这些
 
@@ -11,19 +11,13 @@
 3. 打开 `http://127.0.0.1:8088/pallas/`，确认控制台可登录。
 4. 跑一遍 `ruff` / `pytest`，与 CI 对齐。
 
-可选：Docker（数据库 / 镜像校验）、Node.js（仅开发 [Pallas-Bot-WebUI](https://github.com/PallasBot/Pallas-Bot-WebUI)）。分片若配 `REDIS_URL`，`redis` 客户端已在主依赖。
+可选：Docker（数据库 / 镜像校验）、Node.js（仅开发 [Pallas-Bot-WebUI](https://github.com/PallasBot/Pallas-Bot-WebUI)）。联邦协同、本机 Embedding 等按需功能可配置 Redis；`redis` 客户端已在主依赖。
 
 ## 克隆与安装依赖
 
 ```bash
 git clone https://github.com/PallasBot/Pallas-Bot.git
 cd Pallas-Bot
-uv sync --dev
-```
-
-需要分片协调 Redis 时：
-
-```bash
 uv sync --dev
 ```
 
@@ -36,7 +30,7 @@ uv sync --dev
 | 类别 | 典型包 | 如何装 |
 | --- | --- | --- |
 | 官方扩展（7 个） | `pallas-plugin-duel`、`pallas-plugin-maa` 等 | `uv run pallas ext install <package>` 或 WebUI 插件商店 |
-| 分片 / 多机协同 Redis 客户端 | `redis` | 已在主依赖；`uv sync` 即可 |
+| Redis 客户端 | `redis` | 联邦协同、本机 Embedding 等按需功能；已在主依赖 |
 | PostgreSQL 驱动 | `sqlalchemy`、`asyncpg` | 已在主依赖；`uv sync` 即可 |
 
 约束：
@@ -54,7 +48,7 @@ uv sync --dev
   ```
 - **只补单个依赖、不想动扩展**时，优先 `uv pip install …`，不要用 sync。
 
-扩展装完后需 **重启 Bot**（分片常用 `uv run pallas restart --mode shard`）。装扩展若报 hot-load 相关栈追踪，只要 `pallas ext list` 显示 `installed=yes`，重启进程即可。
+扩展装完后需 **重启 Bot**。装扩展若报 hot-load 相关栈追踪，只要 `pallas ext list` 显示 `installed=yes`，重启进程即可。
 
 ## 统一运维 CLI（`pallas`）
 
@@ -62,7 +56,7 @@ Bot 仓库内置统一运维入口；在仓库根或任意子目录执行均可�
 
 ```bash
 uv run pallas --help
-uv run pallas doctor          # 环境检查（uv、配置、启停脚本、分片 Redis）
+uv run pallas doctor          # 环境检查（uv、配置与启停）
 ```
 
 激活虚拟环境后也可直接：
@@ -71,12 +65,12 @@ uv run pallas doctor          # 环境检查（uv、配置、启停脚本、分�
 
 ```bash [Linux / macOS]
 source .venv/bin/activate
-pallas status --mode shard
+pallas status
 ```
 
 ```powershell [Windows PowerShell]
 .\.venv\Scripts\Activate.ps1
-pallas status --mode shard
+pallas status
 ```
 
 :::
@@ -86,17 +80,11 @@ pallas status --mode shard
 | 场景 | 命令 |
 | --- | --- |
 | 单进程启动 | `uv run pallas`（等同 `uv run pallas run unified`） |
-| 分片启动（hub + worker） | `uv run pallas run shard` |
-| 分片：仅 hub | `uv run pallas run shard --hub-only` |
-| 分片：仅补缺失 worker | `uv run pallas run shard --workers-only` |
-| 查看状态 | `uv run pallas status --mode auto` |
-| 停止 | `uv run pallas stop --mode auto` |
-| 重启 | `uv run pallas restart --mode auto` |
-| 分片：仅重启 worker | `uv run pallas restart --mode shard --workers-only` |
+| 查看状态 | `uv run pallas status` |
+| 停止 | `uv run pallas stop` |
+| 重启 | `uv run pallas restart` |
 
-`--mode auto` 会根据 pid 文件与环境变量推断单进程或分片；分片部署建议显式写 `--mode shard`。
-
-**注意**：若 worker 已全部在运行，再次 `pallas run shard` 会**跳过** worker 启动与端口重分配，避免误改 registry；需要全量重启 worker 时用 `restart --workers-only`。
+现有分片部署不会由升级自动转换。升级前须在旧版本手动停止旧进程、禁用自动拉起并完整备份，再按[手动迁移说明](/maintainer/deploy/single-process#从旧分片部署迁移手动)升级。
 
 ### 其它常用子命令
 
@@ -107,10 +95,9 @@ uv run pallas update webui      # 下载 WebUI dist
 uv run pallas ext list          # 官方插件
 uv run pallas plugin reload …   # 按 reload_policy 重载
 uv run pallas plugin community …  # 社区插件 git 安装/更新
-uv run pallas deploy shard      # 应用 deploy 分片模板
 ```
 
-`./scripts/pallas` 与 `./scripts/run_*_bot.sh` 仍为兼容入口，内部由上述 CLI 调用。脚本索引见 [`scripts/README.md`](https://github.com/PallasBot/Pallas-Bot/blob/main/scripts/README.md)。
+`./scripts/pallas` 与 `./scripts/run_unified_bot.sh` 仍为兼容入口。脚本索引见 [`scripts/README.md`](https://github.com/PallasBot/Pallas-Bot/blob/main/scripts/README.md)。
 
 ## 运行配置
 
@@ -181,20 +168,9 @@ uv run pallas stop --mode unified
 
 浏览器打开 `http://127.0.0.1:8088/pallas/`，使用启动日志中的密钥登录。
 
-### 分片模式（可选）
+### 既有分片部署迁移
 
-生产或多进程场景见 [多进程分片](/maintainer/deploy/sharded)。本地若需验证分片：
-
-- 在 `pallas.toml` 的 `[env]` 配置 `REDIS_URL`（Python 端需 `redis` 包，见上文 [uv sync 与官方插件](#uv-sync-与官方插件)）
-- 使用 `uv run pallas run shard`（会探测 Redis；worker 已运行时跳过重复启动）
-
-```bash
-uv run pallas run shard
-uv run pallas status --mode shard
-uv run pallas stop --mode shard
-```
-
-测试 worker（`test` / `test2` 子命令）等高级选项仍见 `./scripts/run_sharded_bot.sh -h`。
+若当前仍运行旧版分片部署，升级前先按[手动迁移说明](/maintainer/deploy/single-process#从旧分片部署迁移手动)在旧版停止进程、禁用自动拉起并完整备份。升级不会自动停止旧进程、转换配置或改写协议端地址。
 
 ### 站点自有插件
 
@@ -259,4 +235,4 @@ uv run pre-commit run -a
 - [贡献与提交流程](workflow.md)
 - [写第一个插件](/developer/plugin-development/first-plugin)
 - [WebUI 前端开发](webui.md)（改控制台 UI 时）
-- [分片部署](/maintainer/deploy/sharded)（本地验证多进程时）
+- [单进程部署](/maintainer/deploy/single-process)

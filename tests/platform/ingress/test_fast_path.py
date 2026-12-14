@@ -13,7 +13,6 @@ from nonebot.exception import IgnoredException
 
 from pallas.core.platform.ingress import fast_path
 from pallas.core.platform.ingress.fast_path import ingress_once_claim_safe_before_host_gates
-from pallas.core.platform.shard.registry import config as shard_cfg
 
 
 async def wait_until(predicate) -> None:
@@ -820,7 +819,6 @@ async def test_unified_ingress_early_once_claim_before_host_checks(
     monkeypatch: pytest.MonkeyPatch,
     isolated_gate_pool,
 ) -> None:
-    monkeypatch.setattr(shard_cfg, "is_sharding_active", lambda: False)
     monkeypatch.setattr("pallas.core.platform.ingress.gate.ingress_gate_active", lambda: True)
     monkeypatch.setattr("pallas.core.platform.ingress.gate.fleet_bot_ids_contains", lambda _uid: False)
     monkeypatch.setattr("pallas.core.platform.ingress.gate.ingress_fanout_bypasses_claim", lambda _plain: False)
@@ -872,8 +870,6 @@ async def test_hosted_activity_owner_precedes_peer_alias_yield(
     monkeypatch: pytest.MonkeyPatch,
     isolated_gate_pool,
 ) -> None:
-    monkeypatch.setattr(shard_cfg, "is_sharding_active", lambda: True)
-    monkeypatch.setattr("pallas.core.platform.ingress.gate.shard_ctx.sharding_active", lambda: True)
     monkeypatch.setattr("pallas.core.platform.ingress.gate.ingress_gate_active", lambda: True)
     monkeypatch.setattr("pallas.core.platform.ingress.gate.fleet_bot_ids_contains", lambda _uid: False)
     monkeypatch.setattr("pallas.core.platform.ingress.gate.ingress_fanout_bypasses_claim", lambda _plain: False)

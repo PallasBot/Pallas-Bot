@@ -7,15 +7,12 @@ from nonebot.adapters.onebot.v11 import GroupMessageEvent, Message
 from nonebot.exception import IgnoredException
 
 from pallas.core.platform.ingress.claim_gate import IngressClaimError
-from pallas.core.platform.shard.registry import config as shard_cfg
 
 pytestmark = pytest.mark.usefixtures("isolated_gate_pool")
 
 
 @pytest.mark.asyncio
-async def test_shard_claim_lost_skips_host_gates(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(shard_cfg, "is_sharding_active", lambda: True)
-    monkeypatch.setattr("pallas.core.platform.ingress.gate.shard_ctx.sharding_active", lambda: True)
+async def test_once_claim_lost_skips_host_gates(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("pallas.core.platform.ingress.gate.ingress_gate_active", lambda: True)
     monkeypatch.setattr("pallas.core.platform.ingress.gate.fleet_bot_ids_contains", lambda _uid: False)
     monkeypatch.setattr("pallas.core.platform.ingress.gate.ingress_fanout_bypasses_claim", lambda _plain: False)
@@ -29,8 +26,8 @@ async def test_shard_claim_lost_skips_host_gates(monkeypatch: pytest.MonkeyPatch
     )
     host_gate = MagicMock(return_value=True)
     monkeypatch.setattr("pallas.core.platform.ingress.gate.hosted_activity_ingress_passes", host_gate)
-    shard_claim = AsyncMock(side_effect=IngressClaimError("bot_claim_lost", message="lost", record_claim_lost=True))
-    monkeypatch.setattr("pallas.core.platform.ingress.gate.run_ingress_message_claim", shard_claim)
+    local_claim = AsyncMock(side_effect=IngressClaimError("once_claim_lost", message="lost", record_claim_lost=True))
+    monkeypatch.setattr("pallas.core.platform.ingress.gate.run_ingress_message_claim", local_claim)
 
     from pallas.core.platform.ingress.gate import ingress_group_message_gate
 
@@ -54,14 +51,12 @@ async def test_shard_claim_lost_skips_host_gates(monkeypatch: pytest.MonkeyPatch
     with pytest.raises(IgnoredException):
         await ingress_group_message_gate(FakeBot(111), event)
 
-    shard_claim.assert_awaited_once()
+    local_claim.assert_awaited_once()
     host_gate.assert_not_called()
 
 
 @pytest.mark.asyncio
-async def test_shard_not_at_target_discards_before_host_gates(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(shard_cfg, "is_sharding_active", lambda: True)
-    monkeypatch.setattr("pallas.core.platform.ingress.gate.shard_ctx.sharding_active", lambda: True)
+async def test_not_at_target_discards_before_host_gates(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("pallas.core.platform.ingress.gate.ingress_gate_active", lambda: True)
     monkeypatch.setattr("pallas.core.platform.ingress.gate.fleet_bot_ids_contains", lambda _uid: False)
     monkeypatch.setattr("pallas.core.platform.ingress.gate.ingress_fanout_bypasses_claim", lambda _plain: False)
@@ -72,8 +67,8 @@ async def test_shard_not_at_target_discards_before_host_gates(monkeypatch: pytes
     monkeypatch.setattr("pallas.core.platform.ingress.gate.pallas_at_targets", lambda _event: frozenset({222}))
     host_gate = MagicMock(return_value=True)
     monkeypatch.setattr("pallas.core.platform.ingress.gate.hosted_activity_ingress_passes", host_gate)
-    shard_claim = AsyncMock(return_value=[])
-    monkeypatch.setattr("pallas.core.platform.ingress.gate.run_ingress_message_claim", shard_claim)
+    local_claim = AsyncMock(return_value=[])
+    monkeypatch.setattr("pallas.core.platform.ingress.gate.run_ingress_message_claim", local_claim)
 
     from pallas.core.platform.ingress.gate import ingress_group_message_gate
 
@@ -98,4 +93,4 @@ async def test_shard_not_at_target_discards_before_host_gates(monkeypatch: pytes
         await ingress_group_message_gate(FakeBot(111), event)
 
     host_gate.assert_not_called()
-    shard_claim.assert_not_awaited()
+    local_claim.assert_not_awaited()

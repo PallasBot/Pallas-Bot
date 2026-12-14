@@ -21,7 +21,7 @@ def test_compose_keeps_host_docker_access_explicit_and_protocol_scoped() -> None
     assert "不用于管理 AI、数据库或 Bot 自身容器" in text
 
 
-def test_docker_services_use_package_process_modules() -> None:
+def test_docker_compose_work_service_and_docs_match_unified_topology() -> None:
     compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
     docker_docs = (ROOT / "docs" / "maintainer" / "deploy" / "docker.md").read_text(encoding="utf-8")
     dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
@@ -29,8 +29,8 @@ def test_docker_services_use_package_process_modules() -> None:
     assert 'command: ["python", "-m", "pallas.core.platform.work_jobs.entrypoint"]' in compose
     assert "APP_MODULE:" not in compose
     assert "APP_MODULE:" not in docker_docs
-    assert 'command: ["python", "-m", "pallas.core.platform.hub_process"]' in docker_docs
-    assert 'command: ["python", "-m", "pallas.core.platform.worker_process"]' in docker_docs
+    assert "仓库根目录只提供默认 `docker-compose.yml`（Bot + PostgreSQL）" in docker_docs
+    assert "AI Runtime、Redis、Ollama 和数据库始终由 Compose 或外部运维负责。" in docker_docs
     assert 'CMD ["nb", "run"]' in dockerfile
 
 

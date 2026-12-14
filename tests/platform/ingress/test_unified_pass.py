@@ -64,7 +64,6 @@ async def test_build_repeater_event_context_skips_claim_when_ingress_once_won(mo
         calls.append("federate")
         return True
 
-    monkeypatch.setattr(event_gate, "repeater_worker_handles_message", lambda _bot_id: True)
     monkeypatch.setattr(event_gate, "ingress_fanout_bypasses_claim", lambda _plain: False)
     monkeypatch.setattr(
         "pallas.product.message_scrub.is_message_scrub_blocked_sync",
@@ -79,7 +78,6 @@ async def test_build_repeater_event_context_skips_claim_when_ingress_once_won(mo
     monkeypatch.setattr(event_gate, "should_skip_duplicate_group_event", fake_not_dup)
     monkeypatch.setattr(event_gate, "federate_ingress_cached_win", lambda *_args, **_kwargs: False)
     monkeypatch.setattr(event_gate, "claim_federate_group_message_ingress", fake_federate)
-    monkeypatch.setattr(event_gate.shard_ctx, "sharding_active", lambda: False)
     monkeypatch.setattr(event_gate, "try_claim_group_message_once", fake_claim_once)
 
     result = await event_gate.build_repeater_event_context(100, event)

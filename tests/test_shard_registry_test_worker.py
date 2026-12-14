@@ -91,3 +91,10 @@ def test_manual_assign_to_test_shard():
     clear_shard_registry_cache()
     reg = get_shard_registry()
     assert "555555" not in reg.assignments
+
+
+def test_disabled_test_shard_error_does_not_reference_removed_script():
+    with pytest.raises(ValueError, match="测试分片未启用") as exc_info:
+        assign_bot_to_test_shard("555555", registry=ShardRegistry())
+
+    assert "run_sharded_bot.sh" not in str(exc_info.value)

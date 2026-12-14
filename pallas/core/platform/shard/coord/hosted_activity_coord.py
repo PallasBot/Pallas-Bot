@@ -2,9 +2,6 @@
 
 from __future__ import annotations
 
-import time
-
-from pallas.core.platform.shard import context as shard_ctx
 from pallas.core.platform.shard.coord.group_activity import (
     get_group_activity_lock,
     session_live_by_flag,
@@ -15,13 +12,7 @@ from pallas.core.platform.shard.coord.group_gate import read_owned_gate_bot_id_s
 def coord_room_live(activity_namespace: str, group_id: int) -> bool:
     gid = int(group_id)
     lock = get_group_activity_lock(activity_namespace)
-    if not shard_ctx.sharding_active():
-        return gid in lock.local_busy
-    data = lock.read(gid)
-    if not data or not data.get("busy"):
-        return False
-    until = float(data.get("until") or 0)
-    return until > time.time()
+    return gid in lock.local_busy
 
 
 def coord_session_active(

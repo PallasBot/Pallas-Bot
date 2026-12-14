@@ -18,15 +18,6 @@ from pallas.console.webui.console_login import (
 )
 from pallas.core.foundation.bot_version import get_pallas_bot_version_for_health
 from pallas.core.foundation.logging.throttle import log_rate_limited
-from pallas.core.platform.shard import context as shard_ctx
-
-
-def shard_hub_console() -> bool:
-    return shard_ctx.sharding_active() and shard_ctx.is_hub()
-
-
-def shard_worker_console() -> bool:
-    return shard_ctx.sharding_active() and shard_ctx.is_worker()
 
 
 def build_console_openapi_schema(app: Any, *, api_base: str) -> dict[str, Any]:

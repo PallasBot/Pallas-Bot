@@ -24,7 +24,7 @@
 | Bot 未发出任务 | 总闸、权限、网关或插件未触发 |
 | AI Runtime 未收到 | 地址、网络、鉴权 |
 | 已执行无回调 | callback 地址或鉴权 |
-| 回调到 hub 未转发 | 分片路由 / 目标 worker |
+| Bot 未收到回调 | callback 地址、网络与鉴权 |
 
 ## 能力范围
 
@@ -242,10 +242,6 @@ uv run python tools/convert_rvc_hubert.py
 - Bot 发任务的目标地址
 - AI Runtime 回调 Bot 的 callback 地址
 
-::: warning 注意：分片 callback
-分片下 callback 须回到 hub，不要指向任意 worker。
-:::
-
 ### 2. token 与鉴权
 
 媒体连接里的 **Bearer Token** 须与 AI 侧 `PALLAS_AI_API_TOKEN` 一致（保存后写入 `TTS_API_TOKEN`）。两边不一致时常见：
@@ -258,7 +254,7 @@ uv run python tools/convert_rvc_hubert.py
 
 Docker、多机或反代场景核对：
 
-- AI Runtime 能否访问 hub 的 callback
+- AI Runtime 能否访问 Bot 的 callback 地址
 - 是否把内网地址写给了外部服务
 - 端口与反代转发是否完整
 
@@ -277,16 +273,6 @@ Docker、多机或反代场景核对：
 5. 触发最小任务验证整条链路
 6. 核对照 WebUI 中的 AI 状态与任务结果
 
-## 分片要点
-
-- callback 回到 hub
-- worker 登记的任务由 hub 转发到对应 worker
-- AI Runtime 能访问 worker、访问不到 hub，不能替代正确 callback 配置
-
-::: tip
-分片下 AI 无回执：优先查回调路径。
-:::
-
 ## 按现象检查
 
 ### 任务发出但没有结果
@@ -304,8 +290,7 @@ Docker、多机或反代场景核对：
 ### 群里没有任何回执
 
 - Bot 是否发起了任务
-- callback 是否回到 hub
-- hub 是否转发到登记任务的 worker
+- callback 是否回到当前 Bot 进程
 
 ## 相关阅读
 

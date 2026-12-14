@@ -317,10 +317,6 @@ def test_tail_scoped_logs_merges_and_filters_aux_files(tmp_path, monkeypatch):
         "tail_nonebot_log_lines",
         lambda _n: ["08-04 10:00:00 | INFO     | bot:1 - bot ready"],
     )
-    monkeypatch.setattr(
-        "pallas.core.platform.bot_runtime.roles.is_sharded_hub",
-        lambda: False,
-    )
 
     merged = tail_nonebot_log_lines_scoped(10, "all")
     assert [line.rsplit(" - ", 1)[-1] for line in merged] == [

@@ -13,19 +13,15 @@ from pallas.api.logging import format_plugin_event
 from pallas.core.foundation.db.lifecycle_service import run_lifecycle_dataset_maintenance
 from pallas.core.foundation.logging.bridge import format_business_event
 from pallas.core.platform.ingress.message_load import should_pause_tasks
-from pallas.core.platform.shard import context as shard_ctx
 
 from ..message_store import MessageStore
 from ..model import Chat
 from ..runtime_stats import prune_repeater_runtime_caches
-from ..shard_opt import repeater_maintenance_runs_on_worker, repeater_scheduler_runs_on_worker
 
 driver = get_driver()
 
 
 async def run_image_cache_prune() -> None:
-    if not repeater_maintenance_runs_on_worker():
-        return
     try:
         await run_lifecycle_dataset_maintenance("image_cache")
     except Exception:
@@ -45,8 +41,6 @@ async def prune_image_cache_daily() -> None:
 @scheduler.scheduled_job("interval", seconds=60)
 async def speak_up():
     if should_pause_tasks():
-        return
-    if not repeater_scheduler_runs_on_worker():
         return
     ret = await Chat.speak()
     if not ret:
@@ -107,16 +101,12 @@ async def speak_up():
 
 @scheduler.scheduled_job("cron", hour=4)
 async def update_data():
-    if not repeater_maintenance_runs_on_worker():
-        return
     await Chat.sync()
     await Chat.clearup_context()
 
 
 @scheduler.scheduled_job("interval", minutes=10)
 async def prune_runtime_caches() -> None:
-    if shard_ctx.sharding_active() and shard_ctx.is_hub():
-        return
     removed = await prune_repeater_runtime_caches()
     if any(int(value) > 0 for value in removed.values()):
         logger.info(
@@ -133,6 +123,4 @@ async def prune_runtime_caches() -> None:
 
 @scheduler.scheduled_job("interval", minutes=10)
 async def sync_message_store_periodically() -> None:
-    if shard_ctx.sharding_active() and shard_ctx.is_hub():
-        return
     await MessageStore.periodic_sync_if_buffered()

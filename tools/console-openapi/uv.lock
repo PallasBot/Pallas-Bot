@@ -1249,7 +1249,7 @@ requires-dist = [
     { name = "urllib3", specifier = ">=2.8.0" },
     { name = "virtualenv", specifier = ">=21.14.7" },
 ]
-provides-extras = ["perf", "pg", "coord-redis", "shard", "deploy-shard", "deploy-shard-pg", "embedding-local"]
+provides-extras = ["perf", "pg", "coord-redis", "embedding-local"]
 
 [package.metadata.requires-dev]
 dev = [

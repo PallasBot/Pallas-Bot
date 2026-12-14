@@ -22,7 +22,7 @@
 | `reload_policy` | 配置 / 元数据 / 代码变更如何生效 |
 | `activation_policy` | 安装、更新、启停后的激活动作 |
 
-常见 `activation_policy`：可直接热加载、需要 worker 重启、需要整套重启。
+常见 `activation_policy`：可直接热加载、需要 Bot 重启或需要重启其它配套服务。
 
 ## 治理入口
 
@@ -53,17 +53,11 @@
 - `reload_policy` 是否支持当前变更直接生效
 - 改的是配置、元数据还是代码
 
-### 分片下 WebUI 显示不对
-
-- hub 聚合接口
-- worker metadata / capabilities 是否汇总
-- 是否误把 hub 本地状态当成全局状态
-
 ## 约束
 
 - 「帮助可见」不等于「插件可用」
 - 「安装成功」不等于「运行态已生效」
-- 分片下治理数据以 hub 聚合结果为准
+- 插件治理状态以当前 Bot 进程与已安装元数据为准
 
 ## 相关 API
 

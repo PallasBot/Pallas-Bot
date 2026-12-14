@@ -85,7 +85,7 @@ uv run python tools/llm_event_harness.py \
 | matcher | `tools/fixtures/harness_matcher.jsonl` | 是 |
 | llm | `tools/fixtures/harness_llm.jsonl` | 是（复用既有 LLM 事件链） |
 
-每类旅程用脱敏正文占位（成功/拒绝/重试），断言与修复提示即反馈回路的最小闭环。后续阶段可平滑扩展异步/分片旅程，不改变既有 LLM 旅程契约。
+每类旅程用脱敏正文占位（成功/拒绝/重试），断言与修复提示即反馈回路的最小闭环。后续阶段可平滑扩展异步旅程，不改变既有 LLM 旅程契约。
 
 ## 边界
 

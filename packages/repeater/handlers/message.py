@@ -58,7 +58,6 @@ async def execute_repeater_message(bot: Bot, event: GroupMessageEvent) -> None:
         event,
         chat,
         plain_body=ctx.plain_body,
-        sharding_active=ctx.sharding_active,
     )
     bundle = prepared.bundle
     fanout_gate = prepared.fanout_gate

@@ -131,13 +131,6 @@ class Speaker:
             avg_interval = duration / msgs_len
 
             candidate_bot_ids = [bid for bid in group_replies.keys() if bid]
-            from pallas.core.platform.shard.registry.config import is_sharding_active
-
-            from .shard_opt import local_connected_bot_ids
-
-            if is_sharding_active():
-                local_bots = local_connected_bot_ids()
-                candidate_bot_ids = [bid for bid in candidate_bot_ids if bid in local_bots]
             if not candidate_bot_ids:
                 continue
             speak_bias = 1.0
@@ -218,9 +211,6 @@ class Speaker:
                     "reply": speak,
                     "reply_keywords": Speaker.SPEAK_FLAG,
                 })
-                from .reply_record_sync import publish_reply_record
-
-                publish_reply_record(group_id, bot_id, group_replies[bot_id][-1])
 
             speak_list = [
                 Message(speak),

@@ -9,7 +9,6 @@ from nonebot import logger
 
 from pallas.core.foundation.db import Message as MessageModel
 from pallas.core.foundation.db import make_message_repository
-from pallas.core.platform.shard import context as shard_ctx
 
 from .config import get_repeater_config
 
@@ -72,10 +71,6 @@ class MessageStore:
                 MessageStore._late_save_time = int(chat_data.time)
         if chat_data.is_plain_text and topics_callback is not None:
             await topics_callback(chat_data.group_id, chat_data._keywords_list)
-        if shard_ctx.sharding_active():
-            from pallas.core.platform.shard.coord.repeater_buffer import schedule_publish_repeater_buffer
-
-            schedule_publish_repeater_buffer(chat_data)
         return message
 
     @staticmethod
@@ -137,11 +132,6 @@ class MessageStore:
 
         if should_sync:
             await MessageStore._sync(cur_time)
-
-        if shard_ctx.sharding_active():
-            from pallas.core.platform.shard.coord.repeater_buffer import schedule_publish_repeater_buffer
-
-            schedule_publish_repeater_buffer(chat_data)
 
     @staticmethod
     async def _sync(cur_time: int | None = None):

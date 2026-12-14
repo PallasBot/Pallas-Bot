@@ -33,7 +33,6 @@ def no_federate_candidate(monkeypatch: pytest.MonkeyPatch) -> None:
 async def test_federate_ingress_win_cache_skips_second_redis(monkeypatch: pytest.MonkeyPatch) -> None:
     fed_ingress.reset_federate_ingress_win_cache_for_tests()
     monkeypatch.setattr("pallas.core.platform.federate.ingress.federate_ingress_bypass_unified", lambda: False)
-    monkeypatch.setattr(fed_ingress.shard_ctx, "sharding_active", lambda: False)
     monkeypatch.setattr("pallas.core.platform.federate.ingress.federate_ingress_active", lambda: True)
     monkeypatch.setattr(
         "pallas.core.platform.federate.ingress.load_or_create_deployment_id",
@@ -64,7 +63,6 @@ async def test_federate_ingress_win_cache_skips_second_redis(monkeypatch: pytest
 async def test_federate_ingress_coalesces_concurrent_same_message(monkeypatch: pytest.MonkeyPatch) -> None:
     fed_ingress.reset_federate_ingress_win_cache_for_tests()
     monkeypatch.setattr("pallas.core.platform.federate.ingress.federate_ingress_bypass_unified", lambda: False)
-    monkeypatch.setattr(fed_ingress.shard_ctx, "sharding_active", lambda: False)
     monkeypatch.setattr("pallas.core.platform.federate.ingress.federate_ingress_active", lambda: True)
     monkeypatch.setattr(
         "pallas.core.platform.federate.ingress.load_or_create_deployment_id",
@@ -105,7 +103,6 @@ async def test_federate_ingress_coalesces_concurrent_same_message(monkeypatch: p
 async def test_federate_ingress_cancelled_owner_releases_inflight_claim(monkeypatch: pytest.MonkeyPatch) -> None:
     fed_ingress.reset_federate_ingress_win_cache_for_tests()
     monkeypatch.setattr("pallas.core.platform.federate.ingress.federate_ingress_bypass_unified", lambda: False)
-    monkeypatch.setattr(fed_ingress.shard_ctx, "sharding_active", lambda: False)
     monkeypatch.setattr("pallas.core.platform.federate.ingress.federate_ingress_active", lambda: True)
     monkeypatch.setattr("pallas.core.platform.federate.ingress.load_or_create_deployment_id", lambda: "deploy-test")
     started = asyncio.Event()
@@ -152,7 +149,6 @@ async def test_federate_ingress_old_owner_does_not_cache_replacement_claim(
 ) -> None:
     fed_ingress.reset_federate_ingress_win_cache_for_tests()
     monkeypatch.setattr("pallas.core.platform.federate.ingress.federate_ingress_bypass_unified", lambda: False)
-    monkeypatch.setattr(fed_ingress.shard_ctx, "sharding_active", lambda: False)
     monkeypatch.setattr("pallas.core.platform.federate.ingress.federate_ingress_active", lambda: True)
     monkeypatch.setattr("pallas.core.platform.federate.ingress.load_or_create_deployment_id", lambda: "deploy-test")
     started = asyncio.Event()
@@ -194,7 +190,6 @@ async def test_federate_ingress_old_owner_does_not_cache_replacement_claim(
 async def test_federate_ingress_follower_joins_owner_with_same_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
     fed_ingress.reset_federate_ingress_win_cache_for_tests()
     monkeypatch.setattr("pallas.core.platform.federate.ingress.federate_ingress_bypass_unified", lambda: False)
-    monkeypatch.setattr(fed_ingress.shard_ctx, "sharding_active", lambda: False)
     monkeypatch.setattr("pallas.core.platform.federate.ingress.federate_ingress_active", lambda: True)
     monkeypatch.setattr("pallas.core.platform.federate.ingress.load_or_create_deployment_id", lambda: "deploy-test")
     monkeypatch.setattr(fed_ingress, "redis_claim_timeout_sec", lambda: 0.5)
@@ -239,7 +234,6 @@ async def test_federate_ingress_follower_cancellation_does_not_cancel_shared_cla
 ) -> None:
     fed_ingress.reset_federate_ingress_win_cache_for_tests()
     monkeypatch.setattr("pallas.core.platform.federate.ingress.federate_ingress_bypass_unified", lambda: False)
-    monkeypatch.setattr(fed_ingress.shard_ctx, "sharding_active", lambda: False)
     monkeypatch.setattr("pallas.core.platform.federate.ingress.federate_ingress_active", lambda: True)
     monkeypatch.setattr("pallas.core.platform.federate.ingress.load_or_create_deployment_id", lambda: "deploy-test")
     started = asyncio.Event()
@@ -289,7 +283,6 @@ async def test_federate_ingress_failed_claim_releases_for_recovery(
 
     fed_ingress.reset_federate_ingress_win_cache_for_tests()
     monkeypatch.setattr("pallas.core.platform.federate.ingress.federate_ingress_bypass_unified", lambda: False)
-    monkeypatch.setattr(fed_ingress.shard_ctx, "sharding_active", lambda: False)
     monkeypatch.setattr("pallas.core.platform.federate.ingress.federate_ingress_active", lambda: True)
     monkeypatch.setattr("pallas.core.platform.federate.ingress.load_or_create_deployment_id", lambda: "deploy-test")
     if failure is TimeoutError:
@@ -356,7 +349,6 @@ async def test_federate_ingress_running_timeout_stays_closed(monkeypatch: pytest
     fed_ingress.reset_federate_ingress_win_cache_for_tests()
     monkeypatch.setenv("PALLAS_FEDERATE_CLAIM_FAIL_OPEN", "0")
     monkeypatch.setattr("pallas.core.platform.federate.ingress.federate_ingress_bypass_unified", lambda: False)
-    monkeypatch.setattr(fed_ingress.shard_ctx, "sharding_active", lambda: False)
     monkeypatch.setattr("pallas.core.platform.federate.ingress.federate_ingress_active", lambda: True)
     monkeypatch.setattr("pallas.core.platform.federate.ingress.load_or_create_deployment_id", lambda: "deploy-test")
     monkeypatch.setattr(fed_ingress, "redis_claim_timeout_sec", lambda: 0.05)
@@ -389,7 +381,6 @@ async def test_federate_ingress_command_timeout_stays_closed(monkeypatch: pytest
 
     fed_ingress.reset_federate_ingress_win_cache_for_tests()
     monkeypatch.setattr("pallas.core.platform.federate.ingress.federate_ingress_bypass_unified", lambda: False)
-    monkeypatch.setattr(fed_ingress.shard_ctx, "sharding_active", lambda: False)
     monkeypatch.setattr("pallas.core.platform.federate.ingress.federate_ingress_active", lambda: True)
     monkeypatch.setattr("pallas.core.platform.federate.ingress.load_or_create_deployment_id", lambda: "deploy-test")
     monkeypatch.setattr(fed_ingress, "redis_claim_timeout_sec", lambda: 0.01)
@@ -422,7 +413,6 @@ async def test_claim_admission_rejection_does_not_use_chat_fail_open(monkeypatch
 
     fed_ingress.reset_federate_ingress_win_cache_for_tests()
     monkeypatch.setattr(fed_ingress, "federate_ingress_bypass_unified", lambda: False)
-    monkeypatch.setattr(fed_ingress.shard_ctx, "sharding_active", lambda: False)
     monkeypatch.setattr(fed_ingress, "federate_ingress_active", lambda: True)
     monkeypatch.setattr(fed_ingress, "load_or_create_deployment_id", lambda: "dep-local")
     monkeypatch.setattr(fed_ingress, "federate_claim_fail_open", lambda **_kwargs: True)
@@ -455,7 +445,6 @@ async def test_running_claim_timeout_rejects_without_cancelling_late_redis_claim
 
     fed_ingress.reset_federate_ingress_win_cache_for_tests()
     monkeypatch.setattr(fed_ingress, "federate_ingress_bypass_unified", lambda: False)
-    monkeypatch.setattr(fed_ingress.shard_ctx, "sharding_active", lambda: False)
     monkeypatch.setattr(fed_ingress, "federate_ingress_active", lambda: True)
     monkeypatch.setattr(fed_ingress, "load_or_create_deployment_id", lambda: "dep-local")
     monkeypatch.setattr(fed_ingress, "redis_claim_timeout_sec", lambda: 0.05)
@@ -530,7 +519,6 @@ async def test_unstarted_real_claim_does_not_use_chat_fail_open(
     fed_ingress.reset_federate_ingress_win_cache_for_tests()
     dedup._cross_federate_claim_owners.clear()
     monkeypatch.setattr(fed_ingress, "federate_ingress_bypass_unified", lambda: False)
-    monkeypatch.setattr(fed_ingress.shard_ctx, "sharding_active", lambda: False)
     monkeypatch.setattr(fed_ingress, "federate_ingress_active", lambda: True)
     monkeypatch.setattr(fed_ingress, "load_or_create_deployment_id", lambda: "dep-local")
     monkeypatch.setattr(fed_ingress, "redis_claim_timeout_sec", lambda: 0.05)
@@ -604,7 +592,6 @@ async def test_unstarted_real_claim_does_not_use_chat_fail_open(
 @pytest.mark.asyncio
 async def test_federate_ingress_redis_error_applies_policy(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("pallas.core.platform.federate.ingress.federate_ingress_bypass_unified", lambda: False)
-    monkeypatch.setattr(fed_ingress.shard_ctx, "sharding_active", lambda: False)
     monkeypatch.setattr("pallas.core.platform.federate.ingress.federate_ingress_active", lambda: True)
     monkeypatch.setattr("pallas.core.platform.federate.ingress.load_or_create_deployment_id", lambda: "deploy-test")
     monkeypatch.setattr(fed_ingress, "try_claim_cross_federate_message", AsyncMock(return_value=None))
@@ -645,7 +632,6 @@ async def test_federate_ingress_redis_error_applies_policy(monkeypatch: pytest.M
 async def test_federate_ingress_bypass_unified_skips_claim(monkeypatch: pytest.MonkeyPatch) -> None:
     fed_ingress.reset_federate_ingress_win_cache_for_tests()
     monkeypatch.setattr("pallas.core.platform.federate.ingress.federate_ingress_bypass_unified", lambda: True)
-    monkeypatch.setattr(fed_ingress.shard_ctx, "sharding_active", lambda: False)
     claim = AsyncMock(return_value=True)
     monkeypatch.setattr(fed_ingress, "try_claim_cross_federate_message", claim)
 
@@ -670,7 +656,6 @@ async def test_federate_ingress_bypass_unified_skips_claim(monkeypatch: pytest.M
 def test_federate_ingress_cached_win_reuses_precomputed_body(monkeypatch: pytest.MonkeyPatch) -> None:
     fed_ingress.reset_federate_ingress_win_cache_for_tests()
     monkeypatch.setattr("pallas.core.platform.federate.ingress.federate_ingress_bypass_unified", lambda: False)
-    monkeypatch.setattr(fed_ingress.shard_ctx, "sharding_active", lambda: False)
     monkeypatch.setattr("pallas.core.platform.federate.ingress.federate_ingress_active", lambda: True)
     monkeypatch.setattr(
         "pallas.core.platform.federate.ingress.load_or_create_deployment_id",
@@ -710,7 +695,6 @@ def test_federate_ingress_cached_win_reuses_precomputed_body(monkeypatch: pytest
 async def test_federate_ingress_claim_reuses_precomputed_body(monkeypatch: pytest.MonkeyPatch) -> None:
     fed_ingress.reset_federate_ingress_win_cache_for_tests()
     monkeypatch.setattr("pallas.core.platform.federate.ingress.federate_ingress_bypass_unified", lambda: False)
-    monkeypatch.setattr(fed_ingress.shard_ctx, "sharding_active", lambda: False)
     monkeypatch.setattr("pallas.core.platform.federate.ingress.federate_ingress_active", lambda: True)
     monkeypatch.setattr(
         "pallas.core.platform.federate.ingress.load_or_create_deployment_id",

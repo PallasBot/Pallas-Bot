@@ -29,7 +29,7 @@
 | WebUI | 源码在 `Pallas-Bot-WebUI`；主仓默认运行产物为 `data/pb_webui/public-react/` |
 | AI | `Pallas-Bot-AI` 可选；产品语义在主仓 |
 | 配置合并 | `pallas.toml` → `.env` → `webui.json` |
-| 分片 | hub / worker / Redis；消息主路径在 worker |
+| 多 Bot 协同 | 统一运行时内接入多账号；部署间联邦按需使用 Redis |
 
 主仓或平台开发时，可按架构文档的顺序阅读：
 
@@ -37,7 +37,7 @@
 2. [统一消息入口](/developer/architecture/message-runtime)
 3. [Bot 内置 Agent 生命周期](/developer/architecture/agent-lifecycle)
 4. [LLM 输出路径](/developer/architecture/llm-output-path)
-5. [分片](/developer/architecture/shard-runtime)
+5. [多 Bot 协同](/developer/architecture/multi-bot-collaboration)
 6. [配置存储](/developer/architecture/config-storage)
 7. [治理](/developer/architecture/plugin-governance)
 8. [插件业务事件日志](/developer/architecture/plugin-event-logging)
@@ -46,7 +46,7 @@
 
 | 区 | 内容 |
 | --- | --- |
-| [architecture/](/developer/architecture/overview) | 运行时、分层、分片、配置、治理 |
+| [architecture/](/developer/architecture/overview) | 运行时、分层、多 Bot 协同、配置、治理 |
 | [plugin-development/](/developer/plugin-development/first-plugin) | 首插件、骨架、元数据、配置、测试、发布 |
 | [reference/](/developer/reference/repo-layout) | 仓库布局、[Pallas API](/developer/reference/pallas-api) 分层、控制台约定 |
 

@@ -744,13 +744,7 @@ def apply_webui_env_section_patch(section_id: str, patch: dict[str, Any]) -> dic
             clear_route_index_cache()
             set_gate_queue_warn_ms(validated["gate_queue_warn_ms"])
             if set(patch) == {"gate_queue_warn_ms"} and gate_queue_warn_ms() == validated["gate_queue_warn_ms"]:
-                try:
-                    from pallas.core.platform.shard.context import sharding_active
-
-                    if not sharding_active():
-                        runtime_status = "applied"
-                except Exception:
-                    pass
+                runtime_status = "applied"
         except Exception as e:
             runtime_status = "reload_failed"
             logger.warning("配置保存后 ingress_dispatch 缓存刷新失败: {}", e)

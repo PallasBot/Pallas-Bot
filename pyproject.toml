@@ -59,10 +59,6 @@ perf = [
 pg = []
 # 兼容旧文档/脚本；redis 已在主依赖
 coord-redis = []
-shard = []
-deploy-shard = []
-# 兼容旧构建参数；PG / Redis 均已在主依赖
-deploy-shard-pg = []
 # 可选本机 Embedding（fastembed）。有 editable 插件时请用
 # `uv sync --inexact --extra embedding-local`（--inexact 保留额外依赖与 editable 插件）。
 # fastembed 0.8.0 官方声明 Pillow <13；项目固定 Pillow 13 并在 [tool.uv] 临时覆盖该上限，

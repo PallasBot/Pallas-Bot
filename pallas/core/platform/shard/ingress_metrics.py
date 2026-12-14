@@ -5,8 +5,6 @@ from __future__ import annotations
 import time
 from typing import Any
 
-from pallas.core.platform.shard import context as shard_ctx
-
 _COUNTERS = (
     "events",
     "early_fleet",
@@ -43,16 +41,13 @@ def clear_ingress_metrics_for_tests() -> None:
 
 
 def should_record_ingress_metrics(bot_id: int) -> bool:
-    """分片 worker 仅代表牛记数；unified 仅最小 QQ 记数，避免多连接重复放大。"""
+    """仅由最小 QQ 记数，避免多连接重复放大。"""
     from pallas.core.platform.multi_bot.fleet import get_fleet_bot_ids
-    from pallas.core.platform.shard.local_representative import is_local_worker_representative
 
-    if not shard_ctx.sharding_active():
-        fleet = get_fleet_bot_ids()
-        if not fleet:
-            return True
-        return int(bot_id) == min(int(x) for x in fleet)
-    return is_local_worker_representative(bot_id)
+    fleet = get_fleet_bot_ids()
+    if not fleet:
+        return True
+    return int(bot_id) == min(int(x) for x in fleet)
 
 
 def record_ingress_event() -> None:

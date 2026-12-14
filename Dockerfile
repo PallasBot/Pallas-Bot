@@ -39,7 +39,7 @@ RUN printf '%s\n' '# Pallas-Bot' > README.md
 
 # 默认 extras：perf=jieba-next；pg 为空壳（兼容旧构建参数，PG 驱动已在主依赖）
 # 官方扩展不进镜像 extras，运行时用插件商店或 `pallas ext install`
-# 分片 Redis 等见 deploy/README.md；构建排除见 .dockerignore；编排见 docs/deploy/docker.md
+# 部署模板见 deploy/README.md；构建排除见 .dockerignore；编排见 docs/deploy/docker.md
 ARG PALLAS_UV_EXTRAS=perf,pg
 RUN if [ -n "$UV_DEFAULT_INDEX" ]; then \
         uv pip install --system --default-index "$UV_DEFAULT_INDEX" ".[${PALLAS_UV_EXTRAS}]" --no-cache-dir; \
@@ -52,5 +52,5 @@ RUN if [ -n "$UV_DEFAULT_INDEX" ]; then \
 
 COPY . .
 
-# `nb run` 默认执行 bot.py；分片容器通过 Compose command 覆盖为包模块入口。
+# `nb run` 默认执行 bot.py。
 CMD ["nb", "run"]

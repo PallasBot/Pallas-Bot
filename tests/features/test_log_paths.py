@@ -21,8 +21,9 @@ def test_list_default_log_targets_unified(monkeypatch, tmp_path) -> None:
     bot_log = tmp_path / "nonebot_2026-08-04_18-00-00.log"
     bot_log.write_text("business log", encoding="utf-8")
 
-    targets = list_default_log_targets(mode="unified")
+    targets = list_default_log_targets()
     assert targets[0] == ("Bot 业务日志", bot_log)
+    assert ("work 辅进程", log_paths.WORK_AUX_LOG) in targets
     assert ("embed 辅进程", EMBED_AUX_LOG) in targets
 
 
@@ -62,7 +63,7 @@ def test_resolve_follow_targets_resolves_launcher_dir(monkeypatch, tmp_path) -> 
     launcher.write_text("x", encoding="utf-8")
     monkeypatch.setattr(log_paths, "UNIFIED_LAUNCHER_LOG_DIR", log_dir)
 
-    targets = log_paths.resolve_follow_targets(mode="unified")
+    targets = log_paths.resolve_follow_targets()
     resolved = dict(targets)
     assert "启动器日志" in resolved
     assert resolved["启动器日志"]() == launcher
@@ -137,12 +138,4 @@ def test_primary_follow_target_unified(monkeypatch, tmp_path) -> None:
     monkeypatch.setattr(log_paths, "BOT_LOG_DIR", tmp_path)
     bot_log = tmp_path / "nonebot_2026-08-04_18-00-00.log"
     bot_log.write_text("x", encoding="utf-8")
-    assert primary_follow_target(mode="unified") == ("Bot 业务日志", bot_log)
-
-
-def test_primary_follow_target_shard_uses_hub() -> None:
-    from pallas.console.cli import log_paths
-
-    label, path = primary_follow_target(mode="shard")
-    assert label == "hub"
-    assert path == log_paths.SHARD_HUB_LOG
+    assert primary_follow_target() == ("Bot 业务日志", bot_log)

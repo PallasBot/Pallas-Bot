@@ -6,7 +6,7 @@
 
 | 身份 | 顺序 |
 | --- | --- |
-| 主仓 / 平台 | [架构总览](/developer/architecture/overview) → [Bot 内置 Agent 生命周期](/developer/architecture/agent-lifecycle) → [分片](/developer/architecture/shard-runtime) → [治理](/developer/architecture/plugin-governance) → [仓库布局](/developer/reference/repo-layout) |
+| 主仓 / 平台 | [架构总览](/developer/architecture/overview) → [Bot 内置 Agent 生命周期](/developer/architecture/agent-lifecycle) → [多 Bot 协同](/developer/architecture/multi-bot-collaboration) → [治理](/developer/architecture/plugin-governance) → [仓库布局](/developer/reference/repo-layout) |
 | 官方插件 | [Core vs 扩展](/developer/architecture/core-vs-extensions) → [Golden](/developer/plugin-development/golden-plugin) → [元数据](/developer/plugin-development/metadata) → [发布](/developer/plugin-development/publishing) |
 | 社区插件 | [首插件](/developer/plugin-development/first-plugin) → [配置](/developer/plugin-development/config-and-webui) → [Cookbook](/developer/plugin-development/pallas-api-cookbook) → [Internal 边界](/developer/reference/internal-api) |
 
@@ -18,7 +18,7 @@
 | 公开 API | 社区仅 `pallas.api.*` |
 | WebUI | 源码在 `Pallas-Bot-WebUI`；默认运行产物为 `data/pb_webui/public-react/` |
 | AI | 普通聊天用 Bot Provider；`Pallas-Bot-AI` 仅媒体 / RWKV |
-| 分片 | activation / claim 按 worker 设计 |
+| 多 Bot | presence 与本地账号协同见[多 Bot 协同](/developer/architecture/multi-bot-collaboration) |
 
 ## 后续阅读
 

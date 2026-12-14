@@ -9,12 +9,7 @@ from nonebot.adapters import Bot  # noqa: TC002
 
 from pallas.core.foundation.db import ensure_bot_config_row, ensure_runtime_storage_ready
 from pallas.core.platform.multi_bot.session_seen import note_bot_session_seen
-from pallas.core.platform.shard import context as shard_ctx
-from pallas.core.platform.shard.presence import (
-    clear_protocol_bot_offline,
-    note_worker_bot_connected,
-    note_worker_bot_disconnected,
-)
+from pallas.core.platform.shard.presence import clear_protocol_bot_offline
 from pallas.core.platform.shard.presence_health import clear_health_quarantine
 
 _connected_bots: set[int] = set()
@@ -151,8 +146,6 @@ async def on_bot_connect(bot: Bot) -> None:
                 logger.debug("[Bot {:>10}] runtime config already ready.", bot.self_id)
         except Exception as err:
             logger.warning("[Bot {:>10}] runtime config ensure failed: {}", bot.self_id, err)
-        if shard_ctx.sharding_active():
-            await note_worker_bot_connected(bot)
         try:
             from pallas.core.platform.federate.peer_bots import sync_federate_peer_bot_roster
 
@@ -177,8 +170,6 @@ async def on_bot_disconnect(bot: Bot) -> None:
             else:
                 logger.info("[Bot {:>10}] disconnected.", bot.self_id)
         await clear_protocol_bot_offline(qq)
-        if shard_ctx.sharding_active():
-            await note_worker_bot_disconnected(qq)
         try:
             from pallas.core.platform.federate.peer_bots import sync_federate_peer_bot_roster
 

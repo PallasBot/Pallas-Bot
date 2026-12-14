@@ -103,7 +103,7 @@ systemd 日志用于查看守护进程状态；Bot 业务日志仍按自身配�
 - [标准生产部署](/maintainer/deploy/deployment)：systemd、备份与防火墙。
 - [Docker 部署](/maintainer/deploy/docker)：Compose 运行方式。
 - [配置要点](/maintainer/reference/config-production)：生产配置检查。
-- [分片部署](/maintainer/deploy/sharded)：多牛分片。
+- [多机协同](/common/corpus)：不同部署间按需启用联邦。
 :::
 
 ## 接下来做什么

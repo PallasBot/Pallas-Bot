@@ -1,17 +1,16 @@
-# 多牛协同面（同群多牛 / 联邦 / 分片）
+# 多 Bot 协同面（同部署 / 跨部署联邦）
 
-本页描述**同群多牛**场景下 Pallas 如何组织「谁是本舰」（fleet）、「谁在线」（presence）、「一条消息只处理一次」（claim/dedup）与「跨部署协作」（federate）。分片的进程角色与部署见 [分片运行时](shard-runtime.md)；跨部署的用户侧行为见 [多机协同](/common/corpus)。
+本页描述多个 Bot 账号在统一运行时内如何组织「谁是本舰」（fleet）、「谁在线」（presence）、「一条消息只处理一次」（claim/dedup）与跨部署协作（federate）。跨部署的用户侧行为见[多机协同](/common/corpus)。
 
-核心不变量与分片相同：**Redis 是跨进程协调的事实源（非可丢弃缓存）**；所有群消息去重、群独占、群归属都依赖它。单进程统一运行时（unified）不连 Redis，跨牛去重退化为进程内/本地文件 claim。
+同一进程内的多 Bot 协作使用本地连接态与 claim；跨部署联邦在配置后使用 Redis 协调。Redis 不是可丢弃缓存：启用联邦时，群归属、在线名册与跨部署 claim 都依赖它。
 
 ## 抽象层级
 
 | 层 | 模块 | 视角 | 代表 |
 | --- | --- | --- | --- |
-| 本进程已连接牛 | `multi_bot/connected_roster.py` | 本进程连了几只牛 | `connected_bot_ids()` |
-| 全集群应认作自己人的号 | `multi_bot/fleet.py` | 本舰全部（分片 registry ∪ 会话） | `get_fleet_bot_ids()` |
-| 曾建立过连接的号 | `multi_bot/session_seen.py` | 跨进程共享文件 | `get_session_seen_bot_ids()` |
-| worker 在线态 | `shard/presence.py`+`presence_health.py` | hub/WebUI + 联邦 online 口径 | `get_cluster_online_bot_ids()` |
+| 本进程已连接账号 | `multi_bot/connected_roster.py` | 本进程已连接账号 | `connected_bot_ids()` |
+| 本部署应认作自己人的号 | `multi_bot/fleet.py` | 协议端配置中启用的账号 | `get_fleet_bot_ids()` |
+| 曾建立过连接的号 | `multi_bot/session_seen.py` | 本地会话记录 | `get_session_seen_bot_ids()` |
 | 同部署内消息去重 | `multi_bot/dedup.py` | 同条群消息本舰只处理一次 | `try_claim_group_message_once` |
 | 同群独占/占位 | `multi_bot/dedup.py` owned gate | 同群短时单牛发言 | `try_begin_group_owned_gate` |
 | 本机群管能力观测 | `multi_bot/group_admin_capability.py` | 各连接 Bot 在某群是否为群管 | `resolve_group_admin_capability()` |
@@ -20,11 +19,11 @@
 
 ## Fleet（本舰视角）
 
-`fleet` = 本部署（分片是全部 worker，单进程是本进程）应认作「自己人」的 QQ 集合：
+`fleet` = 本部署应认作「自己人」的 QQ 集合：
 
-- `get_fleet_bot_ids()`：分片下为 `enabled accounts ∪ registry assignments/workers ∪ 本进程 session_connected`；单进程退化为 `connected_bot_ids()`。
+- `get_fleet_bot_ids()`：统一运行时按协议端账号配置中的启用状态构成本部署名册。
 - 群在线缓存 `group_online_cache.py` 按群缓存在线 fleet/本进程已连牛（双 namespace、TTL 45s、上限 512），避免高频 `get_group_member_info`。
-- 友军互认：`is_fleet_bot_qq`（分片 fleet ∨ 联邦 peer ∨ 本地 connected）、`is_other_bot` 拦截其它牛消息（`bot_filter.py`，priority 1/4 block matcher）。
+- 友军互认：`is_fleet_bot_qq`（本部署 fleet ∨ 联邦 peer ∨ 本地 connected）、`is_other_bot` 拦截其它牛消息（`bot_filter.py`，priority 1/4 block matcher）。
 - @ 目标解析：`message_at_fleet_bot`（fleet ∪ federate peers）、`group_at_qq_ids`。
 
 ## 群消息去重（claim / dedup）
@@ -32,28 +31,28 @@
 协议会把一条群消息向本舰每个已连接账号各上报一次，因此**用消息内容签名去重**，而非 on 协议 message_id：
 
 1. **签名**：`cross_bot_message_signature(group_id, user_id, body[, message_time])` 默认三元 `(群, 用户, 归一化正文)`；`include_message_time=True` 四元（决斗/八角笼按场次区分）。`cross_bot_group_message_key` = `sha256[:15]` 整数。
-2. **进程内**：`try_claim_group_message_once(plugin, group_id, sig)` 本进程整条约 4000 key 内存去重，`claim_key=0` 占位。
-3. **跨 bot**：`try_claim_cross_bot_message` 按连接的 bot_id 抢占持久化 claim。
-4. **跨 shard**：`try_claim_cross_shard_message` 全舰队一条消息只由一个 shard 通过，shard 内各牛不再互斥（`ingress_shard_claim_owner_obsolete` 允许过期 registry shard 覆盖）。
+2. **进程内**：`try_claim_group_message_once(plugin, group_id, user_id, body, message_time)` 使用约 4000 key 的内存缓存去重。
+3. **跨 bot**：`try_claim_cross_bot_message` 在本进程内按连接的 `bot_id` 决定处理账号。
 
-持久化 claim：分片/多进程走 Redis `pallas:msg_claim:{plugin}:{group}:{message_id}`（TTL 86400s）；单进程落到 `data/<plugin>/message_claims/{group}_{message_id}.claim`（O_EXCL 原子创建，按 mtime 保留最新 500、超 1 天删）。入口 `try_claim_message_sync(plugin, group_id, message_id)`；便捷 API：`claim_group_message_event`（是否应处理本条）、`claim_group_handler`（私聊恒 True）、`should_skip_duplicate_group_event`。
+同一进程内的多个连接由上述 claim 去重；跨部署重复处理由下文的 federate claim 处理。
 
-**群独占/占位**（同群短时单牛发言）：`try_begin_group_owned_gate` / `try_acquire_group_broadcast_slot` / bind-release；分片委托 `shard/coord/group_gate.py`。**群独占活动**（同群同时一场）：`begin_group_exclusive_activity(namespace, group_id)`，分片委托 `shard/coord/group_activity.py`。
+统一运行时的多 Bot claim 是进程内状态，Bot 进程重启后会重置；不提供本地多进程持久化 claim。配置跨部署联邦时，跨部署 claim 独立使用 Redis。
+
+**群独占/占位**（同群短时单 Bot 发言）：`try_begin_group_owned_gate` / `try_acquire_group_broadcast_slot` / bind-release。**群独占活动**（同群同时一场）：`begin_group_exclusive_activity(namespace, group_id)`。
 
 ## Presence（在线态）
 
-worker 的 WS 连接状态：
+Bot 的 WS 连接状态：
 
-- 存 Redis HASH `pallas:presence:bots`（field=QQ，字段 qq/shard_id/connection_key/adapter/connected_at_unix/last_seen_at/nickname）；单进程退化为共享文件 `worker_presence.json`。无单键 TTL，靠按 `last_seen` 超 120s 清理。
-- 写：连接/断开钩子（`note_worker_bot_connected/disconnected`）、周期性 `touch_worker_bot_presence_sync` / `reconcile_local_worker_presence_sync`、协议离线通知 `mark_protocol_bot_offline`。
-- 读：hub WebUI `/bots`、`get_cluster_online_bot_ids`（联邦 online 口径）、`bot_has_cluster_connection`、`count_connected_bots_for_reporting`。
-- 健康：连续 3 次 `get_status` 失败入 quarantine 踢出僵尸 WS（60s 最小间隔、并发 8）；被隔离视为离线。
+- 统一运行时以当前进程的 OneBot 连接为在线态来源；连接/断开钩子维护本地 roster。
+- `pallas.api.presence.bot_has_cluster_connection()` 保留旧名称以兼容插件；统一运行时只检查当前进程连接，不聚合其他进程。
+- 跨部署在线名册通过 federate peer 心跳发布；只有配置联邦且 Redis 可用时才可读取。
 
 ## Federate（跨部署联邦）
 
 同一个 federate 池内多个 deployment（各可持多牛）在同一群协作，**全基于 Redis TTL 心跳发布 + SCAN 前缀发现**，无清单式名单。
 
-- **配置**：`PALLAS_FEDERATE_ID`、`PALLAS_FEDERATE_INGRESS_ENABLED`（auto：有 ID 即开）、`PALLAS_FEDERATE_INGRESS_BYPASS_UNIFIED`（单进程时跳过）、`PALLAS_FEDERATE_REDIS_PREFIX`、`PALLAS_FEDERATE_OWNER_ROTATE_SEC`（默认 7200）、`PALLAS_FEDERATE_PREFER_LOCAL_OWNER`（默认关）。`PALLAS_CONTROL_PLANE_ENABLED=false` 禁用联邦。coord Redis URL：显式 `PALLAS_FEDERATE_COORD_REDIS_URL` → bootstrap 落盘 → 无则禁用；`federate_redis_prefix()`：bootstrap coord prefix → 显式 prefix → `pallas:fed:{safe_fid}`。
+- **配置**：`PALLAS_FEDERATE_ID`、`PALLAS_FEDERATE_INGRESS_ENABLED`（auto：有 ID 即开）、`PALLAS_FEDERATE_INGRESS_BYPASS_UNIFIED`（显式开启时跳过统一运行时的入站协同，默认关）、`PALLAS_FEDERATE_REDIS_PREFIX`、`PALLAS_FEDERATE_OWNER_ROTATE_SEC`（默认 7200）、`PALLAS_FEDERATE_PREFER_LOCAL_OWNER`（默认关）。`PALLAS_CONTROL_PLANE_ENABLED=false` 禁用联邦。coord Redis URL：显式 `PALLAS_FEDERATE_COORD_REDIS_URL` → bootstrap 落盘 → 无则禁用；`federate_redis_prefix()`：bootstrap coord prefix → 显式 prefix → `pallas:fed:{safe_fid}`。
 - **peer 名册**：心跳发布 `publish_local_federate_peer_bot_ids_sync`（SET ex=180s，最小 60），payload 含 `bot_ids / online_bot_ids / public_bot_ids / public_online_bot_names / present_group_ids / group_admin_bot_ids / command_capabilities / command_permission_levels / capability_protocol(v2) / ingress_protocol(v2) / ingress_capabilities`；对端 SCAN `pallas:fed:*:peer_bots:*` 解析。同步循环默认每 60s；连接钩子与启动触发共享刷新，刷新中新增变化合并为后续一轮。Redis 发布、SCAN 与共同在场读取都在线程中执行，异步入口不阻塞事件循环；失败保留最后一次成功的对端缓存。关闭时拒绝新后台触发，关闭期触碰仅更新本地窗口且不保证远端可见；用世代隔离晚返回，并等待在途刷新和线程 I/O 结束。线程 I/O 不可强杀，关闭耗时取决于其返回时间，不保证 3 秒内完成。
 - **在场群**：`touch_federate_present_group` 收到消息时立即更新本地窗口，再将远端 ZSET touch 合并到单 writer；pending 总量及每批均不超过 `_PRESENT_GROUP_PUBLISH_CAP`，按群合并最新时间并清除过期项。超量时丢弃最旧的待写观察：本地在场不丢，但被挤出的群不会即时进入远端 ZSET，后续消息/心跳可再次传播；只有实测该上限造成影响时才考虑 spill/backpressure。保留每群远端降频，线程只执行 Redis I/O。
 - **公开面**：`get_federate_peer_bot_ids`、`get_federate_bot_rosters`（WebUI 多机协同页）、`federate_peer_bot_ids_contains(qq)`（友军互认）、`federate_peer_declared_command_plaintext(plain)`（对端宣告能力覆盖时当命令流量）。
@@ -98,7 +97,7 @@ Redis claim 运行超时只限制调用方等待，不能终止已经在线程�
 
 | 禁止 | 原因 |
 | --- | --- |
-| 进程内集合当集群全局状态 | 分片下不一致 |
+| 进程内集合当跨部署全局状态 | 仅联邦名册与 Redis claim 可协调部署间状态 |
 | 直接用 message_id 去重 | 各连接 message_id 不同 |
 | 高并发重复打成员列表 API | 走 `group_online_cache` 45s 缓存 |
 | 把联邦名单当配置 | 靠心跳发现、TTL 收敛 |
@@ -106,7 +105,5 @@ Redis claim 运行超时只限制调用方等待，不能终止已经在线程�
 
 ## 后续阅读
 
-- [分片运行时](shard-runtime.md)
 - [多机协同（用户侧）](/common/corpus)
 - [Platform API](/developer/reference/platform-api)
-- [分片部署](/maintainer/deploy/sharded)

@@ -21,9 +21,6 @@ def test_enforce_matcher_duration_log_limits_per_plugin_and_total():
 def test_matcher_duration_log_flushes_with_unified_stats_cycle(monkeypatch):
     monkeypatch.setattr(console_metrics_runtime, "_PLUGIN_RUN_STATS", {})
     monkeypatch.setattr(console_metrics_runtime, "_MATCHER_DURATION_LOG_DIRTY", False, raising=False)
-    monkeypatch.setattr(console_metrics_runtime, "shard_worker_console", lambda: False)
-    monkeypatch.setattr(console_metrics_runtime, "shard_hub_console", lambda: False)
-    monkeypatch.setattr(console_metrics_runtime, "_unified_console_live_stats_enabled", lambda: True)
     rewrites: list[None] = []
     monkeypatch.setattr(
         console_metrics_runtime,

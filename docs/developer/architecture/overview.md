@@ -1,6 +1,6 @@
 # 架构总览
 
-这页帮助刚接触 Pallas-Bot 的开发者判断代码和能力应放在哪里，并找到下一步该读的架构文档。先理解主仓、WebUI、AI 与扩展的边界；只有要改对应领域时，再深入分片、配置或 LLM Agent。
+这页帮助刚接触 Pallas-Bot 的开发者判断代码和能力应放在哪里，并找到下一步该读的架构文档。先理解主仓、WebUI、AI 与扩展的边界；只有要改对应领域时，再深入多 Bot 协同、配置或 LLM Agent。
 
 Pallas-Bot 的可执行边界是：主仓承载运行时与产品语义；WebUI、AI、官方插件为独立协作仓；玩法能力不默认回流进 core。
 
@@ -13,7 +13,7 @@ Pallas-Bot 的可执行边界是：主仓承载运行时与产品语义；WebUI�
 - 修改控制台界面，到 `Pallas-Bot-WebUI` 修改前端源码；`data/pb_webui/public-react/` 是构建后的运行目录。
 - 接入普通 LLM 聊天，使用 Bot Provider；Pallas-Bot-AI 只在媒体 runtime、队列、健康、callback 或遗留 RWKV `/api/chat` 等场景需要。
 
-统一消息入口、分片、配置存储、后台 work aux、插件治理、Agent 生命周期与输出路径都属于后续专题：当当前工作涉及这些能力时，从文末「按需深入」进入即可。
+统一消息入口、多 Bot 协同、配置存储、后台 work aux、插件治理、Agent 生命周期与输出路径都属于后续专题：当当前工作涉及这些能力时，从文末「按需深入」进入即可。
 
 ## 拓扑
 
@@ -23,7 +23,7 @@ Pallas-Bot 的可执行边界是：主仓承载运行时与产品语义；WebUI�
 
 | 层 | 职责 | 代码锚点 |
 | --- | --- | --- |
-| Core | 运行时、ingress、插件加载、cmd_perm / cooldown / help、WebUI 后端、分片、语料与产品记忆边界；含 LLM Agent、Provider 调用与工具循环 | `pallas/`、`packages/` |
+| Core | 运行时、ingress、插件加载、cmd_perm / cooldown / help、WebUI 后端、多 Bot 协同、语料与产品记忆边界；含 LLM Agent、Provider 调用与工具循环 | `pallas/`、`packages/` |
 | WebUI | 前端页面与交互；构建后同步到主仓运行目录 | 仓 `Pallas-Bot-WebUI` → `data/pb_webui/public-react/`（默认 React） |
 | AI | 可选媒体 runtime、队列、健康、callback，以及遗留 RWKV `/api/chat` | 仓 `Pallas-Bot-AI` |
 | Official Extensions | 官方维护、可独立安装的玩法与外部能力 | 兄弟仓 / PyPI |
@@ -47,7 +47,7 @@ Pallas-Bot 的可执行边界是：主仓承载运行时与产品语义；WebUI�
 | --- | --- |
 | `pallas/` | 内核、平台、产品、console |
 | `packages/` | 内置插件：core（`CORE_PLUGIN_NAMES`）、bundled play（`BUNDLED_PLAY_PLUGIN_NAMES`）、以及 `EXTRA_PLUGIN_PACKAGES` 对应的 extra 运行时映射；公开分发范围见 `OFFICIAL_EXTENSION_REPOS` |
-| `tests/` | 内核 / 平台 / 插件 / 分片回归 |
+| `tests/` | 内核 / 平台 / 插件回归 |
 | `docs/` | maintainer + developer 主线 |
 | `local/plugins/` | 站点私有插件（不入库） |
 | `data/` | 运行时数据（不入库） |
@@ -83,7 +83,7 @@ Pallas-Bot 的可执行边界是：主仓承载运行时与产品语义；WebUI�
 | --- | --- |
 | 统一消息入口与 direct / matcher | [message-runtime.md](message-runtime.md) |
 | Core 与扩展判定 | [core-vs-extensions.md](core-vs-extensions.md) |
-| 分片运行时 | [shard-runtime.md](shard-runtime.md) |
+| 多 Bot 协同 | [多牛协同](multi-bot-collaboration.md) |
 | 后台任务与 work aux | [单进程部署](../../maintainer/deploy/single-process.md) |
 | 配置存储 | [config-storage.md](config-storage.md) |
 | 插件治理 | [plugin-governance.md](plugin-governance.md) |

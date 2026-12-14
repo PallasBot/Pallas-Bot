@@ -371,11 +371,10 @@ def test_deployment_id_persisted(tmp_path, monkeypatch):
     assert raw["deployment_id"] == a
 
 
-def test_should_not_run_on_worker(monkeypatch):
+def test_community_stats_reporter_runs_in_unified_runtime(monkeypatch):
     monkeypatch.setenv("PALLAS_COMMUNITY_STATS_ENABLED", "true")
     cfg_mod.clear_community_stats_config_cache()
-    with patch("pallas.product.community_stats.reporter.is_sharded_worker", return_value=True):
-        assert should_run_community_stats_reporter() is False
+    assert should_run_community_stats_reporter() is True
 
 
 def test_ensure_apscheduler_running_starts_when_stopped():
@@ -517,18 +516,13 @@ async def test_send_heartbeat_roster_public_uses_core_inventory(monkeypatch):
     assert kwargs["json"]["roster"][0]["qq"] == 10001
 
 
-def test_build_payload_sharded():
-    shard = MagicMock()
-    shard.id = 0
+def test_build_payload_reports_single_process_metadata():
     with (
-        patch("pallas.core.platform.shard.context.sharding_active", return_value=True),
         patch(
             "pallas.core.platform.shard.presence.count_connected_bots_for_reporting",
             return_value=2,
         ),
         patch("pallas.product.community_stats.reporter.get_catalog_bot_ids", return_value=frozenset({111, 222, 333})),
-        patch("pallas.product.community_stats.reporter.get_shard_registry") as mock_reg,
-        patch("pallas.product.community_stats.reporter.is_test_shard_record", return_value=False),
         patch(
             "pallas.product.community_stats.reporter.load_or_create_deployment_id",
             return_value="550e8400-e29b-41d4-a716-446655440000",
@@ -536,12 +530,11 @@ def test_build_payload_sharded():
         patch("pallas.product.community_stats.reporter.get_community_stats_config") as mock_cfg,
     ):
         mock_cfg.return_value.roster_public = False
-        mock_reg.return_value.shards = [shard, shard]
         payload = build_heartbeat_payload()
-        assert payload["sharded"] is True
+        assert payload["sharded"] is False
         assert payload["online_bots"] == 2
         assert payload["catalog_bots"] == 3
-        assert payload["shard_workers"] == 2
+        assert payload["shard_workers"] is None
         assert payload["roster_public"] is False
 
 
@@ -550,7 +543,6 @@ def test_build_payload_non_sharded_catalog_from_connected_roster(monkeypatch):
 
     monkeypatch.setattr(roster_mod, "connected_bot_ids", lambda: {111, 222, 333})
     with (
-        patch("pallas.core.platform.shard.context.sharding_active", return_value=False),
         patch(
             "pallas.core.platform.shard.presence.count_connected_bots_for_reporting",
             return_value=2,
@@ -578,7 +570,6 @@ def test_build_payload_roster_public(monkeypatch):
     cfg_mod.clear_community_stats_config_cache()
     roster = [{"qq": 10001, "nickname": "测试牛", "online": True, "message_weight": 42}]
     with (
-        patch("pallas.core.platform.shard.context.sharding_active", return_value=False),
         patch(
             "pallas.core.platform.shard.presence.count_connected_bots_for_reporting",
             return_value=1,
@@ -608,7 +599,6 @@ def test_build_payload_roster_qq_only(monkeypatch):
     cfg_mod.clear_community_stats_config_cache()
     roster = [{"qq": 10001, "nickname": "测试牛", "online": True, "message_weight": 42}]
     with (
-        patch("pallas.core.platform.shard.context.sharding_active", return_value=False),
         patch(
             "pallas.core.platform.shard.presence.count_connected_bots_for_reporting",
             return_value=1,
@@ -700,20 +690,19 @@ async def test_send_heartbeat_records_primary_endpoint(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_worker_startup_skips_bootstrap_and_enroll(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_unified_startup_runs_bootstrap_enroll_and_reporter(monkeypatch: pytest.MonkeyPatch) -> None:
     import packages.pb_stats.startup as startup_mod
 
     bootstrap = AsyncMock()
     enroll = AsyncMock()
     reporter = AsyncMock()
 
-    monkeypatch.setattr(startup_mod, "is_sharded_worker", lambda: True)
     monkeypatch.setattr(startup_mod, "ensure_control_plane_bootstrap", bootstrap)
     monkeypatch.setattr(startup_mod, "ensure_corpus_community_enrolled", enroll)
     monkeypatch.setattr(startup_mod, "start_community_stats_reporter", reporter)
 
     await startup_mod.pb_stats_startup()
 
-    bootstrap.assert_not_awaited()
-    enroll.assert_not_awaited()
-    reporter.assert_not_awaited()
+    bootstrap.assert_awaited_once()
+    enroll.assert_awaited_once()
+    reporter.assert_awaited_once()

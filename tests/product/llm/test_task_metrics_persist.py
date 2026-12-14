@@ -29,49 +29,23 @@ def test_merge_side_snapshot_does_not_shrink_by_task_or_gates() -> None:
     assert merged["gates"]["proceed"] == 30
 
 
-def test_task_metrics_worker_rehydrates(tmp_path, monkeypatch) -> None:
+def test_task_metrics_use_local_snapshot(tmp_path, monkeypatch) -> None:
     clear_llm_task_metrics_for_tests()
     import pallas.product.llm.task_metrics as tm
 
     monkeypatch.setattr(tm, "today_key", lambda: "2026-07-27")
-    monkeypatch.setattr("pallas.core.platform.shard.context.sharding_active", lambda: True)
-    monkeypatch.setattr("pallas.core.platform.shard.context.is_worker", lambda: True)
-    monkeypatch.setattr("pallas.core.platform.shard.context.is_hub", lambda: False)
-    monkeypatch.setattr("pallas.core.platform.shard.context.shard_id", lambda: 2)
-    monkeypatch.setattr(
-        "pallas.core.platform.shard.console_stats.read_worker_stats_file",
-        lambda shard_id: {
-            "llm_task": {
-                "day_key": "2026-07-27",
-                "by_task": {
-                    "llm_chat": {
-                        "submit_ok": 9,
-                        "callback_ok": 8,
-                        "reply_gate_proceed": 7,
-                        "route_counts": {"plain_llm_chat": 9},
-                    }
-                },
-                "totals": {
-                    "submit_ok": 9,
-                    "callback_ok": 8,
-                    "reply_gate_proceed": 7,
-                },
-            }
-        },
-    )
+    monkeypatch.setattr(tm, "stats_file_path", lambda: tmp_path / "missing_task_stats.json")
     with tm._lock:
         tm._day_key = "2026-07-27"
         tm._hydrated = False
         tm._counters.clear()
 
     snap = llm_task_metrics_snapshot()
-    assert snap["by_task"]["llm_chat"]["submit_ok"] == 9
-    assert snap["by_task"]["llm_chat"]["route_counts"]["plain_llm_chat"] == 9
-    assert snap["totals"]["reply_gate_proceed"] == 7
+    assert snap["by_task"] == {}
 
     record_bot_llm_task("llm_chat", "submit_ok")
     snap2 = llm_task_metrics_snapshot()
-    assert snap2["by_task"]["llm_chat"]["submit_ok"] == 10
+    assert snap2["by_task"]["llm_chat"]["submit_ok"] == 1
 
 
 def test_task_metrics_stale_file_salvaged(tmp_path, monkeypatch) -> None:

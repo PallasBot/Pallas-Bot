@@ -54,12 +54,12 @@ def parse_nonebot_plugin_config(
     return module_paths, plugin_dirs
 
 
-def extra_plugin_dirs_for_role(
+def extra_plugin_dirs(
     plugin_dirs: list[str],
     *,
     skip_default_local: bool = True,
 ) -> list[str]:
-    """worker 用：排除已由加载器扫描的 packages 目录。"""
+    """排除已由加载器扫描的 packages 目录。"""
     default = _DEFAULT_LOCAL_PLUGIN_DIR.rstrip("/")
     out: list[str] = []
     for d in plugin_dirs:

@@ -8,7 +8,7 @@ from packages.repeater.responder import ReplyBundle, Responder
 
 
 @pytest.mark.asyncio
-async def test_dispatch_repeater_fanout_payload_schedules_local_and_remote_bots(monkeypatch):
+async def test_dispatch_repeater_fanout_payload_schedules_local_bots(monkeypatch):
     scheduled: list[str | None] = []
 
     def fake_create_task(coro, *, name=None):
@@ -25,14 +25,12 @@ async def test_dispatch_repeater_fanout_payload_schedules_local_and_remote_bots(
         "pallas.core.platform.shard.presence.bot_has_local_connection",
         lambda bot_id: bot_id == 10,
     )
-    monkeypatch.setattr(fanout_reply.shard_ctx, "sharding_active", lambda: True)
-
     await fanout_reply.dispatch_repeater_fanout_payload(
         [10, 20],
         {"group_id": 3, "fanout_bot_ids": [10, 20]},
     )
 
-    assert scheduled == ["repeater_fanout_10_3", "repeater_fanout_remote_batch_3"]
+    assert scheduled == ["repeater_fanout_10_3"]
 
 
 def test_select_fanout_bot_ids_picks_non_empty_random_subset(monkeypatch):

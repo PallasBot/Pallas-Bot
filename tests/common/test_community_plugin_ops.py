@@ -14,10 +14,6 @@ async def test_community_install_hot_loads_in_unified(monkeypatch):
         lambda: True,
     )
     monkeypatch.setattr(
-        "pallas.console.cli.community_plugin_activation.resolve_bot_mode",
-        lambda _mode: "unified",
-    )
-    monkeypatch.setattr(
         "pallas.console.cli.community_plugin_activation.hot_load_extra_dir_plugin",
         lambda _plugin_id: True,
     )
@@ -45,16 +41,12 @@ async def test_community_install_hot_loads_in_unified(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_community_install_shard_pending_without_restart(monkeypatch):
+async def test_community_install_pending_without_restart(monkeypatch):
     from pallas.console.cli import community_plugin_ops
 
     monkeypatch.setattr(
         "pallas.console.cli.community_plugin_activation.bot_lifecycle_available",
         lambda: True,
-    )
-    monkeypatch.setattr(
-        "pallas.console.cli.community_plugin_activation.resolve_bot_mode",
-        lambda _mode: "shard",
     )
     monkeypatch.setattr(
         community_plugin_ops,
@@ -80,7 +72,7 @@ async def test_community_install_shard_pending_without_restart(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_community_install_with_restart_schedules_workers_only(monkeypatch):
+async def test_community_install_with_restart_schedules_full_restart(monkeypatch):
     from pallas.console.cli import community_plugin_ops
 
     calls: list[dict[str, object]] = []
@@ -88,10 +80,6 @@ async def test_community_install_with_restart_schedules_workers_only(monkeypatch
     monkeypatch.setattr(
         "pallas.console.cli.community_plugin_activation.bot_lifecycle_available",
         lambda: True,
-    )
-    monkeypatch.setattr(
-        "pallas.console.cli.community_plugin_activation.resolve_bot_mode",
-        lambda _mode: "shard",
     )
     monkeypatch.setattr(
         "pallas.console.cli.community_plugin_activation.schedule_bot_restart",
@@ -116,12 +104,12 @@ async def test_community_install_with_restart_schedules_workers_only(monkeypatch
         restart=True,
     )
     assert out["restart_scheduled"] is True
-    assert out["activation_action"] == "workers-restart"
-    assert calls == [{"mode": "shard", "workers_only": True}]
+    assert out["activation_action"] == "full-restart"
+    assert calls == [{}]
 
 
 @pytest.mark.asyncio
-async def test_community_update_with_restart_schedules_workers_only(monkeypatch):
+async def test_community_update_with_restart_schedules_full_restart(monkeypatch):
     from pallas.console.cli import community_plugin_ops
 
     calls: list[dict[str, object]] = []
@@ -129,10 +117,6 @@ async def test_community_update_with_restart_schedules_workers_only(monkeypatch)
     monkeypatch.setattr(
         "pallas.console.cli.community_plugin_activation.bot_lifecycle_available",
         lambda: True,
-    )
-    monkeypatch.setattr(
-        "pallas.console.cli.community_plugin_activation.resolve_bot_mode",
-        lambda _mode: "shard",
     )
     monkeypatch.setattr(
         "pallas.console.cli.community_plugin_activation.schedule_bot_restart",
@@ -155,10 +139,10 @@ async def test_community_update_with_restart_schedules_workers_only(monkeypatch)
         "interact",
         restart=True,
     )
-    assert out["activation_policy"] == "workers-restart"
+    assert out["activation_policy"] == "full-restart"
     assert out["restart_scheduled"] is True
-    assert out["activation_action"] == "workers-restart"
-    assert calls == [{"mode": "shard", "workers_only": True}]
+    assert out["activation_action"] == "full-restart"
+    assert calls == [{}]
 
 
 @pytest.mark.asyncio
@@ -170,10 +154,6 @@ async def test_community_install_hot_load_failure_falls_back_to_restart(monkeypa
     monkeypatch.setattr(
         "pallas.console.cli.community_plugin_activation.bot_lifecycle_available",
         lambda: True,
-    )
-    monkeypatch.setattr(
-        "pallas.console.cli.community_plugin_activation.resolve_bot_mode",
-        lambda _mode: "unified",
     )
     monkeypatch.setattr(
         "pallas.console.cli.community_plugin_activation.hot_load_extra_dir_plugin",
@@ -204,7 +184,7 @@ async def test_community_install_hot_load_failure_falls_back_to_restart(monkeypa
     assert out.get("hot_load_fallback") is True
     assert out["restart_scheduled"] is True
     assert out["activation_action"] == "full-restart"
-    assert calls == [{"mode": "unified", "workers_only": False}]
+    assert calls == [{}]
     assert "热加载失败" in str(out.get("message"))
 
 
@@ -215,10 +195,6 @@ async def test_community_update_pending_note_without_restart(monkeypatch):
     monkeypatch.setattr(
         "pallas.console.cli.community_plugin_activation.bot_lifecycle_available",
         lambda: True,
-    )
-    monkeypatch.setattr(
-        "pallas.console.cli.community_plugin_activation.resolve_bot_mode",
-        lambda _mode: "unified",
     )
     monkeypatch.setattr(
         community_plugin_ops,
@@ -237,7 +213,7 @@ async def test_community_update_pending_note_without_restart(monkeypatch):
         "interact",
         restart=False,
     )
-    assert out["activation_policy"] == "workers-restart"
+    assert out["activation_policy"] == "full-restart"
     assert out["needs_restart"] is True
     assert "不支持运行时热更" in str(out.get("message"))
 

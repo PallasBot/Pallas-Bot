@@ -317,9 +317,8 @@ def prune_stale_presence_entries_sync(*, max_age_sec: float = _PRESENCE_STALE_SE
 
 
 def mark_protocol_bot_offline_sync(*, qq: int) -> None:
-    """NapCat/Lagrange 离线通知：立刻清集群 presence，并在 WS 僵尸期间跳过 reconcile。"""
+    """记录本机协议离线态，避免僵尸 WS 被 reconcile 恢复为在线。"""
     _PROTOCOL_OFFLINE_QQS.add(int(qq))
-    note_worker_bot_disconnected_sync(qq=int(qq))
 
 
 def clear_protocol_bot_offline_sync(*, qq: int) -> None:
@@ -442,10 +441,6 @@ def get_cluster_online_bot_ids() -> frozenset[int]:
 
 def count_connected_bots_for_reporting() -> int:
     """与控制台 /bots、社区统计心跳的 online_bots 口径一致。"""
-    from pallas.core.platform.bot_runtime.roles import is_sharded_hub
-
-    if shard_ctx.sharding_active() and is_sharded_hub():
-        return len(get_cluster_online_bot_ids())
     from nonebot import get_bots
 
     return len(get_bots())
@@ -508,10 +503,7 @@ def bot_has_local_connection(qq: int) -> bool:
 
 
 def bot_has_cluster_connection(qq: int) -> bool:
-    """本 worker 已连接，或分片下 presence 记录里任意 worker 已连接。
-
-    健康隔离中的 QQ 视为未在线（僵尸 WS 可能仍挂在 get_bots）。
-    """
+    """本机已连接且未被健康隔离。"""
     bid = int(qq)
     from pallas.core.platform.shard.presence_health import health_quarantine_qq_ids
 
@@ -519,6 +511,4 @@ def bot_has_cluster_connection(qq: int) -> bool:
         return False
     if bot_has_local_connection(bid):
         return True
-    if not shard_ctx.sharding_active():
-        return False
-    return bid in get_cluster_online_bot_ids()
+    return False

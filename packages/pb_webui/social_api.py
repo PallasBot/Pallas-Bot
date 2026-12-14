@@ -16,7 +16,6 @@ from .console_read_cache import cached_read, drop_read_cache
 from .extended_common import (
     CONSOLE_APPROVAL_RELATED_CACHE_PREFIXES,
     check_pallas_write_token,
-    shard_hub_console,
 )
 
 if TYPE_CHECKING:
@@ -133,35 +132,10 @@ def _find_online_onebot_v11_bot(self_id: str) -> tuple[str, object]:
     raise HTTPException(status_code=404, detail="指定账号当前未连接")
 
 
-def _console_bot_online_in_cluster(self_id: str) -> bool:
-
-    if not shard_hub_console():
-        return False
-    target = str(self_id).strip()
-    if not target.isdigit():
-        return False
-    from pallas.core.platform.shard.presence import get_cluster_online_bot_ids
-
-    return int(target) in get_cluster_online_bot_ids()
-
-
 def _console_bot_connection_meta(self_id: int) -> tuple[str, str]:
-    """分片 hub：无本地 Bot 时从 presence 取 connection_key / adapter。"""
-    target = str(int(self_id))
-    for key, bot in get_bots().items():
-        if str(getattr(bot, "self_id", "") or "") == target:
-            if not _is_onebot_v11_bot(bot):
-                raise HTTPException(status_code=400, detail="当前连接不是 OneBot V11")
-            return str(key), _bot_adapter_label(bot)
-    if _console_bot_online_in_cluster(target):
-        from pallas.core.platform.shard.presence import read_presence_bots
-
-        rec = read_presence_bots().get(target, {})
-        return (
-            str(rec.get("connection_key") or target),
-            str(rec.get("adapter") or ""),
-        )
-    raise HTTPException(status_code=404, detail="指定账号当前未连接")
+    """返回当前连接的 OneBot V11 账号信息。"""
+    key, bot = _find_online_onebot_v11_bot(str(int(self_id)))
+    return key, _bot_adapter_label(bot)
 
 
 async def _onebot_v11_api_call(self_id: int, api: str, **params: Any) -> Any:
@@ -175,18 +149,6 @@ async def _onebot_v11_api_call(self_id: int, api: str, **params: Any) -> Any:
             return await bot.call_api(api, **params)  # type: ignore[union-attr]
         except Exception as e:  # noqa: BLE001
             raise HTTPException(status_code=502, detail=str(e)) from e
-    if _console_bot_online_in_cluster(target):
-        from pallas.core.platform.shard.coord.bot_action import call_onebot_api_as_bot
-
-        ok, result = await call_onebot_api_as_bot(
-            int(self_id),
-            api,
-            dict(params),
-            timeout_sec=60.0,
-        )
-        if not ok:
-            raise HTTPException(status_code=502, detail=f"无法在 worker 上执行 {api}")
-        return result
     raise HTTPException(status_code=404, detail="指定账号当前未连接")
 
 
@@ -773,27 +735,6 @@ async def _collect_online_bot_profiles(
 ) -> dict[str, dict[str, Any]]:
     """尽力读取 Bot 账号资料；在线优先 get_login_info，离线回退协议/presence。"""
 
-    if shard_hub_console():
-        from pallas.console.webui.protocol_accounts import protocol_account_display_names
-        from pallas.core.platform.shard.presence import read_presence_bots
-
-        names = protocol_account_display_names()
-        out: dict[str, dict[str, Any]] = {}
-        for qq, rec in read_presence_bots().items():
-            sid = str(rec.get("qq") or qq)
-            nick = str(rec.get("nickname") or "").strip() or names.get(sid, "")
-            out[sid] = {
-                "nickname": nick,
-                "user_id": int(sid) if sid.isdigit() else None,
-                "connection_key": str(rec.get("connection_key") or sid),
-                "adapter": str(rec.get("adapter") or ""),
-                "shard_id": rec.get("shard_id"),
-            }
-        _merge_protocol_snap_display_names(out)
-        if ensure_accounts:
-            _fill_bot_profile_nicknames_for_accounts(out, ensure_accounts)
-        return out
-
     from pallas.product.persona.self_identity import resolve_cached_login_nickname
 
     out = {}
@@ -850,18 +791,10 @@ async def _friend_requests_overview(
     disk = _read_pending_friend_requests_disk()
     online_by_self: dict[str, tuple[str, object]] = {}
 
-    if shard_hub_console():
-        from pallas.core.platform.shard.presence import read_presence_bots
-
-        for key, rec in read_presence_bots().items():
-            sid = str(rec.get("qq") or key)
-            if sid:
-                online_by_self[sid] = (str(rec.get("connection_key") or sid), None)
-    else:
-        for key, bot in get_bots().items():
-            sid = str(getattr(bot, "self_id", "") or "")
-            if sid:
-                online_by_self[sid] = (str(key), bot)
+    for key, bot in get_bots().items():
+        sid = str(getattr(bot, "self_id", "") or "")
+        if sid:
+            online_by_self[sid] = (str(key), bot)
 
     ids = set(disk.keys()) | set(online_by_self.keys())
     if self_id is not None and str(self_id).strip():
@@ -891,10 +824,7 @@ async def _friend_requests_overview(
         online = sid in online_by_self
         if online:
             conn, bot = online_by_self[sid]
-            if bot is not None:
-                adapter = _bot_adapter_label(bot)
-            elif sid.isdigit():
-                _, adapter = _console_bot_connection_meta(int(sid))
+            adapter = _bot_adapter_label(bot)
             if sid.isdigit():
                 sid_i = int(sid)
                 if include_doubt:

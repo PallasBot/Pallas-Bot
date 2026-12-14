@@ -52,7 +52,7 @@ async def run_maintenance(
         if not bot_lifecycle_available():
             print("无法重启：Bot 启停不可用", file=sys.stderr)
             return 1
-        code = run_bot_lifecycle("restart", mode="auto")
+        code = run_bot_lifecycle("restart")
         if code != 0:
             return code
         print("Bot 已重启。")

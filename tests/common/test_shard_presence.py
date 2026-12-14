@@ -183,25 +183,40 @@ def test_reconcile_file_upserts_missing_local_bot(tmp_path, monkeypatch: pytest.
     assert 111 in mod.get_cluster_online_bot_ids()
 
 
-def test_protocol_offline_clears_presence_and_blocks_reconcile(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(mod, "plugin_data_dir", lambda name, create=True: tmp_path / name)
-    monkeypatch.setattr(mod.shard_ctx, "sharding_active", lambda: True)
-    mod.clear_protocol_bot_offline_sync(qq=111)
+@pytest.mark.asyncio
+async def test_protocol_offline_only_sets_local_marker(monkeypatch: pytest.MonkeyPatch) -> None:
+    from pallas.core.platform.federate import peer_bots
+    from pallas.core.platform.multi_bot import connected_roster
 
-    mod.note_worker_bot_connected_sync(qq=111, connection_key="111", adapter="OneBot V11", shard_id=0)
-    assert 111 in mod.get_cluster_online_bot_ids()
+    qq = 111
+    shard_calls: list[str] = []
+    roster_calls: list[int] = []
+    federation_calls: list[int] = []
 
-    mod.mark_protocol_bot_offline_sync(qq=111)
-    assert 111 not in mod.get_cluster_online_bot_ids()
+    def note_disconnected(bot_id: int) -> None:
+        roster_calls.append(bot_id)
 
-    filtered = mod.filter_local_qq_ids_for_presence({111})
-    assert filtered == set()
-    mod.reconcile_local_worker_presence_sync(shard_id=0, local_qq_ids=filtered)
-    assert 111 not in mod.get_cluster_online_bot_ids()
+    async def sync_roster() -> None:
+        federation_calls.append(qq)
 
-    mod.clear_protocol_bot_offline_sync(qq=111)
-    mod.reconcile_local_worker_presence_sync(shard_id=0, local_qq_ids={111})
-    assert 111 in mod.get_cluster_online_bot_ids()
+    monkeypatch.setattr(connected_roster, "_connected_bots", {qq})
+    monkeypatch.setattr(connected_roster, "note_disconnected_bot", note_disconnected)
+    monkeypatch.setattr(mod, "note_worker_bot_disconnected_sync", lambda **_: shard_calls.append("presence"))
+    monkeypatch.setattr(mod, "_mutate_file", lambda *_args, **_kwargs: shard_calls.append("file"))
+    monkeypatch.setattr(peer_bots, "sync_federate_peer_bot_roster", sync_roster)
+    monkeypatch.setattr("nonebot.get_bots", lambda: pytest.fail("reads Bot connections"))
+    mod.clear_protocol_bot_offline_sync(qq=qq)
+
+    try:
+        await mod.mark_protocol_bot_offline(qq)
+
+        assert qq in mod._PROTOCOL_OFFLINE_QQS
+        assert connected_roster.connected_bot_ids() == {qq}
+        assert roster_calls == []
+        assert shard_calls == []
+        assert federation_calls == []
+    finally:
+        mod.clear_protocol_bot_offline_sync(qq=qq)
 
 
 def test_touch_missing_presence_does_not_write_file(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:

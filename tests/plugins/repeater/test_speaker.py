@@ -103,53 +103,6 @@ async def test_speak_filters_banned_keywords(beanie_fixture):
 
 
 @pytest.mark.asyncio
-async def test_speak_skips_remote_bot_when_sharded(beanie_fixture):
-    from packages.repeater.message_store import MessageStore
-    from packages.repeater.speaker import Speaker
-
-    MessageStore._message_dict = defaultdict(list)
-    Speaker._recent_speak = defaultdict(lambda: deque(maxlen=Speaker.DUPLICATE_REPLY))
-
-    reply_dict = defaultdict(lambda: defaultdict(list))
-    reply_lock = asyncio.Lock()
-    recent_topics = defaultdict(lambda: deque(maxlen=16))
-    topics_lock = asyncio.Lock()
-
-    group_id = 30004
-    local_bot_id = 10001
-    remote_bot_id = 10002
-    msg_list = [_build_message(group_id, 20001 + i, f"warmup-{i}", f"warmup-{i}", i + 1) for i in range(10)]
-    MessageStore._message_dict[group_id] = msg_list
-    reply_dict[group_id][remote_bot_id] = [{"time": 1, "reply": "x", "reply_keywords": "x"}]
-    reply_dict[group_id][local_bot_id] = [{"time": 1, "reply": "y", "reply_keywords": "y"}]
-
-    chosen_msg = msg_list[-1]
-    try:
-        with (
-            patch("pallas.core.platform.shard.registry.config.is_sharding_active", return_value=True),
-            patch("packages.repeater.shard_opt.local_connected_bot_ids", return_value=frozenset({local_bot_id})),
-            patch("packages.repeater.speaker.time.time", return_value=10000),
-            patch("packages.repeater.speaker.resolve_persona", _default_resolve_persona),
-            patch("packages.repeater.speaker.Speaker._pick_speak_message", return_value=chosen_msg),
-            patch("packages.repeater.speaker.random.random", return_value=1.0),
-            patch(
-                "packages.repeater.speaker.BanManager.find_ban_keywords",
-                new_callable=AsyncMock,
-                return_value=set(),
-            ),
-            patch("packages.repeater.speaker.BotConfig.taken_name", new_callable=AsyncMock, return_value=-1),
-            patch("packages.repeater.reply_record_sync.publish_reply_record"),
-        ):
-            result = await Speaker.speak(reply_dict, reply_lock, recent_topics, topics_lock)
-            assert result is not None
-            assert result[0] == local_bot_id
-    finally:
-        MessageStore._message_dict.clear()
-        Speaker._recent_speak.clear()
-        reply_dict.clear()
-
-
-@pytest.mark.asyncio
 async def test_speak_recent_dedup_avoids_same_message_twice(beanie_fixture):
     from packages.repeater.message_store import MessageStore
     from packages.repeater.speaker import Speaker
@@ -262,11 +215,9 @@ async def test_speak_excludes_invalid_payload_before_selection_and_dedup(monkeyp
     monkeypatch.setattr("packages.repeater.speaker.Speaker._pick_speak_message", choose_valid)
     monkeypatch.setattr("packages.repeater.speaker.BanManager.find_ban_keywords", AsyncMock(return_value=set()))
     monkeypatch.setattr("packages.repeater.speaker.BotConfig.taken_name", AsyncMock(return_value=-1))
-    monkeypatch.setattr("pallas.core.platform.shard.registry.config.is_sharding_active", lambda: False)
     monkeypatch.setattr(
         "pallas.core.platform.multi_bot.platform_utils.pick_connected_bot_id", lambda *_args, **_kwargs: bot_id
     )
-    monkeypatch.setattr("packages.repeater.reply_record_sync.publish_reply_record", lambda *_args: None)
     monkeypatch.setattr("pallas.product.llm.proactive_emitter.emit_proactive", AsyncMock())
     monkeypatch.setattr("packages.repeater.speaker.time.time", lambda: 10000)
     monkeypatch.setattr("packages.repeater.speaker.random.random", lambda: 1.0)

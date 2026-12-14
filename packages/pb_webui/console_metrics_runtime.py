@@ -22,7 +22,6 @@ from pallas.core.foundation.logging.bridge import record_source_module_name
 
 from .console_read_cache import drop_read_cache
 from .data_dir import pb_webui_data_dir
-from .extended_common import shard_hub_console, shard_worker_console
 
 _INIT_LOG_SINK = False
 
@@ -88,19 +87,11 @@ def _hist_bucket_start_local(ts: int, bucket_sec: int) -> int:
 _PLUGIN_RUN_STATS: dict[str, dict[str, Any]] = {}
 _PLUGIN_RUN_TRACKING_INIT = False
 _MATCHER_DURATION_LOG_DIRTY = False
-_WORKER_STATS_SYNC_STARTED = False
 _UNIFIED_STATS_SYNC_STARTED = False
 _REPEATER_HISTORY_SYNC_STARTED = False
 _INGRESS_HISTORY_SYNC_STARTED = False
-_WORKER_STATS_FAST_FLUSH_SEC = 10.0
-_WORKER_STATS_HIST_FLUSH_SEC = 30.0
-_WORKER_SHARD_STATS_FAST_FLUSH_SEC = 10.0
-
-
-def _worker_stats_fast_flush_sec() -> float:
-    if shard_worker_console():
-        return _WORKER_SHARD_STATS_FAST_FLUSH_SEC
-    return _WORKER_STATS_FAST_FLUSH_SEC
+_CONSOLE_STATS_FAST_FLUSH_SEC = 10.0
+_STATS_HIST_FLUSH_SEC = 30.0
 
 
 # repeater 指标历史按小时落盘；与 repeater_metrics_history._MAX_LINES(24*14) 的 14 天窗口对齐
@@ -261,40 +252,6 @@ def _sum_matcher_day_runs(sid: str) -> int:
     return n
 
 
-def _console_daily_stats_disk_enabled() -> bool:
-    """分片 worker 不写 console_daily_stats.json，由 hub 合并 worker 快照落盘。"""
-    return not shard_worker_console()
-
-
-def _unified_console_live_stats_enabled() -> bool:
-    """单进程写 console_live_stats.json 并在启动时恢复。"""
-
-    if shard_worker_console():
-        return False
-    if shard_hub_console():
-        return False
-    return True
-
-
-def _day_totals_from_cluster_bot_blob(rec: dict[str, Any], *, fallback_day: str) -> tuple[str, int, int, int, int]:
-    msg = rec.get("msg")
-    if not isinstance(msg, dict):
-        msg = {}
-    day_key = str(rec.get("day_key") or msg.get("day_key") or fallback_day).strip()[:10]
-    if len(day_key) < 10:
-        day_key = fallback_day
-    dr = int(msg.get("day_received", 0)) if isinstance(msg, dict) else 0
-    ds = int(msg.get("day_sent", 0)) if isinstance(msg, dict) else 0
-    ac = int(msg.get("day_api_total", 0)) if isinstance(msg, dict) else 0
-    mr = 0
-    bp = rec.get("by_plugin")
-    if isinstance(bp, dict):
-        for prow in bp.values():
-            if isinstance(prow, dict):
-                mr += int(prow.get("day_runs", 0))
-    return day_key, dr, ds, mr, ac
-
-
 def _normalize_active_group_ids(raw: object) -> set[str]:
     out: set[str] = set()
     if isinstance(raw, (set, list, tuple)):
@@ -345,7 +302,7 @@ def _record_active_group_from_event(mem: dict[str, Any], event: object) -> None:
 
 
 def _collect_active_groups_flush_entries(today: str) -> list[tuple[str, str, set[str]]]:
-    """hub/单进程刷盘：合并 worker 与本进程当日活跃群。"""
+    """收集各账号当日活跃群，供定时落盘。"""
     bucket: dict[tuple[str, str], set[str]] = {}
 
     def _merge(day: str, sid: str, ids: set[str]) -> None:
@@ -355,16 +312,6 @@ def _collect_active_groups_flush_entries(today: str) -> list[tuple[str, str, set
             return
         k = (day_key, key_sid)
         bucket[k] = bucket.get(k, set()) | ids
-
-    if shard_hub_console():
-        from pallas.core.platform.shard.console_stats import load_cluster_console_stats_by_sid
-
-        for sid, blob in load_cluster_console_stats_by_sid().items():
-            if not isinstance(blob, dict):
-                continue
-            msg = blob.get("msg") if isinstance(blob.get("msg"), dict) else {}
-            day_key = str(blob.get("day_key") or msg.get("day_key") or today).strip()[:10]
-            _merge(day_key, str(sid), _normalize_active_group_ids(msg.get("day_active_groups")))
 
     for sid in set(_MSG_STATS.keys()):
         sid = str(sid).strip()
@@ -378,8 +325,6 @@ def _collect_active_groups_flush_entries(today: str) -> list[tuple[str, str, set
 
 
 def _flush_active_groups_disk(today: str) -> None:
-    if not _console_daily_stats_disk_enabled():
-        return
     from packages.pb_webui import active_groups_store
 
     entries = _collect_active_groups_flush_entries(today)
@@ -387,56 +332,10 @@ def _flush_active_groups_disk(today: str) -> None:
         active_groups_store.write_batch_day_groups(entries)
 
 
-def _merge_console_daily_flush_entry(
-    bucket: dict[tuple[str, str], tuple[int, int, int, int]],
-    *,
-    day: str,
-    self_id: str,
-    received: int,
-    sent: int,
-    matcher_runs: int,
-    api_calls: int = 0,
-) -> None:
-    sid = str(self_id).strip()
-    day_key = str(day).strip()[:10]
-    if not sid or len(day_key) < 10:
-        return
-    key = (day_key, sid)
-    dr = max(0, int(received))
-    ds = max(0, int(sent))
-    mr = max(0, int(matcher_runs))
-    ac = max(0, int(api_calls))
-    prev = bucket.get(key)
-    if prev is not None:
-        dr = max(dr, prev[0])
-        ds = max(ds, prev[1])
-        mr = max(mr, prev[2])
-        ac = max(ac, prev[3])
-    bucket[key] = (dr, ds, mr, ac)
-
-
 def _collect_console_daily_flush_entries(today: str) -> list[tuple[str, str, int, int, int, int]]:
-    """hub 定时刷盘：分片下合并各 worker stats 文件 + 本进程内存计数。"""
+    """收集各账号当日统计，供定时落盘。"""
 
-    bucket: dict[tuple[str, str], tuple[int, int, int, int]] = {}
-
-    if shard_hub_console():
-        from pallas.core.platform.shard.console_stats import load_cluster_console_stats_by_sid
-
-        for sid, blob in load_cluster_console_stats_by_sid().items():
-            if not isinstance(blob, dict):
-                continue
-            day_key, dr, ds, mr, ac = _day_totals_from_cluster_bot_blob(blob, fallback_day=today)
-            _merge_console_daily_flush_entry(
-                bucket,
-                day=day_key,
-                self_id=str(sid),
-                received=dr,
-                sent=ds,
-                matcher_runs=mr,
-                api_calls=ac,
-            )
-
+    entries = []
     for sid in set(_MSG_STATS.keys()) | set(_PLUGIN_RUN_STATS.keys()):
         sid = str(sid).strip()
         if not sid:
@@ -447,17 +346,9 @@ def _collect_console_daily_flush_entries(today: str) -> list[tuple[str, str, int
         ds = int(mem.get("day_sent", 0)) if isinstance(mem, dict) else 0
         ac = int(mem.get("day_api_total", 0)) if isinstance(mem, dict) else 0
         mr = _sum_matcher_day_runs(sid)
-        _merge_console_daily_flush_entry(
-            bucket,
-            day=today,
-            self_id=sid,
-            received=dr,
-            sent=ds,
-            matcher_runs=mr,
-            api_calls=ac,
-        )
+        entries.append((today, sid, dr, ds, mr, ac))
 
-    return [(day, sid, dr, ds, mr, ac) for (day, sid), (dr, ds, mr, ac) in sorted(bucket.items())]
+    return sorted(entries)
 
 
 def _rollover_console_day_if_needed(sid: str, today: str) -> None:
@@ -478,18 +369,17 @@ def _rollover_console_day_if_needed(sid: str, today: str) -> None:
     ds = int(mem.get("day_sent", 0)) if isinstance(mem, dict) else 0
     ac = int(mem.get("day_api_total", 0)) if isinstance(mem, dict) else 0
     mr = _sum_matcher_day_runs(sid)
-    if _console_daily_stats_disk_enabled():
-        daily_stats_store.write_day_totals(cur, sid, dr, ds, mr, ac)
-        try:
-            from packages.pb_webui import active_groups_store
+    daily_stats_store.write_day_totals(cur, sid, dr, ds, mr, ac)
+    try:
+        from packages.pb_webui import active_groups_store
 
-            active_groups_store.write_day_groups(
-                cur,
-                sid,
-                _day_active_groups_from_mem(mem if isinstance(mem, dict) else None),
-            )
-        except Exception:  # noqa: BLE001
-            pass
+        active_groups_store.write_day_groups(
+            cur,
+            sid,
+            _day_active_groups_from_mem(mem if isinstance(mem, dict) else None),
+        )
+    except Exception:  # noqa: BLE001
+        pass
     if isinstance(mem, dict):
         mem["day_key"] = today
         mem["day_sent"] = 0
@@ -517,15 +407,6 @@ def _rollover_console_day_if_needed(sid: str, today: str) -> None:
 
 def _flush_today_console_daily_stats_disk() -> None:
     """定时刷盘：当前自然日内累计值写入磁盘。"""
-    try:
-        if shard_hub_console():
-            from pallas.core.platform.shard.console_stats import prune_stale_worker_stats_bots_sync
-
-            prune_stale_worker_stats_bots_sync()
-    except Exception:  # noqa: BLE001
-        pass
-    if not _console_daily_stats_disk_enabled():
-        return
     from packages.pb_webui import daily_stats_store
 
     today = time.strftime("%Y-%m-%d", time.localtime())
@@ -560,7 +441,7 @@ async def flush_today_console_daily_stats_disk_async() -> None:
     await asyncio.to_thread(_flush_today_console_daily_stats_disk)
 
 
-def _msg_stats_shard_export(mem: dict[str, Any]) -> dict[str, Any]:
+def _msg_stats_for_snapshot(mem: dict[str, Any]) -> dict[str, Any]:
     counts = mem.get("day_api_counts")
     if not isinstance(counts, dict):
         counts = {}
@@ -593,7 +474,7 @@ def _msg_stats_shard_export(mem: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _msg_stats_shard_import(msg: dict[str, Any], *, today: str) -> dict[str, Any]:
+def _msg_stats_from_snapshot(msg: dict[str, Any], *, today: str) -> dict[str, Any]:
     counts = msg.get("day_api_counts")
     if not isinstance(counts, dict):
         counts = {}
@@ -626,7 +507,7 @@ def _msg_stats_shard_import(msg: dict[str, Any], *, today: str) -> dict[str, Any
     }
 
 
-def _serialize_bot_for_shard_stats(sid: str, *, include_hist: bool = False) -> dict[str, Any]:
+def _serialize_bot_stats(sid: str, *, include_hist: bool = False) -> dict[str, Any]:
     sid = str(sid).strip()
     pblock = _PLUGIN_RUN_STATS.get(sid)
     mem = _MSG_STATS.get(sid)
@@ -660,7 +541,7 @@ def _serialize_bot_for_shard_stats(sid: str, *, include_hist: bool = False) -> d
             dur_log = [dict(x) for x in raw_log[-_MATCHER_DURATION_LOG_CAP:] if isinstance(x, dict)]
     msg: dict[str, Any] = {}
     if isinstance(mem, dict):
-        msg = _msg_stats_shard_export(mem)
+        msg = _msg_stats_for_snapshot(mem)
     day_key = ""
     if isinstance(pblock, dict):
         day_key = str(pblock.get("day_key") or "")
@@ -679,7 +560,7 @@ def _serialize_bot_for_shard_stats(sid: str, *, include_hist: bool = False) -> d
     return out
 
 
-def _collect_worker_console_stats_snapshot(*, include_hist: bool = False) -> dict[str, Any]:
+def _collect_console_stats_snapshot(*, include_hist: bool = False) -> dict[str, Any]:
     today = time.strftime("%Y-%m-%d", time.localtime())
     sids = set(_MSG_STATS.keys()) | set(_PLUGIN_RUN_STATS.keys())
     out: dict[str, Any] = {}
@@ -688,17 +569,15 @@ def _collect_worker_console_stats_snapshot(*, include_hist: bool = False) -> dic
         if not sid:
             continue
         _rollover_console_day_if_needed(sid, today)
-        out[sid] = _serialize_bot_for_shard_stats(sid, include_hist=include_hist)
+        out[sid] = _serialize_bot_stats(sid, include_hist=include_hist)
     return out
 
 
 def flush_unified_console_live_stats_sync(*, include_hist: bool = False) -> None:
-    if not _unified_console_live_stats_enabled():
-        return
     from packages.pb_webui import console_live_stats
 
     console_live_stats.write_bots_sync(
-        _collect_worker_console_stats_snapshot(include_hist=include_hist),
+        _collect_console_stats_snapshot(include_hist=include_hist),
         preserve_matcher_hist=not include_hist,
     )
     _flush_matcher_duration_log_if_dirty()
@@ -708,106 +587,19 @@ async def flush_unified_console_live_stats_async(*, include_hist: bool = False) 
     await asyncio.to_thread(flush_unified_console_live_stats_sync, include_hist=include_hist)
 
 
-def flush_worker_shard_console_stats_sync(*, include_hist: bool = False) -> None:
-    from packages.repeater.runtime_stats import repeater_runtime_cache_snapshot
-    from pallas.core.platform.ingress.dispatch_metrics import (
-        dispatch_metrics_snapshot as ingress_dispatch_metrics_snapshot,
-    )
-    from pallas.core.platform.shard.console_stats import (
-        filter_bots_for_authoritative_shard,
-        process_memory_snapshot,
-        write_worker_stats_sync,
-    )
-    from pallas.core.platform.shard.coord_pending import coord_pending_snapshot_sync
-    from pallas.core.platform.shard.ingress_metrics import ingress_metrics_snapshot
-    from pallas.core.platform.shard.presence import (
-        filter_local_qq_ids_for_presence,
-        reconcile_local_worker_presence_sync,
-    )
-    from pallas.core.platform.shard.registry.config import get_shard_registry_settings
-    from pallas.core.platform.shard.repeater_ingress_metrics import repeater_ingress_metrics_snapshot
-    from pallas.product.llm.memory_rag_metrics import llm_memory_rag_metrics_snapshot
-    from pallas.product.llm.provider_request_metrics import llm_provider_request_metrics_snapshot
-    from pallas.product.llm.rag_metrics import llm_rag_metrics_snapshot
-    from pallas.product.llm.task_metrics import llm_task_metrics_snapshot
-    from pallas.product.llm.token_metrics import llm_token_metrics_snapshot
-
-    def _worker_draw_stats_snapshot() -> dict:
-        try:
-            from pallas_plugin_draw.draw_stats_store import draw_stats_snapshot
-
-            return draw_stats_snapshot(include_persisted=True)
-        except Exception:
-            return {}
-
-    if not shard_worker_console():
-        return
-    shard_id = int(get_shard_registry_settings().shard_id)
-    local_qq: set[int] = set()
-    try:
-        from nonebot import get_bots
-
-        local_qq = {int(k) for k in get_bots().keys() if str(k).isdigit()}
-        local_qq = filter_local_qq_ids_for_presence(local_qq)
-        reconcile_local_worker_presence_sync(shard_id=shard_id, local_qq_ids=local_qq)
-    except Exception:
-        pass
-    snapshot = _collect_worker_console_stats_snapshot(include_hist=include_hist)
-    snapshot = filter_bots_for_authoritative_shard(shard_id, snapshot, local_qq_ids=local_qq)
-    write_worker_stats_sync(
-        shard_id=shard_id,
-        bots=snapshot,
-        preserve_matcher_hist=not include_hist,
-        worker_meta={
-            "ingress": ingress_metrics_snapshot(),
-            "ingress_dispatch": ingress_dispatch_metrics_snapshot(),
-            "repeater_ingress": repeater_ingress_metrics_snapshot(),
-            "repeater_cache": repeater_runtime_cache_snapshot(),
-            "coord_pending": coord_pending_snapshot_sync(),
-            "process_memory": process_memory_snapshot(),
-            "llm_task": llm_task_metrics_snapshot(),
-            "llm_token": llm_token_metrics_snapshot(include_persisted=True),
-            "llm_provider_request": llm_provider_request_metrics_snapshot(include_persisted=True),
-            "llm_rag": llm_rag_metrics_snapshot(include_persisted=True),
-            "llm_memory_rag": llm_memory_rag_metrics_snapshot(include_persisted=True),
-            "llm_draw": _worker_draw_stats_snapshot(),
-        },
-    )
-
-
-async def flush_worker_shard_console_stats_async(*, include_hist: bool = False) -> None:
-    # QQ 健康探测较重，只挂在慢刷（hist）路径，避免每 3s 打 get_status。
-    if include_hist:
-        try:
-            from pallas.core.platform.shard.presence_health import apply_presence_qq_health_probes
-
-            await apply_presence_qq_health_probes()
-        except Exception:
-            pass
-    await asyncio.to_thread(flush_worker_shard_console_stats_sync, include_hist=include_hist)
-
-
 def flush_repeater_metrics_history_sync() -> bool:
-    """单点写 repeater 指标历史：仅 hub / 单进程执行，写真实集群聚合而非单 worker 快照。
-
-    分片下各 worker 不再各自追加（会刷爆 14 天保留窗口），改由 hub 用
-    aggregate_shard_observability() 的跨 worker 聚合按小时落一行。
-    """
-    if shard_worker_console():
-        return False
-    from pallas.core.platform.shard.observability import aggregate_shard_observability
+    """按小时落盘当前进程的复读入站指标。"""
     from pallas.core.platform.shard.repeater_ingress_metrics import repeater_ingress_metrics_snapshot
 
     from .repeater_metrics_history import append_repeater_metrics_history
 
-    obs = aggregate_shard_observability()
-    cluster = obs.get("repeater_ingress_cluster")
-    if not isinstance(cluster, dict) or not cluster:
+    snapshot = repeater_ingress_metrics_snapshot()
+    if not snapshot:
         return False
     return append_repeater_metrics_history(
-        cluster=cluster,
-        process=repeater_ingress_metrics_snapshot(),
-        sharded=bool(obs.get("sharded")),
+        cluster=snapshot,
+        process=snapshot,
+        sharded=False,
     )
 
 
@@ -816,15 +608,13 @@ async def flush_repeater_metrics_history_async() -> bool:
 
 
 def flush_ingress_metrics_history_sync() -> bool:
-    """仅 hub / 单进程追加集群入站采样，避免分片 worker 重复写盘。"""
-    if shard_worker_console():
-        return False
-    from pallas.core.platform.shard.dispatch_observability import aggregate_ingress_dispatch
+    """追加当前进程的入站采样。"""
+    from pallas.core.platform.ingress.dispatch_metrics import dispatch_metrics_snapshot
 
     from .ingress_metrics_history import append_ingress_metrics_history
     from .message_runtime_candidate_api import refresh_message_runtime_candidate_report
 
-    snapshot = aggregate_ingress_dispatch()
+    snapshot = dispatch_metrics_snapshot()
     written = append_ingress_metrics_history(snapshot=snapshot)
     refresh_message_runtime_candidate_report(ingress_snapshot=snapshot)
     return written
@@ -860,19 +650,9 @@ def _apply_console_stats_boot_snapshot(bots: dict[str, dict[str, Any]]) -> bool:
             bucket["matcher_duration_log"] = [dict(x) for x in log[-_MATCHER_DURATION_LOG_CAP:] if isinstance(x, dict)]
         msg = rec.get("msg")
         if isinstance(msg, dict):
-            _MSG_STATS[sid] = _msg_stats_shard_import(msg, today=today)
+            _MSG_STATS[sid] = _msg_stats_from_snapshot(msg, today=today)
         _CONSOLE_CAL_DAY[sid] = str(bucket.get("day_key") or today)
     return True
-
-
-def _restore_worker_console_stats_from_shard_file() -> None:
-    from pallas.core.platform.shard.console_stats import load_worker_console_stats_for_boot
-    from pallas.core.platform.shard.registry.config import get_shard_registry_settings
-
-    if not shard_worker_console():
-        return
-    shard_id = int(get_shard_registry_settings().shard_id)
-    _apply_console_stats_boot_snapshot(load_worker_console_stats_for_boot(shard_id))
 
 
 def _restore_unified_console_stats_from_daily_disk_fallback() -> bool:
@@ -917,8 +697,6 @@ def _restore_unified_console_stats_from_daily_disk_fallback() -> bool:
 
 
 def _restore_unified_console_stats_from_live_file() -> bool:
-    if not _unified_console_live_stats_enabled():
-        return False
     from packages.pb_webui import console_live_stats
 
     if _apply_console_stats_boot_snapshot(console_live_stats.read_bots_for_boot()):
@@ -926,41 +704,9 @@ def _restore_unified_console_stats_from_live_file() -> bool:
     return _restore_unified_console_stats_from_daily_disk_fallback()
 
 
-def start_worker_shard_console_stats_sync() -> None:
-    global _WORKER_STATS_SYNC_STARTED
-    if _WORKER_STATS_SYNC_STARTED:
-        return
-
-    if not shard_worker_console():
-        return
-    _WORKER_STATS_SYNC_STARTED = True
-
-    async def _fast_loop() -> None:
-        while True:
-            try:
-                await flush_worker_shard_console_stats_async(include_hist=False)
-                await flush_today_console_daily_stats_disk_async()
-            except Exception:  # noqa: BLE001
-                pass
-            await asyncio.sleep(_worker_stats_fast_flush_sec())
-
-    async def _hist_loop() -> None:
-        while True:
-            try:
-                await flush_worker_shard_console_stats_async(include_hist=True)
-            except Exception:  # noqa: BLE001
-                pass
-            await asyncio.sleep(_WORKER_STATS_HIST_FLUSH_SEC)
-
-    asyncio.create_task(_fast_loop())
-    asyncio.create_task(_hist_loop())
-
-
 def start_unified_console_stats_sync() -> None:
     global _UNIFIED_STATS_SYNC_STARTED
     if _UNIFIED_STATS_SYNC_STARTED:
-        return
-    if not _unified_console_live_stats_enabled():
         return
     _UNIFIED_STATS_SYNC_STARTED = True
 
@@ -971,7 +717,7 @@ def start_unified_console_stats_sync() -> None:
                 await flush_today_console_daily_stats_disk_async()
             except Exception:  # noqa: BLE001
                 pass
-            await asyncio.sleep(_worker_stats_fast_flush_sec())
+            await asyncio.sleep(_CONSOLE_STATS_FAST_FLUSH_SEC)
 
     async def _hist_loop() -> None:
         while True:
@@ -979,18 +725,16 @@ def start_unified_console_stats_sync() -> None:
                 await flush_unified_console_live_stats_async(include_hist=True)
             except Exception:  # noqa: BLE001
                 pass
-            await asyncio.sleep(_WORKER_STATS_HIST_FLUSH_SEC)
+            await asyncio.sleep(_STATS_HIST_FLUSH_SEC)
 
     asyncio.create_task(_fast_loop())
     asyncio.create_task(_hist_loop())
 
 
 def start_repeater_metrics_history_sync() -> None:
-    """hub / 单进程按小时落 repeater 指标历史；分片 worker 不参与（由 hub 聚合）。"""
+    """按小时落复读指标历史。"""
     global _REPEATER_HISTORY_SYNC_STARTED
     if _REPEATER_HISTORY_SYNC_STARTED:
-        return
-    if shard_worker_console():
         return
     _REPEATER_HISTORY_SYNC_STARTED = True
 
@@ -1007,7 +751,7 @@ def start_repeater_metrics_history_sync() -> None:
 
 def start_ingress_metrics_history_sync() -> None:
     global _INGRESS_HISTORY_SYNC_STARTED
-    if _INGRESS_HISTORY_SYNC_STARTED or shard_worker_console():
+    if _INGRESS_HISTORY_SYNC_STARTED:
         return
     _INGRESS_HISTORY_SYNC_STARTED = True
 
@@ -1023,7 +767,7 @@ def start_ingress_metrics_history_sync() -> None:
 
 
 def ensure_console_metrics_hooks() -> None:
-    """单进程 / hub WebUI 与分片 worker共用。"""
+    """注册控制台消息与插件运行统计钩子。"""
     from .system_home_api import _ensure_bot_session_hooks
 
     _ensure_bot_session_hooks()
@@ -1409,13 +1153,6 @@ def _message_stats_row_from_mem(
     return row
 
 
-def _message_stats_mem_from_shard_blob(rec: dict[str, Any]) -> dict[str, Any]:
-    msg = rec.get("msg")
-    if not isinstance(msg, dict):
-        msg = {}
-    return _msg_stats_shard_import(msg, today=str(msg.get("day_key") or ""))
-
-
 async def _message_stats_overview(*, self_id: str | None, include_history: bool = True) -> dict[str, Any]:
     from .social_api import _is_onebot_v11_bot
 
@@ -1434,91 +1171,35 @@ async def _message_stats_overview(*, self_id: str | None, include_history: bool 
         total_today_sent += int(row["today_sent"])
         total_today_received += int(row["today_received"])
 
-    if shard_hub_console():
-        from pallas.core.platform.shard.console_stats import load_cluster_console_stats_by_sid
-        from pallas.core.platform.shard.presence import read_presence_bots
-
-        cluster = load_cluster_console_stats_by_sid()
-        seen: set[str] = set()
-
-        def _sort_key(s: str) -> tuple[int, str]:
-            return (int(s), s) if s.isdigit() else (10**18, s)
-
-        for sid in sorted(read_presence_bots().keys(), key=_sort_key):
-            if want and sid != want:
-                continue
-            rec = read_presence_bots()[sid]
-            blob = cluster.get(sid, {})
-            mem = _message_stats_mem_from_shard_blob(blob if isinstance(blob, dict) else {})
-            _accum(
-                _message_stats_row_from_mem(
-                    sid=sid,
-                    connection_key=str(rec.get("connection_key") or sid),
-                    mem=mem,
-                    include_history=include_history,
-                )
+    for key, bot in get_bots().items():
+        sid = str(getattr(bot, "self_id", "") or "").strip()
+        if not sid:
+            continue
+        if want and sid != want:
+            continue
+        if not _is_onebot_v11_bot(bot):
+            continue
+        mem = _msg_stats_get_mut(sid)
+        sent = int(mem["sent"])
+        received = int(mem["received"])
+        try:
+            status_raw = await bot.call_api("get_status")  # type: ignore[union-attr]
+            api_stats = _extract_message_stats(status_raw)
+            sent = max(sent, api_stats["sent"])
+            received = max(received, api_stats["received"])
+        except Exception:  # noqa: BLE001
+            pass
+        mem = dict(mem)
+        mem["sent"] = sent
+        mem["received"] = received
+        _accum(
+            _message_stats_row_from_mem(
+                sid=sid,
+                connection_key=str(key),
+                mem=mem,
+                include_history=include_history,
             )
-            seen.add(sid)
-        for key, bot in get_bots().items():
-            sid = str(getattr(bot, "self_id", "") or "").strip()
-            if not sid or sid in seen:
-                continue
-            if want and sid != want:
-                continue
-            if not _is_onebot_v11_bot(bot):
-                continue
-            mem = _msg_stats_get_mut(sid)
-            sent = int(mem["sent"])
-            received = int(mem["received"])
-            try:
-                status_raw = await bot.call_api("get_status")  # type: ignore[union-attr]
-                api_stats = _extract_message_stats(status_raw)
-                sent = max(sent, api_stats["sent"])
-                received = max(received, api_stats["received"])
-            except Exception:  # noqa: BLE001
-                pass
-            mem = dict(mem)
-            mem["sent"] = sent
-            mem["received"] = received
-            _accum(
-                _message_stats_row_from_mem(
-                    sid=sid,
-                    connection_key=str(key),
-                    mem=mem,
-                    include_history=include_history,
-                )
-            )
-            seen.add(sid)
-    else:
-        for key, bot in get_bots().items():
-            sid = str(getattr(bot, "self_id", "") or "").strip()
-            if not sid:
-                continue
-            if want and sid != want:
-                continue
-            if not _is_onebot_v11_bot(bot):
-                continue
-            mem = _msg_stats_get_mut(sid)
-            sent = int(mem["sent"])
-            received = int(mem["received"])
-            try:
-                status_raw = await bot.call_api("get_status")  # type: ignore[union-attr]
-                api_stats = _extract_message_stats(status_raw)
-                sent = max(sent, api_stats["sent"])
-                received = max(received, api_stats["received"])
-            except Exception:  # noqa: BLE001
-                pass
-            mem = dict(mem)
-            mem["sent"] = sent
-            mem["received"] = received
-            _accum(
-                _message_stats_row_from_mem(
-                    sid=sid,
-                    connection_key=str(key),
-                    mem=mem,
-                    include_history=include_history,
-                )
-            )
+        )
     return {
         "total_sent": total_sent,
         "total_received": total_received,
@@ -1741,17 +1422,9 @@ def _load_matcher_duration_logs_from_disk() -> None:
             "had_error": bool(obj.get("had_error")),
         })
     cap = _MATCHER_DURATION_LOG_CAP
-    worker_assigned: set[str] = set()
-    try:
-        if shard_hub_console():
-            from pallas.core.platform.shard.registry.store import get_shard_registry
-
-            worker_assigned = {str(k).strip() for k in get_shard_registry().assignments if str(k).strip()}
-    except Exception:  # noqa: BLE001
-        pass
     for sid, entries in by_sid.items():
         sid = str(sid).strip()
-        if not sid or sid in worker_assigned:
+        if not sid:
             continue
         rec = _plugin_run_bot_bucket(sid)
         rec["matcher_duration_log"] = entries[-cap:]
@@ -1821,7 +1494,7 @@ def _append_matcher_duration_log(
     *,
     had_error: bool,
 ) -> None:
-    """进程内环形缓冲；单进程/hub 另写 jsonl；分片 worker 由 stats 文件周期刷盘。"""
+    """写入进程内环形缓冲，并标记 JSONL 需要刷新。"""
 
     global _MATCHER_DURATION_LOG_DIRTY
 
@@ -1839,13 +1512,7 @@ def _append_matcher_duration_log(
             log = rec["matcher_duration_log"]
         log.append(entry)
         enforce_matcher_duration_log_limits(log)
-        if shard_worker_console():
-            return
-        if not shard_hub_console():
-            _MATCHER_DURATION_LOG_DIRTY = True
-            return
-        with _MATCHER_DURATION_JSONL_LOCK:
-            _rewrite_matcher_durations_jsonl()
+        _MATCHER_DURATION_LOG_DIRTY = True
     except Exception:  # noqa: BLE001
         pass
 
@@ -1870,12 +1537,6 @@ def _matcher_duration_log_public(
     raw = rec.get("matcher_duration_log")
     if not isinstance(raw, list) or not raw:
         return []
-    day_filter = ""
-    try:
-        if shard_hub_console():
-            day_filter = time.strftime("%Y-%m-%d", time.localtime())
-    except Exception:  # noqa: BLE001
-        pass
     out: list[dict[str, Any]] = []
     for it in reversed(raw[-limit:]):
         if not isinstance(it, dict):
@@ -1884,8 +1545,6 @@ def _matcher_duration_log_public(
             at = int(it.get("at") or 0)
         except (TypeError, ValueError):
             at = 0
-        if day_filter and at > 0 and time.strftime("%Y-%m-%d", time.localtime(at)) != day_filter:
-            continue
         try:
             duration_ms = _duration_ms_float(it.get("duration_ms") or 0)
         except (TypeError, ValueError):
@@ -1983,17 +1642,6 @@ def _append_log_error_from_sink(text: str, record: Any) -> None:
         "raw_line": text,
     }
     _append_console_log_error(entry)
-    try:
-        if shard_hub_console():
-            from pallas.core.platform.shard.logs.errors import append_shard_log_error, log_stem_for_shard
-            from pallas.core.platform.shard.registry.config import get_shard_registry_settings
-
-            s = get_shard_registry_settings()
-            stem = log_stem_for_shard(role=s.role, shard_id=s.shard_id)
-            shard_entry = {k: v for k, v in entry.items() if k != "raw_line"}
-            append_shard_log_error(shard_entry, stem=stem)
-    except Exception:
-        pass
 
 
 def _normalize_log_error_entry(it: dict[str, Any], *, tb_limit: int) -> dict[str, Any] | None:
@@ -2028,17 +1676,7 @@ def _log_error_entry_matches_source(entry: dict[str, Any], source: str | None) -
 
 
 def _log_error_log_meta() -> dict[str, Any]:
-    sharded = False
-    sources = ["hub"]
-    try:
-        if shard_hub_console():
-            sharded = True
-            from pallas.core.platform.shard.logs.view import list_shard_log_sources
-
-            sources = list_shard_log_sources()
-    except Exception:
-        pass
-    return {"sharded_log_errors": sharded, "log_error_sources": sources}
+    return {"sharded_log_errors": False, "log_error_sources": ["hub"]}
 
 
 _LOG_ERROR_PUBLIC_SNAPSHOT: list[dict[str, Any]] | None = None
@@ -2087,17 +1725,6 @@ def _log_error_log_public(
     with _LOG_ERROR_JSONL_LOCK:
         raw = list(_LOG_ERROR_BUFFER)
     merged: list[dict[str, Any]] = [dict(it) for it in raw if isinstance(it, dict)]
-    try:
-        if shard_hub_console():
-            from pallas.core.platform.shard.logs.view import collect_cluster_log_errors
-
-            cluster_limit = max(cap * 2, 40)
-            per_file = min(600, max(cap * 6, 80))
-            merged.extend(
-                collect_cluster_log_errors(per_file=per_file, limit=cluster_limit),
-            )
-    except Exception:
-        pass
     if not merged:
         _LOG_ERROR_PUBLIC_SNAPSHOT = []
         _LOG_ERROR_PUBLIC_SNAPSHOT_KEY = cache_key
@@ -2142,11 +1769,10 @@ def _cleanup_log_errors_manual_sync() -> dict[str, Any]:
     _cleanup_log_error_archives_sync()
     sharded_errors = False
     try:
-        if shard_hub_console():
-            from pallas.core.platform.shard.logs.errors import cleanup_shard_error_archives_sync
+        from pallas.core.platform.shard.logs.errors import cleanup_shard_error_archives_sync
 
-            cleanup_shard_error_archives_sync()
-            sharded_errors = True
+        cleanup_shard_error_archives_sync()
+        sharded_errors = True
     except Exception:
         pass
     drop_read_cache(("plugin-run-stats:", "log-errors:", "home-overview"))
@@ -2178,16 +1804,11 @@ async def _scheduled_cleanup_matcher_error_logs() -> None:
                 rec["matcher_duration_log"] = []
     _cleanup_log_error_archives_sync()
     try:
-        if shard_hub_console():
-            from pallas.core.platform.shard.console_stats import iter_worker_shard_ids, trim_worker_duration_logs_sync
-            from pallas.core.platform.shard.logs.errors import cleanup_shard_error_archives_sync
+        from pallas.core.platform.shard.logs.errors import cleanup_shard_error_archives_sync
+        from pallas.core.platform.shard.logs.view import cleanup_stale_shard_log_files
 
-            cleanup_shard_error_archives_sync()
-            from pallas.core.platform.shard.logs.view import cleanup_stale_shard_log_files
-
-            cleanup_stale_shard_log_files()
-            for wid in iter_worker_shard_ids():
-                trim_worker_duration_logs_sync(shard_id=wid, cap=0)
+        cleanup_shard_error_archives_sync()
+        cleanup_stale_shard_log_files()
     except Exception:
         pass
     drop_read_cache(("plugin-run-stats:", "log-errors:", "home-overview"))
@@ -2388,9 +2009,7 @@ def _init_plugin_run_tracking() -> None:
         return
     _PLUGIN_RUN_TRACKING_INIT = True
 
-    if shard_worker_console():
-        _restore_worker_console_stats_from_shard_file()
-    elif not _restore_unified_console_stats_from_live_file():
+    if not _restore_unified_console_stats_from_live_file():
         _load_matcher_duration_logs_from_disk()
 
     from nonebot.message import run_postprocessor, run_preprocessor
@@ -2540,80 +2159,24 @@ def _plugin_run_stats_overview(
         total_runs_today += int(row.get("runs_today", 0))
         total_errors_today += int(row.get("errors_today", 0))
 
-    if shard_hub_console():
-        from pallas.core.platform.shard.console_stats import load_cluster_console_stats_by_sid
-        from pallas.core.platform.shard.presence import read_presence_bots
-
-        cluster = load_cluster_console_stats_by_sid()
-        seen: set[str] = set()
-
-        def _sort_key(s: str) -> tuple[int, str]:
-            return (int(s), s) if s.isdigit() else (10**18, s)
-
-        for sid in sorted(read_presence_bots().keys(), key=_sort_key):
-            if want and sid != want:
-                continue
-            rec = read_presence_bots()[sid]
-            bucket = cluster.get(sid, {})
-            if not isinstance(bucket, dict):
-                bucket = {}
-            _append_row(
-                _plugin_run_stats_bot_row(
-                    sid=sid,
-                    connection_key=str(rec.get("connection_key") or sid),
-                    bucket=bucket,
-                    include_hist=include_history,
-                )
+    for key, bot in get_bots().items():
+        sid = str(getattr(bot, "self_id", "") or "").strip()
+        if not sid:
+            continue
+        if want and sid != want:
+            continue
+        if not _is_onebot_v11_bot(bot):
+            continue
+        _plugin_run_bot_bucket(sid)
+        bucket = _PLUGIN_RUN_STATS.get(sid, {})
+        _append_row(
+            _plugin_run_stats_bot_row(
+                sid=sid,
+                connection_key=str(key),
+                bucket=bucket if isinstance(bucket, dict) else {},
+                include_hist=include_history,
             )
-            seen.add(sid)
-        for key, bot in get_bots().items():
-            sid = str(getattr(bot, "self_id", "") or "").strip()
-            if not sid or sid in seen:
-                continue
-            if want and sid != want:
-                continue
-            if not _is_onebot_v11_bot(bot):
-                continue
-            _plugin_run_bot_bucket(sid)
-            bucket = _PLUGIN_RUN_STATS.get(sid, {})
-            _append_row(
-                _plugin_run_stats_bot_row(
-                    sid=sid,
-                    connection_key=str(key),
-                    bucket=bucket if isinstance(bucket, dict) else {},
-                    include_hist=include_history,
-                )
-            )
-            seen.add(sid)
-        if want and want not in seen:
-            bucket = cluster.get(want, {})
-            _append_row(
-                _plugin_run_stats_bot_row(
-                    sid=want,
-                    connection_key=want,
-                    bucket=bucket if isinstance(bucket, dict) else {},
-                    include_hist=include_history,
-                )
-            )
-    else:
-        for key, bot in get_bots().items():
-            sid = str(getattr(bot, "self_id", "") or "").strip()
-            if not sid:
-                continue
-            if want and sid != want:
-                continue
-            if not _is_onebot_v11_bot(bot):
-                continue
-            _plugin_run_bot_bucket(sid)
-            bucket = _PLUGIN_RUN_STATS.get(sid, {})
-            _append_row(
-                _plugin_run_stats_bot_row(
-                    sid=sid,
-                    connection_key=str(key),
-                    bucket=bucket if isinstance(bucket, dict) else {},
-                    include_hist=include_history,
-                )
-            )
+        )
     payload: dict[str, Any] = {
         "total_runs": total_runs,
         "total_errors": total_errors,
@@ -2667,43 +2230,11 @@ def _console_daily_stats_payload(
     by_key: dict[tuple[str, str], dict[str, Any]] = {(r["date"], r["self_id"]): dict(r) for r in rows}
     live_out: dict[str, dict[str, int]] = {}
 
-    shard_cluster_sids: set[str] = set()
-    if shard_hub_console():
-        from pallas.core.platform.shard.console_stats import load_cluster_console_stats_by_sid
-
-        for sid, blob in load_cluster_console_stats_by_sid().items():
-            sid = str(sid).strip()
-            if not sid or (sid_f is not None and sid != sid_f):
-                continue
-            shard_cluster_sids.add(sid)
-            msg = blob.get("msg") if isinstance(blob, dict) else {}
-            dr = int(msg.get("day_received", 0)) if isinstance(msg, dict) else 0
-            ds = int(msg.get("day_sent", 0)) if isinstance(msg, dict) else 0
-            ac = int(msg.get("day_api_total", 0)) if isinstance(msg, dict) else 0
-            mr = 0
-            bp = blob.get("by_plugin") if isinstance(blob, dict) else {}
-            if isinstance(bp, dict):
-                for prow in bp.values():
-                    if isinstance(prow, dict):
-                        mr += int(prow.get("day_runs", 0))
-            live_out[sid] = {"received": dr, "sent": ds, "matcher_runs": mr, "api_calls": ac}
-            if start_d <= today_d <= end_d:
-                daily_stats_store.merge_today_row(
-                    by_key,
-                    day=clock_today,
-                    self_id=sid,
-                    received=dr,
-                    sent=ds,
-                    matcher_runs=mr,
-                    api_calls=ac,
-                )
     for sid in set(_MSG_STATS.keys()) | set(_PLUGIN_RUN_STATS.keys()):
         sid = str(sid).strip()
         if not sid:
             continue
         if sid_f is not None and sid != sid_f:
-            continue
-        if shard_hub_console() and sid in shard_cluster_sids:
             continue
         _rollover_console_day_if_needed(sid, clock_today)
         mem = _MSG_STATS.get(sid)
@@ -2730,23 +2261,6 @@ def _console_daily_stats_payload(
             continue
         if isinstance(mem, dict):
             live_active[key] = _day_active_groups_from_mem(mem)
-    if shard_hub_console():
-        try:
-            from pallas.core.platform.shard.console_stats import load_cluster_console_stats_by_sid
-
-            for sid, blob in load_cluster_console_stats_by_sid().items():
-                key = str(sid).strip()
-                if not key or (sid_f is not None and key != sid_f):
-                    continue
-                if not isinstance(blob, dict):
-                    continue
-                msg = blob.get("msg") if isinstance(blob.get("msg"), dict) else {}
-                live_active[key] = live_active.get(key, set()) | _normalize_active_group_ids(
-                    msg.get("day_active_groups")
-                )
-        except Exception:  # noqa: BLE001
-            pass
-
     try:
         from packages.pb_webui import active_groups_store
 
