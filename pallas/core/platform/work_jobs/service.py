@@ -280,7 +280,12 @@ async def run_work_consumer(worker: WorkJobWorker, *, idle_backoff: bool = True)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            logger.warning("work aux consumer loop crashed, will retry: {}", exc)
+            reason = str(exc).strip()
+            logger.warning(
+                "work aux consumer loop crashed, will retry: {}{}",
+                type(exc).__name__,
+                f": {reason}" if reason else "",
+            )
             polled = False
             idle_rounds = 0
         if polled:
