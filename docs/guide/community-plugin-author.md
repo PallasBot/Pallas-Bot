@@ -213,7 +213,7 @@ uv run pallas plugin community author validate-index /path/to/index.json
 
 ## 步骤 6：发版后同步索引
 
-插件**已经收录**后，官方索引仓启用版本快照时，索引工作流会动态发现符合条件的 annotated `vX.Y.Z` tag（签名可选），并静态核对 tag 对应 commit 的版本声明与 CHANGELOG。通过检查的版本进入 schema v2 快照。Pallas 仅在使用默认官方索引、快照通过校验且插件 ID 与 GitHub 仓库身份匹配时，用快照版本覆盖商店 `index_version`；schema v2 不含签名状态，Bot 不据此推断 tag 是否签名，也不独立验证安装目录或安装 tag。快照版本只用于展示，不会固定安装 `ref` 到 tag，也不保证安装目录中的代码对应该 tag。
+插件**已经收录**后，官方索引仓启用版本快照时，索引工作流会动态发现符合条件的 annotated `vX.Y.Z` tag（签名可选），并静态核对 tag 对应 commit 的版本声明与 CHANGELOG。通过检查的版本进入 schema v2 快照。Pallas 仅在使用默认官方索引、快照通过校验、插件 ID 与 GitHub 仓库身份匹配且快照版本不低于有效索引版本时，用快照版本覆盖商店 `index_version`；schema v2 不含签名状态，Bot 不据此推断 tag 是否签名，也不独立验证安装目录或安装 tag。快照版本只用于展示，不会固定安装 `ref` 到 tag，也不保证安装目录中的代码对应该 tag。
 
 快照尚不可用、插件未被发现或使用私有索引时，商店仍以索引条目的 `version` 为回退展示值。以下手工同步步骤保留作回退方式：
 

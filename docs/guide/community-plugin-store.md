@@ -37,7 +37,7 @@ extra_plugin_dirs = ["local/plugins"]
 - **README**：仓库根目录 `README.md`
 - **更新日志**：优先 `CHANGELOG.md`；没有则按 git 提交标题兜底
 
-`index_version` 是展示版本：仅使用默认官方索引时，Bot 才读取 results 分支的 schema v2 快照，并在插件 ID 与 GitHub 仓库身份匹配时用快照版本覆盖索引条目版本。索引工作流动态发现符合条件的 annotated `vX.Y.Z` tag（签名可选），并静态核对对应 commit 的版本声明与 CHANGELOG；快照不含签名状态，Bot 不据此推断 tag 是否签名，也不验证已安装代码。刷新失败时沿用此前同来源的有效快照；没有可用快照或仓库不匹配时保留索引版本。此展示不改变安装仓库、`ref` 或 Git 更新判定，也不保证安装目录中的代码对应快照 tag；`installed_version` 来自本地插件声明，`latest_ref` 仍是 Git commit。
+`index_version` 是展示版本：仅使用默认官方索引时，Bot 才读取 results 分支的 schema v2 快照，并在插件 ID 与 GitHub 仓库身份匹配、快照版本不低于有效索引版本时用快照版本覆盖索引条目版本。索引工作流动态发现符合条件的 annotated `vX.Y.Z` tag（签名可选），并静态核对对应 commit 的版本声明与 CHANGELOG；快照不含签名状态，Bot 不据此推断 tag 是否签名，也不验证已安装代码。刷新失败时沿用此前同来源的有效快照；没有可用快照或仓库不匹配时保留索引版本。此展示不改变安装仓库、`ref` 或 Git 更新判定，也不保证安装目录中的代码对应快照 tag；`installed_version` 来自本地插件声明，`latest_ref` 仍是 Git commit。
 
 官方与社区卡片详情形态相同（示意：官方插件 MAA）：
 
