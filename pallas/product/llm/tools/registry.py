@@ -411,6 +411,39 @@ def tool_catalog_for_chat(
                 selection_source = f"{selection_source}+semantic"
     if not specs_list:
         return None
+    from pallas.product.llm.tools.soft_recall import missing_required_params_for_text
+
+    # Missing-parameter prompting follows request-matched tools, not schema visibility.
+    ask_specs: list[LlmToolSpec] = []
+    if soft_hits is not None:
+        ask_specs = [hit.spec for hit in soft_hits]
+    elif domains and len(specs_list) == 1 and not inventory:
+        ask_specs = specs_list
+    elif cfg.llm_tools_selective and selection_source.endswith(("+ranked", "+semantic")):
+        ask_specs = specs_list
+    elif not cfg.llm_tools_selective and bool(getattr(cfg, "llm_tools_soft_recall_enabled", True)) and not inventory:
+        from pallas.product.llm.tools.soft_recall import select_soft_recall_hits
+
+        ask_specs = [
+            hit.spec
+            for hit in select_soft_recall_hits(
+                user_text,
+                min_score=int(getattr(cfg, "llm_tools_soft_recall_min_score", 6) or 6),
+                max_candidates=int(getattr(cfg, "llm_tools_soft_recall_max_candidates", 3) or 3),
+                eligible_specs=tuple(specs_list),
+            )
+        ]
+    missing_required = {
+        spec.name: list(missing)
+        for spec in ask_specs
+        if str(user_text or "").strip() and (missing := missing_required_params_for_text(spec, user_text))
+    }
+    if missing_required:
+        soft_fields["missing_required_params"] = {
+            **dict(soft_fields.get("missing_required_params") or {}),
+            **missing_required,
+        }
+        soft_fields["ask_before_call"] = True
     entries = [catalog_entry_for_spec(spec) for spec in specs_list]
     return ToolCatalogSnapshot(
         tools=entries,

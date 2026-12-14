@@ -15,6 +15,7 @@ DEFAULT_SOFT_RECALL_MIN_SCORE = 6
 DEFAULT_SOFT_RECALL_MAX_CANDIDATES = 3
 
 _PUNCT_RE = re.compile(r"[\s,，。！？!?、；;：:…~～「」『』【】\[\]()（）\"']+")
+_SING_SONG_REQUEST_CUES = frozenset({"帮我", "给我", "帮忙", "点一首歌", "随机", "随便"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,7 +52,10 @@ def missing_required_params_for_text(spec: LlmToolSpec, user_text: str) -> tuple
         return ()
     from pallas.product.llm.tools.overrides import effective_tool_hints
 
-    residual = residual_after_cues(user_text, effective_tool_hints(spec))
+    cues = effective_tool_hints(spec)
+    if "song" in required and "sing" in spec.domains:
+        cues |= _SING_SONG_REQUEST_CUES
+    residual = residual_after_cues(user_text, cues)
     if len(residual) < 2:
         return required
     return ()

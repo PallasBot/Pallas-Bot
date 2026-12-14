@@ -10,7 +10,12 @@ from pallas.product.llm.tools.activation_cache import activated_tool_names, clea
 from pallas.product.llm.tools.bootstrap import reset_llm_tools_bootstrap_for_tests
 from pallas.product.llm.tools.contracts import ToolCapability
 from pallas.product.llm.tools.discovery import TOOLS_FIND_NAME, register_discovery_tools
-from pallas.product.llm.tools.registry import LlmToolSource, LlmToolSpec, clear_tool_registry, register_tool
+from pallas.product.llm.tools.registry import (
+    LlmToolSource,
+    LlmToolSpec,
+    clear_tool_registry,
+    register_tool,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -108,8 +113,11 @@ async def test_tools_find_activates_deferred_tool_for_next_round(monkeypatch: py
 
 @pytest.mark.asyncio
 async def test_social_required_tool_fails_closed_without_tool_call(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured_prompts: list[str] = []
+
     async def fake_complete(messages, *, model, options=None, tools=None, cfg=None, **_kwargs):
-        del messages, model, options, tools, cfg
+        del model, options, tools, cfg
+        captured_prompts.append(str(messages[0].get("content") or ""))
         return {"role": "assistant", "content": "我没有主人"}
 
     monkeypatch.setattr("pallas.product.llm.tool_loop.complete_chat_message", fake_complete)
@@ -136,6 +144,7 @@ async def test_social_required_tool_fails_closed_without_tool_call(monkeypatch: 
 
     assert content == "群内信息暂时查不了，稍后再试。"
     assert assistant["_agent_trace"]["status"] == "required_tool_missing"
+    assert "[[@key]]" in captured_prompts[0]
 
 
 @pytest.mark.asyncio
