@@ -63,7 +63,7 @@ my_plugin/
 建议维护 `CHANGELOG.md`。缺失时用户只能看到原始提交记录；README 中可写当前版本号（如「当前版本：v0.1.0」），不要依赖徽章组件。
 :::
 
-示范仓库：[`pallas-community-plugin-interact`](https://github.com/TogetsuDo/pallas-community-plugin-interact)（含 `community-index.entry.json`，发版时同步其 `version`）。
+示范仓库：[`Pallas-Plugin-Interact`](https://github.com/TogetsuDo/Pallas-Plugin-Interact)（含 `community-index.entry.json`，发版时同步其 `version`）。
 
 ### 作者 CLI 自检画像（L1 / L2）
 
@@ -234,7 +234,7 @@ uv run pallas plugin community author validate-index /path/to/index.json
 
 ### 可选接入方式：发布后自动创建索引 PR
 
-这是可选的索引版本同步 PR 流程，不是版本快照机制，也不是官方 PyPI 发版通道；官方快照可用后，符合条件的版本展示不依赖此 PR。目前只有 `TogetsuDo/pallas-plugin-memes` 完成该 PR 集成，并非全部 9 个仓库均已接入。默认关闭；要使用时，插件仓与索引仓都须各自部署工作流并配置所需 token、变量和 environment，本说明不代为启用或配置。
+这是可选的索引版本同步 PR 流程，不是版本快照机制，也不是官方 PyPI 发版通道；官方快照可用后，符合条件的版本展示不依赖此 PR。目前只有 `TogetsuDo/Pallas-Plugin-Memes` 完成该 PR 集成，并非全部 9 个仓库均已接入。默认关闭；要使用时，插件仓与索引仓都须各自部署工作流并配置所需 token、变量和 environment，本说明不代为启用或配置。
 
 启用步骤：
 

@@ -149,5 +149,5 @@ async def handle_hello(matcher: Matcher, event: GroupMessageEvent) -> None:
 | 正式目录骨架 | [Golden Plugin](golden-plugin.md) |
 | 权限细则 | [cmd_perm](/common/cmd_perm) |
 | 独立仓 / PyPI | [发布](publishing.md)、扩展模板 `templates/pallas-plugin-extension/` |
-| 社区商店示例 | [pallas-community-plugin-interact](https://github.com/TogetsuDo/pallas-community-plugin-interact) |
+| 社区商店示例 | [Pallas-Plugin-Interact](https://github.com/TogetsuDo/Pallas-Plugin-Interact) |
 | 入门 / Cookbook / 测试 | [入门](getting-started.md) · [Cookbook](pallas-api-cookbook.md) · [测试](testing.md) |
