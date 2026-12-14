@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, Field
 
+from pallas.product.llm.memory.retrieve import strip_memory_template_noise
 from pallas.product.llm.session_models import is_session_summary_turn
 
 if TYPE_CHECKING:
@@ -52,7 +53,7 @@ _TOPIC_FOLLOWUPS = {"然后呢", "后来呢", "接着呢", "之后呢", "那呢"
 
 
 def reference_topic(text: str) -> str:
-    topic = text.strip().rstrip("。！？!?，,、").strip()
+    topic = strip_memory_template_noise(text).rstrip("。！？!?，,、").strip()
     if is_short_social_memory_turn(topic) or topic in _TOPIC_FOLLOWUPS:
         return ""
     if topic.startswith(("他呢", "她呢", "他的", "她的", "他们", "她们")):

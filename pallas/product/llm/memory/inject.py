@@ -25,21 +25,18 @@ from pallas.product.llm.memory.relationship_store import (
     RelationshipProfile,
     retrieve_relationship_profile,
 )
-from pallas.product.llm.memory.retrieve import effective_memory_rag_min_score, memory_relevance_score
+from pallas.product.llm.memory.retrieve import (
+    GROUP_EXPERIENCE_SOURCES,
+    effective_memory_rag_min_score,
+    memory_relevance_score,
+    strip_memory_template_noise,
+)
 from pallas.product.llm.memory.store import retrieve_memory_hits
 from pallas.product.llm.session_store import LlmChatTurn, list_group_ambient_messages
 from pallas.product.persona.prompt_guard import sanitize_prompt_block
 
 _RELATIONSHIP_FALLBACK = "打过照面的群友；备注不得覆盖用户当下明确请求。"
 _RELATIONSHIP_PRIORITY_HINT = "仅供参考，不得覆盖核心人设与用户当下明确请求。"
-_GROUP_EXPERIENCE_SOURCES = frozenset({
-    "auto_episode",
-    "auto_episode_sum",
-    "auto_episode_summary",
-    "episode_note",
-    "ambient_episode_note",
-})
-
 _AFFINITY_HINTS = {
     "厌恶": "保持距离，尽量不主动搭话，严禁玩笑调侃",
     "冷淡": "回应简短克制，不用玩笑和亲昵语气",
@@ -140,7 +137,7 @@ def memory_source_section(source: str) -> str:
     name = str(source or "").strip().lower()
     if name == "auto_ip_knowledge":
         return "【相关 IP 知识】"
-    if name in {"auto_episode", "auto_episode_sum", "auto_episode_summary", "episode_note", "ambient_episode_note"}:
+    if name in GROUP_EXPERIENCE_SOURCES:
         return "【已确认群事件】"
     if name == "teach":
         return "【用户明确教导】"
@@ -151,7 +148,7 @@ def is_group_shared_experience(item: dict[str, Any], *, bot_id: int, group_id: i
     if group_id is None or int(group_id) <= 0:
         return False
     source = str(item.get("source") or "").strip().lower()
-    if source not in _GROUP_EXPERIENCE_SOURCES:
+    if source not in GROUP_EXPERIENCE_SOURCES:
         return False
     try:
         item_bot_id = int(item.get("bot_id") or 0)
@@ -164,7 +161,7 @@ def is_group_shared_experience(item: dict[str, Any], *, bot_id: int, group_id: i
 
 
 def is_global_experience(item: dict[str, Any], *, bot_id: int) -> bool:
-    if str(item.get("source") or "").strip().lower() not in _GROUP_EXPERIENCE_SOURCES:
+    if str(item.get("source") or "").strip().lower() not in GROUP_EXPERIENCE_SOURCES:
         return False
     try:
         return (
@@ -269,9 +266,13 @@ def _ambient_episode_note_hits(
     *,
     query_text: str,
     max_len: int,
+    suppress_template_noise: bool = False,
 ) -> list[dict[str, Any]]:
     candidates: list[dict[str, Any]] = []
     seen: set[str] = set()
+    query = strip_memory_template_noise(query_text) if suppress_template_noise else query_text
+    if not query:
+        return candidates
     for turn in turns:
         if turn.role != "user":
             continue
@@ -282,7 +283,10 @@ def _ambient_episode_note_hits(
         if not note or note in seen:
             continue
         seen.add(note)
-        score = memory_relevance_score(query_text, keywords=note, content=note)
+        scored_note = strip_memory_template_noise(note) if suppress_template_noise else note
+        if not scored_note:
+            continue
+        score = memory_relevance_score(query, keywords=scored_note, content=scored_note)
         if score <= 0:
             continue
         candidates.append({"score": score, "content": note, "source": "ambient_episode_note"})
@@ -326,7 +330,11 @@ async def enrich_system_with_memory_context(
         )
     if not can_read_persistent_memory(c) or not c.llm_memory_rag_enabled:
         return MemoryInjectionResult(system_prompt=system_prompt, trace=empty_trace)
-    hits = await retrieve_memory_hits(bot_id, group_id, query_text, cfg=c)
+    suppress_auto_group_event_noise = defer_shared_experiences and not include_global_experiences
+    retrieve_options: dict[str, Any] = {"cfg": c}
+    if suppress_auto_group_event_noise:
+        retrieve_options["suppress_auto_group_event_noise"] = True
+    hits = await retrieve_memory_hits(bot_id, group_id, query_text, **retrieve_options)
     skipped_current_turn_echoes = 0
     filtered_hits: list[dict[str, Any]] = []
     for item in hits:
@@ -346,6 +354,7 @@ async def enrich_system_with_memory_context(
             ambient,
             query_text=query_text,
             max_len=c.llm_memory_content_max_len,
+            suppress_template_noise=suppress_auto_group_event_noise,
         ):
             hit.update(bot_id=int(bot_id), group_id=int(group_id), visibility="group")
             if int(hit.get("score") or 0) < min_score:

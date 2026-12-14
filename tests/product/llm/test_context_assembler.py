@@ -154,6 +154,44 @@ def assemble_group_prompt(context):
 
 
 @pytest.mark.asyncio
+async def test_returning_speaker_sees_only_current_fact_after_correction(monkeypatch, tmp_path):
+    from pallas.product.llm.memory import consent, inject, mid_term, person_facts
+
+    monkeypatch.setattr(consent, "_store_path", lambda: tmp_path / "consent.json")
+    monkeypatch.setattr(inject, "retrieve_relationship_profile", AsyncMock(return_value=None))
+    monkeypatch.setattr(inject, "retrieve_memory_hits", AsyncMock(return_value=[]))
+    monkeypatch.setattr(mid_term, "list_mid_term_summaries", AsyncMock(return_value=[]))
+    monkeypatch.setattr(person_facts, "_store_path", lambda: tmp_path / "facts.json")
+    now = 1_800_000_000
+    monkeypatch.setattr(person_facts, "time", SimpleNamespace(time=lambda: now))
+    cfg = LlmConfig(llm_chat_enabled=True, llm_knowledge_sources_enabled=False)
+
+    async def prompt(query="考试安排", group=42, speaker=7):
+        context = await assemble_direct_chat_context(
+            bot_id=1, group_id=group, user_id=speaker, query_text=query, cfg=cfg
+        )
+        return assemble_group_prompt(context)[0]
+
+    scope = {"bot_id": 1, "group_id": 42, "user_id": 7}
+    old, new = "考试安排在周三", "考试安排在周五"
+    assert old not in await prompt()
+    fact = person_facts.save_person_fact(**scope, content=old)
+    now += 86400
+    assert old in await prompt()
+    assert person_facts.correct_person_fact(fact.fact_id, new)
+    now += 2 * 86400
+    assert person_facts.save_person_fact_unless_corrected(**scope, content=old) is None
+    returned = await prompt()
+    assert new in returned
+    assert old not in returned
+    assert new not in await prompt("早")
+    assert new not in await prompt(group=43)
+    assert new not in await prompt(speaker=8)
+    assert person_facts.forget_person_fact(fact.fact_id)
+    assert new not in await prompt()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("profile", ["empty", "name", "long"])
 @pytest.mark.parametrize("query", ["早", "然后呢", "上次说的考试是什么时候", "他们在讨论周末聚餐"])
 async def test_group_relationship_at_provider(monkeypatch, tmp_path, provider_requests, profile, query):
@@ -376,6 +414,24 @@ async def test_shared_event_budget_at_provider(monkeypatch, tmp_path, provider_r
 
 
 @pytest.mark.asyncio
+async def test_image_markup_does_not_resurface_personal_notes(monkeypatch, tmp_path):
+    from pallas.product.llm.memory import person_facts
+
+    old = "旧话题 ![#640 #480](https://img.example/album/old.jpg)"
+    new = "![#640 #480](https://img.example/album/new.jpg)"
+    seed_event_candidates(monkeypatch, tmp_path, [], [{"summary": old}])
+    fact = person_facts.PersonFact(bot_id=1, group_id=42, user_id=7, content=old, source="conversation")
+    monkeypatch.setattr(person_facts, "_read_facts", lambda: [fact])
+    for query in (new, "周末聚餐 " + new):
+        context = await assemble_direct_chat_context(
+            bot_id=1, group_id=42, user_id=7, query_text=query,
+            cfg=LlmConfig(llm_chat_enabled=True, llm_knowledge_sources_enabled=False),
+        )
+        assert not context.person_facts
+        assert not context.mid_term
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("quoted", [False, True])
 async def test_joke_in_visible_quote_is_not_a_second_memory(monkeypatch, tmp_path, quoted):
     joke = "这池谁抽谁是狗"
@@ -397,10 +453,14 @@ async def test_joke_in_visible_quote_is_not_a_second_memory(monkeypatch, tmp_pat
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "query", ["之前提到的星轨项目怎么查？", "星轨项目怎么查？\n![#640 #480](https://img.example/album/new.jpg)"]
+)
 async def test_scoped_context_reaches_provider_without_other_group_or_bot_data(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path,
     provider_requests,
+    query,
 ) -> None:
     from pallas.product.llm.knowledge import registry as knowledge_registry
     from pallas.product.llm.knowledge.models import (
@@ -434,6 +494,16 @@ async def test_scoped_context_reaches_provider_without_other_group_or_bot_data(
             (3, 2, 42, "其他机器人的星轨项目哨兵"),
         )
     ]
+
+    rows.append(
+        SimpleNamespace(**{
+            **vars(rows[0]),
+            "id": 4,
+            "source": "auto_episode",
+            "keywords": "img,example,album,jpg",
+            "content": "无关旧图哨兵 ![#640 #480](https://img.example/album/old.jpg)",
+        })
+    )
 
     class QueryResult:
         def scalars(self):
@@ -522,20 +592,22 @@ async def test_scoped_context_reaches_provider_without_other_group_or_bot_data(
         bot_id=1,
         group_id=42,
         user_id=7,
-        query_text="之前提到的星轨项目怎么查？",
+        query_text=query,
         cfg=cfg,
         group_timeline="【当前群时间线哨兵】",
     )
     system_prompt, _ = assemble_group_prompt(context)
     content, _assistant = await complete_with_tool_loop(
         system_prompt=system_prompt,
-        messages=[{"role": "user", "content": "之前提到的星轨项目怎么查？"}],
+        messages=[{"role": "user", "content": query}],
         metadata={"task": "llm_chat", "resolved_model": "test-model"},
         cfg=cfg,
     )
 
     provider_system = next(item["content"] for item in provider_requests[0]["messages"] if item["role"] == "system")
     assert content == "收到"
+    assert provider_requests[0]["messages"][-1]["content"] == query
+    assert "无关旧图哨兵" not in provider_system
     assert "当前群的星轨项目记忆" in provider_system
     assert "当前群人物事实" in provider_system
     assert "同意跨群复用的人物事实" in provider_system
