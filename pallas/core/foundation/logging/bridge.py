@@ -255,6 +255,7 @@ def _log_prefix_label(logger_name: str, message: str) -> str:
 
 
 _RAW_MESSAGE_EXTRA_KEY = "raw_message"
+_MESSAGE_BODY_EXTRA_KEY = "message_body"
 # 调用方可用 ``logger.bind(display_name=...)`` 覆盖通道名，同时抑制模块业务标签注入
 _DISPLAY_NAME_EXTRA_KEY = "display_name"
 
@@ -284,8 +285,8 @@ def _compose_repo_log_template(record: dict[str, Any], *, console: bool) -> str:
         raw = str(record.get("message") or "")
         record["extra"][_RAW_MESSAGE_EXTRA_KEY] = raw
     tag, body = _leading_business_tag(raw)
+    record["extra"][_MESSAGE_BODY_EXTRA_KEY] = body
     if tag:
-        record["message"] = body
         prefix = f"{color}[{tag}]</> " if console else f"[{tag}] "
     elif not override:
         label = _log_prefix_label(name, raw)
@@ -297,10 +298,10 @@ def _compose_repo_log_template(record: dict[str, Any], *, console: bool) -> str:
         return (
             "<g>{time:MM-DD HH:mm:ss}</g> [<lvl>{level:<8}</lvl>] "
             f"{display_part} {prefix}"
-            "{message}\n{exception}"
+            "{extra[message_body]}\n{exception}"
         )
     display_part = "{{{extra[display_name]:<8}}}"
-    return f"{{time:MM-DD HH:mm:ss}} [{{level:<8}}] {display_part} {prefix}{{message}}\n{{exception}}"
+    return f"{{time:MM-DD HH:mm:ss}} [{{level:<8}}] {display_part} {prefix}{{extra[message_body]}}\n{{exception}}"
 
 
 def format_repo_console_log(record: dict[str, Any]) -> str:

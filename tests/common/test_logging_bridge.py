@@ -60,7 +60,7 @@ def test_repo_console_log_template_colors_display_and_prefix() -> None:
 
     assert "{time:MM-DD HH:mm:ss}" in template
     assert "{level:<8}" in template
-    assert "{message}\n{exception}" in template
+    assert "{extra[message_body]}\n{exception}" in template
     assert "extra[display_name]:<8" in template
     assert "[WorkAux]" in template
     assert "<g>" in template
@@ -75,7 +75,7 @@ def test_repo_file_log_template_keeps_plain_text_with_prefix() -> None:
     template = format_repo_file_log(record)
 
     assert "{time:MM-DD HH:mm:ss}" in template
-    assert "{message}\n{exception}" in template
+    assert "{extra[message_body]}\n{exception}" in template
     assert "extra[display_name]:<8" in template
     assert "[WorkAux]" in template
     assert re.search(r"<[a-z]+>", template) is None
@@ -88,8 +88,28 @@ def test_repo_console_log_template_colors_leading_message_tag() -> None:
 
     assert "[Ready]" in template
     assert re.search(r"<[a-z]+>\[Ready\]</>", template) is not None
-    assert record["message"] == "pb_webui 就绪"
+    assert record["message"] == "[Ready] pb_webui 就绪"
     assert record["extra"]["raw_message"] == "[Ready] pb_webui 就绪"
+    assert record["extra"]["message_body"] == "pb_webui 就绪"
+
+
+def test_repo_console_log_template_keeps_leading_tag_for_other_sinks() -> None:
+    from loguru import logger
+
+    repo_buf = io.StringIO()
+    plain_buf = io.StringIO()
+    repo_id = logger.add(repo_buf, level=0, colorize=False, format=format_repo_file_log)
+    try:
+        plain_id = logger.add(plain_buf, level=0, colorize=False, format="[{level}] {message}")
+        try:
+            logger.info("[群洞察扫描] 已调度")
+        finally:
+            logger.remove(plain_id)
+    finally:
+        logger.remove(repo_id)
+
+    assert "[群洞察扫描] 已调度" in repo_buf.getvalue()
+    assert "[群洞察扫描] 已调度" in plain_buf.getvalue()
 
 
 def test_repo_console_log_template_uses_bound_display_name_without_label() -> None:
@@ -223,7 +243,7 @@ def test_repo_file_log_formatter_ends_each_record_with_a_newline() -> None:
     record = {"name": "pallas", "extra": {}}
 
     assert format_repo_file_log(record).endswith("\n{exception}")
-    assert "{message}\n{exception}" in format_repo_file_log(record)
+    assert "{extra[message_body]}\n{exception}" in format_repo_file_log(record)
 
 
 def test_record_source_module_name_prefers_patcher_stash() -> None:
