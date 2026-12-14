@@ -16,6 +16,11 @@ from pallas.core.foundation.config.repo_settings import apply_repo_settings_to_e
 
 apply_repo_settings_to_environ()
 
+from pallas.core.platform.shard.startup_guard import sqlite_sharding_error
+
+if error := sqlite_sharding_error():
+    raise RuntimeError(error)
+
 
 def pin_hub_listen_port() -> None:
     """覆盖 .env 中 PORT，确保 hub 监听注册表 hub_port 而非统一进程 PORT。"""

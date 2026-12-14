@@ -44,6 +44,14 @@ async def record_blacklist_audit(
                 session.add(BlacklistAuditRow(**data))
                 await session.commit()
             return
+        if backend == "sqlite":
+            from .repository_pg.schema import BlacklistAuditRow
+            from .sqlite_storage import get_sqlite_session
+
+            async with get_sqlite_session() as session:
+                session.add(BlacklistAuditRow(**data))
+                await session.commit()
+            return
         raise ValueError(f"不支持的 DB 后端: {backend}")
     except Exception as exc:
         logger.warning(

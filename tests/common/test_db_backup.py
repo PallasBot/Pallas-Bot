@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import errno
 import hashlib
 import json
@@ -12,6 +13,16 @@ import pymongo
 import pytest
 
 from pallas.core.foundation.db import backup as mod
+
+_REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
+
+
+def move_sqlite_instance(source: Path, destination: Path) -> None:
+    source.replace(destination)
+    for suffix in ("-wal", "-shm"):
+        sidecar = Path(f"{source}{suffix}")
+        if sidecar.exists():
+            sidecar.replace(Path(f"{destination}{suffix}"))
 
 
 def test_resolve_backup_parent_default(tmp_path, monkeypatch) -> None:
@@ -250,6 +261,48 @@ def test_backup_info_does_not_probe_postgres_server(monkeypatch) -> None:
     info = mod.backup_info()
     assert info["tool_available"]
     assert info["restore_tool_available"]
+
+
+def test_backup_info_rejects_unsupported_backend(monkeypatch) -> None:
+    monkeypatch.setattr(mod, "get_db_backend", lambda: "unknown")
+
+    with pytest.raises(RuntimeError, match="unsupported database backend"):
+        mod.backup_info()
+
+
+def test_run_database_backup_rejects_unsupported_backend(monkeypatch) -> None:
+    monkeypatch.setattr(mod, "get_db_backend", lambda: "unknown")
+    monkeypatch.setattr(mod, "run_mongodb_backup", lambda **_kwargs: pytest.fail("routed to MongoDB"))
+
+    with pytest.raises(RuntimeError, match="unsupported database backend"):
+        mod.run_database_backup()
+
+
+def test_prepare_backup_run_rejects_unsupported_backend(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(mod, "get_db_backend", lambda: "unknown")
+    monkeypatch.setattr(mod, "PROJECT_ROOT", tmp_path)
+
+    with pytest.raises(RuntimeError, match="unsupported database backend"):
+        mod.prepare_database_backup_run_dir()
+    assert not (tmp_path / "backups").exists()
+
+
+def test_restore_rejects_manifest_for_unsupported_backend(tmp_path, monkeypatch) -> None:
+    parent = tmp_path / "backups"
+    run_dir = parent / "mongodb_test"
+    dump_dir = run_dir / "mongodb" / "PallasBot"
+    dump_dir.mkdir(parents=True)
+    (dump_dir / "collection.bson").write_bytes(b"bson")
+    (run_dir / "manifest.json").write_text(
+        json.dumps({"schema": "pallas-db-backup/v1", "backend": "sqlite"}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(mod, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(mod, "tool_on_path", lambda _tool: True)
+    monkeypatch.setattr(mod, "_run_checked", lambda *_args, **_kwargs: pytest.fail("restore command was routed"))
+
+    with pytest.raises(ValueError, match="备份清单格式无效"):
+        mod.run_database_restore(str(run_dir))
 
 
 @pytest.mark.parametrize("pg_format", ["custom", "plain", "directory"])
@@ -625,6 +678,295 @@ def test_external_hidden_staging_outside_parent_is_rejected_without_removal(tmp_
         mod.run_database_backup(output_parent=str(parent), run_dir=staging)
 
     assert sentinel.read_text() == "valuable"
+
+
+@pytest.mark.asyncio
+async def test_sqlite_backup_includes_wal_and_restore_never_overwrites_an_instance(tmp_path, monkeypatch) -> None:
+    import sqlite3
+
+    from pallas.core.foundation.db import sqlite_storage
+    from pallas.core.foundation.db.sqlite_storage import dispose_sqlite_storage, init_sqlite_storage
+    from pallas.core.platform.work_jobs.models import WorkJob
+    from pallas.core.platform.work_jobs.sqlite_store import SqliteWorkJobStore
+
+    monkeypatch.setattr(mod, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(sqlite_storage, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(mod, "get_db_backend", lambda: "sqlite")
+    database = sqlite_storage.sqlite_database_path()
+    output_parent = tmp_path / "backups"
+    job = WorkJob.create(kind="backup_test", payload={"saved": True}, idempotency_key="backup-wal-job")
+
+    await init_sqlite_storage()
+    writer = None
+    try:
+        await SqliteWorkJobStore().enqueue(job)
+        writer = sqlite3.connect(database)
+        writer.execute("PRAGMA wal_autocheckpoint = 0")
+        writer.execute("UPDATE background_job SET status = 'done' WHERE id = ?", (job.id,))
+        writer.commit()
+        wal_file = Path(f"{database}-wal")
+        wal_stat = await asyncio.to_thread(wal_file.stat)
+        assert stat.S_ISREG(wal_stat.st_mode)
+        assert wal_stat.st_size > 0
+
+        info = mod.backup_info()
+        assert info["backend"] == "sqlite"
+        assert info["tool_available"] is True
+        staging = mod.prepare_database_backup_run_dir(output_parent=str(output_parent), label="wal")
+        result = mod.run_database_backup(output_parent=str(output_parent), run_dir=staging)
+        backup_run = Path(result.output_dir)
+        backup_file = Path(result.artifacts[0])
+        assert backup_file.name == "pallas.sqlite3"
+        assert mod._verify_backup_manifest(backup_run)
+        with sqlite3.connect(backup_file) as connection:
+            assert connection.execute("SELECT status FROM background_job WHERE id = ?", (job.id,)).fetchone() == (
+                "done",
+            )
+
+        with pytest.raises(RuntimeError, match="refusing to overwrite"):
+            mod.run_database_restore(str(backup_run), output_parent=str(output_parent))
+        with sqlite3.connect(database) as connection:
+            assert connection.execute("SELECT status FROM background_job WHERE id = ?", (job.id,)).fetchone() == (
+                "done",
+            )
+
+        writer.close()
+        writer = None
+        await dispose_sqlite_storage()
+        with pytest.raises(RuntimeError, match="refusing to overwrite"):
+            mod.run_database_restore(str(backup_run), output_parent=str(output_parent))
+        await asyncio.to_thread(move_sqlite_instance, database, tmp_path / "preserved.sqlite3")
+
+        restored = mod.run_database_restore(str(backup_run), output_parent=str(output_parent))
+        assert restored.backend == "sqlite"
+        assert database.is_file()
+        await init_sqlite_storage()
+        with sqlite3.connect(database) as connection:
+            assert connection.execute("SELECT status FROM background_job WHERE id = ?", (job.id,)).fetchone() == (
+                "done",
+            )
+    finally:
+        if writer is not None:
+            writer.close()
+        await dispose_sqlite_storage()
+
+
+@pytest.mark.asyncio
+async def test_sqlite_restore_crash_does_not_publish_partial_database_or_block_retry(tmp_path, monkeypatch) -> None:
+    import sqlite3
+    import sys
+
+    from pallas.core.foundation.db import sqlite_storage
+    from pallas.core.foundation.db.sqlite_storage import dispose_sqlite_storage, init_sqlite_storage
+    from pallas.core.platform.work_jobs.models import WorkJob
+    from pallas.core.platform.work_jobs.sqlite_store import SqliteWorkJobStore
+
+    monkeypatch.setattr(mod, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(sqlite_storage, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(mod, "get_db_backend", lambda: "sqlite")
+    database = sqlite_storage.sqlite_database_path()
+    output_parent = tmp_path / "backups"
+
+    await init_sqlite_storage()
+    try:
+        job = WorkJob.create(kind="restore_crash", payload={"preserved": True}, idempotency_key="restore-crash")
+        await SqliteWorkJobStore().enqueue(job)
+        backup = mod.run_database_backup(output_parent=str(output_parent))
+        backup_run = Path(backup.output_dir)
+    finally:
+        await dispose_sqlite_storage()
+
+    preserved = tmp_path / "preserved.sqlite3"
+    move_sqlite_instance(database, preserved)
+    worker = """
+import os
+import sqlite3
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+from pallas.core.foundation.db import backup, sqlite_storage
+
+root = Path(sys.argv[1])
+run_dir = Path(sys.argv[2])
+sqlite_storage.PROJECT_ROOT = root
+backup.PROJECT_ROOT = root
+backup.get_db_backend = lambda: "sqlite"
+real_connect = sqlite3.connect
+source = run_dir / "pallas.sqlite3"
+
+class Source:
+    def backup(self, target):
+        target.execute("CREATE TABLE partial_restore(value TEXT)")
+        target.commit()
+        os._exit(71)
+
+    def close(self):
+        pass
+
+def connect(path, **kwargs):
+    if Path(path) == source:
+        return Source()
+    return real_connect(path, **kwargs)
+
+backup.sqlite3 = SimpleNamespace(connect=connect)
+backup.run_database_restore(str(run_dir), output_parent=str(root / "backups"))
+"""
+    process = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-c",
+        worker,
+        str(tmp_path),
+        str(backup_run),
+        cwd=_REPOSITORY_ROOT,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    _, stderr = await process.communicate()
+
+    assert process.returncode == 71, stderr.decode()
+    assert not database.exists()
+    assert list(database.parent.glob(f".{database.name}.restore-*.tmp"))
+    with sqlite3.connect(preserved) as connection:
+        assert connection.execute("SELECT status FROM background_job").fetchone() == ("pending",)
+
+    restored = mod.run_database_restore(str(backup_run), output_parent=str(output_parent))
+    assert Path(restored.artifacts[0]) == database
+    with sqlite3.connect(database) as connection:
+        assert connection.execute("SELECT status FROM background_job").fetchone() == ("pending",)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("active_role", ["unified", "work"])
+async def test_sqlite_restore_refuses_other_active_process_after_database_files_move(
+    tmp_path,
+    monkeypatch,
+    active_role: str,
+) -> None:
+    import sqlite3
+    import sys
+
+    from pallas.core.foundation.db import sqlite_storage
+    from pallas.core.foundation.db.sqlite_storage import dispose_sqlite_storage, init_sqlite_storage
+
+    monkeypatch.setattr(mod, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(sqlite_storage, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(mod, "get_db_backend", lambda: "sqlite")
+    database = sqlite_storage.sqlite_database_path()
+    output_parent = tmp_path / "backups"
+
+    await init_sqlite_storage()
+    try:
+        backup = mod.run_database_backup(output_parent=str(output_parent))
+        backup_run = Path(backup.output_dir)
+    finally:
+        await dispose_sqlite_storage()
+
+    worker = """
+import asyncio
+import os
+import sys
+from pallas.core.foundation.db.sqlite_storage import dispose_sqlite_storage, init_sqlite_storage
+
+os.environ["PALLAS_BOT_ROLE"] = sys.argv[2]
+
+async def main():
+    await init_sqlite_storage(sys.argv[1])
+    print("ready", flush=True)
+    await asyncio.to_thread(sys.stdin.readline)
+    await dispose_sqlite_storage()
+
+asyncio.run(main())
+"""
+    process = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-u",
+        "-c",
+        worker,
+        str(database),
+        active_role,
+        cwd=_REPOSITORY_ROOT,
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        assert process.stdout is not None
+        ready = await asyncio.wait_for(process.stdout.readline(), timeout=15)
+        assert ready.strip() == b"ready"
+
+        preserved = tmp_path / "active.sqlite3"
+        if os.name != "nt":
+            move_sqlite_instance(database, preserved)
+        with pytest.raises(RuntimeError, match="active.*runtime"):
+            mod.run_database_restore(str(backup_run), output_parent=str(output_parent))
+        if os.name != "nt":
+            assert not database.exists()
+            with sqlite3.connect(preserved) as connection:
+                assert connection.execute("PRAGMA application_id").fetchone()[0] != 0
+        assert process.stdin is not None
+        process.stdin.write(b"stop\n")
+        await process.stdin.drain()
+        _, stderr = await asyncio.wait_for(process.communicate(), timeout=15)
+        assert process.returncode == 0, stderr.decode()
+    except BaseException:
+        if process.returncode is None:
+            process.kill()
+        await process.communicate()
+        raise
+
+    if database.exists():
+        move_sqlite_instance(database, preserved)
+    restored = mod.run_database_restore(str(backup_run), output_parent=str(output_parent))
+    assert Path(restored.artifacts[0]) == database
+    assert database.is_file()
+
+
+@pytest.mark.parametrize("publish_failure", ["unsupported", "destination_race"])
+@pytest.mark.asyncio
+async def test_sqlite_restore_publication_fails_closed_without_overwrite(
+    tmp_path,
+    monkeypatch,
+    publish_failure: str,
+) -> None:
+    import sqlite3
+
+    from pallas.core.foundation.db import sqlite_storage
+    from pallas.core.foundation.db.sqlite_storage import dispose_sqlite_storage, init_sqlite_storage
+
+    monkeypatch.setattr(mod, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(sqlite_storage, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(mod, "get_db_backend", lambda: "sqlite")
+    database = sqlite_storage.sqlite_database_path()
+    output_parent = tmp_path / "backups"
+
+    await init_sqlite_storage()
+    try:
+        backup = mod.run_database_backup(output_parent=str(output_parent))
+        backup_run = Path(backup.output_dir)
+    finally:
+        await dispose_sqlite_storage()
+    preserved = tmp_path / "preserved.sqlite3"
+    move_sqlite_instance(database, preserved)
+
+    def fail_link(_source, target) -> None:
+        if publish_failure == "destination_race":
+            Path(target).write_bytes(b"user-data")
+            raise FileExistsError(errno.EEXIST, "destination already exists", str(target))
+        raise OSError(errno.EPERM, "hard links unavailable")
+
+    monkeypatch.setattr(mod.os, "link", fail_link)
+    expected_error = "unable to atomically publish" if publish_failure == "unsupported" else "refusing to overwrite"
+    with pytest.raises(RuntimeError, match=expected_error):
+        mod.run_database_restore(str(backup_run), output_parent=str(output_parent))
+
+    if publish_failure == "destination_race":
+        assert database.read_bytes() == b"user-data"
+    else:
+        assert not database.exists()
+    assert not list(database.parent.glob(f".{database.name}.restore-*.tmp"))
+    with sqlite3.connect(preserved) as connection:
+        assert connection.execute("PRAGMA application_id").fetchone()[0] != 0
 
 
 def test_nonempty_hidden_staging_input_is_rejected_without_removal(tmp_path, monkeypatch) -> None:

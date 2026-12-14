@@ -407,6 +407,8 @@ def make_lifecycle_adapter(backend: str | None = None) -> LifecycleAdapter:
         return PostgresLifecycleAdapter()
     if normalized in {"mongo", "mongodb"}:
         return MongoLifecycleAdapter()
+    if normalized == "sqlite":
+        raise ValueError("SQLite 当前不支持数据库生命周期清理")
     raise ValueError(f"不支持的数据库后端: {backend}")
 
 

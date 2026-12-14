@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from nonebot import logger
-from sqlalchemy import bindparam, text
+from sqlalchemy import and_, bindparam, delete, func, or_, select, text
 
 CorpusContaminationGate = Literal[
     "learn",
@@ -315,21 +315,200 @@ async def run_corpus_contamination_cleanup(
     preview_limit: int = 20,
     clean_message_history: bool | None = None,
 ) -> CorpusCleanupReport:
-    from pallas.core.foundation.db import is_mongodb_backend, is_postgresql_backend
+    from pallas.core.foundation.db.runtime import get_db_backend, require_supported_db_backend
 
-    if is_postgresql_backend():
+    backend = get_db_backend()
+    if backend == "sqlite":
+        return await run_sqlite_corpus_contamination_cleanup(
+            apply=apply,
+            preview_limit=preview_limit,
+            clean_message_history=clean_message_history,
+        )
+    backend = require_supported_db_backend(backend)
+    if backend == "postgresql":
         return await run_pg_corpus_contamination_cleanup(
             apply=apply,
             preview_limit=preview_limit,
             clean_message_history=clean_message_history,
         )
-    if is_mongodb_backend():
-        return await run_mongo_corpus_contamination_cleanup(
-            apply=apply,
-            preview_limit=preview_limit,
-            clean_message_history=clean_message_history,
+    return await run_mongo_corpus_contamination_cleanup(
+        apply=apply,
+        preview_limit=preview_limit,
+        clean_message_history=clean_message_history,
+    )
+
+
+async def run_sqlite_corpus_contamination_cleanup(
+    *,
+    apply: bool,
+    preview_limit: int = 20,
+    clean_message_history: bool | None = None,
+) -> CorpusCleanupReport:
+    from pallas.core.foundation.db.repository_pg.lifecycle import clear_reply_query_snapshot_cache
+    from pallas.core.foundation.db.repository_pg.schema import (
+        ContextAnswerMessageRow,
+        ContextAnswerRow,
+        ContextRow,
+        MessageRow,
+    )
+    from pallas.core.foundation.db.sqlite_storage import get_sqlite_session
+
+    include_message_history = (
+        corpus_cleanup_message_history_enabled() if clean_message_history is None else bool(clean_message_history)
+    )
+
+    def contaminated(column):
+        return and_(
+            or_(*(column.like(f"%{phrase}%") for phrase in CORPUS_LEARN_BLOCK_PHRASES)),
+            *(column.not_like(f"%{phrase}%") for phrase in CORPUS_LEARN_EXCLUDE_SUBSTR),
         )
-    return CorpusCleanupReport(0, 0, 0, 0, 0, 0)
+
+    answer_filter = contaminated(ContextAnswerMessageRow.message)
+    answer_rows = (
+        select(
+            ContextAnswerMessageRow.id,
+            ContextAnswerMessageRow.answer_id,
+            ContextAnswerMessageRow.message,
+            ContextAnswerRow.group_id,
+            ContextRow.keywords,
+        )
+        .join(ContextAnswerRow, ContextAnswerRow.id == ContextAnswerMessageRow.answer_id)
+        .join(ContextRow, ContextRow.id == ContextAnswerRow.context_id)
+        .where(answer_filter)
+        .order_by(ContextAnswerMessageRow.id)
+    )
+    message_filter = contaminated(MessageRow.plain_text)
+    message_rows = (
+        select(
+            MessageRow.id,
+            MessageRow.bot_id,
+            MessageRow.group_id,
+            func.substr(MessageRow.plain_text, 1, 120).label("preview"),
+        )
+        .where(message_filter)
+        .order_by(MessageRow.id)
+    )
+
+    async with get_sqlite_session() as session:
+        if apply:
+            await session.execute(text("BEGIN IMMEDIATE"))
+        answer_message_candidates = int(
+            (await session.execute(select(func.count()).select_from(answer_rows.subquery()))).scalar_one()
+        )
+        parent_answer_candidates = int(
+            (
+                await session.execute(
+                    select(func.count(func.distinct(ContextAnswerMessageRow.answer_id)))
+                    .select_from(ContextAnswerMessageRow)
+                    .where(answer_filter)
+                )
+            ).scalar_one()
+        )
+        message_candidates = (
+            int((await session.execute(select(func.count()).select_from(message_rows.subquery()))).scalar_one())
+            if include_message_history
+            else 0
+        )
+        preview_answers = (
+            (await session.execute(answer_rows.limit(max(0, preview_limit)))).all() if preview_limit > 0 else []
+        )
+        preview_messages = (
+            (await session.execute(message_rows.limit(min(preview_limit, 10)))).all()
+            if include_message_history and preview_limit > 0
+            else []
+        )
+
+        for row in preview_answers:
+            logger.info("Corpus cleanup processed answer [{}] in group [{}]", row.id, row.group_id)
+        for row in preview_messages:
+            logger.info("Corpus cleanup processed message from bot [{}] in group [{}]", row.bot_id, row.group_id)
+
+        if not apply or (not answer_message_candidates and not message_candidates):
+            return CorpusCleanupReport(
+                answer_message_candidates,
+                parent_answer_candidates,
+                message_candidates,
+                0,
+                0,
+                0,
+            )
+
+        max_delete = max(100, corpus_cleanup_max_delete_per_round())
+        answer_ids = list(
+            (
+                await session.execute(
+                    select(ContextAnswerMessageRow.id, ContextAnswerMessageRow.answer_id)
+                    .where(answer_filter)
+                    .order_by(ContextAnswerMessageRow.id)
+                    .limit(max_delete)
+                )
+            ).all()
+        )
+        history_ids = (
+            list(
+                (
+                    await session.execute(
+                        select(MessageRow.id).where(message_filter).order_by(MessageRow.id).limit(max_delete)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            if include_message_history
+            else []
+        )
+
+        deleted_messages = 0
+        deleted_answers = 0
+        deleted_history = 0
+        affected_answer_ids = {int(row.answer_id) for row in answer_ids}
+        if answer_ids:
+            result = await session.execute(
+                delete(ContextAnswerMessageRow).where(
+                    ContextAnswerMessageRow.id.in_([int(row.id) for row in answer_ids])
+                )
+            )
+            deleted_messages = int(result.rowcount or 0)
+            if affected_answer_ids:
+                has_messages = (
+                    select(ContextAnswerMessageRow.id)
+                    .where(ContextAnswerMessageRow.answer_id == ContextAnswerRow.id)
+                    .exists()
+                )
+                result = await session.execute(
+                    delete(ContextAnswerRow).where(
+                        ContextAnswerRow.id.in_(affected_answer_ids),
+                        ~has_messages,
+                    )
+                )
+                deleted_answers = int(result.rowcount or 0)
+        if history_ids:
+            result = await session.execute(delete(MessageRow).where(MessageRow.id.in_(history_ids)))
+            deleted_history = int(result.rowcount or 0)
+        await session.commit()
+
+    if deleted_messages or deleted_answers:
+        try:
+            await clear_reply_query_snapshot_cache(None)
+        except Exception:
+            pass
+
+    logger.info(
+        "Corpus cleanup SQLite apply [{}] deleted [{}] answer messages, [{}] empty answers, "
+        "and [{}] message-history entries",
+        apply,
+        deleted_messages,
+        deleted_answers,
+        deleted_history,
+    )
+    return CorpusCleanupReport(
+        answer_message_candidates,
+        parent_answer_candidates,
+        message_candidates,
+        deleted_messages,
+        deleted_answers,
+        deleted_history,
+    )
 
 
 async def run_mongo_corpus_contamination_cleanup(

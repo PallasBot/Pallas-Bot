@@ -23,6 +23,32 @@ def test_work_job_store_rejects_an_unknown_database_backend(monkeypatch: pytest.
         build_work_job_store()
 
 
+def test_sqlite_work_job_store_is_available_only_through_internal_backend_injection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pallas.core.platform.work_jobs.runtime import build_work_job_store
+    from pallas.core.platform.work_jobs.sqlite_store import SqliteWorkJobStore
+
+    monkeypatch.setattr("pallas.core.foundation.db.get_db_backend", lambda: "sqlite")
+
+    assert isinstance(build_work_job_store(), SqliteWorkJobStore)
+
+
+def test_sqlite_work_job_store_drops_cross_process_notification_with_warning(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pallas.core.platform.work_jobs.runtime import build_work_job_store
+
+    async def notify() -> None: ...
+
+    monkeypatch.setattr("pallas.core.foundation.db.get_db_backend", lambda: "sqlite")
+
+    with pytest.warns(RuntimeWarning, match="use polling"):
+        store = build_work_job_store(notify_completed=notify)
+
+    assert store._notify_completed is None
+
+
 def test_build_work_job_store_passes_completion_retention_to_pg(monkeypatch: pytest.MonkeyPatch) -> None:
     from pallas.core.platform.work_jobs.runtime import build_work_job_store
 

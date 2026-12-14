@@ -25,6 +25,24 @@ def _password_set(key: str) -> bool:
     return bool(_raw(key, "").strip())
 
 
+def _sqlite_config_view() -> dict[str, Any]:
+    from pallas.core.foundation.db.sqlite_storage import is_sqlite_initialized, sqlite_database_path
+
+    path = sqlite_database_path()
+    exists = path.is_file()
+    try:
+        size_bytes = path.stat().st_size if exists else None
+    except OSError:
+        size_bytes = None
+    return {
+        "path": str(path.resolve()),
+        "exists": exists,
+        "size_bytes": size_bytes,
+        "initialized": is_sqlite_initialized(),
+        "selectable": False,
+    }
+
+
 def build_backend_config_view() -> dict[str, Any]:
     """合并后的后端配置视图；密码不回显明文。"""
     backend = normalize_db_backend_name(_raw("DB_BACKEND") or get_db_backend())
@@ -49,6 +67,7 @@ def build_backend_config_view() -> dict[str, Any]:
             "db": _raw("MONGO_DB", "PallasBot"),
             "auth_source": _raw("MONGO_AUTH_SOURCE", "") or _raw("MONGO_DB", "PallasBot"),
         },
+        "sqlite": _sqlite_config_view(),
         "restart_required_hint": "保存后需重启 Bot，新后端才会生效。",
     }
 
@@ -125,13 +144,19 @@ def save_db_backend_config(payload: dict[str, Any], *, force: bool = False) -> d
 async def probe_db_backend(payload: dict[str, Any]) -> dict[str, Any]:
     """用草稿参数短连探测；不改配置、不入全局池。"""
     backend = normalize_db_backend_name(payload.get("backend"))
-    if backend not in _SUPPORTED:
+    if backend not in _SUPPORTED and backend != "sqlite":
         return {"ok": False, "latency_ms": 0, "detail": f"不支持的数据库后端: {backend}"}
 
     started = time.perf_counter()
     try:
         if backend == "postgresql":
             await _probe_postgres(dict(payload.get("postgres") or {}))
+        elif backend == "sqlite":
+            import asyncio
+
+            from pallas.core.foundation.db.sqlite_storage import sqlite_database_path, validate_sqlite_database_file
+
+            await asyncio.to_thread(validate_sqlite_database_file, sqlite_database_path())
         else:
             await _probe_mongo(dict(payload.get("mongo") or {}))
     except Exception as exc:  # noqa: BLE001
@@ -139,7 +164,8 @@ async def probe_db_backend(payload: dict[str, Any]) -> dict[str, Any]:
         return {"ok": False, "latency_ms": latency_ms, "detail": _sanitize_error(exc)}
 
     latency_ms = int((time.perf_counter() - started) * 1000)
-    return {"ok": True, "latency_ms": latency_ms, "detail": "已连通"}
+    detail = "SQLite 数据库文件结构有效" if backend == "sqlite" else "已连通"
+    return {"ok": True, "latency_ms": latency_ms, "detail": detail}
 
 
 async def _probe_postgres(pg: dict[str, Any]) -> None:

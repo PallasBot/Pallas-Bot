@@ -109,14 +109,46 @@ def build_sticker_label_job_stats(records: list[dict[str, object]], *, recent_li
 
 
 async def fetch_sticker_label_job_stats(*, recent_limit: int = 8, aggregate_limit: int = 500) -> dict[str, object]:
-    from pallas.core.foundation.db.runtime import is_postgresql_backend
+    from pallas.core.foundation.db.runtime import get_db_backend, is_postgresql_backend, require_supported_db_backend
 
-    if is_postgresql_backend():
+    backend = get_db_backend()
+    if backend != "sqlite":
+        require_supported_db_backend(backend)
+    if is_postgresql_backend(backend):
         from sqlalchemy import select
 
         from pallas.core.foundation.db.repository_pg import BackgroundJobRow, get_session
 
         async with get_session(read_only=True) as session:
+            rows = (
+                await session.execute(
+                    select(
+                        BackgroundJobRow.id,
+                        BackgroundJobRow.created_at,
+                        BackgroundJobRow.payload,
+                        BackgroundJobRow.last_error,
+                    )
+                    .where(BackgroundJobRow.kind == STICKER_LABEL_JOB_KIND)
+                    .order_by(BackgroundJobRow.created_at.desc())
+                    .limit(max(1, int(aggregate_limit)))
+                )
+            ).all()
+        records = [
+            {
+                "job_id": str(row.id),
+                "created_at": float(row.created_at or 0),
+                "payload": dict(row.payload or {}),
+                "last_error": row.last_error,
+            }
+            for row in rows
+        ]
+    elif backend == "sqlite":
+        from sqlalchemy import select
+
+        from pallas.core.foundation.db.repository_pg.schema import BackgroundJobRow
+        from pallas.core.foundation.db.sqlite_storage import get_sqlite_session
+
+        async with get_sqlite_session() as session:
             rows = (
                 await session.execute(
                     select(
@@ -240,9 +272,12 @@ async def clear_sticker_label(content_hash: str) -> bool:
 
 async def list_unlabeled_content_hashes(*, limit: int = 64) -> list[str]:
     """从图片缓存中挑选尚无标签、且 blob 可用的 content_hash（按最新优先）。"""
-    from pallas.core.foundation.db.runtime import is_postgresql_backend
+    from pallas.core.foundation.db.runtime import get_db_backend, is_postgresql_backend, require_supported_db_backend
 
-    if is_postgresql_backend():
+    backend = get_db_backend()
+    if backend != "sqlite":
+        require_supported_db_backend(backend)
+    if is_postgresql_backend(backend):
         from sqlalchemy import select
 
         from pallas.core.foundation.db.repository_pg import (
@@ -253,6 +288,29 @@ async def list_unlabeled_content_hashes(*, limit: int = 64) -> list[str]:
         )
 
         async with get_session(read_only=True) as session:
+            rows = (
+                await session.execute(
+                    select(ImageCacheRow.content_hash)
+                    .where(
+                        ImageCacheRow.content_hash.is_not(None),
+                        image_cache_has_blob_clause(),
+                        ~ImageCacheRow.content_hash.in_(
+                            select(StickerLabelRow.content_hash).where(StickerLabelRow.content_hash.is_not(None))
+                        ),
+                    )
+                    .order_by(ImageCacheRow.date.desc(), ImageCacheRow.id.desc())
+                    .limit(max(1, int(limit)))
+                )
+            ).all()
+        return [str(row[0]) for row in rows if row[0]]
+    if backend == "sqlite":
+        from sqlalchemy import select
+
+        from pallas.core.foundation.db.repository_pg import image_cache_has_blob_clause
+        from pallas.core.foundation.db.repository_pg.schema import ImageCacheRow, StickerLabelRow
+        from pallas.core.foundation.db.sqlite_storage import get_sqlite_session
+
+        async with get_sqlite_session() as session:
             rows = (
                 await session.execute(
                     select(ImageCacheRow.content_hash)

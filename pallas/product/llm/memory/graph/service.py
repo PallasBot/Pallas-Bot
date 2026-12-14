@@ -105,9 +105,9 @@ async def materialize_relationship_notes(
 
 
 async def _fallback_list_relationship_notes(bot_id: int, group_id: int | None) -> list[dict[str, Any]]:
-    from pallas.core.foundation.db.runtime import is_mongodb_backend, is_postgresql_backend
+    from pallas.core.foundation.db.runtime import require_supported_db_backend
 
-    if is_mongodb_backend():
+    if require_supported_db_backend() == "mongodb":
         from pallas.core.foundation.db.modules import LlmRelationshipNote
 
         filt: dict[str, Any] = {"bot_id": int(bot_id)}
@@ -127,14 +127,13 @@ async def _fallback_list_relationship_notes(bot_id: int, group_id: int | None) -
             }
             for d in docs
         ]
-    if not is_postgresql_backend():
-        return []
     from sqlalchemy import select
 
-    from pallas.core.foundation.db.repository_pg import LlmRelationshipNoteRow, get_session
+    from pallas.core.foundation.db.repository_pg import LlmRelationshipNoteRow
     from pallas.product.llm.session_models import normalize_group_scope
+    from pallas.product.llm.sql_session import get_llm_sql_session
 
-    async with get_session(read_only=True) as session:
+    async with get_llm_sql_session(read_only=True) as session:
         stmt = select(LlmRelationshipNoteRow).where(LlmRelationshipNoteRow.bot_id == int(bot_id))
         if group_id is not None:
             stmt = stmt.where(LlmRelationshipNoteRow.group_id == normalize_group_scope(group_id))

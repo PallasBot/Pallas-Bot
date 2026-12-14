@@ -4,6 +4,7 @@
 
 ### Added
 
+- 显式配置 `DB_BACKEND=sqlite` 时支持单机 SQLite 持久化与 work aux；分片、WebUI 热切换及控制台在线恢复仍不支持。
 - 社区插件商店支持安装和更新 `src/` 布局的插件；作者工具接入 `pallas plugin community author`，可生成命令声明、自检并追加本地收录索引。
 - 控制台支持创建一次性本地提醒，到期后可查询，不主动发消息。任务按 Bot 和群筛选，取消时须同时提供 Bot、群和用户；旧版控制台需同步更新才能取消。
 - `web.search` 支持可选 Keenable 后端；保留 `WEB_SEARCH_API_URL` + `TAVILY_API_KEY` 兼容配置，按配置顺序回退。

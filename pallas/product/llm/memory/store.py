@@ -9,11 +9,12 @@ from typing import Any
 from nonebot import logger
 from sqlalchemy import delete, func, select
 
-from pallas.core.foundation.db.repository_pg import LlmMemoryEntryRow, get_session
+from pallas.core.foundation.db.repository_pg import LlmMemoryEntryRow
 from pallas.product.llm.config import LlmConfig, get_llm_config
 from pallas.product.llm.memory.policy import classify_memory_candidate, normalize_episode_note
 from pallas.product.llm.session_backend import llm_product_storage_ready
 from pallas.product.llm.session_store import normalize_group_scope
+from pallas.product.llm.sql_session import get_llm_sql_session as get_session
 from pallas.product.persona.prompt_guard import sanitize_prompt_block, sanitize_prompt_literal
 
 
@@ -23,15 +24,21 @@ def is_llm_memory_store_available() -> bool:
 
 
 def _use_mongodb_backend() -> bool:
-    from pallas.core.foundation.db.runtime import is_mongodb_backend
+    from pallas.core.foundation.db.runtime import require_supported_db_backend
 
-    return is_mongodb_backend()
+    return require_supported_db_backend() == "mongodb"
+
+
+def _use_sqlalchemy_backend() -> bool:
+    from pallas.core.foundation.db.runtime import require_supported_db_backend
+
+    return require_supported_db_backend() in {"postgresql", "sqlite"}
 
 
 def _use_postgresql_backend() -> bool:
-    from pallas.core.foundation.db.runtime import is_postgresql_backend
+    from pallas.core.foundation.db.runtime import require_supported_db_backend
 
-    return is_postgresql_backend()
+    return require_supported_db_backend() == "postgresql"
 
 
 def derive_memory_keywords(content: str, *, max_len: int = 120) -> str:
@@ -207,7 +214,7 @@ async def save_memory_entry(
             visibility=visibility,
             cfg=cfg,
         )
-    if not _use_postgresql_backend():
+    if not _use_sqlalchemy_backend():
         return False
     c = cfg or get_llm_config()
     safe_content = sanitize_prompt_block(content, max_len=c.llm_memory_content_max_len)
@@ -420,7 +427,7 @@ async def retrieve_memory_hits(
         from pallas.product.llm.memory.store_mongo import retrieve_memory_hits_mongo
 
         return await retrieve_memory_hits_mongo(bot_id, group_id, query_text, cfg=cfg)
-    if not _use_postgresql_backend():
+    if not _use_sqlalchemy_backend():
         return []
     c = cfg or get_llm_config()
     scope_gid = normalize_group_scope(group_id)
@@ -525,7 +532,7 @@ async def list_memory_entries(
         from pallas.product.llm.memory.store_mongo import list_memory_entries_mongo
 
         return await list_memory_entries_mongo(bot_id, group_id, query=query, limit=limit)
-    if not _use_postgresql_backend():
+    if not _use_sqlalchemy_backend():
         return []
     max_limit = max(1, min(int(limit), 200))
     async with get_session(read_only=True) as session:
@@ -576,7 +583,7 @@ async def delete_memory_entry(entry_id: int, *, bot_id: int | None = None) -> bo
         from pallas.product.llm.memory.store_mongo import delete_memory_entry_mongo
 
         return await delete_memory_entry_mongo(entry_id, bot_id=bot_id)
-    if not _use_postgresql_backend():
+    if not _use_sqlalchemy_backend():
         return False
     async with get_session() as session:
         row = (

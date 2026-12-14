@@ -286,16 +286,29 @@ async def save_sticker_label_observation(
     payload: dict[str, object],
     observation: dict[str, object],
 ) -> None:
-    from pallas.core.foundation.db.runtime import is_postgresql_backend
+    from pallas.core.foundation.db.runtime import get_db_backend, is_postgresql_backend, require_supported_db_backend
 
+    backend = get_db_backend()
+    if backend != "sqlite":
+        require_supported_db_backend(backend)
     value = dict(payload)
     value["observation"] = observation
-    if is_postgresql_backend():
+    if is_postgresql_backend(backend):
         from sqlalchemy import update
 
         from pallas.core.foundation.db.repository_pg import BackgroundJobRow, get_session
 
         async with get_session() as session:
+            await session.execute(update(BackgroundJobRow).where(BackgroundJobRow.id == job_id).values(payload=value))
+            await session.commit()
+        return
+    if backend == "sqlite":
+        from sqlalchemy import update
+
+        from pallas.core.foundation.db.repository_pg.schema import BackgroundJobRow
+        from pallas.core.foundation.db.sqlite_storage import get_sqlite_session
+
+        async with get_sqlite_session() as session:
             await session.execute(update(BackgroundJobRow).where(BackgroundJobRow.id == job_id).values(payload=value))
             await session.commit()
         return

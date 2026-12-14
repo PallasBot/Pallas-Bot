@@ -37,6 +37,8 @@ db = "PallasBot"
 
 从 `config/pallas.example.toml` 复制为 `config/pallas.toml` 再改。
 
+单机部署也可将 `[bootstrap] db_backend` 设为 `sqlite`；这会使用独立的 `data/pallas.sqlite3`，不会迁移已有 PostgreSQL 数据。SQLite 的备份、离线恢复与升级限制见[生产配置说明](/maintainer/reference/config-production)。
+
 ## 三处的职责
 
 | 位置 | 什么时候改 | 典型内容 |

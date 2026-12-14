@@ -41,6 +41,14 @@ _group_self_fetch_tasks: dict[int, asyncio.Task[bool]] = {}
 _group_self_fetch_tasks_lock = asyncio.Lock()
 
 
+def _ensure_ban_gate_backend_supported() -> None:
+    from pallas.core.foundation.db.runtime import get_db_backend, require_supported_db_backend
+
+    backend = get_db_backend()
+    if backend != "sqlite":
+        require_supported_db_backend(backend)
+
+
 async def apply_user_banned_change(user_id: int, banned: bool) -> None:
     """WebUI / 命令写入 user_config.banned 后同步 ACL 行、本进程快照与门禁。"""
     await patch_user_banned(user_id, banned)
@@ -290,6 +298,7 @@ async def query_user_ban_status_for_gate(user_id: int) -> bool:
     查询用户是否全局拉黑。
     数据库超时或异常时返回 False，避免连接堆积或事件链卡死。
     """
+    _ensure_ban_gate_backend_supported()
     fast = is_user_globally_banned_fast(user_id)
     if fast is not None:
         return fast
@@ -360,7 +369,8 @@ async def _await_group_blocked_deduped(group_id: int) -> frozenset[int]:
 
 
 async def query_group_blocked_for_gate(group_id: int, user_id: int) -> bool:
-    """本群拉黑名单；超时/异常 fail-open。"""
+    """本群拉黑名单；超时/异常时返回空集合。"""
+    _ensure_ban_gate_backend_supported()
     fast = is_user_blocked_in_group_fast(group_id, user_id)
     if fast is not None:
         return fast
@@ -430,7 +440,8 @@ async def _await_group_banned_deduped(group_id: int) -> bool:
 
 
 async def query_group_ban_status_for_gate(group_id: int) -> bool:
-    """群是否被全局拉黑；超时/异常 fail-open。"""
+    """群是否被全局拉黑；超时/异常时返回 False。"""
+    _ensure_ban_gate_backend_supported()
     fast = is_group_banned_fast(group_id)
     if fast is not None:
         return fast

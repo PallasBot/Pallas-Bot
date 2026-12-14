@@ -657,6 +657,11 @@ def cmd_stop(opts: ShardOptions) -> int:
 
 
 def cmd_start(opts: ShardOptions) -> int:
+    from pallas.core.platform.shard.startup_guard import sqlite_sharding_error
+
+    if error := sqlite_sharding_error():
+        print(f"  · {error}", file=sys.stderr)
+        return 1
     if opts.workers_only and opts.hub_only:
         print("  --workers-only 与 --hub-only 不能同时使用", file=sys.stderr)
         return 1
@@ -790,6 +795,11 @@ def apply_restart_force_default(opts: ShardOptions) -> None:
 
 
 def cmd_restart(opts: ShardOptions) -> int:
+    from pallas.core.platform.shard.startup_guard import sqlite_sharding_error
+
+    if error := sqlite_sharding_error():
+        print(f"  · {error}", file=sys.stderr)
+        return 1
     apply_restart_force_default(opts)
     if opts.hub_only:
         if require_coord_redis(dry_run=opts.dry_run) != 0:

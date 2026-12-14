@@ -374,7 +374,7 @@ async def test_image_capture_work_handler_times_out_hung_download(monkeypatch: p
 
 
 @pytest.mark.asyncio
-async def test_insert_image_io_uses_detached_model_for_postgresql(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_image_capture_uses_detached_model_for_non_mongo_backend(monkeypatch: pytest.MonkeyPatch) -> None:
     from pallas.core.shared.utils import media_cache as mod
 
     inserted: list[object] = []
@@ -390,7 +390,7 @@ async def test_insert_image_io_uses_detached_model_for_postgresql(monkeypatch: p
         return b"image", 200
 
     monkeypatch.setattr(mod, "image_cache_repo", FakeRepository())
-    monkeypatch.setattr(mod, "is_postgresql_backend", lambda: True, raising=False)
+    monkeypatch.setattr(mod, "is_mongodb_backend", lambda: False)
     monkeypatch.setattr(mod, "_fetch_image_bytes", fake_fetch)
 
     await mod.handle_image_cache_capture({
@@ -400,6 +400,35 @@ async def test_insert_image_io_uses_detached_model_for_postgresql(monkeypatch: p
 
     assert len(inserted) == 1
     assert inserted[0].blob_data == b"image"
+
+
+@pytest.mark.asyncio
+async def test_image_capture_uses_mongo_model_constructor(monkeypatch: pytest.MonkeyPatch) -> None:
+    from pallas.core.shared.utils import media_cache as mod
+
+    constructed: list[dict[str, object]] = []
+
+    class MongoImageCache:
+        def __init__(self, **values: object) -> None:
+            constructed.append(values)
+
+        @classmethod
+        def model_construct(cls, **_values: object) -> MongoImageCache:
+            raise AssertionError("MongoDB must use the model constructor")
+
+    repo = SimpleNamespace(find_by_cq_code=AsyncMock(return_value=None), insert=AsyncMock())
+    monkeypatch.setattr(mod, "ImageCache", MongoImageCache)
+    monkeypatch.setattr(mod, "image_cache_repo", repo)
+    monkeypatch.setattr(mod, "is_mongodb_backend", lambda: True)
+    monkeypatch.setattr(mod, "_fetch_image_bytes", AsyncMock(return_value=(b"image", 200)))
+
+    await mod.handle_image_cache_capture({
+        "cq_code": "[CQ:image,file=mongo.image]",
+        "url": "https://example.com/image.png",
+    })
+
+    assert len(constructed) == 1
+    repo.insert.assert_awaited_once()
 
 
 @pytest.mark.asyncio

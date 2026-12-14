@@ -531,6 +531,7 @@ async def test_save_sticker_vision_delivery_terminal_deletes_mongo_row(monkeypat
 
     monkeypatch.setattr(db_modules.BackgroundJob, "get_pymongo_collection", lambda: collection)
     monkeypatch.setattr("pallas.core.foundation.db.runtime.is_postgresql_backend", lambda: False)
+    monkeypatch.setattr("pallas.core.foundation.db.runtime.is_mongodb_backend", lambda: True)
 
     await sticker_vision.save_sticker_vision_delivery(
         "job-x", {"job_id": "job-x", "delivery": {"bot_id": 1}}, state="failed"
@@ -540,6 +541,18 @@ async def test_save_sticker_vision_delivery_terminal_deletes_mongo_row(monkeypat
     assert await_call.args[0] == {"job_id": "job-x"}
     assert await_call.args[1]["$set"]["payload"]["delivery"]["state"] == "failed"
     collection.delete_one.assert_awaited_once_with({"job_id": "job-x"})
+
+
+@pytest.mark.asyncio
+async def test_sticker_vision_rejects_unknown_backend_before_mongo_fallback(monkeypatch) -> None:
+    from pallas.product.llm import sticker_vision
+
+    monkeypatch.setattr("pallas.core.foundation.db.runtime.is_postgresql_backend", lambda: False)
+    monkeypatch.setattr("pallas.core.foundation.db.runtime.is_mongodb_backend", lambda: False)
+    monkeypatch.setattr("pallas.core.foundation.db.runtime.get_db_backend", lambda: "mysql")
+
+    with pytest.raises(RuntimeError, match="unsupported database backend"):
+        await sticker_vision.fetch_sticker_vision_stats()
 
 
 @pytest.mark.asyncio

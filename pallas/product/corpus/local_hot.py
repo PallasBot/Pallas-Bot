@@ -5,9 +5,9 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import text
+from sqlalchemy import func, select, text
 
-from pallas.core.foundation.db import get_db_backend
+from pallas.core.foundation.db.runtime import require_supported_db_backend
 from pallas.product.corpus.text_util import plain_message_text
 
 
@@ -39,7 +39,17 @@ async def aggregate_local_hot_keywords(
     scope_norm = scope if scope in ("global", "group") else "global"
     limit = max(5, min(int(limit), 80))
     answers_per_keyword = max(1, min(int(answers_per_keyword), 8))
+    from pallas.core.foundation.db.runtime import get_db_backend
+
     backend = get_db_backend()
+    if backend == "sqlite":
+        return await aggregate_local_hot_keywords_sqlite(
+            scope=scope_norm,
+            group_id=group_id,
+            limit=limit,
+            answers_per_keyword=answers_per_keyword,
+        )
+    backend = require_supported_db_backend(backend)
     if backend == "postgresql":
         return await aggregate_local_hot_keywords_pg(
             scope=scope_norm,
@@ -47,14 +57,115 @@ async def aggregate_local_hot_keywords(
             limit=limit,
             answers_per_keyword=answers_per_keyword,
         )
-    if backend == "mongodb":
-        return await aggregate_local_hot_keywords_mongo(
-            scope=scope_norm,
-            group_id=group_id,
-            limit=limit,
-            answers_per_keyword=answers_per_keyword,
+    return await aggregate_local_hot_keywords_mongo(
+        scope=scope_norm,
+        group_id=group_id,
+        limit=limit,
+        answers_per_keyword=answers_per_keyword,
+    )
+
+
+async def aggregate_local_hot_keywords_sqlite(
+    *,
+    scope: str,
+    group_id: int | None,
+    limit: int,
+    answers_per_keyword: int,
+) -> list[dict[str, Any]]:
+    from pallas.core.foundation.db.repository_pg.schema import (
+        ContextAnswerMessageRow,
+        ContextAnswerRow,
+        ContextRow,
+    )
+    from pallas.core.foundation.db.sqlite_storage import get_sqlite_session
+
+    answer_filters = []
+    if scope == "group" and group_id is not None:
+        answer_filters.append(ContextAnswerRow.group_id == int(group_id))
+
+    top_ctx = (
+        select(
+            ContextRow.id.label("context_id"),
+            ContextRow.keywords.label("keywords"),
+            func.sum(ContextAnswerRow.count).label("score"),
         )
-    return []
+        .join(ContextAnswerRow, ContextAnswerRow.context_id == ContextRow.id)
+        .where(*answer_filters)
+        .group_by(ContextRow.id, ContextRow.keywords)
+        .order_by(func.sum(ContextAnswerRow.count).desc(), ContextRow.keywords.asc())
+        .limit(max(limit * 4, limit))
+        .cte("top_ctx")
+    )
+    ranked = (
+        select(
+            top_ctx.c.context_id,
+            top_ctx.c.keywords,
+            top_ctx.c.score,
+            ContextAnswerRow.keywords.label("answer_keywords"),
+            ContextAnswerRow.count.label("count"),
+            ContextAnswerRow.id.label("answer_id"),
+            func
+            .row_number()
+            .over(
+                partition_by=top_ctx.c.context_id,
+                order_by=(ContextAnswerRow.count.desc(), ContextAnswerRow.keywords.asc()),
+            )
+            .label("rn"),
+        )
+        .join(ContextAnswerRow, ContextAnswerRow.context_id == top_ctx.c.context_id)
+        .where(*answer_filters)
+        .cte("ranked")
+    )
+    first_message = (
+        select(ContextAnswerMessageRow.message)
+        .where(ContextAnswerMessageRow.answer_id == ranked.c.answer_id)
+        .order_by(ContextAnswerMessageRow.id.asc())
+        .limit(1)
+        .scalar_subquery()
+    )
+    stmt = (
+        select(
+            ranked.c.context_id,
+            ranked.c.keywords,
+            ranked.c.score,
+            ranked.c.answer_keywords,
+            ranked.c.count,
+            first_message.label("message"),
+        )
+        .where(ranked.c.rn <= answers_per_keyword)
+        .order_by(ranked.c.score.desc(), ranked.c.keywords.asc(), ranked.c.rn.asc())
+    )
+    async with get_sqlite_session() as session:
+        rows = (await session.execute(stmt)).mappings().all()
+
+    by_ctx: dict[int, dict[str, Any]] = {}
+    order: list[int] = []
+    for row in rows:
+        ctx_id = int(row["context_id"])
+        bucket = by_ctx.get(ctx_id)
+        if bucket is None:
+            label = plain_message_text(str(row["keywords"] or ""))
+            if not label:
+                continue
+            bucket = {"keywords": label, "score": int(row["score"] or 0), "answer_rows": []}
+            by_ctx[ctx_id] = bucket
+            order.append(ctx_id)
+        bucket["answer_rows"].append({
+            "answer_keywords": row.get("answer_keywords"),
+            "count": int(row.get("count") or 0),
+            "message": row.get("message"),
+        })
+
+    out: list[dict[str, Any]] = []
+    for ctx_id in order:
+        bucket = by_ctx[ctx_id]
+        answers = build_hot_answers(bucket["answer_rows"])
+        if not answers:
+            continue
+        out.append({"keywords": bucket["keywords"], "score": int(bucket["score"]), "answers": answers})
+        if len(out) >= limit:
+            break
+    return out
 
 
 async def aggregate_local_hot_keywords_pg(

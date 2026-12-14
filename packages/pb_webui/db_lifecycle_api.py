@@ -123,11 +123,18 @@ class LifecycleJobResponse(BaseModel):
 _service: LifecycleService | None = None
 
 
-def get_lifecycle_service() -> LifecycleService:
-    global _service
+def _ensure_lifecycle_supported() -> str:
     from pallas.core.foundation.db.runtime import get_db_backend, normalize_db_backend_name
 
     backend = normalize_db_backend_name(get_db_backend())
+    if backend == "sqlite":
+        raise HTTPException(status_code=501, detail="SQLite 当前不支持数据库生命周期管理")
+    return backend
+
+
+def get_lifecycle_service() -> LifecycleService:
+    global _service
+    backend = _ensure_lifecycle_supported()
     if _service is None or _service.adapter.backend != backend:
         _service = LifecycleService()
     return _service
@@ -141,6 +148,7 @@ def register_db_lifecycle_router(router: APIRouter, *, x: str, plugin_config: Co
 
     @router.get(f"{x}/db/lifecycle/policies", response_model=LifecyclePoliciesResponse)
     async def lifecycle_policies() -> LifecyclePoliciesResponse:
+        _ensure_lifecycle_supported()
         return policies_response(load_lifecycle_policies())
 
     @router.put(f"{x}/db/lifecycle/policies", response_model=LifecyclePoliciesResponse)
@@ -150,6 +158,7 @@ def register_db_lifecycle_router(router: APIRouter, *, x: str, plugin_config: Co
         x_pallas_token: str | None = Header(default=None, alias="X-Pallas-Token"),
     ) -> LifecyclePoliciesResponse:
         check_pallas_write_token(plugin_config, x_pallas_token=x_pallas_token, token=token)
+        _ensure_lifecycle_supported()
         try:
             policies = save_lifecycle_policies({key: value.to_domain() for key, value in body.policies.items()})
         except ValueError as exc:

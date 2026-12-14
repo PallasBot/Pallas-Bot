@@ -17,6 +17,11 @@ from pallas.core.foundation.config.repo_settings import apply_repo_settings_to_e
 
 apply_repo_settings_to_environ()
 
+from pallas.core.platform.shard.startup_guard import sqlite_sharding_error
+
+if error := sqlite_sharding_error():
+    raise RuntimeError(error)
+
 # ruff: noqa: E402
 from pallas.core.platform.worker_config import pin_worker_listen_port
 

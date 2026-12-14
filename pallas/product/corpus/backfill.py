@@ -100,12 +100,30 @@ def consume_backfill_rate_slot() -> bool:
 
 
 async def list_local_contexts_page(*, after_keywords: str, limit: int) -> list[Context]:
-    backend = __import__("pallas.core.foundation.db", fromlist=["get_db_backend"]).get_db_backend()
+    from pallas.core.foundation.db.runtime import get_db_backend, require_supported_db_backend
+
+    backend = get_db_backend()
+    if backend == "sqlite":
+        return await list_local_contexts_page_sqlite(after_keywords=after_keywords, limit=limit)
+    backend = require_supported_db_backend(backend)
     if backend == "postgresql":
         return await list_local_contexts_page_pg(after_keywords=after_keywords, limit=limit)
-    if backend == "mongodb":
-        return await list_local_contexts_page_mongo(after_keywords=after_keywords, limit=limit)
-    return []
+    return await list_local_contexts_page_mongo(after_keywords=after_keywords, limit=limit)
+
+
+async def list_local_contexts_page_sqlite(*, after_keywords: str, limit: int) -> list[Context]:
+    from sqlalchemy import select
+
+    from pallas.core.foundation.db.repository_pg.context_repo import _LOAD_RELATED, row_to_context
+    from pallas.core.foundation.db.repository_pg.schema import ContextRow
+    from pallas.core.foundation.db.sqlite_storage import get_sqlite_session
+
+    stmt = select(ContextRow).options(*_LOAD_RELATED).order_by(ContextRow.keywords.asc()).limit(limit)
+    if after_keywords:
+        stmt = stmt.where(ContextRow.keywords > after_keywords)
+    async with get_sqlite_session() as session:
+        rows = (await session.execute(stmt)).scalars().all()
+    return [row_to_context(row) for row in rows if row is not None]
 
 
 async def list_local_contexts_page_pg(*, after_keywords: str, limit: int) -> list[Context]:

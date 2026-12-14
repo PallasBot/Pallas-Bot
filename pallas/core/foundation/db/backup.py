@@ -9,6 +9,7 @@ import os
 import re
 import secrets
 import shutil
+import sqlite3
 import stat
 import subprocess
 import tempfile
@@ -62,6 +63,7 @@ _IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,62}$")
 _BACKUP_MANIFEST_NAME = "manifest.json"
 _BACKUP_MANIFEST_SCHEMA = "pallas-db-backup/v1"
 _STAGING_MARKER = ".staging-"
+_SQLITE_BACKUP_FILENAME = "pallas.sqlite3"
 
 
 @dataclass
@@ -295,7 +297,7 @@ def _verify_backup_manifest(run_dir: Path) -> bool:
     if not isinstance(manifest, dict) or manifest.get("schema") != _BACKUP_MANIFEST_SCHEMA:
         return False
     if (
-        manifest.get("backend") not in ("postgres", "mongodb")
+        manifest.get("backend") not in ("postgres", "mongodb", "sqlite")
         or manifest.get("backend") != backup_run_backend(run_dir)
         or not isinstance(manifest.get("format"), str)
         or not isinstance(manifest.get("scope"), str)
@@ -517,8 +519,31 @@ def postgres_server_info() -> tuple[int, str]:
 
 
 def backup_info() -> dict[str, Any]:
-    backend = get_db_backend()
-    if backend in ("postgres", "postgresql", "pg"):
+    from pallas.core.foundation.db.runtime import require_supported_db_backend
+
+    configured_backend = get_db_backend()
+    if configured_backend == "sqlite":
+        from pallas.core.foundation.db.sqlite_storage import sqlite_database_path
+
+        return {
+            "backend": "sqlite",
+            "default_output_parent": str(default_backup_parent()),
+            "tool_name": "sqlite3 backup API",
+            "tool_available": True,
+            "restore_tool_name": "SQLite 离线复原",
+            "restore_tool_available": False,
+            "tool_download_label": "",
+            "tool_download_url": "",
+            "tool_install_hint": (
+                "SQLite 备份由 Python 标准库提供。复原须停止 Bot 和 work 辅进程，"
+                "并且只能恢复到空目标；控制台在线复原不可用。"
+            ),
+            "connection": {"path": str(sqlite_database_path())},
+            "mongo_scopes": ["full", "important"],
+            "postgres_formats": ["custom", "plain", "directory"],
+        }
+    backend = require_supported_db_backend(configured_backend)
+    if backend == "postgresql":
         b = "postgres"
         tool = "pg_dump"
         conn = {
@@ -627,11 +652,17 @@ def _run_checked(cmd: list[str], *, env: dict[str, str] | None = None) -> None:
 
 def is_backup_run_dir(path: Path) -> bool:
     name = path.name
-    return name.startswith(("postgres_", "mongodb_"))
+    return name.startswith(("postgres_", "mongodb_", "sqlite_"))
 
 
 def backup_run_backend(path: Path) -> str:
-    return "postgres" if path.name.startswith("postgres_") else "mongodb"
+    if path.name.startswith("postgres_"):
+        return "postgres"
+    if path.name.startswith("mongodb_"):
+        return "mongodb"
+    if path.name.startswith("sqlite_"):
+        return "sqlite"
+    raise ValueError("不是合法的备份目录")
 
 
 def assert_deletable_backup_run(target: Path, parent: Path) -> None:
@@ -1021,6 +1052,63 @@ def run_mongodb_backup(
     )
 
 
+def run_sqlite_backup(
+    *,
+    output_parent: str | None = None,
+    label: str = "",
+    run_dir: Path | None = None,
+) -> BackupResult:
+    from pallas.core.foundation.db.sqlite_storage import sqlite_database_path, validate_sqlite_database_file
+
+    parent = resolve_backup_parent(output_parent)
+    run_dir = _validate_backup_run_dir(parent, "sqlite", run_dir)
+    source = validate_sqlite_database_file(sqlite_database_path())
+    staging, target, owned_staging = _begin_backup_run(parent, "sqlite", label, run_dir)
+    artifact = staging / _SQLITE_BACKUP_FILENAME
+    try:
+        _check_backup_target(staging)
+        source_connection = sqlite3.connect(source, timeout=5)
+        try:
+            destination_connection = sqlite3.connect(artifact, timeout=5)
+            try:
+                source_connection.backup(destination_connection)
+                destination_connection.execute("PRAGMA journal_mode = DELETE")
+                destination_connection.commit()
+            finally:
+                destination_connection.close()
+        finally:
+            source_connection.close()
+        validate_sqlite_database_file(artifact)
+        _write_backup_manifest(
+            staging,
+            backend="sqlite",
+            backup_format="sqlite-online",
+            scope="full",
+            tool_name="sqlite3.Connection.backup",
+            tool_version=sqlite3.sqlite_version,
+            server_version=sqlite3.sqlite_version,
+            validation_method="WAL-aware SQLite online backup, Pallas schema validation, and SHA-256",
+        )
+        _publish_backup(staging, target)
+    except BaseException as exc:
+        if owned_staging:
+            _remove_owned_staging(staging)
+        if isinstance(exc, OSError):
+            raise _friendly_backup_error(exc, target.parent) from exc
+        raise
+
+    return BackupResult(
+        ok=True,
+        backend="sqlite",
+        scope="full",
+        output_dir=str(target),
+        artifacts=[str(target / _SQLITE_BACKUP_FILENAME)],
+        size_bytes=dir_size_bytes(target),
+        message="SQLite 备份完成",
+        command=["sqlite3.Connection.backup"],
+    )
+
+
 def run_database_backup(
     *,
     output_parent: str | None = None,
@@ -1031,8 +1119,13 @@ def run_database_backup(
     mongo_collections: list[str] | None = None,
     run_dir: Path | None = None,
 ) -> BackupResult:
-    backend = get_db_backend()
-    if backend in ("postgres", "postgresql", "pg"):
+    from pallas.core.foundation.db.runtime import require_supported_db_backend
+
+    configured_backend = get_db_backend()
+    if configured_backend == "sqlite":
+        return run_sqlite_backup(output_parent=output_parent, label=label, run_dir=run_dir)
+    backend = require_supported_db_backend(configured_backend)
+    if backend == "postgresql":
         return run_postgres_backup(
             output_parent=output_parent,
             label=label,
@@ -1165,7 +1258,11 @@ def _mongo_backup_files(dump_root: Path) -> list[Path]:
 
 
 def _has_recognized_backup_artifacts(run_dir: Path) -> bool:
-    if backup_run_backend(run_dir) == "postgres":
+    backend = backup_run_backend(run_dir)
+    if backend == "sqlite":
+        artifact = run_dir / _SQLITE_BACKUP_FILENAME
+        return not artifact.is_symlink() and artifact.is_file() and artifact.stat().st_size > 0
+    if backend == "postgres":
         try:
             for artifact in _iter_postgres_restore_artifacts(run_dir):
                 if artifact.is_dir() and (artifact / "toc.dat").is_file():
@@ -1306,6 +1403,92 @@ def run_mongodb_restore(*, run_dir: Path) -> BackupResult:
     )
 
 
+def run_sqlite_restore(*, run_dir: Path) -> BackupResult:
+    from pallas.core.foundation.db.sqlite_storage import (
+        is_sqlite_initialized,
+        sqlite_database_path,
+        sqlite_runtime_file_lock,
+        validate_sqlite_database_file,
+    )
+    from pallas.core.foundation.fs_lock import interprocess_file_lock
+
+    _assert_no_symlinks(run_dir)
+    if not _verify_backup_manifest(run_dir):
+        raise ValueError("SQLite 备份缺少有效的备份清单")
+    if get_db_backend() != "sqlite":
+        raise RuntimeError("SQLite backup restore requires SQLite to be the configured database backend")
+    source = run_dir / _SQLITE_BACKUP_FILENAME
+    validate_sqlite_database_file(source)
+
+    requested_target = sqlite_database_path()
+    if requested_target.is_symlink():
+        raise RuntimeError("refusing to restore through a symlink SQLite database path")
+    target = requested_target.resolve()
+    if is_sqlite_initialized():
+        raise RuntimeError(
+            "refusing to overwrite or restore while an active SQLite instance is running; "
+            "stop all Pallas processes before restoring"
+        )
+    target.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = target.with_name(f".{target.name}.init.lock")
+    with sqlite_runtime_file_lock(target):
+        with interprocess_file_lock(lock_path):
+            if is_sqlite_initialized():
+                raise RuntimeError(
+                    "refusing to overwrite or restore while an active SQLite instance is running; "
+                    "stop all Pallas processes before restoring"
+                )
+            if requested_target.is_symlink() or target.exists():
+                raise RuntimeError("refusing to overwrite an existing SQLite database instance")
+            sidecars = [Path(f"{target}{suffix}") for suffix in ("-wal", "-shm")]
+            if any(sidecar.exists() or sidecar.is_symlink() for sidecar in sidecars):
+                raise RuntimeError("refusing to restore over existing SQLite database sidecars")
+
+            fd, staging_name = tempfile.mkstemp(
+                prefix=f".{target.name}.restore-",
+                suffix=".tmp",
+                dir=target.parent,
+            )
+            staging = Path(staging_name)
+            try:
+                os.close(fd)
+                source_connection = sqlite3.connect(source, timeout=5)
+                try:
+                    target_connection = sqlite3.connect(staging, timeout=5)
+                    try:
+                        source_connection.backup(target_connection)
+                        target_connection.commit()
+                    finally:
+                        target_connection.close()
+                finally:
+                    source_connection.close()
+                validate_sqlite_database_file(staging)
+                try:
+                    os.link(staging, target)
+                except FileExistsError as exc:
+                    raise RuntimeError("refusing to overwrite an existing SQLite database instance") from exc
+                except OSError as exc:
+                    raise RuntimeError(
+                        "unable to atomically publish the restored SQLite database; target was not modified"
+                    ) from exc
+            finally:
+                staging.unlink(missing_ok=True)
+                for suffix in ("-wal", "-shm", "-journal"):
+                    Path(f"{staging}{suffix}").unlink(missing_ok=True)
+
+    artifact = target
+    return BackupResult(
+        ok=True,
+        backend="sqlite",
+        scope="restore",
+        output_dir=str(run_dir.resolve()),
+        artifacts=[str(artifact)],
+        size_bytes=artifact.stat().st_size,
+        message="SQLite 备份已复原",
+        command=["sqlite3.Connection.backup"],
+    )
+
+
 def run_database_restore(
     path: str,
     *,
@@ -1317,6 +1500,8 @@ def run_database_restore(
     backend = backup_run_backend(target)
     if backend == "postgres":
         return run_postgres_restore(run_dir=target)
+    if backend == "sqlite":
+        return run_sqlite_restore(run_dir=target)
     return run_mongodb_restore(run_dir=target)
 
 
@@ -1326,9 +1511,16 @@ def prepare_database_backup_run_dir(
     label: str = "",
 ) -> Path:
     """创建当前任务的隐藏暂存目录；成功备份后再原子发布。"""
-    backend = get_db_backend()
+    from pallas.core.foundation.db.runtime import require_supported_db_backend
+
+    configured_backend = get_db_backend()
+    backend = "sqlite" if configured_backend == "sqlite" else require_supported_db_backend(configured_backend)
     parent = resolve_backup_parent(output_parent)
-    backend_name = "postgres" if backend in ("postgres", "postgresql", "pg") else "mongodb"
+    backend_name = {
+        "postgresql": "postgres",
+        "mongodb": "mongodb",
+        "sqlite": "sqlite",
+    }[backend]
     while True:
         target = _unique_backup_target(parent, backend_name, label)
         if target.exists():

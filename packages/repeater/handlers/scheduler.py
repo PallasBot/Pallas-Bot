@@ -10,7 +10,10 @@ from nonebot.exception import ActionFailed
 from nonebot_plugin_apscheduler import scheduler
 
 from pallas.api.logging import format_plugin_event
-from pallas.core.foundation.db.lifecycle_service import run_lifecycle_dataset_maintenance
+from pallas.core.foundation.db.lifecycle_service import (
+    run_lifecycle_dataset_maintenance,
+    skip_sqlite_lifecycle_maintenance,
+)
 from pallas.core.foundation.logging.bridge import format_business_event
 from pallas.core.platform.ingress.message_load import should_pause_tasks
 from pallas.core.platform.shard import context as shard_ctx
@@ -25,6 +28,8 @@ driver = get_driver()
 
 async def run_image_cache_prune() -> None:
     if not repeater_maintenance_runs_on_worker():
+        return
+    if skip_sqlite_lifecycle_maintenance("image cache pruning"):
         return
     try:
         await run_lifecycle_dataset_maintenance("image_cache")

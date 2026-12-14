@@ -134,7 +134,7 @@ async def build_memory_stats(*, bot_id: int | None = None, group_id: int | None 
     }
     if not available:
         return {**base, "entry_count": 0, "group_count": 0, "source_counts": {}}
-    from pallas.product.llm.memory.store import _use_mongodb_backend, _use_postgresql_backend
+    from pallas.product.llm.memory.store import _use_mongodb_backend, _use_sqlalchemy_backend
 
     if _use_mongodb_backend():
         if bot_id is None:
@@ -151,16 +151,17 @@ async def build_memory_stats(*, bot_id: int | None = None, group_id: int | None 
             "source_counts": source_counts,
             "sampled": True,
         }
-    if not _use_postgresql_backend():
+    if not _use_sqlalchemy_backend():
         return {**base, "entry_count": 0, "group_count": 0, "source_counts": {}}
-    from pallas.core.foundation.db.repository_pg import LlmMemoryEntryRow, get_session
+    from pallas.core.foundation.db.repository_pg import LlmMemoryEntryRow
+    from pallas.product.llm.sql_session import get_llm_sql_session
 
     filters = []
     if bot_id is not None:
         filters.append(LlmMemoryEntryRow.bot_id == int(bot_id))
     if group_id is not None:
         filters.append(LlmMemoryEntryRow.group_id == normalize_group_scope(group_id))
-    async with get_session(read_only=True) as session:
+    async with get_llm_sql_session(read_only=True) as session:
         entry_count = int(
             (await session.execute(select(func.count()).select_from(LlmMemoryEntryRow).where(*filters))).scalar_one()
             or 0
@@ -191,18 +192,19 @@ async def clear_memory_entries(
 ) -> dict[str, Any]:
     if not is_llm_memory_store_available():
         return {"deleted": 0, "dry_run": dry_run, "available": False}
-    from pallas.product.llm.memory.store import _use_mongodb_backend, _use_postgresql_backend
+    from pallas.product.llm.memory.store import _use_mongodb_backend, _use_sqlalchemy_backend
 
     if _use_mongodb_backend():
         from pallas.product.llm.memory.store_mongo import clear_memory_entries_mongo
 
         return await clear_memory_entries_mongo(bot_id=bot_id, group_id=group_id, dry_run=dry_run)
-    if not _use_postgresql_backend():
+    if not _use_sqlalchemy_backend():
         return {"deleted": 0, "dry_run": dry_run, "available": False}
-    from pallas.core.foundation.db.repository_pg import LlmMemoryEntryRow, get_session
+    from pallas.core.foundation.db.repository_pg import LlmMemoryEntryRow
+    from pallas.product.llm.sql_session import get_llm_sql_session
 
     gid = normalize_group_scope(group_id) if group_id is not None else None
-    async with get_session() as session:
+    async with get_llm_sql_session() as session:
         stmt = select(func.count()).select_from(LlmMemoryEntryRow).where(LlmMemoryEntryRow.bot_id == int(bot_id))
         if gid is not None:
             stmt = stmt.where(LlmMemoryEntryRow.group_id == gid)

@@ -37,4 +37,14 @@ def build_work_job_store(
         from .mongo_store import MongoWorkJobStore
 
         return MongoWorkJobStore(completion_retention=completion_retention)
+    if backend == "sqlite":
+        if notify_completed is not None:
+            warnings.warn(
+                "SQLite work jobs use polling; notify_completed is ignored by the SQLite runtime factory",
+                RuntimeWarning,
+                stacklevel=2,
+            )
+        from .sqlite_store import SqliteWorkJobStore
+
+        return SqliteWorkJobStore(completion_retention=completion_retention)
     raise RuntimeError(f"unsupported work job database backend: {backend}")
