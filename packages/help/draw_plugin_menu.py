@@ -19,6 +19,7 @@ from .help_draw_assets import (
 )
 from .help_draw_common import HelpCanvas, new_canvas, truncate_pixels
 from .help_tags import group_rows_by_help_tag, help_tag_label
+from .plugin_detail_data import find_help_keyword_example
 from .plugin_visuals import help_font, load_help_plugin_icon
 
 
@@ -82,7 +83,7 @@ def draw_plugin_menu_image(
         right=right,
         scale=hc.scale,
     )
-    meta = "牛牛帮助 + 序号/插件名 → 功能；开关：牛牛开启/关闭 + 插件名"
+    meta = "牛牛帮助 + 插件名/简写/序号 查插件；功能关键词直达单条；开关：牛牛开启/关闭 + 插件名"
     if show_ignored:
         meta += " · 超管视图"
     cursor_y = draw_page_meta_strip(draw, x1=x1, y=cursor_y, x2=x2, text=meta, scale=hc.scale)
@@ -129,7 +130,23 @@ def draw_plugin_menu_image(
             _draw_plugin_card(hc, card_x, card_y, row)
         cursor_y += panel_h
 
-    footer = "发 牛牛帮助 + 插件名 查看功能 · 任意层级发 牛牛帮助 回总览"
+    keyword_example = find_help_keyword_example(
+        [row.plugin for row in menu_rows],
+        enabled_plugins=[row.plugin for row in menu_rows if row.enabled],
+        show_ignored=show_ignored,
+    )
+    trial_bits: list[str] = []
+    if keyword_example:
+        trial_bits.append(f"牛牛帮助 {keyword_example.plugin_display}")
+        if keyword_example.plugin_keyword:
+            trial_bits.append(f"简写：牛牛帮助 {keyword_example.plugin_keyword}")
+        if keyword_example.function_keyword:
+            trial_bits.append(f"功能：牛牛帮助 {keyword_example.function_keyword}")
+    if trial_bits:
+        footer = "试：" + " · ".join(trial_bits) + " · 任意层级发 牛牛帮助 回总览"
+    else:
+        footer = "发 牛牛帮助 + 插件名/简写 查插件 · 任意层级发 牛牛帮助 回总览"
+    footer = truncate_pixels(draw, footer, help_font(14), (x2 - x1) - u(48))
     draw_page_footer_bar(draw, x1=x1, y2=y2, x2=x2, text=footer, scale=hc.scale)
 
     return hc.finish()

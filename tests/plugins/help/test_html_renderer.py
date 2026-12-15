@@ -117,6 +117,9 @@ def test_html_template_uses_dossier_layout_contract() -> None:
     assert 'class="example-list"' in template
     assert 'class="command-aliases"' in template
     assert "触发" in template
+    assert "{{ try_plugin_keyword_command }}" in template
+    assert "{{ try_function_keyword_command }}" in template
+    assert "发「牛牛帮助 + 插件名 / 简写 / 序号」查插件；发「牛牛帮助 + 功能关键词」可直达单条功能。" in template
     assert 'class="fn-action-row fn-trigger-row"' in template
     assert "权限" in template
     assert 'row.perm != "—"' in template
@@ -247,6 +250,35 @@ def test_build_menu_context_keeps_single_tail_row_full_width(monkeypatch) -> Non
     assert [len(row) for row in context["groups"][0]["layout_rows"]] == [2, 1]
     assert context["eyebrow"] == "PALLAS / HELP / INDEX"
     assert context["viewport_width"] == 1180
+
+
+def test_build_menu_context_shows_full_name_and_keyword_example(monkeypatch) -> None:
+    module = _load_html_renderer()
+    assert module is not None
+
+    plugin = SimpleNamespace(
+        name="roulette",
+        module=SimpleNamespace(__file__=__file__),
+        metadata=SimpleNamespace(
+            name="牛牛轮盘",
+            description="轮盘玩法",
+            extra={"menu_data": [{"func": "参与轮盘", "trigger_condition": "牛牛开枪"}]},
+        ),
+    )
+    monkeypatch.setattr(module, "load_help_plugin_icon", lambda *_args, **_kwargs: Image.new("RGBA", (64, 64)))
+    rows = [HelpMenuRow(1, plugin, "牛牛轮盘", "轮盘玩法", True, "fun")]
+
+    context = module.build_menu_context(
+        rows,
+        show_ignored=False,
+        total_plugin_count=1,
+        total_enabled_count=1,
+    )
+
+    assert context["try_command"] == "牛牛帮助 牛牛轮盘"
+    assert context["try_plugin_keyword_command"] == "牛牛帮助 轮盘"
+    assert context["try_function_keyword_command"] == "牛牛帮助 开枪"
+    assert "功能关键词" in context["footer"]
 
 
 def test_build_plugin_context_contains_functions_and_sections(monkeypatch) -> None:

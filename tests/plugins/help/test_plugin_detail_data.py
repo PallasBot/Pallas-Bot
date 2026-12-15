@@ -5,6 +5,8 @@ from packages.help.plugin_detail_data import (
     build_function_detail_data,
     build_plugin_detail_data,
     command_match_tokens,
+    find_help_keyword_example,
+    function_keyword_candidates,
     normalize_plugin_usage_text,
     search_command_help_targets,
 )
@@ -95,6 +97,72 @@ def test_search_command_help_targets_multiple_candidates() -> None:
 def test_search_command_help_targets_no_match() -> None:
     plugins = [_make_plugin("drink", [{"func": "牛牛喝酒", "trigger_condition": "牛牛喝酒"}])]
     assert search_command_help_targets("不存在的命令", plugins) == []
+
+
+def test_search_command_help_targets_indices_and_exact_only() -> None:
+    plugins = [
+        _make_plugin(
+            "drink",
+            [
+                {"func": "牛牛喝酒", "trigger_condition": "牛牛喝酒 / 牛牛干杯"},
+                {"func": "牛牛醒酒", "trigger_condition": "牛牛醒一醒"},
+            ],
+        )
+    ]
+
+    targets = search_command_help_targets("牛牛干杯", plugins)
+    assert len(targets) == 1
+    assert targets[0].plugin_index == 1
+    assert targets[0].func_index == 1
+    assert search_command_help_targets("喝酒", plugins, exact_only=True) == []
+
+
+def test_function_keyword_candidates_strip_prefix_and_skip_noise() -> None:
+    assert function_keyword_candidates({"func": "参与轮盘", "trigger_condition": "牛牛开枪"}) == [
+        "牛牛开枪",
+        "开枪",
+    ]
+    assert function_keyword_candidates({"func": "拉黑", "trigger_condition": "牛牛拉黑 + QQ 或 @"}) == [
+        "牛牛拉黑",
+        "拉黑",
+    ]
+    assert function_keyword_candidates({"func": "审批", "trigger_condition": "同意好友 <QQ号>"}) == []
+
+
+def test_find_help_keyword_example_prefers_short_unique_function_keyword() -> None:
+    drink = _make_plugin(
+        "drink",
+        [{"func": "牛牛喝酒", "trigger_condition": "牛牛喝酒 / 牛牛干杯"}],
+        display="牛牛喝酒",
+    )
+    roulette = _make_plugin(
+        "roulette",
+        [{"func": "参与轮盘", "trigger_condition": "牛牛开枪"}],
+        display="牛牛轮盘",
+    )
+
+    example = find_help_keyword_example([drink, roulette], enabled_plugins=[drink, roulette])
+
+    assert example is not None
+    assert example.plugin_name == "roulette"
+    assert example.plugin_display == "牛牛轮盘"
+    assert example.plugin_keyword == "轮盘"
+    assert example.function_keyword == "开枪"
+
+
+def test_find_help_keyword_example_skips_function_conflict_but_keeps_plugin_shorthand() -> None:
+    roulette = _make_plugin(
+        "roulette",
+        [{"func": "牛牛轮盘", "trigger_condition": "牛牛轮盘"}],
+        display="牛牛轮盘",
+    )
+
+    example = find_help_keyword_example([roulette], enabled_plugins=[roulette])
+
+    assert example is not None
+    assert example.plugin_display == "牛牛轮盘"
+    assert example.plugin_keyword == "轮盘"
+    assert example.function_keyword == ""
 
 
 def _maa_plugin(name: str, func_names: list[str]) -> SimpleNamespace:

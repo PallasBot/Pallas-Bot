@@ -167,6 +167,7 @@
       font-weight: 700;
       letter-spacing: .1em;
     }
+    .qs-or { color: var(--muted); font-size: 12px; }
     .qs-text { color: var(--muted); font-size: 13px; }
     .dossier-meta {
       display: flex;
@@ -681,7 +682,7 @@
         <div class="hero-copy">
           <div class="eyebrow">{{ eyebrow }}</div>
           <h1 class="hero-title">{{ title_head }} <span class="hl">{{ title_accent }}</span>{% if title_note %}<span class="hl-note">{{ title_note }}</span>{% endif %}</h1>
-          <p class="hero-sub">发送「牛牛帮助 + 插件名」即可查看完整用法。</p>
+          <p class="hero-sub">发「牛牛帮助 + 插件名 / 简写 / 序号」查插件；发「牛牛帮助 + 功能关键词」可直达单条功能。</p>
         </div>
         <div class="hero-aside">
           <div class="stat-big">{{ stats_big }}</div>
@@ -692,7 +693,15 @@
       <div class="quickstart">
         <span class="qs-kicker">TRY / 试试这样发</span>
         <code class="cmd">{{ try_command }}</code>
-        <span class="qs-text">发送「牛牛帮助 + 功能名 / 序号」可查看任意功能详情</span>
+        {% if try_plugin_keyword_command %}
+          <span class="qs-or">插件简写</span>
+          <code class="cmd">{{ try_plugin_keyword_command }}</code>
+        {% endif %}
+        {% if try_function_keyword_command %}
+          <span class="qs-or">功能直达</span>
+          <code class="cmd">{{ try_function_keyword_command }}</code>
+        {% endif %}
+        <span class="qs-text">插件全名、简写或序号查插件；功能关键词直达单条</span>
       </div>
       <div class="document-body groups">
         {% for group in groups %}

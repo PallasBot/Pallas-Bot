@@ -155,11 +155,13 @@ def generate_plugins_markdown(
 
     intro = f"共 **{n}** 个插件。"
     markdown_content += f"{_wrap_paragraphs_for_help_page(intro)}\n\n"
-    markdown_content += "> **导航** ① 本页总览 → ② **牛牛帮助** + 序号或插件名 → ③ 再加功能序号或名称\n\n"
+    markdown_content += "> **导航** ① 本页总览 → ② **牛牛帮助** + 序号/插件名/简写 → ③ 再加功能序号或名称\n\n"
     markdown_content += (
         "> **示例**\n"
         "> **牛牛帮助 1** — 第 1 个插件的功能表\n"
         "> **牛牛帮助 MAA远控** — 按展示名打开\n"
+        "> **牛牛帮助 远控** — 按插件简写打开\n"
+        "> **牛牛帮助 开枪** — 按功能关键词直达详情\n"
         "> **牛牛帮助 1 2** — 第 1 个插件第 2 条详情\n\n"
     )
     markdown_content += (

@@ -23,6 +23,7 @@ from .help_constants import (
 from .help_draw_common import strip_help_markdown
 from .help_tags import group_rows_by_help_tag, help_tag_label
 from .html_theme import get_html_theme, html_theme_revision
+from .plugin_detail_data import find_help_keyword_example
 from .plugin_visuals import load_help_plugin_icon
 
 HTML_TEMPLATE_DIR = Path(__file__).resolve().parent / "templates"
@@ -253,6 +254,12 @@ def build_menu_context(
         (row["display_name"] for group in groups for row in group["rows"] if row["enabled"]),
         None,
     )
+    keyword_example = find_help_keyword_example(
+        [row.plugin for row in menu_rows],
+        enabled_plugins=[row.plugin for row in menu_rows if row.enabled],
+        show_ignored=show_ignored,
+    )
+    example_open = keyword_example.plugin_display if keyword_example else first_open
     context.update({
         "eyebrow": "PALLAS / HELP / INDEX",
         "stats": f"共 {total_plugin_count} 个 · 启用 {total_enabled_count}",
@@ -262,13 +269,22 @@ def build_menu_context(
         "stats_big": str(total_enabled_count),
         "stats_caption": "项功能开放",
         "stats_sub": f"共 {total_plugin_count} 项 · 启用 {total_enabled_count}",
-        "try_command": f"牛牛帮助 {first_open}" if first_open else "牛牛帮助",
-        "meta": "牛牛帮助 + 序号/插件名 → 功能；开关：牛牛开启/关闭 + 插件名",
+        "try_command": f"牛牛帮助 {example_open}" if example_open else "牛牛帮助",
+        "try_plugin_keyword_command": (
+            f"牛牛帮助 {keyword_example.plugin_keyword}" if keyword_example and keyword_example.plugin_keyword else ""
+        ),
+        "try_function_keyword_command": (
+            f"牛牛帮助 {keyword_example.function_keyword}"
+            if keyword_example and keyword_example.function_keyword
+            else ""
+        ),
+        "meta": ("牛牛帮助 + 插件名/简写/序号 查插件；牛牛帮助 + 功能关键词 直达单条；开关：牛牛开启/关闭 + 插件名"),
         "groups": groups,
         "show_ignored": show_ignored,
-        "footer": "发 牛牛帮助 + 插件名 查看功能 · 任意层级发 牛牛帮助 回总览",
+        "footer": ("查插件：牛牛帮助 + 插件名/简写/序号 · 搜功能：牛牛帮助 + 功能关键词 · 任意层级发 牛牛帮助 回总览"),
         "footer_items": [
-            {"label": "详情", "command": "牛牛帮助 + 序号/插件名"},
+            {"label": "查插件", "command": "牛牛帮助 + 插件名/简写/序号"},
+            {"label": "搜功能", "command": "牛牛帮助 + 功能关键词"},
             {"label": "启停", "command": "牛牛开启/关闭 + 插件名"},
             {"label": "总览", "command": "牛牛帮助"},
         ],

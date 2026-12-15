@@ -63,6 +63,13 @@ def iter_plugin_lookup_tokens(plugin: Any) -> list[str]:
     return out
 
 
+def plugin_match_is_exact(plugin: Any, raw_key: str) -> bool:
+    key_norm = normalize_help_key(raw_key)
+    if not key_norm:
+        return False
+    return any(normalize_help_key(token) == key_norm for token in iter_plugin_lookup_tokens(plugin))
+
+
 def plugin_match_score(plugin: Any, raw_key: str) -> int:
     key_norm = normalize_help_key(raw_key)
     if not key_norm:

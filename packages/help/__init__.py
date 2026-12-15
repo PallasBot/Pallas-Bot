@@ -27,7 +27,8 @@ __plugin_meta__ = PluginMetadata(
     description="查看功能说明，并管理本群常用插件开关。",
     usage=join_usage(
         usage_line("牛牛帮助", "插件总览与开关状态"),
-        usage_line("牛牛帮助 〈插件名或序号〉", "单插件功能表"),
+        usage_line("牛牛帮助 〈插件名/简写或序号〉", "单插件功能表"),
+        usage_line("牛牛帮助 〈功能关键词〉", "直达单条功能详情"),
         usage_line("牛牛帮助 〈插件〉 〈功能序号或名称〉", "单条功能详情"),
         usage_line("牛牛开启 / 牛牛关闭 〈插件名或序号〉", "本群开关某插件"),
         usage_line("牛牛开启全部功能 / 牛牛关闭全部功能", "本群批量开关"),
@@ -115,20 +116,22 @@ __plugin_meta__ = PluginMetadata(
                 "group": "帮助查看",
                 "trigger_method": "on_cmd",
                 "trigger_scene": SCENE_BOTH,
-                "trigger_condition": "牛牛帮助 〈插件名或序号〉",
+                "trigger_condition": "牛牛帮助 〈插件名/简写或序号〉",
                 "command_permission": "help.help",
                 "brief_des": "查看单个功能页",
-                "detail_des": "打开某个功能的用法列表，再继续看具体条目。",
+                "detail_des": "打开某个插件的功能列表，再继续看具体条目；插件名或简写关键词都能搜。",
             },
             {
                 "func": "功能详情",
                 "group": "帮助查看",
                 "trigger_method": "on_cmd",
                 "trigger_scene": SCENE_BOTH,
-                "trigger_condition": "牛牛帮助 〈插件〉 〈功能序号或名称〉 或 牛牛帮助 〈命令〉",
+                "trigger_condition": "牛牛帮助 〈插件〉 〈功能序号或名称〉 或 牛牛帮助 〈功能关键词〉",
                 "command_permission": "help.help",
                 "brief_des": "查看单条说明",
-                "detail_des": "查看某一条功能该怎么用、在哪用、谁能用；也可直接发命令如「牛牛帮助 牛牛喝酒」。",
+                "detail_des": (
+                    "查看某一条功能该怎么用、在哪用、谁能用；也可直接发功能关键词直达单条，如「牛牛帮助 开枪」。"
+                ),
             },
             {
                 "func": "插件开关",
@@ -165,10 +168,11 @@ __plugin_meta__ = PluginMetadata(
                         "title": "查看功能总览",
                         "content": (
                             "发送「牛牛帮助」可查看本群可用功能总览；"
-                            "「牛牛帮助 插件名或序号」查看单个插件；"
+                            "「牛牛帮助 插件名/简写或序号」打开插件功能表；"
+                            "「牛牛帮助 功能关键词」直达单条功能详情；"
                             "「牛牛帮助 插件 功能序号或名称」查看单条详情。"
                         ),
-                        "keywords": "帮助,功能,怎么用,牛牛帮助,总览,说明",
+                        "keywords": "帮助,功能,关键词,怎么用,牛牛帮助,总览,说明",
                     },
                     {
                         "title": "本群开关插件",

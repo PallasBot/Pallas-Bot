@@ -447,7 +447,7 @@ def menu_image_cache_key(
         f"{row.index}:{row.display_name}:{int(row.enabled)}:{getattr(row, 'help_tag', '')}" for row in menu_rows
     ]
     parts = [
-        f"menu_v5|renderer={help_renderer_mode()}|ignored={int(show_ignored)}|total={total_plugin_count}",
+        f"menu_v6|renderer={help_renderer_mode()}|ignored={int(show_ignored)}|total={total_plugin_count}",
         f"suffix={_help_image_cache_suffix()}",
         *row_parts,
     ]
