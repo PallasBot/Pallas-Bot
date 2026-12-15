@@ -54,7 +54,7 @@ extra_plugin_dirs = ["local/plugins"]
 
 通过[社区插件收录申请表](https://github.com/PallasBot/community-plugin-index/issues/new?template=community-plugin-intake.yml)提交信息。Issue 自动预检只检查表单格式，不下载或运行插件；维护者人工审核后，若索引仓已启用收录工作流，则手动触发并审批工作流以生成索引草稿 PR，再由维护者复核并合并。工作流未启用或不可用时可按索引仓要求手工提 PR。索引只存元数据，不托管源码；未收录仍可用 **从 Git 安装** 或手工目录。
 
-官方索引仓启用版本快照后，已收录插件的版本可自动发现；索引工作流动态发现符合条件的 annotated tag（签名可选），并静态核对版本元数据。Bot 读取 schema v2 快照，仅用其版本更新商店展示值，不验证已安装代码。快照不可用时沿用有效缓存，否则展示索引条目的 `version`。仍可按[作者指南](community-plugin-author.md#步骤-6发版后同步索引)手工更新回退版本。
+官方索引仓启用版本快照后，已收录插件的版本可自动发现；索引工作流动态发现符合条件的 annotated tag（签名可选），并静态核对版本元数据。Bot 读取 schema v2 快照，仅用其版本更新商店展示值，不验证已安装代码。快照不可用时沿用有效缓存；损坏的本地缓存视为未命中，并允许后台刷新，不影响展示索引条目的 `version`。仍可按[作者指南](community-plugin-author.md#步骤-6发版后同步索引)手工更新回退版本。
 
 ## 成功信号
 

@@ -294,3 +294,34 @@ async def test_expired_release_cache_is_refreshed_in_background(tmp_path, monkey
     await releases._refresh_task
 
     assert releases.load_cached_latest_releases() == new
+
+
+@pytest.mark.asyncio
+async def test_corrupt_utf8_snapshot_does_not_break_store_and_is_rebuilt(monkeypatch, tmp_path) -> None:
+    from pallas.console.webui import community_plugin_registry as registry
+
+    cache = tmp_path / "latest-releases.json"
+    cache.write_bytes(b"\xff")
+    fallback = {"plugin_id": "demo", "version": "1.0.0", "repository_url": "https://github.com/acme/demo"}
+
+    async def fake_index(**_kwargs):
+        return {"plugins": [fallback]}
+
+    async def fetch_latest_releases():
+        return {"demo": _release()}
+
+    monkeypatch.setattr(releases, "_cache_path", lambda: cache)
+    monkeypatch.setattr(releases, "_refresh_task", None)
+    monkeypatch.setattr(releases, "fetch_latest_releases", fetch_latest_releases)
+    monkeypatch.setattr(registry, "load_community_plugin_index_safe", fake_index)
+    monkeypatch.setattr(registry, "is_official_community_index", lambda _index: True)
+    monkeypatch.setattr(registry, "build_community_plugin_row", lambda entry, **_kwargs: entry)
+
+    store = await registry.build_community_plugin_store()
+    assert store["plugins"][0]["version"] == "1.0.0"
+
+    assert releases._refresh_task is not None
+    await releases._refresh_task
+    assert releases.load_cached_latest_releases()["demo"]["version"] == "1.2.3"
+    store = await registry.build_community_plugin_store()
+    assert store["plugins"][0]["version"] == "1.2.3"
