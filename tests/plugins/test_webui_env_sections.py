@@ -336,12 +336,13 @@ def test_ingress_gate_threshold_reports_applied_after_runtime_readback(isolated_
     assert payload["application"]["runtime_status"] == "applied"
 
 
-def test_ingress_gate_threshold_is_unknown_when_sharded_workers_exist(isolated_webui_settings, monkeypatch):
+def test_ingress_gate_threshold_reports_unknown_when_runtime_readback_differs(isolated_webui_settings, monkeypatch):
     from pallas.console.webui import apply_webui_env_section_patch
 
-    monkeypatch.setattr("pallas.core.platform.shard.context.sharding_active", lambda: True)
+    monkeypatch.setattr("pallas.core.platform.ingress.fast_path.gate_queue_warn_ms", lambda: 1700)
     payload = apply_webui_env_section_patch("ingress_dispatch", {"gate_queue_warn_ms": 1750})
 
+    assert payload["application"]["saved"] is True
     assert payload["application"]["runtime_status"] == "unknown"
 
 
