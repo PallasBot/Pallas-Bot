@@ -1187,7 +1187,13 @@ async def prepare_and_submit_llm_chat_turn(
         recent_bot_reply_count = len(recent_reply_texts)
         if not recent_bot_reply_count:
             recent_bot_reply_count = sum(1 for turn in recent_turns if str(getattr(turn, "role", "")) == "assistant")
-        tool_meta = assemble_tool_bundle(task="llm_chat", user_text=focus_text)
+        tool_meta = assemble_tool_bundle(
+            task="llm_chat",
+            user_text=focus_text,
+            bot_id=int(bot.self_id),
+            group_id=group_id,
+            user_id=user_id,
+        )
         required_tool_intent = (
             bool(tool_meta.get("tools_enabled"))
             and bool(tool_meta.get("tool_schemas"))

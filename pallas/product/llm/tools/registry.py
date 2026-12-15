@@ -322,8 +322,11 @@ def tool_catalog_for_chat(
         "missing_required_params": {},
     }
     soft_hits = None
+    activated_specs: list[LlmToolSpec] = []
     if cfg.llm_tools_selective:
         ensure_tools_loaded()
+        if activated_names:
+            activated_specs = [spec for spec in iter_eligible_tool_specs() if spec.name in activated_names]
         inferred = infer_tool_domains(user_text)
         if inferred:
             domains = inferred
@@ -345,16 +348,22 @@ def tool_catalog_for_chat(
                 soft_fields = soft_recall_snapshot_fields(soft_hits)
             elif inventory:
                 selection_source = "inventory"
+            elif activated_specs:
+                selection_source = "activated"
             else:
                 return None
         elif inventory:
             selection_source = "inventory"
+        elif activated_specs:
+            selection_source = "activated"
         else:
             return None
-    if soft_hits is not None:
+    if soft_hits:
         specs_list = [hit.spec for hit in soft_hits]
     elif selection_source == "inventory":
         specs_list = []
+    elif selection_source == "activated":
+        specs_list = activated_specs
     else:
         specs_list = list(
             filter_specs_for_chat_visibility(
@@ -627,7 +636,7 @@ def tool_metadata_for_chat(
         record_bot_llm_task(normalized or "llm_chat", "soft_recall_hit")
     elif source.startswith("selective"):
         record_bot_llm_task(normalized or "llm_chat", "selective_hit")
-    elif catalog.selection.selective_enabled and source not in {"inventory", "all"}:
+    elif catalog.selection.selective_enabled and source not in {"inventory", "all", "activated"}:
         record_bot_llm_task(normalized or "llm_chat", "selective_hit")
     schemas = openai_schemas_from_catalog(catalog)
     payload: dict[str, Any] = {
@@ -658,11 +667,12 @@ def tool_metadata_for_chat(
         }
         prefer_web = "web" in domains or bool(tool_names.intersection({"web.search", "web.fetch"}))
         prefer_social = "social" in domains
-        if catalog.selection.selective_enabled and prefer_plugin:
+        force_selective = catalog.selection.selective_enabled and source != "activated"
+        if force_selective and prefer_plugin:
             payload["tool_choice_prefer"] = "required"
-        elif catalog.selection.selective_enabled and prefer_web:
+        elif force_selective and prefer_web:
             payload["tool_choice_prefer"] = "required"
-        elif catalog.selection.selective_enabled and prefer_social:
+        elif force_selective and prefer_social:
             # 群内社交：避免 LLM 凭直觉答「没有主人/没这个人」而不调工具
             payload["tool_choice_prefer"] = "required"
         elif source.startswith("soft_recall") and prefer_plugin:
