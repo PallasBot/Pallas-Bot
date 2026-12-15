@@ -10,6 +10,7 @@
 - 控制台支持创建一次性本地提醒，到期后可查询，不主动发消息。任务按 Bot 和群筛选，取消时须同时提供 Bot、群和用户；旧版控制台需同步更新才能取消。
 - `web.search` 支持独立 DeepSeek Search API 后端，使用专用 `DEEPSEEK_SEARCH_API_KEY`；超长查询跳过该后端并保留原文回退。
 - `web.search` 支持可选 Keenable 后端；保留 `WEB_SEARCH_API_URL` + `TAVILY_API_KEY` 兼容配置，按配置顺序回退。
+- 牛牛决斗六星干员表补充 11 名新干员及头像，可用于干员乱入与 QTE。
 
 ### Fixed
 
