@@ -1,4 +1,5 @@
 from __future__ import annotations
+import asyncio
 
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -425,3 +426,68 @@ async def test_send_group_image_url_rejects_non_http_and_sends_image_segment() -
     call = bot.call_api.await_args
     assert call.kwargs["group_id"] == 2
     assert call.kwargs["message"][0].type == "image"
+
+
+@pytest.mark.asyncio
+async def test_image_delivery_distinguishes_in_flight_failure_and_cancellation(monkeypatch: pytest.MonkeyPatch) -> None:
+    from pallas.product.llm.tools import result_recall
+    from pallas.product.llm.tools.context import ToolInvokeContext
+    from pallas.product.llm.tools.result_store import store_tool_result
+
+    context = ToolInvokeContext(bot_id=1, group_id=2, user_id=3)
+    record = store_tool_result(1, 2, 3, "demo.image_scan", {"image_url": "https://synthetic.invalid/scan.png"})
+    assert record is not None
+    args = {"result_id": record.result_id}
+    started, finish = asyncio.Event(), asyncio.Event()
+
+    async def send(*_args, **_kwargs):
+        started.set()
+        await finish.wait()
+        return False
+
+    sender = AsyncMock(side_effect=send)
+    monkeypatch.setattr("pallas.core.platform.ai_callback.delivery.send_group_image_url", sender)
+    monkeypatch.setattr(result_recall, "get_bot", lambda _bot_id: object())
+
+    initial = asyncio.create_task(result_recall.handle_send_result_image(args, context))
+    await started.wait()
+    concurrent = await result_recall.handle_send_result_image(args, context)
+    assert concurrent["ok"] is False
+    assert concurrent["error"] == "image_delivery_in_progress"
+    assert sender.await_count == 1
+    finish.set()
+    assert (await initial)["error"] == "image_delivery_failed"
+
+    started.clear()
+    finish.clear()
+    retry = asyncio.create_task(result_recall.handle_send_result_image(args, context))
+    await started.wait()
+    assert sender.await_count == 2
+    retry.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await retry
+    unknown = await result_recall.handle_send_result_image(args, context)
+    assert unknown["ok"] is False
+    assert unknown["error"] == "image_delivery_uncertain"
+    assert sender.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_image_delivery_reports_network_error_as_uncertain(monkeypatch: pytest.MonkeyPatch) -> None:
+    from nonebot.adapters.onebot.v11.exception import NetworkError
+
+    from pallas.product.llm.tools import result_recall
+    from pallas.product.llm.tools.context import ToolInvokeContext
+    from pallas.product.llm.tools.result_store import store_tool_result
+
+    context = ToolInvokeContext(bot_id=1, group_id=2, user_id=3)
+    record = store_tool_result(1, 2, 3, "demo.image_scan", {"image_url": "https://synthetic.invalid/scan.png"})
+    assert record is not None
+    bot = SimpleNamespace(self_id="1", call_api=AsyncMock(side_effect=NetworkError("disconnected")))
+    monkeypatch.setattr(result_recall, "get_bot", lambda _bot_id: bot)
+    args = {"result_id": record.result_id}
+    for _ in range(2):
+        outcome = await result_recall.handle_send_result_image(args, context)
+        assert outcome["ok"] is False
+        assert outcome["error"] == "image_delivery_uncertain"
+    bot.call_api.assert_awaited_once()
