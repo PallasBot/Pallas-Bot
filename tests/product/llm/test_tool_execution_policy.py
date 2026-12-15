@@ -146,3 +146,46 @@ async def test_background_recovery_rejects_non_idempotent_side_effects(monkeypat
     event = drain_background_tool_events(context)[0]
     assert event["status"] == "failed"
     assert event["error"] == "background_recovery_not_idempotent"
+
+
+@pytest.mark.asyncio
+async def test_background_tool_idempotency_prevents_duplicate_schedule(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("PALLAS_DATA_DIR", str(tmp_path))
+    clear_background_tool_state()
+    monkeypatch.setattr(registry, "ensure_tools_loaded", lambda: None)
+    registry.clear_tool_registry()
+    calls: list[str] = []
+
+    async def handler(args, _context):
+        calls.append(str(args["job_id"]))
+        return {"ok": True, "result": {"summary": "done"}}
+
+    registry.register_tool(
+        registry.LlmToolSpec(
+            name="demo.background",
+            description="background demo",
+            parameters={"type": "object", "properties": {"job_id": {"type": "string"}}},
+            domains=frozenset({"demo"}),
+            handler=handler,
+            background_ok=True,
+            idempotency_key="job_id",
+        )
+    )
+    context = ToolInvokeContext(bot_id=1, group_id=2, user_id=3)
+
+    from pallas.product.llm.tools import background as background_mod
+
+    first = await registry.execute_tool_async("demo.background", {"job_id": "same"}, context=context, background=True)
+    for running in list(background_mod._running):
+        await running
+    second = await registry.execute_tool_async("demo.background", {"job_id": "same"}, context=context, background=True)
+    assert second["ok"] is True
+    assert second["result"]["task_id"] == first["result"]["task_id"]
+    assert second["result"]["status"] == "completed"
+    assert calls == ["same"]
+
+    other = await registry.execute_tool_async("demo.background", {"job_id": "other"}, context=context, background=True)
+    for running in list(background_mod._running):
+        await running
+    assert other["result"]["task_id"] != first["result"]["task_id"]
+    assert calls == ["same", "other"]

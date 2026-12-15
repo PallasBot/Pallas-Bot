@@ -134,6 +134,8 @@ async def run_ai_callback(
     history_summary: str | None = None,
     history_keep_messages: int | None = None,
 ) -> dict[str, str]:
+    if status not in {"success", "failed"}:
+        raise HTTPException(status_code=400, detail="invalid_status")
     if song_id is not None:
         # 受保护绑定在 claim 之前非破坏校验：错 song_id 不得消费任务
         pending = await _peek_callback_task(task_id)

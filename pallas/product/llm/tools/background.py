@@ -70,6 +70,8 @@ def _schedule_background_tool_task(task: dict[str, Any], *, recovery: bool = Fal
     tool_name = str(task.get("tool_name") or "")
     if not task_id or task_id in _scheduled_task_ids:
         return False
+    if str(task.get("status") or "") not in {"pending", "running"}:
+        return False
     if not _background_tool_is_allowed(tool_name):
         fail_background_tool_task(task_id, error="background_not_supported")
         return False
@@ -121,6 +123,7 @@ def start_background_tool(
     arguments: dict[str, Any],
     context: ToolInvokeContext,
     max_execution_ms: int,
+    idempotency_key: str = "",
 ) -> dict[str, Any]:
     """Persist an allowlisted task before scheduling it; never sends a direct reply."""
     task = create_background_tool_task(
@@ -128,9 +131,13 @@ def start_background_tool(
         arguments=arguments,
         context=context,
         max_execution_ms=max_execution_ms,
+        idempotency_key=idempotency_key,
     )
     _schedule_background_tool_task(task)
-    return {"task_id": task["task_id"], "status": "running", "tool": task["tool_name"]}
+    status = str(task.get("status") or "pending")
+    if status in {"pending", "running"}:
+        status = "running"
+    return {"task_id": task["task_id"], "status": status, "tool": task["tool_name"]}
 
 
 async def resume_background_tool_tasks() -> int:

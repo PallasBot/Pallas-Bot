@@ -529,6 +529,7 @@ async def execute_tool_async(
             return normalize_tool_result({"ok": False, "error": "tool_not_eligible"}, spec=spec)
         if spec.approval_required and (context is None or not context.is_tool_approved(spec.name)):
             return normalize_tool_result({"ok": False, "error": "approval_required"}, spec=spec)
+        dedupe_key = str(args.get(spec.idempotency_key) or "").strip() if spec.idempotency_key else ""
         if background:
             if not spec.background_ok:
                 return normalize_tool_result({"ok": False, "error": "background_not_supported"}, spec=spec)
@@ -541,9 +542,9 @@ async def execute_tool_async(
                 context=context,
                 arguments=dict(args),
                 max_execution_ms=spec.max_execution_ms,
+                idempotency_key=dedupe_key,
             )
             return normalize_tool_result({"ok": True, "result": queued}, spec=spec)
-        dedupe_key = str(args.get(spec.idempotency_key) or "").strip() if spec.idempotency_key else ""
         cache_key = (
             spec.name,
             context.bot_id if context is not None else None,
