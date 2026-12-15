@@ -476,12 +476,15 @@ async def complete_with_tool_loop(
 
         mention_tokens_enabled = any(from_provider_tool_name(str(name)).startswith("social.") for name in schema_names)
         pending_payload = None
+        stored_summaries: list[dict[str, Any]] = []
         if context is not None:
             from pallas.product.llm.tools.pending_args import pending_tool_draft, pending_tool_payload
+            from pallas.product.llm.tools.result_store import stored_tool_result_summaries
 
             pending_payload = pending_tool_payload(
                 pending_tool_draft(context.bot_id, context.group_id, context.user_id)
             )
+            stored_summaries = stored_tool_result_summaries(context.bot_id, context.group_id, context.user_id)
         working[0] = {
             **working[0],
             "content": ChatPromptAssembler.with_tool_context(
@@ -492,6 +495,7 @@ async def complete_with_tool_loop(
                     missing_required_params=dict(meta.get("missing_required_params") or {}),
                     mention_tokens_enabled=mention_tokens_enabled,
                     pending_tool_call=pending_payload,
+                    stored_tool_results=stored_summaries,
                 ),
             ),
         }
@@ -915,7 +919,13 @@ async def complete_with_tool_loop(
                                 source_text=user_text,
                                 last_error=summary["error"] or "tool_call_failed",
                             )
-            working.append(tool_result_message(call_id, resolved_name, tool_result))
+            context_result: Any = tool_result
+            stored_record = None
+            if context is not None:
+                from pallas.product.llm.tools.result_store import prepare_tool_result_context
+
+                context_result, stored_record = prepare_tool_result_context(context, resolved_name, result_dict)
+            working.append(tool_result_message(call_id, resolved_name, context_result))
             activated = _activate_names_from_tool_result(resolved_name, result_dict)
             if resolved_name == "tools.find":
                 record_bot_llm_task(task, "tools_find_call")
@@ -933,6 +943,22 @@ async def complete_with_tool_loop(
                 for name in activated:
                     if name not in agent_trace["activated_tools"]:
                         agent_trace["activated_tools"].append(name)
+            if stored_record is not None:
+                from pallas.product.llm.tools.result_store import (
+                    TOOLS_READ_RESULT_NAME,
+                    TOOLS_SEND_RESULT_IMAGE_NAME,
+                )
+
+                recall_tool_names = [TOOLS_READ_RESULT_NAME]
+                if stored_record.image_refs:
+                    recall_tool_names.append(TOOLS_SEND_RESULT_IMAGE_NAME)
+                tool_schemas = _merge_activated_tool_schemas(tool_schemas, recall_tool_names)
+                schema_names = tool_names_from_schemas(tool_schemas)
+                agent_trace["tool_schema_count"] = len(tool_schemas)
+                agent_trace["tool_names"] = schema_names
+                stored_ids = agent_trace.setdefault("stored_result_ids", [])
+                if stored_record.result_id not in stored_ids:
+                    stored_ids.append(stored_record.result_id)
         agent_trace["rounds"].append(round_trace)
         if budget_stop:
             return finish_without_llm(reason=budget_stop_reason)

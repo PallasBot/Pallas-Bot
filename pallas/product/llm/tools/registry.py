@@ -300,6 +300,7 @@ def tool_catalog_for_chat(
     task: str | None = None,
     user_text: str = "",
     activated_names: frozenset[str] | None = None,
+    force_tool_names: frozenset[str] = frozenset(),
 ) -> ToolCatalogSnapshot | None:
     from pallas.product.llm.tools.inventory import is_inventory_intent, is_query_tool, merge_inventory_overlay_specs
 
@@ -323,6 +324,10 @@ def tool_catalog_for_chat(
     }
     soft_hits = None
     activated_specs: list[LlmToolSpec] = []
+    forced_specs: list[LlmToolSpec] = []
+    if force_tool_names:
+        ensure_tools_loaded()
+        forced_specs = [spec for spec in iter_eligible_tool_specs() if spec.name in force_tool_names]
     if cfg.llm_tools_selective:
         ensure_tools_loaded()
         if activated_names:
@@ -348,13 +353,13 @@ def tool_catalog_for_chat(
                 soft_fields = soft_recall_snapshot_fields(soft_hits)
             elif inventory:
                 selection_source = "inventory"
-            elif activated_specs:
+            elif activated_specs or forced_specs:
                 selection_source = "activated"
             else:
                 return None
         elif inventory:
             selection_source = "inventory"
-        elif activated_specs:
+        elif activated_specs or forced_specs:
             selection_source = "activated"
         else:
             return None
@@ -418,7 +423,7 @@ def tool_catalog_for_chat(
                 specs_list = [hit.spec for hit in semantic_hits]
                 soft_fields.update(semantic_recall_snapshot_fields(semantic_hits))
                 selection_source = f"{selection_source}+semantic"
-    if not specs_list:
+    if not specs_list and not forced_specs:
         return None
     from pallas.product.llm.tools.soft_recall import missing_required_params_for_text
 
@@ -453,6 +458,11 @@ def tool_catalog_for_chat(
             **missing_required,
         }
         soft_fields["ask_before_call"] = True
+    existing_names = {spec.name for spec in specs_list}
+    for spec in forced_specs:
+        if spec.name not in existing_names:
+            specs_list.append(spec)
+            existing_names.add(spec.name)
     entries = [catalog_entry_for_spec(spec) for spec in specs_list]
     return ToolCatalogSnapshot(
         tools=entries,
@@ -614,16 +624,24 @@ def tool_metadata_for_chat(
     activated_names = frozenset()
     pending_payload = None
     pending_names = frozenset()
+    recall_names = frozenset()
     if bot_id is not None and user_id is not None:
         from pallas.product.llm.tools.activation_cache import activated_tool_names
         from pallas.product.llm.tools.pending_args import pending_tool_draft, pending_tool_payload
+        from pallas.product.llm.tools.result_store import result_recall_tool_names
 
         activated_names = frozenset(activated_tool_names(bot_id, group_id, user_id))
         pending_payload = pending_tool_payload(pending_tool_draft(bot_id, group_id, user_id))
         if pending_payload is not None:
             pending_names = frozenset({str(pending_payload["tool"])})
+        recall_names = result_recall_tool_names(bot_id, group_id, user_id)
     available_names = activated_names | pending_names
-    catalog = tool_catalog_for_chat(task=task, user_text=user_text, activated_names=available_names)
+    catalog = tool_catalog_for_chat(
+        task=task,
+        user_text=user_text,
+        activated_names=available_names,
+        force_tool_names=recall_names,
+    )
     if catalog is None:
         # selective 开启且非 no-tool task：空目录 = 口语未命中硬域与软召回
         if (
@@ -659,6 +677,7 @@ def tool_metadata_for_chat(
         "semantic_recall_candidates": list(catalog.selection.semantic_recall_candidates or []),
         "activated_tools": sorted(activated_names),
         "pending_tool_call": pending_payload,
+        "result_recall_tools": sorted(recall_names),
         "inventory_intent": bool(catalog.selection.inventory_intent),
     }
     # 选择性命中 / 软召回材料齐全 / 盘点：首轮要求必须调工具，避免只口头答应。
