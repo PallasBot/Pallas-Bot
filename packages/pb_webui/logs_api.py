@@ -9,9 +9,6 @@ from fastapi import APIRouter, Header, Query
 from fastapi.responses import StreamingResponse
 
 from .console_read_cache import cached_read
-from .extended_common import (
-    shard_hub_console,
-)
 
 if TYPE_CHECKING:
     from .config import Config
@@ -62,19 +59,13 @@ def register_logs_router(
         n_cap = n
 
         async def _load() -> dict[str, Any]:
-            sharded_logs = False
-            log_sources: list[str] = []
+            log_sources = ["hub"]
             try:
                 from pallas.console.web import list_aux_log_sources
+                from pallas.core.platform.shard.logs.view import list_shard_log_sources
 
                 aux_sources = list_aux_log_sources()
-                if shard_hub_console():
-                    sharded_logs = True
-                    from pallas.core.platform.shard.logs.view import list_shard_log_sources
-
-                    log_sources = list_shard_log_sources()
-                elif aux_sources:
-                    log_sources = ["hub"]
+                log_sources = list_shard_log_sources()
                 log_sources.extend(aux_sources)
             except Exception:
                 pass
@@ -86,7 +77,7 @@ def register_logs_router(
                     "max": plugin_config.pallas_webui_log_lines_max,
                     "scope": scope_norm,
                     "source": src,
-                    "sharded_logs": sharded_logs,
+                    "sharded_logs": False,
                     "log_sources": log_sources,
                 }
 

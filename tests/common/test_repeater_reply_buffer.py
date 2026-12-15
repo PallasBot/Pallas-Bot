@@ -4,33 +4,9 @@ from __future__ import annotations
 
 import asyncio
 from collections import defaultdict
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
-
-
-def test_should_publish_reply_record_skips_placeholders():
-    from packages.repeater.model import Chat
-    from packages.repeater.reply_record_sync import should_publish_reply_record
-
-    assert should_publish_reply_record({"reply": "hello", "reply_keywords": "kw"}) is True
-    assert should_publish_reply_record({"reply": Chat.REPLY_FLAG, "reply_keywords": Chat.REPLY_FLAG}) is False
-    assert should_publish_reply_record({"reply": Chat.SPEAK_FLAG, "reply_keywords": Chat.SPEAK_FLAG}) is False
-    assert should_publish_reply_record({"reply": "  ", "reply_keywords": "kw"}) is False
-    assert should_publish_reply_record({"reply": "实际发言", "reply_keywords": Chat.SPEAK_FLAG}) is True
-
-
-def test_publish_reply_record_skips_coord_when_placeholder():
-    from packages.repeater.model import Chat
-    from packages.repeater.reply_record_sync import publish_reply_record
-
-    with patch(
-        "pallas.core.platform.shard.coord.repeater_reply_buffer.schedule_publish_repeater_reply_record",
-        MagicMock(),
-    ) as mock_schedule:
-        with patch("pallas.core.platform.shard.context.sharding_active", return_value=True):
-            publish_reply_record(1, 2, {"reply": Chat.REPLY_FLAG, "reply_keywords": Chat.REPLY_FLAG})
-    mock_schedule.assert_not_called()
 
 
 @pytest.mark.asyncio

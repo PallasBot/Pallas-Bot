@@ -9,9 +9,9 @@ SRC_ROOT = PACKAGE_ROOT  # 向后兼容别名 (Phase 3 后移除)
 
 def is_pallas_bot_root(path: Path) -> bool:
     root = path.resolve()
-    if not (root / "pallas" / "core" / "platform" / "hub_process.py").is_file():
+    if not (root / "bot.py").is_file():
         return False
-    if not (root / "scripts" / "run_sharded_bot.sh").is_file():
+    if not (root / "scripts" / "run_unified_bot.sh").is_file():
         return False
     manifest = root / "pyproject.toml"
     if not manifest.is_file():
@@ -24,7 +24,7 @@ def is_pallas_bot_root(path: Path) -> bool:
 
 
 def resolve_project_root(*, prefer_cwd: bool = True) -> Path:
-    """定位 Pallas-Bot 仓库根目录（含 hub module entrypoint 与 pallas-bot manifest）。"""
+    """定位 Pallas-Bot 仓库根目录（含 unified entrypoint 与 pallas-bot manifest）。"""
     sources: list[Path] = []
     if prefer_cwd:
         sources.append(Path.cwd())

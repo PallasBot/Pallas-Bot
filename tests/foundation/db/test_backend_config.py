@@ -147,6 +147,21 @@ async def test_probe_failure_returns_ok_false_without_password() -> None:
     assert "should-not-leak" not in result["detail"]
 
 
+def test_save_sqlite_backend_writes_only_backend_selector(monkeypatch: pytest.MonkeyPatch) -> None:
+    saved: dict[str, str] = {}
+    monkeypatch.setattr(
+        "pallas.core.foundation.db.backend_config.upsert_env_dotenv_items",
+        lambda items: saved.update(items),
+    )
+
+    result = save_db_backend_config({"backend": "sqlite"})
+
+    assert saved == {"DB_BACKEND": "sqlite"}
+    assert result["backend"] == "sqlite"
+    assert result["restart_required"] is True
+    assert "重启" in result["message"]
+
+
 def test_save_rejects_unknown_backend() -> None:
     with pytest.raises(ValueError, match="不支持"):
-        save_db_backend_config({"backend": "sqlite"})
+        save_db_backend_config({"backend": "oracle"})

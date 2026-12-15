@@ -15,7 +15,6 @@ async def test_public_init_db_requires_explicit_sqlite_configuration(tmp_path, m
     monkeypatch.setattr(db, "get_db_backend", lambda: "postgresql")
     monkeypatch.setattr("pallas.core.foundation.db.runtime.get_db_backend", lambda: "postgresql")
     monkeypatch.setattr(sqlite_storage, "PROJECT_ROOT", tmp_path)
-    monkeypatch.setattr("pallas.core.platform.shard.startup_guard.sharding_enabled", lambda: False)
 
     with pytest.raises(RuntimeError, match="explicit DB_BACKEND=sqlite"):
         await db.init_db("sqlite")
@@ -60,7 +59,6 @@ def test_sqlite_core_repository_factories_are_registered_when_configured(monkeyp
 
     monkeypatch.setattr(db, "get_db_backend", lambda: "sqlite")
     monkeypatch.setattr("pallas.core.foundation.db.runtime.get_db_backend", lambda: "sqlite")
-    monkeypatch.setattr("pallas.core.platform.shard.startup_guard.sharding_enabled", lambda: False)
     for factory in (
         db.make_local_context_repository,
         db.make_message_repository,
@@ -86,7 +84,6 @@ async def test_llm_product_storage_routes_configured_sqlite_backend(monkeypatch)
 
     monkeypatch.setattr(db_runtime, "get_db_backend", lambda: "sqlite")
     monkeypatch.setattr("pallas.core.foundation.db.get_db_backend", lambda: "sqlite")
-    monkeypatch.setattr("pallas.core.platform.shard.startup_guard.sharding_enabled", lambda: False)
 
     assert session_store_backend_ready() is False
     assert store._use_mongodb_backend() is False

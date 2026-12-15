@@ -44,8 +44,7 @@ def test_emit_startup_summary_logs_runtime_and_facts(monkeypatch: pytest.MonkeyP
         "pallas.core.foundation.bot_version.get_pallas_bot_version_for_reporting",
         lambda: "v4.0.0",
     )
-    monkeypatch.setattr("pallas.core.platform.bot_runtime.roles.bot_role", lambda: "hub")
-    monkeypatch.setattr("pallas.core.platform.bot_runtime.roles.is_sharded_worker", lambda: False)
+    monkeypatch.setattr("pallas.core.platform.bot_runtime.roles.bot_role", lambda: "unified")
 
     startup_report.register_startup_fact("plugins", "local=1 src=10 pip=0 extra=1")
     startup_report.register_startup_fact("llm", "ok v=4.0.0 switches=LLM_CHAT")
@@ -66,7 +65,7 @@ def test_emit_startup_summary_logs_runtime_and_facts(monkeypatch: pytest.MonkeyP
         texts = [call.args[1] for call in mock_info.call_args_list]
         assert "[初始化] Pallas-Bot 已就绪" in texts
         assert "[初始化] 版本 [v4.0.0]" in texts
-        assert "[初始化] 进程 [分片 Hub]" in texts
+        assert "[初始化] 进程 [单一运行时]" in texts
         assert "[初始化] 监听 [127.0.0.1:8088]" in texts
         assert "[初始化] 数据库 [SQLite]" in texts
         assert "[初始化] 已成功载入 12 个插件：本地 1 | 内置 10 | 额外目录 1" in texts
@@ -87,8 +86,7 @@ def test_runtime_base_lines_includes_log_level_and_command_start(
         "pallas.core.foundation.bot_version.get_pallas_bot_version_for_reporting",
         lambda: "v4.0.0",
     )
-    monkeypatch.setattr("pallas.core.platform.bot_runtime.roles.bot_role", lambda: "hub")
-    monkeypatch.setattr("pallas.core.platform.bot_runtime.roles.is_sharded_worker", lambda: False)
+    monkeypatch.setattr("pallas.core.platform.bot_runtime.roles.bot_role", lambda: "unified")
     monkeypatch.setattr(
         "pallas.core.foundation.config.repo_settings.repo_env_raw_value",
         lambda name: "debug" if name == "LOG_LEVEL" else None,
@@ -117,8 +115,7 @@ def test_emit_startup_summary_logs_warning_block(monkeypatch: pytest.MonkeyPatch
         "pallas.core.foundation.bot_version.get_pallas_bot_version_for_reporting",
         lambda: "v4.0.1",
     )
-    monkeypatch.setattr("pallas.core.platform.bot_runtime.roles.bot_role", lambda: "worker")
-    monkeypatch.setattr("pallas.core.platform.bot_runtime.roles.is_sharded_worker", lambda: True)
+    monkeypatch.setattr("pallas.core.platform.bot_runtime.roles.bot_role", lambda: "unified")
     monkeypatch.setenv("PALLAS_SHARD_ID", "3")
 
     with (
@@ -133,8 +130,8 @@ def test_emit_startup_summary_logs_warning_block(monkeypatch: pytest.MonkeyPatch
         startup_report.emit_startup_summary()
 
         info_texts = [call.args[1] for call in mock_info.call_args_list]
-        assert "[初始化] 进程 [分片 Worker]" in info_texts
-        assert "[初始化] 分片 [#3]" in info_texts
+        assert "[初始化] 进程 [单一运行时]" in info_texts
+        assert "[初始化] 分片 [#3]" not in info_texts
         assert "[初始化] 监听 [0.0.0.0:8090]" in info_texts
         assert "[控制台] 已就绪：http://127.0.0.1:8090/pallas/" in info_texts
 

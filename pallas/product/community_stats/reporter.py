@@ -8,10 +8,7 @@ import httpx
 from nonebot import logger
 
 from pallas.core.foundation.bot_version import get_pallas_bot_version_for_reporting
-from pallas.core.platform.bot_runtime.roles import is_sharded_worker
 from pallas.core.platform.multi_bot.fleet import get_catalog_bot_ids
-from pallas.core.platform.shard import context as shard_ctx
-from pallas.core.platform.shard.registry.store import get_shard_registry, is_test_shard_record
 from pallas.product.community_stats.config import CommunityStatsConfig, get_community_stats_config
 from pallas.product.community_stats.endpoints import (
     heartbeat_urls_for_config,
@@ -29,8 +26,6 @@ _HTTP_TIMEOUT_SEC = 15.0
 
 
 def should_run_community_stats_reporter() -> bool:
-    if is_sharded_worker():
-        return False
     return get_community_stats_config().enabled
 
 
@@ -40,19 +35,14 @@ def build_heartbeat_payload(*, show_qq_by_account: dict[int, bool] | None = None
     cfg = get_community_stats_config()
     online_bots = count_connected_bots_for_reporting()
     catalog_bots = len(get_catalog_bot_ids())
-    sharded = shard_ctx.sharding_active()
-    shard_workers = 0
-    if sharded:
-        reg = get_shard_registry()
-        shard_workers = len([s for s in reg.shards if not is_test_shard_record(s, reg)])
     payload: dict[str, object] = {
         "deployment_id": load_or_create_deployment_id(),
         "ts": int(time.time()),
         "version": get_pallas_bot_version_for_reporting(),
         "online_bots": online_bots,
         "catalog_bots": catalog_bots,
-        "sharded": sharded,
-        "shard_workers": shard_workers if sharded else None,
+        "sharded": False,
+        "shard_workers": None,
     }
     if cfg.roster_public:
         from pallas.product.community_stats.roster import build_public_roster_entries

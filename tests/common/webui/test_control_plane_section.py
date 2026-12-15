@@ -12,8 +12,15 @@ from pallas.console.webui.control_plane_section import (
 
 
 def test_control_plane_payload_exposes_low_risk_fields(monkeypatch):
-    monkeypatch.setattr("pallas.product.control_plane.webui_config.repo_env_raw_value", lambda _key: None)
-    monkeypatch.setattr("pallas.console.webui.control_plane_section.repo_env_raw_value", lambda _key: None)
+    def repo_env_value(key: str) -> str | None:
+        return "redis://local-only" if key == "REDIS_URL" else None
+
+    monkeypatch.setattr(
+        "pallas.product.control_plane.webui_config.repair_misplaced_federate_redis_env",
+        lambda: False,
+    )
+    monkeypatch.setattr("pallas.product.control_plane.webui_config.repo_env_raw_value", repo_env_value)
+    monkeypatch.setattr("pallas.console.webui.control_plane_section.repo_env_raw_value", repo_env_value)
     data = control_plane_payload()
     assert data["plugin"] == CONTROL_PLANE_SECTION_ID
     names = {f["name"] for f in data["fields"]}
@@ -27,6 +34,9 @@ def test_control_plane_payload_exposes_low_risk_fields(monkeypatch):
     assert bypass["kind"] == "bool"
     prefer = next(f for f in data["fields"] if f["name"] == "prefer_local_owner")
     assert prefer["kind"] == "bool"
+    coord_redis = next(f for f in data["fields"] if f["name"] == "coord_redis_url")
+    assert "REDIS_URL 不会自动用于多机协同" in coord_redis["description"]
+    assert "中心自动下发" in coord_redis["description"]
     pool_group = next(g for g in data["field_groups"] if g["id"] == "pool")
     redis_group = next(g for g in data["field_groups"] if g["id"] == "redis")
     assert "ingress_bypass_unified" in pool_group["field_names"]

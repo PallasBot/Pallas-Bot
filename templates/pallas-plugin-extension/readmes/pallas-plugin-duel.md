@@ -22,17 +22,9 @@ uv pip install pallas-plugin-duel
 
 开发联调：clone 本仓库后 `uv pip install -e .`（`pyproject.toml` 可配置本体 path 依赖）。
 
-## 多进程分片
+## 多 Bot 协同
 
-Pallas-Bot 支持单进程，也支持 **hub + 多个 worker** 的多进程部署。启用分片时：
-
-- **hub 与每个 worker 须安装相同版本的本扩展包**；
-- 各进程共享同一路径的 **`data/`**（注册表、协调状态、WebUI 落盘等）；
-- 跨进程互斥与状态同步依赖 Redis 协调层（配置见文档站）。
-
-本插件通过本体 **`plugin_coord`** 与启动时的 **`register_duel_coord()`** / **`register_fleet_probe()`** 接入协调层；未安装扩展时不影响 core 插件运行。
-
-详见：[多进程分片 · 架构说明](https://PallasBot.github.io/Pallas-Bot-Docs/maintainer/deploy/sharded)
+多个 Bot 账号由统一运行时接入；跨部署协同边界见[多 Bot 协同面](https://PallasBot.github.io/Pallas-Bot-Docs/developer/architecture/multi-bot-collaboration)。
 
 ## 功能说明
 
@@ -79,7 +71,7 @@ uv run python scripts/fetch_arknights_duel_data.py
 | --- | --- |
 | 牛牛决斗 · 用户文档 | [文档站 · duel](https://PallasBot.github.io/Pallas-Bot-Docs/plugins/duel) |
 | 插件开发入门 | [developer/plugin-development/getting-started](https://PallasBot.github.io/Pallas-Bot-Docs/developer/plugin-development/getting-started) |
-| 多进程分片 | [分片部署](https://PallasBot.github.io/Pallas-Bot-Docs/maintainer/deploy/sharded) |
+| 多 Bot 协同 | [多 Bot 协同面](https://PallasBot.github.io/Pallas-Bot-Docs/developer/architecture/multi-bot-collaboration) |
 
 ## 源码
 

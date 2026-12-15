@@ -134,7 +134,7 @@ def test_merge_side_snapshot_corrects_images_shard_multiple_clone() -> None:
     assert img["by_provider"]["AK"]["ok_count"] == 32
 
 
-def test_rag_stale_file_salvaged_and_worker_rehydrates(tmp_path, monkeypatch) -> None:
+def test_rag_stale_file_salvaged(tmp_path, monkeypatch) -> None:
     clear_llm_rag_metrics_for_tests()
     import pallas.product.llm.rag_metrics as rm
 
@@ -173,24 +173,14 @@ def test_rag_stale_file_salvaged_and_worker_rehydrates(tmp_path, monkeypatch) ->
     assert written[0][0] == "2026-07-25"
     assert written[0][2]["rag"]["hit_count"] == 88
 
-    # worker 从自身 stats 回灌当日
+
+def test_rag_metrics_use_local_persistence_only(tmp_path, monkeypatch) -> None:
     clear_llm_rag_metrics_for_tests()
-    monkeypatch.setattr("pallas.core.platform.shard.context.sharding_active", lambda: True)
-    monkeypatch.setattr("pallas.core.platform.shard.context.is_worker", lambda: True)
-    monkeypatch.setattr("pallas.core.platform.shard.context.is_hub", lambda: False)
-    monkeypatch.setattr("pallas.core.platform.shard.context.shard_id", lambda: 3)
-    monkeypatch.setattr(
-        "pallas.core.platform.shard.console_stats.read_worker_stats_file",
-        lambda shard_id: {
-            "llm_rag": {
-                "day_key": "2026-07-27",
-                "hit_count": 7,
-                "miss_count": 4,
-                "by_document": {"doc": 2},
-                "by_source": {"src": 2},
-            }
-        },
-    )
+    import pallas.product.llm.rag_metrics as rm
+
+    stats_path = tmp_path / "missing_rag_stats.json"
+    monkeypatch.setattr(rm, "stats_file_path", lambda: stats_path)
+    monkeypatch.setattr(rm, "today_key", lambda: "2026-07-27")
     with rm._lock:
         rm._day_key = "2026-07-27"
         rm._hydrated = False
@@ -200,6 +190,5 @@ def test_rag_stale_file_salvaged_and_worker_rehydrates(tmp_path, monkeypatch) ->
         rm._by_source.clear()
 
     restored = llm_rag_metrics_snapshot(include_persisted=True)
-    assert restored["hit_count"] == 7
-    assert restored["miss_count"] == 4
-    assert restored["by_document"]["doc"] == 2
+    assert restored["hit_count"] == 0
+    assert restored["miss_count"] == 0

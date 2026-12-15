@@ -175,6 +175,31 @@ def _tool_call_signature(name: str, args: dict[str, Any]) -> str:
     )
 
 
+_RETRYABLE_TOOL_ERRORS = frozenset({
+    "tool_timeout",
+    "timeout",
+    "network_error",
+    "temporarily_unavailable",
+    "rate_limited",
+    "web_search_failed",
+})
+_RETRYABLE_TOOL_ERROR_MARKERS = ("timeout", "timed out", "temporarily unavailable", "rate limit")
+
+
+def is_retryable_tool_failure(spec: Any, result: Any) -> bool:
+    if spec is None or not isinstance(result, dict) or bool(result.get("ok", True)):
+        return False
+    from pallas.product.llm.tools.contracts import ToolCapability
+
+    capabilities = getattr(spec, "capabilities", None) or frozenset()
+    if ToolCapability.READ_ONLY.value not in capabilities:
+        return False
+    error = str(result.get("error") or "").strip().lower()
+    if not error:
+        return False
+    return error in _RETRYABLE_TOOL_ERRORS or any(marker in error for marker in _RETRYABLE_TOOL_ERROR_MARKERS)
+
+
 def _query_result_stats(result: dict[str, Any]) -> tuple[bool, bool]:
     payload = result.get("result") if isinstance(result.get("result"), dict) else result
     if not isinstance(payload, dict) or "count" not in payload:
@@ -327,6 +352,7 @@ async def complete_with_tool_loop(
         return result
 
     from pallas.product.llm.providers_store import find_provider, resolve_endpoint_for_task
+    from pallas.product.llm.tools.registry import from_provider_tool_name
     from pallas.product.llm.vision_messages import prepare_messages_for_provider_capabilities
 
     user_text = ""
@@ -389,6 +415,32 @@ async def complete_with_tool_loop(
         if method:
             options["request_method"] = method
     context = ToolInvokeContext.from_payload(meta, turn_budget=turn_budget)
+    if context is not None:
+        from pallas.product.llm.tools.pending_args import (
+            pending_tool_draft,
+            remember_pending_tool_draft,
+        )
+
+        missing_map = meta.get("missing_required_params")
+        if (
+            isinstance(missing_map, dict)
+            and len(missing_map) == 1
+            and pending_tool_draft(context.bot_id, context.group_id, context.user_id) is None
+        ):
+            missing_tool, fields = next(iter(missing_map.items()))
+            missing_fields = (
+                tuple(str(item).strip() for item in fields if str(item).strip())
+                if isinstance(fields, (list, tuple))
+                else ()
+            )
+            if str(missing_tool or "").strip() and missing_fields:
+                remember_pending_tool_draft(
+                    context,
+                    str(missing_tool).strip(),
+                    {},
+                    missing_required=missing_fields,
+                    source_text=user_text,
+                )
     from pallas.product.llm.tools.background import drain_background_tool_events
 
     background_events = drain_background_tool_events(context)
@@ -447,7 +499,17 @@ async def complete_with_tool_loop(
     if schema_names and working and str(working[0].get("role") or "") == "system":
         from pallas.product.llm.assembler import ChatPromptAssembler, ToolPromptContext
 
-        mention_tokens_enabled = any(str(name).startswith("social.") for name in schema_names)
+        mention_tokens_enabled = any(from_provider_tool_name(str(name)).startswith("social.") for name in schema_names)
+        pending_payload = None
+        stored_summaries: list[dict[str, Any]] = []
+        if context is not None:
+            from pallas.product.llm.tools.pending_args import pending_tool_draft, pending_tool_payload
+            from pallas.product.llm.tools.result_store import stored_tool_result_summaries
+
+            pending_payload = pending_tool_payload(
+                pending_tool_draft(context.bot_id, context.group_id, context.user_id)
+            )
+            stored_summaries = stored_tool_result_summaries(context.bot_id, context.group_id, context.user_id)
         working[0] = {
             **working[0],
             "content": ChatPromptAssembler.with_tool_context(
@@ -457,6 +519,8 @@ async def complete_with_tool_loop(
                     ask_before_call=ask_before_call or selection_source == "soft_recall",
                     missing_required_params=dict(meta.get("missing_required_params") or {}),
                     mention_tokens_enabled=mention_tokens_enabled,
+                    pending_tool_call=pending_payload,
+                    stored_tool_results=stored_summaries,
                 ),
             ),
         }
@@ -489,6 +553,7 @@ async def complete_with_tool_loop(
         "query_tool_hit_count": 0,
         "duplicate_tool_call_blocked": 0,
         "query_budget_blocked": 0,
+        "tool_retry_count": 0,
         "provider_calls": [],
     }
     reply_texts: list[str] = []
@@ -496,6 +561,7 @@ async def complete_with_tool_loop(
     chat_reply_injected = False
     social_tool_succeeded = False
     tool_call_signatures: set[str] = set()
+    completed_side_effect_signatures: set[str] = set()
     query_call_counts: dict[str, int] = {}
     last_query_previews: dict[str, str] = {}
     force_final_answer = False
@@ -665,11 +731,26 @@ async def complete_with_tool_loop(
             resolved_name = from_provider_tool_name(tool_name)
             call_id = str(call.get("id") or tool_name)
             args = parse_tool_arguments(fn.get("arguments"))
+            effective_args = args
+            pending_missing_arguments = False
+            restored_pending = False
+            call_retry_count = 0
             round_trace["tool_calls"].append(resolved_name)
             agent_trace["proposed_tool_call_count"] = int(agent_trace.get("proposed_tool_call_count") or 0) + 1
             is_query = _is_query_tool(resolved_name)
             is_side_effect = _is_side_effecting_tool(resolved_name)
-            call_signature = _tool_call_signature(resolved_name, args)
+            not_offered = resolved_name not in round_offered_names
+            if context is not None and not not_offered:
+                from pallas.product.llm.tools.pending_args import merge_pending_tool_arguments
+
+                effective_args, restored_pending = merge_pending_tool_arguments(
+                    context.bot_id,
+                    context.group_id,
+                    context.user_id,
+                    resolved_name,
+                    args,
+                )
+            call_signature = _tool_call_signature(resolved_name, effective_args)
             query_count = query_call_counts.get(resolved_name, 0)
             blocked_reason = ""
             if call_signature in tool_call_signatures:
@@ -682,42 +763,95 @@ async def complete_with_tool_loop(
                 agent_trace["query_budget_blocked"] = int(agent_trace.get("query_budget_blocked") or 0) + 1
             background_names = {str(name).strip() for name in (meta.get("background_tool_names") or [])}
             run_in_background = resolved_name in background_names
-            not_offered = resolved_name not in round_offered_names
+            already_completed = (
+                not not_offered
+                and blocked_reason == "duplicate_tool_call"
+                and call_signature in completed_side_effect_signatures
+            )
             if not_offered:
                 tool_result = {"ok": False, "error": "tool_not_offered"}
             elif blocked_reason:
                 tool_result = {"ok": False, "error": blocked_reason}
+                if already_completed:
+                    tool_result["result"] = {"already_completed": True}
                 force_final_answer = True
             else:
-                tool_call_signatures.add(call_signature)
-                execute_kwargs = {"context": context}
-                if run_in_background:
-                    execute_kwargs["background"] = True
-                await check_exit_gate()
-                # 门禁 await 期间可能已过 deadline：真正执行前再查一次，未启动即 0 调用。
-                if turn_budget is not None and turn_budget.expired():
-                    turn_truncated = True
-                    budget_stop_reason = "deadline_exceeded"
-                    budget_stop = True
-                    break
-                # 到这里才算真实启动：计数、进度与副作用标记都反映真实执行。
-                agent_trace["tool_call_count"] = int(agent_trace.get("tool_call_count") or 0) + 1
-                if is_query:
-                    query_call_counts[resolved_name] = query_count + 1
-                    if tool_call_started is not None:
-                        tool_call_started.set()
-                if is_side_effect:
-                    side_effect_started = True
-                try:
-                    tool_result = await execute_tool_async(resolved_name, args, **execute_kwargs)
-                except LlmTurnBudgetExceeded as exc:
-                    # 工具内部独立模型调用耗尽预算：结果不明，保守止损，不撤销已发生的副作用。
-                    turn_action_ambiguous = True
-                    budget_stop_reason = exc.reason
-                    budget_stop = True
-                    break
-                await check_exit_gate()
-                completed_tool_calls += 1
+                from pallas.product.llm.tools.pending_args import (
+                    missing_required_arguments,
+                    remember_pending_tool_draft,
+                )
+
+                tool_spec = _tool_spec_by_name(resolved_name)
+                validate_required = resolved_name not in {CHAT_REPLY_NAME, "tools.find"}
+                missing_args = (
+                    missing_required_arguments(tool_spec, effective_args)
+                    if tool_spec is not None and validate_required
+                    else ()
+                )
+                if missing_args:
+                    pending_missing_arguments = True
+                    if context is not None:
+                        remember_pending_tool_draft(
+                            context,
+                            resolved_name,
+                            effective_args,
+                            missing_required=missing_args,
+                            source_text=user_text,
+                        )
+                    tool_result = {
+                        "ok": False,
+                        "error": "missing_required_arguments",
+                        "result": {
+                            "tool": resolved_name,
+                            "missing_required": list(missing_args),
+                            "provided": sorted(effective_args.keys()),
+                        },
+                    }
+                else:
+                    execute_kwargs = {"context": context}
+                    if run_in_background:
+                        execute_kwargs["background"] = True
+                    await check_exit_gate()
+                    # 门禁 await 期间可能已过 deadline：真正执行前再查一次，未启动即 0 调用。
+                    if turn_budget is not None and turn_budget.expired():
+                        turn_truncated = True
+                        budget_stop_reason = "deadline_exceeded"
+                        budget_stop = True
+                        break
+                    # 到这里才算真实启动：去重、计数与副作用标记都反映真实执行。
+                    tool_call_signatures.add(call_signature)
+                    agent_trace["tool_call_count"] = int(agent_trace.get("tool_call_count") or 0) + 1
+                    if is_query:
+                        query_call_counts[resolved_name] = query_count + 1
+                        if tool_call_started is not None:
+                            tool_call_started.set()
+                    if is_side_effect:
+                        side_effect_started = True
+                    while True:
+                        try:
+                            tool_result = await execute_tool_async(resolved_name, effective_args, **execute_kwargs)
+                        except LlmTurnBudgetExceeded as exc:
+                            # 工具内部独立模型调用耗尽预算：结果不明，保守止损，不撤销已发生的副作用。
+                            turn_action_ambiguous = True
+                            budget_stop_reason = exc.reason
+                            budget_stop = True
+                            break
+                        await check_exit_gate()
+                        if call_retry_count >= 1 or not is_retryable_tool_failure(tool_spec, tool_result):
+                            break
+                        if turn_budget is not None and (turn_budget.expired() or turn_budget.http_attempts_exhausted()):
+                            break
+                        call_retry_count += 1
+                        agent_trace["tool_retry_count"] = int(agent_trace.get("tool_retry_count") or 0) + 1
+                        await check_exit_gate()
+                        if turn_budget is not None and turn_budget.expired():
+                            turn_truncated = True
+                            budget_stop_reason = "deadline_exceeded"
+                            budget_stop = True
+                            break
+                    if budget_stop:
+                        break
+                    completed_tool_calls += 1
             result_dict = tool_result if isinstance(tool_result, dict) else {"ok": True, "result": tool_result}
             summary = summarize_tool_result(result_dict)
             trace_preview = summary["result_preview"]
@@ -727,14 +861,24 @@ async def complete_with_tool_loop(
             round_trace["calls"].append({
                 "tool": resolved_name,
                 "provider_name": tool_name,
-                "args_keys": sorted(args.keys()),
+                "args_keys": sorted(effective_args.keys()),
                 "ok": summary["ok"],
                 "error": summary["error"],
                 "result_preview": trace_preview,
+                "retry_count": call_retry_count,
                 "execution_mode": "background" if run_in_background else "inline",
             })
             if summary["ok"]:
                 record_bot_llm_task(task, "tool_call_ok")
+                if context is not None:
+                    from pallas.product.llm.tools.pending_args import clear_pending_tool_draft
+
+                    clear_pending_tool_draft(
+                        context.bot_id,
+                        context.group_id,
+                        context.user_id,
+                        tool_name=resolved_name,
+                    )
                 if is_query:
                     agent_trace["successful_query_call_count"] = (
                         int(agent_trace.get("successful_query_call_count") or 0) + 1
@@ -759,6 +903,7 @@ async def complete_with_tool_loop(
                     # 后台受理 ≠ 动作完成：保守标记，不用 side_effect_ok / 成功计数声称完成。
                     turn_action_ambiguous = True
                 elif is_side_effect:
+                    completed_side_effect_signatures.add(call_signature)
                     side_effect_ok = True
                     agent_trace["successful_side_effect_call_count"] = (
                         int(agent_trace.get("successful_side_effect_call_count") or 0) + 1
@@ -773,33 +918,67 @@ async def complete_with_tool_loop(
                             agent_trace["activated_tools"].append(CHAT_REPLY_NAME)
                         chat_reply_injected = True
             else:
-                record_bot_llm_task(task, "tool_call_fail")
-                # 未执行（未开放 / duplicate / query 预算拒绝）与真实失败都不再可信；
-                # 但不伪计失败执行数，也不改 duplicate / query 计数原语义。
-                turn_action_untrusted = True
-                if not blocked_reason and not not_offered:
-                    agent_trace["failed_tool_call_count"] = int(agent_trace.get("failed_tool_call_count") or 0) + 1
-                    if is_query:
-                        agent_trace["query_tool_failed_count"] = (
-                            int(agent_trace.get("query_tool_failed_count") or 0) + 1
+                if not pending_missing_arguments and not already_completed:
+                    record_bot_llm_task(task, "tool_call_fail")
+                    # 未执行（未开放 / duplicate / query 预算拒绝）与真实失败都不再可信；
+                    # 但不伪计失败执行数，也不改 duplicate / query 计数原语义。
+                    turn_action_untrusted = True
+                    if not blocked_reason and not not_offered:
+                        agent_trace["failed_tool_call_count"] = int(agent_trace.get("failed_tool_call_count") or 0) + 1
+                        if is_query:
+                            agent_trace["query_tool_failed_count"] = (
+                                int(agent_trace.get("query_tool_failed_count") or 0) + 1
+                            )
+                    if social_tool_required and resolved_name.startswith("social."):
+                        content = "群内信息暂时查不了，稍后再试。"
+                        agent_trace["status"] = "required_tool_failed"
+                        agent_trace["reply_source"] = "required_tool_failed"
+                        agent_trace["final_stage"] = "required_tool_failed"
+                        agent_trace["rounds"].append(round_trace)
+                        assistant_message = dict(last_message)
+                        assistant_message.setdefault("role", "assistant")
+                        assistant_message["content"] = content
+                        assistant_message["_agent_trace"] = agent_trace
+                        return content, assistant_message
+                    if is_side_effect:
+                        agent_trace.setdefault("reject_reasons", []).append({
+                            "tool": resolved_name,
+                            "reason": summary["error"] or "side_effect_rejected",
+                        })
+                    if restored_pending and context is not None:
+                        from pallas.product.llm.tools.pending_args import (
+                            clear_pending_tool_draft,
+                            remember_pending_tool_draft,
                         )
-                if social_tool_required and resolved_name.startswith("social."):
-                    content = "群内信息暂时查不了，稍后再试。"
-                    agent_trace["status"] = "required_tool_failed"
-                    agent_trace["reply_source"] = "required_tool_failed"
-                    agent_trace["final_stage"] = "required_tool_failed"
-                    agent_trace["rounds"].append(round_trace)
-                    assistant_message = dict(last_message)
-                    assistant_message.setdefault("role", "assistant")
-                    assistant_message["content"] = content
-                    assistant_message["_agent_trace"] = agent_trace
-                    return content, assistant_message
-                if is_side_effect:
-                    agent_trace.setdefault("reject_reasons", []).append({
-                        "tool": resolved_name,
-                        "reason": summary["error"] or "side_effect_rejected",
-                    })
-            working.append(tool_result_message(call_id, resolved_name, tool_result))
+
+                        if summary["error"] in {"approval_required", "tool_not_eligible"}:
+                            clear_pending_tool_draft(
+                                context.bot_id,
+                                context.group_id,
+                                context.user_id,
+                                tool_name=resolved_name,
+                            )
+                        else:
+                            tool_spec = _tool_spec_by_name(resolved_name)
+                            remember_pending_tool_draft(
+                                context,
+                                resolved_name,
+                                effective_args,
+                                missing_required=(
+                                    missing_required_arguments(tool_spec, effective_args)
+                                    if tool_spec is not None
+                                    else ()
+                                ),
+                                source_text=user_text,
+                                last_error=summary["error"] or "tool_call_failed",
+                            )
+            context_result: Any = tool_result
+            stored_record = None
+            if context is not None:
+                from pallas.product.llm.tools.result_store import prepare_tool_result_context
+
+                context_result, stored_record = prepare_tool_result_context(context, resolved_name, result_dict)
+            working.append(tool_result_message(call_id, resolved_name, context_result))
             activated = _activate_names_from_tool_result(resolved_name, result_dict)
             if resolved_name == "tools.find":
                 record_bot_llm_task(task, "tools_find_call")
@@ -817,6 +996,22 @@ async def complete_with_tool_loop(
                 for name in activated:
                     if name not in agent_trace["activated_tools"]:
                         agent_trace["activated_tools"].append(name)
+            if stored_record is not None:
+                from pallas.product.llm.tools.result_store import (
+                    TOOLS_READ_RESULT_NAME,
+                    TOOLS_SEND_RESULT_IMAGE_NAME,
+                )
+
+                recall_tool_names = [TOOLS_READ_RESULT_NAME]
+                if stored_record.image_refs:
+                    recall_tool_names.append(TOOLS_SEND_RESULT_IMAGE_NAME)
+                tool_schemas = _merge_activated_tool_schemas(tool_schemas, recall_tool_names)
+                schema_names = tool_names_from_schemas(tool_schemas)
+                agent_trace["tool_schema_count"] = len(tool_schemas)
+                agent_trace["tool_names"] = schema_names
+                stored_ids = agent_trace.setdefault("stored_result_ids", [])
+                if stored_record.result_id not in stored_ids:
+                    stored_ids.append(stored_record.result_id)
         agent_trace["rounds"].append(round_trace)
         if budget_stop:
             return finish_without_llm(reason=budget_stop_reason)

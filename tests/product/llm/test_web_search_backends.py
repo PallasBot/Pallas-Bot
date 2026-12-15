@@ -12,8 +12,15 @@ import pytest
 from pallas.core.foundation.logging import throttle
 from pallas.product.llm.tools import web
 
-_KEYS = ("KEENABLE_API_KEY", "WEB_SEARCH_API_URL", "TAVILY_API_KEY")
+_KEYS = (
+    "DEEPSEEK_API_KEY",
+    "DEEPSEEK_SEARCH_API_KEY",
+    "KEENABLE_API_KEY",
+    "WEB_SEARCH_API_URL",
+    "TAVILY_API_KEY",
+)
 _TAVILY_URL = "https://api.tavily.com/search"
+_DEEPSEEK_URL = "https://api.deepseek.com/v1/tools/search"
 
 
 @pytest.fixture
@@ -51,6 +58,12 @@ def test_unconfigured_returns_hint(settings) -> None:
     assert out["error"] == "web_search_unconfigured"
 
 
+def test_model_deepseek_key_does_not_enable_search(settings, monkeypatch) -> None:
+    settings["DEEPSEEK_API_KEY"] = "model-key"
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "model-key")
+    assert web.resolve_web_search_backends() == []
+
+
 def test_keenable_key_alone_uses_keenable(settings, monkeypatch) -> None:
     settings["KEENABLE_API_KEY"] = "k-test"
     seen = _patch_transport(monkeypatch, lambda req: httpx.Response(200, json={"results": [{"url": "u"}]}))
@@ -73,6 +86,116 @@ def test_tavily_only_is_unchanged(settings, monkeypatch) -> None:
     assert seen[0].method == "POST"
     assert seen[0].headers["Authorization"] == "Bearer tvly-test"
     assert seen[0].read() == b'{"query":"Pallas-Bot"}'
+
+
+def test_deepseek_only_uses_the_official_search_api(settings, monkeypatch) -> None:
+    settings["DEEPSEEK_SEARCH_API_KEY"] = "ds-test"
+    seen = _patch_transport(
+        monkeypatch,
+        lambda req: httpx.Response(200, json={"results": [{"title": "Pallas", "url": "https://example.test"}]}),
+    )
+
+    out = _search()
+
+    assert out == {
+        "ok": True,
+        "result": {"results": [{"title": "Pallas", "url": "https://example.test"}]},
+    }
+    assert len(seen) == 1
+    assert str(seen[0].url) == _DEEPSEEK_URL
+    assert seen[0].method == "POST"
+    assert seen[0].headers["Authorization"] == "Bearer ds-test"
+    assert seen[0].read() == b'{"query":"Pallas-Bot","count":5,"need_content":false}'
+
+
+def test_deepseek_accepts_128_unicode_characters(settings, monkeypatch) -> None:
+    settings["DEEPSEEK_SEARCH_API_KEY"] = "ds-test"
+    query = "搜" * 128
+    seen = _patch_transport(monkeypatch, lambda req: httpx.Response(200, json={"results": []}))
+
+    out = _search(query)
+
+    assert out == {"ok": True, "result": {"results": []}}
+    assert [str(req.url) for req in seen] == [_DEEPSEEK_URL]
+    assert seen[0].read() == f'{{"query":"{query}","count":5,"need_content":false}}'.encode()
+
+
+def test_deepseek_key_is_exposed_as_a_secret_webui_field() -> None:
+    from pallas.console.webui.field_meta import field_meta_for_model_field
+    from pallas.product.llm.webui_config import LlmWebuiConfig
+
+    row = field_meta_for_model_field(
+        key="deepseek_search_api_key",
+        field=LlmWebuiConfig.model_fields["deepseek_search_api_key"],
+        env_key="DEEPSEEK_SEARCH_API_KEY",
+        cur="ds-secret",
+        default_value="",
+    )
+
+    assert row["label"] == "DeepSeek Search API 密钥（可选）"
+    assert row["secret"] is True
+    assert row["current"] == "ds-secret"
+
+
+def test_deepseek_empty_results_are_a_success_without_fallback(settings, monkeypatch) -> None:
+    settings.update({
+        "DEEPSEEK_SEARCH_API_KEY": "ds-test",
+        "WEB_SEARCH_API_URL": _TAVILY_URL,
+        "TAVILY_API_KEY": "tvly-test",
+    })
+    seen = _patch_transport(monkeypatch, lambda req: httpx.Response(200, json={"results": []}))
+
+    out = _search()
+
+    assert out == {"ok": True, "result": {"results": []}}
+    assert [str(req.url) for req in seen] == [_DEEPSEEK_URL]
+
+
+def test_overlong_query_skips_deepseek_and_falls_back_without_truncating(settings, monkeypatch) -> None:
+    query = "搜" * 129
+    settings.update({
+        "DEEPSEEK_SEARCH_API_KEY": "ds-test",
+        "WEB_SEARCH_API_URL": _TAVILY_URL,
+        "TAVILY_API_KEY": "tvly-test",
+    })
+    seen = _patch_transport(monkeypatch, lambda req: httpx.Response(200, json={"results": []}))
+
+    out = _search(query)
+
+    assert out == {"ok": True, "result": {"results": []}}
+    assert [str(req.url) for req in seen] == [_TAVILY_URL]
+    assert seen[0].read() == f'{{"query":"{query}"}}'.encode()
+
+
+def test_overlong_query_with_only_deepseek_is_not_sent(settings, monkeypatch) -> None:
+    settings["DEEPSEEK_SEARCH_API_KEY"] = "ds-test"
+    seen = _patch_transport(monkeypatch, lambda req: httpx.Response(200, json={"results": []}))
+
+    out = _search("搜" * 129)
+
+    assert out == {"ok": False, "error": "web_search_failed"}
+    assert seen == []
+
+
+def test_deepseek_failure_falls_back_without_reusing_its_key(settings, monkeypatch) -> None:
+    settings.update({
+        "DEEPSEEK_SEARCH_API_KEY": "ds-test",
+        "WEB_SEARCH_API_URL": _TAVILY_URL,
+        "TAVILY_API_KEY": "tvly-test",
+    })
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if str(req.url) == _DEEPSEEK_URL:
+            return httpx.Response(429)
+        return httpx.Response(200, json={"results": ["tavily"]})
+
+    seen = _patch_transport(monkeypatch, handler)
+
+    out = _search()
+
+    assert out == {"ok": True, "result": {"results": ["tavily"]}}
+    assert [str(req.url) for req in seen] == [_DEEPSEEK_URL, _TAVILY_URL]
+    assert [req.headers["Authorization"] for req in seen] == ["Bearer ds-test", "Bearer tvly-test"]
 
 
 def test_keenable_first_then_falls_back_on_error(settings, monkeypatch) -> None:
@@ -101,8 +224,13 @@ def test_all_backends_failing_reports_error(settings, monkeypatch) -> None:
 def test_failed_backends_are_rate_limited_and_redacted(settings, monkeypatch, caplog) -> None:
     endpoint = "https://user:pass@example.test/search?token=url-secret"
     api_key = "api-secret"
+    deepseek_key = "deepseek-secret"
     query = "private-query"
-    settings.update({"WEB_SEARCH_API_URL": endpoint, "TAVILY_API_KEY": api_key})
+    settings.update({
+        "DEEPSEEK_SEARCH_API_KEY": deepseek_key,
+        "WEB_SEARCH_API_URL": endpoint,
+        "TAVILY_API_KEY": api_key,
+    })
     monkeypatch.delitem(throttle._LAST_EMIT_AT, "llm.web_search.backend_failure", raising=False)
 
     def fail(request: httpx.Request) -> None:
@@ -118,7 +246,7 @@ def test_failed_backends_are_rate_limited_and_redacted(settings, monkeypatch, ca
 
     assert first == second == {"ok": False, "error": "web_search_failed"}
     assert len([record for record in caplog.records if record.name == web.__name__]) == 1
-    for secret in ("user:pass", "url-secret", api_key, endpoint, query, "raw-provider-error"):
+    for secret in ("user:pass", "url-secret", api_key, deepseek_key, endpoint, query, "raw-provider-error"):
         assert secret not in caplog.text
         assert secret not in str(first)
 
@@ -162,9 +290,15 @@ def test_environment_used_when_panel_has_no_value(settings, monkeypatch) -> None
     assert [b[1] for b in web.resolve_web_search_backends()] == ["k-from-env"]
 
 
+def test_deepseek_search_api_key_can_be_configured_by_environment(settings, monkeypatch) -> None:
+    monkeypatch.setenv("DEEPSEEK_SEARCH_API_KEY", "ds-from-env")
+
+    assert web.resolve_web_search_backends() == [(_DEEPSEEK_URL, "ds-from-env", {"count": 5, "need_content": False})]
+
+
 def test_web_search_deadline_covers_fallback(monkeypatch) -> None:
     specs = []
     monkeypatch.setattr(web, "register_tool", specs.append)
     web.register_web_tools()
     spec = next(s for s in specs if s.name == "web.search")
-    assert spec.max_execution_ms >= 16000
+    assert spec.max_execution_ms >= 24000

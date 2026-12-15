@@ -3,6 +3,7 @@ from __future__ import annotations
 from pallas.core.platform.ingress.policy_registry import (
     FanoutScope,
     fanout_policies_for_plugin,
+    fanout_policy_bypasses_claim,
     parse_fanout_policies,
     parse_fanout_policy,
     policy_matches_text,
@@ -42,6 +43,22 @@ def test_parse_fanout_policies_supports_distinct_scopes() -> None:
         (FanoutScope.ALWAYS, frozenset({"我的牛牛"})),
         (FanoutScope.SHARD_ONLY, frozenset({"牛牛报数"})),
     ]
+
+
+def test_unified_claim_bypass_ignores_shard_only_policies(monkeypatch) -> None:
+    from pallas.core.platform.ingress.policy_registry import FanoutPolicyEntry
+
+    entries = (
+        FanoutPolicyEntry(scope=FanoutScope.SHARD_ONLY, plaintexts=frozenset({"牛牛报数"})),
+        FanoutPolicyEntry(scope=FanoutScope.UNIFIED_ONLY, plaintexts=frozenset({"我的牛牛"})),
+    )
+    monkeypatch.setattr(
+        "pallas.core.platform.ingress.policy_registry.loaded_fanout_policies",
+        lambda: entries,
+    )
+
+    assert not fanout_policy_bypasses_claim("牛牛报数")
+    assert fanout_policy_bypasses_claim("我的牛牛")
 
 
 def test_text_matches_plugin_fanout(monkeypatch) -> None:

@@ -227,6 +227,7 @@ async def retrieve_memory_hits_mongo(
     query_text: str,
     *,
     cfg: LlmConfig | None = None,
+    suppress_auto_group_event_noise: bool = False,
 ) -> list[dict[str, Any]]:
     c = cfg or get_llm_config()
     scope_gid = normalize_group_scope(group_id)
@@ -280,6 +281,7 @@ async def retrieve_memory_hits_mongo(
         query_text,
         candidates,
         embedding_model=embedding_model_name(c),
+        suppress_auto_group_event_noise=suppress_auto_group_event_noise,
     )
     from pallas.product.llm.memory.store import apply_memory_lifecycle_overlay
 

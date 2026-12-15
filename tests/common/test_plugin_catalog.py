@@ -129,23 +129,15 @@ def test_discover_bundled_packages():
     assert "ingress_gate" not in pkgs
 
 
-def test_package_load_role_sharded(monkeypatch):
+def test_package_load_role_ignores_legacy_shard_env(monkeypatch):
     monkeypatch.setenv("PALLAS_SHARD_ENABLED", "true")
     monkeypatch.setenv("PALLAS_BOT_ROLE", "hub")
     from pallas.core.platform.shard.registry.config import get_shard_registry_settings
 
     get_shard_registry_settings.cache_clear()
-    assert package_load_role("draw") == "worker"
-    assert package_load_role("ingress_gate") == "worker"
-    assert package_load_role("pb_webui") == "hub"
-
-
-def test_expected_loaded_in_catalog_hub_vs_worker():
-    assert expected_loaded_in_catalog_process("worker", "hub") is False
-    assert expected_loaded_in_catalog_process("hub", "hub") is True
-    assert expected_loaded_in_catalog_process("infra", "hub") is True
-    assert expected_loaded_in_catalog_process("worker", "worker") is True
-    assert expected_loaded_in_catalog_process("hub", "worker") is False
+    assert package_load_role("draw") == "both"
+    assert package_load_role("ingress_gate") == "both"
+    assert package_load_role("pb_webui") == "both"
 
 
 def test_expected_loaded_in_catalog_unified():
@@ -177,7 +169,7 @@ def test_catalog_hides_shard_only_in_unified(monkeypatch):
     assert rows[0]["catalog_process_role"] == "unified"
 
 
-def test_catalog_shows_shard_only_on_sharded_hub(monkeypatch):
+def test_catalog_ignores_legacy_shard_hub_env(monkeypatch):
     monkeypatch.setenv("PALLAS_SHARD_ENABLED", "true")
     monkeypatch.setenv("PALLAS_BOT_ROLE", "hub")
     monkeypatch.setattr(
@@ -189,12 +181,13 @@ def test_catalog_shows_shard_only_on_sharded_hub(monkeypatch):
     get_shard_registry_settings.cache_clear()
     rows = build_plugin_catalog_rows()
     names = {r["name"] for r in rows}
-    assert "relogin_forward" in names
-    assert "maa_hub" in names
+    assert "relogin_forward" not in names
+    assert "maa_hub" not in names
     assert "ingress_gate" not in names
+    assert rows[0]["catalog_process_role"] == "unified"
 
 
-def test_catalog_lists_worker_plugin(monkeypatch):
+def test_catalog_lists_plugin_role_contract_in_unified(monkeypatch):
     monkeypatch.setenv("PALLAS_SHARD_ENABLED", "true")
     monkeypatch.setenv("PALLAS_BOT_ROLE", "hub")
     monkeypatch.setattr(
@@ -207,12 +200,12 @@ def test_catalog_lists_worker_plugin(monkeypatch):
     rows = build_plugin_catalog_rows()
     by_name = {r["name"]: r for r in rows}
     assert "duel" in by_name
-    assert by_name["duel"]["load_role"] == "worker"
+    assert by_name["duel"]["load_role"] == "both"
     assert by_name["duel"]["metadata"] is not None
     assert by_name["duel"]["plugin_source"] == "official"
     assert by_name["duel"].get("extra_package") == "pallas-plugin-duel"
-    assert by_name["duel"]["catalog_process_role"] == "hub"
-    assert by_name["duel"]["expected_in_catalog_process"] is False
+    assert by_name["duel"]["catalog_process_role"] == "unified"
+    assert by_name["duel"]["expected_in_catalog_process"] is True
     assert by_name["pb_webui"]["expected_in_catalog_process"] is True
 
 
@@ -255,7 +248,7 @@ def test_discover_pyproject_includes_apscheduler():
     assert "nonebot_plugin_apscheduler" in modules
 
 
-def test_catalog_lists_pyproject_apscheduler_on_hub(monkeypatch):
+def test_catalog_lists_pyproject_apscheduler_in_unified(monkeypatch):
     monkeypatch.setenv("PALLAS_SHARD_ENABLED", "true")
     monkeypatch.setenv("PALLAS_BOT_ROLE", "hub")
     monkeypatch.setattr(
@@ -271,6 +264,7 @@ def test_catalog_lists_pyproject_apscheduler_on_hub(monkeypatch):
     row = by_name["nonebot_plugin_apscheduler"]
     assert row["plugin_source"] == "nonebot"
     assert row["load_role"] == "infra"
+    assert row["catalog_process_role"] == "unified"
 
 
 def test_resolve_catalog_prefers_local_draw(tmp_path, monkeypatch) -> None:

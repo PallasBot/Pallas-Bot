@@ -9,7 +9,7 @@
 - [ ] 维护者向：`help_audience: maintainer`；无群命令时用 `menu_data` 指向 WebUI 路径
 - [ ] 配置：插件页 `install_hot_reload_config`；或 **通用配置**段（`env_sections.py`）+ `pallas/product/`（维护者向横切项；`pb_stats` 用插件页，勿再塞回通用配置）
 - [ ] 改名保留别名：`plugin_package_aliases.py`、`plugin_legacy_names.py`
-- [ ] 分片 hub-only：`is_sharded_worker()` 守卫；`roles.py` 名单与矩阵单测
+- [ ] 启动钩子与 HTTP 路由只注册一次；不要依赖已退役的 hub / worker 角色守卫
 
 参照：`pb_core`（命令）、`pb_stats`（维护者向 + 通用段）。
 
@@ -57,4 +57,4 @@
 ## 可选增强
 
 - [ ] 需 CD 时已用 `pallas.api.limits`（或 `GroupConfig` / `BotConfig`），key 与 `command_id` 一致
-- [ ] 多牛 / 分片部署已读 [分片运行时](../../../developer/architecture/shard-runtime.md)、[分片部署](../../../maintainer/deploy/sharded.md)
+- [ ] 多 Bot / 跨部署协作已读[多 Bot 协同面](../../../developer/architecture/multi-bot-collaboration.md)与 [Platform API](../../../developer/reference/platform-api.md)

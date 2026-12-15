@@ -283,7 +283,7 @@ def load_plugin_meta_from_init(init_path: Path, *, cut_before: str):
             "from . import draw as _pallas_draw",
         ),
         (
-            "../pallas-community-plugin-interact/__init__.py",
+            "../Pallas-Plugin-Interact/__init__.py",
             "interact.faq",
             "praise_cmd = message_command",
         ),

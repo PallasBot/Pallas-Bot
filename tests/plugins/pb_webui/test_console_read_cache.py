@@ -8,6 +8,23 @@ from packages.pb_webui.console_read_cache import cached_read, clear_extended_rea
 
 
 @pytest.mark.asyncio
+async def test_cached_read_copy_on_read_false_reuses_loaded_object() -> None:
+    clear_extended_read_cache()
+    payload = {"values": [1]}
+
+    async def loader() -> dict[str, list[int]]:
+        return payload
+
+    try:
+        first = await cached_read(key="no-copy", loader=loader, ttl_sec=60, copy_on_read=False)
+        second = await cached_read(key="no-copy", loader=loader, ttl_sec=60, copy_on_read=False)
+        assert first is payload
+        assert second is payload
+    finally:
+        clear_extended_read_cache()
+
+
+@pytest.mark.asyncio
 async def test_cached_read_starts_ttl_after_slow_loader_completes() -> None:
     clear_extended_read_cache()
     calls = 0

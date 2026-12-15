@@ -11,6 +11,7 @@ from nonebot.log import logger
 from pallas.console.web import install_nonebot_log_sink
 from pallas.core.foundation.config.repo_settings import apply_repo_settings_to_environ
 from pallas.core.foundation.db import init_db, install_pg_shutdown_hook
+from pallas.core.foundation.legacy_shard_process_guard import guard_legacy_shard_processes
 from pallas.core.foundation.logging import (
     apply_stdlib_logging_channel_prefix,
     configure_quiet_library_loggers,
@@ -35,6 +36,8 @@ def apply_repo_settings() -> None:
 
 
 def boot() -> nonebot.Driver:
+    if guard_legacy_shard_processes():
+        raise SystemExit(1)
     apply_stdlib_logging_channel_prefix()
     configure_quiet_library_loggers()
     file_log_level = resolve_repo_log_level()

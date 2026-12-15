@@ -93,7 +93,7 @@ Docker Compose 升级栈中 Bot 容器内 host 为 **`mongodb`**（compose 注�
 
 ### SQLite（显式单机选项）
 
-仅用于单机、非分片部署。在 `config/pallas.toml` 的 `[bootstrap]` 中将 `db_backend` 设为 `sqlite`，然后重启 Bot：
+仅用于单机部署。在 `config/pallas.toml` 的 `[bootstrap]` 中将 `db_backend` 设为 `sqlite`，或在 WebUI 数据库后端配置中选择 SQLite，然后重启 Bot：
 
 ```toml
 [bootstrap]
@@ -102,7 +102,7 @@ db_backend = "sqlite"
 
 若部署通过环境变量设置启动项，对应变量为 `DB_BACKEND=sqlite`。
 
-Bot 与同机的 work 进程共用仓库根目录下的 `data/pallas.sqlite3`。SQLite 是独立的新库，不会导入或迁移已有 PostgreSQL 数据；不支持分片、WebUI 后端切换或控制台在线恢复。
+Bot 与同机的 work 进程共用仓库根目录下的 `data/pallas.sqlite3`。SQLite 是独立的新库，不会导入或迁移已有 PostgreSQL 数据；WebUI 切换需重启 Bot 生效，不支持热切换或控制台在线恢复。图片缓存、消息历史、复读上下文、LLM 对话/记忆、后台任务等生命周期清理与周期语料清理均支持 SQLite。
 
 使用当前配置备份到默认 `backups/` 目录：
 
@@ -135,22 +135,22 @@ uv run python -c 'from pallas.core.foundation.config.repo_settings import apply_
 
 ---
 
-## Redis、分片与后台任务（按需）
+## Redis 与后台任务（按需）
 
 ```toml
 [env]
 REDIS_URL = "redis://127.0.0.1:6379/0"
 ```
 
-单进程 Bot 的消息主路径与 `work aux` 默认使用 PostgreSQL / MongoDB outbox，**不要求 Redis**。多进程分片跨 worker claim、local Embedding 与 Pallas-Bot-AI 的 Celery 则需要或明显受益于 Redis；默认可共用同一个 URL，以键前缀或逻辑 DB 隔离。
+Bot 消息主路径与 `work aux` 默认使用 PostgreSQL / MongoDB outbox，**不要求 Redis**。跨部署联邦、本机 Embedding 与 Pallas-Bot-AI 的 Celery 按需使用 Redis；共用同一服务时通过键前缀或逻辑 DB 隔离。
 
-分片部署时配置该项，并 `uv sync --extra coord-redis`（或 `deploy-shard`）。本机没有 Redis 时可执行：
+需要跨部署联邦或本机 Embedding 时配置该项。`redis` 客户端已在主依赖，无需额外安装依赖。本机没有 Redis 时可执行：
 
 ```bash
 uv run pallas redis start
 ```
 
-命令优先复用可达服务；否则通过 Docker 创建仅绑定回环地址、带持久卷的 Redis，并把最终 `REDIS_URL` 写入 `data/pallas_config/webui.json`。无 Docker 时单机 Bot / work aux 仍可运行，但不能启用分片协调或本机 AI 队列。
+命令优先复用可达服务；否则通过 Docker 创建仅绑定回环地址、带持久卷的 Redis，并把最终 `REDIS_URL` 写入 `data/pallas_config/webui.json`。无 Docker 时 Bot / work aux 仍可运行，但不能启用联邦协调或本机 AI 队列。
 
 ## `[community_stats]`（可选）
 
@@ -178,7 +178,7 @@ uv run python tools/migrate_env_to_pallas.py
 - `config/pallas.toml`
 - `data/pallas_config/webui.json`
 - `data/pallas_console/`
-- 整个 `data/`（含协议端实例、分片状态）
+- 整个 `data/`（含协议端实例与运行时数据）
 
 恢复时保持路径与挂载一致；Docker 见 [配置存储 · Docker 挂载](/developer/architecture/config-storage)。
 

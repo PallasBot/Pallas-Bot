@@ -7,7 +7,7 @@
 | 层级 | 可用对象 | 适用范围 |
 | --- | --- | --- |
 | L1 | `pallas.api.commands`、`config`、`runtime` 等 | 社区、站点、官方和内置插件的稳定入口。 |
-| L2 | `pallas.api.platform` | 仅官方或内置插件；确有多 Bot、分片、舰队或媒体 callback 协作需求时使用。 |
+| L2 | `pallas.api.platform` | 仅官方或内置插件；确有多 Bot、联邦或媒体 callback 协作需求时使用。 |
 | L3 | `pallas.core.*`、`pallas.console.*`、深层 `pallas.product.*` | 内部实现；不得被社区插件当作长期依赖。 |
 
 `pallas.api` 本身不聚合符号，从具体子模块 import。L1 的公开符号以模块 `__all__` 为准；`ai_runtime_health` 没有 `__all__`，以该模块中面向插件的健康查询函数为准。L2 的完整导出表见 [Platform API](platform-api.md)，内部边界见 [Internal API](internal-api.md)。
@@ -46,7 +46,7 @@
 | `pallas.api.probe` | 服务连通探测结果及其格式化。 | 在插件 WebUI 展示外部服务健康情况。 |
 | `pallas.api.ai_runtime_health` | 从 AI `/health` 缓存读取媒体或 LLM 熔断状态。 | 媒体能力需根据 AI runtime 降级或熔断。 |
 | `pallas.api.llm` | 已配置 LLM Provider 的查找、密钥和基址解析。 | 插件确需通过已配置 Provider 调用其兼容 API。 |
-| `pallas.api.presence` | Bot 在本地或集群中的连接态查询。 | 分片或多 Bot 场景下选择可发送的 Bot。 |
+| `pallas.api.presence` | Bot 连接态查询。 | 多 Bot 场景下确认目标账号在当前进程在线。该 API 的旧名称仍兼容，但统一运行时不提供跨进程在线查询。 |
 
 普通聊天由内核 Agent / Provider 路径处理；插件不要绕过产品层自行拼接聊天调用。AI 健康和 Provider 解析的入口见 [Cookbook](/developer/plugin-development/pallas-api-cookbook)。
 
@@ -55,7 +55,7 @@
 | 模块 | 用途 | 何时使用 |
 | --- | --- | --- |
 | `pallas.api.utils` | HTTP 客户端、流下载、GitHub Release、邮件、私聊发送和 CQ 码转换等共享工具。 | 已有工具准确匹配需求时按需 import，不作为插件基础框架。 |
-| `pallas.api.platform` | 舰队、分片、Bot 角色、代发、全局 claim 和媒体 callback 协作。 | 仅官方或内置插件，并且 L1 无法表达该平台协作。 |
+| `pallas.api.platform` | 多 Bot 舰队、联邦、代发、claim 和媒体 callback 协作；旧进程角色查询仅为兼容 API。 | 仅官方或内置插件，并且 L1 无法表达该平台协作。 |
 
 使用 L2 前先阅读 [Platform API](platform-api.md)；若社区扩展确有缺口，应提出 L1 API 需求，而非直接 import 内部实现。
 

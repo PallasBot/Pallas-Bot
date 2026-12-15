@@ -116,12 +116,12 @@ PUT 成功后：
 | 值 | 含义 |
 | --- | --- |
 | `hot-reloadable` | 目标形态可直接热加载；首版商店可优先尝试运行时加载 |
-| `workers-restart` | 分片优先 `workers-only` 重启；单进程则整进程优雅重启 |
-| `full-restart` | 需全栈重启（如 hub 路由 / 协议端 / 跨角色副作用） |
+| `workers-restart` | 兼容策略名；当前统一运行时按 Bot 全进程重启处理 |
+| `full-restart` | 需重启 Bot 全进程；外部协议端是否需重启取决于具体插件 |
 
 安装 / 更新官方插件时，返回体还会带：
 
 | 字段 | 含义 |
 | --- | --- |
-| `activation_action` | `none` / `hot-reload` / `workers-restart` / `full-restart` |
+| `activation_action` | `none` / `hot-reload` / `full-restart`；`workers-restart` 仅为旧响应兼容值 |
 | `restart_scheduled` | 是否已安排后台优雅重启 |

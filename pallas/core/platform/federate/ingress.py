@@ -15,7 +15,6 @@ from pallas.core.platform.federate.config import (
 from pallas.core.platform.federate.deployment import load_or_create_deployment_id
 from pallas.core.platform.ingress.fast_path import GateExecutionTimeout, GateNotStarted, run_gate_blocking
 from pallas.core.platform.observability import SlowPathTimer, slow_path_threshold_ms
-from pallas.core.platform.shard import context as shard_ctx
 
 if TYPE_CHECKING:
     from nonebot.adapters.onebot.v11 import GroupMessageEvent
@@ -106,7 +105,7 @@ def reset_federate_ingress_win_cache_for_tests() -> None:
 
 
 def bypass_federate_ingress_for_current_mode() -> bool:
-    return federate_ingress_bypass_unified() and not shard_ctx.sharding_active()
+    return federate_ingress_bypass_unified()
 
 
 def federate_claim_fail_open(*, command_traffic: bool) -> bool:

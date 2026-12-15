@@ -1,4 +1,3 @@
-import importlib.util
 import json
 import multiprocessing
 import os
@@ -324,56 +323,6 @@ def test_multiprocess_upserts_wait_for_shared_file_lock(tmp_path: Path) -> None:
     env = json.loads(webui.read_text(encoding="utf-8"))["env"]
     assert env["PALLAS_TEST_PROCESS_ALPHA"] == "a"
     assert env["PALLAS_TEST_PROCESS_BETA"] == "b"
-
-
-def _load_shard_migration_script(script_name: str):
-    script = Path(__file__).resolve().parents[2] / "scripts" / script_name
-    spec = importlib.util.spec_from_file_location(script.stem, script)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-@pytest.mark.parametrize(
-    "script_name",
-    ("migrate_unified_to_shard.py", "migrate_shard_to_unified.py"),
-)
-def test_shard_migration_updates_both_config_files_under_shared_lock(
-    script_name: str,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from pallas.core.foundation.config import repo_settings, webui_export_toml
-
-    module = _load_shard_migration_script(script_name)
-    pallas_toml = tmp_path / "pallas.toml"
-    original_toml = '[env]\nPALLAS_SHARD_ENABLED = "false"\n'
-    pallas_toml.write_text(original_toml, encoding="utf-8")
-    webui = tmp_path / "webui.json"
-    webui.write_text(json.dumps({"env": {"PALLAS_SHARD_ENABLED": "false"}}), encoding="utf-8")
-    monkeypatch.setattr(module, "PALLAS_TOML", pallas_toml)
-    monkeypatch.setattr(module, "WEBUI_PATH", webui)
-    monkeypatch.setattr(webui_export_toml, "repo_webui_settings_path", lambda: webui)
-    monkeypatch.setattr(
-        webui_export_toml,
-        "repo_webui_export_toml_path",
-        lambda: tmp_path / "export.toml",
-    )
-    original_lock = repo_settings.repo_webui_settings_lock
-
-    @contextmanager
-    def observed_lock(path: Path | None = None):
-        assert path == webui
-        assert pallas_toml.read_text(encoding="utf-8") == original_toml
-        with original_lock(path):
-            yield
-            assert 'PALLAS_SHARD_ENABLED = "true"' in pallas_toml.read_text(encoding="utf-8")
-            env = json.loads(webui.read_text(encoding="utf-8"))["env"]
-            assert env["PALLAS_SHARD_ENABLED"] == "true"
-
-    monkeypatch.setattr(repo_settings, "repo_webui_settings_lock", observed_lock)
-    module.set_shard_enabled(True)
 
 
 def test_merged_repo_settings_cache_by_disk_revision(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

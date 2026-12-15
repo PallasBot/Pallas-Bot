@@ -16,6 +16,8 @@ The example command is `ping`; it replies `Pong.`. Add your own handlers and com
 
 For a release, set the same formal `X.Y.Z` version in `__init__.py`, `community-index.entry.json`, and the first versioned heading in `CHANGELOG.md`, then push a matching `vX.Y.Z` tag. The `release-check.yml` workflow only checks these values; it does not publish, write to another repository, or require secrets.
 
-The included CI and tag check are usable as copied. **Index listing remains manual**: after publishing the repository, submit a PR to `PallasBot/community-plugin-index` with the entry fields from `community-index.entry.json` and update that index's `updated_at`. Automatic index updates are not supported for arbitrary community plugins. The index's `ref` defaults to `main`, so it does not pin installed code to a release tag.
+The included CI and tag check are usable as copied. For initial listing, submit the [community plugin intake Issue](https://github.com/PallasBot/community-plugin-index/issues/new?template=community-plugin-intake.yml), not a direct PR. Its automatic preflight checks only the form; it does not download, install, or run the plugin. If the index intake workflow is enabled, a maintainer reviews the Issue, manually triggers and approves the workflow, and gets a draft index PR for review and merge. If the workflow is disabled or unavailable, follow the index repository's manual PR process and update `updated_at`.
 
-See [Pallas community plugin author guide](https://PallasBot.github.io/Pallas-Bot-Docs/guide/community-plugin-author) for author checks and the index PR process.
+The official index may publish a snapshot of verified release tags. A snapshot affects the displayed version only; it does not change the index `ref` or pin installed code to a tag. If no valid snapshot is available, the index entry's `version` remains the fallback; private indexes need to maintain that value manually.
+
+See [Pallas community plugin author guide](https://PallasBot.github.io/Pallas-Bot-Docs/guide/community-plugin-author) for author checks and the intake Issue / index PR review process.

@@ -30,14 +30,6 @@
 
 Bot 侧配置的 LLM 接入（侧栏 **AI 配置 → 接入**）。用于普通聊天、工具循环与相关推理。
 
-## Hub
-
-分片模式下的协调与聚合入口，不是主要的消息处理位置。
-
-## Worker
-
-分片模式下实际运行大多数消息处理和插件逻辑的进程。
-
 ## `reload_policy`
 
 作者视角的热重载粒度：配置、元数据或代码变更边界。
@@ -48,6 +40,6 @@ Bot 侧配置的 LLM 接入（侧栏 **AI 配置 → 接入**）。用于普通�
 
 ## 相关阅读
 
-- [分片部署](/maintainer/deploy/sharded)
+- [多 Bot 协同面](/developer/architecture/multi-bot-collaboration)
 - [Reload 与 Activation](/developer/plugin-development/reload-and-activation)
 - [LLM 对话、媒体与 AI Runtime](/guide/ai-runtime-choice)

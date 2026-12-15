@@ -234,6 +234,36 @@ async def test_bot_persona_endpoint_accepts_seed_and_disposition(
         assert persisted["seed_override"]["prefs"] == ["chaotic"]
 
 
+@pytest.mark.asyncio
+async def test_webui_disconnect_closes_normal_local_bot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from packages.pb_webui import instances_configs_api as api
+
+    class WebSocket:
+        def __init__(self) -> None:
+            self.close_args: tuple[int, str] | None = None
+
+        async def close(self, code: int, reason: str) -> None:
+            self.close_args = (code, reason)
+
+    websocket = WebSocket()
+    bot = SimpleNamespace(adapter=SimpleNamespace(connections={"123": websocket}))
+    monkeypatch.setattr(api, "check_pallas_write_token", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr("nonebot.get_bots", lambda: {"123": bot})
+    app = FastAPI()
+    register_instances_configs_router(app.router, x="/pallas/api", plugin_config=Config())
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post("/pallas/api/bots/123/disconnect-ws")
+
+    assert response.status_code == 200
+    assert response.json()["data"] == {"qq": 123, "closed": True}
+    assert websocket.close_args == (4000, "protocol offline")
+
+
 def test_bot_persona_openapi_uses_typed_account_profile() -> None:
     app = FastAPI()
     register_instances_configs_router(app.router, x="/pallas/api", plugin_config=Config())

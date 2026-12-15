@@ -101,13 +101,13 @@ extra={
 
 ## `activation_policy`
 
-类型：`Literal["hot-reloadable", "workers-restart", "full-restart"]`。与 `reload_policy` 正交。
+类型：`Literal["hot-reloadable", "workers-restart", "full-restart"]`。与 `reload_policy` 正交；`workers-restart` 是旧兼容策略名，当前统一运行时会安排 Bot 全进程重启。
 
 | 值 | 装包 / 升级后 |
 | --- | --- |
-| `hot-reloadable` | 可热载激活（视部署模式） |
-| `workers-restart` | 需重启 worker |
-| `full-restart` | 需全进程 / hub+worker 重启 |
+| `hot-reloadable` | 优先尝试热载；失败时提示重启 |
+| `workers-restart` | 兼容策略名；需重启 Bot 全进程 |
+| `full-restart` | 需重启 Bot 全进程 |
 
 官方表：`OFFICIAL_EXTENSION_ACTIVATION_POLICY`（`plugin_matrix.py`）。
 

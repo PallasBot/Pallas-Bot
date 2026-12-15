@@ -20,11 +20,10 @@ def test_build_official_extension_rows_excludes_core_social_party():
     assert official_extension_for_plugin("llm_chat") is None
 
 
-def test_protocol_extension_is_hidden_from_public_rows_but_keeps_runtime_mapping():
+def test_protocol_extension_is_hidden_from_public_rows_but_keeps_module_mapping():
     from pallas.core.platform.bot_runtime.plugin_matrix import (
         EXTRA_PACKAGE_MODULES,
         EXTRA_PLUGIN_PACKAGES,
-        PIP_MODULE_LOAD_ROLE,
     )
 
     rows = build_official_extension_rows()
@@ -38,9 +37,6 @@ def test_protocol_extension_is_hidden_from_public_rows_but_keeps_runtime_mapping
         "pallas_plugin_relogin_bot",
         "pallas_plugin_relogin_forward",
     )
-    assert PIP_MODULE_LOAD_ROLE["pallas_plugin_protocol"] == "hub"
-    assert PIP_MODULE_LOAD_ROLE["pallas_plugin_relogin_bot"] == "hub"
-    assert PIP_MODULE_LOAD_ROLE["pallas_plugin_relogin_forward"] == "worker"
 
 
 def test_build_official_extension_rows_marks_bundled_duel():
@@ -51,7 +47,7 @@ def test_build_official_extension_rows_marks_bundled_duel():
     assert isinstance(duel["installed"], bool)
     assert duel["repository_url"] == "https://github.com/PallasBot/Plugin-Duel"
     assert duel["install_cli"] == "uv run pallas ext install pallas-plugin-duel"
-    assert duel["activation_policy"] == "workers-restart"
+    assert duel["activation_policy"] == "full-restart"
 
 
 def test_build_official_extension_rows_include_visuals():

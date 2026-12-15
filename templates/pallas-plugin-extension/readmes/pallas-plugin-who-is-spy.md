@@ -22,17 +22,9 @@ uv pip install pallas-plugin-who-is-spy
 
 开发联调：clone 本仓库后 `uv pip install -e .`（`pyproject.toml` 可配置本体 path 依赖）。
 
-## 多进程分片
+## 多 Bot 协同
 
-Pallas-Bot 支持单进程，也支持 **hub + 多个 worker** 的多进程部署。启用分片时：
-
-- **hub 与每个 worker 须安装相同版本的本扩展包**；
-- 各进程共享同一路径的 **`data/`**（注册表、协调状态、WebUI 落盘等）；
-- 同群房间互斥与主持牛路由依赖 Redis 协调层。
-
-本插件通过本体分片协调模块（如 `spy_activity`）与共享 `data/` 保持一致；未安装扩展时不影响 core 插件运行。
-
-详见：[多进程分片 · 架构说明](https://PallasBot.github.io/Pallas-Bot-Docs/maintainer/deploy/sharded)
+多个 Bot 账号由统一运行时接入；跨部署协同边界见[多 Bot 协同面](https://PallasBot.github.io/Pallas-Bot-Docs/developer/architecture/multi-bot-collaboration)。
 
 ## 功能说明
 
@@ -87,8 +79,8 @@ Pallas-Bot 支持单进程，也支持 **hub + 多个 worker** 的多进程部�
 | --- | --- |
 | 收不到词语/投票私聊 | 加牛牛好友；或查 QQ 邮箱；确认 bot_status SMTP 已配置 |
 | 私聊「你的词：」后无字 | 非白板玩法，属投递失败；加好友、查邮箱或看开局提示里的未达名单 |
-| 本群已有房间 | 分片下同群互斥；「牛牛结束」或等局后自动清理 |
-| @牛牛 述词无回复 | 分片多牛须 @ **本局主持牛**（发「词已私聊」的那只）；述词优先于 Ollama；协调层未同步时主持牛内存局仍可述词 |
+| 本群已有房间 | 「牛牛结束」或等局后自动清理 |
+| @牛牛 述词无回复 | @ **本局主持牛**（发「词已私聊」的那只）；述词优先于 Ollama |
 | 词库为空 | 检查 `data/who_is_spy/undercover_words.json` 或内置 `resource/who_is_spy/` |
 
 ## 文档
@@ -97,7 +89,7 @@ Pallas-Bot 支持单进程，也支持 **hub + 多个 worker** 的多进程部�
 | --- | --- |
 | 谁是卧底 · 用户文档 | [文档站 · who_is_spy](https://PallasBot.github.io/Pallas-Bot-Docs/plugins/who_is_spy) |
 | 插件开发入门 | [developer/plugin-development/getting-started](https://PallasBot.github.io/Pallas-Bot-Docs/developer/plugin-development/getting-started) |
-| 多进程分片 | [分片部署](https://PallasBot.github.io/Pallas-Bot-Docs/maintainer/deploy/sharded) |
+| 多 Bot 协同 | [多 Bot 协同面](https://PallasBot.github.io/Pallas-Bot-Docs/developer/architecture/multi-bot-collaboration) |
 
 ## 源码
 

@@ -300,6 +300,7 @@ def tool_catalog_for_chat(
     task: str | None = None,
     user_text: str = "",
     activated_names: frozenset[str] | None = None,
+    force_tool_names: frozenset[str] = frozenset(),
 ) -> ToolCatalogSnapshot | None:
     from pallas.product.llm.tools.inventory import is_inventory_intent, is_query_tool, merge_inventory_overlay_specs
 
@@ -322,8 +323,15 @@ def tool_catalog_for_chat(
         "missing_required_params": {},
     }
     soft_hits = None
+    activated_specs: list[LlmToolSpec] = []
+    forced_specs: list[LlmToolSpec] = []
+    if force_tool_names:
+        ensure_tools_loaded()
+        forced_specs = [spec for spec in iter_eligible_tool_specs() if spec.name in force_tool_names]
     if cfg.llm_tools_selective:
         ensure_tools_loaded()
+        if activated_names:
+            activated_specs = [spec for spec in iter_eligible_tool_specs() if spec.name in activated_names]
         inferred = infer_tool_domains(user_text)
         if inferred:
             domains = inferred
@@ -345,16 +353,22 @@ def tool_catalog_for_chat(
                 soft_fields = soft_recall_snapshot_fields(soft_hits)
             elif inventory:
                 selection_source = "inventory"
+            elif activated_specs or forced_specs:
+                selection_source = "activated"
             else:
                 return None
         elif inventory:
             selection_source = "inventory"
+        elif activated_specs or forced_specs:
+            selection_source = "activated"
         else:
             return None
-    if soft_hits is not None:
+    if soft_hits:
         specs_list = [hit.spec for hit in soft_hits]
     elif selection_source == "inventory":
         specs_list = []
+    elif selection_source == "activated":
+        specs_list = activated_specs
     else:
         specs_list = list(
             filter_specs_for_chat_visibility(
@@ -409,8 +423,46 @@ def tool_catalog_for_chat(
                 specs_list = [hit.spec for hit in semantic_hits]
                 soft_fields.update(semantic_recall_snapshot_fields(semantic_hits))
                 selection_source = f"{selection_source}+semantic"
-    if not specs_list:
+    if not specs_list and not forced_specs:
         return None
+    from pallas.product.llm.tools.soft_recall import missing_required_params_for_text
+
+    # Missing-parameter prompting follows request-matched tools, not schema visibility.
+    ask_specs: list[LlmToolSpec] = []
+    if soft_hits is not None:
+        ask_specs = [hit.spec for hit in soft_hits]
+    elif domains and len(specs_list) == 1 and not inventory:
+        ask_specs = specs_list
+    elif cfg.llm_tools_selective and selection_source.endswith(("+ranked", "+semantic")):
+        ask_specs = specs_list
+    elif not cfg.llm_tools_selective and bool(getattr(cfg, "llm_tools_soft_recall_enabled", True)) and not inventory:
+        from pallas.product.llm.tools.soft_recall import select_soft_recall_hits
+
+        ask_specs = [
+            hit.spec
+            for hit in select_soft_recall_hits(
+                user_text,
+                min_score=int(getattr(cfg, "llm_tools_soft_recall_min_score", 6) or 6),
+                max_candidates=int(getattr(cfg, "llm_tools_soft_recall_max_candidates", 3) or 3),
+                eligible_specs=tuple(specs_list),
+            )
+        ]
+    missing_required = {
+        spec.name: list(missing)
+        for spec in ask_specs
+        if str(user_text or "").strip() and (missing := missing_required_params_for_text(spec, user_text))
+    }
+    if missing_required:
+        soft_fields["missing_required_params"] = {
+            **dict(soft_fields.get("missing_required_params") or {}),
+            **missing_required,
+        }
+        soft_fields["ask_before_call"] = True
+    existing_names = {spec.name for spec in specs_list}
+    for spec in forced_specs:
+        if spec.name not in existing_names:
+            specs_list.append(spec)
+            existing_names.add(spec.name)
     entries = [catalog_entry_for_spec(spec) for spec in specs_list]
     return ToolCatalogSnapshot(
         tools=entries,
@@ -477,6 +529,7 @@ async def execute_tool_async(
             return normalize_tool_result({"ok": False, "error": "tool_not_eligible"}, spec=spec)
         if spec.approval_required and (context is None or not context.is_tool_approved(spec.name)):
             return normalize_tool_result({"ok": False, "error": "approval_required"}, spec=spec)
+        dedupe_key = str(args.get(spec.idempotency_key) or "").strip() if spec.idempotency_key else ""
         if background:
             if not spec.background_ok:
                 return normalize_tool_result({"ok": False, "error": "background_not_supported"}, spec=spec)
@@ -489,9 +542,9 @@ async def execute_tool_async(
                 context=context,
                 arguments=dict(args),
                 max_execution_ms=spec.max_execution_ms,
+                idempotency_key=dedupe_key,
             )
             return normalize_tool_result({"ok": True, "result": queued}, spec=spec)
-        dedupe_key = str(args.get(spec.idempotency_key) or "").strip() if spec.idempotency_key else ""
         cache_key = (
             spec.name,
             context.bot_id if context is not None else None,
@@ -570,11 +623,26 @@ def tool_metadata_for_chat(
     normalized = str(task or "").strip().lower()
     cfg = get_llm_config()
     activated_names = frozenset()
+    pending_payload = None
+    pending_names = frozenset()
+    recall_names = frozenset()
     if bot_id is not None and user_id is not None:
         from pallas.product.llm.tools.activation_cache import activated_tool_names
+        from pallas.product.llm.tools.pending_args import pending_tool_draft, pending_tool_payload
+        from pallas.product.llm.tools.result_store import result_recall_tool_names
 
         activated_names = frozenset(activated_tool_names(bot_id, group_id, user_id))
-    catalog = tool_catalog_for_chat(task=task, user_text=user_text, activated_names=activated_names)
+        pending_payload = pending_tool_payload(pending_tool_draft(bot_id, group_id, user_id))
+        if pending_payload is not None:
+            pending_names = frozenset({str(pending_payload["tool"])})
+        recall_names = result_recall_tool_names(bot_id, group_id, user_id)
+    available_names = activated_names | pending_names
+    catalog = tool_catalog_for_chat(
+        task=task,
+        user_text=user_text,
+        activated_names=available_names,
+        force_tool_names=recall_names,
+    )
     if catalog is None:
         # selective 开启且非 no-tool task：空目录 = 口语未命中硬域与软召回
         if (
@@ -594,7 +662,7 @@ def tool_metadata_for_chat(
         record_bot_llm_task(normalized or "llm_chat", "soft_recall_hit")
     elif source.startswith("selective"):
         record_bot_llm_task(normalized or "llm_chat", "selective_hit")
-    elif catalog.selection.selective_enabled and source not in {"inventory", "all"}:
+    elif catalog.selection.selective_enabled and source not in {"inventory", "all", "activated"}:
         record_bot_llm_task(normalized or "llm_chat", "selective_hit")
     schemas = openai_schemas_from_catalog(catalog)
     payload: dict[str, Any] = {
@@ -609,6 +677,8 @@ def tool_metadata_for_chat(
         "semantic_recall_confidence": int(catalog.selection.semantic_recall_confidence or 0),
         "semantic_recall_candidates": list(catalog.selection.semantic_recall_candidates or []),
         "activated_tools": sorted(activated_names),
+        "pending_tool_call": pending_payload,
+        "result_recall_tools": sorted(recall_names),
         "inventory_intent": bool(catalog.selection.inventory_intent),
     }
     # 选择性命中 / 软召回材料齐全 / 盘点：首轮要求必须调工具，避免只口头答应。
@@ -625,11 +695,12 @@ def tool_metadata_for_chat(
         }
         prefer_web = "web" in domains or bool(tool_names.intersection({"web.search", "web.fetch"}))
         prefer_social = "social" in domains
-        if catalog.selection.selective_enabled and prefer_plugin:
+        force_selective = catalog.selection.selective_enabled and source != "activated"
+        if force_selective and prefer_plugin:
             payload["tool_choice_prefer"] = "required"
-        elif catalog.selection.selective_enabled and prefer_web:
+        elif force_selective and prefer_web:
             payload["tool_choice_prefer"] = "required"
-        elif catalog.selection.selective_enabled and prefer_social:
+        elif force_selective and prefer_social:
             # 群内社交：避免 LLM 凭直觉答「没有主人/没这个人」而不调工具
             payload["tool_choice_prefer"] = "required"
         elif source.startswith("soft_recall") and prefer_plugin:

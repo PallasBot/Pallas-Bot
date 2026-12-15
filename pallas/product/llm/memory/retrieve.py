@@ -13,6 +13,18 @@ _TOKEN_RE = re.compile(r"[\u4e00-\u9fff]{2,}|[a-z0-9]{2,}", re.IGNORECASE)
 
 
 _CJK_RUN_RE = re.compile(r"[\u4e00-\u9fff]+")
+GROUP_EXPERIENCE_SOURCES = frozenset({
+    "auto_episode",
+    "auto_episode_sum",
+    "auto_episode_summary",
+    "episode_note",
+    "ambient_episode_note",
+})
+_CQ_MEDIA_RE = re.compile(r"\[CQ:(?:image|record|video|file|audio|mface|flash)[^\]]*(?:\]|$)", re.IGNORECASE)
+_MARKDOWN_IMAGE_RE = re.compile(r"!\[[^\]]*\]\([^)]*(?:\)|$)")
+_INCOMPLETE_MARKDOWN_IMAGE_RE = re.compile(r"!\[[^\]]*$")
+_MARKDOWN_LINK_RE = re.compile(r"\[(?P<label>[^\]]*)\]\([^)]*(?:\)|$)")
+_URL_RE = re.compile(r"(?:https?|ftp)://\S+|www\.\S+", re.IGNORECASE)
 
 
 def _candidate_sort_key(item: dict[str, Any]) -> tuple[int, float, float]:
@@ -67,6 +79,26 @@ def tokenize_for_memory(text: str) -> set[str]:
         if len(run) >= 2:
             tokens.update(run[idx : idx + 2] for idx in range(len(run) - 1))
     return tokens
+
+
+def strip_memory_template_noise(text: str) -> str:
+    """移除自动群事件里的链接 / 媒体模板，保留图片外的正文与链接标签。"""
+    cleaned = _CQ_MEDIA_RE.sub(" ", text or "")
+    cleaned = _MARKDOWN_IMAGE_RE.sub(" ", cleaned)
+    cleaned = _INCOMPLETE_MARKDOWN_IMAGE_RE.sub(" ", cleaned)
+    cleaned = _MARKDOWN_LINK_RE.sub(lambda match: f" {match.group('label')} ", cleaned)
+    return _URL_RE.sub(" ", cleaned).strip()
+
+
+def _is_auto_group_event(item: dict[str, Any]) -> bool:
+    if str(item.get("source") or "").strip().lower() not in GROUP_EXPERIENCE_SOURCES:
+        return False
+    try:
+        group_id = int(item.get("group_id") or 0)
+    except (TypeError, ValueError, OverflowError):
+        return False
+    visibility = str(item.get("visibility") or ("private" if group_id == 0 else "group")).strip().lower()
+    return group_id > 0 and visibility == "group"
 
 
 def memory_relevance_score(query: str, *, keywords: str, content: str) -> int:
@@ -158,6 +190,7 @@ def rank_memory_candidates(
     *,
     mode: VectorRetrieveMode | None = None,
     embedding_model: str | None = None,
+    suppress_auto_group_event_noise: bool = False,
 ) -> list[dict[str, Any]]:
     """为记忆候选打分并降序排序；优先用行内 embedding 缓存，缺失时批量请求。"""
     query = (query_text or "").strip()
@@ -166,13 +199,29 @@ def rank_memory_candidates(
 
     active_mode = mode or vector_retrieve_mode()
     scored: list[dict[str, Any]] = []
+    auto_event_embedding_texts: dict[int, str] = {}
+    auto_event_query = strip_memory_template_noise(query) if suppress_auto_group_event_noise else ""
     for item in candidates:
         keywords = str(item.get("keywords") or "")
         content = str(item.get("content") or "")
-        kw_score = memory_relevance_score(query, keywords=keywords, content=content)
+        if suppress_auto_group_event_noise and _is_auto_group_event(item):
+            original_content = content
+            content = strip_memory_template_noise(content)
+            if not content or not auto_event_query:
+                continue
+            if content != original_content:
+                # Stored keywords are already flattened and may contain media-template tokens.
+                keywords = ",".join(sorted(tokenize_for_memory(content)))
+            kw_score = memory_relevance_score(auto_event_query, keywords=keywords, content=content)
+            auto_event_embedding_texts[len(scored)] = memory_embedding_text(keywords=keywords, content=content)
+        else:
+            kw_score = memory_relevance_score(query, keywords=keywords, content=content)
         row = dict(item)
         row["score"] = kw_score
         scored.append(row)
+
+    if not scored:
+        return []
 
     if active_mode == "keyword":
         scored.sort(key=_candidate_sort_key, reverse=True)
@@ -188,36 +237,44 @@ def rank_memory_candidates(
     expected_model = (embedding_model or embedding_model_name()).strip() or "stub"
     cached_vecs: dict[int, list[float]] = {}
     embed_inputs = [query]
-    pending: list[tuple[int, int]] = []
+    auto_event_query_pos = 0
+    if len(auto_event_embedding_texts) == len(scored):
+        embed_inputs[0] = auto_event_query
+    elif auto_event_embedding_texts and auto_event_query != query:
+        auto_event_query_pos = len(embed_inputs)
+        embed_inputs.append(auto_event_query)
+    pending: list[tuple[int, int, bool]] = []
     for idx, item in enumerate(scored):
-        text = memory_embedding_text(
+        raw_text = memory_embedding_text(
             keywords=str(item.get("keywords") or ""),
             content=str(item.get("content") or ""),
         )
+        is_auto_event = idx in auto_event_embedding_texts
+        text = auto_event_embedding_texts[idx] if is_auto_event else raw_text
         if not text.strip():
             continue
         cached = None
         model_ok = str(item.get("embedding_model") or "").strip() == expected_model
-        if model_ok:
+        if model_ok and (not is_auto_event or text == raw_text):
             cached = parse_cached_embedding(item.get("embedding") or item.get("embedding_json"))
         if cached is not None:
             cached_vecs[idx] = cached
             continue
         embed_inputs.append(text)
-        pending.append((idx, len(embed_inputs) - 1))
+        pending.append((idx, len(embed_inputs) - 1, not is_auto_event or text == raw_text))
 
     vectors = fetch_embeddings_sync(embed_inputs, timeout_sec=EMBEDDING_QUERY_TIMEOUT_SEC, fallback_stub=False)
     if vectors is None or len(vectors) != len(embed_inputs):
         scored.sort(key=_candidate_sort_key, reverse=True)
         return [item for item in scored if int(item.get("score") or 0) > 0]
 
-    query_vec = vectors[0]
-    for idx, pos in pending:
+    for idx, pos, can_cache in pending:
         item = scored[idx]
         vec = vectors[pos]
-        item["embedding"] = vec
-        item["embedding_model"] = expected_model
-        item["embedding_dirty"] = True
+        if can_cache:
+            item["embedding"] = vec
+            item["embedding_model"] = expected_model
+            item["embedding_dirty"] = True
         cached_vecs[idx] = vec
 
     for idx, item in enumerate(scored):
@@ -225,7 +282,8 @@ def rank_memory_candidates(
         vec = cached_vecs.get(idx)
         if vec is None:
             continue
-        emb_score = embedding_relevance_score(query_vec, vec)
+        query_pos = auto_event_query_pos if idx in auto_event_embedding_texts else 0
+        emb_score = embedding_relevance_score(vectors[query_pos], vec)
         if active_mode == "hybrid":
             item["score"] = blend_hybrid_score(embedding_score=emb_score, keyword_score=kw_score)
         else:

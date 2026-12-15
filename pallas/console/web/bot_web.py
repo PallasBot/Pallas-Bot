@@ -620,17 +620,7 @@ async def iter_nonebot_log_sse(
         for entry in replay_log_entries_after(replay_from, scope, source=source):
             yield f"id: {entry.get('id')}\ndata: {json.dumps(entry, ensure_ascii=False)}\n\n"
     q, unsub = subscribe_nonebot_log_stream()
-    shard_tailer = None
     aux_tailer = AuxLogTailer(source=source)
-    try:
-        from pallas.core.platform.bot_runtime.roles import is_sharded_hub
-
-        if is_sharded_hub():
-            from pallas.core.platform.shard.logs.view import ShardLogTailer
-
-            shard_tailer = ShardLogTailer(source=source)
-    except Exception:
-        shard_tailer = None
 
     try:
         yield f"data: {json.dumps({'type': 'ready'}, ensure_ascii=False)}\n\n"
@@ -643,7 +633,7 @@ async def iter_nonebot_log_sse(
                     return None
 
             payload = await asyncio.to_thread(_pull)
-            hub_sent = False
+            event_sent = False
             if payload is not None:
                 entry = payload.get("entry")
                 if isinstance(entry, dict) and entry_matches_log_scope(entry, scope):
@@ -653,24 +643,12 @@ async def iter_nonebot_log_sse(
                         entry_id = payload_entry.get("id")
                         entry_json = json.dumps(payload_entry, ensure_ascii=False)
                         yield f"id: {entry_id}\ndata: {entry_json}\n\n"
-                        hub_sent = True
+                        event_sent = True
 
             file_sent = False
-            new_lines: list[str] = []
-            if shard_tailer is not None:
-
-                def _poll_shard() -> list[str]:
-                    return shard_tailer.poll_new_lines(scope=scope)
-
-                new_lines = await asyncio.to_thread(_poll_shard)
-            if aux_tailer is not None:
-
-                def _poll_aux() -> list[str]:
-                    return aux_tailer.poll_new_lines(scope=scope)
-
-                new_lines.extend(await asyncio.to_thread(_poll_aux))
+            new_lines = await asyncio.to_thread(aux_tailer.poll_new_lines, scope=scope)
             if new_lines:
-                # 按来源缓冲本轮增量，先合并同 worker 续行再吐出，避免多 worker 交错串台
+                # 按来源缓冲本轮增量，先合并续行再吐出。
                 by_source: dict[str, list[str]] = {}
                 order: list[str] = []
                 for line in new_lines:
@@ -696,7 +674,7 @@ async def iter_nonebot_log_sse(
                         yield f"id: {e.get('id')}\ndata: {json.dumps(e, ensure_ascii=False)}\n\n"
                         file_sent = True
 
-            if not hub_sent and not file_sent:
+            if not event_sent and not file_sent:
                 yield ": heartbeat\n\n"
     finally:
         unsub()
@@ -893,18 +871,7 @@ def tail_nonebot_log_lines_scoped(
         with _lock:
             candidates = list(_lines)[-oversample:]
         base = filter_log_lines_by_scope(candidates, scope)[-n:]
-    sharded = False
-    try:
-        from pallas.core.platform.bot_runtime.roles import is_sharded_hub
-
-        sharded = is_sharded_hub()
-        if sharded:
-            from pallas.core.platform.shard.logs.view import merge_cluster_log_lines
-
-            base = merge_cluster_log_lines(n, scope, hub_ring_lines=base, source=source)
-    except Exception:
-        pass
-    if not sharded and want not in ("all", "hub", *AUX_LOG_PATHS):
+    if want not in ("all", "hub", *AUX_LOG_PATHS):
         from pallas.core.platform.shard.logs.view import collect_shard_file_log_lines
 
         base = collect_shard_file_log_lines(per_file=n, scope=scope, source=source)[-n:]

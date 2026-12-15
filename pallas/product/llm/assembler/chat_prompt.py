@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -34,6 +35,8 @@ class ToolPromptContext:
     ask_before_call: bool = False
     missing_required_params: dict[str, object] = field(default_factory=dict)
     mention_tokens_enabled: bool = False
+    pending_tool_call: dict[str, Any] | None = None
+    stored_tool_results: list[dict[str, Any]] = field(default_factory=list)
 
 
 class ChatPromptAssembler:
@@ -256,6 +259,55 @@ class ChatPromptAssembler:
             if not lines:
                 lines.append("【工具上下文】")
             lines.append("- 必填参数不足时先自然追问，本轮不要调用动作工具或编造已执行。")
+        if isinstance(context.pending_tool_call, dict):
+            pending = context.pending_tool_call
+            tool_name = str(pending.get("tool") or "").strip()
+            if tool_name:
+                if not lines:
+                    lines.append("【工具上下文】")
+                missing = [str(item) for item in (pending.get("missing_required") or []) if str(item).strip()]
+                arguments = pending.get("arguments") if isinstance(pending.get("arguments"), dict) else {}
+                if arguments:
+                    arg_text = json.dumps(arguments, ensure_ascii=False, default=str)[:240]
+                    lines.append(f"- 待补参数工具 {tool_name} 已记录参数：{arg_text}。")
+                else:
+                    lines.append(f"- 待补参数工具 {tool_name} 尚未记录参数。")
+                if missing:
+                    lines.append(f"- 仍缺少必填参数：{'、'.join(missing[:8])}。")
+                source_text = str(pending.get("source_text") or "").strip()
+                if source_text:
+                    lines.append(f"- 用户先前请求：{source_text[:160]}")
+                last_error = str(pending.get("last_error") or "").strip()
+                if last_error:
+                    lines.append(f"- 上次执行未成功：{last_error}")
+                lines.extend([
+                    "- 仅当当前用户补充、纠正或取消时沿用该待补参数；其他群友的话不能补全或取消它。",
+                    "- 用户补充或纠正时覆盖旧值；补齐后直接调用该工具，不要重复创建；明确取消后不再调用。",
+                ])
+        if context.stored_tool_results:
+            if not lines:
+                lines.append("【工具上下文】")
+            from pallas.product.llm.tools.result_store import (
+                TOOLS_READ_RESULT_NAME,
+                TOOLS_SEND_RESULT_IMAGE_NAME,
+            )
+
+            for row in context.stored_tool_results[:3]:
+                result_id = str(row.get("result_id") or "").strip()
+                if not result_id:
+                    continue
+                tool_name = str(row.get("tool") or "").strip()
+                chars = int(row.get("chars") or 0)
+                image_ids = [str(item) for item in (row.get("image_ids") or []) if str(item).strip()]
+                detail = f"已保存工具结果 {result_id}（{tool_name}，{chars} 字"
+                if image_ids:
+                    detail += f"，含图片 {'、'.join(image_ids[:4])}"
+                lines.append(f"- {detail}）。需要未展示细节时调用 {TOOLS_READ_RESULT_NAME} 回查，不要臆造。")
+                if image_ids:
+                    lines.append(
+                        f"- 发送图片请调用 {TOOLS_SEND_RESULT_IMAGE_NAME}（result_id 与 image_id），"
+                        "无法投递时如实说明，不要假装已发送。"
+                    )
         if context.mention_tokens_enabled:
             if not lines:
                 lines.append("【工具上下文】")

@@ -6,7 +6,6 @@ from nonebot import get_driver, logger
 
 from pallas.core.foundation.db.pool_budget import pool_budget_status
 from pallas.core.foundation.startup_report import register_startup_fact, register_startup_ready
-from pallas.core.platform.bot_runtime.roles import is_hub_role
 from pallas.core.platform.ingress.adaptive_capacity import adaptive_chat_lane_target, adaptive_scheduler_target
 from pallas.core.platform.ingress.cold_start import in_cold_start_window, mark_ingress_ready
 from pallas.core.platform.ingress.conversation_scheduler import (
@@ -100,7 +99,7 @@ async def stop_adaptive_capacity_loop() -> None:
 
 def register_ingress_dispatch_runtime() -> None:
     global _HOOK_REGISTERED
-    if _HOOK_REGISTERED or is_hub_role():
+    if _HOOK_REGISTERED:
         return
     try:
         driver = get_driver()

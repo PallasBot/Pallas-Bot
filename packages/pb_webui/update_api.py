@@ -296,8 +296,8 @@ _STAGGER_EXTERNAL_WARM_SEC = 1.0
 _LOCAL_WARM_KEYS = (
     "instances",
     "plugins",
-    "message-stats:all",
-    "plugin-run-stats:all:logsrc:all:tbl:0:view:full",
+    "message-stats:all:hist:0",
+    "plugin-run-stats:all:logsrc:all:tbl:0:view:full:hist:0",
     "bots",
     "system",
 )
@@ -765,23 +765,14 @@ def register_update_router(
         webui_key = _webui_update_cache_key(plugin_config)
         bot_key = f"update_check_bot:{bool(github_token)}"
 
-        async def warm(
-            key: str,
-            loader,
-            ttl: float,
-            stale: float,
-            *,
-            swr: bool = False,
-            persist_snapshot: bool = False,
-        ) -> None:
+        async def warm(key: str, loader, ttl: float, stale: float, **kwargs) -> None:
             try:
                 await cached_read(
                     key=key,
                     loader=loader,
                     ttl_sec=ttl,
                     stale_sec=stale,
-                    swr=swr,
-                    persist_snapshot=persist_snapshot,
+                    **kwargs,
                 )
             except Exception as e:  # noqa: BLE001
                 logger.debug("[WebUI] Cache warm-up read failed for key [{}]: [{}]", key, e)
@@ -824,10 +815,15 @@ def register_update_router(
 
         # 局部 warm 调用按键映射；本地批走 to_thread/内存，外部批经共享信号量。
         local_loader_spec: dict[str, tuple] = {
-            "instances": (load_instances, 5.0, 30.0, {"swr": True, "persist_snapshot": True}),
+            "instances": (
+                load_instances,
+                15.0,
+                120.0,
+                {"swr": True, "swr_immediate": True, "persist_snapshot": True, "copy_on_read": False},
+            ),
             "plugins": (load_plugins, 1.6, 25.0, {}),
-            "message-stats:all": (load_message_stats, 2.0, 10.0, {}),
-            "plugin-run-stats:all:logsrc:all:tbl:0:view:full": (load_plugin_run_stats, 2.0, 10.0, {}),
+            "message-stats:all:hist:0": (load_message_stats, 2.0, 10.0, {}),
+            "plugin-run-stats:all:logsrc:all:tbl:0:view:full:hist:0": (load_plugin_run_stats, 2.0, 10.0, {}),
             "bots": (load_bots, 0.9, 15.0, {}),
             "system": (load_system, 0.8, 8.0, {}),
         }

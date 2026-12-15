@@ -30,19 +30,13 @@ from pallas.core.platform.bot_runtime.load_policy import merge_startup_skip_plug
 from pallas.core.platform.bot_runtime.plugin_matrix import (
     discover_installed_nonebot_plugin_modules,
     installed_extra_plugin_modules,
-    resolve_hub_bundled_module_paths,
     should_load_bundled_plugin,
 )
 from pallas.core.platform.bot_runtime.pyproject_plugins import (
-    extra_plugin_dirs_for_role,
+    extra_plugin_dirs,
     parse_nonebot_plugin_config,
 )
-from pallas.core.platform.bot_runtime.roles import (
-    UNIFIED_SKIP_PLUGIN_NAMES,
-    WORKER_SKIP_PLUGIN_NAMES,
-    is_hub_role,
-    is_unified_role,
-)
+from pallas.core.platform.bot_runtime.roles import UNIFIED_SKIP_PLUGIN_NAMES
 
 _PLUGINS_ROOT = PROJECT_ROOT / "packages"
 _PYPROJECT = PROJECT_ROOT / "pyproject.toml"
@@ -559,7 +553,7 @@ def load_pyproject_extra_plugins(
     community_total = 0
     extra_total = 0
     if include_extra_dirs:
-        extra_dirs = extra_plugin_dirs_for_role(plugin_dirs)
+        extra_dirs = extra_plugin_dirs(plugin_dirs)
         if include_bootstrap_dirs:
             extra_dirs = _append_bootstrap_plugin_dirs(extra_dirs)
         local_total, community_total, extra_total = load_extra_plugin_dirs_by_source(
@@ -582,135 +576,9 @@ def load_plugins_for_role() -> None:
     reset_startup_plugin_load_diagnostics()
     logger.info("[初始化] 插件载入中...")
 
-    if is_unified_role():
-        loaded_short: set[str] = set()
-        nonebot_loaded = int(load_apscheduler_plugin_first(role_label="unified", loaded_short=loaded_short))
-        register_kernel_runtime()
-
-        bootstrap_dirs = resolve_extra_plugin_dirs()
-        local_loaded = 0
-        community_loaded = 0
-        extra_dir_loaded = 0
-        if bootstrap_dirs:
-            local_loaded, community_loaded, extra_dir_loaded = load_extra_plugin_dirs_by_source(
-                bootstrap_dirs,
-                role_label="unified",
-                loaded_short=loaded_short,
-            )
-        unified_skip = merge_startup_skip_plugins(UNIFIED_SKIP_PLUGIN_NAMES)
-        loaded = _load_discovered_plugin_modules(
-            role_label="unified",
-            module_paths=_discover_plugin_modules(),
-            skip_short=unified_skip,
-            loaded_short=loaded_short,
-        )
-
-        nonebot_extra, local_extra, community_extra, extra_extra = load_pyproject_extra_plugins(
-            role_label="unified",
-            skip_short=unified_skip,
-            loaded_short=loaded_short,
-            include_extra_dirs=True,
-            include_bootstrap_dirs=False,
-        )
-        pip_extra = _load_discovered_plugin_modules(
-            role_label="unified",
-            module_paths=installed_extra_plugin_modules(hub=None),
-            skip_short=unified_skip,
-            loaded_short=loaded_short,
-        )
-        load_required_dependency_plugin(role_label="unified", loaded_short=loaded_short)
-        third_party = _load_discovered_plugin_modules(
-            role_label="unified",
-            module_paths=discover_installed_nonebot_plugin_modules(),
-            skip_short=unified_skip,
-            loaded_short=loaded_short,
-        )
-        skip_sources = startup_plugin_skip_source_fact()
-        register_startup_fact(
-            "plugins",
-            f"local={local_loaded + local_extra} src={loaded} official={pip_extra} "
-            f"nonebot={nonebot_loaded + nonebot_extra} community={community_loaded + community_extra} "
-            f"extra={extra_dir_loaded + extra_extra} third_party={third_party} skip={len(unified_skip)}"
-            f"{f' skip_sources={skip_sources}' if skip_sources else ''}",
-        )
-        register_startup_plugin_load_diagnostics()
-        logger.debug(
-            "Unified plugin startup loaded local [{}], community [{}], source [{}], official [{}], "
-            "NoneBot [{}], extra directories [{}], third-party [{}], and skipped [{}].",
-            local_loaded + local_extra,
-            community_loaded,
-            loaded,
-            pip_extra,
-            nonebot_extra,
-            extra_dir_loaded + extra_extra,
-            third_party,
-            sorted(unified_skip),
-        )
-        return
-
-    if not _PLUGINS_ROOT.is_dir():
-        loaded_short: set[str] = set()
-        role_label = "hub" if is_hub_role() else "worker"
-        load_apscheduler_plugin_first(role_label=role_label, loaded_short=loaded_short)
-        nonebot.load_from_toml("pyproject.toml")
-        return
-
     loaded_short: set[str] = set()
-    role_label = "hub" if is_hub_role() else "worker"
-    nonebot_loaded = int(load_apscheduler_plugin_first(role_label=role_label, loaded_short=loaded_short))
+    nonebot_loaded = int(load_apscheduler_plugin_first(role_label="unified", loaded_short=loaded_short))
     register_kernel_runtime()
-
-    if is_hub_role():
-        bootstrap_dirs = resolve_extra_plugin_dirs()
-        local_loaded = 0
-        community_loaded = 0
-        extra_dir_loaded = 0
-        if bootstrap_dirs:
-            local_loaded, community_loaded, extra_dir_loaded = load_extra_plugin_dirs_by_source(
-                bootstrap_dirs,
-                role_label="hub",
-                loaded_short=loaded_short,
-            )
-        loaded = _load_discovered_plugin_modules(
-            role_label="hub",
-            module_paths=resolve_hub_bundled_module_paths(),
-            skip_short=frozenset(),
-            loaded_short=loaded_short,
-        )
-        pip_extra = _load_discovered_plugin_modules(
-            role_label="hub",
-            module_paths=installed_extra_plugin_modules(hub=True),
-            skip_short=frozenset(),
-            loaded_short=loaded_short,
-        )
-        nonebot_extra, local_extra, community_extra, extra_extra = load_pyproject_extra_plugins(
-            role_label="hub",
-            skip_short=merge_startup_skip_plugins(WORKER_SKIP_PLUGIN_NAMES),
-            loaded_short=loaded_short,
-            include_extra_dirs=False,
-        )
-        bundled_total = len(resolve_hub_bundled_module_paths())
-        skip_sources = startup_plugin_skip_source_fact()
-        register_startup_fact(
-            "plugins",
-            f"local={local_loaded + local_extra} modules={loaded}/{bundled_total} official={pip_extra} "
-            f"nonebot={nonebot_loaded + nonebot_extra} community={community_loaded + community_extra} "
-            f"extra={extra_dir_loaded + extra_extra}"
-            f"{f' skip_sources={skip_sources}' if skip_sources else ''}",
-        )
-        register_startup_plugin_load_diagnostics()
-        logger.debug(
-            "Hub plugin startup loaded local [{}], community [{}], modules [{}/{}], official [{}], "
-            "NoneBot [{}], and extra directories [{}].",
-            local_loaded + local_extra,
-            community_loaded,
-            loaded,
-            bundled_total,
-            pip_extra,
-            nonebot_extra,
-            extra_dir_loaded + extra_extra,
-        )
-        return
 
     bootstrap_dirs = resolve_extra_plugin_dirs()
     local_loaded = 0
@@ -719,57 +587,55 @@ def load_plugins_for_role() -> None:
     if bootstrap_dirs:
         local_loaded, community_loaded, extra_dir_loaded = load_extra_plugin_dirs_by_source(
             bootstrap_dirs,
-            role_label="worker",
+            role_label="unified",
             loaded_short=loaded_short,
         )
-    worker_skip = merge_startup_skip_plugins(WORKER_SKIP_PLUGIN_NAMES)
-
+    unified_skip = merge_startup_skip_plugins(UNIFIED_SKIP_PLUGIN_NAMES)
     loaded = _load_discovered_plugin_modules(
-        role_label="worker",
+        role_label="unified",
         module_paths=_discover_plugin_modules(),
-        skip_short=worker_skip,
+        skip_short=unified_skip,
         loaded_short=loaded_short,
     )
 
     nonebot_extra, local_extra, community_extra, extra_extra = load_pyproject_extra_plugins(
-        role_label="worker",
-        skip_short=worker_skip,
+        role_label="unified",
+        skip_short=unified_skip,
         loaded_short=loaded_short,
         include_extra_dirs=True,
         include_bootstrap_dirs=False,
     )
-
     pip_extra = _load_discovered_plugin_modules(
-        role_label="worker",
-        module_paths=installed_extra_plugin_modules(hub=False),
-        skip_short=worker_skip,
+        role_label="unified",
+        module_paths=installed_extra_plugin_modules(),
+        skip_short=unified_skip,
         loaded_short=loaded_short,
     )
-
-    from pallas.core.platform.shard.registry.config import get_shard_registry_settings
-
-    s = get_shard_registry_settings()
+    load_required_dependency_plugin(role_label="unified", loaded_short=loaded_short)
+    third_party = _load_discovered_plugin_modules(
+        role_label="unified",
+        module_paths=discover_installed_nonebot_plugin_modules(),
+        skip_short=unified_skip,
+        loaded_short=loaded_short,
+    )
     skip_sources = startup_plugin_skip_source_fact()
     register_startup_fact(
         "plugins",
         f"local={local_loaded + local_extra} src={loaded} official={pip_extra} "
         f"nonebot={nonebot_loaded + nonebot_extra} community={community_loaded + community_extra} "
-        f"extra={extra_dir_loaded + extra_extra} skip={len(worker_skip)}"
+        f"extra={extra_dir_loaded + extra_extra} third_party={third_party} skip={len(unified_skip)}"
         f"{f' skip_sources={skip_sources}' if skip_sources else ''}",
     )
     register_startup_plugin_load_diagnostics()
     logger.debug(
-        "Worker plugin startup for shard [{}] loaded local [{}], community [{}], source [{}], "
-        "official [{}], NoneBot [{}], extra directories [{}], and skipped [{}].",
-        s.shard_id,
+        "Unified plugin startup loaded local [{}], community [{}], source [{}], official [{}], "
+        "NoneBot [{}], extra directories [{}], third-party [{}], and skipped [{}].",
         local_loaded + local_extra,
         community_loaded,
         loaded,
         pip_extra,
         nonebot_extra,
         extra_dir_loaded + extra_extra,
-        sorted(worker_skip),
+        third_party,
+        sorted(unified_skip),
     )
-    from pallas.core.platform.shard.worker_console_metrics import register_worker_console_metrics_startup
-
-    register_worker_console_metrics_startup()

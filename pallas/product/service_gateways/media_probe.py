@@ -225,8 +225,6 @@ async def probe_maa_endpoints(
 ) -> list[ServiceProbeResult]:
     from importlib.util import find_spec
 
-    from pallas.core.platform.shard import context as shard_ctx
-
     if find_spec("pallas_plugin_maa") is None and find_spec("pallas_plugin_maa_hub") is None:
         return []
     maa_endpoints = import_plugin_submodule("maa", "endpoints")
@@ -262,8 +260,6 @@ async def probe_maa_endpoints(
             ),
         )
     results = enrich_probe_result_capabilities([get_r, report_r], AUTOMATION_MAA)
-    if shard_ctx.sharding_active() and shard_ctx.is_hub():
-        return maa_hub_probe_note(normalize_maa_runtime_results(results))
     return normalize_maa_runtime_results(results)
 
 

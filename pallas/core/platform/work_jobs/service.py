@@ -280,7 +280,12 @@ async def run_work_consumer(worker: WorkJobWorker, *, idle_backoff: bool = True)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            logger.warning("work aux consumer loop crashed, will retry: {}", exc)
+            reason = str(exc).strip()
+            logger.warning(
+                "work aux consumer loop crashed, will retry: {}{}",
+                type(exc).__name__,
+                f": {reason}" if reason else "",
+            )
             polled = False
             idle_rounds = 0
         if polled:
@@ -319,11 +324,6 @@ async def run_work_service(
     from pallas.core.platform.work_jobs import pg_notify
 
     backend = get_db_backend()
-    if backend == "sqlite":
-        from pallas.core.platform.shard.startup_guard import sharding_enabled
-
-        if sharding_enabled():
-            raise RuntimeError("SQLite is single-host only and cannot start work auxiliary service in shard mode")
     await init_db()
     lane_local_polling = is_postgresql_backend()
     notify_completed = pg_notify.notify_delivery_ready

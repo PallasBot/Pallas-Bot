@@ -3,10 +3,26 @@ from __future__ import annotations
 import json
 
 from pallas.core.platform.shard.registry.sync_protocol_ports import (
+    ProtocolPortSyncResult,
+    format_sync_user_message,
     onebot_instance_ws_drifted,
     sync_accounts_ws_urls,
     sync_onebot_instances_from_accounts,
 )
+
+
+def test_format_sync_user_message_redacts_url_secrets_without_mutating_result() -> None:
+    url = "wss://user:password@proxy.example:8443/custom/ws?token=secret#session"
+    result = ProtocolPortSyncResult(changed_count=1, details=[{"qq": "100", "port": 8443, "new": url}])
+
+    message = format_sync_user_message(result, backup_path=None)
+
+    assert "wss://proxy.example:8443/custom/ws" in message
+    assert "user:password@" not in message
+    assert "password" not in message
+    assert "token=secret" not in message
+    assert "session" not in message
+    assert result.details[0]["new"] == url
 
 
 def test_sync_protocol_ports_no_change_when_already_aligned(tmp_path, monkeypatch):

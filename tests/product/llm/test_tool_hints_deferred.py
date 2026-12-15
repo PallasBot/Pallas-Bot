@@ -277,4 +277,5 @@ def test_command_dispatch_summary_forbids_meta_templates() -> None:
     text = command_dispatch_result_summary("牛牛画画 一头牛")
     assert text.startswith("已执行「牛牛画画 一头牛」")
     assert "禁止「已派发/帮你找找/正在生成」" in text
+    assert "禁止表示尚未执行或引导用户重复执行" in text
     assert "系统腔" in text

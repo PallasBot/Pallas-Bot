@@ -57,11 +57,23 @@ async def test_sqlite_backend_view_and_probe_use_the_real_database_file(sqlite_c
     assert view["backend"] == "sqlite"
     assert view["sqlite"]["path"] == str(sqlite_console_database.resolve())
     assert view["sqlite"]["exists"] is True
-    assert view["sqlite"]["selectable"] is False
+    assert view["sqlite"]["selectable"] is True
     assert probe["ok"] is True
     assert "sqlite" in probe["detail"].lower()
-    with pytest.raises(ValueError, match="不支持"):
-        backend_config.save_db_backend_config({"backend": "sqlite"})
+
+
+@pytest.mark.asyncio
+async def test_sqlite_probe_accepts_missing_file_for_fresh_switch(tmp_path, monkeypatch) -> None:
+    from pallas.core.foundation.db import backend_config, sqlite_storage
+
+    missing = tmp_path / "data" / "pallas.sqlite3"
+    monkeypatch.setattr(sqlite_storage, "sqlite_database_path", lambda: missing)
+
+    result = await backend_config.probe_db_backend({"backend": "sqlite"})
+
+    assert result["ok"] is True
+    assert "新建" in result["detail"]
+    assert not missing.exists()
 
 
 @pytest.mark.asyncio
@@ -81,14 +93,11 @@ async def test_sqlite_probe_rejects_invalid_file_without_rewriting_it(
     assert invalid_file.read_bytes() == original_contents
 
 
-def test_sqlite_is_allowed_for_probe_but_not_backend_selection() -> None:
-    from pydantic import ValidationError
-
+def test_sqlite_is_allowed_for_backend_selection_and_probe() -> None:
     from packages.pb_webui.db_api import _DbBackendBody, _DbBackendProbeBody
 
+    assert _DbBackendBody.model_validate({"backend": "sqlite"}).backend == "sqlite"
     assert _DbBackendProbeBody.model_validate({"backend": "sqlite"}).backend == "sqlite"
-    with pytest.raises(ValidationError):
-        _DbBackendBody.model_validate({"backend": "sqlite"})
 
 
 @pytest.mark.asyncio
@@ -165,7 +174,7 @@ async def test_sqlite_database_switch_to_pg_requires_restart_without_rebinding(
 
 
 @pytest.mark.asyncio
-async def test_sqlite_lifecycle_api_returns_explicit_unsupported(sqlite_console_database, monkeypatch) -> None:
+async def test_sqlite_lifecycle_api_catalog_and_policies(sqlite_console_database, monkeypatch) -> None:
     from fastapi import FastAPI
     from httpx import ASGITransport, AsyncClient
 
@@ -181,10 +190,9 @@ async def test_sqlite_lifecycle_api_returns_explicit_unsupported(sqlite_console_
         transport=ASGITransport(app=app, raise_app_exceptions=False),
         base_url="http://test",
     ) as client:
-        response = await client.get("/pallas/api/db/lifecycle/catalog")
+        catalog = await client.get("/pallas/api/db/lifecycle/catalog")
         policies = await client.get("/pallas/api/db/lifecycle/policies")
 
-    assert response.status_code == 501
-    assert "SQLite" in response.json()["detail"]
-    assert policies.status_code == 501
-    assert "SQLite" in policies.json()["detail"]
+    assert catalog.status_code == 200
+    assert catalog.json()["data"]["backend"] == "sqlite"
+    assert policies.status_code == 200

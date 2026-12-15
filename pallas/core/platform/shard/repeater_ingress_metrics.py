@@ -129,25 +129,6 @@ def repeater_ingress_metrics_snapshot() -> dict[str, Any]:
     }
 
 
-def merge_repeater_ingress_metrics(rows: list[dict[str, Any]]) -> dict[str, Any]:
-    merged = dict.fromkeys(_COUNTERS, 0)
-    merged["claim_attempts"] = 0
-    day_key = ""
-    for row in rows:
-        if not isinstance(row, dict):
-            continue
-        day_key = str(row.get("day_key") or day_key)
-        for key in _COUNTERS:
-            merged[key] += int(row.get(key) or 0)
-    won = int(merged["claim_won"])
-    lost = int(merged["claim_lost"])
-    attempts = won + lost
-    merged["day_key"] = day_key
-    merged["claim_attempts"] = attempts
-    merged["claim_hit_rate"] = round(won / attempts, 4) if attempts else None
-    return merged
-
-
 def clear_repeater_ingress_metrics_for_tests() -> None:
     global _day_key
     _day_key = _today_key()

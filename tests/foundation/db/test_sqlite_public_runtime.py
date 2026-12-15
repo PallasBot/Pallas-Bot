@@ -10,21 +10,17 @@ from pathlib import Path
 def isolated_project_root(tmp_path: Path) -> Path:
     root = tmp_path / "project"
     (root / "pallas" / "core" / "platform").mkdir(parents=True)
-    (root / "scripts").mkdir()
-    (root / "pallas" / "core" / "platform" / "hub_process.py").touch()
-    (root / "scripts" / "run_sharded_bot.sh").touch()
     (root / "pyproject.toml").write_text('name = "pallas-bot"\n', encoding="utf-8")
     return root
 
 
-def subprocess_env(root: Path, *, role: str, shard_enabled: str = "false") -> dict[str, str]:
+def subprocess_env(root: Path, *, role: str) -> dict[str, str]:
     repo_root = Path(__file__).resolve().parents[3]
     return {
         **os.environ,
         "DB_BACKEND": "sqlite",
         "LLM_MEMORY_RAG_ENABLED": "true",
         "PALLAS_BOT_ROLE": role,
-        "PALLAS_SHARD_ENABLED": shard_enabled,
         "PALLAS_WORK_AUX_CONCURRENCY": "1",
         "PYTHONPATH": os.pathsep.join(filter(None, (str(repo_root), os.environ.get("PYTHONPATH", "")))),
         "PYTHONUNBUFFERED": "1",
@@ -198,30 +194,3 @@ print("SQLITE_PUBLIC_RUNTIME_OK")
     assert worker.returncode == 0, f"{worker_stdout}\n{worker_stderr}"
     assert bot.returncode == 0, f"{bot.stdout}\n{bot.stderr}"
     assert "SQLITE_PUBLIC_RUNTIME_OK" in bot.stdout
-
-
-def test_sqlite_public_init_rejects_sharding_before_creating_database(tmp_path: Path) -> None:
-    root = isolated_project_root(tmp_path)
-    script = """
-import asyncio
-import nonebot
-
-nonebot.init()
-
-from pallas.core.foundation.db import init_db
-
-asyncio.run(init_db())
-"""
-    result = subprocess.run(
-        [sys.executable, "-c", script],
-        cwd=root,
-        env=subprocess_env(root, role="bot", shard_enabled="true"),
-        capture_output=True,
-        text=True,
-        timeout=20,
-    )
-
-    assert result.returncode != 0
-    assert "single-host only" in result.stderr
-    assert not (root / "data" / "pallas.sqlite3").exists()
-    assert not (root / "data").exists()

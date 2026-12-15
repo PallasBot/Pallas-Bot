@@ -41,13 +41,14 @@ uv run ruff format --check pallas/ packages/
 - **合并顺序**：`pallas.toml` → 遗留 `.env` / `.env.{ENVIRONMENT}` → `webui.json`（后者覆盖前者；**WebUI 落盘最高**）。
 - **读取 API**：`pallas/core/foundation/config/repo_settings.py` 的 `repo_env_raw_value()` / `merged_repo_settings_upper()`（插件经 `pallas.api.config`）；启动前 `apply_repo_settings_to_environ()`。`dotenv` 为弃用兼容层，勿新增依赖。
 - **从旧 `.env` 迁移**：`uv run python tools/migrate_env_to_pallas.py`（一次性）；**`.env` 仍可保留**专放 nb/pip 插件项（见 `.env.example`），与 `webui.json` 避免同名键重复。
-- **分片可选 Redis**：在 `pallas.toml` 的 `[env]` 配置 `REDIS_URL`；`run_sharded_bot.sh` 自动探测。`redis` 客户端已在主依赖（多机协同 / 分片共用）。
-- **可选部署模板**：`deploy/` 目录 + `uv sync --extra deploy-shard`；应用 `uv run python tools/apply_deploy_profile.py shard`（分片）。消息审查 4.0 默认开启，无需模板。
+- **可选 Redis 功能**：在 `pallas.toml` 的 `[env]` 配置 `REDIS_URL`，按需用于跨部署联邦、本机 Embedding 或 Pallas-Bot-AI；`redis` 客户端已在主依赖，Bot 的统一运行时不强制 Redis。
+- **部署与服务模板**：`deploy/` 保留默认运行、数据库扩展和 MCP 服务示例；按对应 README 操作。消息审查 4.0 默认开启，无需部署模板。
+- **旧分片迁移**：不提供自动迁移脚本。升级前须在旧版本手动停止旧进程、禁用自动拉起并备份完整 `config/`、`data/` 与协议端数据；升级后手动核对当前配置和协议账号 WS 地址，步骤见[单进程部署手动迁移说明](docs/maintainer/deploy/single-process.md#从旧分片部署迁移手动)。
 - **Docker Compose 数据库**：仍可用 [`config/compose.env.example`](config/compose.env.example)（仅编排插值，非 Bot 主配置）。
 
 ## 运行产物与数据目录（Agent 必读）
 
-日志、持久化、前端资源均落在 **仓库根下 `data/`**（`PROJECT_ROOT / "data"`，见 `pallas/core/foundation/paths/__init__.py` 的 `DATA_ROOT` / `plugin_data_dir()`）。查运行问题时先确认部署形态（unified / 分片 / Docker），再按下面锚点定位。
+日志、持久化、前端资源均落在 **仓库根下 `data/`**（`PROJECT_ROOT / "data"`，见 `pallas/core/foundation/paths/__init__.py` 的 `DATA_ROOT` / `plugin_data_dir()`）。查运行问题时先确认部署形态（统一运行时 / Docker），再按下面锚点定位。
 
 | 用途 | 路径 |
 | --- | --- |
@@ -55,7 +56,6 @@ uv run ruff format --check pallas/ packages/
 | unified 启动器日志 | `data/pallas_unified/logs/bot_*.log`（后台启动捕获 stdout；主日志以 nonebot 业务日志为准） |
 | 业务工作 aux 日志 | `data/pallas_work/logs/work.log`（下载/后台任务） |
 | embed 辅进程日志 | `data/pallas_embed/logs/embed.log`（本机 Embedding + Redis 时） |
-| 分片日志 / 状态 | `data/pallas_shard/logs/{hub,worker-*}.log`、`registry.json`、`stats/` |
 | 配置落盘 | `config/pallas.toml`、`data/pallas_config/webui.json`（WebUI 覆盖最高）、快照 `config/pallas.webui.export.toml` |
 | 控制台鉴权 | `data/pallas_console/`：`auth_state.json`（密钥哈希）、`session_secret.bin`、`api_keys.json`（长期 API Key 哈希） |
 | WebUI 前端产物 | `data/pb_webui/public-react/`（挂载基址 `/pallas/`） |
@@ -150,7 +150,7 @@ packages/<name>/
 - **维护者向、无群命令**：`help_audience: maintainer`；说明写在 `menu_data` 或 WebUI 通用配置段（如 `pb_stats` → 段 ID `community_stats`）。
 - **配置热载**：插件页用 `install_hot_reload_config`；横切项在 `env_sections.py` 注册通用段。
 - **元数据热载**：频繁改 help/ingress 声明时设 `extra["reload_policy"]: "metadata"`（见 [hot-reload-tiers.md](docs/developer/plugin-development/reload-and-activation.md)）。
-- **分片**：hub-only 逻辑在 `startup.py` 用 `is_sharded_worker()` 守卫；hub 显式名单见 `roles.HUB_PLUGIN_MODULES`。
+- **多 Bot**：需要按账号选择发送目标或判断本地在线态时，使用已有 `pallas.api` 能力；不引入部署角色守卫。
 
 完整 checklist：[docs/skills/pallas-plugin-development/references/08-golden-plugin-checklist.md](docs/skills/pallas-plugin-development/references/08-golden-plugin-checklist.md)。
 

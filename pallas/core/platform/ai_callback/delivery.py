@@ -112,6 +112,42 @@ async def send_group_message_with_receipt(
         return DeliveryReceipt(delivered=False)
 
 
+async def send_group_image_url(
+    bot,
+    group_id: int,
+    image_url: str,
+    *,
+    at_user_id: int | None = None,
+    propagate_network_error: bool = False,
+) -> bool:
+    url = str(image_url or "").strip()
+    if not url.startswith(("http://", "https://")):
+        return False
+    message = Message()
+    if at_user_id is not None:
+        message += MessageSegment.at(at_user_id)
+    message += MessageSegment.image(url)
+    logger.debug(
+        "AI callback is sending an image URL for group [{}] from bot [{}].",
+        group_id,
+        getattr(bot, "self_id", "<unknown>"),
+    )
+    try:
+        await bot.call_api(
+            "send_group_msg",
+            **{
+                "message": message,
+                "group_id": group_id,
+            },
+        )
+        return True
+    except _CALLBACK_SEND_ERRORS as e:
+        if propagate_network_error and isinstance(e, NetworkError):
+            raise
+        logger.warning("AI callback failed to send image URL to group [{}]: [{}].", group_id, e)
+        return False
+
+
 async def send_group_image(bot, group_id: int, image_bytes: bytes, *, at_user_id: int | None = None) -> bool:
     from pallas.core.platform.plugin_runtime.resolve import import_plugin_submodule
 

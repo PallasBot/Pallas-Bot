@@ -357,13 +357,18 @@ async def test_sqlite_core_blacklist_acl_registers_and_public_gate_accepts_sqlit
     assert ensure_backend_registered("sqlite") == "sqlite"
     assert "sqlite" in CONTEXT_REPO_REGISTRY
     monkeypatch.setattr("pallas.core.foundation.db.runtime.get_db_backend", lambda: "sqlite")
-    monkeypatch.setattr("pallas.core.platform.shard.startup_guard.sharding_enabled", lambda: False)
     from pallas.core.foundation.db.backend_config import save_db_backend_config
     from pallas.core.foundation.db.runtime import require_supported_db_backend
 
     assert require_supported_db_backend("sqlite") == "sqlite"
-    with pytest.raises(ValueError, match="不支持的数据库后端"):
-        save_db_backend_config({"backend": "sqlite"})
+    saved: dict[str, str] = {}
+    monkeypatch.setattr(
+        "pallas.core.foundation.db.backend_config.upsert_env_dotenv_items",
+        lambda items: saved.update(items),
+    )
+    result = save_db_backend_config({"backend": "sqlite"})
+    assert result["backend"] == "sqlite"
+    assert saved == {"DB_BACKEND": "sqlite"}
 
 
 @pytest.mark.asyncio
@@ -1173,7 +1178,6 @@ async def test_registered_sqlite_backend_initializes_and_restarts_with_real_file
         assert config is not None
         assert config.admins == [3023094357]
         monkeypatch.setattr(runtime, "get_db_backend", lambda: "sqlite")
-        monkeypatch.setattr("pallas.core.platform.shard.startup_guard.sharding_enabled", lambda: False)
         assert runtime.require_supported_db_backend("sqlite") == "sqlite"
     finally:
         await dispose_sqlite_storage()

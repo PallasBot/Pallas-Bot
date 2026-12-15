@@ -41,10 +41,6 @@ def require_supported_db_backend(backend: str | None = None) -> str:
     if name == "sqlite":
         if normalize_db_backend_name(get_db_backend()) != "sqlite":
             raise RuntimeError("SQLite requires an explicit DB_BACKEND=sqlite configuration")
-        from pallas.core.platform.shard.startup_guard import sharding_enabled
-
-        if sharding_enabled():
-            raise RuntimeError("SQLite is single-host only and cannot start in shard mode")
         return name
     raise RuntimeError(f"unsupported database backend: {name}")
 

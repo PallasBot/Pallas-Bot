@@ -26,7 +26,6 @@ from pallas.core.foundation.db import (
 )
 from pallas.core.foundation.fs_lock import atomic_write_text
 from pallas.core.foundation.startup_report import register_startup_scheduled
-from pallas.core.platform.bot_runtime.roles import is_sharded_worker
 from pallas.product.llm.memory.person_facts import replace_person_facts_by_scope_batch
 from pallas.product.llm.sender_identity import sender_kind
 
@@ -511,8 +510,6 @@ def bind_sticker_habit_lifecycle() -> None:
 
     @driver.on_startup
     async def _start_sticker_habit_worker() -> None:
-        if is_sharded_worker():
-            return
         register_startup_scheduled("表情包习惯扫描")
 
         async def _run() -> None:

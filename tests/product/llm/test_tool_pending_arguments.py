@@ -1,0 +1,372 @@
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import pytest
+
+from pallas.product.llm.assembler import assemble_tool_bundle
+from pallas.product.llm.config import LlmConfig
+from pallas.product.llm.tool_loop import complete_with_tool_loop
+from pallas.product.llm.tools.registry import (
+    LlmToolSource,
+    LlmToolSpec,
+    clear_tool_registry,
+    register_tool,
+)
+
+
+@pytest.fixture(autouse=True)
+def restore_pending_runtime(monkeypatch):
+    from pallas.product.llm.tools import registry
+    from pallas.product.llm.tools.pending_args import clear_pending_tool_drafts_for_tests
+
+    clear_pending_tool_drafts_for_tests()
+    clear_tool_registry()
+    monkeypatch.setattr(registry, "ensure_tools_loaded", lambda: None)
+    monkeypatch.setattr(
+        registry,
+        "get_llm_config",
+        lambda: SimpleNamespace(
+            llm_tools_enabled=True,
+            llm_tools_selective=True,
+            llm_tools_soft_recall_enabled=True,
+            llm_tools_soft_recall_min_score=6,
+            llm_tools_soft_recall_max_candidates=3,
+            llm_tools_blacklist=[],
+            llm_tools_desc_max_len=200,
+        ),
+    )
+    monkeypatch.setattr(
+        registry,
+        "get_arknights_kb_config",
+        lambda: SimpleNamespace(arknights_kb_enabled=True, prts_corpus_enabled=True),
+    )
+    monkeypatch.setattr(registry, "load_tool_description_overrides", dict)
+    yield
+    clear_pending_tool_drafts_for_tests()
+    clear_tool_registry()
+
+
+def register_reminder_tool(executed: list[dict]) -> None:
+    async def handler(args: dict, _ctx=None) -> dict[str, object]:
+        executed.append(dict(args))
+        return {"ok": True, "result": {"created": True}}
+
+    register_tool(
+        LlmToolSpec(
+            name="demo.remind",
+            description="创建一次性提醒。",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "text": {"type": "string"},
+                    "run_at": {"type": "integer"},
+                },
+                "required": ["text", "run_at"],
+            },
+            domains=frozenset({"demo"}),
+            handler=handler,
+            source=LlmToolSource.BUILTIN,
+            capabilities=frozenset({"side_effect"}),
+            hints=frozenset({"提醒"}),
+        )
+    )
+
+
+def make_responses(*items: dict) -> dict:
+    return {"items": iter(items)}
+
+
+async def run_tool_turn(
+    monkeypatch: pytest.MonkeyPatch,
+    metadata: dict,
+    responses: dict,
+    *,
+    prompt_text: str = "提醒我开会",
+    prompts: list[str] | None = None,
+) -> str:
+    async def fake_complete(messages, *, model, options=None, tools=None, cfg=None, **_kwargs):
+        del model, options, tools, cfg
+        if prompts is not None:
+            prompts.append("\n".join(str(item.get("content") or "") for item in messages))
+        return next(responses["items"])
+
+    monkeypatch.setattr("pallas.product.llm.tool_loop.complete_chat_message", fake_complete)
+    meta = dict(metadata)
+    meta.update({"task": "llm_chat", "bot_id": 1, "group_id": 2, "user_id": 3})
+    content, _assistant = await complete_with_tool_loop(
+        system_prompt="sys",
+        messages=[{"role": "user", "content": prompt_text}],
+        metadata=meta,
+        cfg=LlmConfig(
+            llm_base_url="http://example.test/v1",
+            llm_model="demo",
+            llm_tools_enabled=True,
+            llm_tools_max_rounds=4,
+        ),
+    )
+    return content
+
+
+@pytest.mark.asyncio
+async def test_missing_arguments_wait_for_same_user_and_merge_on_followup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    executed: list[dict] = []
+    register_reminder_tool(executed)
+    first_meta = assemble_tool_bundle(
+        task="llm_chat",
+        user_text="提醒我开会",
+        bot_id=1,
+        group_id=2,
+        user_id=3,
+    )
+    assert "demo__remind" in {item["function"]["name"] for item in first_meta["tool_schemas"]}
+
+    first_text = await run_tool_turn(
+        monkeypatch,
+        first_meta,
+        make_responses(
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "partial-1",
+                        "type": "function",
+                        "function": {"name": "demo__remind", "arguments": '{"text":"开会"}'},
+                    }
+                ],
+            },
+            {"role": "assistant", "content": "几点提醒你？"},
+        ),
+    )
+
+    assert first_text == "几点提醒你？"
+    assert executed == []
+    assert not assemble_tool_bundle(
+        task="llm_chat",
+        user_text="明天下午三点",
+        bot_id=1,
+        group_id=2,
+        user_id=4,
+    ).get("tool_schemas")
+    second_meta = assemble_tool_bundle(
+        task="llm_chat",
+        user_text="明天下午三点",
+        bot_id=1,
+        group_id=2,
+        user_id=3,
+    )
+    assert "demo__remind" in {item["function"]["name"] for item in second_meta["tool_schemas"]}
+
+    prompts: list[str] = []
+    await run_tool_turn(
+        monkeypatch,
+        second_meta,
+        make_responses(
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "complete-1",
+                        "type": "function",
+                        "function": {"name": "demo__remind", "arguments": '{"run_at":1700000000}'},
+                    }
+                ],
+            },
+            {"role": "assistant", "content": "记下了"},
+        ),
+        prompt_text="明天下午三点",
+        prompts=prompts,
+    )
+
+    assert executed == [{"text": "开会", "run_at": 1700000000}]
+    assert "待补参数工具 demo.remind" in prompts[0]
+    assert "run_at" in prompts[0]
+    assert "仅当当前用户" in prompts[0]
+    from pallas.product.llm.tools.pending_args import pending_tool_draft
+
+    assert pending_tool_draft(1, 2, 3) is None
+
+
+@pytest.mark.asyncio
+async def test_corrected_arguments_override_pending_values_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    executed: list[dict] = []
+    register_reminder_tool(executed)
+    first_meta = assemble_tool_bundle(task="llm_chat", user_text="提醒我开会", bot_id=1, group_id=2, user_id=3)
+    await run_tool_turn(
+        monkeypatch,
+        first_meta,
+        make_responses(
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "partial-1",
+                        "type": "function",
+                        "function": {"name": "demo__remind", "arguments": '{"text":"开会"}'},
+                    }
+                ],
+            },
+            {"role": "assistant", "content": "几点提醒你？"},
+        ),
+    )
+    assert executed == []
+
+    corrected_meta = assemble_tool_bundle(
+        task="llm_chat",
+        user_text="改成拿快递，明天四点",
+        bot_id=1,
+        group_id=2,
+        user_id=3,
+    )
+    await run_tool_turn(
+        monkeypatch,
+        corrected_meta,
+        make_responses(
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "corrected-1",
+                        "type": "function",
+                        "function": {"name": "demo__remind", "arguments": '{"text":"拿快递","run_at":1700000100}'},
+                    }
+                ],
+            },
+            {"role": "assistant", "content": "改好了"},
+        ),
+        prompt_text="改成拿快递，明天四点",
+    )
+
+    assert executed == [{"text": "拿快递", "run_at": 1700000100}]
+
+
+def test_pending_draft_scope_cancel_and_expiry(monkeypatch: pytest.MonkeyPatch) -> None:
+    import pallas.product.llm.tools.pending_args as pending_args
+
+    now = [100.0]
+    monkeypatch.setattr(pending_args.time, "monotonic", lambda: now[0])
+    register_reminder_tool([])
+    context = SimpleNamespace(bot_id=1, group_id=2, user_id=3)
+    pending_args.remember_pending_tool_draft(
+        context,
+        "demo.remind",
+        {"text": "开会"},
+        missing_required=("run_at",),
+        source_text="提醒我开会",
+    )
+
+    assert pending_args.pending_tool_draft(1, 2, 3) is not None
+    assert pending_args.pending_tool_draft(1, 3, 3) is None
+    assert pending_args.pending_tool_draft(1, 2, 4) is None
+    assert pending_args.merge_pending_tool_arguments(1, 2, 4, "demo.remind", {"run_at": 1}) == ({"run_at": 1}, False)
+    assert pending_args.clear_pending_tool_draft_for_text(1, 2, 4, "算了") is False
+    assert pending_args.pending_tool_draft(1, 2, 3) is not None
+
+    visible = assemble_tool_bundle(task="llm_chat", user_text="明天下午三点", bot_id=1, group_id=2, user_id=3)
+    assert "demo__remind" in {item["function"]["name"] for item in visible["tool_schemas"]}
+    now[0] += 601
+    expired = assemble_tool_bundle(task="llm_chat", user_text="明天下午三点", bot_id=1, group_id=2, user_id=3)
+    assert not expired.get("tool_schemas")
+
+
+@pytest.mark.parametrize("text", ["算了", "取消", "取消提醒。", "不用了", "别提醒了"])
+def test_cancel_followup_text_accepts_short_cancel_phrases(text: str) -> None:
+    from pallas.product.llm.tools.pending_args import is_cancel_followup_text
+
+    assert is_cancel_followup_text(text) is True
+
+
+@pytest.mark.parametrize("text", ["算了，明天下午三点提醒我开会", "好的", "取消这个提醒后重新提醒我"])
+def test_cancel_followup_text_ignores_sentences_with_new_requests(text: str) -> None:
+    from pallas.product.llm.tools.pending_args import is_cancel_followup_text
+
+    assert is_cancel_followup_text(text) is False
+
+
+@pytest.mark.asyncio
+async def test_reminder_selection_records_missing_time_without_tool_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pallas.product.llm.tools.pending_args import pending_tool_draft
+    from pallas.product.llm.tools.tasks import register_task_tools
+
+    register_task_tools()
+    metadata = assemble_tool_bundle(task="llm_chat", user_text="提醒我开会", bot_id=1, group_id=2, user_id=3)
+    assert "task__create" in {item["function"]["name"] for item in metadata["tool_schemas"]}
+    assert metadata["missing_required_params"]["task.create"] == ["run_at"]
+    assert metadata["ask_before_call"] is True
+
+    complete = assemble_tool_bundle(
+        task="llm_chat",
+        user_text="明天下午三点提醒我开会",
+        bot_id=1,
+        group_id=2,
+        user_id=4,
+    )
+    assert "run_at" not in (complete.get("missing_required_params") or {}).get("task.create", [])
+
+    content = await run_tool_turn(
+        monkeypatch,
+        metadata,
+        make_responses({"role": "assistant", "content": "想几点提醒你？"}),
+    )
+    assert content == "想几点提醒你？"
+    draft = pending_tool_draft(1, 2, 3)
+    assert draft is not None
+    assert draft.tool_name == "task.create"
+    assert draft.missing_required == ("run_at",)
+    assert draft.source_text == "提醒我开会"
+    followup = assemble_tool_bundle(task="llm_chat", user_text="明天下午三点", bot_id=1, group_id=2, user_id=3)
+    assert "task__create" in {item["function"]["name"] for item in followup["tool_schemas"]}
+
+
+@pytest.mark.asyncio
+async def test_approved_reminder_deduplicates_equivalent_expanded_arguments(monkeypatch, tmp_path) -> None:
+    import json
+    import time
+
+    from pallas.product.llm.orchestration import task_store
+    from pallas.product.llm.tools.pending_args import remember_pending_tool_draft
+    from pallas.product.llm.tools.tasks import register_task_tools
+
+    monkeypatch.setattr(task_store, "_path", lambda: tmp_path / "tasks.json")
+    register_task_tools()
+    remember_pending_tool_draft(
+        SimpleNamespace(bot_id=1, group_id=2, user_id=3),
+        "task.create",
+        {"text": "开会"},
+        missing_required=("run_at",),
+    )
+    metadata = assemble_tool_bundle(task="llm_chat", user_text="提醒我开会", bot_id=1, group_id=2, user_id=3)
+    metadata["approved_tools"] = ["task.create"]
+    due = int(time.time()) + 600
+    calls = [
+        {
+            "id": f"reminder-{index}",
+            "type": "function",
+            "function": {"name": "task__create", "arguments": json.dumps(arguments)},
+        }
+        for index, arguments in enumerate(({"run_at": due}, {"text": "开会", "run_at": due}))
+    ]
+
+    prompts: list[str] = []
+    await run_tool_turn(
+        monkeypatch,
+        metadata,
+        make_responses(
+            {"role": "assistant", "content": "", "tool_calls": calls},
+            {"role": "assistant", "content": "记下了"},
+        ),
+        prompts=prompts,
+    )
+
+    assert '"already_completed": true' in prompts[-1]
+    assert [(record.payload, record.run_at) for record in task_store.list_tasks()] == [({"text": "开会"}, due)]

@@ -43,6 +43,7 @@ def test_assembler_applies_replace_append_and_disable_overrides() -> None:
         section_overrides={
             "persona": {"mode": "replace", "content": "覆盖人格"},
             "identity": {"mode": "append", "content": "补充身份"},
+            "relationship": {"mode": "append", "content": "空关系段的群内补充"},
             "turn_policy": {"mode": "disable", "content": ""},
         },
     )
@@ -51,6 +52,7 @@ def test_assembler_applies_replace_append_and_disable_overrides() -> None:
     assert "原始人格" not in prompt
     assert "原始身份" in prompt
     assert "补充身份" in prompt
+    assert prompt.count("空关系段的群内补充") == 1
     assert "【本轮策略】" not in prompt
 
 
@@ -97,7 +99,10 @@ async def test_prompt_preview_applies_persisted_overrides(monkeypatch) -> None:
     monkeypatch.setattr(
         prompt_preview,
         "load_prompt_overrides",
-        lambda bot_id, group_id: {"persona": {"mode": "replace", "content": "预览人格"}},
+        lambda bot_id, group_id: {
+            "persona": {"mode": "replace", "content": "预览人格"},
+            "relationship": {"mode": "disable", "content": ""},
+        },
     )
 
     async def fake_build_persona_llm_context(*args):
@@ -106,7 +111,8 @@ async def test_prompt_preview_applies_persisted_overrides(monkeypatch) -> None:
     monkeypatch.setattr(prompt_preview, "build_persona_llm_context", fake_build_persona_llm_context)
 
     async def fake_assemble_direct_chat_context(**kwargs):
-        return ChatContextBundle()
+        assert kwargs["relationship_override"] == "disable"
+        return ChatContextBundle(relationship="被禁用的关系段")
 
     monkeypatch.setattr(prompt_preview, "assemble_direct_chat_context", fake_assemble_direct_chat_context)
     monkeypatch.setattr(prompt_preview, "resolve_cached_semantic_style", lambda *args, **kwargs: None)
@@ -122,6 +128,7 @@ async def test_prompt_preview_applies_persisted_overrides(monkeypatch) -> None:
     assert persona["content"] == "预览人格"
     assert persona["override"] == {"mode": "replace", "content": "预览人格"}
     assert "预览人格" in result["system_prompt"]
+    assert "被禁用的关系段" not in result["system_prompt"]
 
 
 def _fake_persona_bundle():

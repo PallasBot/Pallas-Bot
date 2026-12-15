@@ -8,9 +8,10 @@ from typing import TYPE_CHECKING
 import pytest
 
 from pallas.core.foundation.deploy_profile import (
+    DEPLOY_PROFILES,
     clear_deploy_profile_cache,
+    get_deploy_profile_spec,
     is_deploy_profile_active,
-    read_profile_env_fragment,
     record_deploy_profile,
     uv_sync_hint_for_profile,
 )
@@ -31,22 +32,23 @@ def reset_deploy_marker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     clear_deploy_profile_cache()
 
 
-def test_read_shard_fragment_has_shard_enabled() -> None:
-    env = read_profile_env_fragment("shard")
-    assert env.get("PALLAS_SHARD_ENABLED") == "true"
+def test_shard_deploy_profile_is_removed() -> None:
+    assert "shard" not in DEPLOY_PROFILES
+    with pytest.raises(ValueError, match="未知部署模板"):
+        get_deploy_profile_spec("shard")
 
 
 def test_record_deploy_profile_merges(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     marker = tmp_path / "deploy_profiles.json"
     monkeypatch.setattr("pallas.core.foundation.deploy_profile.DEPLOY_MARKER_PATH", marker)
     clear_deploy_profile_cache()
-    record_deploy_profile("shard")
-    record_deploy_profile("shard")
+    record_deploy_profile("default")
+    record_deploy_profile("default")
     clear_deploy_profile_cache()
-    assert is_deploy_profile_active("shard")
+    assert is_deploy_profile_active("default")
     data = json.loads(marker.read_text(encoding="utf-8"))
-    assert "deploy-shard" in data["extras"]
+    assert data["extras"] == []
 
 
-def test_uv_sync_hint_shard() -> None:
-    assert "deploy-shard" in uv_sync_hint_for_profile("shard")
+def test_uv_sync_hint_default() -> None:
+    assert uv_sync_hint_for_profile("default") == "uv sync"

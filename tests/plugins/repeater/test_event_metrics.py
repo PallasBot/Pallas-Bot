@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from pallas.core.platform.shard.repeater_ingress_metrics import (
     clear_repeater_ingress_metrics_for_tests,
-    merge_repeater_ingress_metrics,
     record_repeater_ingress_claim,
     record_repeater_ingress_early_discard,
     record_repeater_ingress_event,
@@ -54,8 +53,3 @@ def test_repeater_ingress_metrics_snapshot_and_merge():
     assert snap["reply_repeat_hit"] == 1
     assert snap["reply_pick_god_recent_live"] == 1
     assert snap["reply_pick_ghost_pool"] == 1
-
-    cluster = merge_repeater_ingress_metrics([snap, {"day_key": snap["day_key"], "claim_won": 1, "claim_lost": 0}])
-    assert cluster["claim_won"] == 2
-    assert cluster["claim_lost"] == 1
-    assert round(cluster["claim_hit_rate"], 4) == round(2 / 3, 4)

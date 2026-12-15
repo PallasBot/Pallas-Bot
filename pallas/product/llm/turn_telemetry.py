@@ -102,6 +102,8 @@ _EVENT_KEYS = frozenset({
     "attempt",
     "latency_ms",
     "context_assembly_ms",
+    "auto_person_facts_injected_count",
+    "personal_old_topics_injected_count",
     "first_reply_latency_ms",
     "delivery_latency_ms",
     "send_queue_wait_ms",
@@ -261,6 +263,8 @@ def build_turn_event(
     attempt: int | None = None,
     latency_ms: int | None = None,
     context_assembly_ms: int | None = None,
+    auto_person_facts_injected_count: int | None = None,
+    personal_old_topics_injected_count: int | None = None,
     first_reply_latency_ms: int | None = None,
     delivery_latency_ms: int | None = None,
     send_queue_wait_ms: int | None = None,
@@ -331,6 +335,8 @@ def build_turn_event(
         "attempt": attempt,
         "latency_ms": latency_ms,
         "context_assembly_ms": context_assembly_ms,
+        "auto_person_facts_injected_count": auto_person_facts_injected_count,
+        "personal_old_topics_injected_count": personal_old_topics_injected_count,
         "first_reply_latency_ms": first_reply_latency_ms,
         "delivery_latency_ms": delivery_latency_ms,
         "send_queue_wait_ms": send_queue_wait_ms,
@@ -379,6 +385,10 @@ def build_turn_event(
             event[name] = float(value)
         elif name == "fallback":
             event[name] = bool(value)
+        elif name in {"auto_person_facts_injected_count", "personal_old_topics_injected_count"}:
+            if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+                continue
+            event[name] = value
         else:
             event[name] = int(value)
     sent_hashes = _hash_many(sent_message_ids, key=hash_key)
@@ -400,6 +410,10 @@ def _sanitize_event(event: dict[str, object]) -> dict[str, object]:
             if isinstance(necessity.get("factors"), list)
             else [],
         }
+    for name in ("auto_person_facts_injected_count", "personal_old_topics_injected_count"):
+        value = sanitized.get(name)
+        if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+            sanitized.pop(name, None)
     no_output_shape = sanitized.get("no_output_shape")
     if not (
         sanitized.get("stage") == "provider"

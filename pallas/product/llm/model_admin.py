@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any, Literal
 
 from nonebot import logger
 
 from .config import LlmConfig, get_llm_config
-from .task_metrics import cluster_llm_task_metrics_snapshot, llm_task_metrics_snapshot, today_key
+from .task_metrics import llm_task_metrics_snapshot, today_key
 
 _LLM_CONFIG_SAVE_UNKNOWN_MESSAGE = "配置保存结果无法确认。请刷新配置核对后再操作。"
 _LLM_CONFIG_SAVE_WRITTEN_MESSAGE = "配置已写入，但运行状态尚未确认。请刷新核对。"
@@ -1152,6 +1153,23 @@ async def probe_provider(
     }
 
 
+async def _load_overlaid_history_rows(
+    *,
+    start_day: str,
+    end_day: str,
+) -> tuple[list[dict[str, Any]], str, str]:
+    def load() -> tuple[list[dict[str, Any]], str, str]:
+        hist_rows, h_start, h_end = load_llm_daily_stats_range(start_day=start_day, end_day=end_day)
+        hist_rows = _overlay_ledger_on_history_rows(
+            hist_rows,
+            start_day=start_day,
+            end_day=end_day,
+        )
+        return hist_rows, h_start, h_end
+
+    return await asyncio.to_thread(load)
+
+
 async def fetch_llm_task_stats(
     *,
     cfg: LlmConfig | None = None,
@@ -1163,16 +1181,7 @@ async def fetch_llm_task_stats(
     from datetime import date, timedelta
 
     _ = (cfg, timeout_sec)
-    try:
-        from pallas.core.platform.shard import context as shard_ctx
-
-        bot_snap = (
-            cluster_llm_task_metrics_snapshot()
-            if shard_ctx.sharding_active() and shard_ctx.is_hub()
-            else llm_task_metrics_snapshot()
-        )
-    except Exception:
-        bot_snap = llm_task_metrics_snapshot()
+    bot_snap = llm_task_metrics_snapshot()
     payload: dict[str, Any] = {
         "bot": bot_snap,
         "ai": {},
@@ -1193,18 +1202,13 @@ async def fetch_llm_task_stats(
     except Exception:
         pass
     try:
-        from pallas.core.platform.shard import context as shard_ctx
         from pallas.product.llm.token_metrics import (
-            cluster_llm_token_metrics_snapshot,
             flush_stats_sync,
             llm_token_metrics_snapshot,
         )
 
         flush_stats_sync()
-        if shard_ctx.sharding_active() and shard_ctx.is_hub():
-            bot_tokens = cluster_llm_token_metrics_snapshot()
-        else:
-            bot_tokens = llm_token_metrics_snapshot(include_persisted=True)
+        bot_tokens = llm_token_metrics_snapshot(include_persisted=True)
     except Exception as exc:
         bot_tokens = {}
         payload["ai_reachable"] = False
@@ -1227,18 +1231,13 @@ async def fetch_llm_task_stats(
             pass
 
     try:
-        from pallas.core.platform.shard import context as shard_ctx
         from pallas.product.llm.provider_request_metrics import (
-            cluster_llm_provider_request_metrics_snapshot,
             flush_provider_request_stats_sync,
             llm_provider_request_metrics_snapshot,
         )
 
         flush_provider_request_stats_sync()
-        if shard_ctx.sharding_active() and shard_ctx.is_hub():
-            request_snap = cluster_llm_provider_request_metrics_snapshot()
-        else:
-            request_snap = llm_provider_request_metrics_snapshot(include_persisted=True)
+        request_snap = llm_provider_request_metrics_snapshot(include_persisted=True)
     except Exception:
         request_snap = {}
     if isinstance(request_snap, dict) and (request_snap.get("provider_stats") or request_snap.get("model_stats")):
@@ -1259,18 +1258,13 @@ async def fetch_llm_task_stats(
             pass
 
     try:
-        from pallas.core.platform.shard import context as shard_ctx
         from pallas.product.llm.rag_metrics import (
-            cluster_llm_rag_metrics_snapshot,
             flush_rag_stats_sync,
             llm_rag_metrics_snapshot,
         )
 
         flush_rag_stats_sync()
-        if shard_ctx.sharding_active() and shard_ctx.is_hub():
-            rag_snap = cluster_llm_rag_metrics_snapshot()
-        else:
-            rag_snap = llm_rag_metrics_snapshot(include_persisted=True)
+        rag_snap = llm_rag_metrics_snapshot(include_persisted=True)
     except Exception:
         rag_snap = {}
     if isinstance(rag_snap, dict) and (
@@ -1291,18 +1285,13 @@ async def fetch_llm_task_stats(
             pass
 
     try:
-        from pallas.core.platform.shard import context as shard_ctx
         from pallas.product.llm.memory_rag_metrics import (
-            cluster_llm_memory_rag_metrics_snapshot,
             flush_memory_rag_stats_sync,
             llm_memory_rag_metrics_snapshot,
         )
 
         flush_memory_rag_stats_sync()
-        if shard_ctx.sharding_active() and shard_ctx.is_hub():
-            memory_rag_snap = cluster_llm_memory_rag_metrics_snapshot()
-        else:
-            memory_rag_snap = llm_memory_rag_metrics_snapshot(include_persisted=True)
+        memory_rag_snap = llm_memory_rag_metrics_snapshot(include_persisted=True)
     except Exception:
         memory_rag_snap = {}
     if isinstance(memory_rag_snap, dict) and (
@@ -1400,9 +1389,7 @@ async def fetch_llm_task_stats(
             pass
     if start_d > end_d:
         start_d, end_d = end_d, start_d
-    hist_rows, h_start, h_end = load_llm_daily_stats_range(start_day=start_d.isoformat(), end_day=end_d.isoformat())
-    hist_rows = _overlay_ledger_on_history_rows(
-        hist_rows,
+    hist_rows, h_start, h_end = await _load_overlaid_history_rows(
         start_day=start_d.isoformat(),
         end_day=end_d.isoformat(),
     )
@@ -1432,21 +1419,12 @@ async def fetch_llm_task_stats(
 
     try:
         from pallas_plugin_draw.draw_stats_store import (
-            cluster_draw_stats_snapshot,
             draw_stats_snapshot,
             flush_draw_stats_sync,
         )
 
         flush_draw_stats_sync()
-        try:
-            from pallas.core.platform.shard import context as shard_ctx
-
-            if shard_ctx.sharding_active() and shard_ctx.is_hub():
-                draw_images = cluster_draw_stats_snapshot()
-            else:
-                draw_images = draw_stats_snapshot(include_persisted=True)
-        except Exception:
-            draw_images = draw_stats_snapshot(include_persisted=True)
+        draw_images = draw_stats_snapshot(include_persisted=True)
     except Exception:
         draw_images = {}
     if isinstance(draw_images, dict) and (

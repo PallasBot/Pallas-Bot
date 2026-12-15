@@ -252,7 +252,13 @@ def register_plugins_console_router(
         async def _load() -> list[dict[str, Any]]:
             return await asyncio.to_thread(_list_plugins_dict)
 
-        data = await cached_read(key="plugins", loader=_load, ttl_sec=1.6, stale_sec=25.0)
+        data = await cached_read(
+            key="plugins",
+            loader=_load,
+            ttl_sec=1.6,
+            stale_sec=25.0,
+            copy_on_read=False,
+        )
         return JSONResponse({"ok": True, "data": data})
 
     @router.get(f"{x}/plugins/capabilities", include_in_schema=True)
@@ -262,7 +268,13 @@ def register_plugins_console_router(
         async def _load() -> dict[str, Any]:
             return build_plugin_capabilities_ui()
 
-        data = await cached_read(key="plugins-capabilities", loader=_load, ttl_sec=2.0, stale_sec=30.0)
+        data = await cached_read(
+            key="plugins-capabilities",
+            loader=_load,
+            ttl_sec=2.0,
+            stale_sec=30.0,
+            copy_on_read=False,
+        )
         return JSONResponse({"ok": True, "data": data})
 
     @router.get(f"{x}/plugins/store/readme", include_in_schema=True)

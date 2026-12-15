@@ -17,7 +17,7 @@
 3. 运维入口：WebUI **通用配置 → 消息审查与入站过滤**（**非** AI 配置）
 4. **V4 默认开启**；内置下流词表（`resource/message_scrub/vulgar.txt`）默认生效；`PALLAS_MESSAGE_SCRUB_ENABLED=false` 可关
 
-分片下配置须各 worker 一致 → [分片部署](../../../maintainer/deploy/sharded.md)。
+配置保存后作用于当前 Bot 进程；不同部署的配置独立维护。
 
 ## 6.3 下一步
 

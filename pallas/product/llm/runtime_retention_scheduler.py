@@ -8,21 +8,14 @@ from datetime import datetime, timedelta
 from nonebot import get_driver, logger
 from nonebot_plugin_apscheduler import scheduler
 
-from pallas.core.foundation.startup_report import register_startup_scheduled, register_startup_skipped
-from pallas.core.platform.bot_runtime.roles import is_sharded_worker
+from pallas.core.foundation.startup_report import register_startup_scheduled
 from pallas.product.llm.runtime_retention import prune_llm_observability_files
 
 _JOB_ID = "llm_observability_retention"
 _LIFECYCLE_BOUND = False
 
 
-def should_run_llm_observability_retention() -> bool:
-    return not is_sharded_worker()
-
-
 async def run_llm_observability_retention_round() -> None:
-    if not should_run_llm_observability_retention():
-        return
     try:
         report = await asyncio.to_thread(prune_llm_observability_files)
     except Exception:
@@ -38,9 +31,6 @@ async def run_llm_observability_retention_round() -> None:
 
 
 async def start_llm_observability_retention_job() -> None:
-    if not should_run_llm_observability_retention():
-        register_startup_skipped("LLM 观测数据保留", "reason=worker")
-        return
     scheduler.add_job(
         run_llm_observability_retention_round,
         trigger="interval",
@@ -57,7 +47,7 @@ async def start_llm_observability_retention_job() -> None:
 
 def bind_llm_observability_retention_lifecycle() -> None:
     global _LIFECYCLE_BOUND
-    if _LIFECYCLE_BOUND or is_sharded_worker():
+    if _LIFECYCLE_BOUND:
         return
     _LIFECYCLE_BOUND = True
     driver = get_driver()

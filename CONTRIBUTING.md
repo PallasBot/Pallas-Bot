@@ -65,7 +65,7 @@ cp config/pallas.example.toml config/pallas.toml
 
 说明见 [运行配置存储](docs/developer/architecture/config-storage.md)。从旧 `.env` 迁移：`uv run python tools/migrate_env_to_pallas.py`。
 
-分片部署且与 Pallas-Bot-AI 共用 Redis 时，在 `pallas.toml` 的 `[env]` 中设置 `REDIS_URL`，并执行 `uv sync --extra coord-redis`；`./scripts/run_sharded_bot.sh start` 会自动探测。
+需要联邦协同、本机 Embedding 或 Pallas-Bot-AI Redis 功能时，在 `pallas.toml` 的 `[env]` 中设置 `REDIS_URL`。`redis` 客户端已在主依赖中。
 
 ### 提交前检查
 

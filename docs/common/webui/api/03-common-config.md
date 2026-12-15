@@ -50,12 +50,12 @@ WebUI「通用配置」各段通过统一 REST 暴露；段定义在 `pallas/con
 
 ### Section 保存映射与生效覆盖
 
-各 section 的字段到环境键映射由 `env_sections.py` 中的 `field_to_env` 或专用段映射负责；表单只提交该映射所覆盖的字段。运行态状态描述的是下表所列范围，不代表外部服务健康或所有 Bot 分片都已同步。
+各 section 的字段到环境键映射由 `env_sections.py` 中的 `field_to_env` 或专用段映射负责；表单只提交该映射所覆盖的字段。运行态状态描述的是下表所列范围，不代表外部服务健康或其他部署已同步。
 
 | section_id | 映射 / 保存实现 | 保存后的已知动作与状态边界 |
 | --- | --- | --- |
 | `llm` | `LlmWebuiConfig` → `field_to_env` | 清 LLM 配置缓存；MCP、媒体 URL 等字段还会执行专用同步。由于未对所有下游消费者做完整读回，正常返回为 `unknown`；观察到步骤异常为 `reload_failed`。 |
-| `ingress_dispatch` | `IngressDispatchRuntimeConfig` → `field_to_env` | 清调度、lane、route-index 缓存并设置 gate 告警阈值。仅当 patch **只有** `gate_queue_warn_ms`、运行时 getter 读回匹配且未启用分片时为 `applied`；分片、混合或其它 patch 为 `unknown`。 |
+| `ingress_dispatch` | `IngressDispatchRuntimeConfig` → `field_to_env` | 清调度、lane、route-index 缓存并设置 gate 告警阈值。仅当 patch **只有** `gate_queue_warn_ms` 且运行时 getter 读回匹配时为 `applied`；其它 patch 为 `unknown`。 |
 | `ingress_fanout` | `IngressFanoutConfig.greeting_fanout_texts` → `PALLAS_INGRESS_FANOUT_GREETING` | 清配置缓存；这不足以确认所有进程的完整运行态，故为 `unknown`。 |
 | `message_scrub` | `MessageScrubConfig` → `field_to_env` | 刷新审查配置、本地词库及远程审查缓存；未完整核验所有调用路径，故为 `unknown`；刷新抛错为 `reload_failed`。 |
 | `mail` | `SmtpConfig` → `PALLAS_SMTP_*` | 调用插件配置 reload hook；hook 不等于所有邮件发送者已采用新值，故为 `unknown`；抛错为 `reload_failed`。 |

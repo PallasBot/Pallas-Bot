@@ -11,7 +11,7 @@ packages/<name>/
 ├── __init__.py   # PluginMetadata + matcher 注册（薄入口，目标 ≤120 行）
 ├── config.py     # Pydantic + install_hot_reload_config（有插件页时）
 ├── handlers.py   # 命令 / 被动消息
-└── startup.py    # 可选：on_startup、HTTP 挂载；hub-only 用 is_sharded_worker 守卫
+└── startup.py    # 可选：on_startup、HTTP 挂载
 ```
 
 | 文件 | MUST | MUST NOT |
@@ -19,7 +19,7 @@ packages/<name>/
 | `__init__.py` | `PluginMetadata`、`command_permissions` / `limits` / `menu_data`、matcher 注册 | 大段业务、复杂持久化、长启动、大段 HTTP |
 | `config.py` | 模型 + `install_hot_reload_config` | import 时缓存配置快照 |
 | `handlers.py` | 命令实现 | 重复声明权限默认值导致漂移 |
-| `startup.py` | 仅在需要时存在 | 无守卫的 hub 侧消息逻辑 |
+| `startup.py` | 仅在需要时存在 | 重复注册启动钩子或 HTTP 路由 |
 
 ## 命令接入
 

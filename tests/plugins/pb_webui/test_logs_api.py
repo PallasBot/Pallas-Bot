@@ -7,8 +7,8 @@ from packages.pb_webui.logs_api import register_logs_router
 
 def test_logs_api_lists_available_aux_sources(monkeypatch):
     monkeypatch.setattr("packages.pb_webui.logs_api._ensure_log_sink", lambda: None)
-    monkeypatch.setattr("packages.pb_webui.logs_api.shard_hub_console", lambda: False)
     monkeypatch.setattr("pallas.console.web.list_aux_log_sources", lambda: ["work", "embed"])
+    monkeypatch.setattr("pallas.core.platform.shard.logs.view.list_shard_log_sources", lambda: ["hub"])
     monkeypatch.setattr("pallas.console.web.tail_nonebot_log_lines_scoped", lambda *_a, **_kw: [])
     monkeypatch.setattr("pallas.console.web.tail_nonebot_log_entries_scoped", lambda *_a, **_kw: [])
 

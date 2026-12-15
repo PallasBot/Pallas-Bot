@@ -5,9 +5,10 @@
 ## 升级前确认
 
 - [ ] 升级范围：仅主仓，或含官方插件与前端资源
-- [ ] 部署形态：单进程 / 分片
+- [ ] 部署形态：统一运行时 / Docker
 - [ ] 外部依赖：协议端、AI Runtime 是否接入
 - [ ] 备份：`config/pallas.toml`、`data/`；按需备份数据库与协议端实例数据
+- [ ] 旧版分片部署：升级前已按[手动迁移说明](single-process.md#从旧分片部署迁移手动)停止旧进程、禁用自动拉起并完整备份配置、数据及协议端
 
 上列未勾选完成前，不要直接上线升级。
 
@@ -39,13 +40,6 @@ uv run pallas maintenance run \
 4. **同步 WebUI** — 页面或 API 契约变更时须同步静态资源至 `data/pb_webui/public-react/`（默认 React）
 5. **联调协议端与 AI** — 验证地址、回调、字段未因版本漂移
 
-## 单进程 vs 分片
-
-| 形态 | 额外验证 |
-| --- | --- |
-| 单进程 | 启动、WebUI、协议端、关键插件 |
-| 分片 | hub/worker 版本一致；共用 `data/` 无旧状态；registry、端口映射、协议端连到正确 worker |
-
 ## 升级后验证
 
 - [ ] Bot 正常启动
@@ -54,7 +48,6 @@ uv run pallas maintenance run \
 - [ ] 协议端在线，账号状态正确
 - [ ] 官方插件列表、治理页、命令权限页正常
 - [ ] AI Runtime（若接入）：最小任务走通
-- [ ] 分片（若适用）：worker 聚合状态正常
 
 ## 常见故障
 
@@ -62,7 +55,6 @@ uv run pallas maintenance run \
 | --- | --- | --- |
 | 页面样式或字段像旧版 | WebUI 静态资源未同步 | 执行 `pallas update webui` 或维护流中的 WebUI 同步步骤 |
 | 插件行为与帮助不一致 | 主仓与扩展版本不对齐 | 插件商店更新；核对治理与元数据能力 |
-| 分片状态异常、进程均在线 | registry / 共用 data / 聚合接口 / 协议端连错 worker | 查 `data/pallas_shard/` 日志与 `registry.json` |
 
 ## 升级策略
 
@@ -91,7 +83,7 @@ uv run pallas maintenance run \
 extra_plugin_dirs = ["local/plugins"]
 ```
 
-3. 重启 Bot（分片须重启 hub 与对应 worker）
+3. 重启 Bot
 4. 与官方 / 内置插件同名时 **local 优先**
 
 社区与官方插件商店：[社区插件商店](/guide/community-plugin-store) · [安装插件](/guide/install-plugins)

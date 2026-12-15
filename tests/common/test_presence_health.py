@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 from pallas.core.platform.shard import presence_health as h
@@ -38,18 +40,21 @@ async def test_apply_probes_kicks_and_disconnects(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(h, "STATUS_FAIL_THRESHOLD", 2)
     monkeypatch.setattr(h, "STATUS_PROBE_MIN_INTERVAL_SEC", 0)
     disconnected: list[int] = []
-    closed: list[int] = []
+    closed: list[tuple[int, str]] = []
+
+    class _WebSocket:
+        async def close(self, code: int, reason: str) -> None:
+            closed.append((code, reason))
+
+    websocket = _WebSocket()
 
     class _Bot:
         self_id = "222"
+        adapter = SimpleNamespace(connections={"222": websocket})
 
         async def call_api(self, api: str):
             assert api == "get_status"
             raise TimeoutError("zombie")
-
-    async def fake_close(qq: int) -> bool:
-        closed.append(int(qq))
-        return True
 
     monkeypatch.setattr(
         "pallas.core.platform.shard.context.sharding_active",
@@ -60,16 +65,12 @@ async def test_apply_probes_kicks_and_disconnects(monkeypatch: pytest.MonkeyPatc
         "pallas.core.platform.shard.presence.note_worker_bot_disconnected_sync",
         lambda *, qq: disconnected.append(int(qq)),
     )
-    monkeypatch.setattr(
-        "pallas.core.platform.shard.presence.close_local_bot_connection",
-        fake_close,
-    )
 
     assert await h.apply_presence_qq_health_probes(force=True) == []
     kicked = await h.apply_presence_qq_health_probes(force=True)
     assert kicked == [222]
     assert disconnected == [222]
-    assert closed == [222]
+    assert closed == [(4000, "protocol offline")]
     assert 222 in h.health_quarantine_qq_ids()
 
 

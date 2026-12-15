@@ -336,12 +336,13 @@ def test_ingress_gate_threshold_reports_applied_after_runtime_readback(isolated_
     assert payload["application"]["runtime_status"] == "applied"
 
 
-def test_ingress_gate_threshold_is_unknown_when_sharded_workers_exist(isolated_webui_settings, monkeypatch):
+def test_ingress_gate_threshold_reports_unknown_when_runtime_readback_differs(isolated_webui_settings, monkeypatch):
     from pallas.console.webui import apply_webui_env_section_patch
 
-    monkeypatch.setattr("pallas.core.platform.shard.context.sharding_active", lambda: True)
+    monkeypatch.setattr("pallas.core.platform.ingress.fast_path.gate_queue_warn_ms", lambda: 1700)
     payload = apply_webui_env_section_patch("ingress_dispatch", {"gate_queue_warn_ms": 1750})
 
+    assert payload["application"]["saved"] is True
     assert payload["application"]["runtime_status"] == "unknown"
 
 
@@ -434,6 +435,7 @@ def test_llm_section_maps_memory_graph_and_affinity_fields() -> None:
         "llm_relationship_affinity_enabled": "LLM_RELATIONSHIP_AFFINITY_ENABLED",
         "llm_relationship_affinity_silence_max_penalty": "LLM_RELATIONSHIP_AFFINITY_SILENCE_MAX_PENALTY",
         "llm_runtime_snapshot_enabled": "LLM_RUNTIME_SNAPSHOT_ENABLED",
+        "deepseek_search_api_key": "DEEPSEEK_SEARCH_API_KEY",
     }
     for key, env_key in expected.items():
         assert section.field_to_env.get(key) == env_key

@@ -25,6 +25,18 @@ class _BurstState:
 _states: dict[str, _BurstState] = {}
 
 
+def is_topic_followup(text: str) -> bool:
+    return text.strip().rstrip("。！？!?，,、").strip() in {
+        "然后呢",
+        "后来呢",
+        "接着呢",
+        "之后呢",
+        "那呢",
+        "还有呢",
+        "继续",
+    }
+
+
 def clear_followup_window_state() -> None:
     with _lock:
         _states.clear()

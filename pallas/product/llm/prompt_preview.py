@@ -45,6 +45,7 @@ async def build_prompt_preview(
     query_text: str,
 ) -> dict[str, Any]:
     bundle, _, _ = await build_persona_llm_context(bot_id, group_id, query_text)
+    section_overrides = load_prompt_overrides(bot_id=bot_id, group_id=group_id) if group_id is not None else {}
     context = await assemble_direct_chat_context(
         bot_id=bot_id,
         group_id=group_id,
@@ -53,6 +54,7 @@ async def build_prompt_preview(
         cfg=get_llm_config(),
         allow_persistent_memory=True,
         group_timeline="",
+        relationship_override=section_overrides.get("relationship", {}).get("mode"),
     )
     if not isinstance(context, ChatContextBundle):
         context = ChatContextBundle(
@@ -113,7 +115,6 @@ async def build_prompt_preview(
         ],
     )
     reply_shape = resolve_reply_shape(policy, group_expression_profile)
-    section_overrides = load_prompt_overrides(bot_id=bot_id, group_id=group_id) if group_id is not None else {}
     sections = ChatPromptAssembler().section_texts(
         core_persona=str(getattr(bundle.sections, "base", "") or ""),
         self_identity=str(getattr(bundle.sections, "self_identity", "") or ""),

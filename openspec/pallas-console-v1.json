@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Pallas-Bot 控制台 API",
-    "version": "v4.4.6-39-g104c9944-dirty",
+    "version": "v4.4.6-40-g3a927233-dirty",
     "description": "仅包含控制台 API 前缀下的接口。"
   },
   "paths": {
@@ -9759,6 +9759,18 @@
             }
           },
           {
+            "name": "include_history",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "是否返回按时间桶的历史序列",
+              "default": true,
+              "title": "Include History"
+            },
+            "description": "是否返回按时间桶的历史序列"
+          },
+          {
             "name": "token",
             "in": "query",
             "required": false,
@@ -10724,6 +10736,18 @@
               "title": "View"
             },
             "description": "log_errors 时仅返回 log_error_log 与来源元数据，跳过 Bot 统计聚合"
+          },
+          {
+            "name": "include_history",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "是否返回按时间桶的历史序列",
+              "default": true,
+              "title": "Include History"
+            },
+            "description": "是否返回按时间桶的历史序列"
           },
           {
             "name": "token",
@@ -37191,7 +37215,8 @@
             "type": "string",
             "enum": [
               "postgresql",
-              "mongodb"
+              "mongodb",
+              "sqlite"
             ],
             "title": "Backend"
           },

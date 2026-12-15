@@ -75,7 +75,6 @@ def reset_ingress(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureReques
     monkeypatch.setattr(ingress, "_CANDIDATE_WAIT_SEC", 0.0)
     monkeypatch.setattr(ingress, "record_federate_ingress_audit", lambda **_kwargs: None)
     monkeypatch.setattr(ingress, "federate_ingress_bypass_unified", lambda: False)
-    monkeypatch.setattr(ingress.shard_ctx, "sharding_active", lambda: False)
     monkeypatch.setattr(ingress, "federate_ingress_active", lambda: True)
     monkeypatch.setattr(ingress, "load_or_create_deployment_id", lambda: "dep-local")
     if not request.node.name.startswith("test_candidate_registry_"):

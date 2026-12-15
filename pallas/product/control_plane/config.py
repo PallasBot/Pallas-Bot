@@ -57,10 +57,6 @@ def should_run_bootstrap_refresh() -> bool:
 
     入池密钥可为空：启动时会先从公开 onboarding 自动写入，再拉 coord / federate_id。
     """
-    from pallas.core.platform.bot_runtime.roles import is_sharded_worker
-
-    if is_sharded_worker():
-        return False
     cfg = get_control_plane_config()
     if not control_plane_wanted(cfg):
         return False

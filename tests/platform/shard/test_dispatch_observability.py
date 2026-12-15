@@ -95,10 +95,9 @@ def test_merge_dispatch_metrics_keeps_budget_and_work_aux_observability() -> Non
     assert "work_aux_backlog_old" in merged["alerts"]
 
 
-def test_aggregate_ingress_dispatch_unified(monkeypatch) -> None:
+def test_aggregate_ingress_dispatch_uses_local_metrics() -> None:
     from pallas.core.platform.shard import dispatch_observability
 
-    monkeypatch.setattr("pallas.core.platform.shard.context.sharding_active", lambda: False)
     dispatch_metrics.clear_dispatch_metrics_for_tests()
     dispatch_metrics.record_group_message_ingress(
         duration_ms=10.0,

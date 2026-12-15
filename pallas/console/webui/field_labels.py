@@ -272,6 +272,7 @@ FIELD_LABELS: dict[str, str] = {
     "mcp_servers": "MCP 服务器",
     "llm_mcp_http_allowlist": "MCP HTTP 允许前缀",
     "keenable_api_key": "Keenable 搜索密钥（可选）",
+    "deepseek_search_api_key": "DeepSeek Search API 密钥（可选）",
     "web_search_api_url": "兼容搜索接口地址（可选）",
     "tavily_api_key": "兼容搜索接口密钥",
     "llm_reply_postprocess_enabled": "回复后处理",

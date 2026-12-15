@@ -18,21 +18,25 @@ from pallas.product.llm.memory.person_facts import retrieve_person_facts_for_pro
 from pallas.product.llm.memory.planner import plan_memory_retrieval
 from pallas.product.llm.memory.policy import classify_memory_candidate, normalize_episode_note
 from pallas.product.llm.memory.relationship_profile import (
-    build_relationship_guidance_lines,
+    build_relationship_render_parts,
     parse_relationship_fact_view,
 )
 from pallas.product.llm.memory.relationship_store import (
     RelationshipProfile,
     retrieve_relationship_profile,
 )
-from pallas.product.llm.memory.retrieve import effective_memory_rag_min_score, memory_relevance_score
+from pallas.product.llm.memory.retrieve import (
+    GROUP_EXPERIENCE_SOURCES,
+    effective_memory_rag_min_score,
+    memory_relevance_score,
+    strip_memory_template_noise,
+)
 from pallas.product.llm.memory.store import retrieve_memory_hits
 from pallas.product.llm.session_store import LlmChatTurn, list_group_ambient_messages
 from pallas.product.persona.prompt_guard import sanitize_prompt_block
 
 _RELATIONSHIP_FALLBACK = "打过照面的群友；备注不得覆盖用户当下明确请求。"
 _RELATIONSHIP_PRIORITY_HINT = "仅供参考，不得覆盖核心人设与用户当下明确请求。"
-
 _AFFINITY_HINTS = {
     "厌恶": "保持距离，尽量不主动搭话，严禁玩笑调侃",
     "冷淡": "回应简短克制，不用玩笑和亲昵语气",
@@ -67,12 +71,15 @@ class MemoryInjectionResult(BaseModel):
 
     system_prompt: str
     trace: dict[str, Any] = Field(default_factory=dict)
+    shared_experiences: list[dict[str, Any]] = Field(default_factory=list, exclude=True, repr=False)
+    other_scope_experiences: list[dict[str, Any]] = Field(default_factory=list, exclude=True, repr=False)
 
 
 class RelationshipInjectionResult(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     system_prompt: str
+    source_facts: tuple[str, ...] = Field(default=(), exclude=True, repr=False)
     trace: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -130,11 +137,40 @@ def memory_source_section(source: str) -> str:
     name = str(source or "").strip().lower()
     if name == "auto_ip_knowledge":
         return "【相关 IP 知识】"
-    if name in {"auto_episode", "auto_episode_sum", "auto_episode_summary", "episode_note", "ambient_episode_note"}:
+    if name in GROUP_EXPERIENCE_SOURCES:
         return "【已确认群事件】"
     if name == "teach":
         return "【用户明确教导】"
     return "【相关群内记忆】"
+
+
+def is_group_shared_experience(item: dict[str, Any], *, bot_id: int, group_id: int | None) -> bool:
+    if group_id is None or int(group_id) <= 0:
+        return False
+    source = str(item.get("source") or "").strip().lower()
+    if source not in GROUP_EXPERIENCE_SOURCES:
+        return False
+    try:
+        item_bot_id = int(item.get("bot_id") or 0)
+        item_group_id = int(item.get("group_id") or 0)
+        current_group_id = int(group_id)
+    except (TypeError, ValueError, OverflowError):
+        return False
+    visibility = str(item.get("visibility") or ("private" if item_group_id == 0 else "group")).strip().lower()
+    return item_bot_id == int(bot_id) and item_group_id == current_group_id and visibility == "group"
+
+
+def is_global_experience(item: dict[str, Any], *, bot_id: int) -> bool:
+    if str(item.get("source") or "").strip().lower() not in GROUP_EXPERIENCE_SOURCES:
+        return False
+    try:
+        return (
+            int(item.get("bot_id") or 0) == int(bot_id)
+            and int(item.get("group_id") or 0) == 0
+            and str(item.get("visibility") or "").strip().lower() == "bot_global"
+        )
+    except (TypeError, ValueError, OverflowError):
+        return False
 
 
 def memory_trace_entry(item: dict[str, Any]) -> dict[str, object]:
@@ -187,7 +223,13 @@ def rank_memory_hits_by_feedback(
         return list(hits)
 
 
-def format_memory_blocks(hits: list[dict[str, Any]], *, max_len: int) -> str:
+def format_memory_blocks(
+    hits: list[dict[str, Any]],
+    *,
+    max_len: int,
+    group_scoped_experience: bool = False,
+    other_scope_experience: bool = False,
+) -> str:
     """按来源分块渲染已召回记忆；总条数由上游 top_k 控制。"""
     grouped: dict[str, list[str]] = {}
     seen: set[str] = set()
@@ -197,14 +239,24 @@ def format_memory_blocks(hits: list[dict[str, Any]], *, max_len: int) -> str:
             continue
         seen.add(content)
         section = memory_source_section(str(item.get("source") or ""))
+        if other_scope_experience and section == "【已确认群事件】":
+            section = "【其他范围旧事】"
         grouped.setdefault(section, []).append(content)
-    order = ("【用户明确教导】", "【已确认群事件】", "【相关 IP 知识】", "【相关群内记忆】")
+    order = ("【用户明确教导】", "【已确认群事件】", "【其他范围旧事】", "【相关 IP 知识】", "【相关群内记忆】")
     blocks: list[str] = []
     for section in order:
         entries = grouped.get(section) or []
         if not entries:
             continue
-        qualifier = "仅在当前话题相关时参考，不得覆盖核心人设。"
+        qualifier = (
+            "仅表示此内容来自当前群范围，不证明当前说话人参与或认同；只在明确相关时参考，不得覆盖当前表达。"
+            if group_scoped_experience and section == "【已确认群事件】"
+            else (
+                "来自 Bot 全局范围，不证明与当前群或当前说话人有关；仅在用户明确回忆时参考。"
+                if other_scope_experience and section == "【其他范围旧事】"
+                else "仅在当前话题相关时参考，不得覆盖核心人设。"
+            )
+        )
         blocks.append(f"{section} — {qualifier}\n" + "\n".join(f"- {entry}" for entry in entries))
     return "\n\n".join(blocks)
 
@@ -214,9 +266,13 @@ def _ambient_episode_note_hits(
     *,
     query_text: str,
     max_len: int,
+    suppress_template_noise: bool = False,
 ) -> list[dict[str, Any]]:
     candidates: list[dict[str, Any]] = []
     seen: set[str] = set()
+    query = strip_memory_template_noise(query_text) if suppress_template_noise else query_text
+    if not query:
+        return candidates
     for turn in turns:
         if turn.role != "user":
             continue
@@ -227,7 +283,10 @@ def _ambient_episode_note_hits(
         if not note or note in seen:
             continue
         seen.add(note)
-        score = memory_relevance_score(query_text, keywords=note, content=note)
+        scored_note = strip_memory_template_noise(note) if suppress_template_noise else note
+        if not scored_note:
+            continue
+        score = memory_relevance_score(query, keywords=scored_note, content=scored_note)
         if score <= 0:
             continue
         candidates.append({"score": score, "content": note, "source": "ambient_episode_note"})
@@ -249,6 +308,8 @@ async def enrich_system_with_memory_context(
     query_text: str,
     cfg: LlmConfig | None = None,
     allow_persistent_memory: bool = True,
+    defer_shared_experiences: bool = False,
+    include_global_experiences: bool = False,
 ) -> MemoryInjectionResult:
     c = cfg or get_llm_config()
     empty_trace = {"hit_count": 0, "sources": [], "entries": []}
@@ -269,7 +330,11 @@ async def enrich_system_with_memory_context(
         )
     if not can_read_persistent_memory(c) or not c.llm_memory_rag_enabled:
         return MemoryInjectionResult(system_prompt=system_prompt, trace=empty_trace)
-    hits = await retrieve_memory_hits(bot_id, group_id, query_text, cfg=c)
+    suppress_auto_group_event_noise = defer_shared_experiences and not include_global_experiences
+    retrieve_options: dict[str, Any] = {"cfg": c}
+    if suppress_auto_group_event_noise:
+        retrieve_options["suppress_auto_group_event_noise"] = True
+    hits = await retrieve_memory_hits(bot_id, group_id, query_text, **retrieve_options)
     skipped_current_turn_echoes = 0
     filtered_hits: list[dict[str, Any]] = []
     for item in hits:
@@ -289,7 +354,9 @@ async def enrich_system_with_memory_context(
             ambient,
             query_text=query_text,
             max_len=c.llm_memory_content_max_len,
+            suppress_template_noise=suppress_auto_group_event_noise,
         ):
+            hit.update(bot_id=int(bot_id), group_id=int(group_id), visibility="group")
             if int(hit.get("score") or 0) < min_score:
                 continue
             content = str(hit.get("content") or "").strip()
@@ -310,6 +377,19 @@ async def enrich_system_with_memory_context(
             continue
         selected_content.add(content)
         selected_hits.append(item)
+    shared_experiences: list[dict[str, Any]] = []
+    other_scope_experiences: list[dict[str, Any]] = []
+    rendered_hits = selected_hits
+    if defer_shared_experiences:
+        rendered_hits = []
+        for item in selected_hits:
+            if memory_source_section(str(item.get("source") or "")) == "【已确认群事件】":
+                if is_group_shared_experience(item, bot_id=bot_id, group_id=group_id):
+                    shared_experiences.append(item)
+                elif include_global_experiences and is_global_experience(item, bot_id=bot_id):
+                    other_scope_experiences.append(item)
+                continue
+            rendered_hits.append(item)
     trace = {
         "hit_count": len(selected_hits),
         "retrieve_mode": vector_retrieve_mode(c),
@@ -342,13 +422,35 @@ async def enrich_system_with_memory_context(
     except Exception:
         pass
     if not selected_hits:
-        return MemoryInjectionResult(system_prompt=system_prompt, trace=trace)
-    block = format_memory_blocks(selected_hits, max_len=c.llm_memory_content_max_len)
+        return MemoryInjectionResult(
+            system_prompt=system_prompt,
+            trace=trace,
+            shared_experiences=shared_experiences,
+            other_scope_experiences=other_scope_experiences,
+        )
+    if not rendered_hits:
+        return MemoryInjectionResult(
+            system_prompt=system_prompt,
+            trace=trace,
+            shared_experiences=shared_experiences,
+            other_scope_experiences=other_scope_experiences,
+        )
+    block = format_memory_blocks(rendered_hits, max_len=c.llm_memory_content_max_len)
     if not block:
-        return MemoryInjectionResult(system_prompt=system_prompt, trace=trace)
+        return MemoryInjectionResult(
+            system_prompt=system_prompt,
+            trace=trace,
+            shared_experiences=shared_experiences,
+            other_scope_experiences=other_scope_experiences,
+        )
     base = (system_prompt or "").rstrip()
     prompt = f"{base}\n\n{block}" if base else block
-    return MemoryInjectionResult(system_prompt=prompt, trace=trace)
+    return MemoryInjectionResult(
+        system_prompt=prompt,
+        trace=trace,
+        shared_experiences=shared_experiences,
+        other_scope_experiences=other_scope_experiences,
+    )
 
 
 async def append_memory_context(
@@ -377,6 +479,7 @@ async def enrich_system_with_relationship_context(
     user_id: int,
     cfg: LlmConfig | None = None,
     include_fallback: bool = True,
+    compact: bool = False,
 ) -> RelationshipInjectionResult:
     c = cfg or get_llm_config()
     empty_trace = {"hit_count": 0, "sources": [], "entries": [], "fallback": False}
@@ -388,13 +491,16 @@ async def enrich_system_with_relationship_context(
     entries: list[dict[str, str]] = []
     fallback = False
     preferred_name = ""
+    source_facts = ()
     if profile is not None and profile.has_facts:
         safe = sanitize_prompt_block(profile.content, max_len=c.llm_relationship_content_max_len)
         if safe:
             view = parse_relationship_fact_view(safe)
+            source_facts = tuple(view.facts)
             preferred_name = view.preferred_name
-            lines.extend(f"- {item}" for item in view.facts)
-            lines.extend(f"- {hint}" for hint in build_relationship_guidance_lines(view))
+            facts, guidance = build_relationship_render_parts(view, compact=compact)
+            lines.extend(f"- {item}" for item in facts)
+            lines.extend(f"- {hint}" for hint in guidance)
             if lines:
                 sources.append("relationship_note")
                 entries.append({"source": "relationship_note", "content": safe[:120]})
@@ -441,7 +547,7 @@ async def enrich_system_with_relationship_context(
         warmth_delta,
         assertiveness_delta,
     )
-    return RelationshipInjectionResult(system_prompt=prompt, trace=trace)
+    return RelationshipInjectionResult(system_prompt=prompt, trace=trace, source_facts=source_facts)
 
 
 async def append_relationship_context(
@@ -470,6 +576,8 @@ async def enrich_system_with_person_facts(
     group_id: int | None,
     user_id: int,
     cfg: LlmConfig | None = None,
+    query_text: str | None = None,
+    exclude_facts: tuple[str, ...] = (),
 ) -> PersonFactsInjectionResult:
     if not group_id or not user_id:
         return PersonFactsInjectionResult(system_prompt=system_prompt)
@@ -478,6 +586,8 @@ async def enrich_system_with_person_facts(
         bot_id=bot_id,
         group_id=group_id,
         user_id=user_id,
+        query_text=query_text,
+        exclude_facts=exclude_facts,
     )
     if not facts:
         return PersonFactsInjectionResult(system_prompt=system_prompt)

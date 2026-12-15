@@ -976,8 +976,18 @@ def register_common_config_router(
     ) -> JSONResponse:
         from pallas.product.llm.ops_api import fetch_llm_task_stats
 
+        async def _load() -> dict[str, Any]:
+            return await fetch_llm_task_stats(start=start, end=end)
+
+        key = f"llm-task-stats:{start or ''}:{end or ''}"
         try:
-            data = await fetch_llm_task_stats(start=start, end=end)
+            data = await cached_read(
+                key=key,
+                loader=_load,
+                ttl_sec=10.0,
+                stale_sec=120.0,
+                copy_on_read=False,
+            )
         except Exception as e:  # noqa: BLE001
             raise HTTPException(status_code=500, detail=str(e)) from e
         return JSONResponse({"ok": True, "data": data})
@@ -1260,9 +1270,9 @@ def register_common_config_router(
 
         async def _load() -> dict[str, Any]:
             provider, ai_health, model_admin, task_stats = await asyncio.gather(
-                probe_llm_provider(timeout_sec=8.0),
-                probe_ai_service_health(timeout_sec=8.0),
-                fetch_model_admin_status(timeout_sec=12.0),
+                probe_llm_provider(timeout_sec=4.0),
+                probe_ai_service_health(timeout_sec=4.0),
+                fetch_model_admin_status(timeout_sec=6.0),
                 fetch_llm_task_stats(timeout_sec=8.0),
             )
             body = ai_health.get("body") if isinstance(ai_health.get("body"), dict) else None
@@ -1305,7 +1315,15 @@ def register_common_config_router(
                 "task_routing_preview": await build_task_routing_preview(),
             }
 
-        data = await cached_read(key="llm-runtime-overview", loader=_load, ttl_sec=2.0, stale_sec=8.0)
+        data = await cached_read(
+            key="llm-runtime-overview",
+            loader=_load,
+            ttl_sec=10.0,
+            stale_sec=120.0,
+            swr=True,
+            swr_immediate=True,
+            copy_on_read=False,
+        )
         return {"ok": True, "data": data}
 
     @router.get(f"{x}/common-config/llm/history/sessions", include_in_schema=True)

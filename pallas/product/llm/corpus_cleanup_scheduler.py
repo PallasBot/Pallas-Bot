@@ -1,4 +1,4 @@
-"""Hub 周期语料扫库。"""
+"""周期语料扫库。"""
 
 from __future__ import annotations
 
@@ -8,7 +8,6 @@ from nonebot import get_driver, logger
 from nonebot_plugin_apscheduler import scheduler
 
 from pallas.core.foundation.startup_report import register_startup_scheduled, register_startup_skipped
-from pallas.core.platform.bot_runtime.roles import is_sharded_worker
 from pallas.product.llm.corpus_contamination import (
     corpus_cleanup_interval_sec,
     corpus_cleanup_scheduled_enabled,
@@ -19,23 +18,12 @@ _JOB_ID = "corpus_contamination_cleanup"
 _LIFECYCLE_BOUND = False
 
 
-def corpus_cleanup_scheduler_skip_reason() -> str | None:
-    if is_sharded_worker():
-        return "分片 worker 不运行周期语料清理"
+def should_run_corpus_cleanup_scheduler() -> bool:
     if not corpus_cleanup_scheduled_enabled():
-        return "周期语料清理未启用"
+        return False
     from pallas.core.foundation.db import get_db_backend
 
-    backend = get_db_backend()
-    if backend == "sqlite":
-        return "SQLite 暂不支持周期语料清理"
-    if backend not in {"postgresql", "mongodb"}:
-        return f"数据库后端 [{backend}] 不支持周期语料清理"
-    return None
-
-
-def should_run_corpus_cleanup_scheduler() -> bool:
-    return corpus_cleanup_scheduler_skip_reason() is None
+    return get_db_backend() in {"postgresql", "mongodb", "sqlite"}
 
 
 async def run_corpus_cleanup_round() -> None:
@@ -57,8 +45,8 @@ async def run_corpus_cleanup_round() -> None:
 
 
 async def start_corpus_cleanup_job() -> None:
-    if reason := corpus_cleanup_scheduler_skip_reason():
-        register_startup_skipped("语料污染扫库", reason)
+    if not should_run_corpus_cleanup_scheduler():
+        register_startup_skipped("语料污染扫库", "reason=disabled")
         return
     if scheduler.get_job(_JOB_ID):
         scheduler.remove_job(_JOB_ID)

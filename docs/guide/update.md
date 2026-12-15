@@ -65,7 +65,7 @@ uv sync
 uv run pallas update webui
 ```
 
-随后按当前部署方式重启 Bot：systemd 部署使用 `systemctl restart pallas-bot`；手工启动的单进程重新运行 `uv run pallas`；分片使用 `./scripts/run_sharded_bot.sh restart`。若 `git pull` 提示本地改动，先迁走定制或自行处理冲突，不要强制覆盖。
+随后按当前部署方式重启 Bot：systemd 部署使用 `systemctl restart pallas-bot`；手工启动时重新运行 `uv run pallas`。仍在运行旧版分片的站点须先按[手动迁移说明](/maintainer/deploy/single-process#从旧分片部署迁移手动)在旧版停服、禁用自动拉起并完整备份，升级后手动核对配置与协议端 WS 地址。若 `git pull` 提示本地改动，先迁走定制或自行处理冲突，不要强制覆盖。
 
 若你固定在某个 Release tag，使用控制台的更新按钮或选择目标 tag 后再同步依赖；完整的 tag、分支和定制策略见[升级与站点定制](/maintainer/deploy/upgrade)。
 

@@ -1,6 +1,6 @@
 import asyncio
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 
 from nonebot import logger, on_message
 from nonebot.adapters import Bot, Event
@@ -190,6 +190,27 @@ def emit_turn_telemetry(
         factors=factors,
         **fields,
     )
+
+
+def actual_context_injection_counts(
+    context: object,
+    section_overrides: object,
+) -> dict[str, int | None]:
+    overrides = section_overrides if isinstance(section_overrides, Mapping) else {}
+
+    def count_for(section: str, field: str) -> int | None:
+        override = overrides.get(section)
+        if isinstance(override, Mapping) and override.get("mode") in {"disable", "replace"}:
+            return 0
+        value = getattr(context, field, None)
+        if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+            return value
+        return None
+
+    return {
+        "auto_person_facts_injected_count": count_for("person_facts", "auto_person_facts_injected_count"),
+        "personal_old_topics_injected_count": count_for("mid_term", "personal_old_topics_injected_count"),
+    }
 
 
 def _semantic_injection_types(semantic_style: object) -> list[str]:
@@ -874,6 +895,10 @@ async def prepare_and_submit_llm_chat_turn(
 ) -> None:
     source = event if source_event is _EVENT_CONTEXT_UNSET else source_event
     pending_retry_delay = 0.5
+    context_injection_counts: dict[str, int | None] = {
+        "auto_person_facts_injected_count": None,
+        "personal_old_topics_injected_count": None,
+    }
     try:
         turn_id = turn_id or new_turn_id()
         route_started = time.perf_counter()
@@ -950,7 +975,7 @@ async def prepare_and_submit_llm_chat_turn(
             )
             record_event_stage("reply_gate", "skipped", reason=str(gate_result.reason))
             return
-        if should_wait_for_more(plain or msg, is_to_me=is_to_me):
+        if should_wait_for_more(plain or msg, is_to_me=is_to_me, is_followup=speak_trigger == "followup"):
             emit_turn_telemetry(
                 turn_id=turn_id,
                 stage="reply_gate",
@@ -1077,6 +1102,7 @@ async def prepare_and_submit_llm_chat_turn(
             if group_id is not None
             else []
         )
+        original_candidates = reply_candidates
         if force_quote_message_id and not any(item.message_id == force_quote_message_id for item in reply_candidates):
             candidate_text = str(plain or msg).strip()
             if candidate_text:
@@ -1096,6 +1122,40 @@ async def prepare_and_submit_llm_chat_turn(
             if source is not None
             else None
         )
+        replied_text = lookup_bot_reply_context(
+            group_id=group_id or 0,
+            bot_id=int(bot.self_id),
+            message_id=replied_message_id,
+        )
+        replied_candidate = next(
+            (item for item in original_candidates if item.message_id == replied_message_id and not item.is_current),
+            None,
+        )
+        if (
+            speak_trigger == "followup"
+            and not is_to_me
+            and not replied_text
+            and replied_candidate is not None
+            and replied_candidate.sender_id > 0
+            and replied_candidate.sender_id not in (user_id, int(bot.self_id))
+        ):
+            emit_turn_telemetry(
+                turn_id=turn_id,
+                stage="reply_gate",
+                decision="skip",
+                reason="followup_reply_to_other_sender",
+                text=plain or msg,
+                msg=msg,
+                message_id=message_id,
+                bot_id=int(bot.self_id),
+                group_id=group_id,
+                user_id=user_id,
+                is_to_me=is_to_me,
+                speak_trigger=speak_trigger,
+            )
+            record_bot_llm_task(LLM_CHAT_TASK_TYPE, "reply_gate_skip")
+            record_event_stage("reply_gate", "skipped", reason="followup_reply_to_other_sender")
+            return
         replied_recent_message = bool(replied_message_id) and any(
             item.message_id == replied_message_id for item in reply_candidates
         )
@@ -1127,7 +1187,16 @@ async def prepare_and_submit_llm_chat_turn(
         recent_bot_reply_count = len(recent_reply_texts)
         if not recent_bot_reply_count:
             recent_bot_reply_count = sum(1 for turn in recent_turns if str(getattr(turn, "role", "")) == "assistant")
-        tool_meta = assemble_tool_bundle(task="llm_chat", user_text=focus_text)
+        from pallas.product.llm.tools.pending_args import clear_pending_tool_draft_for_text
+
+        clear_pending_tool_draft_for_text(int(bot.self_id), group_id, user_id, focus_text)
+        tool_meta = assemble_tool_bundle(
+            task="llm_chat",
+            user_text=focus_text,
+            bot_id=int(bot.self_id),
+            group_id=group_id,
+            user_id=user_id,
+        )
         required_tool_intent = (
             bool(tool_meta.get("tools_enabled"))
             and bool(tool_meta.get("tool_schemas"))
@@ -1179,10 +1248,14 @@ async def prepare_and_submit_llm_chat_turn(
             )
 
             emitted_low_engagement = False
-            if group_id is not None and can_bubble_low_engagement_on_necessity_skip(
-                text=focus_text,
-                bot_id=int(bot.self_id),
-                recent_bot_reply_count=recent_bot_reply_count,
+            if (
+                speak_trigger != "vision"
+                and group_id is not None
+                and can_bubble_low_engagement_on_necessity_skip(
+                    text=focus_text,
+                    bot_id=int(bot.self_id),
+                    recent_bot_reply_count=recent_bot_reply_count,
+                )
             ):
                 try:
                     emitted = await dispatch_low_engagement(
@@ -1286,7 +1359,7 @@ async def prepare_and_submit_llm_chat_turn(
                 **current_turn_decision.trace.model_dump(mode="json"),
             })
         if current_turn_decision.action is CurrentTurnAction.PASS:
-            if not is_to_me and current_turn_decision.trace.source == "rule":
+            if not is_to_me and speak_trigger != "vision" and current_turn_decision.trace.source == "rule":
                 from pallas.product.llm.low_engagement import dispatch_low_engagement
 
                 try:
@@ -1392,11 +1465,6 @@ async def prepare_and_submit_llm_chat_turn(
                     "observed",
                     other_sender_bucket=other_sender_bucket,
                 )
-        replied_text = lookup_bot_reply_context(
-            group_id=group_id or 0,
-            bot_id=int(bot.self_id),
-            message_id=replied_message_id,
-        )
         if replied_text:
             reply_context = sanitize_prompt_literal(replied_text, max_len=500)
             if reply_context:
@@ -1423,6 +1491,15 @@ async def prepare_and_submit_llm_chat_turn(
             if timeline_context is not None and timeline_context.text
             else []
         )
+        quoted_topic = None
+        if replied_message_id:
+            # 未知或他人引用不能借用当前用户的上一段对话；不使用补造的强制引用候选。
+            quoted_topic = replied_text or (
+                replied_candidate.text
+                if replied_candidate is not None and replied_candidate.sender_id == user_id
+                else ""
+            )
+        section_overrides = load_chat_prompt_overrides(int(bot.self_id), group_id) or {}
         assembled_context = await assemble_direct_chat_context(
             bot_id=int(bot.self_id),
             group_id=group_id,
@@ -1432,6 +1509,9 @@ async def prepare_and_submit_llm_chat_turn(
             allow_persistent_memory=include_persistent_history,
             group_timeline=group_timeline,
             recent_user_turns=recent_turns,
+            quoted_topic=quoted_topic,
+            event_time=source_event_time,
+            relationship_override=section_overrides.get("relationship", {}).get("mode"),
         )
         pre_submit_context_durations_ms["direct_context"] = int((time.perf_counter() - direct_context_started) * 1000)
         for stage, duration in getattr(assembled_context, "stage_durations_ms", {}).items():
@@ -1446,8 +1526,13 @@ async def prepare_and_submit_llm_chat_turn(
                 knowledge_retrieval_trace=dict(getattr(assembled_context, "knowledge_retrieval_trace", {}) or {}),
                 hybrid_retrieval_trace=dict(getattr(assembled_context, "hybrid_retrieval_trace", {}) or {}),
                 relationship_trace=dict(getattr(assembled_context, "relationship_trace", {}) or {}),
+                auto_person_facts_injected_count=getattr(assembled_context, "auto_person_facts_injected_count", None),
+                personal_old_topics_injected_count=getattr(
+                    assembled_context, "personal_old_topics_injected_count", None
+                ),
                 stage_durations_ms=dict(getattr(assembled_context, "stage_durations_ms", {}) or {}),
             )
+        context_injection_counts = actual_context_injection_counts(chat_context, section_overrides)
         knowledge_retrieval_trace = chat_context.knowledge_retrieval_trace
         hybrid_retrieval_trace = chat_context.hybrid_retrieval_trace
         direct_decision = decide_direct_chat_action(
@@ -1564,7 +1649,7 @@ async def prepare_and_submit_llm_chat_turn(
                 ask_before_call=bool(tool_meta.get("ask_before_call")),
                 missing_required_params=dict(tool_meta.get("missing_required_params") or {}),
             ),
-            section_overrides=load_chat_prompt_overrides(int(bot.self_id), group_id),
+            section_overrides=section_overrides,
         )
         login_nickname_started = time.perf_counter()
         login_nick = await resolve_login_nickname(int(bot.self_id))
@@ -1780,6 +1865,7 @@ async def prepare_and_submit_llm_chat_turn(
                 speak_trigger=speak_trigger,
                 request_id=request_id,
                 context_assembly_ms=pre_submit_context_durations_ms.get("direct_context"),
+                **context_injection_counts,
             )
             await TaskManager.remove_task(request_id)
             record_bot_llm_task(LLM_CHAT_TASK_TYPE, "submit_skip")
@@ -1808,6 +1894,7 @@ async def prepare_and_submit_llm_chat_turn(
             speak_trigger=speak_trigger,
             request_id=request_id,
             context_assembly_ms=pre_submit_context_durations_ms.get("direct_context"),
+            **context_injection_counts,
         )
         record_bot_llm_task(LLM_CHAT_TASK_TYPE, "submit_ok")
         logger.info(
@@ -1871,6 +1958,7 @@ async def prepare_and_submit_llm_chat_turn(
             user_id=user_id,
             is_to_me=is_to_me,
             speak_trigger=speak_trigger,
+            **context_injection_counts,
         )
         logger.warning(
             "llm chat background prepare failed bot={} group={} user={} err={}: {}",

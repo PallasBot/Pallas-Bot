@@ -88,7 +88,7 @@ def test_help_commands_bypass_once_claim_when_unified(monkeypatch: pytest.Monkey
     assert ingress_fanout_bypasses_claim("牛牛关闭全部功能")
 
 
-def test_help_commands_do_not_bypass_when_sharded(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_unified_help_commands_ignore_legacy_shard_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PALLAS_SHARD_ENABLED", "true")
     monkeypatch.setenv("PALLAS_BOT_ROLE", "worker")
     from pallas.core.platform.shard.registry.config import get_shard_registry_settings
@@ -103,10 +103,10 @@ def test_help_commands_do_not_bypass_when_sharded(monkeypatch: pytest.MonkeyPatc
             }
         },
     )
-    assert not ingress_fanout_bypasses_claim("牛牛帮助")
-    assert not ingress_fanout_bypasses_claim("牛牛帮助 1")
-    assert not ingress_fanout_bypasses_claim("牛牛开启 复读")
-    assert not ingress_fanout_bypasses_claim("牛牛关闭全部功能")
+    assert ingress_fanout_bypasses_claim("牛牛帮助")
+    assert ingress_fanout_bypasses_claim("牛牛帮助 1")
+    assert ingress_fanout_bypasses_claim("牛牛开启 复读")
+    assert ingress_fanout_bypasses_claim("牛牛关闭全部功能")
 
 
 def test_plugin_commands_do_not_bypass_once_claim_when_unified(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -170,7 +170,7 @@ def _stub_plugin_command_plaintext(monkeypatch: pytest.MonkeyPatch) -> None:
     clear_plugin_command_plaintext_cache()
 
 
-def test_plugin_commands_do_not_bypass_when_sharded(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_plugin_commands_do_not_bypass_with_legacy_shard_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PALLAS_SHARD_ENABLED", "true")
     monkeypatch.setenv("PALLAS_BOT_ROLE", "worker")
     from pallas.core.platform.shard.registry.config import get_shard_registry_settings
@@ -180,7 +180,7 @@ def test_plugin_commands_do_not_bypass_when_sharded(monkeypatch: pytest.MonkeyPa
     assert not ingress_fanout_bypasses_claim("牛牛画画")
 
 
-def test_shard_bot_count_fanout_with_trailing_punct(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_shard_scoped_bot_count_does_not_fanout_with_legacy_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PALLAS_SHARD_ENABLED", "true")
     monkeypatch.setenv("PALLAS_BOT_ROLE", "worker")
     from pallas.core.platform.shard.registry.config import get_shard_registry_settings
@@ -196,8 +196,8 @@ def test_shard_bot_count_fanout_with_trailing_punct(monkeypatch: pytest.MonkeyPa
             }
         },
     )
-    assert ingress_fanout_bypasses_claim("牛牛报数！")
-    assert ingress_fanout_bypasses_claim("牛牛出列?")
+    assert not ingress_fanout_bypasses_claim("牛牛报数！")
+    assert not ingress_fanout_bypasses_claim("牛牛出列?")
 
 
 def test_cage_regex_fanout(monkeypatch: pytest.MonkeyPatch) -> None:

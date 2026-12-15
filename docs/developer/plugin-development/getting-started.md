@@ -12,7 +12,7 @@
 | 4. 配置 / 权限 / 元数据 | [配置与 WebUI](config-and-webui.md) · [cmd_perm](/common/cmd_perm) · [元数据](metadata.md) |
 | 5. 测试与发布 | [测试](testing.md) · [发布](publishing.md) |
 
-热载策略、分片守卫、官方 PyPI 等可在验收通过后再学。
+热载策略、平台协作 API、官方 PyPI 等可在验收通过后再学。
 
 ## 放置位置
 

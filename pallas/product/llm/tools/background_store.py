@@ -52,6 +52,7 @@ def create_background_tool_task(
     arguments: dict[str, Any],
     context: ToolInvokeContext,
     max_execution_ms: int,
+    idempotency_key: str = "",
 ) -> dict[str, Any]:
     path = background_tool_tasks_path()
     now = int(time.time())
@@ -63,6 +64,7 @@ def create_background_tool_task(
         "group_id": context.group_id,
         "user_id": int(context.user_id),
         "approval_granted": context.is_tool_approved(tool_name),
+        "idempotency_key": str(idempotency_key or "").strip(),
         "status": "pending",
         "result": None,
         "error": "",
@@ -74,6 +76,14 @@ def create_background_tool_task(
     }
     with interprocess_file_lock(path.with_suffix(path.suffix + ".lock")):
         rows = _load_unlocked(path)
+        if task["idempotency_key"]:
+            for row in rows:
+                if (
+                    str(row.get("idempotency_key") or "").strip() == task["idempotency_key"]
+                    and str(row.get("tool_name") or "") == task["tool_name"]
+                    and _context_matches(row, context)
+                ):
+                    return dict(row)
         rows.append(task)
         _save_unlocked(path, rows)
     return dict(task)
@@ -105,6 +115,8 @@ def mark_background_tool_task_running(task_id: str) -> dict[str, Any] | None:
 
 def complete_background_tool_task(task_id: str, raw: dict[str, Any]) -> dict[str, Any] | None:
     def mutate(task: dict[str, Any]) -> dict[str, Any]:
+        if str(task.get("status") or "") not in _RECOVERABLE_STATUSES:
+            return task
         ok = bool(raw.get("ok", True))
         result = raw.get("result")
         task["status"] = "completed" if ok else "failed"
@@ -119,6 +131,8 @@ def complete_background_tool_task(task_id: str, raw: dict[str, Any]) -> dict[str
 
 def fail_background_tool_task(task_id: str, *, error: str, timeout: bool = False) -> dict[str, Any] | None:
     def mutate(task: dict[str, Any]) -> dict[str, Any]:
+        if str(task.get("status") or "") not in _RECOVERABLE_STATUSES:
+            return task
         task["status"] = "timeout" if timeout else "failed"
         task["error"] = str(error or "tool_failed")
         task["event_pending"] = True

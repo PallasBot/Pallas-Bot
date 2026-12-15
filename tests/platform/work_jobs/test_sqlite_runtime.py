@@ -149,7 +149,6 @@ async def test_work_service_initializes_configured_sqlite_backend(tmp_path, monk
     monkeypatch.setattr("pallas.core.foundation.db.get_db_backend", lambda: "sqlite")
     monkeypatch.setattr("pallas.core.foundation.db.runtime.get_db_backend", lambda: "sqlite")
     monkeypatch.setattr(sqlite_storage, "PROJECT_ROOT", tmp_path)
-    monkeypatch.setattr("pallas.core.platform.shard.startup_guard.sharding_enabled", lambda: False)
 
     service = asyncio.create_task(run_work_service({}))
     try:
@@ -164,24 +163,6 @@ async def test_work_service_initializes_configured_sqlite_backend(tmp_path, monk
         service.cancel()
         await asyncio.gather(service, return_exceptions=True)
         await dispose_sqlite_storage()
-
-
-@pytest.mark.asyncio
-async def test_sqlite_work_service_refuses_shard_mode_before_database_init(monkeypatch) -> None:
-    from pallas.core.platform.work_jobs import service
-
-    monkeypatch.setattr("pallas.core.foundation.db.get_db_backend", lambda: "sqlite")
-    monkeypatch.setattr(
-        "pallas.core.platform.shard.startup_guard.sharding_enabled",
-        lambda: True,
-    )
-    monkeypatch.setattr(
-        "pallas.core.foundation.db.init_db",
-        AsyncMock(side_effect=AssertionError("database initialization must not run")),
-    )
-
-    with pytest.raises(RuntimeError, match="SQLite is single-host only"):
-        await service.run_work_service({})
 
 
 def test_sqlite_bot_and_work_job_claims_are_exclusive_across_processes(tmp_path) -> None:

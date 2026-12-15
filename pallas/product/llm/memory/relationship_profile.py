@@ -102,7 +102,7 @@ def parse_relationship_fact_view(content: str) -> RelationshipFactView:
     )
 
 
-def build_relationship_guidance_lines(view: RelationshipFactView) -> list[str]:
+def build_relationship_guidance_lines(view: RelationshipFactView, *, max_avoid_names: int | None = 3) -> list[str]:
     """面向模型的行动提示：怎么称呼、怎么接，不念档案。"""
     lines: list[str] = []
     if view.preferred_name:
@@ -110,9 +110,8 @@ def build_relationship_guidance_lines(view: RelationshipFactView) -> list[str]:
         if name:
             lines.append(f"称呼对方时优先用「{name}」，别生硬复述档案。")
     if view.avoid_names:
-        labels = "、".join(
-            item for item in (sanitize_prompt_literal(name, max_len=16) for name in view.avoid_names[:3]) if item
-        )
+        avoid_names = view.avoid_names if max_avoid_names is None else view.avoid_names[:max_avoid_names]
+        labels = "、".join(item for item in (sanitize_prompt_literal(name, max_len=16) for name in avoid_names) if item)
         if labels:
             lines.append(f"避免称呼：{labels}。")
     if view.dislike_nickname:
@@ -126,3 +125,54 @@ def build_relationship_guidance_lines(view: RelationshipFactView) -> list[str]:
     if view.has_facts and not lines:
         lines.append("已有稳定印象，可自然使用下列事实，勿当自我介绍念出来。")
     return lines
+
+
+def build_relationship_render_parts(
+    view: RelationshipFactView, *, compact: bool = False
+) -> tuple[list[str], list[str]]:
+    """Return source facts to retain and their corresponding action hints."""
+    if not compact:
+        return list(view.facts), build_relationship_guidance_lines(view)
+
+    # The caller parsed a sanitized block; length checks prevent truncation in the guide builder.
+    preferred_name_conflict = view.preferred_name.casefold() in {name.casefold() for name in view.avoid_names}
+    preferred_name = view.preferred_name if not preferred_name_conflict and len(view.preferred_name) <= 16 else ""
+    role_label = view.role_label if not view.preferred_name and len(view.role_label) <= 12 else ""
+    latest_slots: dict[str, str] = {}
+    avoid_names: list[str] = []
+    guided_avoid_slots: set[str] = set()
+    for fact in apply_relationship_fact_slots([], view.facts):
+        slot = relationship_fact_slot(fact)
+        if slot:
+            latest_slots[slot] = fact
+        if slot and slot.startswith("avoid_call:"):
+            name = fact.removeprefix("不喜欢被叫作").strip()
+            if len(name) <= 16:
+                avoid_names.append(name)
+                guided_avoid_slots.add(slot)
+    guidance_view = RelationshipFactView(
+        facts=view.facts,
+        preferred_name=preferred_name,
+        avoid_names=avoid_names,
+        role_label=role_label,
+        prefer_direct=view.prefer_direct,
+        dislike_nickname=view.dislike_nickname,
+    )
+    guidance = build_relationship_guidance_lines(guidance_view, max_avoid_names=None)
+    covered_slots = guided_avoid_slots | {
+        slot
+        for slot, enabled in (
+            ("call_as", bool(preferred_name or preferred_name_conflict)),
+            ("role", bool(role_label)),
+            ("direct", view.prefer_direct),
+            ("no_nickname", view.dislike_nickname),
+        )
+        if enabled
+    }
+    retained = [
+        fact
+        for fact in view.facts
+        if (slot := relationship_fact_slot(fact)) not in covered_slots
+        and (slot not in {"call_as", "role"} or fact == latest_slots.get(slot))
+    ]
+    return retained, guidance

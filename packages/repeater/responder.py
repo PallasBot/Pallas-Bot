@@ -15,7 +15,6 @@ from pallas.core.foundation.db import Answer
 from pallas.core.foundation.db.context_repo_access import context_repo
 from pallas.core.foundation.db.pool_budget import is_pg_pool_timeout_error, pg_pool_under_pressure
 from pallas.core.platform.ingress.hotpath_metrics import record_bundle_stages
-from pallas.core.platform.shard import context as shard_ctx
 from pallas.core.platform.shard.repeater_ingress_metrics import record_repeater_reply_selection
 from pallas.product.llm.kernel.memory_governance import can_apply_feedback_bias
 from pallas.product.llm.repeater_feedback import group_feedback_bias_snapshot
@@ -114,12 +113,7 @@ class Responder:
 
     @staticmethod
     def _repeat_ignore_user_ids() -> set[int]:
-        from pallas.core.platform.multi_bot.fleet import get_catalog_bot_ids
-
-        if shard_ctx.sharding_active():
-            ids = set(get_catalog_bot_ids())
-        else:
-            ids = {int(b.self_id) for b in get_bots().values()}
+        ids = {int(b.self_id) for b in get_bots().values()}
         ids.update(plugin_config.repeat_ignore_user_ids)
         return ids
 
@@ -394,8 +388,6 @@ class Responder:
             if getattr(chat_data, "to_me", False):
                 return False
             plain = str(getattr(chat_data, "plain_text", "") or "").strip()
-            if shard_ctx.sharding_active():
-                return not plain
             keywords_len = int(getattr(chat_data, "keywords_len", 0) or 0)
             if keywords_len == 0:
                 return 0 < len(plain) <= Responder.EMPTY_KEYWORDS_PLAIN_SKIP_LEN
@@ -424,8 +416,7 @@ class Responder:
         """
         # 不回复太短的对话，大部分是“？”、“草”
         if chat_data.is_plain_text and len(chat_data.plain_text) < 2:
-            if not shard_ctx.sharding_active():
-                return None
+            return None
 
         from .message_store import MessageStore
 
@@ -475,7 +466,6 @@ class Responder:
 
         raw_message = chat_data.raw_message
         keywords = chat_data.keywords
-        from .reply_record_sync import publish_reply_record
 
         async with reply_lock:
             group_bot_replies.append({
@@ -498,7 +488,6 @@ class Responder:
                             "reply": item,
                             "reply_keywords": answer_keywords,
                         })
-                        publish_reply_record(group_id, bot_id, group_bot_replies[-1])
                     if "[CQ:" not in item:
                         async with topics_lock:
                             recent_topics[group_id] += filtered_recent_topics(answer_keywords.split(" "))
@@ -553,9 +542,6 @@ class Responder:
             for item in reply_data:
                 if item["reply"] == raw_message:
                     item["reply"] = new_msg
-                    from .reply_record_sync import publish_reply_record
-
-                    publish_reply_record(group_id, bot_id, item)
                     return True
         return False
 

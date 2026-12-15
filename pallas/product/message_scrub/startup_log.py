@@ -85,11 +85,6 @@ def install_message_scrub_startup_log() -> None:
 
     @driver.on_startup
     async def _message_scrub_log_config_on_startup() -> None:
-        from pallas.core.platform.bot_runtime.roles import is_sharded_worker
-
-        if is_sharded_worker():
-            return
-
         from .api_chain import build_review_providers
         from .config import get_message_scrub_config
 

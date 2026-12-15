@@ -30,7 +30,7 @@ pallas.toml  →  .env / .env.{ENVIRONMENT}  →  webui.json
 黑名单状态分别保存在 `user_config` / `group_config`；拉黑、解禁及群内用户屏蔽的操作历史统一追加到
 `blacklist_audit`，记录目标、动作、操作者、原因与时间，不参与配置合并。
 
-启动：`bot.py`、`pallas.core.platform.hub_process` 与 `pallas.core.platform.worker_process` 在 `nonebot.init()` 前调用 `apply_repo_settings_to_environ()`，仅填充环境中尚未存在的键（保留 Docker Compose 注入）。
+启动：`bot.py` 在 `nonebot.init()` 前调用 `apply_repo_settings_to_environ()`，仅填充环境中尚未存在的键（保留 Docker Compose 注入）。
 
 数据库备份 CLI 在解析参数后也调用 `apply_repo_settings_to_environ()`，读取同一合并配置；它不初始化 NoneBot，已有进程环境变量仍优先。
 
@@ -55,11 +55,10 @@ pallas.toml  →  .env / .env.{ENVIRONMENT}  →  webui.json
 
 LLM 的 session / memory 运维 API（`pallas/product/llm/ops_config.py`）以 `LlmWebuiConfig` 为准：DTO 字段与默认值须和模型一致，避免把完整 dump 交给通用段时出现未映射键。对应测试在 `tests/plugins/pb_webui/test_llm_ops_api.py`。
 
-## 热载与分片
+## 热载与运行态
 
 - 插件在 `config.py` 末尾调用 `install_hot_reload_config`；业务通过 `get_*_config()` 读取。
-- Hub 插件配置保存：`upsert_repo_settings_items` → `reload_plugin_config`（执行已注册 reload hook，不单独证明所有下游运行态）。
-- 分片 worker 与 hub 共用 `webui.json` 时，`get()` 对比 `repo_settings_disk_revision()`（mtime），磁盘变更后自动清缓存。
+- 插件配置保存：`upsert_repo_settings_items` → `reload_plugin_config`（执行已注册 reload hook，不单独证明所有下游运行态）。
 - 有运行时副作用时可传 `on_reload`。
 - 修改 `webui.json` 的读改写共用旁路锁文件 `webui.json.lock`，并通过唯一临时文件原子替换；避免不同进程或线程的更新互相覆盖。常规环境配置保存会在同一锁内写 JSON、导出 TOML 快照并失效缓存。
 - 生命周期策略、镜像设置、部署配置及配置迁移也使用该锁；持锁时不要调用会再次获取此锁的保存入口。
@@ -69,7 +68,6 @@ LLM 的 session / memory 运维 API（`pallas/product/llm/ops_config.py`）以 `
 | WebUI 保存成功 | 落盘成功，不等于所有进程已更新 |
 | `install_hot_reload_config` | 插件已接热载通道 |
 | 启动层键 | 通常需重启进程 |
-| 分片 | hub / worker 必须读同一合并结果 |
 
 通用配置 PUT 在成功响应的 `data.application` 中分别返回 `saved` 与 `runtime_status`。只有完整应用范围可直接核实时才标记 `applied`；缓存失效、reload hook 正常返回或异步任务排队都不构成完整生效证据。热载步骤抛错返回 `reload_failed`，但保留 `saved: true`；无法确认则为 `unknown`。Section 映射和各自覆盖边界见[通用配置 API](../../common/webui/api/03-common-config.md#section-保存映射与生效覆盖)。该契约不覆盖插件配置路由和 LLM 专用配置接口。
 
@@ -114,5 +112,4 @@ uv run python tools/migrate_env_to_pallas.py
 
 - [配置与 WebUI](/developer/plugin-development/config-and-webui)
 - [配置参考](/maintainer/reference/config)
-- [分片运行时](shard-runtime.md)（多进程读同一合并结果时）
 - [站点定制与升级](/maintainer/deploy/upgrade)

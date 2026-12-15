@@ -50,7 +50,6 @@ from pallas.core.platform.multi_bot.at_targets import group_at_qq_ids, message_a
 from pallas.core.platform.multi_bot.fleet import fleet_bot_ids_contains, get_fleet_bot_ids
 from pallas.core.platform.multi_bot.group_online_cache import remember_local_group_bot
 from pallas.core.platform.observability import SlowPathTimer, slow_path_threshold_ms
-from pallas.core.platform.shard import context as shard_ctx
 from pallas.core.platform.shard.ingress_metrics import (
     record_ingress_claim,
     record_ingress_early_discard,
@@ -186,7 +185,6 @@ async def ingress_group_message_gate(bot, event) -> None:
         return
     user_id = int(event.user_id)
     metrics = should_record_ingress_metrics(self_id)
-    sharding_active = shard_ctx.sharding_active()
     timer = SlowPathTimer(
         "ingress_gate",
         threshold_ms=slow_path_threshold_ms("PALLAS_SLOW_INGRESS_GATE_MS", 20.0),
@@ -301,9 +299,6 @@ async def ingress_group_message_gate(bot, event) -> None:
                     event,
                     body=body,
                     user_id=user_id,
-                    self_id=self_id,
-                    sharding_active=sharding_active,
-                    metrics=metrics,
                 ):
                     timer.mark(mark)
                 ingress_claim_done = True
@@ -341,9 +336,6 @@ async def ingress_group_message_gate(bot, event) -> None:
                     event,
                     body=body,
                     user_id=user_id,
-                    self_id=self_id,
-                    sharding_active=sharding_active,
-                    metrics=metrics,
                 ):
                     timer.mark(mark)
             except IngressClaimError as err:
@@ -383,9 +375,6 @@ async def ingress_group_message_gate(bot, event) -> None:
                 event._pallas_llm_alias_hard_trigger = True
             timer.mark("federate")
 
-        if sharding_active:
-            return
-
         if metrics:
             record_ingress_claim(won=True)
     finally:
@@ -395,7 +384,6 @@ async def ingress_group_message_gate(bot, event) -> None:
             group_id=int(event.group_id),
             user_id=user_id,
             fanout_bypass=fanout_bypass,
-            sharding=sharding_active,
         )
 
 
@@ -419,12 +407,11 @@ async def log_ingress_gate_startup() -> None:
     from pallas.core.platform.federate.config import federate_ingress_active, resolved_federate_id
 
     n = len(get_fleet_bot_ids())
-    mode = "shard" if shard_ctx.sharding_active() else "unified"
     fed = "on" if federate_ingress_active() else "off"
     unified_bypass = "on" if federate_ingress_bypass_unified() else "off"
     logger.debug(
         "Ingress gate initialized with mode [{}], fleet [{}], federate [{}], bypass [{}], and ID [{}].",
-        mode,
+        "unified",
         n,
         fed,
         unified_bypass,
@@ -485,10 +472,9 @@ def register_ingress_gate_runtime() -> None:
     from nonebot import get_driver
     from nonebot.message import event_preprocessor
 
-    from pallas.core.platform.bot_runtime.roles import is_hub_role
     from pallas.core.platform.ingress.scrub_command_fence import install_scrub_command_fence
 
-    if _GATE_REGISTERED or is_hub_role():
+    if _GATE_REGISTERED:
         return
 
     driver = get_driver()

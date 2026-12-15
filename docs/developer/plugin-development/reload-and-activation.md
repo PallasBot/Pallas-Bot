@@ -48,17 +48,17 @@ extra={
 
 | 值 | 含义 | 典型场景 |
 | --- | --- | --- |
-| `hot-reloadable` | 优先运行时热加载 | 纯命令型、无 hub 路由 / 后台任务 |
-| `workers-restart` | 分片优先 workers-only；单进程整进程重启 | 主要影响 worker 命令处理 |
-| `full-restart` | 全栈重启 | hub 路由、协议端、跨角色挂载 |
+| `hot-reloadable` | 优先运行时热加载 | 纯命令型、无需重建进程级资源 |
+| `workers-restart` | 兼容策略名；当前统一运行时按 Bot 全进程重启处理 | 旧版插件声明 |
+| `full-restart` | 重启 Bot 全进程 | 代码更新、协议端挂载或进程级副作用 |
 
 ### 社区插件（`local/plugins/<id>/`）
 
-| 操作 | activation_policy | unified（不勾重启） | shard（勾重启） |
+| 操作 | activation_policy | 不安排重启 | 安排重启 |
 | --- | --- | --- | --- |
-| 首次安装 | `hot-reloadable` | 热加载 | 提示待重启；勾选则 workers-only |
-| git 更新 | `workers-restart` | 提示待重启 | workers-only |
-| 卸载 | `full-restart` | 提示待重启 | workers-only |
+| 首次安装 | `hot-reloadable` | 尝试热加载 | Bot 全进程重启 |
+| git 更新 | `full-restart` | 提示待重启 | Bot 全进程重启 |
+| 卸载 | `full-restart` | 提示待重启 | Bot 全进程重启 |
 
 前提：`[bootstrap].extra_plugin_dirs` 含 `"local/plugins"`。
 
@@ -67,17 +67,17 @@ extra={
 | 扩展 | activation_policy |
 | --- | --- |
 | `pallas-plugin-draw` / `bot-status` | `hot-reloadable` |
-| `duel` / `who-is-spy` / `dream` / `ai-media` | `workers-restart` |
+| `duel` / `who-is-spy` / `dream` / `ai-media` | `full-restart` |
 | `protocol` / `maa` | `full-restart` |
 
 ## 并存示例
 
 ```text
 reload_policy = metadata
-activation_policy = workers-restart
+activation_policy = full-restart
 ```
 
-含义：WebUI 改声明可重建索引；新装 / 升级包仍需 worker 重启才真正生效。
+含义：WebUI 改声明可重建索引；新装 / 升级包仍需重启 Bot 才真正生效。
 
 ## 运维入口
 

@@ -12,6 +12,7 @@ from pallas.product.llm.tools.person import register_person_tools
 from pallas.product.llm.tools.plugin_bootstrap import clear_plugin_command_tools, register_plugin_command_tools
 from pallas.product.llm.tools.prts import register_prts_tools
 from pallas.product.llm.tools.reply import register_reply_tools
+from pallas.product.llm.tools.result_recall import register_result_tools
 from pallas.product.llm.tools.social import register_social_tools
 from pallas.product.llm.tools.tasks import register_task_tools
 from pallas.product.llm.tools.time_now import register_time_tools
@@ -34,6 +35,7 @@ def ensure_llm_tools_bootstrapped(*, force: bool = False) -> None:
     register_prts_tools()
     register_memory_tools()
     register_discovery_tools()
+    register_result_tools()
     register_reply_tools()
     register_web_tools()
     register_history_tools()

@@ -18,7 +18,7 @@
 ## 2. 运行环境
 
 - **系统**：长期运行优先 Linux；Windows、macOS 也可运行 Bot 与 CLI 守护。
-- **资源**：建议 2 核 CPU、4 GB 内存起；多 Bot、分片或 AI 媒体需要更高资源。
+- **资源**：建议 2 核 CPU、4 GB 内存起；多 Bot 账号或 AI 媒体需要更高资源。
 - **网络**：Bot 需要访问数据库；外网访问控制台时开放应用端口（默认 `8088`）。
 - **账号**：协议端使用机器人小号，不使用日常主账号。
 
@@ -70,11 +70,11 @@ sudo journalctl -u pallas-bot -f
 - 生产环境不要长期开启 `pallas_webui_dev_mode`。
 - 站点定制只放在 `config/pallas.toml`、`data/` 和 `local/plugins/`，更新策略见 [升级与站点定制](/maintainer/deploy/upgrade)。
 
-## 5. 按规模扩展
+## 5. 按需接入能力
 
-- **分片**：多机部署、账号隔离或高可用时，使用 [分片部署](/maintainer/deploy/sharded)。Redis 是分片协调事实源。
+- **多 Bot**：统一运行时可同时接入多个账号；部署间协作见 [多机协同](/common/corpus)。
 - **AI 媒体**：普通 LLM 聊天在 **AI 配置 → 接入** 配 Provider；唱歌、TTS 和遗留 RWKV 见 [AI Runtime](/maintainer/install/ai-runtime)。
-- **官方插件**：用户安装见 [安装插件](/guide/install-plugins)；精简镜像、分片与回滚见 [官方插件运维](/maintainer/install/official-extensions)。
+- **官方插件**：用户安装见 [安装插件](/guide/install-plugins)；精简镜像与回滚见 [官方插件运维](/maintainer/install/official-extensions)。
 
 ## 常用地址
 

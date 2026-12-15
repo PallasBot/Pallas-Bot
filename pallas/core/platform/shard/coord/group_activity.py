@@ -7,7 +7,6 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from pallas.core.platform.shard import context as shard_ctx
 from pallas.core.platform.shard.coord.coord_redis_store import (
     coord_key,
     mutate_json_sync,
@@ -19,7 +18,6 @@ from pallas.core.platform.shard.coord.gate_read_cache import (
     gate_read_cache_invalidate,
     gate_read_cache_key_activity,
 )
-from pallas.core.platform.shard.registry.config import get_shard_registry_settings
 
 ActivityGate = Literal["ok", "busy"]
 
@@ -45,7 +43,7 @@ def session_live_by_flag(data: dict[str, Any], *, flag_key: str = "session_activ
 
 @dataclass
 class GroupActivityLock:
-    """同群同时仅允许一场插件活动；分片时经 Redis 跨 worker 互斥。"""
+    """同群同时仅允许一场插件活动。"""
 
     namespace: str
     busy_ttl_sec: float = 7200.0
@@ -93,75 +91,22 @@ class GroupActivityLock:
         return not self.is_live_session(data)
 
     def mark_session(self, group_id: int, **fields: Any) -> None:
-        if not shard_ctx.sharding_active():
-            return
-        now = time.time()
-
-        def stamp(data: dict[str, Any]) -> None:
-            data["session_until"] = now + self.busy_ttl_sec
-            if fields:
-                data.update(fields)
-
-        self._mutate(int(group_id), stamp)
+        """保留旧入口；unified 不维护跨进程 session 元数据。"""
+        return None
 
     def clear_session(self, group_id: int) -> None:
-        if not shard_ctx.sharding_active():
-            return
-
-        def stamp(data: dict[str, Any]) -> None:
-            data.pop("session_until", None)
-            for key in self.session_extra_keys:
-                data.pop(key, None)
-
-        self._mutate(int(group_id), stamp)
+        """保留旧入口；unified 不维护跨进程 session 元数据。"""
+        return None
 
     def try_begin(self, group_id: int) -> bool:
         gid = int(group_id)
-        if not shard_ctx.sharding_active():
-            if gid in self.local_busy:
-                return False
-            self.local_busy.add(gid)
-            return True
-
-        now = time.time()
-        sid = get_shard_registry_settings().shard_id
-        acquired = False
-
-        def claim(data: dict[str, Any]) -> None:
-            nonlocal acquired
-            until = float(data.get("until") or 0)
-            if until > now and data.get("busy"):
-                acquired = False
-                return
-            payload: dict[str, Any] = {
-                "group_id": gid,
-                "busy": True,
-                "until": now + self.busy_ttl_sec,
-                "shard_id": int(sid),
-                "acquired_at": now,
-            }
-            for key in self.session_extra_keys:
-                payload.setdefault(key, False if key.endswith("_active") else None)
-            data.update(payload)
-            acquired = True
-
-        self._mutate(gid, claim)
-        return acquired
+        if gid in self.local_busy:
+            return False
+        self.local_busy.add(gid)
+        return True
 
     def end(self, group_id: int) -> None:
-        gid = int(group_id)
-        if not shard_ctx.sharding_active():
-            self.local_busy.discard(gid)
-            return
-
-        def release(data: dict[str, Any]) -> None:
-            data["busy"] = False
-            data["until"] = 0
-            data.pop("session_until", None)
-            for key in self.session_extra_keys:
-                data.pop(key, None)
-
-        self._mutate(gid, release)
+        self.local_busy.discard(int(group_id))
 
     async def try_reclaim_orphan(
         self,
@@ -171,26 +116,17 @@ class GroupActivityLock:
         local_alive: Callable[[], Any] | None = None,
     ) -> bool:
         gid = int(group_id)
-        if not shard_ctx.sharding_active():
-            if gid not in self.local_busy:
-                return False
-            if has_local:
-                return False
-            if local_alive is not None:
-                result = local_alive()
-                if hasattr(result, "__await__"):
-                    result = await result
-                if result:
-                    return False
-            self.local_busy.discard(gid)
-            return True
-
+        if gid not in self.local_busy:
+            return False
         if has_local:
             return False
-        data = self.read(gid)
-        if not self.is_orphan_lock(data):
-            return False
-        self.end(gid)
+        if local_alive is not None:
+            result = local_alive()
+            if hasattr(result, "__await__"):
+                result = await result
+            if result:
+                return False
+        self.local_busy.discard(gid)
         return True
 
     async def begin(

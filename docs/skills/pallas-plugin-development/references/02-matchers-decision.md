@@ -52,9 +52,9 @@ async def handle_hello(ctx):
 - 大量读用户原文学习/生成 → 接 [message_scrub](./06-message-scrub.md)（实现 `pallas/product/message_scrub/`）
 - CD：`extra["command_limits"]` + `pallas.api.limits`（`cmd_limit:{command_id}`）；细则 [command_limits](../../../common/command_limits/README.md)
 
-## 2.5 分片（进阶）
+## 2.5 多 Bot 与联邦（进阶）
 
-默认按单 matcher 写即可。全群洪峰 / 多牛同群再读 [分片运行时](../../../developer/architecture/shard-runtime.md)、[分片部署](../../../maintainer/deploy/sharded.md)、`ingress_gate`。
+默认按单 matcher 写即可。多 Bot 同群或跨部署协作时，再读[多 Bot 协同面](../../../developer/architecture/multi-bot-collaboration.md)与 [Platform API](../../../developer/reference/platform-api.md)。
 
 ## 2.6 自检
 

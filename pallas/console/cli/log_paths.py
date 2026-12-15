@@ -7,7 +7,6 @@ from collections.abc import Callable, Iterator, Sequence  # noqa: TC003
 from dataclasses import dataclass, field
 from pathlib import Path  # noqa: TC003
 
-from pallas.console.cli.runtime_mode import resolve_bot_mode
 from pallas.core.foundation.paths import PROJECT_ROOT
 
 BOT_LOG_DIR = PROJECT_ROOT / "data" / "bot"
@@ -15,14 +14,9 @@ UNIFIED_LAUNCHER_LOG_DIR = PROJECT_ROOT / "data" / "pallas_unified" / "logs"
 UNIFIED_BOT_LOG = UNIFIED_LAUNCHER_LOG_DIR / "bot.log"
 EMBED_AUX_LOG = PROJECT_ROOT / "data" / "pallas_embed" / "logs" / "embed.log"
 WORK_AUX_LOG = PROJECT_ROOT / "data" / "pallas_work" / "logs" / "work.log"
-SHARD_HUB_LOG = PROJECT_ROOT / "data" / "pallas_shard" / "logs" / "hub.log"
-SHARD_LOG_DIR = PROJECT_ROOT / "data" / "pallas_shard" / "logs"
 
 
-def default_primary_log(*, mode: str = "auto") -> Path:
-    resolved = resolve_bot_mode(mode)
-    if resolved == "shard":
-        return SHARD_HUB_LOG
+def default_primary_log() -> Path:
     return UNIFIED_BOT_LOG
 
 
@@ -33,19 +27,10 @@ def latest_bot_log() -> Path | None:
         return None
 
 
-def list_default_log_targets(*, mode: str = "auto") -> list[tuple[str, Path]]:
-    """返回 (标签, 路径)；优先业务日志，默认不枚举 worker-N。"""
-    resolved = resolve_bot_mode(mode)
+def list_default_log_targets() -> list[tuple[str, Path]]:
+    """返回 (标签, 路径)，优先业务日志。"""
     bot_log = latest_bot_log()
     bot_targets = [("Bot 业务日志", bot_log)] if bot_log is not None else []
-    if resolved == "shard":
-        targets: list[tuple[str, Path]] = [
-            *bot_targets,
-            ("hub", SHARD_HUB_LOG),
-            ("work 辅进程", WORK_AUX_LOG),
-            ("embed 辅进程", EMBED_AUX_LOG),
-        ]
-        return targets
     return [
         *bot_targets,
         ("启动器日志目录", UNIFIED_LAUNCHER_LOG_DIR),
@@ -78,10 +63,10 @@ def latest_unified_launcher_log() -> Path | None:
 FollowTarget = Path | Callable[[], Path | None]
 
 
-def resolve_follow_targets(*, mode: str = "auto") -> list[tuple[str, FollowTarget]]:
+def resolve_follow_targets() -> list[tuple[str, FollowTarget]]:
     """实时跟随目标：目录项解析为动态的最新启动器日志，Bot 业务日志保持最新文件。"""
     targets: list[tuple[str, FollowTarget]] = []
-    for label, path in list_default_log_targets(mode=mode):
+    for label, path in list_default_log_targets():
         if path.is_dir():
             targets.append(("启动器日志", latest_unified_launcher_log))
         else:
@@ -89,12 +74,9 @@ def resolve_follow_targets(*, mode: str = "auto") -> list[tuple[str, FollowTarge
     return targets
 
 
-def primary_follow_target(*, mode: str = "auto") -> tuple[str, FollowTarget]:
-    """默认实时跟随目标：unified 跟 Bot 业务日志，分片跟 hub。"""
-    resolved = resolve_bot_mode(mode)
-    if resolved == "shard":
-        return ("hub", SHARD_HUB_LOG)
-    targets = resolve_follow_targets(mode=mode)
+def primary_follow_target() -> tuple[str, FollowTarget]:
+    """默认实时跟随 Bot 业务日志。"""
+    targets = resolve_follow_targets()
     if targets:
         return targets[0]
     return ("启动器日志", latest_unified_launcher_log)

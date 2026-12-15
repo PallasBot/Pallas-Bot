@@ -8,7 +8,6 @@ from typing import TYPE_CHECKING, Any
 from nonebot import logger
 
 from pallas.core.foundation.logging.bridge import format_business_event
-from pallas.core.platform.bot_runtime.roles import is_sharded_worker
 from pallas.product.corpus.backfill_store import load_backfill_state, save_backfill_state
 from pallas.product.corpus.config import community_contribute_enabled, get_corpus_config
 from pallas.product.corpus.factory import build_community_repository
@@ -64,8 +63,6 @@ _rate_window_count = 0
 
 
 def should_run_corpus_backfill() -> bool:
-    if is_sharded_worker():
-        return False
     if not corpus_backfill_enabled():
         return False
     cfg = get_corpus_config()

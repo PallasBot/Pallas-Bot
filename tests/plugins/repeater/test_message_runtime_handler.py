@@ -22,7 +22,7 @@ def _context(*, is_to_me: bool = False) -> MessageContext:
 
 
 @pytest.mark.asyncio
-async def test_repeater_native_handler_builds_deferred_and_remote_fanout_actions(monkeypatch) -> None:
+async def test_repeater_native_handler_builds_local_fanout_actions(monkeypatch) -> None:
     from packages.repeater.message_runtime_handler import build_repeater_fanout_outcome
 
     monkeypatch.setattr(
@@ -33,8 +33,6 @@ async def test_repeater_native_handler_builds_deferred_and_remote_fanout_actions
         "pallas.core.platform.shard.presence.bot_has_local_connection",
         lambda bot_id: bot_id == 10,
     )
-    monkeypatch.setattr("pallas.core.platform.shard.context.sharding_active", lambda: True)
-
     event = type(
         "Event",
         (),
@@ -65,9 +63,7 @@ async def test_repeater_native_handler_builds_deferred_and_remote_fanout_actions
 
     assert outcome.handled is True
     assert [action.name for action in outcome.deferred_actions] == ["repeater_fanout_10_2"]
-    assert [(action.target_bot_id, action.payload["delay_sec"]) for action in outcome.cross_worker_actions] == [
-        (20, 0.35)
-    ]
+    assert outcome.cross_worker_actions == ()
 
 
 def test_repeater_native_handler_builds_deferred_local_reply_action(monkeypatch) -> None:
@@ -140,7 +136,7 @@ async def test_repeater_native_handler_handles_local_reply_without_llm(monkeypat
     stage_durations: list[tuple[str, float]] = []
 
     async def build_context(_bot_id, _event):
-        return type("Context", (), {"plain_body": "闲聊", "norm_raw": "闲聊", "sharding_active": False})()
+        return type("Context", (), {"plain_body": "闲聊", "norm_raw": "闲聊"})()
 
     monkeypatch.setattr("packages.repeater.event_gate.build_repeater_event_context", build_context)
     monkeypatch.setattr("pallas.product.message_scrub.is_message_scrub_blocked_async", AsyncMock(return_value=False))
@@ -192,7 +188,7 @@ async def test_repeater_native_handler_records_stage_when_prepare_raises(monkeyp
     stage_durations: list[str] = []
 
     async def build_context(_bot_id, _event):
-        return type("Context", (), {"plain_body": "闲聊", "norm_raw": "闲聊", "sharding_active": False})()
+        return type("Context", (), {"plain_body": "闲聊", "norm_raw": "闲聊"})()
 
     monkeypatch.setattr("packages.repeater.event_gate.build_repeater_event_context", build_context)
     monkeypatch.setattr("pallas.product.message_scrub.is_message_scrub_blocked_async", AsyncMock(return_value=False))
@@ -245,7 +241,7 @@ async def test_repeater_native_handler_labels_nonreply_fallbacks(
     )()
 
     async def build_context(_bot_id, _event):
-        return type("Context", (), {"plain_body": "闲聊", "norm_raw": "闲聊", "sharding_active": False})()
+        return type("Context", (), {"plain_body": "闲聊", "norm_raw": "闲聊"})()
 
     monkeypatch.setattr("packages.repeater.event_gate.build_repeater_event_context", build_context)
     monkeypatch.setattr("pallas.product.message_scrub.is_message_scrub_blocked_async", AsyncMock(return_value=False))
@@ -291,7 +287,7 @@ async def test_repeater_native_handler_handles_no_reply_bundle_after_capture_and
     )()
 
     async def build_context(_bot_id, _event):
-        return type("Context", (), {"plain_body": "闲聊", "norm_raw": "闲聊", "sharding_active": False})()
+        return type("Context", (), {"plain_body": "闲聊", "norm_raw": "闲聊"})()
 
     async def insert_image(*_args, **_kwargs):
         calls.append("image")
@@ -347,7 +343,7 @@ async def test_repeater_native_handler_fanout_skips_llm_config(monkeypatch) -> N
     bundle = object()
 
     async def build_context(_bot_id, _event):
-        return SimpleNamespace(plain_body="闲聊", norm_raw="闲聊", sharding_active=False)
+        return SimpleNamespace(plain_body="闲聊", norm_raw="闲聊")
 
     def unexpected_llm_config():
         raise AssertionError("won fanout must not resolve LLM config")
@@ -396,7 +392,7 @@ async def test_repeater_native_handler_dispatches_locally_when_llm_is_enabled(mo
     )()
 
     async def build_context(_bot_id, _event):
-        return type("Context", (), {"plain_body": "闲聊", "norm_raw": "闲聊", "sharding_active": False})()
+        return type("Context", (), {"plain_body": "闲聊", "norm_raw": "闲聊"})()
 
     monkeypatch.setattr("packages.repeater.event_gate.build_repeater_event_context", build_context)
     monkeypatch.setattr("pallas.product.message_scrub.is_message_scrub_blocked_async", AsyncMock(return_value=False))
@@ -452,7 +448,7 @@ async def test_repeater_native_handler_keeps_learning_when_local_reply_has_no_an
     learn = AsyncMock()
 
     async def build_context(_bot_id, _event):
-        return type("Context", (), {"plain_body": "闲聊", "norm_raw": "闲聊", "sharding_active": False})()
+        return type("Context", (), {"plain_body": "闲聊", "norm_raw": "闲聊"})()
 
     monkeypatch.setattr("packages.repeater.event_gate.build_repeater_event_context", build_context)
     monkeypatch.setattr("pallas.product.message_scrub.is_message_scrub_blocked_async", AsyncMock(return_value=False))

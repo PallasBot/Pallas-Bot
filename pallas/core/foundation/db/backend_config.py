@@ -10,7 +10,7 @@ from urllib.parse import quote_plus
 from pallas.core.foundation.config.repo_settings import repo_env_raw_value, upsert_env_dotenv_items
 from pallas.core.foundation.db.runtime import get_db_backend, normalize_db_backend_name
 
-_SUPPORTED = frozenset({"postgresql", "mongodb"})
+_SUPPORTED = frozenset({"postgresql", "mongodb", "sqlite"})
 _PASSWORD_LEAK_RE = re.compile(r"(password|passwd|pwd)\s*[=:]\s*\S+", re.IGNORECASE)
 
 
@@ -39,7 +39,7 @@ def _sqlite_config_view() -> dict[str, Any]:
         "exists": exists,
         "size_bytes": size_bytes,
         "initialized": is_sqlite_initialized(),
-        "selectable": False,
+        "selectable": True,
     }
 
 
@@ -93,7 +93,9 @@ def save_db_backend_config(payload: dict[str, Any], *, force: bool = False) -> d
         raise ValueError(f"不支持的数据库后端: {backend}")
 
     items: dict[str, str] = {"DB_BACKEND": backend}
-    if backend == "postgresql":
+    if backend == "sqlite":
+        pass
+    elif backend == "postgresql":
         pg = dict(payload.get("postgres") or {})
         host = str(pg.get("host") or "").strip() or "127.0.0.1"
         port = int(pg.get("port") or 5432)
@@ -131,6 +133,8 @@ def save_db_backend_config(payload: dict[str, Any], *, force: bool = False) -> d
 
     upsert_env_dotenv_items(items)
     message = "已保存，重启后生效"
+    if backend == "sqlite":
+        message += "（SQLite 为单机后端，不会迁移现有数据库数据）"
     if force:
         message += "（已跳过连接测试）"
     return {
@@ -144,10 +148,11 @@ def save_db_backend_config(payload: dict[str, Any], *, force: bool = False) -> d
 async def probe_db_backend(payload: dict[str, Any]) -> dict[str, Any]:
     """用草稿参数短连探测；不改配置、不入全局池。"""
     backend = normalize_db_backend_name(payload.get("backend"))
-    if backend not in _SUPPORTED and backend != "sqlite":
+    if backend not in _SUPPORTED:
         return {"ok": False, "latency_ms": 0, "detail": f"不支持的数据库后端: {backend}"}
 
     started = time.perf_counter()
+    detail = "已连通"
     try:
         if backend == "postgresql":
             await _probe_postgres(dict(payload.get("postgres") or {}))
@@ -156,7 +161,12 @@ async def probe_db_backend(payload: dict[str, Any]) -> dict[str, Any]:
 
             from pallas.core.foundation.db.sqlite_storage import sqlite_database_path, validate_sqlite_database_file
 
-            await asyncio.to_thread(validate_sqlite_database_file, sqlite_database_path())
+            path = sqlite_database_path()
+            if not path.is_file():
+                detail = "SQLite 数据库文件将在重启后新建"
+            else:
+                await asyncio.to_thread(validate_sqlite_database_file, path)
+                detail = "SQLite 数据库文件结构有效"
         else:
             await _probe_mongo(dict(payload.get("mongo") or {}))
     except Exception as exc:  # noqa: BLE001
@@ -164,7 +174,6 @@ async def probe_db_backend(payload: dict[str, Any]) -> dict[str, Any]:
         return {"ok": False, "latency_ms": latency_ms, "detail": _sanitize_error(exc)}
 
     latency_ms = int((time.perf_counter() - started) * 1000)
-    detail = "SQLite 数据库文件结构有效" if backend == "sqlite" else "已连通"
     return {"ok": True, "latency_ms": latency_ms, "detail": detail}
 
 

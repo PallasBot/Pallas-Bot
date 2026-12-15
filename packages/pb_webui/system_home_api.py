@@ -38,10 +38,7 @@ from pallas.core.shared.utils.format_exception import format_exception_for_log
 
 from .console_meta_store import get_console_meta, merge_console_version_from_disk
 from .console_read_cache import cached_read
-from .extended_common import (
-    check_pallas_write_token,
-    shard_hub_console,
-)
+from .extended_common import check_pallas_write_token
 from .plugins_console_api import _list_plugins_dict
 
 if TYPE_CHECKING:
@@ -120,30 +117,8 @@ def _resolve_local_onebot_ws_port() -> int | None:
     return None
 
 
-def _local_shard_id_for_bots() -> int | None:
-    try:
-        from pallas.core.platform.shard import context as shard_ctx
-        from pallas.core.platform.shard.registry.config import get_shard_registry_settings
-
-        if not shard_ctx.sharding_active():
-            return None
-        s = get_shard_registry_settings()
-        if s.role != "worker":
-            return None
-        return int(s.shard_id)
-    except Exception:  # noqa: BLE001
-        return None
-
-
 def _list_bots_dict() -> list[dict[str, Any]]:
-
-    if shard_hub_console():
-        from pallas.core.platform.shard.presence import list_connected_bots_for_webui
-
-        return list_connected_bots_for_webui()
-
     ws_port = _resolve_local_onebot_ws_port()
-    shard_id = _local_shard_id_for_bots()
     rows: list[dict[str, Any]] = []
     for key, bot in get_bots().items():
         self_id: str
@@ -165,8 +140,6 @@ def _list_bots_dict() -> list[dict[str, Any]]:
             "connected_at_unix": _BOT_SESSION_CONNECTED_UNIX.get(str(key)),
             "ws_port": ws_port,
         }
-        if shard_id is not None:
-            row["shard_id"] = shard_id
         rows.append(row)
     return rows
 
@@ -239,6 +212,7 @@ async def _home_overview_payload() -> dict[str, Any]:
             loader=lambda: asyncio.to_thread(ext._system_dict),
             ttl_sec=0.8,
             stale_sec=8.0,
+            copy_on_read=False,
         )
 
     async def load_bots() -> list[dict[str, Any]]:
@@ -247,14 +221,19 @@ async def _home_overview_payload() -> dict[str, Any]:
             loader=lambda: asyncio.to_thread(ext._list_bots_dict),
             ttl_sec=0.9,
             stale_sec=15.0,
+            copy_on_read=False,
         )
 
     async def load_instances() -> dict[str, Any]:
         return await cached_read(
             key="instances",
             loader=ext._instances_payload,
-            ttl_sec=5.0,
-            stale_sec=30.0,
+            ttl_sec=15.0,
+            stale_sec=120.0,
+            swr=True,
+            swr_immediate=True,
+            persist_snapshot=True,
+            copy_on_read=False,
         )
 
     async def load_plugins() -> list[dict[str, Any]]:
@@ -263,19 +242,21 @@ async def _home_overview_payload() -> dict[str, Any]:
             loader=lambda: asyncio.to_thread(ext._list_plugins_dict),
             ttl_sec=1.6,
             stale_sec=25.0,
+            copy_on_read=False,
         )
 
     async def load_message_stats() -> dict[str, Any]:
         return await cached_read(
-            key="message-stats:all",
+            key="message-stats:all:hist:0",
             loader=lambda: ext._message_stats_overview(self_id=None, include_history=False),
             ttl_sec=2.0,
             stale_sec=10.0,
+            copy_on_read=False,
         )
 
     async def load_plugin_run_stats() -> dict[str, Any]:
         return await cached_read(
-            key="plugin-run-stats:all:logsrc:all:tbl:0:view:full",
+            key="plugin-run-stats:all:logsrc:all:tbl:0:view:full:hist:0",
             loader=lambda: asyncio.to_thread(
                 ext._plugin_run_stats_overview,
                 self_id=None,
@@ -286,6 +267,7 @@ async def _home_overview_payload() -> dict[str, Any]:
             ),
             ttl_sec=2.0,
             stale_sec=10.0,
+            copy_on_read=False,
         )
 
     async def load_community_stats() -> dict[str, Any]:
@@ -297,7 +279,9 @@ async def _home_overview_payload() -> dict[str, Any]:
             ttl_sec=30.0,
             stale_sec=120.0,
             swr=True,
+            swr_immediate=True,
             persist_snapshot=True,
+            copy_on_read=False,
         )
 
     (
@@ -531,7 +515,13 @@ def register_system_home_router(
         async def _load() -> dict[str, Any]:
             return _system_dict()
 
-        data = await cached_read(key="system", loader=_load, ttl_sec=0.8, stale_sec=8.0)
+        data = await cached_read(
+            key="system",
+            loader=_load,
+            ttl_sec=0.8,
+            stale_sec=8.0,
+            copy_on_read=False,
+        )
         return JSONResponse({"ok": True, "data": data})
 
     @router.get(f"{x}/home/overview", include_in_schema=True)
@@ -539,7 +529,13 @@ def register_system_home_router(
         async def _load() -> dict[str, Any]:
             return await _home_overview_payload()
 
-        data = await cached_read(key="home-overview", loader=_load, ttl_sec=0.6, stale_sec=6.0)
+        data = await cached_read(
+            key="home-overview",
+            loader=_load,
+            ttl_sec=0.6,
+            stale_sec=6.0,
+            copy_on_read=False,
+        )
         return JSONResponse({"ok": True, "data": data})
 
     @router.post(f"{x}/system/restart", include_in_schema=True)
@@ -550,36 +546,30 @@ def register_system_home_router(
     ) -> JSONResponse:
         check_pallas_write_token(plugin_config, x_pallas_token=x_pallas_token, token=token)
         from pallas.console.cli.bot_process import bot_lifecycle_available, schedule_bot_restart
-        from pallas.console.cli.runtime_mode import resolve_bot_mode
 
         if not bot_lifecycle_available():
             raise HTTPException(
                 status_code=503,
-                detail="当前环境不支持通过控制台调度 Bot 重启（缺少 scripts/run_*.sh）",
+                detail="当前环境不支持通过控制台调度 Bot 重启",
             )
 
-        resolved_mode = resolve_bot_mode("auto")
         workers_only = bool(body.workers_only)
-        if workers_only and resolved_mode != "shard":
-            raise HTTPException(status_code=400, detail="workers_only 仅适用于分片（shard）部署模式")
+        if workers_only:
+            raise HTTPException(status_code=400, detail="当前仅支持重启 unified Bot")
 
-        scheduled = schedule_bot_restart(workers_only=workers_only)
+        scheduled = schedule_bot_restart()
         if not scheduled:
             raise HTTPException(status_code=500, detail="重启调度失败")
 
-        mode_label = "workers-restart" if workers_only else "full-restart"
-        logger.info(
-            "[WebUI] 已调度 Bot 重启 mode={} workers_only={}",
-            mode_label,
-            workers_only,
-        )
+        mode_label = "full-restart"
+        logger.info("[WebUI] 已调度 Bot 全进程重启")
         return JSONResponse({
             "ok": True,
             "data": {
                 "scheduled": True,
                 "mode": mode_label,
                 "workers_only": workers_only,
-                "bot_runtime_mode": resolved_mode,
+                "bot_runtime_mode": "unified",
                 "message": "已安排重启，数秒后进程将重新拉起。",
             },
         })
@@ -606,17 +596,14 @@ def register_system_home_router(
 
     @router.get(f"{x}/shard-registry", include_in_schema=True)
     async def _shard_registry() -> JSONResponse:
-        from pallas.core.platform.shard.registry import get_shard_registry, rebalance_hint
-        from pallas.core.platform.shard.registry.config import get_shard_registry_settings
-
-        reg = get_shard_registry()
-        settings = get_shard_registry_settings()
         return JSONResponse({
             "ok": True,
             "data": {
-                "settings": settings.model_dump(mode="json"),
-                "registry": reg.model_dump(mode="json"),
-                "summary": rebalance_hint(),
+                "runtime_mode": "unified",
+                "active": False,
+                "settings": None,
+                "registry": None,
+                "summary": None,
             },
         })
 

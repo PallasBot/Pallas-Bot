@@ -411,7 +411,7 @@ class _DbBackendMongoBody(BaseModel):
 class _DbBackendBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    backend: Literal["postgresql", "mongodb"]
+    backend: Literal["postgresql", "mongodb", "sqlite"]
     postgres: _DbBackendPostgresBody | None = None
     mongo: _DbBackendMongoBody | None = None
     force: bool = False

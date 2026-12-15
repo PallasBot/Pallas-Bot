@@ -1,4 +1,4 @@
-"""分片运行时上下文，供插件与 features 读取角色。"""
+"""Legacy plugin context API; the runtime now always runs unified."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ from pallas.core.platform.shard.local_representative import (
     is_local_worker_representative,
     local_worker_representative_bot_id,
 )
-from pallas.core.platform.shard.registry.config import BotRole, get_shard_registry_settings, is_sharding_active
+from pallas.core.platform.shard.registry.config import BotRole
 
 __all__ = [
     "BotRole",
@@ -25,41 +25,39 @@ __all__ = [
 
 
 def sharding_active() -> bool:
-    return is_sharding_active()
+    return False
 
 
 def role() -> BotRole:
-    return get_shard_registry_settings().role
+    return "unified"
 
 
 def shard_id() -> int:
-    return int(get_shard_registry_settings().shard_id)
+    return 0
 
 
 def is_unified() -> bool:
-    return role() == "unified"
+    return True
 
 
 def is_unified_role() -> bool:
-    """单进程或未开分片时为 True；与 plugin_loader 加载策略一致。"""
-    s = get_shard_registry_settings()
-    return not s.enabled or s.role == "unified"
+    return True
 
 
 def is_hub() -> bool:
-    return role() == "hub"
+    return False
 
 
 def is_sharded_hub() -> bool:
-    return sharding_active() and is_hub()
+    return False
 
 
 def is_worker() -> bool:
-    return role() == "worker"
+    return False
 
 
 def is_sharded_worker() -> bool:
-    return sharding_active() and is_worker()
+    return False
 
 
 def local_representative_bot_id() -> int | None:

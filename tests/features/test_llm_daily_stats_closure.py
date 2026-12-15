@@ -13,11 +13,6 @@ def _patch_bot_snapshots(monkeypatch: pytest.MonkeyPatch, bot_snapshot: dict) ->
         lambda: bot_snapshot,
         raising=False,
     )
-    monkeypatch.setattr(
-        "pallas.product.llm.model_admin.cluster_llm_task_metrics_snapshot",
-        lambda: bot_snapshot,
-        raising=False,
-    )
 
 
 def _patch_bot_tokens(monkeypatch: pytest.MonkeyPatch, tokens: dict) -> list[tuple[str, str, dict[str, object]]]:

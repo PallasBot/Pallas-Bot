@@ -8,7 +8,7 @@
 
 | 层 | MUST 放入 | MUST NOT |
 | --- | --- | --- |
-| Core | 全部署形态依赖的运行时；cmd_perm / help / 热载 / 分片；产品底盘（语料、ingress、多牛协同等） | 独立玩法、可按需安装的媒体能力、强垂直外部集成 |
+| Core | 全部署形态依赖的运行时；cmd_perm / help / 热载；产品底盘（语料、ingress、多 Bot 协同等） | 独立玩法、可按需安装的媒体能力、强垂直外部集成 |
 | Bundled play | 主仓 `packages/` 默认随发行版加载的轻量玩法（`BUNDLED_PLAY_PLUGIN_NAMES`：drink、greeting、roulette、take_name）；identity/catalog kind 为 **`bundled`**，**不是** core | 平台共性（应回 core）；与 official extra 混称 |
 | Official Extension | 官方公开目录中的可独立安装扩展（`OFFICIAL_EXTENSION_REPOS`） | 平台共性（应回 core） |
 | Community Extension | 第三方、站点定制、实验功能 | 伪装成平台默认能力 |
@@ -20,7 +20,7 @@
 3. 被大量插件复用，且不适合作为可选依赖
 4. 直接定义产品底盘语义
 
-示例：插件加载与治理、WebUI 后端、命令权限与 cooldown、分片 / ingress、核心 help、`pb_core` / `pb_webui` / `pb_stats` / `llm_chat` 类能力（见 `CORE_PLUGIN_NAMES`）。
+示例：插件加载与治理、WebUI 后端、命令权限与 cooldown、多 Bot 协同 / ingress、核心 help、`pb_core` / `pb_webui` / `pb_stats` / `llm_chat` 类能力（见 `CORE_PLUGIN_NAMES`）。
 
 **Bundled play** 示例：`drink`、`greeting`、`roulette`、`take_name`——仍默认加载，但不计入 core 矩阵。
 

@@ -31,13 +31,7 @@ def work_aux_should_run() -> bool:
 
         apply_repo_settings_to_environ()
         backend = str(get_db_backend() or "").strip().lower()
-        if backend in {"postgresql", "mongodb"}:
-            return True
-        if backend == "sqlite":
-            from pallas.core.platform.shard.startup_guard import sharding_enabled
-
-            return not sharding_enabled()
-        return False
+        return backend in {"postgresql", "mongodb", "sqlite"}
     except Exception:
         return False
 
@@ -49,7 +43,7 @@ def work_aux_running() -> bool:
 
 def start_work_aux(*, dry_run: bool = False) -> int:
     if not work_aux_should_run():
-        print("  · work 辅进程：跳过（需 PostgreSQL / MongoDB）")
+        print("  · work 辅进程：跳过（需 PostgreSQL / MongoDB / SQLite）")
         return 0
     if work_aux_running():
         print("  · work 辅进程：已在运行")
@@ -96,4 +90,4 @@ def print_work_aux_status() -> None:
     elif work_aux_should_run():
         print("  · work 辅进程：未运行（配置可用但进程不在）")
     else:
-        print("  · work 辅进程：不需要（需 PostgreSQL / MongoDB）")
+        print("  · work 辅进程：不需要（需 PostgreSQL / MongoDB / SQLite）")

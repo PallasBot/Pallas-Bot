@@ -610,10 +610,6 @@ async def init_postgresql_db() -> None:
 
 
 async def init_sqlite_db() -> None:
-    from pallas.core.platform.shard.startup_guard import sharding_enabled
-
-    if sharding_enabled():
-        raise RuntimeError("SQLite is single-host only and cannot start in shard mode")
     from .sqlite_storage import init_sqlite_storage
 
     await init_sqlite_storage()
@@ -737,7 +733,7 @@ async def init_db(backend: str | None = None) -> None:
     初始化数据库连接。
 
     根据 backend 参数选择后端，未传入时读取当前 DB_BACKEND 配置。SQLite
-    仅在明确配置为单机后端且未启用分片时开放。
+    需在配置中明确选择单机后端。
     """
     backend = ensure_backend_registered(backend)
     if backend == "sqlite":

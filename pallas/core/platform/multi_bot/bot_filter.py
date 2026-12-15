@@ -8,8 +8,6 @@ from nonebot.rule import Rule
 
 from pallas.core.foundation.config import BotConfig
 from pallas.core.platform.multi_bot.connected_roster import connected_bot_ids, register_connected_roster_hooks
-from pallas.core.platform.multi_bot.fleet import fleet_bot_ids_contains
-from pallas.core.platform.shard import context as shard_ctx
 
 _matchers_registered = False
 _runtime_registered = False
@@ -18,8 +16,6 @@ _runtime_registered = False
 def is_fleet_bot_qq(qq: int) -> bool:
     from pallas.core.platform.federate.peer_bots import federate_peer_bot_ids_contains
 
-    if shard_ctx.sharding_active():
-        return fleet_bot_ids_contains(qq) or federate_peer_bot_ids_contains(qq)
     return qq in connected_bot_ids() or federate_peer_bot_ids_contains(qq)
 
 
@@ -83,9 +79,8 @@ def register_bot_filter_matchers() -> None:
 
 def register_bot_filter_runtime() -> None:
     global _runtime_registered
-    from pallas.core.platform.bot_runtime.roles import is_hub_role
 
-    if _runtime_registered or is_hub_role():
+    if _runtime_registered:
         return
     register_connected_roster_hooks()
     register_bot_filter_matchers()

@@ -47,14 +47,24 @@ def register_stats_dashboard_router(
     @router.get(f"{x}/message-stats", include_in_schema=True)
     async def _message_stats(
         self_id: int | None = Query(default=None, ge=1),
+        include_history: bool = Query(default=True, description="是否返回按时间桶的历史序列"),
     ) -> JSONResponse:
         async def _load() -> dict[str, Any]:
-            return await _message_stats_overview(self_id=str(self_id) if self_id is not None else None)
+            return await _message_stats_overview(
+                self_id=str(self_id) if self_id is not None else None,
+                include_history=include_history,
+            )
 
-        key = f"message-stats:{self_id or 'all'}"
+        key = f"message-stats:{self_id or 'all'}:hist:{int(include_history)}"
         ttl = 4.0 if self_id is not None else 2.0
         stale = 15.0 if self_id is not None else 10.0
-        data = await cached_read(key=key, loader=_load, ttl_sec=ttl, stale_sec=stale)
+        data = await cached_read(
+            key=key,
+            loader=_load,
+            ttl_sec=ttl,
+            stale_sec=stale,
+            copy_on_read=False,
+        )
         return JSONResponse({"ok": True, "data": data})
 
     @router.get(f"{x}/community-stats", include_in_schema=True)
@@ -66,7 +76,16 @@ def register_stats_dashboard_router(
             return await fetch_community_public_stats()
 
         try:
-            data = await cached_read(key="community-stats", loader=_load, ttl_sec=30.0, stale_sec=120.0)
+            data = await cached_read(
+                key="community-stats",
+                loader=_load,
+                ttl_sec=30.0,
+                stale_sec=120.0,
+                swr=True,
+                swr_immediate=True,
+                persist_snapshot=True,
+                copy_on_read=False,
+            )
         except Exception as e:  # noqa: BLE001
             logger.warning("community-stats: {}", format_exception_for_log(e))
             raise HTTPException(status_code=502, detail=format_exception_for_log(e)) from e
@@ -243,6 +262,7 @@ def register_stats_dashboard_router(
             default=None,
             description="log_errors 时仅返回 log_error_log 与来源元数据，跳过 Bot 统计聚合",
         ),
+        include_history: bool = Query(default=True, description="是否返回按时间桶的历史序列"),
     ) -> JSONResponse:
         src = (log_source or "all").strip() or "all"
         view_norm = (view or "").strip().lower()
@@ -261,12 +281,22 @@ def register_stats_dashboard_router(
                 log_source=src,
                 tb_limit=tb_limit,
                 include_log_errors=include_log_errors,
+                include_history=include_history,
             )
 
-        key = f"plugin-run-stats:{self_id or 'all'}:logsrc:{src}:tbl:{tb_limit}:view:{view_norm or 'full'}"
+        key = (
+            f"plugin-run-stats:{self_id or 'all'}:logsrc:{src}:tbl:{tb_limit}:"
+            f"view:{view_norm or 'full'}:hist:{int(include_history)}"
+        )
         ttl = 3.0 if view_norm == "log_errors" or self_id is not None else 2.0
         stale = 20.0 if view_norm == "log_errors" else 12.0 if self_id is not None else 10.0
-        data = await cached_read(key=key, loader=_load, ttl_sec=ttl, stale_sec=stale)
+        data = await cached_read(
+            key=key,
+            loader=_load,
+            ttl_sec=ttl,
+            stale_sec=stale,
+            copy_on_read=False,
+        )
         return JSONResponse({"ok": True, "data": data})
 
     @router.get(f"{x}/log-errors", include_in_schema=True)
@@ -294,7 +324,13 @@ def register_stats_dashboard_router(
             )
 
         key = f"log-errors:logsrc:{src}:tbl:{tb_limit}:lim:{limit}"
-        data = await cached_read(key=key, loader=_load, ttl_sec=3.0, stale_sec=25.0)
+        data = await cached_read(
+            key=key,
+            loader=_load,
+            ttl_sec=3.0,
+            stale_sec=25.0,
+            copy_on_read=False,
+        )
         return JSONResponse({"ok": True, "data": data})
 
     @router.post(f"{x}/log-errors/cleanup", include_in_schema=True)
@@ -323,5 +359,11 @@ def register_stats_dashboard_router(
             )
 
         key = f"console-daily-stats:{self_id or 'all'}:{start or ''}:{end or ''}"
-        data = await cached_read(key=key, loader=_load, ttl_sec=3.5, stale_sec=18.0)
+        data = await cached_read(
+            key=key,
+            loader=_load,
+            ttl_sec=3.5,
+            stale_sec=18.0,
+            copy_on_read=False,
+        )
         return JSONResponse({"ok": True, "data": data})

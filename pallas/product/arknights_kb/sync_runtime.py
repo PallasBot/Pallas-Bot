@@ -6,7 +6,6 @@ import asyncio
 
 from nonebot import logger
 
-from packages.repeater.shard_opt import repeater_maintenance_runs_on_worker
 from pallas.core.domain.arknights.sync import kb_sync_plan, run_arknights_sync
 from pallas.product.arknights_kb.config import get_arknights_kb_config
 from pallas.product.arknights_kb.readiness import kb_sync_gaps
@@ -15,15 +14,9 @@ _sync_lock = asyncio.Lock()
 _background_sync_task: asyncio.Task[None] | None = None
 
 
-def kb_sync_runs_on_worker() -> bool:
-    return repeater_maintenance_runs_on_worker()
-
-
 def needs_background_kb_sync() -> bool:
     cfg = get_arknights_kb_config()
     if not cfg.arknights_kb_enabled or not cfg.arknights_kb_auto_sync:
-        return False
-    if not kb_sync_runs_on_worker():
         return False
     return bool(kb_sync_gaps())
 

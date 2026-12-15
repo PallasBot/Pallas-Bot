@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import copy
 import csv
 import io
 import json
+import os
 import threading
 import time
 from datetime import date, datetime, timedelta
@@ -27,20 +29,9 @@ def usage_ledger_dir() -> Path:
     return plugin_data_dir("pb_webui", create=True) / "llm_usage"
 
 
-def _part_suffix() -> str:
-    try:
-        from pallas.core.platform.shard import context as shard_ctx
-
-        if shard_ctx.sharding_active() and shard_ctx.is_worker():
-            return f".w{int(shard_ctx.shard_id())}"
-    except Exception:
-        pass
-    return ""
-
-
 def ledger_path_for_day(day: str) -> Path:
     day_key = str(day or "").strip()[:10]
-    return usage_ledger_dir() / f"{day_key}{_part_suffix()}.jsonl"
+    return usage_ledger_dir() / f"{day_key}.jsonl"
 
 
 def append_usage_record(
@@ -97,6 +88,7 @@ def append_usage_record(
             path.parent.mkdir(parents=True, exist_ok=True)
             with path.open("a", encoding="utf-8") as handle:
                 handle.write(line)
+        _drop_day_aggregate_cache(day)
     except Exception:
         pass
 
@@ -198,11 +190,87 @@ def _bump_breakdown(
     row["requests"] = int(row.get("requests") or 0) + 1
 
 
+_AGG_MEMO: dict[tuple[str, str], tuple[tuple[tuple[str, int, int], ...], dict[str, Any]]] = {}
+_AGG_LOCK = threading.Lock()
+
+
+def _day_files_signature(files: list[Path]) -> tuple[tuple[str, int, int], ...]:
+    items: list[tuple[str, int, int]] = []
+    for path in files:
+        try:
+            st = path.stat()
+        except OSError:
+            continue
+        items.append((path.name, st.st_mtime_ns, st.st_size))
+    return tuple(items)
+
+
+def _day_aggregate_cache_path(day_key: str) -> Path:
+    return usage_ledger_dir().parent / "llm_usage_aggregate" / f"{day_key}.json"
+
+
+def _read_day_aggregate_cache(path: Path, sig: tuple[tuple[str, int, int], ...]) -> dict[str, Any] | None:
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(raw, dict) or raw.get("v") != 1:
+        return None
+    stored_sig = raw.get("sig")
+    if not isinstance(stored_sig, list):
+        return None
+    try:
+        parsed_sig = tuple(
+            (str(item[0]), int(item[1]), int(item[2]))
+            for item in stored_sig
+            if isinstance(item, list) and len(item) == 3
+        )
+    except (TypeError, ValueError):
+        return None
+    if parsed_sig != sig:
+        return None
+    bucket = raw.get("bucket")
+    return bucket if isinstance(bucket, dict) else None
+
+
+def _write_day_aggregate_cache(path: Path, sig: tuple[tuple[str, int, int], ...], bucket: dict[str, Any]) -> None:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.parent / f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp"
+        body = json.dumps({"v": 1, "sig": [list(item) for item in sig], "bucket": bucket}, ensure_ascii=False)
+        tmp.write_text(body, encoding="utf-8")
+        tmp.replace(path)
+    except OSError:
+        pass
+
+
+def _drop_day_aggregate_cache(day: str) -> None:
+    day_key = str(day or "").strip()[:10]
+    if len(day_key) < 10:
+        return
+    with _AGG_LOCK:
+        for key in [key for key in _AGG_MEMO if key[1] == day_key]:
+            _AGG_MEMO.pop(key, None)
+
+
 def aggregate_day_from_ledger(day: str) -> dict[str, Any] | None:
     """汇总某日账本；无记录返回 None。"""
     files = _iter_day_files(day)
     if not files:
         return None
+    day_key = str(day or "").strip()[:10]
+    sig = _day_files_signature(files)
+    root_key = (str(usage_ledger_dir()), day_key)
+    if sig:
+        with _AGG_LOCK:
+            memo = _AGG_MEMO.get(root_key)
+        if memo is not None and memo[0] == sig:
+            return copy.deepcopy(memo[1])
+        cached = _read_day_aggregate_cache(_day_aggregate_cache_path(day_key), sig)
+        if cached is not None:
+            with _AGG_LOCK:
+                _AGG_MEMO[root_key] = (sig, cached)
+            return copy.deepcopy(cached)
     bucket = _empty_day_bucket()
     currency = ""
     for path in files:
@@ -293,10 +361,14 @@ def aggregate_day_from_ledger(day: str) -> dict[str, Any] | None:
         return None
     bucket["total_tokens"] = int(bucket["prompt_tokens"]) + int(bucket["completion_tokens"])
     bucket["cost_currency"] = currency
-    bucket["day_key"] = str(day).strip()[:10]
+    bucket["day_key"] = day_key
     for label in ("by_task", "by_provider", "by_model", "by_hour", "by_trigger_source"):
         for values in bucket[label].values():
             values["total_tokens"] = int(values.get("prompt_tokens") or 0) + int(values.get("completion_tokens") or 0)
+    if sig:
+        with _AGG_LOCK:
+            _AGG_MEMO[root_key] = (sig, copy.deepcopy(bucket))
+        _write_day_aggregate_cache(_day_aggregate_cache_path(day_key), sig, bucket)
     return bucket
 
 

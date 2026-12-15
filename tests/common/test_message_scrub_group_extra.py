@@ -240,7 +240,6 @@ async def test_event_gate_passes_group_id_to_scrub(monkeypatch: pytest.MonkeyPat
         return True
 
     monkeypatch.setattr("pallas.product.message_scrub.is_message_scrub_blocked_sync", spy)
-    monkeypatch.setattr(event_gate, "repeater_worker_handles_message", lambda _b: True)
     monkeypatch.setattr(event_gate, "ingress_fanout_bypasses_claim", lambda _p: False)
 
     event = SimpleNamespace(
@@ -269,7 +268,7 @@ async def test_handler_passes_group_id_to_scrub(monkeypatch: pytest.MonkeyPatch)
         return True
 
     async def fake_ctx(bot_id: int, event):
-        return SimpleNamespace(plain_body="x", norm_raw="x", sharding_active=False)
+        return SimpleNamespace(plain_body="x", norm_raw="x")
 
     monkeypatch.setattr(mod, "is_message_scrub_blocked_async", spy)
     monkeypatch.setattr(mod, "build_repeater_event_context", fake_ctx)
@@ -294,7 +293,7 @@ async def test_runtime_handler_passes_group_id_to_scrub(monkeypatch: pytest.Monk
         return True
 
     async def fake_ctx(bot_id: int, event):
-        return SimpleNamespace(plain_body="x", norm_raw="x", sharding_active=False)
+        return SimpleNamespace(plain_body="x", norm_raw="x")
 
     monkeypatch.setattr("pallas.product.message_scrub.is_message_scrub_blocked_async", spy)
     monkeypatch.setattr("packages.repeater.event_gate.build_repeater_event_context", fake_ctx)

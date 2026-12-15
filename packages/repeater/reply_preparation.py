@@ -26,13 +26,12 @@ async def prepare_repeater_reply(
     chat: Chat,
     *,
     plain_body: str,
-    sharding_active: bool,
 ) -> PreparedRepeaterReply:
     bot_id = int(event.self_id)
     group_id = int(event.group_id)
     if not await repeater_can_attempt_reply(bot_id, group_id):
         return PreparedRepeaterReply(bundle=None)
-    if not should_prepare_repeater_reply(plain_body, sharding_active=sharding_active):
+    if not should_prepare_repeater_reply(plain_body):
         return PreparedRepeaterReply(bundle=None)
 
     fanout_gate = await resolve_fanout_gate(event)

@@ -10,6 +10,7 @@ if TYPE_CHECKING:
     from .menu_rows import HelpMenuRow
 
 from . import help_theme as ht
+from .help_constants import HELP_PAGE_TITLE_ACCENT, HELP_PAGE_TITLE_HEAD, HELP_PAGE_TITLE_SUPERUSER
 from .help_draw_assets import (
     draw_page_footer_bar,
     draw_page_header_band,
@@ -64,14 +65,23 @@ def draw_plugin_menu_image(
     draw, x1, y1, x2, y2 = hc.draw, hc.x1, hc.y1, hc.x2, hc.y2
     u = hc.u
 
-    title = "牛牛帮助" if not show_ignored else "牛牛帮助（超级用户）"
     total_count = total_plugin_count if total_plugin_count is not None else len(menu_rows)
     enabled_count = (
         total_enabled_count if total_enabled_count is not None else sum(1 for row in menu_rows if row.enabled)
     )
     right = f"共 {total_count} 个 · 启用 {enabled_count}"
 
-    cursor_y = draw_page_header_band(draw, x1=x1, y1=y1, x2=x2, title=title, right=right, scale=hc.scale)
+    cursor_y = draw_page_header_band(
+        draw,
+        x1=x1,
+        y1=y1,
+        x2=x2,
+        title=HELP_PAGE_TITLE_HEAD,
+        accent=HELP_PAGE_TITLE_ACCENT,
+        note=HELP_PAGE_TITLE_SUPERUSER if show_ignored else "",
+        right=right,
+        scale=hc.scale,
+    )
     meta = "牛牛帮助 + 序号/插件名 → 功能；开关：牛牛开启/关闭 + 插件名"
     if show_ignored:
         meta += " · 超管视图"

@@ -28,6 +28,7 @@ async def test_build_prompt_preview_returns_ordered_sections_and_prompt(monkeypa
             "cfg": prompt_preview.get_llm_config(),
             "allow_persistent_memory": True,
             "group_timeline": "",
+            "relationship_override": None,
         }
         return ChatContextBundle(memory="MEMORY", knowledge="", relationship="", person_facts="", mid_term="")
 

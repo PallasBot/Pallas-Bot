@@ -44,7 +44,7 @@
 | [认证与健康检查](01-auth-health.md) | 登录、health、system、bots |
 | [插件与插件配置](02-plugins.md) | 插件列表、单插件 config、帮助可见性、全局禁用、舰队白名单 |
 | [通用配置](03-common-config.md) | CommonConfig、cmd_perm、语料、网关探测、LLM runtime overview |
-| [仪表盘与统计](04-stats-dashboard.md) | 消息统计、社区、语料热度、分片、入站调度 |
+| [仪表盘与统计](04-stats-dashboard.md) | 消息统计、社区、语料热度、入站调度与旧版兼容观测 |
 | [好友群与申请](05-social.md) | 好友/群列表、入群/好友申请 |
 | [数据库](06-database.md) | 概览、备份、表行编辑 |
 | [实例与账号配置](07-instances-configs.md) | instances、bot/group/user config |

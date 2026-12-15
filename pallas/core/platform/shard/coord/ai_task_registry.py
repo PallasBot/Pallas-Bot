@@ -1,4 +1,4 @@
-"""AI 异步任务持久化登记；分片模式额外记录 callback 所属 worker 路由。"""
+"""AI 异步任务持久化登记。"""
 
 from __future__ import annotations
 
@@ -10,11 +10,6 @@ import time
 from typing import Any
 
 from pallas.core.platform.coord.redis_logging import log_coord_redis_failure
-from pallas.core.platform.shard import context as shard_ctx
-from pallas.core.platform.shard.registry import get_shard_registry, worker_port_for_shard
-from pallas.core.platform.shard.registry.config import get_shard_registry_settings
-from pallas.core.platform.shard.registry.store import assign_bot_to_shard
-from pallas.core.platform.shard.worker_port import current_worker_port
 
 _DEFAULT_TTL_SEC = 86400.0
 _KEY_PREFIX = "pallas:ai_task:"
@@ -296,24 +291,6 @@ def build_ai_task_record(task_id: str, task_status: dict[str, Any]) -> dict[str,
     if record is None:
         return None
     record["task_id"] = task_id
-    bot_id = record["bot_id"]
-    if not shard_ctx.sharding_active():
-        return record
-    reg = get_shard_registry()
-    sid = reg.shard_for_bot(bot_id)
-    if sid is not None:
-        port = worker_port_for_shard(int(sid), registry=reg)
-    else:
-        local_port = current_worker_port()
-        if local_port is not None:
-            sid = int(get_shard_registry_settings().shard_id)
-            port = int(local_port)
-        else:
-            sid = assign_bot_to_shard(bot_id, registry=reg)
-            if sid is None:
-                return None
-            port = worker_port_for_shard(int(sid), registry=reg)
-    record.update(shard_id=int(sid), worker_port=int(port))
     return record
 
 

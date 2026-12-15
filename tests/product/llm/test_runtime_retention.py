@@ -691,7 +691,6 @@ def test_retention_scheduler_runs_without_events_and_contains_failures(monkeypat
 
     scheduler = FakeScheduler()
     monkeypatch.setattr(scheduler_module, "scheduler", scheduler)
-    monkeypatch.setattr(scheduler_module, "should_run_llm_observability_retention", lambda: True)
     asyncio.run(scheduler_module.start_llm_observability_retention_job())
 
     assert scheduler.job["trigger"] == "interval"
@@ -741,7 +740,6 @@ def test_real_startup_hook_contains_scheduler_add_failure(monkeypatch) -> None:
             raise OSError("scheduler unavailable")
 
     monkeypatch.setattr(scheduler_module, "_LIFECYCLE_BOUND", False)
-    monkeypatch.setattr(scheduler_module, "is_sharded_worker", lambda: False)
     monkeypatch.setattr(scheduler_module, "get_driver", FakeDriver)
     monkeypatch.setattr(scheduler_module, "scheduler", FakeScheduler())
     monkeypatch.setattr(

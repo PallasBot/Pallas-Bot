@@ -668,18 +668,12 @@ async def run_auto_update_tick(
     on_progress: Any | None = None,
 ) -> dict[str, Any]:
     """统一调度一轮。force=True 时仍只跑已开启的目标（立即执行）。"""
-    from pallas.core.platform.bot_runtime.roles import is_sharded_worker
-
     cfg = config if config is not None else get_pallas_webui_config()
     now = time.time()
 
     def push(pct: int, message: str) -> None:
         if callable(on_progress):
             on_progress(pct, message)
-
-    if is_sharded_worker():
-        save_auto_update_state({"last_run_at": now})
-        return {"result": "skipped", "reason": "worker", "targets": {}}
 
     if has_active_update_apply_job(exclude_job_id=progress_job_id):
         save_auto_update_state({"last_run_at": now})
@@ -867,11 +861,6 @@ async def notify_superusers_auto_update(
 
 def reschedule_webui_auto_update_job(config: Any | None = None) -> None:
     """按配置注册/移除 apscheduler job（任一目标开启即调度）。"""
-    from pallas.core.platform.bot_runtime.roles import is_sharded_worker
-
-    if is_sharded_worker():
-        return
-
     try:
         from nonebot_plugin_apscheduler import scheduler
     except ImportError:

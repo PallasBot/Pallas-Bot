@@ -29,16 +29,9 @@ DEPLOY_PROFILES: dict[str, DeployProfileSpec] = {
     "default": DeployProfileSpec(
         id="default",
         title="单进程（默认）",
-        description="``uv run pallas``；消息审查默认开启，分片需另用 ``shard`` 模板。",
+        description="``uv run pallas``；消息审查默认开启。",
         uv_extras=(),
         fragment_relpath=None,
-    ),
-    "shard": DeployProfileSpec(
-        id="shard",
-        title="多进程分片",
-        description="hub + worker；推荐 ``uv sync --extra deploy-shard`` 并配合 ``run_sharded_bot.sh``。",
-        uv_extras=("deploy-shard",),
-        fragment_relpath="shard/pallas.fragment.toml",
     ),
 }
 

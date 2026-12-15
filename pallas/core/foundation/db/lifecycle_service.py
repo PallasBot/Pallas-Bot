@@ -13,12 +13,9 @@ from contextlib import suppress
 from dataclasses import asdict
 from typing import TYPE_CHECKING
 
-from nonebot import logger
-
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
 
-from pallas.core.foundation.logging import log_rate_limited
 
 from .lifecycle_adapters import LifecycleAdapter, make_lifecycle_adapter
 from .lifecycle_models import (
@@ -253,22 +250,6 @@ def validate_dataset(dataset_id: str) -> None:
 
 async def run_lifecycle_dataset_maintenance(dataset_id: str) -> LifecycleJob | None:
     return await LifecycleService().run_dataset_policy(dataset_id)
-
-
-def skip_sqlite_lifecycle_maintenance(task_name: str) -> bool:
-    from .runtime import get_db_backend
-
-    if get_db_backend() != "sqlite":
-        return False
-    log_rate_limited(
-        logger,
-        "warning",
-        "db.lifecycle.sqlite_unsupported",
-        "SQLite database lifecycle maintenance is not supported; scheduled task [{}] was skipped",
-        task_name,
-        interval_sec=86400,
-    )
-    return True
 
 
 async def acquire_global_lock(owner: str) -> bool:

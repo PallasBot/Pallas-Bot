@@ -420,13 +420,20 @@ async def retrieve_memory_hits(
     query_text: str,
     *,
     cfg: LlmConfig | None = None,
+    suppress_auto_group_event_noise: bool = False,
 ) -> list[dict[str, Any]]:
     if not is_llm_memory_store_available():
         return []
     if _use_mongodb_backend():
         from pallas.product.llm.memory.store_mongo import retrieve_memory_hits_mongo
 
-        return await retrieve_memory_hits_mongo(bot_id, group_id, query_text, cfg=cfg)
+        return await retrieve_memory_hits_mongo(
+            bot_id,
+            group_id,
+            query_text,
+            cfg=cfg,
+            suppress_auto_group_event_noise=suppress_auto_group_event_noise,
+        )
     if not _use_sqlalchemy_backend():
         return []
     c = cfg or get_llm_config()
@@ -487,6 +494,7 @@ async def retrieve_memory_hits(
         query_text,
         candidates,
         embedding_model=embedding_model_name(c),
+        suppress_auto_group_event_noise=suppress_auto_group_event_noise,
     )
     scored = apply_memory_lifecycle_overlay(scored)
     dirty = [item for item in scored if item.get("embedding_dirty") and item.get("id") and item.get("embedding")]

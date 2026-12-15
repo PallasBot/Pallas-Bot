@@ -14,35 +14,38 @@ def test_presence_api_exports_cluster_connection_check() -> None:
     assert bot_has_cluster_connection is presence_mod.bot_has_cluster_connection
 
 
-def test_bot_has_cluster_connection_local(monkeypatch):
+def test_bot_has_cluster_connection_is_local(monkeypatch):
+    monkeypatch.setattr(presence_mod, "_PROTOCOL_OFFLINE_QQS", {100})
     monkeypatch.setattr(presence_mod, "bot_has_local_connection", lambda qq: qq == 100)
-    monkeypatch.setattr(presence_mod.shard_ctx, "sharding_active", lambda: True)
-    monkeypatch.setattr(presence_mod, "get_cluster_online_bot_ids", lambda: frozenset({200}))
     monkeypatch.setattr(
         "pallas.core.platform.shard.presence_health.health_quarantine_qq_ids",
         lambda: frozenset(),
     )
     assert presence_mod.bot_has_cluster_connection(100) is True
-    assert presence_mod.bot_has_cluster_connection(200) is True
+    assert presence_mod.bot_has_cluster_connection(200) is False
     assert presence_mod.bot_has_cluster_connection(300) is False
 
 
-def test_invoke_bot_action_skips_offline_remote(monkeypatch):
-    monkeypatch.setattr(ba_mod.shard_ctx, "sharding_active", lambda: True)
-    monkeypatch.setattr(presence_mod, "bot_has_local_connection", lambda qq: False)
-    monkeypatch.setattr(presence_mod, "bot_has_cluster_connection", lambda qq: False)
+def test_bot_action_uses_local_connection_semantics(monkeypatch):
+    monkeypatch.setattr(presence_mod, "bot_has_local_connection", lambda qq: qq == 300)
+    monkeypatch.setattr(presence_mod, "bot_has_cluster_connection", lambda _qq: False)
+    local_calls: list[tuple[str, int]] = []
+
+    async def execute_local(action: str, bot_qq: int, _payload: dict) -> tuple[bool, str]:
+        local_calls.append((action, bot_qq))
+        return True, "local"
+
+    monkeypatch.setattr(ba_mod, "_execute_local", execute_local)
 
     async def run() -> None:
-        ok, result = await ba_mod.invoke_bot_action("send_group_msg", 2868075548, {"group_id": 1})
-        assert ok is False
-        assert result is None
+        assert await ba_mod.invoke_bot_action("send_group_msg", 300, {"group_id": 1}) == (True, "local")
 
     asyncio.run(run())
+    assert local_calls == [("send_group_msg", 300)]
 
 
 def test_invoke_bot_action_routes_via_coord_from_aux_when_unified(monkeypatch):
     """非分片下，无任何本地牛的辅助进程（work bot）仍应经坐标通道投递给主进程。"""
-    monkeypatch.setattr(ba_mod.shard_ctx, "sharding_active", lambda: False)
     monkeypatch.setattr(presence_mod, "bot_has_local_connection", lambda qq: False)
     monkeypatch.setattr(
         "pallas.core.platform.coord.redis_settings.coord_redis_enabled",
@@ -80,7 +83,6 @@ def test_invoke_bot_action_routes_via_coord_from_aux_when_unified(monkeypatch):
 
 def test_invoke_bot_action_skips_offline_bot_in_unified_main_process(monkeypatch):
     """单进程/主进程持有本地牛但目标不在本地：无人可执行，快速失败不发坐标请求。"""
-    monkeypatch.setattr(ba_mod.shard_ctx, "sharding_active", lambda: False)
     monkeypatch.setattr(presence_mod, "bot_has_local_connection", lambda qq: False)
     monkeypatch.setattr(
         "pallas.core.platform.coord.redis_settings.coord_redis_enabled",
@@ -117,7 +119,6 @@ def test_invoke_bot_action_skips_when_coord_unavailable(monkeypatch):
         lambda: False,
     )
     monkeypatch.setattr(presence_mod, "bot_has_local_connection", lambda qq: False)
-    monkeypatch.setattr(ba_mod.shard_ctx, "sharding_active", lambda: False)
 
     async def run() -> None:
         ok, result = await ba_mod.invoke_bot_action("send_group_msg", 300, {"group_id": 1})
@@ -127,14 +128,12 @@ def test_invoke_bot_action_skips_when_coord_unavailable(monkeypatch):
     asyncio.run(run())
 
 
-def test_list_fanout_bot_ids_filters_offline(monkeypatch):
+def test_list_fanout_bot_ids_uses_group_online_list(monkeypatch):
     fanout_mod._FANOUT_BOT_IDS_CACHE.clear()
 
     async def fake_list(group_id: int) -> list[int]:
-        return [100, 200, 300]
+        return [100, 200]
 
-    monkeypatch.setattr(fanout_mod.shard_ctx, "sharding_active", lambda: True)
-    monkeypatch.setattr(presence_mod, "get_cluster_online_bot_ids", lambda: frozenset({100, 200}))
     monkeypatch.setattr(
         "pallas.core.platform.multi_bot.group_fleet_probe.list_group_online_bot_ids",
         fake_list,
@@ -164,7 +163,6 @@ def test_list_fanout_bot_ids_uses_group_online_ttl_cache(monkeypatch):
         calls += 1
         return [100, 200]
 
-    monkeypatch.setattr(fanout_mod.shard_ctx, "sharding_active", lambda: False)
     monkeypatch.setattr(fanout_mod.time, "monotonic", lambda: now)
     monkeypatch.setattr(
         "pallas.core.platform.multi_bot.group_fleet_probe.list_group_online_bot_ids",

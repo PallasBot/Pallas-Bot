@@ -85,7 +85,6 @@ async def test_repeater_scheduler_uses_its_own_sticker_followup(monkeypatch: pyt
     bot.call_api = AsyncMock(return_value={"message_id": 2})
     send_sticker = AsyncMock(return_value=True)
     monkeypatch.setattr(scheduler, "should_pause_tasks", lambda: False)
-    monkeypatch.setattr(scheduler, "repeater_scheduler_runs_on_worker", lambda: True)
     monkeypatch.setattr(scheduler.Chat, "speak", AsyncMock(return_value=(200, 100, ["我来了"], None)))
     monkeypatch.setattr(scheduler, "get_bot", lambda _bot_id: bot)
     monkeypatch.setattr("packages.repeater.sticker_followup.maybe_send_repeater_sticker_followup", send_sticker)

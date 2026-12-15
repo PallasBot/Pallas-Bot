@@ -88,12 +88,382 @@ async def test_direct_chat_context_keeps_retrieval_blocks_separate(monkeypatch) 
     assert "expression" not in result.stage_durations_ms
 
 
+@pytest.fixture
+def provider_requests(monkeypatch):
+    from pallas.product.llm import provider_client
+
+    captured = []
+
+    class Response:
+        status_code = 200
+        content = b"{}"
+
+        def json(self):
+            return {
+                "choices": [{"message": {"role": "assistant", "content": "收到"}}],
+                "usage": {"prompt_tokens": 1, "completion_tokens": 1},
+            }
+
+    class HttpClient:
+        async def post(self, _url, *, json, **_kwargs):
+            captured.append(json)
+            return Response()
+
+    async def get_client():
+        return HttpClient()
+
+    monkeypatch.setattr(provider_client, "get_llm_shared_httpx_client", get_client)
+    monkeypatch.setattr("pallas.product.llm.providers_store.resolve_endpoint_candidates_for_task", lambda _task: [])
+    monkeypatch.setattr("pallas.product.llm.providers_store.resolve_endpoint_for_task", lambda _task: None)
+    return captured
+
+
+def seed_group_references(monkeypatch, tmp_path, profile, recall):
+    from pallas.product.llm.memory import consent, person_facts
+    from pallas.product.llm.memory.relationship_store import RelationshipProfile
+
+    monkeypatch.setattr(consent, "_store_path", lambda: tmp_path / "consent.json")
+    facts = [f"兴趣编号{i}" for i in range(8)] + ["周三考试"] if profile == "long" else []
+    rows = [
+        person_facts.PersonFact(bot_id=1, group_id=42, user_id=7, content=text, source="conversation") for text in facts
+    ]
+    monkeypatch.setattr(person_facts, "_read_facts", lambda: rows)
+    note = None if profile == "empty" else RelationshipProfile(content="希望被叫作阿禾", source="observe")
+    monkeypatch.setattr("pallas.product.llm.memory.inject.retrieve_relationship_profile", AsyncMock(return_value=note))
+    monkeypatch.setattr(
+        "pallas.product.llm.assembler.context.enrich_system_with_memory_context",
+        AsyncMock(return_value=MemoryInjectionResult(system_prompt="群内约定" if recall else "")),
+    )
+    monkeypatch.setattr(
+        "pallas.product.llm.assembler.context.recall_mid_term_block",
+        AsyncMock(return_value=("旧话题", 1) if recall else ("", 0)),
+    )
+
+
+def assemble_group_prompt(context):
+    assembler = ChatPromptAssembler()
+    inputs = dict(
+        core_persona="核心人设",
+        self_identity="",
+        context=context,
+        group_expression=None,
+        turn_policy=TurnPolicy("fact", "serious", "ANSWER", False, False, False, True),
+        reply_shape=ReplyShapePolicy(1, 2, 1, 40, "complete", "single", 128),
+    )
+    sections = dict(zip(assembler.section_ids, assembler.section_texts(**inputs), strict=True))
+    return assembler.assemble(**inputs), sections
+
+
 @pytest.mark.asyncio
+async def test_returning_speaker_sees_only_current_fact_after_correction(monkeypatch, tmp_path):
+    from pallas.product.llm.memory import consent, inject, mid_term, person_facts
+
+    monkeypatch.setattr(consent, "_store_path", lambda: tmp_path / "consent.json")
+    monkeypatch.setattr(inject, "retrieve_relationship_profile", AsyncMock(return_value=None))
+    monkeypatch.setattr(inject, "retrieve_memory_hits", AsyncMock(return_value=[]))
+    monkeypatch.setattr(mid_term, "list_mid_term_summaries", AsyncMock(return_value=[]))
+    monkeypatch.setattr(person_facts, "_store_path", lambda: tmp_path / "facts.json")
+    now = 1_800_000_000
+    monkeypatch.setattr(person_facts, "time", SimpleNamespace(time=lambda: now))
+    cfg = LlmConfig(llm_chat_enabled=True, llm_knowledge_sources_enabled=False)
+
+    async def prompt(query="考试安排", group=42, speaker=7):
+        context = await assemble_direct_chat_context(
+            bot_id=1, group_id=group, user_id=speaker, query_text=query, cfg=cfg
+        )
+        return assemble_group_prompt(context)[0]
+
+    scope = {"bot_id": 1, "group_id": 42, "user_id": 7}
+    old, new = "考试安排在周三", "考试安排在周五"
+    assert old not in await prompt()
+    fact = person_facts.save_person_fact(**scope, content=old)
+    now += 86400
+    assert old in await prompt()
+    assert person_facts.correct_person_fact(fact.fact_id, new)
+    now += 2 * 86400
+    assert person_facts.save_person_fact_unless_corrected(**scope, content=old) is None
+    returned = await prompt()
+    assert new in returned
+    assert old not in returned
+    assert new not in await prompt("早")
+    assert new not in await prompt(group=43)
+    assert new not in await prompt(speaker=8)
+    assert person_facts.forget_person_fact(fact.fact_id)
+    assert new not in await prompt()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("profile", ["empty", "name", "long"])
+@pytest.mark.parametrize("query", ["早", "然后呢", "上次说的考试是什么时候", "他们在讨论周末聚餐"])
+async def test_group_relationship_at_provider(monkeypatch, tmp_path, provider_requests, profile, query):
+    from pallas.product.llm.tool_loop import complete_with_tool_loop
+
+    recall = "考试" in query
+    seed_group_references(monkeypatch, tmp_path, profile, recall)
+    cfg = LlmConfig(
+        llm_chat_enabled=True,
+        llm_relationship_notes_enabled=True,
+        llm_knowledge_sources_enabled=False,
+        llm_base_url="http://provider.invalid/v1",
+        llm_model="test-model",
+        llm_tools_enabled=False,
+    )
+    context = await assemble_direct_chat_context(
+        bot_id=1, group_id=42, user_id=7, query_text=query, cfg=cfg, group_timeline="甲：周末见\n乙：几点？"
+    )
+    prompt, sections = assemble_group_prompt(context)
+    history = [{"role": "user", "content": "刚才的追问"}, {"role": "assistant", "content": "前一轮回答"}]
+    await complete_with_tool_loop(
+        system_prompt=prompt,
+        messages=[*history, {"role": "user", "content": query}],
+        metadata={"task": "llm_chat", "resolved_model": "test-model"},
+        cfg=cfg,
+    )
+    assert len(provider_requests) == 1
+    messages = provider_requests[0]["messages"]
+    system = next(item["content"] for item in messages if item["role"] == "system")
+    keys = ("relationship", "person_facts", "memory", "mid_term", "group_timeline")
+    sizes = {key: len(sections[key]) for key in keys}
+    sizes["history"] = sum(len(m["content"]) for m in messages[-3:-1])
+    print("context_chars", profile, sizes, "name_hits", system.count("阿禾"), "ninth_fact", "周三考试" in system)
+    assert messages[-3:-1] == history
+    assert messages[-1]["content"] == query
+    assert sections["group_timeline"] == context.group_timeline and context.group_timeline in system
+    assert ("群内约定" in system) == ("旧话题" in system) == recall
+    assert bool(sections["person_facts"]) == (profile == "long" and recall)
+    assert ("周三考试" in system) == (profile == "long" and recall)
+    assert "兴趣编号" not in system
+    assert all(sections[key] in system for key in keys if sections[key])
+    assert not context.relationship_trace["fallback"]
+    if profile == "empty":
+        assert not sections["relationship"] and "打过照面的群友" not in system
+    else:
+        assert sections["relationship"].count("阿禾") == system.count("阿禾") == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("query", ["早！", "哈哈", "然后呢", "他呢", "他们的考试什么时候？"])
+async def test_social_turn_keeps_name_without_optional_lookups(monkeypatch, tmp_path, query):
+    seed_group_references(monkeypatch, tmp_path, "name", False)
+    people, topics = AsyncMock(), AsyncMock()
+    monkeypatch.setattr("pallas.product.llm.assembler.context.enrich_system_with_person_facts", people)
+    monkeypatch.setattr("pallas.product.llm.assembler.context.recall_mid_term_block", topics)
+    context = await assemble_direct_chat_context(
+        bot_id=1,
+        group_id=42,
+        user_id=7,
+        query_text=query,
+        cfg=LlmConfig(llm_chat_enabled=True, llm_knowledge_sources_enabled=False),
+    )
+    assert "阿禾" in context.relationship
+    assert not context.person_facts and not context.mid_term
+    people.assert_not_awaited()
+    topics.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("quote", "speaker", "age", "expected"),
+    [
+        (None, 7, 20, True),
+        (None, 8, 20, False),
+        (None, 7, 601, False),
+        (None, 7, -5, False),
+        ("", 7, 20, False),
+        ("下周考试", 8, 20, True),
+        ("周末聚餐", 7, 20, False),
+    ],
+)
+async def test_personal_followup_uses_only_confirmed_topic(monkeypatch, tmp_path, quote, speaker, age, expected):
+    from pallas.product.llm.session_models import LlmChatTurn
+
+    seed_group_references(monkeypatch, tmp_path, "long", False)
+    turn = LlmChatTurn(role="user", content="我在准备考试", user_id=speaker, created_at=1000 - age)
+    context = await assemble_direct_chat_context(
+        bot_id=1,
+        group_id=42,
+        user_id=7,
+        query_text="然后呢？",
+        recent_user_turns=[turn],
+        event_time=1000,
+        quoted_topic=quote,
+        group_timeline="乙：我在准备考试",
+        cfg=LlmConfig(llm_chat_enabled=True, llm_knowledge_sources_enabled=False),
+    )
+    assert ("周三考试" in context.person_facts) == expected
+    assert "阿禾" in context.relationship
+
+
+@pytest.mark.parametrize(
+    ("event_time", "previous"),
+    [
+        (None, "考试"),
+        (100, "考试"),
+        (99, "考试"),
+        (701, "考试"),
+        (110, "【此前对话摘要】\n下周考试"),
+        (110, "下周考试" * 40),
+        (110, "早"),
+        (110, "然后呢？"),
+        (110, "他呢"),
+    ],
+)
+def test_followup_does_not_search_past_invalid_anchor(event_time, previous):
+    from pallas.product.llm.memory.planner import group_reference_query
+    from pallas.product.llm.session_models import LlmChatTurn
+
+    history = [LlmChatTurn(role="user", content=text, user_id=7, created_at=100) for text in ("考试", previous)]
+    assert not group_reference_query(
+        "然后呢", quoted_topic=None, recent_turns=history, user_id=7, event_time=event_time
+    )
+
+
+@pytest.mark.asyncio
+async def test_private_mid_term_query_unchanged_for_greeting(monkeypatch, tmp_path):
+    seed_group_references(monkeypatch, tmp_path, "empty", False)
+    topics = AsyncMock(return_value=("旧话题", 2))
+    monkeypatch.setattr("pallas.product.llm.assembler.context.recall_mid_term_block", topics)
+    context = await assemble_direct_chat_context(
+        bot_id=1,
+        group_id=None,
+        user_id=7,
+        query_text="早",
+        cfg=LlmConfig(llm_chat_enabled=True, llm_knowledge_sources_enabled=False),
+    )
+    topics.assert_awaited_once_with(bot_id=1, group_id=None, user_id=7, query_text="早")
+    assert context.mid_term == "旧话题"
+    assert context.personal_old_topics_injected_count == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["append", "disable", "replace"])
+async def test_only_visible_relationship_suppresses_same_fact(monkeypatch, tmp_path, mode):
+    from pallas.product.llm.memory.relationship_store import RelationshipProfile
+
+    seed_group_references(monkeypatch, tmp_path, "long", False)
+    profile = RelationshipProfile(content="周三考试", source="teach")
+    monkeypatch.setattr(
+        "pallas.product.llm.memory.inject.retrieve_relationship_profile", AsyncMock(return_value=profile)
+    )
+    context = await assemble_direct_chat_context(
+        bot_id=1,
+        group_id=42,
+        user_id=7,
+        query_text="考试什么时候",
+        relationship_override=mode,
+        cfg=LlmConfig(llm_chat_enabled=True, llm_knowledge_sources_enabled=False),
+    )
+    assert ("周三考试" in context.person_facts) == (mode != "append")
+
+
+def seed_event_candidates(monkeypatch, tmp_path, hits, summaries):
+    from pallas.product.llm.memory import inject, mid_term, person_facts
+
+    hits = [dict(item, bot_id=1, group_id=42, visibility="group") for item in hits]
+    summaries = [dict(item, bot_id=1, group_id=42, user_id=7) for item in summaries]
+    monkeypatch.setattr(inject, "retrieve_memory_hits", AsyncMock(return_value=hits))
+    monkeypatch.setattr(inject, "rank_memory_hits_by_feedback", lambda items, **kw: items)
+    monkeypatch.setattr(inject, "retrieve_relationship_profile", AsyncMock(return_value=None))
+    monkeypatch.setattr(person_facts, "_read_facts", lambda: [])
+    monkeypatch.setattr("pallas.product.llm.memory.consent._store_path", lambda: tmp_path / "consent.json")
+    monkeypatch.setattr(mid_term, "list_mid_term_summaries", AsyncMock(return_value=summaries))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        ("聚餐怎么安排？", ["聚餐定在周五"]),
+        ("还记得上次聚餐的安排吗？", ["聚餐定在周五", "聚餐地点在南门", "聚餐的旧话题"]),
+    ],
+)
+async def test_shared_event_budget_at_provider(monkeypatch, tmp_path, provider_requests, query, expected):
+    from pallas.product.llm.tool_loop import complete_with_tool_loop
+
+    hits = [
+        {"source": source, "content": text, "score": 90 - index}
+        for index, (source, text) in enumerate([
+            ("auto_episode_sum", "聚餐定在周五"),
+            ("auto_episode_sum", "聚餐地点在南门"),
+            ("teach", "聚餐暗号是香蕉"),
+            ("auto_ip_knowledge", "游戏内的聚餐活动"),
+        ])
+    ]
+    seed_event_candidates(monkeypatch, tmp_path, hits, [{"summary": "聚餐的旧话题"}])
+    cfg = LlmConfig(
+        llm_chat_enabled=True,
+        llm_knowledge_sources_enabled=False,
+        llm_memory_rag_top_k=4,
+        llm_tools_enabled=False,
+        llm_base_url="http://provider.invalid/v1",
+        llm_model="test-model",
+    )
+    context = await assemble_direct_chat_context(bot_id=1, group_id=42, user_id=7, query_text=query, cfg=cfg)
+    prompt, _ = assemble_group_prompt(context)
+    await complete_with_tool_loop(
+        system_prompt=prompt,
+        messages=[{"role": "user", "content": query}],
+        metadata={"task": "llm_chat", "resolved_model": "test-model"},
+        cfg=cfg,
+    )
+    assert len(provider_requests) == 1
+    system = next(item["content"] for item in provider_requests[0]["messages"] if item["role"] == "system")
+    assert "聚餐暗号是香蕉" in system and "游戏内的聚餐活动" in system
+    assert [text for text in ("聚餐定在周五", "聚餐地点在南门", "聚餐的旧话题") if text in system] == expected
+    trace = context.hybrid_retrieval_trace["memory"]
+    assert trace["hit_count"] == len(trace["entries"]) == (3 if len(expected) == 1 else 4)
+    assert all(entry["text_preview"] in system for entry in trace["entries"])
+
+
+@pytest.mark.asyncio
+async def test_image_markup_does_not_resurface_personal_notes(monkeypatch, tmp_path):
+    from pallas.product.llm.memory import person_facts
+
+    old = "旧话题 ![#640 #480](https://img.example/album/old.jpg)"
+    new = "![#640 #480](https://img.example/album/new.jpg)"
+    seed_event_candidates(monkeypatch, tmp_path, [], [{"summary": old}])
+    fact = person_facts.PersonFact(bot_id=1, group_id=42, user_id=7, content=old, source="conversation")
+    monkeypatch.setattr(person_facts, "_read_facts", lambda: [fact])
+    for query in (new, "周末聚餐 " + new):
+        context = await assemble_direct_chat_context(
+            bot_id=1, group_id=42, user_id=7, query_text=query,
+            cfg=LlmConfig(llm_chat_enabled=True, llm_knowledge_sources_enabled=False),
+        )
+        assert not context.person_facts
+        assert not context.mid_term
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("quoted", [False, True])
+async def test_joke_in_visible_quote_is_not_a_second_memory(monkeypatch, tmp_path, quoted):
+    joke = "这池谁抽谁是狗"
+    timeline = f"【当前引用】阿禾：{joke}" if quoted else ""
+    hits = [{"source": "auto_episode", "content": joke, "score": 90}] if quoted else []
+    seed_event_candidates(monkeypatch, tmp_path, hits, [])
+    context = await assemble_direct_chat_context(
+        bot_id=1,
+        group_id=42,
+        user_id=7,
+        query_text="怎么说",
+        group_timeline=timeline,
+        quoted_topic=joke if quoted else None,
+        cfg=LlmConfig(llm_chat_enabled=True, llm_knowledge_sources_enabled=False),
+    )
+    prompt, _ = assemble_group_prompt(context)
+    assert prompt.count(joke) == int(quoted)
+    assert not context.memory and not context.mid_term
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "query", ["之前提到的星轨项目怎么查？", "星轨项目怎么查？\n![#640 #480](https://img.example/album/new.jpg)"]
+)
 async def test_scoped_context_reaches_provider_without_other_group_or_bot_data(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path,
+    provider_requests,
+    query,
 ) -> None:
-    from pallas.product.llm import provider_client
     from pallas.product.llm.knowledge import registry as knowledge_registry
     from pallas.product.llm.knowledge.models import (
         KnowledgeChunkDecl,
@@ -127,6 +497,16 @@ async def test_scoped_context_reaches_provider_without_other_group_or_bot_data(
         )
     ]
 
+    rows.append(
+        SimpleNamespace(**{
+            **vars(rows[0]),
+            "id": 4,
+            "source": "auto_episode",
+            "keywords": "img,example,album,jpg",
+            "content": "无关旧图哨兵 ![#640 #480](https://img.example/album/old.jpg)",
+        })
+    )
+
     class QueryResult:
         def scalars(self):
             return self
@@ -157,14 +537,14 @@ async def test_scoped_context_reaches_provider_without_other_group_or_bot_data(
 
     monkeypatch.setattr(person_facts, "_store_path", lambda: tmp_path / "person_facts.json")
     monkeypatch.setattr(consent, "_store_path", lambda: tmp_path / "person_consent.json")
-    person_facts.save_person_fact(bot_id=1, group_id=41, user_id=7, content="其他群人物事实哨兵")
-    person_facts.save_person_fact(bot_id=1, group_id=42, user_id=7, content="当前群人物事实")
+    person_facts.save_person_fact(bot_id=1, group_id=41, user_id=7, content="星轨项目其他群人物事实哨兵")
+    person_facts.save_person_fact(bot_id=1, group_id=42, user_id=7, content="星轨项目当前群人物事实")
     consent.set_consent(7, platform="qq", granted=True, scopes=["stable_preferences"])
     person_facts.save_person_fact(
         bot_id=1,
         group_id=42,
         user_id=7,
-        content="同意跨群复用的人物事实",
+        content="星轨项目同意跨群复用的人物事实",
         scope="global",
     )
 
@@ -195,6 +575,8 @@ async def test_scoped_context_reaches_provider_without_other_group_or_bot_data(
         lambda **_kwargs: False,
     )
     monkeypatch.setattr(knowledge_registry, "_BUILTIN_SOURCES", [])
+    monkeypatch.setattr("pallas.product.llm.memory.inject.retrieve_relationship_profile", AsyncMock(return_value=None))
+    monkeypatch.setattr("pallas.product.llm.assembler.context.recall_mid_term_block", AsyncMock(return_value=("", 0)))
 
     cfg = LlmConfig(
         llm_chat_enabled=True,
@@ -208,55 +590,26 @@ async def test_scoped_context_reaches_provider_without_other_group_or_bot_data(
         llm_model="test-model",
         llm_tools_enabled=False,
     )
-    captured: list[dict] = []
-
-    class Response:
-        status_code = 200
-        content = b"{}"
-
-        def json(self):
-            return {
-                "choices": [{"message": {"role": "assistant", "content": "收到"}}],
-                "usage": {"prompt_tokens": 1, "completion_tokens": 1},
-            }
-
-    class HttpClient:
-        async def post(self, _url, *, json, **_kwargs):
-            captured.append(json)
-            return Response()
-
-    async def get_client():
-        return HttpClient()
-
-    monkeypatch.setattr(provider_client, "get_llm_shared_httpx_client", get_client)
-    monkeypatch.setattr("pallas.product.llm.providers_store.resolve_endpoint_candidates_for_task", lambda _task: [])
-    monkeypatch.setattr("pallas.product.llm.providers_store.resolve_endpoint_for_task", lambda _task: None)
-
     context = await assemble_direct_chat_context(
         bot_id=1,
         group_id=42,
         user_id=7,
-        query_text="之前提到的星轨项目怎么查？",
+        query_text=query,
         cfg=cfg,
         group_timeline="【当前群时间线哨兵】",
     )
-    system_prompt = ChatPromptAssembler().assemble(
-        core_persona="核心人设",
-        self_identity="",
-        turn_policy=TurnPolicy("fact", "serious", "ANSWER", False, False, False, True),
-        context=context,
-        group_expression=None,
-        reply_shape=ReplyShapePolicy(1, 2, 1, 40, "complete", "single", 128),
-    )
+    system_prompt, _ = assemble_group_prompt(context)
     content, _assistant = await complete_with_tool_loop(
         system_prompt=system_prompt,
-        messages=[{"role": "user", "content": "之前提到的星轨项目怎么查？"}],
+        messages=[{"role": "user", "content": query}],
         metadata={"task": "llm_chat", "resolved_model": "test-model"},
         cfg=cfg,
     )
 
-    provider_system = next(item["content"] for item in captured[0]["messages"] if item["role"] == "system")
+    provider_system = next(item["content"] for item in provider_requests[0]["messages"] if item["role"] == "system")
     assert content == "收到"
+    assert provider_requests[0]["messages"][-1]["content"] == query
+    assert "无关旧图哨兵" not in provider_system
     assert "当前群的星轨项目记忆" in provider_system
     assert "当前群人物事实" in provider_system
     assert "同意跨群复用的人物事实" in provider_system

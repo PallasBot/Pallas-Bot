@@ -39,20 +39,17 @@ uv run pallas sync              # 包装 uv sync（redis 已在主依赖）
 
 ### 启停
 
-默认形态是 **unified**（单进程）。配置本机 Embedding（`local`）且 Redis 可用时，启停会自动带上 **embed 辅进程**，不必另记 worker。
+默认形态是 **unified**（单进程）。配置本机 Embedding（`local`）且 Redis 可用时，启停会自动带上 **embed 辅进程**，无需单独启动。
 
 ```bash
 uv run pallas status               # Bot + embed 辅进程折叠展示
-uv run pallas logs                 # 默认日志路径与尾部（不强迫记 worker-N）
+uv run pallas logs                 # 默认日志路径与尾部
 uv run pallas logs -f              # 实时跟随主日志（终端染色；Ctrl+C 退出）
 uv run pallas logs -f --all        # 实时跟随主日志 + work/embed 辅进程等全部目标
 uv run pallas restart
 uv run pallas stop
 uv run pallas run unified          # 推荐默认
-uv run pallas run shard            # 可选进阶：已验证瓶颈或强隔离时
 ```
-
-分片仅在热路径仍不够、或需要账号级炸点隔离时使用，见 [分片部署](/maintainer/deploy/sharded)。
 
 ## 官方插件（CLI 备选）
 
@@ -99,7 +96,7 @@ uv run pallas doctor
 | `maintenance run` 拉齐本体与 dist | CLI |
 | 装 / 卸 / **更新**官方插件 | **WebUI 插件商店**；无 UI / 脚本化时 `pallas ext update` |
 | 改插件配置、命令权限、治理 | **WebUI** |
-| 看运行态、分片聚合 | **WebUI** |
+| 看运行态、账号连接 | **WebUI** |
 | 无 `uv`、无 SSH，只有浏览器 | **WebUI** |
 | 批量脚本、CI、Docker 构建期 | CLI |
 
@@ -118,5 +115,4 @@ uv run pallas doctor
 
 - [安装官方插件](/maintainer/install/official-extensions)
 - [网页控制台](/guide/web-console)
-- [分片部署](/maintainer/deploy/sharded)
 - [运维入口](/maintainer/quickstart)

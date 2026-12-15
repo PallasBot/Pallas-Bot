@@ -77,6 +77,12 @@ jobs:
             -q
           uv run pytest tests/common/test_plugin_loader_unified.py -q
 
+      - name: Community release cache regressions
+        run: |
+          env -u PG_TEST_DSN uv run pytest \
+            tests/common/test_community_plugin_releases.py \
+            -q -p no:cacheprovider
+
       - name: Run configuration storage regression tests
         run: |
           env -u PG_TEST_DSN uv run pytest \
@@ -124,6 +130,13 @@ jobs:
             tests/plugins/blacklist/test_ban_gate_snapshot_sync.py \
             -p no:nonebug -p no:cacheprovider -q
 
+      - name: Result image delivery regressions
+        run: |
+          env -u PG_TEST_DSN uv run pytest \
+            tests/product/llm/test_tool_result_recall.py \
+            tests/platform/test_async_callback_idempotency.py \
+            -q -p no:cacheprovider
+
       - name: Run LLM chat chain regression tests
         run: |
           env -u PG_TEST_DSN uv run pytest \
@@ -148,6 +161,13 @@ jobs:
             tests/platform/test_ai_callback_runner.py \
             -p no:nonebug -p no:cacheprovider -q
 
+      - name: Result cache and tool replay regressions
+        run: |
+          env -u PG_TEST_DSN uv run pytest \
+            tests/product/llm/test_tool_result_store_limits.py \
+            tests/product/llm/test_tool_experience_eval.py \
+            -q -p no:cacheprovider
+
       - name: Run LLM feedback, tool boundary and diagnostics regression tests
         run: |
           # 反馈窗口/行为归因、工具开放边界与诊断失败隔离：独立进程，避免与
@@ -160,6 +180,13 @@ jobs:
             tests/product/llm/test_semantic_style_experiment.py \
             tests/product/llm/test_tool_registry.py \
             tests/product/llm/test_runtime_debug_failure_isolation.py \
+            -q -p no:cacheprovider
+
+      - name: Cross-turn tool argument regressions
+        run: |
+          env -u PG_TEST_DSN uv run pytest \
+            tests/product/llm/test_tool_pending_arguments.py \
+            tests/product/llm/test_tool_chain_recovery.py \
             -q -p no:cacheprovider
 
       - name: Run LLM turn budget and propagation regression tests

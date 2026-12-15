@@ -442,6 +442,140 @@ def test_community_store_distinguishes_index_and_installed_versions(monkeypatch,
     assert row["latest_ref"] == "def"
 
 
+@pytest.mark.asyncio
+async def test_official_release_version_overlays_index_version_without_changing_git_state(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    from pallas.console.webui import (
+        community_plugin_index,
+        plugin_catalog,
+        plugin_store_assets,
+        plugin_update_snapshot,
+    )
+    from pallas.console.webui import community_plugin_registry as registry
+    from pallas.console.webui.community_plugin_index import DEFAULT_COMMUNITY_PLUGIN_INDEX_URL
+
+    entry = {
+        "plugin_id": "demo",
+        "name": "Demo",
+        "repository_url": "https://github.com/acme/demo.git",
+        "ref": "stable",
+        "version": "0.9.0",
+    }
+
+    async def fake_index():
+        return {
+            "source": f"url:{DEFAULT_COMMUNITY_PLUGIN_INDEX_URL}",
+            "origin_source": "official_default",
+            "plugins": [entry],
+            "meta": {},
+        }
+
+    monkeypatch.setattr(
+        community_plugin_index,
+        "community_plugin_index_url",
+        lambda: DEFAULT_COMMUNITY_PLUGIN_INDEX_URL,
+    )
+    monkeypatch.setattr(registry, "load_community_plugin_index_safe", fake_index)
+    monkeypatch.setattr(
+        registry,
+        "load_cached_latest_releases",
+        lambda: {
+            "demo": {
+                "repository": "https://github.com/acme/demo",
+                "version": "1.2.3",
+                "tag": "v1.2.3",
+                "commit": "a" * 40,
+            }
+        },
+        raising=False,
+    )
+    monkeypatch.setattr(registry, "schedule_latest_releases_refresh", lambda **_kwargs: None, raising=False)
+    monkeypatch.setattr(registry, "local_plugin_installed", lambda _plugin_id: True)
+    monkeypatch.setattr(registry, "community_plugins_root", lambda: tmp_path)
+    monkeypatch.setattr(registry, "loaded_extra_plugin_ids", lambda _plugin_ids: [])
+    monkeypatch.setattr(registry, "webui_community_install_enabled", lambda: True)
+    monkeypatch.setattr(registry, "bot_lifecycle_available", lambda: True)
+    monkeypatch.setattr(registry, "extra_plugin_dirs_ready", lambda: True)
+    monkeypatch.setattr(registry, "resolve_community_plugin_icon", lambda _entry: None)
+    monkeypatch.setattr(registry, "resolve_community_plugin_cover", lambda _entry: None)
+    monkeypatch.setattr(registry, "resolve_community_plugin_avatar", lambda _entry: None)
+    monkeypatch.setattr(plugin_catalog.version, "local_plugin_declared_version", lambda _path: "1.0.0")
+    monkeypatch.setattr(
+        plugin_update_snapshot,
+        "load_snapshot",
+        lambda: {
+            "community": {
+                "demo": {
+                    "has_update": True,
+                    "installed_ref": "b" * 12,
+                    "latest_ref": "c" * 12,
+                }
+            }
+        },
+    )
+    monkeypatch.setattr(plugin_update_snapshot, "snapshot_checked_at", lambda: None)
+    monkeypatch.setattr(plugin_store_assets, "apply_asset_snapshot_to_rows", lambda _kind, rows: rows)
+
+    store = await registry.build_community_plugin_store()
+    row = store["plugins"][0]
+
+    assert row["index_version"] == "1.2.3"
+    assert row["repository_url"] == "https://github.com/acme/demo.git"
+    assert row["ref"] == "stable"
+    assert row["installed_version"] == "1.0.0"
+    assert row["has_update"] is True
+    assert row["installed_ref"] == "b" * 12
+    assert row["latest_ref"] == "c" * 12
+    assert entry["version"] == "0.9.0"
+
+
+@pytest.mark.asyncio
+async def test_store_force_refresh_does_not_wait_for_release_snapshot(monkeypatch) -> None:
+    from pallas.console.webui import (
+        community_plugin_index,
+        community_plugin_releases,
+        plugin_store_assets,
+        plugin_update_snapshot,
+    )
+    from pallas.console.webui import community_plugin_registry as registry
+    from pallas.console.webui.community_plugin_index import DEFAULT_COMMUNITY_PLUGIN_INDEX_URL
+
+    async def fake_index(**_kwargs):
+        return {
+            "source": f"url:{DEFAULT_COMMUNITY_PLUGIN_INDEX_URL}",
+            "origin_source": "official_default",
+            "plugins": [],
+            "meta": {},
+        }
+
+    scheduled: list[bool] = []
+
+    async def must_not_wait():
+        pytest.fail("the store must not await release snapshot fetching")
+
+    monkeypatch.setattr(
+        community_plugin_index,
+        "community_plugin_index_url",
+        lambda: DEFAULT_COMMUNITY_PLUGIN_INDEX_URL,
+    )
+    monkeypatch.setattr(registry, "load_community_plugin_index_safe", fake_index)
+    monkeypatch.setattr(registry, "load_cached_latest_releases", dict)
+    monkeypatch.setattr(community_plugin_releases, "refresh_latest_releases", must_not_wait)
+    monkeypatch.setattr(registry, "schedule_latest_releases_refresh", lambda *, force: scheduled.append(force))
+    monkeypatch.setattr(plugin_update_snapshot, "load_snapshot", dict)
+    monkeypatch.setattr(plugin_update_snapshot, "snapshot_checked_at", lambda: None)
+    monkeypatch.setattr(plugin_store_assets, "apply_asset_snapshot_to_rows", lambda _kind, rows: rows)
+    monkeypatch.setattr(registry, "extra_plugin_dirs_ready", lambda: True)
+    monkeypatch.setattr(registry, "webui_community_install_enabled", lambda: True)
+    monkeypatch.setattr(registry, "bot_lifecycle_available", lambda: True)
+
+    await registry.build_community_plugin_store(force_refresh=True)
+
+    assert scheduled == [True]
+
+
 def test_community_store_installed_version_reads_actual_local_files_each_time(monkeypatch, tmp_path):
     from pallas.console.webui import community_plugin_registry as registry
 

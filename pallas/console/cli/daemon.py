@@ -60,7 +60,7 @@ def run_daemon(
     try:
         start_message = f"启动 unified daemon，探活端口 [{listen_port}]"
         logger.info(start_message)
-        start_code = lifecycle("start", mode="unified", extra_args=["--detach"])
+        start_code = lifecycle("start", extra_args=["--detach"])
         if start_code != 0:
             return start_code
 
@@ -78,7 +78,6 @@ def run_daemon(
                     logger.error("Bot health 连续失败，重启 unified")
                     restart_code = lifecycle(
                         "restart",
-                        mode="unified",
                         extra_args=["--detach", "--skip-port-sync"],
                     )
                     if restart_code != 0:
@@ -92,6 +91,6 @@ def run_daemon(
     finally:
         for signum, handler in previous_handlers.items():
             signal.signal(signum, handler)
-        lifecycle("stop", mode="unified")
+        lifecycle("stop")
         logger.info("unified daemon 已停止")
     return 0

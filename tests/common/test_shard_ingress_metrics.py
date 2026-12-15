@@ -35,10 +35,6 @@ def test_ingress_metrics_snapshot_and_merge():
 
 def test_should_record_ingress_metrics_unified(monkeypatch):
     monkeypatch.setattr(
-        "pallas.core.platform.shard.context.sharding_active",
-        lambda: False,
-    )
-    monkeypatch.setattr(
         "pallas.core.platform.multi_bot.fleet.get_fleet_bot_ids",
         lambda: frozenset({10002, 10001}),
     )
@@ -48,24 +44,7 @@ def test_should_record_ingress_metrics_unified(monkeypatch):
 
 def test_should_record_ingress_metrics_unified_empty_fleet(monkeypatch):
     monkeypatch.setattr(
-        "pallas.core.platform.shard.context.sharding_active",
-        lambda: False,
-    )
-    monkeypatch.setattr(
         "pallas.core.platform.multi_bot.fleet.get_fleet_bot_ids",
         lambda: frozenset(),
     )
     assert should_record_ingress_metrics(12345) is True
-
-
-def test_should_record_ingress_metrics_shard_rep(monkeypatch):
-    monkeypatch.setattr(
-        "pallas.core.platform.shard.context.sharding_active",
-        lambda: True,
-    )
-    monkeypatch.setattr(
-        "pallas.core.platform.shard.local_representative.is_local_worker_representative",
-        lambda bot_id: bot_id == 10001,
-    )
-    assert should_record_ingress_metrics(10001) is True
-    assert should_record_ingress_metrics(10002) is False

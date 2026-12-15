@@ -8,22 +8,10 @@ import packages.pb_webui.extended_api as ext
 from packages.pb_webui import console_live_stats, daily_stats_store
 
 
-def test_unified_console_live_stats_enabled_single_process(monkeypatch) -> None:
+def test_console_stats_fast_flush_interval_is_ten_seconds() -> None:
     from packages.pb_webui import console_metrics_runtime as metrics
 
-    monkeypatch.setattr(metrics, "shard_worker_console", lambda: False)
-    monkeypatch.setattr(metrics, "shard_hub_console", lambda: False)
-    assert metrics._unified_console_live_stats_enabled() is True
-
-    monkeypatch.setattr(metrics, "shard_hub_console", lambda: True)
-    assert metrics._unified_console_live_stats_enabled() is False
-
-
-def test_unified_console_stats_fast_flush_uses_ten_second_interval(monkeypatch) -> None:
-    from packages.pb_webui import console_metrics_runtime as metrics
-
-    monkeypatch.setattr(metrics, "shard_worker_console", lambda: False)
-    assert metrics._worker_stats_fast_flush_sec() == 10.0
+    assert metrics._CONSOLE_STATS_FAST_FLUSH_SEC == 10.0
 
 
 def test_restore_unified_from_live_file(tmp_path, monkeypatch) -> None:
@@ -33,8 +21,6 @@ def test_restore_unified_from_live_file(tmp_path, monkeypatch) -> None:
 
     live = tmp_path / "console_live_stats.json"
     monkeypatch.setattr(console_live_stats, "live_stats_path", lambda: live)
-    monkeypatch.setattr(ext, "_shard_worker_console", lambda: False)
-    monkeypatch.setattr(ext, "_shard_hub_console", lambda: False)
 
     console_live_stats.write_bots_sync({
         "10001": {
@@ -70,8 +56,6 @@ def test_restore_unified_fallback_daily_disk(tmp_path, monkeypatch) -> None:
     stats = tmp_path / "console_daily_stats.json"
     monkeypatch.setattr(daily_stats_store, "stats_file_path", lambda: stats)
     monkeypatch.setattr(console_live_stats, "live_stats_path", lambda: tmp_path / "missing_live.json")
-    monkeypatch.setattr(ext, "_shard_worker_console", lambda: False)
-    monkeypatch.setattr(ext, "_shard_hub_console", lambda: False)
 
     daily_stats_store.write_day_totals("2026-05-28", "10002", 50, 3, 0)
 
@@ -117,26 +101,6 @@ def test_write_bots_sync_preserving_history_reads_disk_once(tmp_path, monkeypatc
 
     assert console_live_stats.write_bots_sync({"10001": {}}, preserve_matcher_hist=True) is True
     assert calls["count"] == 1
-
-
-@pytest.mark.asyncio
-async def test_flush_worker_shard_console_stats_async_uses_to_thread(monkeypatch) -> None:
-    from packages.pb_webui import console_metrics_runtime as metrics
-
-    calls: list[tuple[object, tuple, dict]] = []
-
-    async def fake_to_thread(func, /, *args, **kwargs):
-        calls.append((func, args, kwargs))
-        return None
-
-    monkeypatch.setattr(metrics.asyncio, "to_thread", fake_to_thread)
-
-    await metrics.flush_worker_shard_console_stats_async(include_hist=True)
-
-    assert len(calls) == 1
-    assert calls[0][0] is metrics.flush_worker_shard_console_stats_sync
-    assert calls[0][1] == ()
-    assert calls[0][2] == {"include_hist": True}
 
 
 @pytest.mark.asyncio

@@ -105,21 +105,6 @@ def _hydrate_from_disk_locked() -> None:
         _copy_breakdown_from_persisted(_by_model, raw.get("by_model"))
         _copy_breakdown_from_persisted(_by_hour, raw.get("by_hour"))
 
-    try:
-        from pallas.product.llm.shard_metric_hydrate import (
-            allow_shared_stats_file_hydrate,
-            load_worker_day_metric,
-        )
-
-        worker_raw = load_worker_day_metric(metric_key="llm_token", day_key=today)
-        if isinstance(worker_raw, dict):
-            apply_raw(worker_raw)
-            return
-        if not allow_shared_stats_file_hydrate():
-            return
-    except Exception as e:
-        logger.warning("token metrics hydrate failed: {}", e)
-
     raw = load_stats_file()
     if not isinstance(raw, dict) or not raw.get("day_key"):
         return
@@ -362,78 +347,6 @@ def load_stats_file() -> dict[str, Any]:
     return raw if isinstance(raw, dict) else {}
 
 
-def _merge_breakdown(dst: dict[str, dict[str, Any]], src: Any) -> None:
-    if not isinstance(src, dict):
-        return
-    for key, metrics in src.items():
-        if not isinstance(metrics, dict):
-            continue
-        k = str(key).strip()
-        if not k:
-            continue
-        row = dst.setdefault(k, dict(_EMPTY_ROW))
-        _bump_row(
-            row,
-            prompt=int(metrics.get("prompt_tokens") or 0),
-            completion=int(metrics.get("completion_tokens") or 0),
-            cache_read=int(metrics.get("cache_read_tokens") or 0),
-            cache_write=int(metrics.get("cache_write_tokens") or 0),
-            cost=_as_cost(metrics.get("cost_total")),
-        )
-
-
-def merge_llm_token_snapshots(rows: list[dict[str, Any]]) -> dict[str, Any]:
-    by_task: dict[str, dict[str, Any]] = {}
-    by_provider: dict[str, dict[str, Any]] = {}
-    by_model: dict[str, dict[str, Any]] = {}
-    by_hour: dict[str, dict[str, Any]] = {}
-    prompt_tokens = 0
-    completion_tokens = 0
-    cache_read_tokens = 0
-    cache_write_tokens = 0
-    cost_total = 0.0
-    cost_currency = ""
-    day_key = ""
-    updated_at = 0.0
-    source = "bot"
-    for row in rows:
-        if not isinstance(row, dict):
-            continue
-        day_key = str(row.get("day_key") or day_key)
-        source = str(row.get("source") or source)
-        try:
-            updated_at = max(updated_at, float(row.get("updated_at") or 0))
-        except (TypeError, ValueError):
-            pass
-        prompt_tokens += int(row.get("prompt_tokens") or 0)
-        completion_tokens += int(row.get("completion_tokens") or 0)
-        cache_read_tokens += int(row.get("cache_read_tokens") or 0)
-        cache_write_tokens += int(row.get("cache_write_tokens") or 0)
-        cost_total += _as_cost(row.get("cost_total"))
-        if not cost_currency:
-            cost_currency = str(row.get("cost_currency") or "").strip().upper()
-        _merge_breakdown(by_task, row.get("by_task"))
-        _merge_breakdown(by_provider, row.get("by_provider"))
-        _merge_breakdown(by_model, row.get("by_model"))
-        _merge_breakdown(by_hour, row.get("by_hour"))
-    return {
-        "source": source or "bot",
-        "day_key": day_key or today_key(),
-        "updated_at": updated_at or time.time(),
-        "prompt_tokens": prompt_tokens,
-        "completion_tokens": completion_tokens,
-        "cache_read_tokens": cache_read_tokens,
-        "cache_write_tokens": cache_write_tokens,
-        "total_tokens": prompt_tokens + completion_tokens,
-        "cost_total": cost_total,
-        "cost_currency": cost_currency,
-        "by_task": {k: _row_with_total(v) for k, v in by_task.items()},
-        "by_provider": {k: _row_with_total(v) for k, v in by_provider.items()},
-        "by_model": {k: _row_with_total(v) for k, v in by_model.items()},
-        "by_hour": {k: _row_with_total(v) for k, v in sorted(by_hour.items())},
-    }
-
-
 def llm_token_metrics_snapshot(*, include_persisted: bool = True) -> dict[str, Any]:
     with _lock:
         rollover_if_needed()
@@ -442,50 +355,8 @@ def llm_token_metrics_snapshot(*, include_persisted: bool = True) -> dict[str, A
         return _snapshot_locked()
 
 
-def cluster_llm_token_metrics_snapshot(*, max_stale_sec: float = 300.0) -> dict[str, Any]:
-    """分片 hub：合并本进程与各 worker stats 中的 llm_token 快照。"""
-    rows = [llm_token_metrics_snapshot(include_persisted=True)]
-    try:
-        from pallas.core.platform.shard import context as shard_ctx
-
-        if shard_ctx.sharding_active() and shard_ctx.is_hub():
-            from pallas.core.platform.shard.console_stats import iter_worker_shard_ids, read_worker_stats_file
-
-            for shard_id in iter_worker_shard_ids(max_stale_sec=max_stale_sec):
-                blob = read_worker_stats_file(shard_id)
-                llm = blob.get("llm_token")
-                if not isinstance(llm, dict):
-                    continue
-                if (
-                    int(llm.get("total_tokens") or 0) <= 0
-                    and not llm.get("by_task")
-                    and not llm.get("by_provider")
-                    and _as_cost(llm.get("cost_total")) <= 0
-                ):
-                    continue
-                rows.append(llm)
-    except Exception as e:
-        logger.warning("token metrics cluster snapshot read failed: {}", e)
-    if len(rows) <= 1:
-        out = rows[0]
-        if isinstance(out, dict):
-            return {**out, "source": "bot_cluster" if len(rows) > 1 else out.get("source") or "bot"}
-        return out
-    merged = merge_llm_token_snapshots(rows)
-    merged["source"] = "bot_cluster"
-    return merged
-
-
 def flush_stats_sync() -> None:
-    try:
-        from pallas.core.platform.shard import context as shard_ctx
-
-        if shard_ctx.sharding_active() and shard_ctx.is_worker():
-            return
-        # 只落盘本进程内存（经 hydrate），禁止再与磁盘快照相加，否则刷新统计会翻倍漂移
-        snapshot = llm_token_metrics_snapshot(include_persisted=True)
-    except Exception:
-        snapshot = llm_token_metrics_snapshot(include_persisted=True)
+    snapshot = llm_token_metrics_snapshot(include_persisted=True)
     if not snapshot.get("by_task") and int(snapshot.get("total_tokens") or 0) == 0:
         if (
             int(snapshot.get("cache_read_tokens") or 0) == 0

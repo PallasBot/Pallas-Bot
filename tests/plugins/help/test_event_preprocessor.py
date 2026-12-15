@@ -14,7 +14,7 @@ def _reset_unified_ingress_pass() -> None:
 
 
 @pytest.mark.asyncio
-async def test_command_cross_bot_claim_uses_persistent_claim_when_sharded(
+async def test_command_cross_bot_claim_uses_persistent_claim_fallback(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from packages.help import event_preprocessor
@@ -39,7 +39,6 @@ async def test_command_cross_bot_claim_uses_persistent_claim_when_sharded(
 
     monkeypatch.setattr(event_preprocessor, "is_plugin_command_plaintext", lambda text: text == "牛牛MAA状态")
     monkeypatch.setattr("pallas.core.platform.ingress.fanout_bypass.ingress_fanout_bypasses_claim", lambda _text: False)
-    monkeypatch.setattr(event_preprocessor.shard_ctx, "sharding_active", lambda: True)
     monkeypatch.setattr(event_preprocessor, "try_claim_cross_bot_message", _claim)
 
     won = await event_preprocessor.command_cross_bot_claim_won(
@@ -55,7 +54,7 @@ async def test_command_cross_bot_claim_uses_persistent_claim_when_sharded(
 
 
 @pytest.mark.asyncio
-async def test_command_cross_bot_claim_uses_persistent_claim_for_dream_when_sharded(
+async def test_command_cross_bot_claim_uses_persistent_claim_for_dream(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from packages.help import event_preprocessor
@@ -80,7 +79,6 @@ async def test_command_cross_bot_claim_uses_persistent_claim_for_dream_when_shar
 
     monkeypatch.setattr(event_preprocessor, "is_plugin_command_plaintext", lambda text: text == "牛牛做梦")
     monkeypatch.setattr("pallas.core.platform.ingress.fanout_bypass.ingress_fanout_bypasses_claim", lambda _text: False)
-    monkeypatch.setattr(event_preprocessor.shard_ctx, "sharding_active", lambda: True)
     monkeypatch.setattr(event_preprocessor, "try_claim_cross_bot_message", _claim)
 
     won = await event_preprocessor.command_cross_bot_claim_won(
@@ -96,7 +94,7 @@ async def test_command_cross_bot_claim_uses_persistent_claim_for_dream_when_shar
 
 
 @pytest.mark.asyncio
-async def test_command_cross_bot_claim_uses_memory_claim_for_maa_status_when_unified(
+async def test_command_cross_bot_claim_uses_persistent_claim_for_maa_status(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from packages.help import event_preprocessor
@@ -121,7 +119,6 @@ async def test_command_cross_bot_claim_uses_memory_claim_for_maa_status_when_uni
 
     monkeypatch.setattr(event_preprocessor, "is_plugin_command_plaintext", lambda text: text == "牛牛MAA状态")
     monkeypatch.setattr("pallas.core.platform.ingress.fanout_bypass.ingress_fanout_bypasses_claim", lambda _text: False)
-    monkeypatch.setattr(event_preprocessor.shard_ctx, "sharding_active", lambda: False)
     monkeypatch.setattr(event_preprocessor, "try_claim_cross_bot_message", _memory_claim)
 
     won = await event_preprocessor.command_cross_bot_claim_won(
@@ -147,7 +144,6 @@ async def test_command_cross_bot_claim_trusts_unified_ingress_once_won(
 
     monkeypatch.setattr(event_preprocessor, "is_plugin_command_plaintext", lambda text: text == "牛牛帮助")
     monkeypatch.setattr("pallas.core.platform.ingress.fanout_bypass.ingress_fanout_bypasses_claim", lambda _text: False)
-    monkeypatch.setattr(event_preprocessor.shard_ctx, "sharding_active", lambda: False)
     monkeypatch.setattr(event_preprocessor, "try_claim_cross_bot_message", _memory_claim)
 
     mark_unified_ingress_once_won(
@@ -183,7 +179,6 @@ async def test_command_cross_bot_claim_allows_only_one_bot(monkeypatch: pytest.M
 
     dedup_mod._cross_bot_claim_owners.clear()
     monkeypatch.setattr(event_preprocessor, "is_plugin_command_plaintext", lambda text: text == "牛牛帮助")
-    monkeypatch.setattr(event_preprocessor.shard_ctx, "sharding_active", lambda: False)
     monkeypatch.setattr(
         "pallas.core.platform.ingress.fanout_bypass.ingress_fanout_bypasses_claim",
         lambda _text: False,

@@ -14,8 +14,6 @@ from .logging.bridge import display_log_name, format_plugin_event
 
 _ROLE_LABELS = {
     "unified": "单一运行时",
-    "hub": "分片 Hub",
-    "worker": "分片 Worker",
 }
 
 _FACT_LABELS = {
@@ -331,7 +329,7 @@ def _format_command_start(start: list[str] | tuple[str, ...] | None) -> str:
 def _runtime_base_lines() -> list[str]:
     from pallas.core.foundation.bot_version import get_pallas_bot_version_for_reporting
     from pallas.core.foundation.config.repo_settings import repo_env_raw_value
-    from pallas.core.platform.bot_runtime.roles import bot_role, is_sharded_worker
+    from pallas.core.platform.bot_runtime.roles import bot_role
 
     driver = get_driver()
     cfg = driver.config
@@ -352,11 +350,6 @@ def _runtime_base_lines() -> list[str]:
         command_start = [part.strip() for part in raw.split() if part.strip()]
     if command_start:
         lines.append(f"命令前缀 [{_format_command_start(command_start)}]")
-
-    if is_sharded_worker():
-        shard_id = str(os.environ.get("PALLAS_SHARD_ID", "") or "").strip()
-        if shard_id:
-            lines.append(f"分片 [#{shard_id}]")
 
     host = str(getattr(cfg, "host", "") or "").strip() or "0.0.0.0"
     port = getattr(cfg, "port", None)

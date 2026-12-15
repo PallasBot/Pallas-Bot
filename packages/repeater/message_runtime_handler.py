@@ -5,7 +5,6 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from pallas.core.platform.message_runtime.models import (
-    CrossWorkerAction,
     DeferredAction,
     HandlingOutcome,
     MessageContext,
@@ -34,13 +33,11 @@ def build_repeater_local_reply_outcome(bot_id: int, group_id: int, answers: Any)
 
 def build_repeater_fanout_outcome(event: Any, bot_ids: tuple[int, ...], bundle: Any) -> HandlingOutcome:
     from packages.repeater.fanout_reply import _delayed_local_reply, fanout_payload_from_event
-    from pallas.core.platform.shard import context as shard_ctx
     from pallas.core.platform.shard.presence import bot_has_cluster_connection, bot_has_local_connection
 
     payload = fanout_payload_from_event(event, bundle, fanout_bot_ids=bot_ids)
     group_id = int(payload["group_id"])
     deferred_actions: list[DeferredAction] = []
-    cross_worker_actions: list[CrossWorkerAction] = []
     for index, bot_id in enumerate(bot_ids):
         if not bot_has_cluster_connection(bot_id):
             continue
@@ -52,20 +49,9 @@ def build_repeater_fanout_outcome(event: Any, bot_ids: tuple[int, ...], bundle: 
                     run=lambda bot_id=bot_id, delay_sec=delay_sec: _delayed_local_reply(delay_sec, bot_id, payload),
                 )
             )
-        elif shard_ctx.sharding_active():
-            remote_payload = {**payload, "delay_sec": delay_sec}
-            cross_worker_actions.append(
-                CrossWorkerAction(
-                    kind="repeater.fanout_reply",
-                    target_bot_id=bot_id,
-                    payload=remote_payload,
-                    idempotency_key=f"repeater.fanout:{group_id}:{int(event.time)}:{bot_id}",
-                )
-            )
     return HandlingOutcome(
         handled=True,
         deferred_actions=tuple(deferred_actions),
-        cross_worker_actions=tuple(cross_worker_actions),
     )
 
 
@@ -139,7 +125,6 @@ class RepeaterDirectHandler:
                 event,
                 chat,
                 plain_body=repeater_context.plain_body,
-                sharding_active=repeater_context.sharding_active,
             )
         finally:
             record_stage_duration("repeater_prepare", (time.perf_counter() - prepare_started) * 1000.0)

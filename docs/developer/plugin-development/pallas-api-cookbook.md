@@ -246,7 +246,7 @@ if provider:
 
 ## 多 Bot 在线态
 
-分片或多 Bot 插件在选择发送 Bot 前可查询集群连接态：
+多 Bot 插件在选择发送 Bot 前可查询其连接态：
 
 ```python
 from pallas.api.presence import bot_has_cluster_connection
@@ -255,7 +255,7 @@ if bot_has_cluster_connection(bot_id):
     await send_with_bot(bot_id)
 ```
 
-健康隔离中的 Bot 会视为未在线；多 Bot 发送、claim 和代发等平台协作仍仅限 [Platform API](/developer/reference/platform-api)。
+健康隔离中的 Bot 会视为未在线。统一运行时下该兼容 API 检查本进程连接；跨部署在线名册由联邦能力提供。多 Bot 发送、claim 和代发等平台协作仍仅限 [Platform API](/developer/reference/platform-api)。
 
 ## 通用工具（按需）
 
@@ -276,7 +276,7 @@ sync_stream_download_to_file("https://example.com/model.bin", Path("model.bin"))
 
 ## 平台协作（官方插件 / 内置）
 
-`pallas.api.platform`：多 Bot、分片、callback。社区插件默认禁止。导出表见 [Platform API](/developer/reference/platform-api)。
+`pallas.api.platform`：多 Bot、联邦与 callback。社区插件默认禁止。导出表见 [Platform API](/developer/reference/platform-api)。
 
 ## 禁止 import
 

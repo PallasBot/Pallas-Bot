@@ -177,7 +177,7 @@ LLM_EMBEDDING_PROVIDER_ID=<名册里的 id>
 LLM_EMBEDDING_PROVIDER=local
 ```
 
-本机路径需要 **`REDIS_URL`（或分片协调用 Redis）** 与 **embed 辅进程**（`bot_embed`）：`uv run pallas run unified` / `restart` 在条件满足时会自动拉起；热路径经 Redis 队列，避免在 ingress 进程里加载 fastembed。无 Redis 时不会启辅进程，也不会在热路径做本机 embed。排障：`uv run pallas status`、`uv run pallas logs`（看 `data/pallas_embed/logs/embed.log`）。
+本机路径需要 **`REDIS_URL`** 与 **embed 辅进程**（`bot_embed`）：`uv run pallas run unified` / `restart` 在条件满足时会自动拉起；热路径经 Redis 队列，避免在 ingress 进程里加载 fastembed。无 Redis 时不会启辅进程，也不会在热路径做本机 embed。排障：`uv run pallas status`、`uv run pallas logs`（看 `data/pallas_embed/logs/embed.log`）。
 
 | 变量 | 默认 | 说明 |
 |------|------|------|
@@ -198,7 +198,7 @@ LLM_EMBEDDING_PROVIDER=local
 
 群里「搜一下…」却说搜不了，或日志出现 `web_search_unconfigured`：
 
-1. **AI 配置 → 接话 → 策略 → 联网搜索**：是否已填 `KEENABLE_API_KEY`，或 `WEB_SEARCH_API_URL` 与 `TAVILY_API_KEY` 两项都已填  
+1. **AI 配置 → 接话 → 策略 → 联网搜索**：是否已填 `KEENABLE_API_KEY`、`DEEPSEEK_SEARCH_API_KEY`，或 `WEB_SEARCH_API_URL` 与 `TAVILY_API_KEY` 两项都已填
 2. 用后备接口时地址是否为完整 URL（Tavily 为 `https://api.tavily.com/search`，须含 `/search`）  
 3. 搜索词会发送到配置的第三方服务，请勿提交个人或敏感内容；使用 Keenable 前请阅读其[数据隐私说明](https://docs.keenable.ai/data-privacy)
 4. 同页 **允许调用工具**（`LLM_TOOLS_ENABLED`）是否开启
