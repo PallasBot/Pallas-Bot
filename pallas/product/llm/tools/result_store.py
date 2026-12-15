@@ -46,6 +46,7 @@ class StoredToolResult:
     updated_at: float
     sent_images: set[str] = field(default_factory=set)
     in_progress_images: set[str] = field(default_factory=set)
+    uncertain_images: set[str] = field(default_factory=set)
 
 
 def chat_scope(bot_id: int, group_id: int | None, user_id: int) -> tuple[int, int, int] | None:
@@ -357,8 +358,12 @@ def claim_result_image_delivery(
         ref = resolve_image_ref(record, image_id)
         if ref is None:
             return "not_found", None
-        if ref["image_id"] in record.sent_images or ref["image_id"] in record.in_progress_images:
+        if ref["image_id"] in record.sent_images:
             return "already", dict(ref)
+        if ref["image_id"] in record.uncertain_images:
+            return "uncertain", dict(ref)
+        if ref["image_id"] in record.in_progress_images:
+            return "in_progress", dict(ref)
         record.in_progress_images.add(ref["image_id"])
         return "claimed", dict(ref)
 
@@ -382,7 +387,7 @@ def finish_result_image_delivery(
     result_id: str,
     image_id: str,
     *,
-    success: bool,
+    success: bool | None,
 ) -> bool:
     owner = chat_scope(bot_id, group_id, user_id)
     if owner is None:
@@ -392,7 +397,9 @@ def finish_result_image_delivery(
         if record is None:
             return False
         record.in_progress_images.discard(image_id)
-        if success:
+        if success is None:
+            record.uncertain_images.add(image_id)
+        elif success:
             record.sent_images.add(image_id)
         return True
 

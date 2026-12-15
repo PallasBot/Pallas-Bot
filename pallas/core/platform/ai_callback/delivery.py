@@ -118,6 +118,7 @@ async def send_group_image_url(
     image_url: str,
     *,
     at_user_id: int | None = None,
+    propagate_network_error: bool = False,
 ) -> bool:
     url = str(image_url or "").strip()
     if not url.startswith(("http://", "https://")):
@@ -141,6 +142,8 @@ async def send_group_image_url(
         )
         return True
     except _CALLBACK_SEND_ERRORS as e:
+        if propagate_network_error and isinstance(e, NetworkError):
+            raise
         logger.warning("AI callback failed to send image URL to group [{}]: [{}].", group_id, e)
         return False
 

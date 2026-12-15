@@ -124,6 +124,13 @@ jobs:
             tests/plugins/blacklist/test_ban_gate_snapshot_sync.py \
             -p no:nonebug -p no:cacheprovider -q
 
+      - name: Result image delivery regressions
+        run: |
+          env -u PG_TEST_DSN uv run pytest \
+            tests/product/llm/test_tool_result_recall.py \
+            tests/platform/test_async_callback_idempotency.py \
+            -q -p no:cacheprovider
+
       - name: Run LLM chat chain regression tests
         run: |
           env -u PG_TEST_DSN uv run pytest \

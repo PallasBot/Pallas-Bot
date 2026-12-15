@@ -24,6 +24,7 @@ if TYPE_CHECKING:
     from pallas.product.llm.tools.context import ToolInvokeContext
 
 _DELIVERY_UNAVAILABLE_HINT = "当前会话无法直接发送图片，请如实告诉用户，不要用占位符或文字假装图片已发送。"
+_DELIVERY_UNCERTAIN_HINT = "图片是否送达尚不确定，请如实说明，不要自动重发。"
 _DELIVERY_FAILED_HINT = "图片发送失败，请如实告诉用户，不要假装已发送。"
 
 
@@ -81,6 +82,20 @@ async def handle_send_result_image(
                 "summary": "该图片此前已发送，不要重复发送。",
             },
         }
+    if status == "in_progress":
+        return {
+            "ok": False,
+            "error": "image_delivery_in_progress",
+            "result": None,
+            "user_hint": "图片正在发送，尚未确认送达，不要重复发送。",
+        }
+    if status == "uncertain":
+        return {
+            "ok": False,
+            "error": "image_delivery_uncertain",
+            "result": None,
+            "user_hint": _DELIVERY_UNCERTAIN_HINT,
+        }
     if context.group_id is None or context.group_id <= 0:
         finish_result_image_delivery(
             context.bot_id, context.group_id, context.user_id, result_id, image_id, success=False
@@ -107,15 +122,20 @@ async def handle_send_result_image(
         }
     from pallas.core.platform.ai_callback.delivery import send_group_image_url
 
-    delivered = await send_group_image_url(bot, int(context.group_id), ref["url"])
-    finish_result_image_delivery(
-        context.bot_id,
-        context.group_id,
-        context.user_id,
-        result_id,
-        image_id,
-        success=bool(delivered),
-    )
+    delivered: bool | None = None
+    try:
+        delivered = await send_group_image_url(bot, int(context.group_id), ref["url"], propagate_network_error=True)
+    except Exception:  # noqa: BLE001 — once dispatch starts, unknown failures are not safe to retry.
+        return {
+            "ok": False,
+            "error": "image_delivery_uncertain",
+            "result": None,
+            "user_hint": _DELIVERY_UNCERTAIN_HINT,
+        }
+    finally:
+        finish_result_image_delivery(
+            context.bot_id, context.group_id, context.user_id, result_id, image_id, success=delivered
+        )
     if not delivered:
         return {
             "ok": False,
