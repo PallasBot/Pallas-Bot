@@ -111,7 +111,7 @@ extra_plugin_dirs = ["local/plugins"]
 **同名时 `local/plugins` 优先于官方 pip。**
 
 ::: details 收录与索引
-向 [community-plugin-index](https://github.com/PallasBot/community-plugin-index) 提 PR。作者约定见 [写社区插件并上架](community-plugin-author.md)。更细说明见 [社区插件商店](community-plugin-store.md)。
+提交 [社区插件收录申请表（Issue）](https://github.com/PallasBot/community-plugin-index/issues/new?template=community-plugin-intake.yml)即可申请收录，无需自行修改 `index.json` 或提交索引 PR；维护者审核后生成并复核候选索引 PR，合并后即可在商店展示。作者约定见 [写社区插件并上架](community-plugin-author.md)。更细说明见 [社区插件商店](community-plugin-store.md)。
 :::
 
 ### 手动投放本地插件

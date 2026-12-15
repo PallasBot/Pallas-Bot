@@ -50,7 +50,7 @@ my_plugin/
 1. **版本号**：遵循[语义化版本](https://semver.org/lang/zh-CN/)（如 `0.1.0`）。官方索引仓启用版本快照后，可自动发现已收录仓库符合条件的 annotated tag（签名可选），并静态核对对应 commit 的版本声明与 CHANGELOG；`index.json` 的 `version` 是快照不可用时的回退值。
 2. **git tag**：发布时打 `vX.Y.Z`（如 `v0.1.0`），便于按 ref 安装。
 3. **`CHANGELOG.md`**：仓库根目录维护，推荐 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)：日常记到 `## [Unreleased]`，发布时按版本归档。
-4. **已收录插件**：官方版本快照启用且 tag 与其静态元数据检查通过后，无须为版本展示逐次更新索引；未签名 tag 可通过，但无效签名仍会被拒绝。快照不可用时商店继续显示索引里的 `version`。商店分别展示索引版本与本地安装版本。
+4. **已收录插件**：更新版本只需在插件仓推送 `main` 与 `vX.Y.Z` tag，**不需要创建或合并索引 PR**。官方版本快照启用且 tag 通过校验后会自动更新商店展示版本；未签名 tag 可通过，但 lightweight tag 与无效签名会被拒绝。快照不可用、扫描失败或使用私有索引时，商店回退显示索引里的 `version`，此时再按步骤 6 手工更新索引。商店分别展示索引版本与本地安装版本。
 
 本地安装版本优先读取插件根目录 `pyproject.toml` 的 `[project].version`；没有有效声明时读取 `__plugin_meta__.extra['version']` 字面量。没有声明时返回空版本，界面显示提交或未知；不会用索引版本冒充。
 
@@ -159,7 +159,7 @@ uv run pallas plugin community author index-entry ./my_plugin \
   --tags "工具,示例"
 ```
 
-默认只输出单条 JSON，供核对或手工收录使用。在上述命令后加 `--add-to ../community-plugin-index/index.json`，可运行 L1 自检、校验目标索引、追加条目并更新 `updated_at`。不会覆盖同名 ID，不会提交、推送或自动创建 PR。请确认目标是从索引仓最新 `main` 检出的工作副本，再检查差异。
+默认只输出单条 JSON，供核对或维护者手工回退收录使用。作者正式收录只需按步骤 5 提交收录申请表（Issue），无需自行修改 `index.json` 或提交索引 PR。在上述命令后加 `--add-to ../community-plugin-index/index.json`，可运行 L1 自检、校验目标索引、追加条目并更新 `updated_at`；不会覆盖同名 ID，不会提交、推送或自动创建 PR。请确认目标是从索引仓最新 `main` 检出的工作副本，再检查差异。
 
 版本优先读取仓库 `[project].version`，其次是插件的 `extra["version"]` 字面量，也可指定 `--version`。显式版本与本地声明或版本号形式的 `--ref` 不一致时会报错。未指定 `--ref` 时仍跟踪 `main`；展示版本不会自动固定安装代码，工具也不联网验证 tag 是否存在。
 
@@ -173,7 +173,7 @@ uv run pallas plugin community author index-entry \
   --description "简介"
 ```
 
-无本地目录时只能生成草稿。未使用 `--add-to` 时，请把 stdout 中的 JSON 手动追加到 community-plugin-index 的 `index.json`。
+无本地目录时只能生成草稿，供维护者审核或手工回退收录使用；作者正式收录仍走步骤 5 的 Issue 申请。
 
 ### README 插件列表（索引仓 CI 自动）
 
@@ -198,7 +198,7 @@ uv run pallas plugin community author validate-index /path/to/index.json
 
 ## 步骤 5：申请收录
 
-通过[收录申请表](https://github.com/PallasBot/community-plugin-index/issues/new?template=community-plugin-intake.yml)提交插件信息。自动预检只检查表单格式，不下载、安装或运行插件，也不会自动批准。维护者人工审核申请后，若索引仓已启用收录工作流，则手动触发工作流并完成审批，由工作流生成草稿 PR；维护者复核并合并后才正式收录。若工作流未启用或不可用，也可按索引仓要求手工提交 PR。
+作者只需通过[收录申请表](https://github.com/PallasBot/community-plugin-index/issues/new?template=community-plugin-intake.yml)提交插件信息，无需自行修改 `index.json` 或提交索引 PR。自动预检只检查表单格式，不下载、安装或运行插件，也不会自动批准。维护者人工审核申请后，若索引仓已启用收录工作流，则手动触发工作流并完成审批，由工作流生成草稿 PR；维护者复核并合并后才正式收录。若工作流未启用或不可用，维护者可按索引仓要求手工提交 PR 作为回退。
 
 申请前对照：
 
@@ -209,11 +209,11 @@ uv run pallas plugin community author validate-index /path/to/index.json
 - [ ] `description` 一句说清功能；`min_pallas_version` 如实填写
 - [ ] 建议维护 `CHANGELOG.md`（Keep a Changelog），发布打 `vX.Y.Z` tag，条目可填 `version`
 
-人工填写索引 PR 时还须更新 `index.json` 的 `updated_at`。合并后 CI 同步 README 插件列表；Bot 拉远程 `index.json` 即可在商店展示。
+仅在工作流不可用、由维护者改走手工索引 PR 回退时，才需要同步更新 `index.json` 的 `updated_at`。合并后 CI 同步 README 插件列表；Bot 拉远程 `index.json` 即可在商店展示。
 
 ## 步骤 6：发版后同步索引
 
-插件**已经收录**后，官方索引仓启用版本快照时，索引工作流会动态发现符合条件的 annotated `vX.Y.Z` tag（签名可选），并静态核对 tag 对应 commit 的版本声明与 CHANGELOG。通过检查的版本进入 schema v2 快照。Pallas 仅在使用默认官方索引、快照通过校验、插件 ID 与 GitHub 仓库身份匹配且快照版本不低于有效索引版本时，用快照版本覆盖商店 `index_version`；schema v2 不含签名状态，Bot 不据此推断 tag 是否签名，也不独立验证安装目录或安装 tag。快照版本只用于展示，不会固定安装 `ref` 到 tag，也不保证安装目录中的代码对应该 tag。
+插件**已经收录**后，更新版本只需在插件仓推送 `main` 与 `vX.Y.Z` tag；不需要创建或合并索引 PR。官方索引仓启用版本快照时，索引工作流会动态发现符合条件的 annotated `vX.Y.Z` tag（签名可选），并静态核对 tag 对应 commit 的版本声明与 CHANGELOG。通过检查的版本进入 schema v2 快照。Pallas 仅在使用默认官方索引、快照通过校验、插件 ID 与 GitHub 仓库身份匹配且快照版本不低于有效索引版本时，用快照版本覆盖商店 `index_version`；schema v2 不含签名状态，Bot 不据此推断 tag 是否签名，也不独立验证安装目录或安装 tag。快照版本只用于展示，不会固定安装 `ref` 到 tag，也不保证安装目录中的代码对应该 tag。
 
 快照尚不可用、插件未被发现或使用私有索引时，商店仍以索引条目的 `version` 为回退展示值。以下手工同步步骤保留作回退方式：
 
@@ -232,18 +232,9 @@ uv run pallas plugin community author validate-index /path/to/index.json
 
 若需要手工维护索引回退版本，可在本仓放一份与索引对齐的 `community-index.entry.json`（见示范仓），发版时先改它，再复制字段到索引 PR，减少漏改。
 
-### 可选接入方式：发布后自动创建索引 PR
+### 自动创建索引 PR 流程已停用
 
-这是可选的索引版本同步 PR 流程，不是版本快照机制，也不是官方 PyPI 发版通道；官方快照可用后，符合条件的版本展示不依赖此 PR。目前只有 `TogetsuDo/Pallas-Plugin-Memes` 完成该 PR 集成，并非全部 9 个仓库均已接入。默认关闭；要使用时，插件仓与索引仓都须各自部署工作流并配置所需 token、变量和 environment，本说明不代为启用或配置。
-
-启用步骤：
-
-1. 在插件仓与索引仓分别部署并配置各自的工作流。
-2. 在索引仓创建 `community-index-release` environment，仅允许 `main` 分支部署；将 `INDEX_PR_TOKEN` 配置为 environment secret。该凭据仅需索引仓 `Contents: read/write` 与 `Pull requests: read/write` 权限，不可使用默认 `GITHUB_TOKEN` 替代。
-3. 在每个采用该接入方式的插件仓配置 `COMMUNITY_INDEX_DISPATCH_TOKEN`，其 fine-grained PAT 仅授予目标索引仓 `Actions: write` 权限。当前 workflow 直接使用 secret，不负责签发或刷新 GitHub App 安装 token；若使用 App，须另行实现即时签发/刷新，本试点不包含该能力，不要将短期 App token 长期存为 secret。
-4. 在两仓分别设置 `COMMUNITY_INDEX_SYNC_ENABLED=true`。
-
-触发 tag、插件元数据版本与 CHANGELOG 版本须一致，格式为正式 `vX.Y.Z`。此流程只更新索引版本并创建 PR；CI 通过后仍须人工审核并合并，不会自动合并。条目的 `ref=main` 仍指向主分支，不会因发布自动固定到 tag。失败时可能留下自动 PR 分支，可重试，不会强推覆盖；未启用或未接入时继续按上文手工同步。
+早期的「tag 推送后自动创建索引 PR」工作流已停用，插件仓库不再需要部署 `community-index-release.yml` 或配置相关 token / variable。版本展示由官方版本快照负责；仅当快照未通过、不可用、使用私有索引，或需要修改索引条目元数据时，才按上文手工更新索引并提交 PR。
 
 ## 成功信号
 
