@@ -1,0 +1,242 @@
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from pallas.product.llm.config import LlmConfig
+from pallas.product.llm.tool_loop import complete_with_tool_loop
+from pallas.product.llm.tools.contracts import ToolCapability
+from pallas.product.llm.tools.registry import (
+    LlmToolSource,
+    LlmToolSpec,
+    clear_tool_registry,
+    register_tool,
+)
+
+
+@pytest.fixture(autouse=True)
+def reset_tools() -> None:
+    clear_tool_registry()
+    yield
+    clear_tool_registry()
+
+
+def register_query_tool(name: str, handler) -> None:
+    register_tool(
+        LlmToolSpec(
+            name=name,
+            description=name,
+            parameters={"type": "object", "properties": {}},
+            domains=frozenset({"demo"}),
+            handler=handler,
+            source=LlmToolSource.BUILTIN,
+            capabilities=frozenset({ToolCapability.READ_ONLY.value}),
+        )
+    )
+
+
+def make_responses(*items: dict[str, Any]) -> dict[str, Any]:
+    return {"items": iter(items)}
+
+
+async def run_tool_loop(
+    monkeypatch: pytest.MonkeyPatch,
+    tool_names: list[str],
+    responses: dict[str, Any],
+    *,
+    messages: list[list[dict[str, Any]]] | None = None,
+) -> tuple[str, dict[str, Any]]:
+    async def fake_complete(current_messages, *, tools=None, **_kwargs):
+        del tools
+        if messages is not None:
+            messages.append([dict(item) for item in current_messages])
+        return next(responses["items"])
+
+    monkeypatch.setattr("pallas.product.llm.tool_loop.complete_chat_message", fake_complete)
+    return await complete_with_tool_loop(
+        system_prompt="sys",
+        messages=[{"role": "user", "content": "查资料"}],
+        metadata={
+            "tools_enabled": True,
+            "tool_schemas": [{"type": "function", "function": {"name": name}} for name in tool_names],
+            "bot_id": 1,
+            "user_id": 2,
+            "group_id": 3,
+        },
+        cfg=LlmConfig(
+            llm_base_url="http://example.test/v1",
+            llm_model="demo",
+            llm_tools_enabled=True,
+            llm_tools_max_rounds=4,
+        ),
+    )
+
+
+@pytest.mark.asyncio
+async def test_parallel_queries_keep_success_and_failure_results(monkeypatch: pytest.MonkeyPatch) -> None:
+    executed: list[str] = []
+
+    async def skill_handler(_args, _ctx=None):
+        executed.append("skill")
+        return {"ok": True, "result": {"skill": "技能甲", "summary": "技能甲是群攻。"}}
+
+    async def announce_handler(_args, _ctx=None):
+        executed.append("announce")
+        return {"ok": False, "error": "source_unavailable"}
+
+    register_query_tool("demo.skill", skill_handler)
+    register_query_tool("demo.announce", announce_handler)
+    captured: list[list[dict[str, Any]]] = []
+    content, assistant = await run_tool_loop(
+        monkeypatch,
+        ["demo__skill", "demo__announce"],
+        make_responses(
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "skill-1",
+                        "type": "function",
+                        "function": {"name": "demo__skill", "arguments": "{}"},
+                    },
+                    {
+                        "id": "announce-1",
+                        "type": "function",
+                        "function": {"name": "demo__announce", "arguments": "{}"},
+                    },
+                ],
+            },
+            {"role": "assistant", "content": "技能甲是群攻；公告暂时查不到。"},
+        ),
+        messages=captured,
+    )
+
+    assert content == "技能甲是群攻；公告暂时查不到。"
+    assert executed == ["skill", "announce"]
+    trace = assistant["_agent_trace"]
+    assert trace["successful_query_call_count"] == 1
+    assert trace["failed_tool_call_count"] == 1
+    second_prompt = str(captured[1])
+    assert "技能甲是群攻" in second_prompt
+    assert "source_unavailable" in second_prompt
+
+
+@pytest.mark.asyncio
+async def test_readonly_timeout_retries_once_then_succeeds(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[int] = []
+
+    async def flaky(_args, _ctx=None):
+        calls.append(len(calls) + 1)
+        if len(calls) == 1:
+            return {"ok": False, "error": "tool_timeout"}
+        return {"ok": True, "result": {"text": "恢复成功"}}
+
+    register_query_tool("demo.flaky", flaky)
+    content, assistant = await run_tool_loop(
+        monkeypatch,
+        ["demo__flaky"],
+        make_responses(
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "flaky-1",
+                        "type": "function",
+                        "function": {"name": "demo__flaky", "arguments": "{}"},
+                    }
+                ],
+            },
+            {"role": "assistant", "content": "查到了：恢复成功。"},
+        ),
+    )
+
+    assert content == "查到了：恢复成功。"
+    assert calls == [1, 2]
+    trace = assistant["_agent_trace"]
+    assert trace["tool_retry_count"] == 1
+    assert trace["successful_query_call_count"] == 1
+    assert trace["failed_tool_call_count"] == 0
+
+
+@pytest.mark.asyncio
+async def test_readonly_timeout_retry_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[int] = []
+
+    async def always_timeout(_args, _ctx=None):
+        calls.append(len(calls) + 1)
+        return {"ok": False, "error": "tool_timeout"}
+
+    register_query_tool("demo.timeout", always_timeout)
+    content, assistant = await run_tool_loop(
+        monkeypatch,
+        ["demo__timeout"],
+        make_responses(
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "timeout-1",
+                        "type": "function",
+                        "function": {"name": "demo__timeout", "arguments": "{}"},
+                    }
+                ],
+            },
+            {"role": "assistant", "content": "公告暂时查不到。"},
+        ),
+    )
+
+    assert content == "公告暂时查不到。"
+    assert calls == [1, 2]
+    trace = assistant["_agent_trace"]
+    assert trace["tool_retry_count"] == 1
+    assert trace["failed_tool_call_count"] == 1
+    assert trace["rounds"][0]["calls"][0]["error"] == "tool_timeout"
+
+
+@pytest.mark.asyncio
+async def test_side_effect_timeout_is_never_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[int] = []
+
+    async def side_fail(_args, _ctx=None):
+        calls.append(len(calls) + 1)
+        return {"ok": False, "error": "tool_timeout"}
+
+    register_tool(
+        LlmToolSpec(
+            name="demo.side_fail",
+            description="副作用工具",
+            parameters={"type": "object", "properties": {}},
+            domains=frozenset({"demo"}),
+            handler=side_fail,
+            source=LlmToolSource.BUILTIN,
+            capabilities=frozenset({ToolCapability.SIDE_EFFECTING.value}),
+        )
+    )
+    content, assistant = await run_tool_loop(
+        monkeypatch,
+        ["demo__side_fail"],
+        make_responses(
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "side-1",
+                        "type": "function",
+                        "function": {"name": "demo__side_fail", "arguments": "{}"},
+                    }
+                ],
+            },
+            {"role": "assistant", "content": "动作没执行成功。"},
+        ),
+    )
+
+    assert content == "动作没执行成功。"
+    assert calls == [1]
+    trace = assistant["_agent_trace"]
+    assert trace["tool_retry_count"] == 0
+    assert trace["failed_tool_call_count"] == 1

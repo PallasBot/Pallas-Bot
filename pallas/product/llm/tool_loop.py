@@ -175,6 +175,31 @@ def _tool_call_signature(name: str, args: dict[str, Any]) -> str:
     )
 
 
+_RETRYABLE_TOOL_ERRORS = frozenset({
+    "tool_timeout",
+    "timeout",
+    "network_error",
+    "temporarily_unavailable",
+    "rate_limited",
+    "web_search_failed",
+})
+_RETRYABLE_TOOL_ERROR_MARKERS = ("timeout", "timed out", "temporarily unavailable", "rate limit")
+
+
+def is_retryable_tool_failure(spec: Any, result: Any) -> bool:
+    if spec is None or not isinstance(result, dict) or bool(result.get("ok", True)):
+        return False
+    from pallas.product.llm.tools.contracts import ToolCapability
+
+    capabilities = getattr(spec, "capabilities", None) or frozenset()
+    if ToolCapability.READ_ONLY.value not in capabilities:
+        return False
+    error = str(result.get("error") or "").strip().lower()
+    if not error:
+        return False
+    return error in _RETRYABLE_TOOL_ERRORS or any(marker in error for marker in _RETRYABLE_TOOL_ERROR_MARKERS)
+
+
 def _query_result_stats(result: dict[str, Any]) -> tuple[bool, bool]:
     payload = result.get("result") if isinstance(result.get("result"), dict) else result
     if not isinstance(payload, dict) or "count" not in payload:
@@ -528,6 +553,7 @@ async def complete_with_tool_loop(
         "query_tool_hit_count": 0,
         "duplicate_tool_call_blocked": 0,
         "query_budget_blocked": 0,
+        "tool_retry_count": 0,
         "provider_calls": [],
     }
     reply_texts: list[str] = []
@@ -707,6 +733,7 @@ async def complete_with_tool_loop(
             effective_args = args
             pending_missing_arguments = False
             restored_pending = False
+            call_retry_count = 0
             round_trace["tool_calls"].append(resolved_name)
             agent_trace["proposed_tool_call_count"] = int(agent_trace.get("proposed_tool_call_count") or 0) + 1
             is_query = _is_query_tool(resolved_name)
@@ -791,15 +818,30 @@ async def complete_with_tool_loop(
                             tool_call_started.set()
                     if is_side_effect:
                         side_effect_started = True
-                    try:
-                        tool_result = await execute_tool_async(resolved_name, effective_args, **execute_kwargs)
-                    except LlmTurnBudgetExceeded as exc:
-                        # 工具内部独立模型调用耗尽预算：结果不明，保守止损，不撤销已发生的副作用。
-                        turn_action_ambiguous = True
-                        budget_stop_reason = exc.reason
-                        budget_stop = True
+                    while True:
+                        try:
+                            tool_result = await execute_tool_async(resolved_name, effective_args, **execute_kwargs)
+                        except LlmTurnBudgetExceeded as exc:
+                            # 工具内部独立模型调用耗尽预算：结果不明，保守止损，不撤销已发生的副作用。
+                            turn_action_ambiguous = True
+                            budget_stop_reason = exc.reason
+                            budget_stop = True
+                            break
+                        await check_exit_gate()
+                        if call_retry_count >= 1 or not is_retryable_tool_failure(tool_spec, tool_result):
+                            break
+                        if turn_budget is not None and (turn_budget.expired() or turn_budget.http_attempts_exhausted()):
+                            break
+                        call_retry_count += 1
+                        agent_trace["tool_retry_count"] = int(agent_trace.get("tool_retry_count") or 0) + 1
+                        await check_exit_gate()
+                        if turn_budget is not None and turn_budget.expired():
+                            turn_truncated = True
+                            budget_stop_reason = "deadline_exceeded"
+                            budget_stop = True
+                            break
+                    if budget_stop:
                         break
-                    await check_exit_gate()
                     completed_tool_calls += 1
             result_dict = tool_result if isinstance(tool_result, dict) else {"ok": True, "result": tool_result}
             summary = summarize_tool_result(result_dict)
@@ -814,6 +856,7 @@ async def complete_with_tool_loop(
                 "ok": summary["ok"],
                 "error": summary["error"],
                 "result_preview": trace_preview,
+                "retry_count": call_retry_count,
                 "execution_mode": "background" if run_in_background else "inline",
             })
             if summary["ok"]:
