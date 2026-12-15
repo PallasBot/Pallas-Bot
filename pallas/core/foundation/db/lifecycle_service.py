@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
 
+
 from .lifecycle_adapters import LifecycleAdapter, make_lifecycle_adapter
 from .lifecycle_models import (
     LifecycleCatalog,

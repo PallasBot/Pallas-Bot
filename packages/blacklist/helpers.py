@@ -78,6 +78,19 @@ async def query_global_banned_user_ids() -> list[tuple[int, str, int]]:
                 )
             )
             return sorted((int(r[0]), str(r[1] or ""), int(r[2] or 0)) for r in result.all())
+    if backend == "sqlite":
+        from sqlalchemy import select
+
+        from pallas.core.foundation.db.repository_pg.schema import UserConfigRow
+        from pallas.core.foundation.db.sqlite_storage import get_sqlite_session
+
+        async with get_sqlite_session() as session:
+            result = await session.execute(
+                select(UserConfigRow.user_id, UserConfigRow.banned_by, UserConfigRow.banned_at).where(
+                    UserConfigRow.banned.is_(True)
+                )
+            )
+            return sorted((int(row[0]), str(row[1] or ""), int(row[2] or 0)) for row in result.all())
     return []
 
 
@@ -96,6 +109,15 @@ async def query_global_banned_group_ids() -> list[int]:
         from pallas.core.foundation.db.repository_pg import GroupConfigRow, get_session
 
         async with get_session(read_only=True) as session:
+            result = await session.execute(select(GroupConfigRow.group_id).where(GroupConfigRow.banned.is_(True)))
+            return sorted(int(row[0]) for row in result.all())
+    if backend == "sqlite":
+        from sqlalchemy import select
+
+        from pallas.core.foundation.db.repository_pg.schema import GroupConfigRow
+        from pallas.core.foundation.db.sqlite_storage import get_sqlite_session
+
+        async with get_sqlite_session() as session:
             result = await session.execute(select(GroupConfigRow.group_id).where(GroupConfigRow.banned.is_(True)))
             return sorted(int(row[0]) for row in result.all())
     return []

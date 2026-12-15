@@ -243,6 +243,9 @@ async def evaluate_acl(
 
     ``target`` 传 ``None`` 时退化走 action-only 库侧过滤；通常业务方传具体值。
     """
+    from pallas.core.foundation.db.runtime import require_supported_db_backend
+
+    require_supported_db_backend()
     cache_key = _decision_cache_key(action, target, subject)
     now = time.monotonic()
     cached = _DECISION_CACHE.get(cache_key)

@@ -10,12 +10,13 @@ def test_plain_message_text_strips_cq() -> None:
 
 
 @pytest.mark.asyncio
-async def test_aggregate_local_hot_keywords_empty_without_db(monkeypatch: pytest.MonkeyPatch) -> None:
-    from pallas.product.corpus import local_hot as mod
+async def test_aggregate_local_hot_keywords_rejects_unknown_backend(monkeypatch: pytest.MonkeyPatch) -> None:
+    from pallas.core.foundation.db import runtime
+    from pallas.product.corpus.local_hot import aggregate_local_hot_keywords
 
-    monkeypatch.setattr(mod, "get_db_backend", lambda: "unknown")
-    rows = await mod.aggregate_local_hot_keywords()
-    assert rows == []
+    monkeypatch.setattr(runtime, "get_db_backend", lambda: "unknown")
+    with pytest.raises(RuntimeError, match="unsupported database backend"):
+        await aggregate_local_hot_keywords()
 
 
 @pytest.mark.asyncio

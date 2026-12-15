@@ -28,6 +28,22 @@ def test_start_backup_job_rejects_parallel(monkeypatch) -> None:
         jobs.start_backup_job()
 
 
+def test_sqlite_restore_job_is_rejected_while_runtime_is_active(monkeypatch) -> None:
+    monkeypatch.setattr(
+        jobs,
+        "backup_info",
+        lambda: {
+            "restore_tool_available": True,
+            "restore_tool_name": "sqlite3 backup API",
+            "backend": "sqlite",
+        },
+    )
+    monkeypatch.setattr("pallas.core.foundation.db.runtime.get_db_backend", lambda: "sqlite")
+
+    with pytest.raises(RuntimeError, match="停机.*目标数据库必须为空"):
+        jobs.start_restore_job(path="/isolated/backups/sqlite-run")
+
+
 def test_backup_job_status_payload_size(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(
         jobs,

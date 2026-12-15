@@ -186,4 +186,19 @@ async def probe_runtime_db_health() -> DbHealthSnapshot:
         except Exception as e:  # noqa: BLE001
             return note_db_probe_result(False, reason=f"MongoDB 探测失败: {e}")
 
+    if backend == "sqlite":
+        try:
+            from sqlalchemy import text
+
+            from pallas.core.foundation.db import runtime_storage_ready
+            from pallas.core.foundation.db.sqlite_storage import get_sqlite_session
+
+            if not runtime_storage_ready("sqlite"):
+                return note_db_probe_result(False, reason="SQLite 未就绪")
+            async with get_sqlite_session() as session:
+                await session.execute(text("SELECT 1"))
+            return note_db_probe_result(True)
+        except Exception as e:  # noqa: BLE001
+            return note_db_probe_result(False, reason=f"SQLite 探测失败 ({type(e).__name__})")
+
     return note_db_probe_result(False, reason=f"未知后端: {backend or 'empty'}")

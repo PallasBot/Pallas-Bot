@@ -31,6 +31,20 @@ async def reset_blacklist_gate_cache():
     await reset_ban_gate_snapshot_for_tests()
 
 
+@pytest.fixture
+async def sqlite_blacklist_runtime(tmp_path, monkeypatch):
+    import pallas.core.foundation.db as db
+    from pallas.core.foundation.db import runtime, sqlite_storage
+
+    monkeypatch.setattr(db, "get_db_backend", lambda: "sqlite")
+    monkeypatch.setattr(runtime, "get_db_backend", lambda: "sqlite")
+    monkeypatch.setattr(sqlite_storage, "PROJECT_ROOT", tmp_path)
+    await sqlite_storage.dispose_sqlite_storage()
+    await db.init_sqlite_db()
+    yield
+    await sqlite_storage.dispose_sqlite_storage()
+
+
 def test_collect_target_qqs_at_plain_and_dedup():
     from packages.blacklist import collect_target_qqs_from_plain_and_message
 
@@ -136,7 +150,8 @@ async def test_query_user_ban_status_for_gate_coalesces_concurrent_same_uid(bean
 
 
 @pytest.mark.asyncio
-async def test_query_user_ban_status_for_gate_timeout_fail_open(beanie_fixture):
+@pytest.mark.parametrize("backend", ["postgresql", "mongodb"])
+async def test_query_user_ban_status_for_gate_timeout_preserves_fail_open(backend, monkeypatch, beanie_fixture):
     import asyncio
 
     from packages.blacklist import query_user_ban_status_for_gate
@@ -146,12 +161,43 @@ async def test_query_user_ban_status_for_gate_timeout_fail_open(beanie_fixture):
         return True
 
     uid = 880_002
+    monkeypatch.setattr("pallas.core.foundation.db.runtime.get_db_backend", lambda: backend)
     with (
         patch("packages.blacklist.ban_gate._IS_BANNED_DB_TIMEOUT_SEC", 0.05),
         patch.object(UserConfig, "is_banned", side_effect=slow_is_banned),
     ):
         out = await query_user_ban_status_for_gate(uid)
     assert out is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backend", ["postgresql", "mongodb"])
+async def test_query_ban_gate_database_errors_preserve_fail_open(backend, monkeypatch, beanie_fixture):
+    from packages.blacklist.ban_gate import (
+        query_group_ban_status_for_gate,
+        query_group_blocked_for_gate,
+        query_user_ban_status_for_gate,
+    )
+
+    monkeypatch.setattr("pallas.core.foundation.db.runtime.get_db_backend", lambda: backend)
+    with (
+        patch.object(UserConfig, "is_banned", side_effect=RuntimeError("database unavailable")),
+        patch.object(GroupConfig, "is_banned", side_effect=RuntimeError("database unavailable")),
+        patch.object(GroupConfig, "blocked_user_ids", side_effect=RuntimeError("database unavailable")),
+    ):
+        assert await query_user_ban_status_for_gate(880_004) is False
+        assert await query_group_ban_status_for_gate(880_005) is False
+        assert await query_group_blocked_for_gate(880_006, 880_007) is False
+
+
+@pytest.mark.asyncio
+async def test_ban_gate_rejects_unknown_backend(monkeypatch, beanie_fixture):
+    from packages.blacklist import query_user_ban_status_for_gate
+
+    monkeypatch.setattr("pallas.core.foundation.db.runtime.get_db_backend", lambda: "mysql")
+
+    with pytest.raises(RuntimeError, match="unsupported database backend"):
+        await query_user_ban_status_for_gate(880_008)
 
 
 @pytest.mark.asyncio
@@ -198,8 +244,9 @@ async def test_block_skips_bot_self_uid():
 
 
 @pytest.mark.asyncio
-async def test_block_skips_when_not_banned():
+async def test_block_skips_when_not_banned(monkeypatch):
     from packages.blacklist import block_globally_banned_users
+    from pallas.core.perm.acl import AclDecision
 
     class V11Event:
         user_id = 20
@@ -207,6 +254,10 @@ async def test_block_skips_when_not_banned():
     V11Event.__module__ = "nonebot.adapters.onebot.v11.event"
 
     bot = SimpleNamespace(self_id="1")
+    monkeypatch.setattr(
+        "packages.blacklist.gate_block.evaluate_acl",
+        AsyncMock(return_value=AclDecision(allow=True, priority=-1, source="fallback")),
+    )
     with patch.object(UserConfig, "is_banned", new_callable=AsyncMock, return_value=False):
         await block_globally_banned_users(bot, V11Event())
 
@@ -639,3 +690,54 @@ async def test_handle_blacklist_list_group(beanie_fixture):
         await handle_blacklist_list(bot, event)
     mock_finish.assert_awaited_once()
     assert str(target) in mock_finish.await_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_sqlite_blacklist_helpers_and_snapshot_read_persisted_rows(
+    sqlite_blacklist_runtime,
+    monkeypatch,
+) -> None:
+    from packages.blacklist import helpers
+    from pallas.core.foundation.config import GroupConfig, UserConfig
+    from pallas.product.ban_gate import snapshot
+
+    uid, gid, blocked_uid = 95001, 95002, 95003
+    monkeypatch.setattr(snapshot, "get_db_backend", lambda: "sqlite")
+    await UserConfig(uid).ban(operator="u:3023094357", reason="test user")
+    await GroupConfig(gid).ban(operator="webui", reason="test group")
+    await GroupConfig(gid).add_blocked_users([blocked_uid], operator="system:test", reason="test member")
+
+    users = await helpers.query_global_banned_user_ids()
+    assert len(users) == 1
+    assert users[0][:2] == (uid, "u:3023094357")
+    assert users[0][2] > 0
+    assert await helpers.query_global_banned_group_ids() == [gid]
+    assert str(uid) in await helpers.build_blacklist_view_message(None)
+
+    await snapshot.refresh_ban_gate_snapshot()
+
+    assert snapshot.snapshot_ready() is True
+    assert snapshot.is_user_globally_banned_fast(uid) is True
+    assert snapshot.is_group_banned_fast(gid) is True
+    assert snapshot.is_user_blocked_in_group_fast(gid, blocked_uid) is True
+
+
+@pytest.mark.asyncio
+async def test_sqlite_blacklist_gate_falls_back_to_sqlite_config_rows(sqlite_blacklist_runtime) -> None:
+    from packages.blacklist.ban_gate import (
+        query_group_ban_status_for_gate,
+        query_group_blocked_for_gate,
+        query_user_ban_status_for_gate,
+    )
+    from pallas.core.foundation.config import GroupConfig, UserConfig
+    from pallas.product.ban_gate import snapshot
+
+    uid, gid, blocked_uid = 95101, 95102, 95103
+    await UserConfig(uid).ban()
+    await GroupConfig(gid).ban()
+    await GroupConfig(gid).add_blocked_users([blocked_uid])
+    await snapshot.reset_ban_gate_snapshot_for_tests()
+
+    assert await query_user_ban_status_for_gate(uid) is True
+    assert await query_group_ban_status_for_gate(gid) is True
+    assert await query_group_blocked_for_gate(gid, blocked_uid) is True

@@ -44,6 +44,7 @@ from .runtime import (
     is_mongodb_backend,
     is_postgresql_backend,
     normalize_db_backend_name,
+    require_supported_db_backend,
 )
 
 CONTEXT_REPO_REGISTRY: dict[str, Callable[[], ContextRepository]] = {}
@@ -147,6 +148,22 @@ def ensure_backend_registered(backend: str | None = None) -> str:
             acl_factory=make_pg_acl,
             sticker_label_factory=make_pg_sticker_label,
             user_sticker_stat_factory=make_pg_user_sticker_stat,
+        )
+    elif name == "sqlite":
+        register_backend(
+            "sqlite",
+            make_sqlite_context,
+            make_sqlite_message,
+            make_sqlite_blacklist,
+            init_sqlite_db,
+            bot_config_factory=make_sqlite_bot_config,
+            group_config_factory=make_sqlite_group_config,
+            user_config_factory=make_sqlite_user_config,
+            image_cache_factory=make_sqlite_image_cache_repository,
+            admin_factory=make_sqlite_admin,
+            acl_factory=make_sqlite_acl,
+            sticker_label_factory=make_sqlite_sticker_label_repository,
+            user_sticker_stat_factory=make_sqlite_user_sticker_stat_repository,
         )
     else:
         raise ValueError(f"不支持的数据库后端: {name}，已注册的后端: {sorted(_backends_registered)}")
@@ -373,6 +390,74 @@ def make_pg_image_cache() -> ImageCacheRepository:
     return PgImageCacheRepository()
 
 
+def make_sqlite_image_cache_repository() -> ImageCacheRepository:
+    from .repository_sqlite import SqliteImageCacheRepository
+
+    return SqliteImageCacheRepository()
+
+
+def make_sqlite_context() -> ContextRepository:
+    from .repository_sqlite import SqliteContextRepository
+
+    return SqliteContextRepository()
+
+
+def make_sqlite_message() -> MessageRepository:
+    from .repository_sqlite import SqliteMessageRepository
+
+    return SqliteMessageRepository()
+
+
+def make_sqlite_blacklist() -> BlackListRepository:
+    from .repository_sqlite import SqliteBlackListRepository
+
+    return SqliteBlackListRepository()
+
+
+def make_sqlite_bot_config() -> ConfigRepository:
+    from .repository_sqlite import SqliteConfigRepository
+
+    return SqliteConfigRepository("bot_config", "account")
+
+
+def make_sqlite_group_config() -> ConfigRepository:
+    from .repository_sqlite import SqliteConfigRepository
+
+    return SqliteConfigRepository("group_config", "group_id")
+
+
+def make_sqlite_user_config() -> ConfigRepository:
+    from .repository_sqlite import SqliteConfigRepository
+
+    return SqliteConfigRepository("user_config", "user_id")
+
+
+def make_sqlite_admin() -> AdminRepository:
+    from .repository_sqlite import SqliteAdminRepository
+
+    return SqliteAdminRepository()
+
+
+def make_sqlite_acl() -> AclRepository:
+    from .repository_sqlite import SqliteAclRepository
+
+    return SqliteAclRepository()
+
+
+def make_sqlite_sticker_label_repository():
+    from .sqlite_storage import get_sqlite_session
+    from .sticker_label_repository import StickerLabelRepository
+
+    return StickerLabelRepository(session_factory=get_sqlite_session)
+
+
+def make_sqlite_user_sticker_stat_repository():
+    from .sqlite_storage import get_sqlite_session
+    from .user_sticker_stat_repository import UserStickerStatRepository
+
+    return UserStickerStatRepository(session_factory=get_sqlite_session)
+
+
 def make_pg_admin() -> AdminRepository:
     from .repository_pg import PgAdminRepository
 
@@ -524,6 +609,12 @@ async def init_postgresql_db() -> None:
         pass
 
 
+async def init_sqlite_db() -> None:
+    from .sqlite_storage import init_sqlite_storage
+
+    await init_sqlite_storage()
+
+
 def install_pg_shutdown_hook() -> None:
     """尽早注册 PG 关闭钩子，保证依赖数据库的 on_shutdown 先于其执行。
 
@@ -536,6 +627,13 @@ def install_pg_shutdown_hook() -> None:
     from .repository_pg import dispose_pg, is_pg_initialized
 
     driver = nonebot.get_driver()
+
+    @driver.on_shutdown
+    async def _dispose_sqlite():
+        from .sqlite_storage import dispose_sqlite_storage, is_sqlite_initialized
+
+        if is_sqlite_initialized():
+            await dispose_sqlite_storage()
 
     @driver.on_shutdown
     async def _dispose_pg():
@@ -634,22 +732,29 @@ async def init_db(backend: str | None = None) -> None:
     """
     初始化数据库连接。
 
-    根据 backend 参数选择后端，未传入时从环境变量 DB_BACKEND 读取，
-    默认使用 mongodb。连接参数均从环境变量读取。
+    根据 backend 参数选择后端，未传入时读取当前 DB_BACKEND 配置。SQLite
+    需在配置中明确选择单机后端。
     """
     backend = ensure_backend_registered(backend)
+    if backend == "sqlite":
+        require_supported_db_backend(backend)
     await INIT_DB_REGISTRY[backend]()
 
 
 def runtime_storage_ready(backend: str | None = None) -> bool:
     name = normalize_db_backend_name(backend or get_db_backend())
+    if name == "sqlite":
+        from .sqlite_storage import is_sqlite_initialized
+
+        return is_sqlite_initialized()
+    name = require_supported_db_backend(name)
     if name == "postgresql":
         from .repository_pg import is_pg_initialized
 
         return is_pg_initialized()
     if name == "mongodb":
         return _mongodb_initialized
-    return False
+    raise AssertionError(f"unreachable database backend: {name}")
 
 
 async def ensure_runtime_storage_ready(backend: str | None = None) -> bool:

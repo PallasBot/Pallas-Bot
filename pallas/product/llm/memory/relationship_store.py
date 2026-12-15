@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from nonebot import logger
 from sqlalchemy import delete, select
 
-from pallas.core.foundation.db.repository_pg import LlmRelationshipNoteRow, get_session
+from pallas.core.foundation.db.repository_pg import LlmRelationshipNoteRow
 from pallas.product.llm.config import LlmConfig, get_llm_config
 from pallas.product.llm.memory.relationship import (
     clamp_affinity,
@@ -29,6 +29,7 @@ from pallas.product.llm.memory.relationship import (
 from pallas.product.llm.rage import RageState
 from pallas.product.llm.session_backend import llm_product_storage_ready
 from pallas.product.llm.session_store import normalize_group_scope
+from pallas.product.llm.sql_session import get_llm_sql_session as get_session
 from pallas.product.persona.prompt_guard import sanitize_prompt_literal
 
 _DAY_SEC = 86400.0
@@ -67,15 +68,21 @@ def is_rage_store_available() -> bool:
 
 
 def _use_mongodb_backend() -> bool:
-    from pallas.core.foundation.db.runtime import is_mongodb_backend
+    from pallas.core.foundation.db.runtime import require_supported_db_backend
 
-    return is_mongodb_backend()
+    return require_supported_db_backend() == "mongodb"
+
+
+def _use_sqlalchemy_backend() -> bool:
+    from pallas.core.foundation.db.runtime import require_supported_db_backend
+
+    return require_supported_db_backend() in {"postgresql", "sqlite"}
 
 
 def _use_postgresql_backend() -> bool:
-    from pallas.core.foundation.db.runtime import is_postgresql_backend
+    from pallas.core.foundation.db.runtime import require_supported_db_backend
 
-    return is_postgresql_backend()
+    return require_supported_db_backend() == "postgresql"
 
 
 def decayed_weight(weight: float, updated_at: int, *, half_life_days: float, now: int | None = None) -> float:
@@ -125,7 +132,7 @@ async def upsert_relationship_profile(
             merge_content=merge_content,
             cfg=cfg,
         )
-    if not _use_postgresql_backend():
+    if not _use_sqlalchemy_backend():
         return False
     c = cfg or get_llm_config()
     incoming = normalize_relationship_note(content or "", max_len=c.llm_relationship_content_max_len)
@@ -224,7 +231,7 @@ async def update_rage_state(
         from pallas.product.llm.memory.relationship_store_mongo import update_rage_state_mongo
 
         return await update_rage_state_mongo(bot_id, group_id, user_id, state)
-    if not _use_postgresql_backend():
+    if not _use_sqlalchemy_backend():
         return False
     scope_gid = normalize_group_scope(group_id)
     now = int(time.time())
@@ -277,7 +284,7 @@ async def retrieve_rage_state(bot_id: int, group_id: int | None, user_id: int) -
         from pallas.product.llm.memory.relationship_store_mongo import retrieve_rage_state_mongo
 
         return await retrieve_rage_state_mongo(bot_id, group_id, user_id)
-    if not _use_postgresql_backend():
+    if not _use_sqlalchemy_backend():
         return None
     scope_gid = normalize_group_scope(group_id)
     async with get_session(read_only=True) as session:
@@ -336,7 +343,7 @@ async def set_relationship_note_content(
         from pallas.product.llm.memory.relationship_store_mongo import set_relationship_note_content_mongo
 
         return await set_relationship_note_content_mongo(bot_id, group_id, user_id, content, cfg=cfg)
-    if not _use_postgresql_backend():
+    if not _use_sqlalchemy_backend():
         return False
     c = cfg or get_llm_config()
     incoming = normalize_relationship_note(content or "", max_len=c.llm_relationship_content_max_len)
@@ -374,7 +381,7 @@ async def retrieve_relationship_profile(
         from pallas.product.llm.memory.relationship_store_mongo import retrieve_relationship_profile_mongo
 
         return await retrieve_relationship_profile_mongo(bot_id, group_id, user_id, cfg=cfg)
-    if not _use_postgresql_backend():
+    if not _use_sqlalchemy_backend():
         return None
     c = cfg or get_llm_config()
     scope_gid = normalize_group_scope(group_id)
@@ -459,7 +466,7 @@ async def trim_relationship_notes(bot_id: int, group_id: int | None, *, cfg: Llm
         from pallas.product.llm.memory.relationship_store_mongo import trim_relationship_notes_mongo
 
         return await trim_relationship_notes_mongo(bot_id, group_id, cfg=cfg)
-    if not _use_postgresql_backend():
+    if not _use_sqlalchemy_backend():
         return 0
     c = cfg or get_llm_config()
     scope_gid = normalize_group_scope(group_id)
@@ -509,7 +516,7 @@ async def cleanup_observed_relationship_facts(
         return await cleanup_observed_relationship_facts_mongo(
             bot_id=bot_id, group_id=group_id, dry_run=dry_run, cfg=cfg
         )
-    if not _use_postgresql_backend():
+    if not _use_sqlalchemy_backend():
         return {"rows": 0, "changed_rows": 0, "removed_parts": 0, "dry_run": dry_run, "available": False}
     c = cfg or get_llm_config()
     stmt = select(LlmRelationshipNoteRow).where(LlmRelationshipNoteRow.source == "observe")
@@ -557,7 +564,7 @@ async def list_relationship_notes(
         from pallas.product.llm.memory.relationship_store_mongo import list_relationship_notes_mongo
 
         return await list_relationship_notes_mongo(bot_id, group_id, query=query, limit=limit, cfg=cfg)
-    if not _use_postgresql_backend():
+    if not _use_sqlalchemy_backend():
         return []
     c = cfg or get_llm_config()
     max_limit = max(1, min(int(limit), 200))
@@ -623,7 +630,7 @@ async def set_affinity(
         from pallas.product.llm.memory.relationship_store_mongo import set_affinity_mongo
 
         return await set_affinity_mongo(bot_id, group_id, user_id, affinity, cfg=cfg)
-    if not _use_postgresql_backend():
+    if not _use_sqlalchemy_backend():
         return False
     scope_gid = normalize_group_scope(group_id)
     now = int(time.time())
@@ -666,7 +673,7 @@ async def delete_relationship_note(note_id: int, *, bot_id: int | None = None) -
         from pallas.product.llm.memory.relationship_store_mongo import delete_relationship_note_mongo
 
         return await delete_relationship_note_mongo(note_id, bot_id=bot_id)
-    if not _use_postgresql_backend():
+    if not _use_sqlalchemy_backend():
         return False
     async with get_session() as session:
         row = (

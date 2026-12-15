@@ -38,13 +38,13 @@ def test_embed_aux_starts_as_package_module(monkeypatch, tmp_path):
     assert spawn.call_args.args[0][-2:] == ["-m", "pallas.product.llm.knowledge.embed_aux"]
 
 
-def test_work_aux_skips_when_database_backend_is_not_supported(monkeypatch):
+def test_work_aux_allows_sqlite_backend(monkeypatch):
     from pallas.console.cli import work_aux
 
     monkeypatch.setattr("pallas.core.foundation.config.repo_settings.apply_repo_settings_to_environ", lambda: None)
     monkeypatch.setattr("pallas.core.foundation.db.get_db_backend", lambda: "sqlite")
 
-    assert work_aux.work_aux_should_run() is False
+    assert work_aux.work_aux_should_run() is True
 
 
 def test_unified_aux_start_includes_work_consumer(monkeypatch) -> None:

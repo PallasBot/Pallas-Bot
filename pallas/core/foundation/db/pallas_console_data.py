@@ -70,6 +70,22 @@ async def bot_community_roster_show_qq_by_accounts(account_ids: list[int]) -> di
             for account, show_qq in result.all():
                 out[int(account)] = bool(show_qq)
             return out
+    if backend == "sqlite":
+        from sqlalchemy import select
+
+        from pallas.core.foundation.db.repository_pg.schema import BotConfigRow
+        from pallas.core.foundation.db.sqlite_storage import get_sqlite_session
+
+        async with get_sqlite_session() as session:
+            result = await session.execute(
+                select(BotConfigRow.account, BotConfigRow.community_roster_show_qq).where(BotConfigRow.account.in_(ids))
+            )
+            out = {int(a): True for a in ids}
+            for account, show_qq in result.all():
+                out[int(account)] = bool(show_qq)
+            return out
+    if backend != "mongodb":
+        raise ValueError(f"不支持的 DB 后端: {backend}")
     from beanie.operators import In
 
     from pallas.core.foundation.db.modules import BotConfigModule
@@ -174,6 +190,16 @@ async def list_all_bot_configs_public() -> list[dict[str, Any]]:
             result = await session.execute(select(BotConfigRow).limit(_BOT_LIST_CAP))
             rows = list(result.scalars().all())
         return [bot_config_to_public(r) for r in rows]
+    if backend == "sqlite":
+        from sqlalchemy import select
+
+        from pallas.core.foundation.db.repository_pg.schema import BotConfigRow
+        from pallas.core.foundation.db.sqlite_storage import get_sqlite_session
+
+        async with get_sqlite_session() as session:
+            result = await session.execute(select(BotConfigRow).limit(_BOT_LIST_CAP))
+            rows = list(result.scalars().all())
+        return [bot_config_to_public(row) for row in rows]
     raise ValueError(f"不支持的 DB 后端: {backend}")
 
 
@@ -194,6 +220,16 @@ async def list_group_configs_public(limit: int) -> list[dict[str, Any]]:
             result = await session.execute(select(GroupConfigRow).limit(cap))
             rows = list(result.scalars().all())
         return [group_config_to_public(r) for r in rows]
+    if backend == "sqlite":
+        from sqlalchemy import select
+
+        from pallas.core.foundation.db.repository_pg.schema import GroupConfigRow
+        from pallas.core.foundation.db.sqlite_storage import get_sqlite_session
+
+        async with get_sqlite_session() as session:
+            result = await session.execute(select(GroupConfigRow).limit(cap))
+            rows = list(result.scalars().all())
+        return [group_config_to_public(row) for row in rows]
     raise ValueError(f"不支持的 DB 后端: {backend}")
 
 
@@ -214,6 +250,16 @@ async def list_user_configs_public(limit: int) -> list[dict[str, Any]]:
             result = await session.execute(select(UserConfigRow).limit(cap))
             rows = list(result.scalars().all())
         return [user_config_to_public(r) for r in rows]
+    if backend == "sqlite":
+        from sqlalchemy import select
+
+        from pallas.core.foundation.db.repository_pg.schema import UserConfigRow
+        from pallas.core.foundation.db.sqlite_storage import get_sqlite_session
+
+        async with get_sqlite_session() as session:
+            result = await session.execute(select(UserConfigRow).limit(cap))
+            rows = list(result.scalars().all())
+        return [user_config_to_public(row) for row in rows]
     raise ValueError(f"不支持的 DB 后端: {backend}")
 
 
@@ -237,6 +283,16 @@ async def list_group_configs_by_ids_public(group_ids: list[int]) -> dict[int, di
             result = await session.execute(select(GroupConfigRow).where(GroupConfigRow.group_id.in_(ids)))
             rows = list(result.scalars().all())
         return {int(r.group_id): group_config_to_public(r) for r in rows}
+    if backend == "sqlite":
+        from sqlalchemy import select
+
+        from pallas.core.foundation.db.repository_pg.schema import GroupConfigRow
+        from pallas.core.foundation.db.sqlite_storage import get_sqlite_session
+
+        async with get_sqlite_session() as session:
+            result = await session.execute(select(GroupConfigRow).where(GroupConfigRow.group_id.in_(ids)))
+            rows = list(result.scalars().all())
+        return {int(row.group_id): group_config_to_public(row) for row in rows}
     raise ValueError(f"不支持的 DB 后端: {backend}")
 
 
@@ -324,6 +380,50 @@ async def database_overview() -> dict[str, Any]:
             for (name, _, estimated), count in zip(tables, counts, strict=True)
         ]
         return {"backend": "postgres", "tables": out}
+    if backend == "sqlite":
+        from sqlalchemy import func, select
+
+        from pallas.core.foundation.db.repository_pg import (
+            BlacklistAuditRow,
+            BlackListRow,
+            BotConfigRow,
+            ContextAnswerMessageRow,
+            ContextAnswerRow,
+            ContextBanRow,
+            ContextRow,
+            GroupConfigRow,
+            ImageCacheRow,
+            MessageRow,
+            UserConfigRow,
+        )
+        from pallas.core.foundation.db.sqlite_storage import get_sqlite_session
+
+        tables: list[tuple[str, type]] = [
+            ("bot_config", BotConfigRow),
+            ("group_config", GroupConfigRow),
+            ("user_config", UserConfigRow),
+            ("message", MessageRow),
+            ("context", ContextRow),
+            ("context_answer", ContextAnswerRow),
+            ("context_answer_message", ContextAnswerMessageRow),
+            ("context_ban", ContextBanRow),
+            ("blacklist", BlackListRow),
+            ("blacklist_audit", BlacklistAuditRow),
+            ("image_cache", ImageCacheRow),
+        ]
+
+        async with get_sqlite_session() as session:
+            counts = []
+            for _, model in tables:
+                count = (await session.execute(select(func.count()).select_from(model))).scalar_one()
+                counts.append(int(count))
+        return {
+            "backend": "sqlite",
+            "tables": [
+                {"table": name, "count": count, "count_estimated": False}
+                for (name, _), count in zip(tables, counts, strict=True)
+            ],
+        }
     return {"backend": backend, "note": "未实现该后端的概览"}
 
 
@@ -352,7 +452,7 @@ async def database_health_view() -> dict[str, Any]:
     data["backend"] = get_db_backend()
     data["updated_at_unix"] = snap.updated_at
     schema = schema_observability_snapshot()
-    schema["registered_steps"] = list_pg_schema_ensure_steps()
+    schema["registered_steps"] = list_pg_schema_ensure_steps() if data["backend"] != "sqlite" else []
     data["schema"] = schema
     data["low_priority_writers"] = low_priority_writers_snapshot()
     return data
@@ -373,7 +473,7 @@ async def database_tables_view() -> dict[str, Any]:
                 "browseable": name in _BROWSEABLE_TABLES,
                 "overview_only": name in _OVERVIEW_ONLY_TABLES,
             })
-    elif backend == "postgres":
+    elif backend in {"postgres", "sqlite"}:
         for t in overview.get("tables") or []:
             name = str(t.get("table") or "")
             items.append({
@@ -459,6 +559,29 @@ async def _list_blacklist_rows_public(*, offset: int, limit: int, backend: str) 
             ]
         return {"table": "blacklist", "offset": offset, "limit": limit, "total": total, "rows": rows}
 
+    if backend == "sqlite":
+        from sqlalchemy import func, select
+
+        from pallas.core.foundation.db.repository_pg.schema import BlackListRow
+        from pallas.core.foundation.db.sqlite_storage import get_sqlite_session
+
+        async with get_sqlite_session() as session:
+            total = int((await session.execute(select(func.count()).select_from(BlackListRow))).scalar_one())
+            result = await session.execute(
+                select(BlackListRow).order_by(BlackListRow.group_id).offset(offset).limit(limit)
+            )
+            rows = [
+                {
+                    "group_id": int(row.group_id),
+                    "answers_count": len(row.answers or []),
+                    "answers_reserve_count": len(getattr(row, "answers_reserve", None) or []),
+                }
+                for row in result.scalars().all()
+            ]
+        return {"table": "blacklist", "offset": offset, "limit": limit, "total": total, "rows": rows}
+    if backend != "mongodb":
+        raise ValueError(f"不支持的 DB 后端: {backend}")
+
     from pallas.core.foundation.db.modules import BlackList
 
     total = int(await BlackList.find_all().count())
@@ -509,6 +632,25 @@ async def _list_blacklist_audit_rows_public(*, offset: int, limit: int, backend:
             )
             rows = [_blacklist_audit_row_public(row) for row in result.scalars().all()]
         return {"table": "blacklist_audit", "offset": offset, "limit": limit, "total": total, "rows": rows}
+    if backend == "sqlite":
+        from sqlalchemy import func, select
+
+        from pallas.core.foundation.db.repository_pg.schema import BlacklistAuditRow
+        from pallas.core.foundation.db.sqlite_storage import get_sqlite_session
+
+        async with get_sqlite_session() as session:
+            total = int((await session.execute(select(func.count()).select_from(BlacklistAuditRow))).scalar_one())
+            result = await session.execute(
+                select(BlacklistAuditRow)
+                .order_by(BlacklistAuditRow.created_at.desc(), BlacklistAuditRow.id.desc())
+                .offset(offset)
+                .limit(limit)
+            )
+            rows = [_blacklist_audit_row_public(row) for row in result.scalars().all()]
+        return {"table": "blacklist_audit", "offset": offset, "limit": limit, "total": total, "rows": rows}
+
+    if backend != "mongodb":
+        raise ValueError(f"不支持的 DB 后端: {backend}")
 
     from pallas.core.foundation.db.modules import BlacklistAudit
 

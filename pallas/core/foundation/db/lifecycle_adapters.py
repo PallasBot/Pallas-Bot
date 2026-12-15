@@ -41,7 +41,7 @@ def orphan_image_cache_files(referenced: set[str]) -> list[tuple[str, int]]:
     return [(content_hash, size) for content_hash, size in iter_image_blob_files() if content_hash not in referenced]
 
 
-PG_DATASET_RULES = {
+SQL_DATASET_RULES = {
     "message_history": ("message", "id", "time", None),
     "repeater_context": ("context", "id", "time", None),
     "llm_chat": ("llm_chat_message", "id", "created_at", None),
@@ -83,11 +83,11 @@ class PostgresLifecycleAdapter:
             return await self.preview_sticker_label()
         if dataset_id == "llm_memory":
             return await self.preview_llm_memory()
-        rule = PG_DATASET_RULES.get(dataset_id)
+        rule = SQL_DATASET_RULES.get(dataset_id)
         if rule is None:
             raise ValueError(f"数据集不支持清理: {dataset_id}")
         table, _id_column, _time_column, _extra_filter = rule
-        where, params = postgres_candidate_filter(dataset_id, policy)
+        where, params = dataset_candidate_filter(dataset_id, policy)
         async with self.session_factory(read_only=True) as session:
             result = await session.execute(text(f"SELECT count(*) AS count FROM {table} WHERE {where}"), params)
             retention_count = int(result.mappings().all()[0]["count"])
@@ -105,8 +105,8 @@ class PostgresLifecycleAdapter:
         candidate_rows, candidate_bytes = await self.preview_dataset(dataset_id, policy)
         if candidate_rows <= 0:
             return 0, 0
-        table, id_column, time_column, _extra_filter = PG_DATASET_RULES[dataset_id]
-        where, filter_params = postgres_prune_filter(dataset_id)
+        table, id_column, time_column, _extra_filter = SQL_DATASET_RULES[dataset_id]
+        where, filter_params = dataset_prune_filter(dataset_id)
         deleted = 0
         while deleted < candidate_rows:
             params = {**filter_params, "limit": min(1000, candidate_rows - deleted)}
@@ -203,6 +203,201 @@ class PostgresLifecycleAdapter:
     async def preview_llm_memory(self) -> tuple[int, int]:
         now = int(time.time())
         async with self.session_factory(read_only=True) as session:
+            result = await session.execute(
+                text("SELECT count(*) AS count FROM llm_memory_entry WHERE expires_at > 0 AND expires_at < :now"),
+                {"now": now},
+            )
+            count = int(result.mappings().all()[0]["count"])
+        return await self.with_capacity_candidate("llm_memory", count, LifecyclePolicy(True, None, None))
+
+    async def prune_llm_memory(self) -> tuple[int, int]:
+        before = await self.preview_llm_memory()
+        async with self.session_factory() as session:
+            result = await session.execute(
+                text("DELETE FROM llm_memory_entry WHERE expires_at > 0 AND expires_at < :now"),
+                {"now": int(time.time())},
+            )
+            await session.commit()
+            deleted = int(result.rowcount or 0)
+        return deleted, proportional_bytes(before[1], deleted, before[0])
+
+
+SQLITE_DISCOVERY_SQL = """
+SELECT name
+FROM sqlite_master
+WHERE type = 'table' AND name NOT LIKE 'sqlite_%'
+ORDER BY name
+"""
+
+
+class SqliteLifecycleAdapter:
+    backend = "sqlite"
+
+    def __init__(self, *, session_factory: Any | None = None) -> None:
+        if session_factory is None:
+            from .sqlite_storage import get_sqlite_session
+
+            session_factory = get_sqlite_session
+        self.session_factory = session_factory
+
+    async def table_sizes(self) -> dict[str, int]:
+        try:
+            async with self.session_factory() as session:
+                rows = (
+                    await session.execute(text("SELECT name, COALESCE(SUM(pgsize), 0) FROM dbstat GROUP BY name"))
+                ).all()
+        except Exception:  # noqa: BLE001
+            return {}
+        return {str(row[0]): int(row[1]) for row in rows}
+
+    async def discover_objects(self) -> list[LifecycleObjectStat]:
+        async with self.session_factory() as session:
+            table_names = [str(row[0]) for row in (await session.execute(text(SQLITE_DISCOVERY_SQL))).all()]
+            row_counts: dict[str, int] = {}
+            for name in table_names:
+                quoted = '"' + name.replace('"', '""') + '"'
+                count = (await session.execute(text(f"SELECT count(*) FROM {quoted}"))).scalar_one()
+                row_counts[name] = int(count)
+        sizes = await self.table_sizes()
+        objects = [object_stat(name, row_counts.get(name), sizes.get(name)) for name in table_names]
+        blob_files = list(iter_image_blob_files())
+        if blob_files:
+            objects.append(object_stat("image_cache_blobs", len(blob_files), sum(size for _, size in blob_files)))
+        return objects
+
+    async def preview_dataset(self, dataset_id: str, policy: LifecyclePolicy) -> tuple[int, int]:
+        if dataset_id == "image_cache":
+            return await self.preview_image_cache(policy)
+        if dataset_id == "image_cache_files":
+            return await self.preview_image_cache_files()
+        if dataset_id == "sticker_label":
+            return await self.preview_sticker_label()
+        if dataset_id == "llm_memory":
+            return await self.preview_llm_memory()
+        rule = SQL_DATASET_RULES.get(dataset_id)
+        if rule is None:
+            raise ValueError(f"数据集不支持清理: {dataset_id}")
+        table, _id_column, _time_column, _extra_filter = rule
+        where, params = dataset_candidate_filter(dataset_id, policy)
+        async with self.session_factory() as session:
+            result = await session.execute(text(f"SELECT count(*) AS count FROM {table} WHERE {where}"), params)
+            retention_count = int(result.mappings().all()[0]["count"])
+        return await self.with_capacity_candidate(dataset_id, retention_count, policy)
+
+    async def prune_dataset(self, dataset_id: str, policy: LifecyclePolicy) -> tuple[int, int]:
+        if dataset_id == "image_cache":
+            return await self.prune_image_cache(policy)
+        if dataset_id == "image_cache_files":
+            return await self.prune_image_cache_files()
+        if dataset_id == "sticker_label":
+            return await self.prune_sticker_label()
+        if dataset_id == "llm_memory":
+            return await self.prune_llm_memory()
+        candidate_rows, candidate_bytes = await self.preview_dataset(dataset_id, policy)
+        if candidate_rows <= 0:
+            return 0, 0
+        table, id_column, time_column, _extra_filter = SQL_DATASET_RULES[dataset_id]
+        where, filter_params = dataset_prune_filter(dataset_id)
+        deleted = 0
+        while deleted < candidate_rows:
+            params = {**filter_params, "limit": min(1000, candidate_rows - deleted)}
+            statement = text(
+                f"DELETE FROM {table} WHERE {id_column} IN "
+                f"(SELECT {id_column} FROM {table} WHERE {where} ORDER BY {time_column} ASC LIMIT :limit)"
+            )
+            async with self.session_factory() as session:
+                result = await session.execute(statement, params)
+                await session.commit()
+                batch_deleted = int(result.rowcount or 0)
+            deleted += batch_deleted
+            if batch_deleted == 0:
+                break
+        return deleted, proportional_bytes(candidate_bytes, deleted, candidate_rows)
+
+    async def with_capacity_candidate(
+        self,
+        dataset_id: str,
+        retention_count: int,
+        policy: LifecyclePolicy,
+    ) -> tuple[int, int]:
+        objects = [item for item in await self.discover_objects() if item.dataset_id == dataset_id]
+        total_count = sum(item.row_count or 0 for item in objects)
+        total_bytes = sum(item.size_bytes or 0 for item in objects)
+        capacity_count = capacity_candidate_count(total_count, total_bytes, policy.max_bytes)
+        candidate_count = min(total_count, max(retention_count, capacity_count))
+        return candidate_count, proportional_bytes(total_bytes, candidate_count, total_count)
+
+    async def preview_image_cache(self, policy: LifecyclePolicy) -> tuple[int, int]:
+        async with self.session_factory() as session:
+            result = await session.execute(
+                text(
+                    "SELECT date, ref_times, COALESCE(blob_size, length(blob_data), 0) AS bytes "
+                    "FROM image_cache ORDER BY CASE WHEN ref_times <= 1 THEN 0 ELSE 1 END, date, id"
+                )
+            )
+            rows = result.mappings().all()
+        return preview_image_cache_rows(
+            [(int(row["date"]), int(row["ref_times"]), int(row["bytes"])) for row in rows],
+            policy,
+        )
+
+    async def prune_image_cache(self, policy: LifecyclePolicy) -> tuple[int, int]:
+        from .repository_pg.image_cache_repo import SqlAlchemyImageCacheRepository
+
+        repository = SqlAlchemyImageCacheRepository(session_factory=self.session_factory, dialect_name="sqlite")
+        result = await repository.prune(image_cache_prune_policy(policy))
+        return result.deleted_rows, result.deleted_blob_bytes
+
+    async def _image_cache_referenced_hashes(self) -> set[str]:
+        async with self.session_factory() as session:
+            result = await session.execute(
+                text("SELECT content_hash FROM image_cache WHERE blob_path IS NOT NULL AND content_hash IS NOT NULL")
+            )
+            return {str(row[0]) for row in result}
+
+    async def preview_image_cache_files(self) -> tuple[int, int]:
+        orphans = orphan_image_cache_files(await self._image_cache_referenced_hashes())
+        return len(orphans), sum(size for _, size in orphans)
+
+    async def prune_image_cache_files(self) -> tuple[int, int]:
+        orphans = orphan_image_cache_files(await self._image_cache_referenced_hashes())
+        for content_hash, _size in orphans:
+            delete_image_blob(content_hash)
+        return len(orphans), sum(size for _, size in orphans)
+
+    async def _sticker_label_orphan_hashes(self) -> list[str]:
+        async with self.session_factory() as session:
+            result = await session.execute(
+                text(
+                    "SELECT s.content_hash FROM sticker_label AS s "
+                    "LEFT JOIN image_cache AS i ON i.content_hash = s.content_hash "
+                    "WHERE i.content_hash IS NULL"
+                )
+            )
+            return [str(row[0]) for row in result]
+
+    async def preview_sticker_label(self) -> tuple[int, int]:
+        orphans = await self._sticker_label_orphan_hashes()
+        return len(orphans), 0
+
+    async def prune_sticker_label(self) -> tuple[int, int]:
+        orphans = await self._sticker_label_orphan_hashes()
+        if not orphans:
+            return 0, 0
+        from .repository_pg.schema import StickerLabelRow
+
+        deleted = 0
+        for offset in range(0, len(orphans), 500):
+            chunk = orphans[offset : offset + 500]
+            async with self.session_factory() as session:
+                result = await session.execute(delete(StickerLabelRow).where(StickerLabelRow.content_hash.in_(chunk)))
+                await session.commit()
+                deleted += int(result.rowcount or 0)
+        return deleted, 0
+
+    async def preview_llm_memory(self) -> tuple[int, int]:
+        now = int(time.time())
+        async with self.session_factory() as session:
             result = await session.execute(
                 text("SELECT count(*) AS count FROM llm_memory_entry WHERE expires_at > 0 AND expires_at < :now"),
                 {"now": now},
@@ -407,6 +602,8 @@ def make_lifecycle_adapter(backend: str | None = None) -> LifecycleAdapter:
         return PostgresLifecycleAdapter()
     if normalized in {"mongo", "mongodb"}:
         return MongoLifecycleAdapter()
+    if normalized == "sqlite":
+        return SqliteLifecycleAdapter()
     raise ValueError(f"不支持的数据库后端: {backend}")
 
 
@@ -416,8 +613,8 @@ def retention_cutoff(policy: LifecyclePolicy) -> int | None:
     return int(time.time()) - policy.retention_days * 86400
 
 
-def postgres_prune_filter(dataset_id: str) -> tuple[str, dict[str, object]]:
-    _table, _id_column, time_column, extra_filter = PG_DATASET_RULES[dataset_id]
+def dataset_prune_filter(dataset_id: str) -> tuple[str, dict[str, object]]:
+    _table, _id_column, time_column, extra_filter = SQL_DATASET_RULES[dataset_id]
     clauses = [f"{time_column} IS NOT NULL"]
     params: dict[str, object] = {}
     if extra_filter:
@@ -425,9 +622,9 @@ def postgres_prune_filter(dataset_id: str) -> tuple[str, dict[str, object]]:
     return " AND ".join(clauses), params
 
 
-def postgres_candidate_filter(dataset_id: str, policy: LifecyclePolicy) -> tuple[str, dict[str, object]]:
-    _table, _id_column, time_column, _extra_filter = PG_DATASET_RULES[dataset_id]
-    where, params = postgres_prune_filter(dataset_id)
+def dataset_candidate_filter(dataset_id: str, policy: LifecyclePolicy) -> tuple[str, dict[str, object]]:
+    _table, _id_column, time_column, _extra_filter = SQL_DATASET_RULES[dataset_id]
+    where, params = dataset_prune_filter(dataset_id)
     cutoff = retention_cutoff(policy)
     if cutoff is not None:
         where += f" AND {time_column} < :cutoff"

@@ -218,6 +218,8 @@ async def refresh_ban_gate_snapshot() -> None:
             users, groups, banned_groups = await _load_snapshot_mongodb()
         elif backend in ("postgresql", "postgres", "pg"):
             users, groups, banned_groups = await _load_snapshot_postgresql()
+        elif backend == "sqlite":
+            users, groups, banned_groups = await _load_snapshot_sqlite()
         else:
             logger.warning("Ban-gate snapshot refresh was skipped because backend [{}] is unsupported", backend)
             return
@@ -299,6 +301,35 @@ async def _load_snapshot_postgresql() -> tuple[frozenset[int], dict[int, frozens
             select(GroupConfigRow.group_id).where(GroupConfigRow.banned.is_(True))
         )
         banned_groups = frozenset(int(r[0]) for r in banned_group_rows.all())
+    return users, groups, banned_groups
+
+
+async def _load_snapshot_sqlite() -> tuple[frozenset[int], dict[int, frozenset[int]], frozenset[int]]:
+    from sqlalchemy import select
+
+    from pallas.core.foundation.db.repository_pg.schema import GroupConfigRow, UserConfigRow
+    from pallas.core.foundation.db.sqlite_storage import get_sqlite_session
+
+    async with get_sqlite_session() as session:
+        user_rows = await session.execute(select(UserConfigRow.user_id).where(UserConfigRow.banned.is_(True)))
+        users = frozenset(int(row[0]) for row in user_rows.all())
+
+        group_rows = await session.execute(select(GroupConfigRow.group_id, GroupConfigRow.blocked_user_ids))
+        groups: dict[int, frozenset[int]] = {}
+        for group_id, blocked_user_ids in group_rows.all():
+            user_ids: list[int] = []
+            for user_id in blocked_user_ids or []:
+                try:
+                    user_ids.append(int(user_id))
+                except (TypeError, ValueError):
+                    continue
+            if user_ids:
+                groups[int(group_id)] = frozenset(user_ids)
+
+        banned_group_rows = await session.execute(
+            select(GroupConfigRow.group_id).where(GroupConfigRow.banned.is_(True))
+        )
+        banned_groups = frozenset(int(row[0]) for row in banned_group_rows.all())
     return users, groups, banned_groups
 
 

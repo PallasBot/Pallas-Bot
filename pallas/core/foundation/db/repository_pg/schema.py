@@ -20,6 +20,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 _JsonB = JSONB().with_variant(JSON(), "sqlite")
+_BigIntegerId = BigInteger().with_variant(Integer(), "sqlite")
 
 
 class Base(DeclarativeBase):
@@ -32,9 +33,10 @@ class ContextAnswerRow(Base):
     __table_args__ = (
         UniqueConstraint("context_id", "group_id", "keywords_hash", name="uq_context_answer_ctx_group_kw"),
         Index("ix_context_answer_ctx_count_time", "context_id", "count", "time"),
+        {"sqlite_autoincrement": True},
     )
 
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    id: Mapped[int] = mapped_column(_BigIntegerId, primary_key=True, autoincrement=True)
     context_id: Mapped[int] = mapped_column(ForeignKey("context.id", ondelete="CASCADE"), nullable=False)
     keywords: Mapped[str] = mapped_column(Text, nullable=False)
     keywords_hash: Mapped[str] = mapped_column(Text, nullable=False)
@@ -49,9 +51,12 @@ class ContextAnswerRow(Base):
 
 class ContextAnswerMessageRow(Base):
     __tablename__ = "context_answer_message"
-    __table_args__ = (Index("ix_context_answer_message_answer_id_id", "answer_id", "id"),)
+    __table_args__ = (
+        Index("ix_context_answer_message_answer_id_id", "answer_id", "id"),
+        {"sqlite_autoincrement": True},
+    )
 
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    id: Mapped[int] = mapped_column(_BigIntegerId, primary_key=True, autoincrement=True)
     answer_id: Mapped[int] = mapped_column(
         ForeignKey("context_answer.id", ondelete="CASCADE"), nullable=False, index=True
     )
@@ -60,8 +65,9 @@ class ContextAnswerMessageRow(Base):
 
 class ContextBanRow(Base):
     __tablename__ = "context_ban"
+    __table_args__ = {"sqlite_autoincrement": True}
 
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    id: Mapped[int] = mapped_column(_BigIntegerId, primary_key=True, autoincrement=True)
     context_id: Mapped[int] = mapped_column(ForeignKey("context.id", ondelete="CASCADE"), nullable=False, index=True)
     keywords: Mapped[str] = mapped_column(Text, nullable=False)
     group_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
@@ -71,8 +77,9 @@ class ContextBanRow(Base):
 
 class ContextRow(Base):
     __tablename__ = "context"
+    __table_args__ = {"sqlite_autoincrement": True}
 
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    id: Mapped[int] = mapped_column(_BigIntegerId, primary_key=True, autoincrement=True)
     keywords: Mapped[str] = mapped_column(Text, nullable=False)
     # unique=True 已由 PG 自动建 btree，不再附加 index=True 以免冗余索引
     keywords_hash: Mapped[str] = mapped_column(Text, nullable=False, unique=True)
@@ -95,9 +102,10 @@ class MessageRow(Base):
         # 消息幂等落库锚点：同 (group_id, bot_id, message_id) 只留一条。
         # message_id 为 NULL 的行不参与冲突（PG 中 NULL <> NULL，互不冲突）。
         Index("uq_message_group_bot_message_id", "group_id", "bot_id", "message_id", unique=True),
+        {"sqlite_autoincrement": True},
     )
 
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    id: Mapped[int] = mapped_column(_BigIntegerId, primary_key=True, autoincrement=True)
     group_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
     user_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
     bot_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
@@ -137,8 +145,9 @@ class BackgroundJobRow(Base):
 
 class BlackListRow(Base):
     __tablename__ = "blacklist"
+    __table_args__ = {"sqlite_autoincrement": True}
 
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    id: Mapped[int] = mapped_column(_BigIntegerId, primary_key=True, autoincrement=True)
     group_id: Mapped[int] = mapped_column(BigInteger, nullable=False, unique=True)
     answers: Mapped[Any] = mapped_column(_JsonB, nullable=False, default=list)
     answers_reserve: Mapped[Any] = mapped_column(_JsonB, nullable=False, default=list)
@@ -151,9 +160,10 @@ class BlacklistAuditRow(Base):
         Index("ix_blacklist_audit_created_at", "created_at"),
         Index("ix_blacklist_audit_target_created", "target_type", "target_id", "created_at"),
         Index("ix_blacklist_audit_group_created", "group_id", "created_at"),
+        {"sqlite_autoincrement": True},
     )
 
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    id: Mapped[int] = mapped_column(_BigIntegerId, primary_key=True, autoincrement=True)
     target_type: Mapped[str] = mapped_column(Text, nullable=False)
     target_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
     group_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
@@ -169,9 +179,10 @@ class AdminMemberRow(Base):
     __table_args__ = (
         UniqueConstraint("scope", "bot_id", "user_id", name="uq_admin_members_scope_bot_user"),
         Index("ix_admin_members_bot_user", "bot_id", "user_id"),
+        {"sqlite_autoincrement": True},
     )
 
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    id: Mapped[int] = mapped_column(_BigIntegerId, primary_key=True, autoincrement=True)
     scope: Mapped[str] = mapped_column(Text, nullable=False)
     bot_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     user_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
@@ -192,9 +203,10 @@ class PallasACLRow(Base):
             name="uq_acl_rules_signature",
         ),
         Index("ix_acl_rules_action", "action"),
+        {"sqlite_autoincrement": True},
     )
 
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    id: Mapped[int] = mapped_column(_BigIntegerId, primary_key=True, autoincrement=True)
     role: Mapped[str] = mapped_column(Text, nullable=False)
     subject: Mapped[str | None] = mapped_column(Text, nullable=True)
     action: Mapped[str] = mapped_column(Text, nullable=False)
@@ -209,8 +221,9 @@ class PallasACLRow(Base):
 
 class SchemaMigrationRow(Base):
     __tablename__ = "schema_migrations"
+    __table_args__ = {"sqlite_autoincrement": True}
 
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    id: Mapped[int] = mapped_column(_BigIntegerId, primary_key=True, autoincrement=True)
     step: Mapped[str] = mapped_column(Text, nullable=False, unique=True)
     applied_at: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
 
@@ -264,8 +277,9 @@ class UserConfigRow(Base):
 
 class ImageCacheRow(Base):
     __tablename__ = "image_cache"
+    __table_args__ = {"sqlite_autoincrement": True}
 
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    id: Mapped[int] = mapped_column(_BigIntegerId, primary_key=True, autoincrement=True)
     cq_code: Mapped[str] = mapped_column(Text, unique=True, nullable=False)
     content_hash: Mapped[str | None] = mapped_column(Text, nullable=True, index=True)
     # 原生二进制 BYTEA。旧库 base64_data 由 init_pg → _ensure_pg_image_cache_blob_data 幂等迁移。
@@ -297,6 +311,7 @@ class UserStickerStatRow(Base):
     __table_args__ = (
         UniqueConstraint("group_id", "user_id", "content_hash", name="uq_user_sticker_stat_group_user_hash"),
         Index("ix_user_sticker_stat_send_count", "send_count"),
+        {"sqlite_autoincrement": True},
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
@@ -313,9 +328,10 @@ class LlmChatMessageRow(Base):
     __table_args__ = (
         Index("ix_llm_chat_message_bot_group_time", "bot_id", "group_id", "created_at"),
         Index("ix_llm_chat_message_bot_group_user_time", "bot_id", "group_id", "user_id", "created_at"),
+        {"sqlite_autoincrement": True},
     )
 
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    id: Mapped[int] = mapped_column(_BigIntegerId, primary_key=True, autoincrement=True)
     bot_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
     group_id: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
     user_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
@@ -326,9 +342,12 @@ class LlmChatMessageRow(Base):
 
 class LlmMemoryEntryRow(Base):
     __tablename__ = "llm_memory_entry"
-    __table_args__ = (Index("ix_llm_memory_entry_bot_group_time", "bot_id", "group_id", "updated_at"),)
+    __table_args__ = (
+        Index("ix_llm_memory_entry_bot_group_time", "bot_id", "group_id", "updated_at"),
+        {"sqlite_autoincrement": True},
+    )
 
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    id: Mapped[int] = mapped_column(_BigIntegerId, primary_key=True, autoincrement=True)
     bot_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
     group_id: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
     keywords: Mapped[str] = mapped_column(Text, nullable=False, default="")
@@ -356,9 +375,10 @@ class LlmRelationshipNoteRow(Base):
             "user_id",
             unique=True,
         ),
+        {"sqlite_autoincrement": True},
     )
 
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    id: Mapped[int] = mapped_column(_BigIntegerId, primary_key=True, autoincrement=True)
     bot_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
     group_id: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
     user_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
@@ -384,9 +404,10 @@ class LlmMemoryEntityRow(Base):
     __table_args__ = (
         Index("uq_llm_memory_entity_scope_name", "scope_key", "name", unique=True),
         Index("ix_llm_memory_entity_bot_group_time", "bot_id", "group_id", "updated_at"),
+        {"sqlite_autoincrement": True},
     )
 
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    id: Mapped[int] = mapped_column(_BigIntegerId, primary_key=True, autoincrement=True)
     scope_key: Mapped[str] = mapped_column(Text, nullable=False)
     bot_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
     group_id: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
@@ -410,9 +431,10 @@ class LlmMemoryEdgeRow(Base):
         Index("ix_llm_memory_edge_scope_source", "scope_key", "source_entity_id"),
         Index("ix_llm_memory_edge_scope_target", "scope_key", "target_entity_id"),
         Index("ix_llm_memory_edge_bot_group", "bot_id", "group_id"),
+        {"sqlite_autoincrement": True},
     )
 
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    id: Mapped[int] = mapped_column(_BigIntegerId, primary_key=True, autoincrement=True)
     scope_key: Mapped[str] = mapped_column(Text, nullable=False)
     bot_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
     group_id: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
@@ -437,9 +459,10 @@ class LlmMemoryCategoryRow(Base):
     __table_args__ = (
         Index("uq_llm_memory_category_scope_layer_name", "scope_key", "layer", "name", unique=True),
         Index("ix_llm_memory_category_bot_group", "bot_id", "group_id"),
+        {"sqlite_autoincrement": True},
     )
 
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    id: Mapped[int] = mapped_column(_BigIntegerId, primary_key=True, autoincrement=True)
     scope_key: Mapped[str] = mapped_column(Text, nullable=False)
     bot_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
     group_id: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)

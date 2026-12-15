@@ -411,10 +411,14 @@ class _DbBackendMongoBody(BaseModel):
 class _DbBackendBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    backend: Literal["postgresql", "mongodb"]
+    backend: Literal["postgresql", "mongodb", "sqlite"]
     postgres: _DbBackendPostgresBody | None = None
     mongo: _DbBackendMongoBody | None = None
     force: bool = False
+
+
+class _DbBackendProbeBody(_DbBackendBody):
+    backend: Literal["postgresql", "mongodb", "sqlite"]
 
 
 class _DbBackupBody(BaseModel):
@@ -634,7 +638,7 @@ def register_db_router(
 
     @router.post(f"{x}/db/backend/probe", include_in_schema=True)
     async def _db_backend_probe(
-        body: _DbBackendBody,
+        body: _DbBackendProbeBody,
         token: str | None = Query(default=None),
         x_pallas_token: str | None = Header(default=None, alias="X-Pallas-Token"),
     ) -> JSONResponse:

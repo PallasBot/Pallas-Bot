@@ -200,6 +200,9 @@ def start_restore_job(
     output_parent: str | None = None,
 ) -> BackupJobState:
     info = backup_info()
+    restore_path = Path(str(path).strip())
+    if info.get("backend") == "sqlite" or restore_path.name.startswith("sqlite_"):
+        raise RuntimeError("SQLite 复原仅支持停机后的离线操作，且目标数据库必须为空；控制台在线复原 API 不支持 SQLite")
     if not info.get("restore_tool_available"):
         tool = str(info.get("restore_tool_name") or "复原工具")
         raise RuntimeError(f"未找到 {tool}，无法发起复原")

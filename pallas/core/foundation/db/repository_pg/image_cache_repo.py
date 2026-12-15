@@ -1,4 +1,4 @@
-"""PostgreSQL ImageCache Repository"""
+"""SQLAlchemy ImageCache repositories."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import and_, case, delete, func, literal_column, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from pallas.core.foundation.db import repository_pg as _repo
 from pallas.core.foundation.db.blob_store import (
@@ -58,11 +59,14 @@ def image_cache_persist_blob(cache: ImageCache) -> dict[str, Any]:
     }
 
 
-async def image_cache_cleanup_blobs(hashes: list[str | None]) -> None:
+async def image_cache_cleanup_blobs(hashes: list[str | None], *, session_factory: Any | None = None) -> None:
     present = {h for h in hashes if h}
     if not present:
         return
-    async with _repo.get_session(read_only=True) as session:
+    session_context = (
+        session_factory(read_only=True) if session_factory is not None else _repo.get_session(read_only=True)
+    )
+    async with session_context as session:
         rows = (
             (
                 await session.execute(
@@ -85,15 +89,33 @@ async def image_cache_fill_blob(cache: ImageCache | None):
     return cache
 
 
-class PgImageCacheRepository:
+class SqlAlchemyImageCacheRepository:
+    def __init__(self, *, session_factory: Any | None = None, dialect_name: str = "postgresql") -> None:
+        if dialect_name not in {"postgresql", "sqlite"}:
+            raise ValueError(f"unsupported image cache dialect: {dialect_name}")
+        self._session_factory = session_factory
+        self._dialect_name = dialect_name
+
+    def session(self, *, read_only: bool = False):
+        if self._session_factory is not None:
+            return self._session_factory()
+        return _repo.get_session(read_only=read_only)
+
+    def _insert(self, values: dict[str, Any]):
+        insert_func = sqlite_insert if self._dialect_name == "sqlite" else pg_insert
+        return insert_func(ImageCacheRow).values(values)
+
+    async def _fill_blob(self, cache):
+        return await image_cache_fill_blob(cache)
+
     async def find_by_cq_code(self, cq_code: str):
-        async with _repo.get_session(read_only=True) as session:
+        async with self.session(read_only=True) as session:
             result = await session.execute(select(ImageCacheRow).where(ImageCacheRow.cq_code == cq_code))
             row = result.scalar_one_or_none()
-            return await image_cache_fill_blob(row_to_image_cache(row) if row else None)
+            return await self._fill_blob(row_to_image_cache(row) if row else None)
 
     async def find_by_content_hash(self, content_hash: str):
-        async with _repo.get_session(read_only=True) as session:
+        async with self.session(read_only=True) as session:
             stmt = (
                 select(ImageCacheRow)
                 .where(ImageCacheRow.content_hash == content_hash)
@@ -101,10 +123,10 @@ class PgImageCacheRepository:
                 .limit(1)
             )
             row = (await session.execute(stmt)).scalars().first()
-            return await image_cache_fill_blob(row_to_image_cache(row) if row else None)
+            return await self._fill_blob(row_to_image_cache(row) if row else None)
 
     async def find_by_url(self, url: str):
-        async with _repo.get_session(read_only=True) as session:
+        async with self.session(read_only=True) as session:
             stmt = (
                 select(ImageCacheRow)
                 .where(ImageCacheRow.cq_code.contains(url), image_cache_has_blob_clause())
@@ -112,17 +134,17 @@ class PgImageCacheRepository:
                 .limit(1)
             )
             row = (await session.execute(stmt)).scalars().first()
-            return await image_cache_fill_blob(row_to_image_cache(row) if row else None)
+            return await self._fill_blob(row_to_image_cache(row) if row else None)
 
     async def bind_content_hash(self, cq_code: str, content_hash: str) -> None:
-        async with _repo.get_session() as session:
+        async with self.session() as session:
             await session.execute(
                 update(ImageCacheRow).where(ImageCacheRow.cq_code == cq_code).values(content_hash=content_hash)
             )
             await session.commit()
 
     async def find_latest_with_blob(self):
-        async with _repo.get_session(read_only=True) as session:
+        async with self.session(read_only=True) as session:
             stmt = (
                 select(ImageCacheRow)
                 .where(image_cache_has_blob_clause())
@@ -130,10 +152,10 @@ class PgImageCacheRepository:
                 .limit(1)
             )
             row = (await session.execute(stmt)).scalar_one_or_none()
-            return await image_cache_fill_blob(row_to_image_cache(row) if row else None)
+            return await self._fill_blob(row_to_image_cache(row) if row else None)
 
     async def find_recent_with_blob(self, limit: int) -> list:
-        async with _repo.get_session(read_only=True) as session:
+        async with self.session(read_only=True) as session:
             stmt = (
                 select(ImageCacheRow)
                 .where(image_cache_has_blob_clause())
@@ -142,7 +164,7 @@ class PgImageCacheRepository:
             )
             rows = (await session.execute(stmt)).scalars().all()
         caches = [row_to_image_cache(row) for row in rows]
-        return [cache for cache in await asyncio.gather(*(image_cache_fill_blob(c) for c in caches)) if cache]
+        return [cache for cache in await asyncio.gather(*(self._fill_blob(c) for c in caches)) if cache]
 
     async def insert(self, cache) -> None:
         """并发下相同 cq_code 的第二次 insert 等价为 no-op。"""
@@ -158,8 +180,8 @@ class PgImageCacheRepository:
         # 迁移期：blob 尚未文件化时沿用旧 bytea 列
         if not blob and cache.blob_data:
             values["blob_data"] = cache.blob_data
-        async with _repo.get_session() as session:
-            stmt = pg_insert(ImageCacheRow).values(values)
+        async with self.session() as session:
+            stmt = self._insert(values)
             await session.execute(stmt.on_conflict_do_nothing(index_elements=["cq_code"]))
             await session.commit()
 
@@ -176,8 +198,8 @@ class PgImageCacheRepository:
         }
         if not blob and cache.blob_data:
             values["blob_data"] = cache.blob_data
-        async with _repo.get_session() as session:
-            stmt = pg_insert(ImageCacheRow).values(values)
+        async with self.session() as session:
+            stmt = self._insert(values)
             set_ = {
                 "ref_times": stmt.excluded.ref_times,
                 "date": stmt.excluded.date,
@@ -192,7 +214,7 @@ class PgImageCacheRepository:
             await session.commit()
 
     async def touch(self, cq_code: str, *, date: int) -> None:
-        async with _repo.get_session() as session:
+        async with self.session() as session:
             await session.execute(
                 update(ImageCacheRow)
                 .where(ImageCacheRow.cq_code == cq_code)
@@ -202,7 +224,7 @@ class PgImageCacheRepository:
 
     async def delete_old(self, before_date: int) -> None:
         while True:
-            async with _repo.get_session(read_only=True) as session:
+            async with self.session(read_only=True) as session:
                 rows = (
                     await session.execute(
                         select(ImageCacheRow.id, ImageCacheRow.content_hash)
@@ -213,16 +235,16 @@ class PgImageCacheRepository:
             if not rows:
                 break
             ids = [int(row[0]) for row in rows]
-            async with _repo.get_session() as session:
+            async with self.session() as session:
                 await session.execute(delete(ImageCacheRow).where(ImageCacheRow.id.in_(ids)))
                 await session.commit()
-            await image_cache_cleanup_blobs([str(row[1]) for row in rows])
+            await image_cache_cleanup_blobs([str(row[1]) for row in rows], session_factory=self.session)
             if len(rows) < 1000:
                 break
 
     async def delete_low_ref(self, ref_threshold: int) -> None:
         while True:
-            async with _repo.get_session(read_only=True) as session:
+            async with self.session(read_only=True) as session:
                 rows = (
                     await session.execute(
                         select(ImageCacheRow.id, ImageCacheRow.content_hash)
@@ -233,10 +255,10 @@ class PgImageCacheRepository:
             if not rows:
                 break
             ids = [int(row[0]) for row in rows]
-            async with _repo.get_session() as session:
+            async with self.session() as session:
                 await session.execute(delete(ImageCacheRow).where(ImageCacheRow.id.in_(ids)))
                 await session.commit()
-            await image_cache_cleanup_blobs([str(row[1]) for row in rows])
+            await image_cache_cleanup_blobs([str(row[1]) for row in rows], session_factory=self.session)
             if len(rows) < 1000:
                 break
 
@@ -247,19 +269,24 @@ class PgImageCacheRepository:
         max_blob_bytes = max(0, int(policy.max_blob_bytes))
         deleted_rows = 0
         deleted_blob_bytes = 0
+        blob_data_size = (
+            func.length(ImageCacheRow.blob_data)
+            if self._dialect_name == "sqlite"
+            else func.pg_column_size(ImageCacheRow.blob_data)
+        )
         blob_size_expr = func.coalesce(
             ImageCacheRow.blob_size,
-            func.pg_column_size(ImageCacheRow.blob_data),
+            blob_data_size,
             0,
         )
 
         async def total_blob_bytes() -> int:
-            async with _repo.get_session(read_only=True) as session:
+            async with self.session(read_only=True) as session:
                 stmt = select(func.coalesce(func.sum(blob_size_expr), 0))
                 return int((await session.execute(stmt)).scalar_one())
 
         async def delete_batch(where_clause, *, size_limit: int | None = None) -> tuple[int, int]:
-            async with _repo.get_session(read_only=True) as session:
+            async with self.session(read_only=True) as session:
                 stmt = (
                     select(ImageCacheRow.id, ImageCacheRow.content_hash, blob_size_expr)
                     .where(where_clause)
@@ -284,10 +311,10 @@ class PgImageCacheRepository:
                     return 0, 0
                 ids = [int(row[0]) for row in rows]
                 hashes = [str(row[1]) for row in rows]
-            async with _repo.get_session() as session:
+            async with self.session() as session:
                 await session.execute(delete(ImageCacheRow).where(ImageCacheRow.id.in_(ids)))
                 await session.commit()
-            await image_cache_cleanup_blobs(hashes)
+            await image_cache_cleanup_blobs(hashes, session_factory=self.session)
             return len(rows), sum(int(row[2]) for row in rows)
 
         expired = or_(
@@ -318,3 +345,7 @@ class PgImageCacheRepository:
             deleted_blob_bytes=deleted_blob_bytes,
             remaining_blob_bytes=remaining_blob_bytes,
         )
+
+
+class PgImageCacheRepository(SqlAlchemyImageCacheRepository):
+    """PostgreSQL image cache repository."""

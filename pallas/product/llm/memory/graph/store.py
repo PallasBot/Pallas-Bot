@@ -13,11 +13,11 @@ from pallas.core.foundation.db.repository_pg import (
     LlmMemoryEdgeRow,
     LlmMemoryEntityRow,
     LlmMemoryHierStatusRow,
-    get_session,
 )
-from pallas.core.foundation.db.runtime import is_mongodb_backend, is_postgresql_backend
+from pallas.core.foundation.db.runtime import require_supported_db_backend
 from pallas.product.llm.memory.graph.scope import make_scope_key, resolve_scope
 from pallas.product.llm.session_backend import llm_product_storage_ready
+from pallas.product.llm.sql_session import get_llm_sql_session as get_session
 from pallas.product.persona.prompt_guard import sanitize_prompt_literal
 
 
@@ -26,11 +26,15 @@ def is_memory_graph_store_available() -> bool:
 
 
 def _use_mongodb_backend() -> bool:
-    return is_mongodb_backend()
+    return require_supported_db_backend() == "mongodb"
+
+
+def _use_sqlalchemy_backend() -> bool:
+    return require_supported_db_backend() in {"postgresql", "sqlite"}
 
 
 def _use_postgresql_backend() -> bool:
-    return is_postgresql_backend()
+    return require_supported_db_backend() == "postgresql"
 
 
 def _tags_to_json(tags: list[str] | None) -> str:
@@ -188,7 +192,7 @@ async def upsert_entity(
             user_id=user_id,
             source=source,
         )
-    if not _use_postgresql_backend():
+    if not _use_sqlalchemy_backend():
         return None
     now = int(time.time())
     safe_summary = sanitize_prompt_literal(summary, max_len=500) or ""
@@ -263,7 +267,7 @@ async def list_entities(
             include_deleted=include_deleted,
             only_deleted=only_deleted,
         )
-    if not _use_postgresql_backend():
+    if not _use_sqlalchemy_backend():
         return []
     max_limit = max(1, min(int(limit), 200))
     async with get_session(read_only=True) as session:
@@ -304,7 +308,7 @@ async def get_entity(entity_id: int, *, bot_id: int | None = None) -> dict[str, 
         from pallas.product.llm.memory.graph.store_mongo import get_entity_mongo
 
         return await get_entity_mongo(int(entity_id), bot_id=bot_id)
-    if not _use_postgresql_backend():
+    if not _use_sqlalchemy_backend():
         return None
     async with get_session(read_only=True) as session:
         row = (
@@ -325,7 +329,7 @@ async def delete_entity(entity_id: int, *, bot_id: int | None = None) -> bool:
         from pallas.product.llm.memory.graph.store_mongo import delete_entity_mongo
 
         return await delete_entity_mongo(int(entity_id), bot_id=bot_id)
-    if not _use_postgresql_backend():
+    if not _use_sqlalchemy_backend():
         return False
     async with get_session() as session:
         row = (
@@ -367,7 +371,7 @@ async def restore_entity(entity_id: int, *, bot_id: int | None = None) -> bool:
         from pallas.product.llm.memory.graph.store_mongo import restore_entity_mongo
 
         return await restore_entity_mongo(int(entity_id), bot_id=bot_id)
-    if not _use_postgresql_backend():
+    if not _use_sqlalchemy_backend():
         return False
     async with get_session() as session:
         row = (
@@ -394,7 +398,7 @@ async def purge_entity(entity_id: int, *, bot_id: int | None = None) -> bool:
         from pallas.product.llm.memory.graph.store_mongo import purge_entity_mongo
 
         return await purge_entity_mongo(int(entity_id), bot_id=bot_id)
-    if not _use_postgresql_backend():
+    if not _use_sqlalchemy_backend():
         return False
     async with get_session() as session:
         row = (
@@ -458,7 +462,7 @@ async def upsert_edge(
             episode_ids=episode_ids,
             source=source,
         )
-    if not _use_postgresql_backend():
+    if not _use_sqlalchemy_backend():
         return None
     now = int(time.time())
     safe_rel = sanitize_prompt_literal(relation_type, max_len=32) or "related_to"
@@ -526,7 +530,7 @@ async def list_edges(
         return await list_edges_mongo(
             scope_key=sk, bot_id=bid, group_id=gid, include_invalid=include_invalid, limit=limit
         )
-    if not _use_postgresql_backend():
+    if not _use_sqlalchemy_backend():
         return []
     max_limit = max(1, min(int(limit), 500))
     async with get_session(read_only=True) as session:
@@ -552,7 +556,7 @@ async def soft_delete_edge(edge_id: int, *, bot_id: int | None = None) -> bool:
         from pallas.product.llm.memory.graph.store_mongo import soft_delete_edge_mongo
 
         return await soft_delete_edge_mongo(int(edge_id), bot_id=bot_id)
-    if not _use_postgresql_backend():
+    if not _use_sqlalchemy_backend():
         return False
     async with get_session() as session:
         row = (
@@ -577,7 +581,7 @@ async def restore_edge(edge_id: int, *, bot_id: int | None = None) -> bool:
         from pallas.product.llm.memory.graph.store_mongo import restore_edge_mongo
 
         return await restore_edge_mongo(int(edge_id), bot_id=bot_id)
-    if not _use_postgresql_backend():
+    if not _use_sqlalchemy_backend():
         return False
     async with get_session() as session:
         row = (
@@ -631,7 +635,7 @@ async def upsert_category(
             member_entity_ids=member_entity_ids,
             source=source,
         )
-    if not _use_postgresql_backend():
+    if not _use_sqlalchemy_backend():
         return None
     now = int(time.time())
     safe_summary = sanitize_prompt_literal(summary, max_len=500) or ""
@@ -709,7 +713,7 @@ async def list_categories(
             include_deleted=include_deleted,
             only_deleted=only_deleted,
         )
-    if not _use_postgresql_backend():
+    if not _use_sqlalchemy_backend():
         return []
     max_limit = max(1, min(int(limit), 500))
     async with get_session(read_only=True) as session:
@@ -752,7 +756,7 @@ async def soft_delete_category(category_id: int, *, bot_id: int | None = None) -
         from pallas.product.llm.memory.graph.store_mongo import soft_delete_category_mongo
 
         return await soft_delete_category_mongo(int(category_id), bot_id=bot_id)
-    if not _use_postgresql_backend():
+    if not _use_sqlalchemy_backend():
         return False
     async with get_session() as session:
         row = (
@@ -778,7 +782,7 @@ async def restore_category(category_id: int, *, bot_id: int | None = None) -> bo
         from pallas.product.llm.memory.graph.store_mongo import restore_category_mongo
 
         return await restore_category_mongo(int(category_id), bot_id=bot_id)
-    if not _use_postgresql_backend():
+    if not _use_sqlalchemy_backend():
         return False
     async with get_session() as session:
         row = (
@@ -804,7 +808,7 @@ async def purge_category(category_id: int, *, bot_id: int | None = None) -> bool
         from pallas.product.llm.memory.graph.store_mongo import purge_category_mongo
 
         return await purge_category_mongo(int(category_id), bot_id=bot_id)
-    if not _use_postgresql_backend():
+    if not _use_sqlalchemy_backend():
         return False
     async with get_session() as session:
         row = (
@@ -833,7 +837,7 @@ async def get_hier_status(
         from pallas.product.llm.memory.graph.store_mongo import get_hier_status_mongo
 
         return await get_hier_status_mongo(scope_key=sk, bot_id=bid, group_id=gid)
-    if not _use_postgresql_backend():
+    if not _use_sqlalchemy_backend():
         return None
     async with get_session(read_only=True) as session:
         row = (
@@ -872,7 +876,7 @@ async def set_hier_status(
             entity_count_at_rebuild=entity_count_at_rebuild,
             group_summary=safe_summary,
         )
-    if not _use_postgresql_backend():
+    if not _use_sqlalchemy_backend():
         return None
     async with get_session() as session:
         row = (
@@ -941,7 +945,7 @@ async def clear_scope_graph(
         from pallas.product.llm.memory.graph.store_mongo import clear_scope_graph_mongo
 
         return await clear_scope_graph_mongo(scope_key=sk, bot_id=bid, group_id=gid, hard=hard)
-    if not _use_postgresql_backend():
+    if not _use_sqlalchemy_backend():
         return {"entities": 0, "edges": 0, "categories": 0}
 
     now = int(time.time())
@@ -1038,7 +1042,7 @@ async def list_scopes(*, bot_id: int | None = None, limit: int = 100) -> list[di
         entities = await list_entities(bot_id=int(bot_id), group_id=None, limit=200)
         # list_entities requires resolve with group - when group_id None it uses group 0.
         # Better list all entities for bot via raw query.
-        if _use_postgresql_backend():
+        if _use_sqlalchemy_backend():
             async with get_session(read_only=True) as session:
                 rows = (
                     (

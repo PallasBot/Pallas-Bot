@@ -90,38 +90,47 @@ def clear_session_backend_cache() -> None:
 
 
 def resolve_session_backend() -> LlmSessionMessageBackend:
-    from pallas.core.foundation.db.runtime import get_db_backend, is_mongodb_backend, is_postgresql_backend
+    from pallas.core.foundation.db.runtime import require_supported_db_backend
 
-    backend_name = get_db_backend()
+    backend_name = require_supported_db_backend()
     cached = _session_backend_cache.get(backend_name)
     if cached is not None:
         return cached
 
-    if is_postgresql_backend(backend_name):
+    if backend_name == "postgresql":
         from pallas.product.llm.session_store_pg import PgLlmSessionMessageBackend
 
         instance: LlmSessionMessageBackend = PgLlmSessionMessageBackend()
-    elif is_mongodb_backend(backend_name):
+    elif backend_name == "mongodb":
         from pallas.product.llm.session_store_mongo import MongoLlmSessionMessageBackend
 
         instance = MongoLlmSessionMessageBackend()
+    elif backend_name == "sqlite":
+        from pallas.product.llm.session_store_sqlite import SqliteLlmSessionMessageBackend
+
+        instance = SqliteLlmSessionMessageBackend()
     else:
-        raise RuntimeError("no llm session backend for current db_backend")
+        raise RuntimeError(f"no llm session backend for database backend: {backend_name}")
     _session_backend_cache[backend_name] = instance
     return instance
 
 
 def session_store_backend_ready() -> bool:
-    """当前 db_backend 的持久化存储是否已就绪（PG 或 Mongo）。"""
+    """当前已支持后端的持久化存储是否就绪。"""
     from pallas.core.foundation.db import runtime_storage_ready
     from pallas.core.foundation.db.repository_pg import is_pg_initialized
-    from pallas.core.foundation.db.runtime import is_mongodb_backend, is_postgresql_backend
+    from pallas.core.foundation.db.runtime import require_supported_db_backend
 
-    if is_postgresql_backend():
+    backend = require_supported_db_backend()
+    if backend == "postgresql":
         return is_pg_initialized()
-    if is_mongodb_backend():
+    if backend == "mongodb":
         return runtime_storage_ready("mongodb")
-    return False
+    if backend == "sqlite":
+        from pallas.core.foundation.db.sqlite_storage import is_sqlite_initialized
+
+        return is_sqlite_initialized()
+    raise RuntimeError(f"no llm storage readiness check for database backend: {backend}")
 
 
 # 记忆 / 关系便签等产品侧存储共用同一就绪判断。

@@ -1,6 +1,6 @@
 # Work Aux
 
-`work aux` 是与消息进程并列的后台消费者。它把可重试、会写数据库或产生派生数据的工作移出 ingress；普通单进程部署不需要 Redis，任务默认保存在当前 PostgreSQL 或 MongoDB 的 outbox。
+`work aux` 是与消息进程并列的后台消费者。它把可重试、会写数据库或产生派生数据的工作移出 ingress；普通单进程部署不需要 Redis，任务默认保存在当前 PostgreSQL、MongoDB 或显式启用的单机 SQLite outbox。
 
 ## 消息路径
 
@@ -9,7 +9,7 @@ flowchart LR
     QQ[Protocol / QQ] --> Ingress[消息进程]
     Ingress --> Claim[跨 Bot claim]
     Claim --> Window[本地近期消息窗口]
-    Window --> Outbox[(PostgreSQL / MongoDB outbox)]
+    Window --> Outbox[(PostgreSQL / MongoDB / single-host SQLite outbox)]
     Outbox --> Work[work aux]
     Work --> Corpus[上下文与消息持久化]
 ```
@@ -34,7 +34,7 @@ CLI 与容器通过 `python -m pallas.core.platform.work_jobs.entrypoint` 启动
 
 当前版本只领取本地已注册 handler 的 kind；无法识别不代表全局未知，因此无匹配 handler 的任务保持 pending。本地 handler 列表不是共享数据库的全局权威注册表，多个 aux 消费者或缺少插件包时，各实例可能认识不同 kind。旧版消费者没有本地 kind 过滤，仍可能领取并死信新 kind；新增 kind 的生产者必须等所有 work aux 都升级到能识别该 kind 后再启用。只有建立全局权威注册并经明确授权后，才可重新讨论自动清理。
 
-仅 PostgreSQL 后端的 `run_work_service` 显式启用 lane-local 轮询；通用 `run_work_consumer` 默认保留原循环，因此 MongoDB 与消息进程的 `bot_action.send` 消费不随之改变。PG work aux 按本地注册 kind 轮转，并以 worker 的 `batch_size` 为上限并发执行单任务探测：每次只按一个 kind 领取一个 job，因此慢 handler 不会阻止 lane 探测其他 kind，也不会突破该 worker 的 handler 并发额度。PostgreSQL 仍用原生 `SKIP LOCKED` 与单个原子领取事务，通用存储的多 kind 语义不变。空结果只增加该 kind 的独立退避；同 kind 并发探测按发起序号应用观察，较早的 handler 成功不能清除较新的空结果退避。领取错误进入独立 cooldown，不计作空结果；处理或完成错误只冷却失败 kind，其他可用槽继续探测，在途任务不因错误被取消。ACK 失败不会当作完成；行仍受原租约保护，正常到期前不会被重新领取。外部取消仍会向上传播。若该 lane 所有 kind 均未到期，只等待最近 due；空结果退避有上限，因此新任务与到期租约会被周期性探测。priority tier 仅约束 lane 内的探测顺序：较高 tier 有 due kind 时先探测，高层退避期间可继续处理其他已到期 kind。
+仅 PostgreSQL 后端的 `run_work_service` 显式启用 lane-local 轮询；SQLite 使用通用轮询循环，MongoDB 与消息进程的 `bot_action.send` 消费也不随 PG 优化改变。PG work aux 按本地注册 kind 轮转，并以 worker 的 `batch_size` 为上限并发执行单任务探测：每次只按一个 kind 领取一个 job，因此慢 handler 不会阻止 lane 探测其他 kind，也不会突破该 worker 的 handler 并发额度。PostgreSQL 仍用原生 `SKIP LOCKED` 与单个原子领取事务，通用存储的多 kind 语义不变。空结果只增加该 kind 的独立退避；同 kind 并发探测按发起序号应用观察，较早的 handler 成功不能清除较新的空结果退避。领取错误进入独立 cooldown，不计作空结果；处理或完成错误只冷却失败 kind，其他可用槽继续探测，在途任务不因错误被取消。ACK 失败不会当作完成；行仍受原租约保护，正常到期前不会被重新领取。外部取消仍会向上传播。若该 lane 所有 kind 均未到期，只等待最近 due；空结果退避有上限，因此新任务与到期租约会被周期性探测。priority tier 仅约束 lane 内的探测顺序：较高 tier 有 due kind 时先探测，高层退避期间可继续处理其他已到期 kind。
 
 `WorkJobWorker` 的 handler 表在构造时复制并只读；运行期间不动态增删 handler。变更 handler 集合需重建 worker，避免已领取任务在 handler 被删除后被误判为 unknown 并死信。
 

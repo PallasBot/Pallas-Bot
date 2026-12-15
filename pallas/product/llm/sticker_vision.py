@@ -24,6 +24,20 @@ _VISION_ENQUEUED_AT: deque[float] = deque()
 VISION_CANDIDATE_MAX_SIDE = 384
 
 
+def _storage_backend() -> str:
+    from pallas.core.foundation.db.runtime import (
+        get_db_backend,
+        is_postgresql_backend,
+        require_supported_db_backend,
+    )
+
+    backend = get_db_backend()
+    if backend == "sqlite":
+        return backend
+    require_supported_db_backend(backend)
+    return "postgresql" if is_postgresql_backend() else "mongodb"
+
+
 def allow_sticker_vision_enqueue(max_per_hour: int, *, now: float | None = None) -> bool:
     current = time.monotonic() if now is None else float(now)
     while _VISION_ENQUEUED_AT and current - _VISION_ENQUEUED_AT[0] >= 3600:
@@ -119,16 +133,35 @@ async def fetch_sticker_vision_stats(*, recent_limit: int = 8, aggregate_limit: 
     """读取当日 VLM 表情任务，work aux 与主进程共享同一 durable store。"""
     from datetime import datetime
 
-    from pallas.core.foundation.db.runtime import is_postgresql_backend
+    backend = _storage_backend()
 
     day_start = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
     records: list[dict[str, object]] = []
-    if is_postgresql_backend():
+    if backend == "postgresql":
         from sqlalchemy import select
 
         from pallas.core.foundation.db.repository_pg import BackgroundJobRow, get_session
 
         async with get_session(read_only=True) as session:
+            rows = (
+                await session.execute(
+                    select(BackgroundJobRow.id, BackgroundJobRow.created_at, BackgroundJobRow.payload)
+                    .where(BackgroundJobRow.kind == "sticker_vision.select", BackgroundJobRow.created_at >= day_start)
+                    .order_by(BackgroundJobRow.created_at.desc())
+                    .limit(max(1, int(aggregate_limit)))
+                )
+            ).all()
+        records = [
+            {"job_id": str(row.id), "created_at": float(row.created_at or 0), "payload": dict(row.payload or {})}
+            for row in rows
+        ]
+    elif backend == "sqlite":
+        from sqlalchemy import select
+
+        from pallas.core.foundation.db.repository_pg.schema import BackgroundJobRow
+        from pallas.core.foundation.db.sqlite_storage import get_sqlite_session
+
+        async with get_sqlite_session() as session:
             rows = (
                 await session.execute(
                     select(BackgroundJobRow.id, BackgroundJobRow.created_at, BackgroundJobRow.payload)
@@ -418,18 +451,27 @@ async def save_sticker_vision_result(
     observation: dict[str, object] | None = None,
 ) -> None:
     """将 work 结果和任务本身放在同一条持久化记录中，避免额外结果表。"""
-    from pallas.core.foundation.db.runtime import is_postgresql_backend
-
+    backend = _storage_backend()
     value = dict(payload)
     value["vision_result"] = {"selected_cq_code": selected_cq_code}
     if observation is not None:
         value["vision_observation"] = dict(observation)
-    if is_postgresql_backend():
+    if backend == "postgresql":
         from sqlalchemy import update
 
         from pallas.core.foundation.db.repository_pg import BackgroundJobRow, get_session
 
         async with get_session() as session:
+            await session.execute(update(BackgroundJobRow).where(BackgroundJobRow.id == job_id).values(payload=value))
+            await session.commit()
+        return
+    if backend == "sqlite":
+        from sqlalchemy import update
+
+        from pallas.core.foundation.db.repository_pg.schema import BackgroundJobRow
+        from pallas.core.foundation.db.sqlite_storage import get_sqlite_session
+
+        async with get_sqlite_session() as session:
             await session.execute(update(BackgroundJobRow).where(BackgroundJobRow.id == job_id).values(payload=value))
             await session.commit()
         return
@@ -450,9 +492,8 @@ async def save_sticker_vision_delivery(
     value = dict(payload)
     value["delivery"] = {**delivery, "state": state, "finished_at": time.time(), "error": error[:240] or None}
     is_terminal = state in {"sent", "failed"}
-    from pallas.core.foundation.db.runtime import is_postgresql_backend
-
-    if is_postgresql_backend():
+    backend = _storage_backend()
+    if backend == "postgresql":
         from sqlalchemy import delete, update
 
         from pallas.core.foundation.db.repository_pg import BackgroundJobRow, get_session
@@ -461,6 +502,21 @@ async def save_sticker_vision_delivery(
             await session.execute(update(BackgroundJobRow).where(BackgroundJobRow.id == job_id).values(payload=value))
             if is_terminal:
                 await session.execute(delete(BackgroundJobRow).where(BackgroundJobRow.id == job_id))
+            await session.commit()
+        return
+    if backend == "sqlite":
+        from sqlalchemy import delete, update
+
+        from pallas.core.foundation.db.repository_pg.schema import BackgroundJobRow
+        from pallas.core.foundation.db.sqlite_storage import get_sqlite_session
+
+        async with get_sqlite_session() as session:
+            if is_terminal:
+                await session.execute(delete(BackgroundJobRow).where(BackgroundJobRow.id == job_id))
+            else:
+                await session.execute(
+                    update(BackgroundJobRow).where(BackgroundJobRow.id == job_id).values(payload=value)
+                )
             await session.commit()
         return
     from pallas.core.foundation.db.modules import BackgroundJob
@@ -473,9 +529,8 @@ async def save_sticker_vision_delivery(
 
 async def read_sticker_vision_result(job_id: str) -> tuple[bool, str | None]:
     """返回 ``(ready, selected_cq_code)``；未完成与失败回退均由调用方处理。"""
-    from pallas.core.foundation.db.runtime import is_postgresql_backend
-
-    if is_postgresql_backend():
+    backend = _storage_backend()
+    if backend == "postgresql":
         from sqlalchemy import select
 
         from pallas.core.foundation.db.repository_pg import BackgroundJobRow, get_session
@@ -483,6 +538,17 @@ async def read_sticker_vision_result(job_id: str) -> tuple[bool, str | None]:
         async with get_session(read_only=True) as session:
             statement = select(BackgroundJobRow.payload).where(BackgroundJobRow.id == job_id)
             row = (await session.execute(statement)).scalar_one_or_none()
+        payload = dict(row or {})
+    elif backend == "sqlite":
+        from sqlalchemy import select
+
+        from pallas.core.foundation.db.repository_pg.schema import BackgroundJobRow
+        from pallas.core.foundation.db.sqlite_storage import get_sqlite_session
+
+        async with get_sqlite_session() as session:
+            row = (
+                await session.execute(select(BackgroundJobRow.payload).where(BackgroundJobRow.id == job_id))
+            ).scalar_one_or_none()
         payload = dict(row or {})
     else:
         from pallas.core.foundation.db.modules import BackgroundJob
@@ -500,16 +566,16 @@ async def claim_sticker_vision_delivery(bot_ids: set[int]) -> dict[str, object] 
     """原子领取一条已完成的选图派发记录，避免多主进程重复发送。"""
     if not bot_ids:
         return None
-    from pallas.core.foundation.db.runtime import is_postgresql_backend
     from pallas.core.platform.observability import SlowPathTimer, slow_path_threshold_ms
 
+    backend = _storage_backend()
     timer = SlowPathTimer(
         "sticker_vision.claim_delivery",
         threshold_ms=slow_path_threshold_ms("PALLAS_SLOW_STICKER_CLAIM_MS", 300.0),
         log_level="debug",
     )
 
-    if is_postgresql_backend():
+    if backend == "postgresql":
         from sqlalchemy import String, cast, func, literal, select, type_coerce, update
         from sqlalchemy.dialects import postgresql
 
@@ -561,6 +627,9 @@ async def claim_sticker_vision_delivery(bot_ids: set[int]) -> dict[str, object] 
             timer.finish(bot_ids=len(bot_ids), rows=0)
             return None
 
+    if backend == "sqlite":
+        return await _claim_sticker_vision_delivery_sqlite(bot_ids, timer)
+
     from pallas.core.foundation.db.modules import BackgroundJob
 
     collection = BackgroundJob.get_pymongo_collection()
@@ -576,6 +645,52 @@ async def claim_sticker_vision_delivery(bot_ids: set[int]) -> dict[str, object] 
     )
     timer.finish(bot_ids=len(bot_ids), rows=int(row is not None))
     return dict(row.get("payload") or {}) if row else None
+
+
+async def _claim_sticker_vision_delivery_sqlite(bot_ids: set[int], timer) -> dict[str, object] | None:
+    from sqlalchemy import String, cast, func, select, update
+
+    from pallas.core.foundation.db.repository_pg.schema import BackgroundJobRow
+    from pallas.core.foundation.db.sqlite_storage import get_sqlite_session
+
+    target = (
+        select(BackgroundJobRow.id)
+        .where(
+            BackgroundJobRow.kind == "sticker_vision.select",
+            BackgroundJobRow.status == "done",
+            BackgroundJobRow.payload["delivery"]["state"].as_string() == "pending",
+            cast(BackgroundJobRow.payload["delivery"]["bot_id"].as_string(), String).in_([
+                str(bot_id) for bot_id in bot_ids
+            ]),
+        )
+        .order_by(BackgroundJobRow.finished_at)
+        .limit(1)
+    )
+    claim_value = func.json_set(
+        BackgroundJobRow.payload,
+        "$.delivery.state",
+        "sending",
+        "$.delivery.claimed_at",
+        time.time(),
+    )
+    async with get_sqlite_session() as session:
+        claimed = (
+            await session.execute(
+                update(BackgroundJobRow)
+                .where(BackgroundJobRow.id.in_(target))
+                .values(payload=claim_value)
+                .returning(BackgroundJobRow.payload)
+            )
+        ).scalar_one_or_none()
+        await session.commit()
+    timer.mark("query")
+    payload = dict(claimed or {})
+    delivery = payload.get("delivery")
+    if isinstance(delivery, dict) and delivery.get("state") == "sending":
+        timer.finish(bot_ids=len(bot_ids), rows=1)
+        return payload
+    timer.finish(bot_ids=len(bot_ids), rows=0)
+    return None
 
 
 async def dispatch_sticker_vision_delivery_once() -> bool:

@@ -445,3 +445,18 @@ async def test_apply_group_banned_change_updates_fast_path(monkeypatch):
 
     await apply_group_banned_change(gid, False)
     assert snapshot.is_group_banned_fast(gid) is False
+
+
+@pytest.mark.asyncio
+async def test_blacklist_gate_rejects_unknown_backend_instead_of_fail_open(monkeypatch) -> None:
+    from packages.blacklist import ban_gate
+
+    monkeypatch.setattr("pallas.core.foundation.db.runtime.get_db_backend", lambda: "mysql")
+
+    for query, args in (
+        (ban_gate.query_user_ban_status_for_gate, (10001,)),
+        (ban_gate.query_group_blocked_for_gate, (20001, 10001)),
+        (ban_gate.query_group_ban_status_for_gate, (20001,)),
+    ):
+        with pytest.raises(RuntimeError, match="unsupported database backend"):
+            await query(*args)

@@ -55,7 +55,7 @@ db = "PallasBot"
 | --- | --- | --- |
 | `superusers` | 超管 QQ 列表 | 至少一名可信管理员 |
 | `host` / `port` | HTTP 监听 | 反代后仍常为 `0.0.0.0` + 应用端口 |
-| `db_backend` | `postgresql`（V4 默认）或 `mongodb`（3.x 升级） | 与已安装数据库一致 |
+| `db_backend` | `postgresql`（V4 默认）、`mongodb`（3.x 升级）或显式单机 `sqlite` | 与部署方式一致；SQLite 限制见下 |
 | `access_token` | HTTP API 鉴权 | 公网或不可信网络建议设置 |
 
 ### PostgreSQL（V4 默认）
@@ -90,6 +90,33 @@ db = "PallasBot"
 ```
 
 Docker Compose 升级栈中 Bot 容器内 host 为 **`mongodb`**（compose 注入），见 [Docker 部署](/maintainer/deploy/docker)。
+
+### SQLite（显式单机选项）
+
+仅用于单机部署。在 `config/pallas.toml` 的 `[bootstrap]` 中将 `db_backend` 设为 `sqlite`，或在 WebUI 数据库后端配置中选择 SQLite，然后重启 Bot：
+
+```toml
+[bootstrap]
+db_backend = "sqlite"
+```
+
+若部署通过环境变量设置启动项，对应变量为 `DB_BACKEND=sqlite`。
+
+Bot 与同机的 work 进程共用仓库根目录下的 `data/pallas.sqlite3`。SQLite 是独立的新库，不会导入或迁移已有 PostgreSQL 数据；WebUI 切换需重启 Bot 生效，不支持热切换或控制台在线恢复。图片缓存、消息历史、复读上下文、LLM 对话/记忆、后台任务等生命周期清理与周期语料清理均支持 SQLite。
+
+使用当前配置备份到默认 `backups/` 目录：
+
+```bash
+uv run python tools/scripts/backup_database.py
+```
+
+离线恢复时，先停止 Bot 和 work 进程，并将 `data/pallas.sqlite3` 及其 `-wal`、`-shm` 伴随文件一起移到安全位置，使目标文件和 sidecar 均不存在。然后把 `<备份目录>` 替换为完整的 `backups/sqlite_<时间戳>` 目录执行：
+
+```bash
+uv run python -c 'from pallas.core.foundation.config.repo_settings import apply_repo_settings_to_environ; apply_repo_settings_to_environ(); from pallas.core.foundation.db.backup import run_database_restore; print(run_database_restore("<备份目录>").message)'
+```
+
+恢复只允许停机操作并发布到空目标，不会覆盖已有数据库。SQLite schema 不兼容时启动会拒绝，不会自动迁移；遇到“没有迁移”错误时不要手改 `user_version`，保留数据库与备份并使用兼容版本，等待对应迁移说明。Windows 尚未实机验证；恢复需要目标文件系统支持硬链接，不支持时会失败且不改目标。
 
 启动无 `connection refused` / 认证失败、日志完成 `init_db`、控制台无持久 5xx 时，数据库配置可用。
 

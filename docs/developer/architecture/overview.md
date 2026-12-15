@@ -52,9 +52,11 @@ Pallas-Bot 的可执行边界是：主仓承载运行时与产品语义；WebUI�
 | `local/plugins/` | 站点私有插件（不入库） |
 | `data/` | 运行时数据（不入库） |
 
-## 数据库逻辑备份
+## 数据库备份
 
-`pallas/core/foundation/db/backup.py` 与 `backup_jobs.py` 负责 CLI/WebUI 共用的 MongoDB、PostgreSQL 逻辑备份。任务先写入备份父目录内的隐藏暂存目录，通过产物检查与 SHA-256 清单后再原子发布；旧备份仍按可识别产物兼容读取。下载 ZIP 使用父目录内独立临时目录并在响应结束或中断时清理。PostgreSQL custom/directory 的 `archive_read_check`（不带 `-d` 的 `pg_restore --file` 输出到 `os.devnull`）仅为离线归档读取/解压 smoke check，不保证可复原。
+`pallas/core/foundation/db/backup.py` 与 `backup_jobs.py` 提供 MongoDB、PostgreSQL 逻辑备份和 SQLite 文件快照。任务先写入备份父目录内的隐藏暂存目录，通过产物检查与 SHA-256 清单后再原子发布；旧备份仍按可识别产物兼容读取。SQLite 可在线生成 WAL 一致快照，但恢复必须停机并发布到空目标；控制台在线恢复不支持 SQLite。下载 ZIP 使用父目录内独立临时目录并在响应结束或中断时清理。PostgreSQL custom/directory 的 `archive_read_check`（不带 `-d` 的 `pg_restore --file` 输出到 `os.devnull`）仅为离线归档读取/解压 smoke check，不保证可复原。
+
+SQLite 可通过 `DB_BACKEND=sqlite` 启用为单机后端，Bot 与 work 进程各持有独立生命周期锁并共用同一文件；WebUI 可保存切换（重启后生效），不支持热切换。数据库生命周期清理（图片缓存、消息历史等）与周期语料清理支持 SQLite。备份使用 `sqlite3.Connection.backup` 生成含 WAL 已提交事务的一致快照；恢复仅支持停机后离线执行、恢复到空目标，必须同时取得两把锁，并在同目录临时文件完成 schema 校验后以不覆盖的硬链接原子发布。目标文件系统不支持硬链接时恢复失败且不改目标；初始化身份标记前中断留下的未标记库仍须人工检查处置。
 
 ## LLM Agent
 

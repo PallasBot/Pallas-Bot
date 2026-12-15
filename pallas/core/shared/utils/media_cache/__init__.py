@@ -13,7 +13,7 @@ from nonebot.adapters.onebot.v11 import MessageSegment
 from pallas.core.foundation.db import ImageCache, make_image_cache_repository
 from pallas.core.foundation.db.blob_store import read_image_blob_at
 from pallas.core.foundation.db.repository import ImageCachePrunePolicy, ImageCachePruneResult
-from pallas.core.foundation.db.runtime import is_postgresql_backend
+from pallas.core.foundation.db.runtime import is_mongodb_backend, is_postgresql_backend
 from pallas.core.foundation.logging.throttle import log_rate_limited
 from pallas.core.platform.work_jobs.models import InvalidWorkJobPayloadError, WorkJob, normalize_work_job_batch
 from pallas.core.platform.work_jobs.runtime import build_work_job_store
@@ -163,7 +163,7 @@ async def handle_image_cache_capture(payload: dict[str, object]) -> None:
             "ref_times": 1,
             "date": int(str(datetime.now().date()).replace("-", "")),
         }
-        cache = ImageCache.model_construct(**values) if is_postgresql_backend() else ImageCache(**values)
+        cache = ImageCache(**values) if is_mongodb_backend() else ImageCache.model_construct(**values)
         await image_cache_repo.insert(cache)
         return
     # 已有缓存：只累加 ref_times + 刷鲜日期，不重写大字段，也不再补下载

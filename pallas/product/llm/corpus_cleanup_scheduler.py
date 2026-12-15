@@ -21,9 +21,9 @@ _LIFECYCLE_BOUND = False
 def should_run_corpus_cleanup_scheduler() -> bool:
     if not corpus_cleanup_scheduled_enabled():
         return False
-    from pallas.core.foundation.db import is_mongodb_backend, is_postgresql_backend
+    from pallas.core.foundation.db import get_db_backend
 
-    return is_postgresql_backend() or is_mongodb_backend()
+    return get_db_backend() in {"postgresql", "mongodb", "sqlite"}
 
 
 async def run_corpus_cleanup_round() -> None:

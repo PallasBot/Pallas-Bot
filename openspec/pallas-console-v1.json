@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Pallas-Bot 控制台 API",
-    "version": "v4.4.6-70-g405f2448-dirty",
+    "version": "v4.4.6-40-g3a927233-dirty",
     "description": "仅包含控制台 API 前缀下的接口。"
   },
   "paths": {
@@ -25032,7 +25032,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/_DbBackendBody"
+                "$ref": "#/components/schemas/_DbBackendProbeBody"
               }
             }
           }
@@ -37215,7 +37215,8 @@
             "type": "string",
             "enum": [
               "postgresql",
-              "mongodb"
+              "mongodb",
+              "sqlite"
             ],
             "title": "Backend"
           },
@@ -37338,6 +37339,50 @@
         "additionalProperties": false,
         "type": "object",
         "title": "_DbBackendPostgresBody"
+      },
+      "_DbBackendProbeBody": {
+        "properties": {
+          "backend": {
+            "type": "string",
+            "enum": [
+              "postgresql",
+              "mongodb",
+              "sqlite"
+            ],
+            "title": "Backend"
+          },
+          "postgres": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/_DbBackendPostgresBody"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "mongo": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/_DbBackendMongoBody"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "force": {
+            "type": "boolean",
+            "title": "Force",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "backend"
+        ],
+        "title": "_DbBackendProbeBody"
       },
       "_DbBackupBody": {
         "properties": {

@@ -320,14 +320,19 @@ async def run_work_service(
     priority_tiers: tuple[frozenset[str], ...] | None = None,
     handler_timeout_sec: float | None = None,
 ) -> None:
-    from pallas.core.foundation.db import init_db, is_postgresql_backend
+    from pallas.core.foundation.db import get_db_backend, init_db, is_postgresql_backend
     from pallas.core.platform.work_jobs import pg_notify
 
+    backend = get_db_backend()
     await init_db()
     lane_local_polling = is_postgresql_backend()
+    notify_completed = pg_notify.notify_delivery_ready
+    if backend == "sqlite":
+        notify_completed = None
+        logger.info("SQLite work jobs use polling because the runtime has no cross-process notification channel.")
     store = build_work_job_store(
         completion_retention={"sticker_vision.select": "done"},
-        notify_completed=pg_notify.notify_delivery_ready,
+        notify_completed=notify_completed,
     )
     concurrency = work_aux_concurrency()
     handler_timeout_sec = work_handler_timeout_sec(handler_timeout_sec)

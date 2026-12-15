@@ -20,7 +20,7 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
 
-def _parse_pg_message_ids(raw_ids: Sequence[str]) -> list[int] | None:
+def _parse_sql_message_ids(raw_ids: Sequence[str]) -> list[int] | None:
     ids: list[int] = []
     for raw in raw_ids:
         text = str(raw)
@@ -35,7 +35,12 @@ def _parse_pg_message_ids(raw_ids: Sequence[str]) -> list[int] | None:
     return ids
 
 
-class PgLlmSessionMessageBackend:
+class SqlAlchemyLlmSessionMessageBackend:
+    def _get_session(self, *, read_only: bool = False):
+        from pallas.product.llm.sql_session import get_llm_sql_session
+
+        return get_llm_sql_session(read_only=read_only)
+
     async def append_message(
         self,
         bot_id: int,
@@ -48,7 +53,7 @@ class PgLlmSessionMessageBackend:
         window: int,
     ) -> bool:
         now = int(time.time())
-        async with get_session() as session:
+        async with self._get_session() as session:
             session.add(
                 LlmChatMessageRow(
                     bot_id=int(bot_id),
@@ -109,7 +114,7 @@ class PgLlmSessionMessageBackend:
             cutoff = int(time.time()) - ttl_sec
             stmt = stmt.where(LlmChatMessageRow.created_at >= cutoff)
 
-        async with get_session(read_only=True) as session:
+        async with self._get_session(read_only=True) as session:
             rows = (await session.execute(stmt)).scalars().all()
 
         return [
@@ -146,7 +151,7 @@ class PgLlmSessionMessageBackend:
             cutoff = int(time.time()) - ttl_sec
             stmt = stmt.where(LlmChatMessageRow.created_at >= cutoff)
 
-        async with get_session(read_only=True) as session:
+        async with self._get_session(read_only=True) as session:
             rows = (await session.execute(stmt)).scalars().all()
         if len(rows) > max_items:
             return None
@@ -182,7 +187,7 @@ class PgLlmSessionMessageBackend:
             cutoff = int(time.time()) - ttl_sec
             stmt = stmt.where(LlmChatMessageRow.created_at >= cutoff)
 
-        async with get_session(read_only=True) as session:
+        async with self._get_session(read_only=True) as session:
             rows = (await session.execute(stmt)).scalars().all()
 
         return [
@@ -228,7 +233,7 @@ class PgLlmSessionMessageBackend:
         if user_id is not None:
             stmt = stmt.where(LlmChatMessageRow.user_id == int(user_id))
 
-        async with get_session(read_only=True) as session:
+        async with self._get_session(read_only=True) as session:
             rows = (await session.execute(stmt)).all()
 
             out: list[LlmHistorySessionSummary] = []
@@ -263,7 +268,7 @@ class PgLlmSessionMessageBackend:
         return out
 
     async def clear_group(self, bot_id: int, group_id: int) -> int:
-        async with get_session() as session:
+        async with self._get_session() as session:
             count = (
                 await session.execute(
                     select(func.count())
@@ -284,7 +289,7 @@ class PgLlmSessionMessageBackend:
         return int(count)
 
     async def clear_user(self, bot_id: int, group_id: int, user_id: int) -> int:
-        async with get_session() as session:
+        async with self._get_session() as session:
             count = (
                 await session.execute(
                     select(func.count())
@@ -320,7 +325,7 @@ class PgLlmSessionMessageBackend:
         if source_message_ids is not None:
             if summary_created_at is None:
                 return False
-            message_ids = _parse_pg_message_ids(source_message_ids)
+            message_ids = _parse_sql_message_ids(source_message_ids)
             if message_ids is None:
                 return False
             return await self._compact_user_with_summary_ids(
@@ -333,7 +338,7 @@ class PgLlmSessionMessageBackend:
             )
         keep = max(2, int(keep_messages))
         now = int(time.time())
-        async with get_session() as session:
+        async with self._get_session() as session:
             rows = (
                 (
                     await session.execute(
@@ -380,7 +385,7 @@ class PgLlmSessionMessageBackend:
         message_ids: list[int],
         summary_created_at: int,
     ) -> bool:
-        async with get_session() as session:
+        async with self._get_session() as session:
             try:
                 # 短事务：只按 scope + 来源 ID 删除，返回集合必须与预期全等。
                 result = await session.execute(
@@ -508,3 +513,8 @@ class PgLlmSessionMessageBackend:
         )
         if stale_ids:
             await session.execute(delete(LlmChatMessageRow).where(LlmChatMessageRow.id.in_(stale_ids)))
+
+
+class PgLlmSessionMessageBackend(SqlAlchemyLlmSessionMessageBackend):
+    def _get_session(self, *, read_only: bool = False):
+        return get_session(read_only=read_only)
