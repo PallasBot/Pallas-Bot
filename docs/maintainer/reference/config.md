@@ -103,10 +103,11 @@ uv run python tools/migrate_env_to_pallas.py
 | `LLM_TOOLS_ENABLED` | 允许调用工具 |
 | `LLM_TOOLS_SELECTIVE` | 按意图筛选工具 |
 | `KEENABLE_API_KEY` | 可选 Keenable 搜索服务 Bearer 密钥（请求 `https://api.keenable.ai/v1/search`） |
+| `DEEPSEEK_SEARCH_API_KEY` | 可选 DeepSeek 独立 Search API Bearer 密钥（固定请求 `https://api.deepseek.com/v1/tools/search`）；不读取模型用途的 `DEEPSEEK_API_KEY` |
 | `WEB_SEARCH_API_URL` | 可选兼容搜索服务 POST 地址（Tavily 为 `https://api.tavily.com/search`） |
 | `TAVILY_API_KEY` | 兼容搜索服务 Bearer 密钥（与 `WEB_SEARCH_API_URL` 配对） |
 
-搜索词会发送给配置的第三方服务，请避免包含个人或敏感内容。使用 Keenable 前请阅读其[数据隐私说明](https://docs.keenable.ai/data-privacy)；其它服务请查看对应服务商隐私政策。两种服务都配置时先用 Keenable，失败再用兼容接口。操作说明见 [联网搜索](/guide/ai#联网搜索)。
+搜索词会发送给配置的第三方服务，请避免包含个人或敏感内容。DeepSeek Search API query 限 1–128 个 Unicode 字符；更长时跳过 DeepSeek 并原样尝试后续后端，不会截断；没有后备时返回 `web_search_failed`。其 API 每 1,000 次成功且有结果的请求当前收费 5 元，空结果不计费；搜索专用密钥与模型用途的 `DEEPSEEK_API_KEY` 及 `TAVILY_API_KEY` 均独立。多个后端按 Keenable、DeepSeek、兼容接口的顺序尝试，空结果为成功响应，不会继续回退。使用 Keenable 前请阅读其[数据隐私说明](https://docs.keenable.ai/data-privacy)；其它服务请查看对应服务商隐私政策。操作说明见 [联网搜索](/guide/ai#联网搜索)。
 
 ## 相关阅读
 

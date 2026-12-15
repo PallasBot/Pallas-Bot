@@ -39,7 +39,7 @@ Pallas-Bot 的普通 LLM 聊天在 Bot 进程内完成。本文说明维护者�
 
 显式后台工具任务在受理时只返回任务编号与状态，不宣称完成；同一会话主体携带相同 `idempotency_key` 的重复受理复用已有任务，不重复调度。后台任务进入终态后结果不可被迟到或重复的失败/完成回调改写，也不再次生成事件；事件按原会话主体消费。媒体 AI callback 的非法状态在领取任务前拒绝，已领取或终态任务不会被重复回调再次投递。
 
-WebUI 可覆盖单工具的描述、hints 与可见性（**AI 配置 → 接话 → 工具**）。联网搜索工具 `web.search` 可配置 Keenable 或 `WEB_SEARCH_API_URL` + `TAVILY_API_KEY`（Tavily 或其它兼容接口）；两者都配置时 Keenable 优先，见 [AI 扩展 · 联网搜索](/guide/ai#联网搜索)。
+WebUI 可覆盖单工具的描述、hints 与可见性（**AI 配置 → 接话 → 工具**）。联网搜索工具 `web.search` 可配置 Keenable、DeepSeek 独立 Search API，或 `WEB_SEARCH_API_URL` + `TAVILY_API_KEY`（Tavily 或其它兼容接口）；多个后端按 Keenable、DeepSeek、兼容接口的顺序回退，见 [AI 扩展 · 联网搜索](/guide/ai#联网搜索)。
 
 新增工具优先复用注册表与能力标签，不要绕过工具循环直接在消息入口执行。
 

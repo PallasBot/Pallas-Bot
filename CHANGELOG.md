@@ -7,6 +7,7 @@
 - 官方社区索引的 schema v2 版本快照动态发现符合条件的 annotated tag（允许未签名），并静态核对对应 commit 的版本声明与 CHANGELOG；仅更新匹配仓库的商店展示版本，不改变安装 ref 或 Git 更新判定，也不验证已安装代码
 - 社区插件商店支持安装和更新 `src/` 布局的插件；作者工具接入 `pallas plugin community author`，可生成命令声明、自检并追加本地收录索引。
 - 控制台支持创建一次性本地提醒，到期后可查询，不主动发消息。任务按 Bot 和群筛选，取消时须同时提供 Bot、群和用户；旧版控制台需同步更新才能取消。
+- `web.search` 支持独立 DeepSeek Search API 后端，使用专用 `DEEPSEEK_SEARCH_API_KEY`；超长查询跳过该后端并保留原文回退。
 - `web.search` 支持可选 Keenable 后端；保留 `WEB_SEARCH_API_URL` + `TAVILY_API_KEY` 兼容配置，按配置顺序回退。
 
 ### Fixed

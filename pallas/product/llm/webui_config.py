@@ -522,6 +522,19 @@ class LlmWebuiConfig(BaseModel):
         ),
         json_schema_extra={"secret": True},
     )
+    deepseek_search_api_key: str = Field(
+        default="",
+        description=field_help(
+            "可选 DeepSeek 独立 Search API 密钥；留空则不会请求此后端",
+            "使用搜索专用密钥 DEEPSEEK_SEARCH_API_KEY；不会读取通用 DEEPSEEK_API_KEY",
+            (
+                "固定调用独立 Search API https://api.deepseek.com/v1/tools/search，不是模型服务端联网工具；"
+                "搜索词会发送至 DeepSeek，"
+                "成功且有结果时按每千次 5 元计费，空结果不计费。避免搜索个人或敏感信息"
+            ),
+        ),
+        json_schema_extra={"secret": True},
+    )
     web_search_api_url: str = Field(
         default="",
         description=field_help(
@@ -1314,6 +1327,7 @@ def get_llm_webui_config() -> LlmWebuiConfig:
         mcp_servers=list(cfg.mcp_servers or []),
         llm_mcp_http_allowlist=str(repo_env_raw_value("LLM_MCP_HTTP_ALLOWLIST") or "").strip(),
         keenable_api_key=str(repo_env_raw_value("KEENABLE_API_KEY") or "").strip(),
+        deepseek_search_api_key=str(repo_env_raw_value("DEEPSEEK_SEARCH_API_KEY") or "").strip(),
         web_search_api_url=str(repo_env_raw_value("WEB_SEARCH_API_URL") or "").strip(),
         tavily_api_key=str(repo_env_raw_value("TAVILY_API_KEY") or "").strip(),
         llm_chat_max_concurrency=cfg.llm_chat_max_concurrency,

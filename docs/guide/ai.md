@@ -99,11 +99,12 @@ WebUI 在同一页「功能开关」里：启用智能对话 / 启用遗留酒�
 
 群里「搜一下…」「帮我搜…」会走工具 `web.search`。在 **AI 配置 → 接话 → 策略 → 联网搜索** 配置；都留空时 Bot 会如实说搜不了。
 
-按需选择搜索服务：可配置 Keenable 密钥，或配置兼容搜索接口地址与密钥；都留空时不会发起搜索请求。
+按需配置搜索服务；多个服务同时配置时依次尝试 Keenable、DeepSeek Search API、兼容接口，某个服务请求失败才会继续回退。成功响应（包括空结果）会直接返回。
 
 | 字段 | 示例 |
 | --- | --- |
 | Keenable 搜索密钥（可选） | 在 Keenable 控制台复制 |
+| DeepSeek Search API 密钥（可选） | DeepSeek API Key；固定请求官方独立 Search API |
 
 也可使用 [Tavily](https://app.tavily.com) 或其它兼容接口（`POST` + JSON `{"query":"…"}` + `Authorization: Bearer …`），填写接口地址与密钥：
 
@@ -112,9 +113,9 @@ WebUI 在同一页「功能开关」里：启用智能对话 / 启用遗留酒�
 | 兼容搜索接口地址（可选） | `https://api.tavily.com/search` |
 | 兼容搜索接口密钥 | `tvly-…` |
 
-同时配置两种服务时先用 Keenable，失败后尝试兼容接口；只配置兼容接口时直接使用它。并确认同页 **允许调用工具** 已开。环境变量键为 `KEENABLE_API_KEY`、`WEB_SEARCH_API_URL`、`TAVILY_API_KEY`。
+DeepSeek 使用独立 Search API：`POST https://api.deepseek.com/v1/tools/search`，只发送搜索词，默认取 5 条且不抓取网页正文。官方要求 query 为 1–128 个 Unicode 字符；更长时会跳过 DeepSeek、原样尝试后续后端，不会截断搜索词；没有可用后备时返回 `web_search_failed`。当前官方价格为每 1,000 次成功且有结果的请求 5 元；空结果不计费。搜索专用密钥 `DEEPSEEK_SEARCH_API_KEY` 与模型用途的 `DEEPSEEK_API_KEY` 分开，后者不会启用搜索。不要把 DeepSeek 密钥填入 `TAVILY_API_KEY`。这与由 DeepSeek 模型服务端执行的[联网工具](https://api-docs.deepseek.com/zh-cn/guides/web_tools/)不同：服务端工具不另收搜索费，仅计模型 Token；当前 `web.search` 采用独立 Search API，不会自动启用模型服务端工具。详见 DeepSeek 的[搜索 API 文档](https://api-docs.deepseek.com/zh-cn/guides/search/)。
 
-搜索词会发送到已配置的第三方搜索服务，可能包含消息中的内容；不要搜索个人信息或其它敏感内容。使用 Keenable 前请查看其[数据隐私说明](https://docs.keenable.ai/data-privacy)；使用 Tavily 或其它服务时请查看对应服务商的隐私政策。
+并确认同页 **允许调用工具** 已开。环境变量键为 `KEENABLE_API_KEY`、`DEEPSEEK_SEARCH_API_KEY`、`WEB_SEARCH_API_URL`、`TAVILY_API_KEY`。搜索词会发送给对应服务，可能包含消息中的内容；不要搜索个人信息或其它敏感内容。使用 Keenable 前请查看其[数据隐私说明](https://docs.keenable.ai/data-privacy)；使用 DeepSeek、Tavily 或其它服务时请查看对应服务商的隐私政策。
 
 ### 工具：何时交给模型
 

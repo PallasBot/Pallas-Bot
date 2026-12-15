@@ -435,6 +435,7 @@ def test_llm_section_maps_memory_graph_and_affinity_fields() -> None:
         "llm_relationship_affinity_enabled": "LLM_RELATIONSHIP_AFFINITY_ENABLED",
         "llm_relationship_affinity_silence_max_penalty": "LLM_RELATIONSHIP_AFFINITY_SILENCE_MAX_PENALTY",
         "llm_runtime_snapshot_enabled": "LLM_RUNTIME_SNAPSHOT_ENABLED",
+        "deepseek_search_api_key": "DEEPSEEK_SEARCH_API_KEY",
     }
     for key, env_key in expected.items():
         assert section.field_to_env.get(key) == env_key
