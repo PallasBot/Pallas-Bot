@@ -85,6 +85,10 @@ async def sober_up(event: GroupMessageEvent, send: SendMessage) -> None:
     had_drunk = await config.drunkenness() > 0
     had_dream = await config.is_dreaming()
     if not had_drunk and not had_dream:
+        try:
+            await send("牛牛现在很清醒。")
+        except ActionFailed:
+            pass
         return
     if had_drunk:
         await config.fully_sober_up_now()

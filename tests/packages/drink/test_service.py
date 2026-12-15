@@ -133,7 +133,7 @@ async def test_drink_ignores_action_failed_but_still_schedules_sober_up(monkeypa
 @pytest.mark.parametrize(
     ("drunkenness", "dreaming", "expected_calls"),
     [
-        (0, False, []),
+        (0, False, ["send"]),
         (1, False, ["sober", "send"]),
         (0, True, ["stop", "worker", "wake"]),
         (1, True, ["sober", "stop", "worker", "send", "wake"]),
@@ -165,6 +165,16 @@ async def test_sober_up_preserves_state_and_reply_order(
     await service.sober_up(event(), send)
 
     assert order == expected_calls
+
+
+@pytest.mark.asyncio
+async def test_sober_up_when_sober_replies(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(service, "BotConfig", MagicMock(return_value=config(drunkenness=0, dreaming=False)))
+    send = AsyncMock()
+
+    await service.sober_up(event(), send)
+
+    send.assert_awaited_once_with("牛牛现在很清醒。")
 
 
 @pytest.mark.asyncio

@@ -105,7 +105,9 @@ __plugin_meta__ = PluginMetadata(
                 "trigger_condition": "牛牛轮盘 / 牛牛轮盘踢人 / 牛牛轮盘禁言",
                 "command_permission": "roulette.start",
                 "brief_des": "启动轮盘",
-                "detail_des": "可选踢人或禁言模式；轮到谁中弹，就按当前模式执行结果。",
+                "detail_des": (
+                    "牛牛是本群管理员或群主时才能开局；可选踢人或禁言模式，轮到谁中弹就按当前模式执行结果。"
+                ),
             },
             {
                 "func": "切换轮盘模式",
@@ -158,6 +160,7 @@ __plugin_meta__ = PluginMetadata(
                         "title": "如何开始轮盘",
                         "content": (
                             "发送「牛牛轮盘」启动默认禁言模式；也可用「牛牛轮盘踢人」或「牛牛轮盘禁言」指定模式。"
+                            "需要牛牛是本群管理员或群主才能开局。"
                         ),
                         "keywords": "轮盘,怎么玩,开始,踢人,禁言,牛牛轮盘",
                     },
