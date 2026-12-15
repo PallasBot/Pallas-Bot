@@ -77,6 +77,12 @@ jobs:
             -q
           uv run pytest tests/common/test_plugin_loader_unified.py -q
 
+      - name: Community release cache regressions
+        run: |
+          env -u PG_TEST_DSN uv run pytest \
+            tests/common/test_community_plugin_releases.py \
+            -q -p no:cacheprovider
+
       - name: Run configuration storage regression tests
         run: |
           env -u PG_TEST_DSN uv run pytest \

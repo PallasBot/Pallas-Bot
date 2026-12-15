@@ -149,7 +149,7 @@ def _read_cached_snapshot() -> tuple[dict[str, dict[str, str]], int] | None:
     path = _cache_path()
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return None
     if (
         not isinstance(raw, dict)
