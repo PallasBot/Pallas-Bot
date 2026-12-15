@@ -162,6 +162,13 @@ jobs:
             tests/product/llm/test_runtime_debug_failure_isolation.py \
             -q -p no:cacheprovider
 
+      - name: Cross-turn tool argument regressions
+        run: |
+          env -u PG_TEST_DSN uv run pytest \
+            tests/product/llm/test_tool_pending_arguments.py \
+            tests/product/llm/test_tool_chain_recovery.py \
+            -q -p no:cacheprovider
+
       - name: Run LLM turn budget and propagation regression tests
         run: |
           # 单轮共享预算与关键传播（vision / history 显式传共享对象）：独立进程，
