@@ -59,6 +59,11 @@ async def resolve_webui_release_for_runtime(
 
 install_pallas_http_request_context_middleware(app)
 
+if plugin_config.pallas_webui_enabled:
+    from starlette.middleware.gzip import GZipMiddleware
+
+    app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=6)
+
 if plugin_config.pallas_webui_enabled and plugin_config.pallas_webui_cors:
     _cors_origins = [str(o).strip() for o in (plugin_config.pallas_webui_allowed_origins or []) if str(o).strip()]
     if not _cors_origins:

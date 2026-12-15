@@ -338,7 +338,10 @@ async def _fetch_friend_list_for_self_id(
 
 async def _get_doubt_friends_for_self_id(self_id: int) -> list[dict[str, Any]]:
     try:
-        raw = await _onebot_v11_api_call(int(self_id), "get_doubt_friends_add_request", count=50)
+        raw = await asyncio.wait_for(
+            _onebot_v11_api_call(int(self_id), "get_doubt_friends_add_request", count=50),
+            timeout=3.0,
+        )
     except HTTPException as e:
         logger.debug(
             "[WebUI] get_doubt_friends_add_request is unavailable for bot [{}]: [{}]",
@@ -360,7 +363,10 @@ async def _get_doubt_friends_for_self_id(self_id: int) -> list[dict[str, Any]]:
 
 async def _stranger_nickname_for_self_id(self_id: int, user_id: int) -> str:
     try:
-        raw = await _onebot_v11_api_call(int(self_id), "get_stranger_info", user_id=int(user_id))
+        raw = await asyncio.wait_for(
+            _onebot_v11_api_call(int(self_id), "get_stranger_info", user_id=int(user_id)),
+            timeout=1.5,
+        )
     except Exception:  # noqa: BLE001
         return ""
     if not isinstance(raw, dict):
@@ -394,11 +400,15 @@ async def _enrich_friend_request_rows_nicknames_for_self_id(
             need.add(int(uid))
         except (TypeError, ValueError):
             pass
-    nick_map: dict[int, str] = {}
-    for uid in sorted(need):
-        nick = await _stranger_nickname_for_self_id(self_id, uid)
-        if nick:
-            nick_map[uid] = nick
+    sorted_need = sorted(need)
+    sem = asyncio.Semaphore(8)
+
+    async def _lookup(uid: int) -> str:
+        async with sem:
+            return await _stranger_nickname_for_self_id(self_id, uid)
+
+    nicks = await asyncio.gather(*(_lookup(uid) for uid in sorted_need))
+    nick_map = {uid: nick for uid, nick in zip(sorted_need, nicks, strict=True) if nick}
     for p in pending:
         try:
             uid = int(p["user_id"])
@@ -737,23 +747,38 @@ async def _collect_online_bot_profiles(
 
     from pallas.product.persona.self_identity import resolve_cached_login_nickname
 
-    out = {}
+    targets: list[tuple[str, object, str]] = []
     for key, bot in get_bots().items():
         self_id = str(getattr(bot, "self_id", "") or "").strip()
         if not self_id:
             continue
         if not _is_onebot_v11_bot(bot):
             continue
-        try:
-            raw = await bot.call_api("get_login_info")  # type: ignore[union-attr]
-        except Exception:  # noqa: BLE001
-            logger.debug("[WebUI] get_login_info failed for connection [{}] and bot [{}]", key, self_id)
+        targets.append((str(key), bot, self_id))
+
+    sem = asyncio.Semaphore(8)
+
+    async def _fetch_login_info(bot: object) -> object:
+        async with sem:
+            try:
+                return await asyncio.wait_for(
+                    bot.call_api("get_login_info"),  # type: ignore[union-attr]
+                    timeout=1.5,
+                )
+            except Exception as e:  # noqa: BLE001
+                return e
+
+    results = await asyncio.gather(*(_fetch_login_info(bot) for _key, bot, _sid in targets))
+    out = {}
+    for (key, bot, self_id), raw in zip(targets, results, strict=True):
+        if isinstance(raw, Exception):
+            logger.debug("[WebUI] get_login_info failed for connection [{}] and bot [{}]: [{}]", key, self_id, raw)
             nick = resolve_cached_login_nickname(int(self_id)) if self_id.isdigit() else ""
             if nick:
                 out[self_id] = {
                     "nickname": nick,
                     "user_id": int(self_id) if self_id.isdigit() else None,
-                    "connection_key": str(key),
+                    "connection_key": key,
                     "adapter": _bot_adapter_label(bot),
                 }
             continue
@@ -766,7 +791,7 @@ async def _collect_online_bot_profiles(
         out[self_id] = {
             "nickname": nickname,
             "user_id": int(user_id) if isinstance(user_id, int) else None,
-            "connection_key": str(key),
+            "connection_key": key,
             "adapter": _bot_adapter_label(bot),
         }
     _merge_protocol_snap_display_names(out)

@@ -123,6 +123,21 @@ def package_has_config_module(package: str, *, package_root: Path | None = None)
 def module_has_config_module(module_name: str) -> bool:
     if not module_name:
         return False
+    if module_name.startswith(("packages.", "local.")):
+        return _config_py_path_for_package_module(module_name) is not None
+    top_level = module_name.split(".", 1)[0]
+    try:
+        spec = importlib.util.find_spec(top_level)
+    except (ImportError, ModuleNotFoundError, ValueError):
+        spec = None
+    if spec is not None:
+        locations = getattr(spec, "submodule_search_locations", None)
+        if not locations:
+            return False
+        root = Path(next(iter(locations)))
+        tail = module_name.split(".")[1:]
+        candidate = root.joinpath(*tail, "config.py") if tail else root / "config.py"
+        return candidate.is_file()
     try:
         spec = importlib.util.find_spec(f"{module_name}.config")
     except (ImportError, ModuleNotFoundError, ValueError):

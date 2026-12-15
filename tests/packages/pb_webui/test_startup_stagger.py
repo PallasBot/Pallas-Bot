@@ -34,8 +34,8 @@ def test_batch_warm_keys_splits_local_and_external() -> None:
     assert local_keys == [
         "instances",
         "plugins",
-        "message-stats:all",
-        "plugin-run-stats:all:logsrc:all:tbl:0:view:full",
+        "message-stats:all:hist:0",
+        "plugin-run-stats:all:logsrc:all:tbl:0:view:full:hist:0",
         "bots",
         "system",
     ]

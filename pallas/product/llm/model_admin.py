@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any, Literal
 
 from nonebot import logger
@@ -1152,6 +1153,23 @@ async def probe_provider(
     }
 
 
+async def _load_overlaid_history_rows(
+    *,
+    start_day: str,
+    end_day: str,
+) -> tuple[list[dict[str, Any]], str, str]:
+    def load() -> tuple[list[dict[str, Any]], str, str]:
+        hist_rows, h_start, h_end = load_llm_daily_stats_range(start_day=start_day, end_day=end_day)
+        hist_rows = _overlay_ledger_on_history_rows(
+            hist_rows,
+            start_day=start_day,
+            end_day=end_day,
+        )
+        return hist_rows, h_start, h_end
+
+    return await asyncio.to_thread(load)
+
+
 async def fetch_llm_task_stats(
     *,
     cfg: LlmConfig | None = None,
@@ -1371,9 +1389,7 @@ async def fetch_llm_task_stats(
             pass
     if start_d > end_d:
         start_d, end_d = end_d, start_d
-    hist_rows, h_start, h_end = load_llm_daily_stats_range(start_day=start_d.isoformat(), end_day=end_d.isoformat())
-    hist_rows = _overlay_ledger_on_history_rows(
-        hist_rows,
+    hist_rows, h_start, h_end = await _load_overlaid_history_rows(
         start_day=start_d.isoformat(),
         end_day=end_d.isoformat(),
     )

@@ -212,6 +212,7 @@ async def _home_overview_payload() -> dict[str, Any]:
             loader=lambda: asyncio.to_thread(ext._system_dict),
             ttl_sec=0.8,
             stale_sec=8.0,
+            copy_on_read=False,
         )
 
     async def load_bots() -> list[dict[str, Any]]:
@@ -220,14 +221,19 @@ async def _home_overview_payload() -> dict[str, Any]:
             loader=lambda: asyncio.to_thread(ext._list_bots_dict),
             ttl_sec=0.9,
             stale_sec=15.0,
+            copy_on_read=False,
         )
 
     async def load_instances() -> dict[str, Any]:
         return await cached_read(
             key="instances",
             loader=ext._instances_payload,
-            ttl_sec=5.0,
-            stale_sec=30.0,
+            ttl_sec=15.0,
+            stale_sec=120.0,
+            swr=True,
+            swr_immediate=True,
+            persist_snapshot=True,
+            copy_on_read=False,
         )
 
     async def load_plugins() -> list[dict[str, Any]]:
@@ -236,19 +242,21 @@ async def _home_overview_payload() -> dict[str, Any]:
             loader=lambda: asyncio.to_thread(ext._list_plugins_dict),
             ttl_sec=1.6,
             stale_sec=25.0,
+            copy_on_read=False,
         )
 
     async def load_message_stats() -> dict[str, Any]:
         return await cached_read(
-            key="message-stats:all",
+            key="message-stats:all:hist:0",
             loader=lambda: ext._message_stats_overview(self_id=None, include_history=False),
             ttl_sec=2.0,
             stale_sec=10.0,
+            copy_on_read=False,
         )
 
     async def load_plugin_run_stats() -> dict[str, Any]:
         return await cached_read(
-            key="plugin-run-stats:all:logsrc:all:tbl:0:view:full",
+            key="plugin-run-stats:all:logsrc:all:tbl:0:view:full:hist:0",
             loader=lambda: asyncio.to_thread(
                 ext._plugin_run_stats_overview,
                 self_id=None,
@@ -259,6 +267,7 @@ async def _home_overview_payload() -> dict[str, Any]:
             ),
             ttl_sec=2.0,
             stale_sec=10.0,
+            copy_on_read=False,
         )
 
     async def load_community_stats() -> dict[str, Any]:
@@ -270,7 +279,9 @@ async def _home_overview_payload() -> dict[str, Any]:
             ttl_sec=30.0,
             stale_sec=120.0,
             swr=True,
+            swr_immediate=True,
             persist_snapshot=True,
+            copy_on_read=False,
         )
 
     (
@@ -504,7 +515,13 @@ def register_system_home_router(
         async def _load() -> dict[str, Any]:
             return _system_dict()
 
-        data = await cached_read(key="system", loader=_load, ttl_sec=0.8, stale_sec=8.0)
+        data = await cached_read(
+            key="system",
+            loader=_load,
+            ttl_sec=0.8,
+            stale_sec=8.0,
+            copy_on_read=False,
+        )
         return JSONResponse({"ok": True, "data": data})
 
     @router.get(f"{x}/home/overview", include_in_schema=True)
@@ -512,7 +529,13 @@ def register_system_home_router(
         async def _load() -> dict[str, Any]:
             return await _home_overview_payload()
 
-        data = await cached_read(key="home-overview", loader=_load, ttl_sec=0.6, stale_sec=6.0)
+        data = await cached_read(
+            key="home-overview",
+            loader=_load,
+            ttl_sec=0.6,
+            stale_sec=6.0,
+            copy_on_read=False,
+        )
         return JSONResponse({"ok": True, "data": data})
 
     @router.post(f"{x}/system/restart", include_in_schema=True)

@@ -302,10 +302,12 @@ def register_instances_configs_router(
             payload = await cached_read(
                 key="instances",
                 loader=_instances_payload,
-                ttl_sec=5.0,
-                stale_sec=30.0,
+                ttl_sec=15.0,
+                stale_sec=120.0,
                 swr=True,
+                swr_immediate=True,
                 persist_snapshot=True,
+                copy_on_read=False,
             )
         except Exception as e:  # noqa: BLE001
             logger.exception("[WebUI] 加载实例视图失败")

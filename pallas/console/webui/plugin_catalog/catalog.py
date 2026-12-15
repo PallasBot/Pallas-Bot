@@ -2,12 +2,28 @@
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 from typing import Any
 
 from pallas.console.webui import plugin_catalog as _repo
 from pallas.core.platform.bot_runtime.plugin_matrix import extra_package_for_plugin
 from pallas.core.platform.plugin_runtime.plugin_identity import canonical_plugin_id
+
+_PACKAGES_DISTRIBUTIONS_TTL_SEC = 60.0
+_PACKAGES_DISTRIBUTIONS_CACHE: tuple[object, float, dict[str, list[str]]] | None = None
+
+
+def _packages_distributions_cached() -> dict[str, list[str]]:
+    global _PACKAGES_DISTRIBUTIONS_CACHE
+    fn = _repo.importlib.metadata.packages_distributions
+    now = time.monotonic()
+    cached = _PACKAGES_DISTRIBUTIONS_CACHE
+    if cached is not None and cached[0] is fn and now < cached[1]:
+        return cached[2]
+    value = fn()
+    _PACKAGES_DISTRIBUTIONS_CACHE = (fn, now + _PACKAGES_DISTRIBUTIONS_TTL_SEC, value)
+    return value
 
 
 def _loaded_plugin_index() -> tuple[dict[str, Any], dict[str, Any]]:
@@ -92,7 +108,7 @@ def build_plugin_catalog_rows(
     _, by_package = _repo._loaded_plugin_index()
     extra_pkgs = _repo.discover_extra_plugin_packages()
     try:
-        top_level_distributions = _repo.importlib.metadata.packages_distributions()
+        top_level_distributions = _packages_distributions_cached()
     except Exception:  # noqa: BLE001
         top_level_distributions = {}
     rows: list[dict[str, Any]] = []

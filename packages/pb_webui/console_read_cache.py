@@ -120,16 +120,45 @@ async def cached_read(
     stale_sec: float = 20.0,
     swr: bool = False,
     persist_snapshot: bool = False,
+    copy_on_read: bool = True,
+    swr_immediate: bool = False,
 ) -> Any:
-    """短 TTL 读缓存；失败时回退最近成功快照。swr 时过期即回退快照并在后台刷新。"""
+    """短 TTL 读缓存；失败时回退最近成功快照。swr 时过期即回退快照并在后台刷新。
+
+    copy_on_read=False 仅用于只序列化不就地修改的只读路由，避免大 payload 深拷贝开销。
+    swr_immediate=True 时后台刷新进行中也直接返回旧快照，避免被慢外部请求拖住。
+    """
     now = time.monotonic()
     hit = _READ_CACHE.get(key)
     if hit and now < float(hit["exp"]):
+        if not copy_on_read:
+            return hit["data"]
         return await asyncio.to_thread(cache_value_copy, hit["data"])
+
+    if swr and swr_immediate:
+        stale_data = hit["data"] if hit is not None else None
+        if stale_data is None and persist_snapshot:
+            stale_data = await asyncio.to_thread(_read_snapshot, key)
+        if stale_data is not None:
+            background = _READ_INFLIGHT.get(key)
+            if background is None or background.done():
+                _spawn_background_refresh(
+                    key,
+                    loader,
+                    ttl_sec,
+                    stale_sec,
+                    persist_snapshot,
+                    copy_on_read=copy_on_read,
+                )
+            if not copy_on_read:
+                return stale_data
+            return await asyncio.to_thread(cache_value_copy, stale_data)
 
     inflight = _READ_INFLIGHT.get(key)
     if inflight is not None and not inflight.done():
         data = await asyncio.shield(inflight)
+        if not copy_on_read:
+            return data
         return await asyncio.to_thread(cache_value_copy, data)
 
     if swr:
@@ -139,12 +168,30 @@ async def cached_read(
         if stale_data is not None:
             background = _READ_INFLIGHT.get(key)
             if background is None or background.done():
-                _spawn_background_refresh(key, loader, ttl_sec, stale_sec, persist_snapshot)
+                _spawn_background_refresh(
+                    key,
+                    loader,
+                    ttl_sec,
+                    stale_sec,
+                    persist_snapshot,
+                    copy_on_read=copy_on_read,
+                )
+            if not copy_on_read:
+                return stale_data
             return await asyncio.to_thread(cache_value_copy, stale_data)
 
     async def load() -> Any:
         try:
-            return await _load_and_store(key, loader, ttl_sec, stale_sec, persist_snapshot, swallow=False, swr=swr)
+            return await _load_and_store(
+                key,
+                loader,
+                ttl_sec,
+                stale_sec,
+                persist_snapshot,
+                swallow=False,
+                swr=swr,
+                copy_on_read=copy_on_read,
+            )
         finally:
             if _READ_INFLIGHT.get(key) is asyncio.current_task():
                 _READ_INFLIGHT.pop(key, None)
@@ -163,6 +210,7 @@ async def _load_and_store(
     *,
     swallow: bool,
     swr: bool,
+    copy_on_read: bool = True,
 ) -> Any:
     stale_hit = _READ_CACHE.get(key)
     try:
@@ -170,13 +218,18 @@ async def _load_and_store(
     except Exception as exc:  # noqa: BLE001
         if stale_hit is not None and time.monotonic() < float(stale_hit["stale_exp"]):
             logger.warning(format_cache_fallback_warning(key=key, stale_sec=stale_sec, err=exc))
+            if not copy_on_read:
+                return stale_hit["data"]
             return await asyncio.to_thread(cache_value_copy, stale_hit["data"])
         if swallow:
             logger.warning("[WebUI] Background refresh failed for key [{}]: [{}]", key, exc)
-            stale = await asyncio.to_thread(cache_value_copy, stale_hit["data"]) if stale_hit is not None else None
-            return stale
+            if stale_hit is None:
+                return None
+            if not copy_on_read:
+                return stale_hit["data"]
+            return await asyncio.to_thread(cache_value_copy, stale_hit["data"])
         raise
-    stored = await asyncio.to_thread(cache_value_copy, data)
+    stored = data if not copy_on_read else await asyncio.to_thread(cache_value_copy, data)
     cached_at = time.monotonic()
     ttl_base = max(0.05, ttl_sec) if not swr else ttl_sec
     _READ_CACHE[key] = {
@@ -186,6 +239,8 @@ async def _load_and_store(
     }
     if persist_snapshot:
         await asyncio.to_thread(_write_snapshot, key, stored)
+    if not copy_on_read:
+        return stored
     return await asyncio.to_thread(cache_value_copy, stored)
 
 
@@ -195,10 +250,21 @@ def _spawn_background_refresh(
     ttl_sec: float,
     stale_sec: float,
     persist_snapshot: bool,
+    *,
+    copy_on_read: bool = True,
 ) -> None:
     async def run() -> typing.Any:
         try:
-            return await _load_and_store(key, loader, ttl_sec, stale_sec, persist_snapshot, swallow=True, swr=True)
+            return await _load_and_store(
+                key,
+                loader,
+                ttl_sec,
+                stale_sec,
+                persist_snapshot,
+                swallow=True,
+                swr=True,
+                copy_on_read=copy_on_read,
+            )
         finally:
             if _READ_INFLIGHT.get(key) is asyncio.current_task():
                 _READ_INFLIGHT.pop(key, None)

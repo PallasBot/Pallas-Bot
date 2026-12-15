@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import posixpath
+import re
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -23,6 +24,31 @@ from pallas.console.webui.console_login import (
 
 if TYPE_CHECKING:
     from .config import Config
+
+_HASHED_ASSET_RE = re.compile(r"-[A-Za-z0-9_-]{8,}\.[A-Za-z0-9]+$")
+
+
+class _CachedStaticFiles(StaticFiles):
+    def __init__(self, *args: Any, cache_control: str = "public, max-age=3600", **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.cache_control = cache_control
+
+    async def get_response(self, path: str, scope: Any) -> Any:
+        response = await super().get_response(path, scope)
+        if response.status_code < 400:
+            response.headers.setdefault("Cache-Control", self.cache_control)
+        return response
+
+
+def _static_file_response(path: Path, *, request_path: str) -> FileResponse:
+    response = FileResponse(path)
+    normalized = request_path.lstrip("/")
+    if normalized.startswith("assets/") and _HASHED_ASSET_RE.search(path.name):
+        response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+    elif normalized.startswith(("assets/", "_pallas_ui/")):
+        response.headers["Cache-Control"] = "public, max-age=3600"
+    return response
+
 
 _PLACEHOLDER_HTML = """\
 <!DOCTYPE html>
@@ -161,7 +187,9 @@ def register_routes(
         path = resolve_plugin_package_asset_file(plugin_id, asset_path)
         if path is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="asset not found")
-        return FileResponse(path)
+        response = FileResponse(path)
+        response.headers.setdefault("Cache-Control", "public, max-age=3600")
+        return response
 
     @router.get(
         f"{base}",
@@ -203,18 +231,23 @@ def register_routes(
         ico = public_dir / "favicon.ico"
         if not ico.is_file():
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="no favicon")
-        return FileResponse(ico)
+        response = FileResponse(ico)
+        response.headers.setdefault("Cache-Control", "public, max-age=86400")
+        return response
 
     readme_brand_avatar = Path(__file__).resolve().parent / "static" / "brand-avatar.png"
 
     @router.get(f"{base}/assets/brand-avatar.png", include_in_schema=False, response_model=None)
     async def _readme_brand_avatar() -> FileResponse:
-        if readme_brand_avatar.is_file():
-            return FileResponse(readme_brand_avatar)
-        fallback = public_dir / "assets" / "brand-avatar.png"
-        if fallback.is_file():
-            return FileResponse(fallback)
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="brand avatar not found")
+        avatar = readme_brand_avatar if readme_brand_avatar.is_file() else None
+        if avatar is None:
+            fallback = public_dir / "assets" / "brand-avatar.png"
+            avatar = fallback if fallback.is_file() else None
+        if avatar is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="brand avatar not found")
+        response = FileResponse(avatar)
+        response.headers.setdefault("Cache-Control", "public, max-age=86400")
+        return response
 
     @router.get(
         f"{base}/" + "{path:path}",
@@ -242,7 +275,7 @@ def register_routes(
                     _refresh_page_cookie(response, request, got)
                     return response
                 return _login_redirect(f"{base}/{path}", reason="请先登录后再访问页面")
-            return FileResponse(target)
+            return _static_file_response(target, request_path=path)
         fallback = _pick_index_fallback()
         if fallback is not None:
             if dev_mode_active():
@@ -261,13 +294,13 @@ def register_routes(
     if use_priest_avatar:
         app.mount(
             f"{base}/_pallas_ui",
-            StaticFiles(directory=str(shared_pallas_ui_dir)),
+            _CachedStaticFiles(directory=str(shared_pallas_ui_dir)),
             name="pallas_webui_pallas_ui",
         )
 
     app.mount(
         f"{base}/store-assets",
-        StaticFiles(directory=str(plugin_store_assets_dir)),
+        _CachedStaticFiles(directory=str(plugin_store_assets_dir)),
         name="pallas_webui_store_assets",
     )
 

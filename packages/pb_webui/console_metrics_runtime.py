@@ -1171,6 +1171,7 @@ async def _message_stats_overview(*, self_id: str | None, include_history: bool 
         total_today_sent += int(row["today_sent"])
         total_today_received += int(row["today_received"])
 
+    targets: list[tuple[str, str, object]] = []
     for key, bot in get_bots().items():
         sid = str(getattr(bot, "self_id", "") or "").strip()
         if not sid:
@@ -1179,23 +1180,38 @@ async def _message_stats_overview(*, self_id: str | None, include_history: bool 
             continue
         if not _is_onebot_v11_bot(bot):
             continue
-        mem = _msg_stats_get_mut(sid)
+        targets.append((str(key), sid, bot))
+
+    sem = asyncio.Semaphore(8)
+
+    async def _fetch_status(bot: object) -> object | None:
+        async with sem:
+            try:
+                return await asyncio.wait_for(
+                    bot.call_api("get_status"),  # type: ignore[union-attr]
+                    timeout=1.5,
+                )
+            except Exception:  # noqa: BLE001
+                return None
+
+    statuses = await asyncio.gather(*(_fetch_status(bot) for _, _, bot in targets))
+    for (key, sid, _bot), status_raw in zip(targets, statuses, strict=True):
+        mem = dict(_msg_stats_get_mut(sid))
         sent = int(mem["sent"])
         received = int(mem["received"])
-        try:
-            status_raw = await bot.call_api("get_status")  # type: ignore[union-attr]
-            api_stats = _extract_message_stats(status_raw)
-            sent = max(sent, api_stats["sent"])
-            received = max(received, api_stats["received"])
-        except Exception:  # noqa: BLE001
-            pass
-        mem = dict(mem)
+        if status_raw is not None:
+            try:
+                api_stats = _extract_message_stats(status_raw)
+                sent = max(sent, api_stats["sent"])
+                received = max(received, api_stats["received"])
+            except Exception:  # noqa: BLE001
+                pass
         mem["sent"] = sent
         mem["received"] = received
         _accum(
             _message_stats_row_from_mem(
                 sid=sid,
-                connection_key=str(key),
+                connection_key=key,
                 mem=mem,
                 include_history=include_history,
             )

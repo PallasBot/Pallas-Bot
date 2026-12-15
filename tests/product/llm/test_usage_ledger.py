@@ -65,6 +65,35 @@ def test_append_and_aggregate_day(tmp_path, monkeypatch) -> None:
     assert (root / "2026-07-26.jsonl").is_file()
 
 
+def test_aggregate_day_invalidates_cache_after_append(tmp_path, monkeypatch) -> None:
+    root = tmp_path / "llm_usage"
+    monkeypatch.setattr("pallas.product.llm.usage_ledger.usage_ledger_dir", lambda: root)
+    append_usage_record(
+        task="llm_chat",
+        provider="ds",
+        model="m1",
+        prompt_tokens=10,
+        completion_tokens=2,
+        day_key="2026-09-02",
+        ts=1788307200,
+    )
+    first = aggregate_day_from_ledger("2026-09-02")
+    assert first is not None
+    assert first["request_count"] == 1
+    append_usage_record(
+        task="llm_chat",
+        provider="ds",
+        model="m1",
+        prompt_tokens=5,
+        completion_tokens=1,
+        day_key="2026-09-02",
+        ts=1788307201,
+    )
+    second = aggregate_day_from_ledger("2026-09-02")
+    assert second is not None
+    assert second["request_count"] == 2
+
+
 def test_tokens_look_corrupt() -> None:
     assert tokens_look_corrupt({"total_tokens": 17_000_000_000})
     assert tokens_look_corrupt({"prompt_tokens": 60_000_000, "completion_tokens": 0})
