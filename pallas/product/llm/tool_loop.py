@@ -561,6 +561,7 @@ async def complete_with_tool_loop(
     chat_reply_injected = False
     social_tool_succeeded = False
     tool_call_signatures: set[str] = set()
+    completed_side_effect_signatures: set[str] = set()
     query_call_counts: dict[str, int] = {}
     last_query_previews: dict[str, str] = {}
     force_final_answer = False
@@ -738,7 +739,18 @@ async def complete_with_tool_loop(
             agent_trace["proposed_tool_call_count"] = int(agent_trace.get("proposed_tool_call_count") or 0) + 1
             is_query = _is_query_tool(resolved_name)
             is_side_effect = _is_side_effecting_tool(resolved_name)
-            call_signature = _tool_call_signature(resolved_name, args)
+            not_offered = resolved_name not in round_offered_names
+            if context is not None and not not_offered:
+                from pallas.product.llm.tools.pending_args import merge_pending_tool_arguments
+
+                effective_args, restored_pending = merge_pending_tool_arguments(
+                    context.bot_id,
+                    context.group_id,
+                    context.user_id,
+                    resolved_name,
+                    args,
+                )
+            call_signature = _tool_call_signature(resolved_name, effective_args)
             query_count = query_call_counts.get(resolved_name, 0)
             blocked_reason = ""
             if call_signature in tool_call_signatures:
@@ -751,28 +763,24 @@ async def complete_with_tool_loop(
                 agent_trace["query_budget_blocked"] = int(agent_trace.get("query_budget_blocked") or 0) + 1
             background_names = {str(name).strip() for name in (meta.get("background_tool_names") or [])}
             run_in_background = resolved_name in background_names
-            not_offered = resolved_name not in round_offered_names
+            already_completed = (
+                not not_offered
+                and blocked_reason == "duplicate_tool_call"
+                and call_signature in completed_side_effect_signatures
+            )
             if not_offered:
                 tool_result = {"ok": False, "error": "tool_not_offered"}
             elif blocked_reason:
                 tool_result = {"ok": False, "error": blocked_reason}
+                if already_completed:
+                    tool_result["result"] = {"already_completed": True}
                 force_final_answer = True
             else:
-                tool_call_signatures.add(call_signature)
                 from pallas.product.llm.tools.pending_args import (
-                    merge_pending_tool_arguments,
                     missing_required_arguments,
                     remember_pending_tool_draft,
                 )
 
-                if context is not None:
-                    effective_args, restored_pending = merge_pending_tool_arguments(
-                        context.bot_id,
-                        context.group_id,
-                        context.user_id,
-                        resolved_name,
-                        args,
-                    )
                 tool_spec = _tool_spec_by_name(resolved_name)
                 validate_required = resolved_name not in {CHAT_REPLY_NAME, "tools.find"}
                 missing_args = (
@@ -810,7 +818,8 @@ async def complete_with_tool_loop(
                         budget_stop_reason = "deadline_exceeded"
                         budget_stop = True
                         break
-                    # 到这里才算真实启动：计数、进度与副作用标记都反映真实执行。
+                    # 到这里才算真实启动：去重、计数与副作用标记都反映真实执行。
+                    tool_call_signatures.add(call_signature)
                     agent_trace["tool_call_count"] = int(agent_trace.get("tool_call_count") or 0) + 1
                     if is_query:
                         query_call_counts[resolved_name] = query_count + 1
@@ -894,6 +903,7 @@ async def complete_with_tool_loop(
                     # 后台受理 ≠ 动作完成：保守标记，不用 side_effect_ok / 成功计数声称完成。
                     turn_action_ambiguous = True
                 elif is_side_effect:
+                    completed_side_effect_signatures.add(call_signature)
                     side_effect_ok = True
                     agent_trace["successful_side_effect_call_count"] = (
                         int(agent_trace.get("successful_side_effect_call_count") or 0) + 1
@@ -908,7 +918,7 @@ async def complete_with_tool_loop(
                             agent_trace["activated_tools"].append(CHAT_REPLY_NAME)
                         chat_reply_injected = True
             else:
-                if not pending_missing_arguments:
+                if not pending_missing_arguments and not already_completed:
                     record_bot_llm_task(task, "tool_call_fail")
                     # 未执行（未开放 / duplicate / query 预算拒绝）与真实失败都不再可信；
                     # 但不伪计失败执行数，也不改 duplicate / query 计数原语义。

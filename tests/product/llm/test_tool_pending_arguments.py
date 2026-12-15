@@ -326,3 +326,47 @@ async def test_reminder_selection_records_missing_time_without_tool_call(
     assert draft.source_text == "提醒我开会"
     followup = assemble_tool_bundle(task="llm_chat", user_text="明天下午三点", bot_id=1, group_id=2, user_id=3)
     assert "task__create" in {item["function"]["name"] for item in followup["tool_schemas"]}
+
+
+@pytest.mark.asyncio
+async def test_approved_reminder_deduplicates_equivalent_expanded_arguments(monkeypatch, tmp_path) -> None:
+    import json
+    import time
+
+    from pallas.product.llm.orchestration import task_store
+    from pallas.product.llm.tools.pending_args import remember_pending_tool_draft
+    from pallas.product.llm.tools.tasks import register_task_tools
+
+    monkeypatch.setattr(task_store, "_path", lambda: tmp_path / "tasks.json")
+    register_task_tools()
+    remember_pending_tool_draft(
+        SimpleNamespace(bot_id=1, group_id=2, user_id=3),
+        "task.create",
+        {"text": "开会"},
+        missing_required=("run_at",),
+    )
+    metadata = assemble_tool_bundle(task="llm_chat", user_text="提醒我开会", bot_id=1, group_id=2, user_id=3)
+    metadata["approved_tools"] = ["task.create"]
+    due = int(time.time()) + 600
+    calls = [
+        {
+            "id": f"reminder-{index}",
+            "type": "function",
+            "function": {"name": "task__create", "arguments": json.dumps(arguments)},
+        }
+        for index, arguments in enumerate(({"run_at": due}, {"text": "开会", "run_at": due}))
+    ]
+
+    prompts: list[str] = []
+    await run_tool_turn(
+        monkeypatch,
+        metadata,
+        make_responses(
+            {"role": "assistant", "content": "", "tool_calls": calls},
+            {"role": "assistant", "content": "记下了"},
+        ),
+        prompts=prompts,
+    )
+
+    assert '"already_completed": true' in prompts[-1]
+    assert [(record.payload, record.run_at) for record in task_store.list_tasks()] == [({"text": "开会"}, due)]
