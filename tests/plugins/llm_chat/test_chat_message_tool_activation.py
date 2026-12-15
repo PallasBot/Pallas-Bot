@@ -287,3 +287,163 @@ async def test_two_user_turns_keep_activated_tool_without_followup_hint(monkeypa
     assert requests[1].tool_metadata.get("tool_choice_prefer") != "required"
     clear_activation_cache_for_tests()
     clear_tool_registry()
+
+
+def register_pending_reminder_tool(executed: list[dict]) -> None:
+    async def handler(args: dict, _ctx=None) -> dict[str, object]:
+        executed.append(dict(args))
+        return {"ok": True, "result": {"created": True}}
+
+    register_tool(
+        LlmToolSpec(
+            name="demo.remind",
+            description="创建一次性提醒。",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "text": {"type": "string"},
+                    "run_at": {"type": "integer"},
+                },
+                "required": ["text", "run_at"],
+            },
+            domains=frozenset({"demo"}),
+            handler=handler,
+            source=LlmToolSource.BUILTIN,
+            capabilities=frozenset({"side_effect"}),
+            hints=frozenset({"提醒"}),
+        )
+    )
+
+
+@pytest.mark.asyncio
+async def test_pending_arguments_ignore_other_user_and_complete_for_owner(monkeypatch: pytest.MonkeyPatch) -> None:
+    from packages.llm_chat import chat_message as mod
+    from pallas.product.llm.tools.pending_args import (
+        clear_pending_tool_drafts_for_tests,
+        pending_tool_draft,
+    )
+
+    clear_pending_tool_drafts_for_tests()
+    install_tool_runtime(monkeypatch, [])
+    executed: list[dict] = []
+    register_pending_reminder_tool(executed)
+    requests: list[object] = []
+    offered: list[list[str]] = []
+    llm_cfg = install_prepare_stubs(monkeypatch, mod, requests, offered)
+    turns = {
+        ("提醒我开会", 30003): [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "partial-1",
+                        "type": "function",
+                        "function": {"name": "demo__remind", "arguments": '{"text":"开会"}'},
+                    }
+                ],
+            },
+            {"role": "assistant", "content": "几点提醒你？"},
+        ],
+        ("算了", 30004): [{"role": "assistant", "content": "好"}],
+        ("明天下午三点", 30003): [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "complete-1",
+                        "type": "function",
+                        "function": {"name": "demo__remind", "arguments": '{"run_at":1700000000}'},
+                    }
+                ],
+            },
+            {"role": "assistant", "content": "记下了"},
+        ],
+    }
+    responses = {key: iter(items) for key, items in turns.items()}
+
+    async def fake_complete(messages, *, model, options=None, tools=None, cfg=None, **_kwargs):
+        del messages, model, options, tools, cfg
+        request = requests[-1]
+        return next(responses[(request.user_text, request.user_id)])
+
+    monkeypatch.setattr("pallas.product.llm.tool_loop.complete_chat_message", fake_complete)
+
+    async def prepare_turn(text: str, user_id: int) -> None:
+        await mod.prepare_and_submit_llm_chat_turn(
+            bot=SimpleNamespace(self_id="10001"),
+            event=make_event(text, user_id=user_id),
+            msg=text,
+            plain=text,
+            group_id=20002,
+            user_id=user_id,
+            message_id=40004,
+            is_to_me=True,
+            speak_trigger="to_me",
+            llm_cfg=llm_cfg,
+            chat_cfg=SimpleNamespace(llm_chat_system_prompt_path=""),
+        )
+
+    await prepare_turn("提醒我开会", 30003)
+    assert pending_tool_draft(10001, 20002, 30003) is not None
+
+    await prepare_turn("算了", 30004)
+    assert pending_tool_draft(10001, 20002, 30003) is not None
+    assert pending_tool_draft(10001, 20002, 30004) is None
+    assert "demo__remind" not in offered[1]
+
+    await prepare_turn("明天下午三点", 30003)
+    assert requests[2].tool_metadata["pending_tool_call"]["tool"] == "demo.remind"
+    assert "demo__remind" in offered[2]
+    assert executed == [{"text": "开会", "run_at": 1700000000}]
+    assert pending_tool_draft(10001, 20002, 30003) is None
+
+
+@pytest.mark.asyncio
+async def test_owner_cancel_text_clears_pending_arguments_before_followup(monkeypatch: pytest.MonkeyPatch) -> None:
+    from packages.llm_chat import chat_message as mod
+    from pallas.product.llm.tools.pending_args import (
+        clear_pending_tool_drafts_for_tests,
+        pending_tool_draft,
+        remember_pending_tool_draft,
+    )
+
+    clear_pending_tool_drafts_for_tests()
+    install_tool_runtime(monkeypatch, [])
+    register_pending_reminder_tool([])
+    requests: list[object] = []
+    offered: list[list[str]] = []
+    llm_cfg = install_prepare_stubs(monkeypatch, mod, requests, offered)
+    remember_pending_tool_draft(
+        SimpleNamespace(bot_id=10001, group_id=20002, user_id=30003),
+        "demo.remind",
+        {"text": "开会"},
+        missing_required=("run_at",),
+        source_text="提醒我开会",
+    )
+
+    async def fake_complete(messages, *, model, options=None, tools=None, cfg=None, **_kwargs):
+        del messages, model, options, tools, cfg
+        return {"role": "assistant", "content": "好"}
+
+    monkeypatch.setattr("pallas.product.llm.tool_loop.complete_chat_message", fake_complete)
+
+    for text in ("算了", "明天下午三点"):
+        await mod.prepare_and_submit_llm_chat_turn(
+            bot=SimpleNamespace(self_id="10001"),
+            event=make_event(text),
+            msg=text,
+            plain=text,
+            group_id=20002,
+            user_id=30003,
+            message_id=40004,
+            is_to_me=True,
+            speak_trigger="to_me",
+            llm_cfg=llm_cfg,
+            chat_cfg=SimpleNamespace(llm_chat_system_prompt_path=""),
+        )
+
+    assert pending_tool_draft(10001, 20002, 30003) is None
+    assert "demo__remind" not in offered[0]
+    assert "demo__remind" not in offered[1]

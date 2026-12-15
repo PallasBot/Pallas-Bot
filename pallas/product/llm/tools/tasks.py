@@ -56,6 +56,7 @@ def register_task_tools() -> None:
             domains=frozenset({"task", "chat"}),
             handler=handle_task_create,
             capabilities=frozenset({ToolCapability.SIDE_EFFECTING.value, ToolCapability.BACKGROUND_TASK.value}),
+            hints=frozenset({"提醒我", "提醒一下", "提醒下", "定个提醒", "设个提醒", "帮我提醒"}),
             approval_required=True,
         )
     )

@@ -612,11 +612,18 @@ def tool_metadata_for_chat(
     normalized = str(task or "").strip().lower()
     cfg = get_llm_config()
     activated_names = frozenset()
+    pending_payload = None
+    pending_names = frozenset()
     if bot_id is not None and user_id is not None:
         from pallas.product.llm.tools.activation_cache import activated_tool_names
+        from pallas.product.llm.tools.pending_args import pending_tool_draft, pending_tool_payload
 
         activated_names = frozenset(activated_tool_names(bot_id, group_id, user_id))
-    catalog = tool_catalog_for_chat(task=task, user_text=user_text, activated_names=activated_names)
+        pending_payload = pending_tool_payload(pending_tool_draft(bot_id, group_id, user_id))
+        if pending_payload is not None:
+            pending_names = frozenset({str(pending_payload["tool"])})
+    available_names = activated_names | pending_names
+    catalog = tool_catalog_for_chat(task=task, user_text=user_text, activated_names=available_names)
     if catalog is None:
         # selective 开启且非 no-tool task：空目录 = 口语未命中硬域与软召回
         if (
@@ -651,6 +658,7 @@ def tool_metadata_for_chat(
         "semantic_recall_confidence": int(catalog.selection.semantic_recall_confidence or 0),
         "semantic_recall_candidates": list(catalog.selection.semantic_recall_candidates or []),
         "activated_tools": sorted(activated_names),
+        "pending_tool_call": pending_payload,
         "inventory_intent": bool(catalog.selection.inventory_intent),
     }
     # 选择性命中 / 软召回材料齐全 / 盘点：首轮要求必须调工具，避免只口头答应。

@@ -29,6 +29,15 @@ def _reset_embedding_runtime_state() -> None:
         pass
 
 
+@pytest.fixture(autouse=True)
+def _reset_pending_tool_drafts() -> None:
+    from pallas.product.llm.tools.pending_args import clear_pending_tool_drafts_for_tests
+
+    clear_pending_tool_drafts_for_tests()
+    yield
+    clear_pending_tool_drafts_for_tests()
+
+
 @pytest.fixture
 def isolated_gate_pool(monkeypatch: pytest.MonkeyPatch):
     from pallas.core.platform.ingress import fast_path

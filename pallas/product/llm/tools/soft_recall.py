@@ -16,6 +16,14 @@ DEFAULT_SOFT_RECALL_MAX_CANDIDATES = 3
 
 _PUNCT_RE = re.compile(r"[\s,，。！？!?、；;：:…~～「」『』【】\[\]()（）\"']+")
 _SING_SONG_REQUEST_CUES = frozenset({"帮我", "给我", "帮忙", "点一首歌", "随机", "随便"})
+_TIME_CUE_RE = re.compile(
+    r"(?:"
+    r"今天|明天|后天|大后天|昨晚|今晚|明早|明晚|本周|这周|下周|"
+    r"周[一二三四五六日天]|星期[一二三四五六日天]|"
+    r"(?:[0-9]{1,4}|[零〇一二两三四五六七八九十百]{1,4})\s*(?:点|时|分|秒|小时|分钟|天|号|日|月)|"
+    r"(?:秒|分钟|小时|天)后"
+    r")"
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -58,7 +66,10 @@ def missing_required_params_for_text(spec: LlmToolSpec, user_text: str) -> tuple
     residual = residual_after_cues(user_text, cues)
     if len(residual) < 2:
         return required
-    return ()
+    missing: list[str] = []
+    if "run_at" in required and not _TIME_CUE_RE.search(str(user_text or "")):
+        missing.append("run_at")
+    return tuple(missing)
 
 
 def select_soft_recall_hits(

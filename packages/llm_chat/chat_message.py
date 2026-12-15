@@ -1187,6 +1187,9 @@ async def prepare_and_submit_llm_chat_turn(
         recent_bot_reply_count = len(recent_reply_texts)
         if not recent_bot_reply_count:
             recent_bot_reply_count = sum(1 for turn in recent_turns if str(getattr(turn, "role", "")) == "assistant")
+        from pallas.product.llm.tools.pending_args import clear_pending_tool_draft_for_text
+
+        clear_pending_tool_draft_for_text(int(bot.self_id), group_id, user_id, focus_text)
         tool_meta = assemble_tool_bundle(
             task="llm_chat",
             user_text=focus_text,
