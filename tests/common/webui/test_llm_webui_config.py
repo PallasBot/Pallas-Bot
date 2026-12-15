@@ -48,3 +48,12 @@ def test_get_llm_webui_config_keeps_saved_persona_output_firewall(monkeypatch) -
     )
 
     assert get_llm_webui_config().llm_persona_output_firewall == saved_policy
+
+
+def test_get_llm_webui_config_reads_deepseek_search_api_key(monkeypatch) -> None:
+    monkeypatch.setattr(
+        "pallas.core.foundation.config.repo_settings.repo_env_raw_value",
+        lambda key: "ds-test" if key == "DEEPSEEK_SEARCH_API_KEY" else None,
+    )
+
+    assert get_llm_webui_config().deepseek_search_api_key == "ds-test"

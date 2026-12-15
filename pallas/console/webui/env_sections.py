@@ -328,6 +328,7 @@ def _llm_section() -> WebuiEnvSection:
             "mcp_servers": "LLM_MCP_SERVERS",
             "llm_mcp_http_allowlist": "LLM_MCP_HTTP_ALLOWLIST",
             "keenable_api_key": "KEENABLE_API_KEY",
+            "deepseek_search_api_key": "DEEPSEEK_SEARCH_API_KEY",
             "web_search_api_url": "WEB_SEARCH_API_URL",
             "tavily_api_key": "TAVILY_API_KEY",
             "llm_chat_max_concurrency": "LLM_CHAT_MAX_CONCURRENCY",

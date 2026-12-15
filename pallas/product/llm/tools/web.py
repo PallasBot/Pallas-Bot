@@ -43,7 +43,7 @@ def register_web_tools() -> None:
             capabilities=frozenset({ToolCapability.READ_ONLY.value, ToolCapability.EXTERNAL_NETWORK.value}),
             hints=_WEB_SEARCH_HINTS,
             estimated_duration_ms=3000,
-            max_execution_ms=20000,
+            max_execution_ms=26000,
             background_ok=True,
         )
     )
@@ -65,6 +65,8 @@ def register_web_tools() -> None:
 _logger = logging.getLogger(__name__)
 
 KEENABLE_SEARCH_URL = "https://api.keenable.ai/v1/search"
+DEEPSEEK_SEARCH_URL = "https://api.deepseek.com/v1/tools/search"
+DEEPSEEK_SEARCH_MAX_QUERY_LENGTH = 128
 WEB_SEARCH_BACKEND_TIMEOUT_SEC = 8.0
 
 
@@ -81,13 +83,16 @@ def _setting(key: str) -> str:
 def resolve_web_search_backends() -> list[tuple[str, str, dict[str, Any]]]:
     """按顺序返回可用的搜索后端 (endpoint, api_key, 额外请求字段)。
 
-    填了 KEENABLE_API_KEY 时 Keenable 排第一；WEB_SEARCH_API_URL + TAVILY_API_KEY（Tavily 或其它兼容接口）
-    作为后备，行为与原来一致。
+    Keenable 优先，DeepSeek Search API 其次，WEB_SEARCH_API_URL + TAVILY_API_KEY
+    （Tavily 或其它兼容接口）最后使用。旧配置保持兼容。
     """
     backends: list[tuple[str, str, dict[str, Any]]] = []
     keenable_key = _setting("KEENABLE_API_KEY")
     if keenable_key:
         backends.append((KEENABLE_SEARCH_URL, keenable_key, {"mode": "realtime"}))
+    deepseek_key = _setting("DEEPSEEK_SEARCH_API_KEY")
+    if deepseek_key:
+        backends.append((DEEPSEEK_SEARCH_URL, deepseek_key, {"count": 5, "need_content": False}))
     endpoint = _setting("WEB_SEARCH_API_URL")
     api_key = _setting("TAVILY_API_KEY")
     if endpoint and api_key:
@@ -115,6 +120,8 @@ async def handle_web_search(arguments: dict[str, Any], context: ToolInvokeContex
     try:
         async with httpx.AsyncClient(timeout=None) as client:
             for endpoint, api_key, extra in backends:
+                if endpoint == DEEPSEEK_SEARCH_URL and len(query) > DEEPSEEK_SEARCH_MAX_QUERY_LENGTH:
+                    continue
                 try:
                     async with asyncio.timeout(WEB_SEARCH_BACKEND_TIMEOUT_SEC):
                         response = await client.post(
