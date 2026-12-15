@@ -6,7 +6,9 @@ import html
 import json
 import re
 import time
+from array import array
 from dataclasses import dataclass, field
+from itertools import count
 from threading import Lock
 from typing import Any
 
@@ -16,13 +18,17 @@ MAX_READ_RESULT_CHARS = 8000
 RESULT_TTL_SEC = 600.0
 MAX_RESULTS_PER_OWNER = 8
 MAX_STORED_RESULTS = 1024
+MAX_RESULT_BYTES = 256 * 1024
+MAX_STORED_RESULT_BYTES = 16 * 1024 * 1024
+MAX_IMAGES_PER_RESULT = 32
 TOOLS_READ_RESULT_NAME = "tools.read_result"
 TOOLS_SEND_RESULT_IMAGE_NAME = "tools.send_result_image"
 
 _lock = Lock()
 _results: dict[tuple[tuple[int, int, int], str], StoredToolResult] = {}
 _owner_results: dict[tuple[int, int, int], list[str]] = {}
-_result_sequences: dict[tuple[int, int, int], int] = {}
+_result_sequence = count(1)
+_stored_result_bytes = 0
 _IMAGE_KEYS = frozenset({
     "image",
     "images",
@@ -44,6 +50,9 @@ class StoredToolResult:
     text: str
     image_refs: list[dict[str, str]]
     updated_at: float
+    original_chars: int
+    size_bytes: int
+    omitted_images: int
     sent_images: set[str] = field(default_factory=set)
     in_progress_images: set[str] = field(default_factory=set)
 
@@ -145,54 +154,80 @@ def store_tool_result(
     name = str(tool_name or "").strip()
     if owner is None or not name:
         return None
+    return _store_serialized(owner, name, serialize_tool_result(result), extract_image_urls(result), now=now)
+
+
+def _store_serialized(
+    owner: tuple[int, int, int], name: str, text: str, urls: list[str], *, now: float | None = None
+) -> StoredToolResult:
+    global _stored_result_bytes
     ts = time.monotonic() if now is None else float(now)
-    text = serialize_tool_result(result)
-    urls = extract_image_urls(result)
+    original_chars = len(text)
+    raw = text.encode("utf-8", errors="replace")
+    # Reserve a small part of the entry budget for image references, even when text is long.
+    name = name[:256]
+    name_size = len(name.encode("utf-8", errors="replace"))
+    budget = max(0, MAX_RESULT_BYTES - name_size)
+    image_budget = budget // 4
+    chosen: list[str] = []
+    image_bytes = 0
+    for url in urls:
+        size = len(url.encode("utf-8", errors="replace"))
+        if len(chosen) == MAX_IMAGES_PER_RESULT:
+            break
+        if image_bytes + size <= image_budget:
+            chosen.append(url)
+            image_bytes += size
+    text_limit = budget - image_bytes
+    stored_text = text if len(raw) <= text_limit else raw[:text_limit].decode("utf-8", errors="ignore")
+    size_bytes = len(stored_text.encode("utf-8", errors="replace")) + image_bytes + name_size
     with _lock:
-        prune_owner_locked(owner, ts)
-        seq = _result_sequences.get(owner, 0) + 1
-        result_id = f"r{seq}"
-        refs = [{"image_id": f"{result_id}.img{index}", "url": url} for index, url in enumerate(urls, start=1)]
+        for key, record in tuple(_results.items()):
+            if ts - record.updated_at > RESULT_TTL_SEC:
+                _drop_result_locked(*key)
+        result_id = f"r{next(_result_sequence)}"
+        refs = [{"image_id": f"{result_id}.img{index}", "url": url} for index, url in enumerate(chosen, start=1)]
         record = StoredToolResult(
             result_id=result_id,
             tool_name=name,
             owner=owner,
-            text=text,
+            text=stored_text,
             image_refs=refs,
             updated_at=ts,
+            original_chars=original_chars,
+            size_bytes=size_bytes,
+            omitted_images=len(urls) - len(chosen),
         )
-        _result_sequences[owner] = seq
-        ids = _owner_results.setdefault(owner, [])
-        ids.append(result_id)
-        _results[(owner, result_id)] = record
-        while len(ids) > MAX_RESULTS_PER_OWNER:
-            old_id = ids.pop(0)
-            _results.pop((owner, old_id), None)
-        if len(_results) > MAX_STORED_RESULTS:
-            oldest = sorted(_results, key=lambda item: _results[item].updated_at)
-            for old_owner, old_id in oldest[: len(_results) - MAX_STORED_RESULTS]:
-                _results.pop((old_owner, old_id), None)
-                owner_ids = _owner_results.get(old_owner)
-                if owner_ids and old_id in owner_ids:
-                    owner_ids.remove(old_id)
-                    if not owner_ids:
-                        _owner_results.pop(old_owner, None)
+        while _owner_results.get(owner) and len(_owner_results[owner]) >= MAX_RESULTS_PER_OWNER:
+            _drop_result_locked(owner, _owner_results[owner][0])
+        while _results and (
+            len(_results) >= MAX_STORED_RESULTS or _stored_result_bytes + size_bytes > MAX_STORED_RESULT_BYTES
+        ):
+            _drop_result_locked(*next(iter(_results)))
+        if size_bytes <= MAX_STORED_RESULT_BYTES:
+            _results[(owner, result_id)] = record
+            _owner_results.setdefault(owner, []).append(result_id)
+            _stored_result_bytes += size_bytes
         return record
 
 
+def _drop_result_locked(owner: tuple[int, int, int], result_id: str) -> None:
+    global _stored_result_bytes
+    dropped = _results.pop((owner, result_id), None)
+    if dropped is not None:
+        _stored_result_bytes -= dropped.size_bytes
+    ids = _owner_results.get(owner)
+    if ids and result_id in ids:
+        ids.remove(result_id)
+        if not ids:
+            _owner_results.pop(owner, None)
+
+
 def prune_owner_locked(owner: tuple[int, int, int], now: float) -> None:
-    ids = _owner_results.get(owner, [])
-    keep: list[str] = []
-    for result_id in ids:
-        record = _results.get((owner, result_id))
-        if record is not None and now - record.updated_at <= RESULT_TTL_SEC:
-            keep.append(result_id)
-        else:
-            _results.pop((owner, result_id), None)
-    if keep:
-        _owner_results[owner] = keep
-    else:
-        _owner_results.pop(owner, None)
+    for result_id in tuple(_owner_results.get(owner, [])):
+        record = _results[(owner, result_id)]
+        if now - record.updated_at > RESULT_TTL_SEC:
+            _drop_result_locked(owner, result_id)
 
 
 def stored_tool_result(
@@ -285,26 +320,32 @@ def read_stored_tool_result(
     if needle:
         lowered = text.casefold()
         needle_folded = needle.casefold()
-        positions: list[int] = []
+        # Case folding may expand one source character into several characters (e.g. ß → ss).
+        source_indices = None
+        if len(lowered) != total:
+            source_indices = array("I")
+            for index, char in enumerate(text):
+                source_indices.extend([index] * len(char.casefold()))
+        matches: list[dict[str, Any]] = []
+        matched_count = 0
+        used = 0
         cursor = 0
         while True:
             found = lowered.find(needle_folded, cursor)
             if found < 0:
                 break
-            positions.append(found)
-            cursor = found + max(1, len(needle_folded))
-        matches: list[dict[str, Any]] = []
-        used = 0
-        for pos in positions:
-            start = max(0, pos - 80)
-            end = min(total, pos + len(needle) + 80)
-            snippet = text[start:end]
-            if matches and used + len(snippet) > limit:
-                break
-            matches.append({"offset": pos, "text": snippet[:limit]})
-            used += len(snippet)
+            cursor = found + len(needle_folded)
+            pos = found if source_indices is None else source_indices[found]
+            end_pos = cursor if source_indices is None else source_indices[cursor - 1] + 1
+            matched_count += 1
             if len(matches) >= 12 or used >= limit:
-                break
+                continue
+            available = limit - used
+            start = max(0, pos - min(80, max(0, available - (end_pos - pos)) // 2))
+            end = min(total, end_pos + 80, start + available)
+            snippet = text[start:end]
+            matches.append({"offset": pos, "text": snippet})
+            used += len(snippet)
         return {
             "ok": True,
             "error": "",
@@ -315,7 +356,8 @@ def read_stored_tool_result(
                 "found": bool(matches),
                 "matches": matches,
                 "total_chars": total,
-                "omitted_matches": max(0, len(positions) - len(matches)),
+                **_truncation_info(record),
+                "omitted_matches": matched_count - len(matches),
             },
         }
     start = max(0, min(int(offset or 0), total))
@@ -329,10 +371,17 @@ def read_stored_tool_result(
             "text": text[start:end],
             "offset": start,
             "total_chars": total,
+            **_truncation_info(record),
             "next_offset": end if end < total else None,
             "has_more": end < total,
         },
     }
+
+
+def _truncation_info(record: StoredToolResult) -> dict[str, Any]:
+    if len(record.text) < record.original_chars:
+        return {"stored_truncated": True, "original_chars": record.original_chars}
+    return {}
 
 
 def claim_result_image_delivery(
@@ -412,9 +461,7 @@ def prepare_tool_result_context(
     image_urls = extract_image_urls(result)
     if len(text) <= MAX_INLINE_RESULT_CHARS and not image_urls:
         return result, None
-    record = store_tool_result(*scope, name, result)
-    if record is None:
-        return result, None
+    record = _store_serialized(scope, name, text, image_urls)
     ok = bool(result.get("ok", True)) if isinstance(result, dict) else True
     error = str(result.get("error") or "").strip() if isinstance(result, dict) else ""
     if len(text) > MAX_INLINE_RESULT_CHARS:
@@ -437,6 +484,9 @@ def prepare_tool_result_context(
     else:
         display = dict(result)
         display["result_id"] = record.result_id
+    display.update(_truncation_info(record))
+    if record.omitted_images:
+        display["omitted_images"] = record.omitted_images
     if record.image_refs:
         display["image_refs"] = [{"image_id": ref["image_id"]} for ref in record.image_refs]
         display["image_hint"] = (
@@ -447,7 +497,9 @@ def prepare_tool_result_context(
 
 
 def clear_tool_results_for_tests() -> None:
+    global _result_sequence, _stored_result_bytes
     with _lock:
         _results.clear()
         _owner_results.clear()
-        _result_sequences.clear()
+        _result_sequence = count(1)
+        _stored_result_bytes = 0

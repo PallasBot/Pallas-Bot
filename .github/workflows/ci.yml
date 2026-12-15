@@ -148,6 +148,13 @@ jobs:
             tests/platform/test_ai_callback_runner.py \
             -p no:nonebug -p no:cacheprovider -q
 
+      - name: Result cache and tool replay regressions
+        run: |
+          env -u PG_TEST_DSN uv run pytest \
+            tests/product/llm/test_tool_result_store_limits.py \
+            tests/product/llm/test_tool_experience_eval.py \
+            -q -p no:cacheprovider
+
       - name: Run LLM feedback, tool boundary and diagnostics regression tests
         run: |
           # 反馈窗口/行为归因、工具开放边界与诊断失败隔离：独立进程，避免与
