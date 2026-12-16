@@ -117,7 +117,7 @@ def log_secret_leak(direction: str, reason: str, context: str = "") -> None:
     try:
         path = secret_leak_log_path()
         path.parent.mkdir(parents=True, exist_ok=True)
-        safe_context, _ = redact_secrets(str(context or "")[:160])
+        safe_context, _ = redact_secrets(str(context or ""))
         safe_context = " ".join(safe_context.split())[:120]
         stamp = time.strftime("%Y-%m-%d %H:%M:%S")
         with path.open("a", encoding="utf-8") as handle:

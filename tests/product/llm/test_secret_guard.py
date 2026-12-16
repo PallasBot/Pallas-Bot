@@ -57,6 +57,20 @@ async def test_group_delivery_blocks_outbound_secret_and_logs_redacted_context(
     assert "已屏蔽" in log_text
 
 
+def test_log_secret_leak_redacts_before_truncating(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    from pallas.product.llm import secret_guard
+
+    secret = "boundary-secret-token-123456"
+    log_path = tmp_path / "secret_leak.log"
+    monkeypatch.setattr(secret_guard, "collect_secret_values", lambda: [secret])
+    monkeypatch.setattr(secret_guard, "secret_leak_log_path", lambda: log_path)
+
+    secret_guard.log_secret_leak("group", "test", "x" * 150 + secret)
+
+    log_text = log_path.read_text(encoding="utf-8")
+    assert secret[:8] not in log_text
+
+
 def test_secret_guard_collects_provider_keys(monkeypatch: pytest.MonkeyPatch) -> None:
     from pallas.product.llm import providers_store, secret_guard
 
