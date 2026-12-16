@@ -197,6 +197,16 @@ def telemetry_metadata(metadata: object) -> dict[str, str]:
         result["turn_id"] = turn_id
     if trigger_source:
         result["trigger_source"] = trigger_source
+    if "group_id" in metadata:
+        raw_group = metadata.get("group_id")
+        if raw_group is None or str(raw_group).strip() == "":
+            result["group_id"] = "0"
+        else:
+            try:
+                group_value = int(raw_group)
+            except (TypeError, ValueError):
+                group_value = 0
+            result["group_id"] = str(max(0, group_value))
     return result
 
 

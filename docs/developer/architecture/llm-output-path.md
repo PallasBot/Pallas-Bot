@@ -83,6 +83,8 @@ Bot 进程启动后约 5 分钟开始的同一 6 小时清理任务，只扫描�
 
 控制台「模型请求结果」和「平均请求耗时」读取 `task-stats` 历史记录的可选字段 `ai.provider_request_hours`。Provider 客户端按 Bot 本地时间的完成小时累计成功次数、失败次数和总耗时，沿用既有请求统计文件与每日汇总落盘；日/区间均耗使用总耗时除以相应样本数。计量以一次 Provider 客户端调用的最终结果为准，耗时包含内部重试，不等于单次 HTTP 尝试或首字延迟。数据不含请求内容，不从旧日汇总或 Token 账本推算缺失小时。
 
+请求级 Token 账本额外记录发起请求的 `group_id`（主聊天来自 `telemetry_context`，私聊为 `0`，无法归属的后台任务可省略）：日汇总和 `task-stats` 的 `ai.tokens` 提供 `by_group` 分群总量与 `by_group_task` 分群×任务分桶，`usage-ledger/export` CSV 末尾追加「群号」列；旧记录缺少该字段时只保留原有总账与任务/模型/Provider 分桶。
+
 ## 表达数据粒度
 
 | 数据 | 存储 | 粒度 | 影响 |

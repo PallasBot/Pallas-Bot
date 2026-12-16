@@ -64,7 +64,7 @@ async def test_submit_chat_task_keeps_behavior_metadata_but_exposes_safe_telemet
     assert result.ok is True
     metadata = submit_kernel.await_args.kwargs["metadata"]
     assert metadata["reply_target"] == "fact"
-    assert telemetry_metadata(metadata) == {"turn_id": "turn-1"}
+    assert telemetry_metadata(metadata) == {"turn_id": "turn-1", "group_id": "0"}
 
 
 @pytest.mark.asyncio

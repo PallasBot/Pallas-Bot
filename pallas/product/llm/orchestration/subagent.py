@@ -148,6 +148,7 @@ async def complete_job(
             model=model,
             tools=(schemas or None) if remaining > 1 else None,
             turn_budget=turn_budget,
+            telemetry_context={"group_id": str(int(context.group_id or 0))},
         )
         calls = message.get("tool_calls")
         if not calls:

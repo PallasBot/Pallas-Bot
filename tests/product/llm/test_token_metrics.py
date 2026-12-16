@@ -33,6 +33,8 @@ def test_record_llm_token_usage_with_cache() -> None:
     assert snap["total_tokens"] == 100
     assert snap["by_model"]["gpt-4.1-mini"]["cache_read_tokens"] == 40
     assert snap["by_provider"]["openai"]["total_tokens"] == 100
+    assert snap["by_group"] == {}
+    assert snap["by_group_task"] == {}
 
 
 def test_flush_does_not_double_count(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -161,3 +163,27 @@ def test_usage_parsers(data: dict, expected: tuple[int, int, int, int]) -> None:
         assert usage_from_remote_chat_response(data) == expected
     else:
         assert usage_from_local_chat_response(data) == expected
+
+
+def test_record_llm_token_usage_tracks_group_and_task_breakdown() -> None:
+    clear_llm_token_metrics_for_tests()
+    record_llm_token_usage(
+        task="llm_chat",
+        provider="openai",
+        model="gpt-4.1-mini",
+        prompt_tokens=80,
+        completion_tokens=20,
+        group_id="733291779",
+    )
+    record_llm_token_usage(
+        task="memory_episode",
+        provider="openai",
+        model="gpt-4.1-mini",
+        prompt_tokens=10,
+        completion_tokens=5,
+        group_id="733291779",
+    )
+    snap = llm_token_metrics_snapshot(include_persisted=False)
+    assert snap["by_group"]["733291779"]["total_tokens"] == 115
+    assert snap["by_group_task"]["733291779"]["llm_chat"]["total_tokens"] == 100
+    assert snap["by_group_task"]["733291779"]["memory_episode"]["total_tokens"] == 15

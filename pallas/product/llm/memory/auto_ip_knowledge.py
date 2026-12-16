@@ -166,6 +166,7 @@ async def maybe_auto_save_ip_knowledge(
                     },
                     task="memory_ip_knowledge",
                     cfg=c,
+                    telemetry_context={"group_id": str(int(gid or 0))},
                 )
         except Exception as exc:
             logger.warning("Auto IP knowledge extract failed for bot [{}] and group [{}]: [{}]", bid, gid, exc)

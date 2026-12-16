@@ -154,6 +154,7 @@ async def maybe_compact_session_history(
                 },
                 task="memory_session_summary",
                 cfg=c,
+                telemetry_context={"group_id": str(int(gid or 0))},
             )
         except Exception as exc:
             logger.warning("Session summary generation failed for bot [{}] and user [{}]: [{}]", bid, uid, exc)

@@ -64,6 +64,7 @@ def _record_usage_from_payload(
             cache_read_tokens=cache_read,
             cache_write_tokens=cache_write,
             trigger_source=str((telemetry_context or {}).get("trigger_source") or "") or None,
+            group_id=str((telemetry_context or {}).get("group_id") or "") or None,
         )
     except Exception:
         pass

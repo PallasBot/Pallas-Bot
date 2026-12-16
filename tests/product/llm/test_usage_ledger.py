@@ -34,6 +34,7 @@ def test_append_and_aggregate_day(tmp_path, monkeypatch) -> None:
         cost=0.0013,
         currency="cny",
         trigger_source="to_me",
+        group_id="733291779",
         day_key="2026-07-26",
         ts=ts_afternoon,
     )
@@ -62,6 +63,9 @@ def test_append_and_aggregate_day(tmp_path, monkeypatch) -> None:
     assert bucket["by_hour"]["14"]["total_tokens"] == 210
     assert bucket["by_trigger_source"]["to_me"]["requests"] == 1
     assert bucket["by_trigger_source"]["followup"]["requests"] == 1
+    assert bucket["by_group"]["733291779"]["total_tokens"] == 1100
+    assert bucket["by_group_task"]["733291779"]["llm_chat"]["requests"] == 1
+    assert bucket["by_group_task"]["733291779"]["llm_chat"]["cache_read_tokens"] == 500
     assert (root / "2026-07-26.jsonl").is_file()
 
 
@@ -188,7 +192,7 @@ def test_usage_csv_export_and_count(tmp_path, monkeypatch) -> None:
     assert lines[0].startswith("﻿")
     assert (
         "时间,任务,Provider,模型,输入 Token,输出 Token,缓存读 Token,"
-        "缓存写 Token,总 Token,费用,币种,定价规则,触发来源\r\n" in lines[0]
+        "缓存写 Token,总 Token,费用,币种,定价规则,触发来源,群号\r\n" in lines[0]
     )
     data_rows = [line for line in lines[1:] if line.strip()]
     assert len(data_rows) == 1

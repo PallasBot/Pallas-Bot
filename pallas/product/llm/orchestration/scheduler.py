@@ -128,7 +128,10 @@ async def generate_wake_reply(task: TaskRecord) -> str:
             model="",
             task="llm_chat",
             cfg=cfg,
-            telemetry_context={"request_id": task.task_id},
+            telemetry_context={
+                "request_id": task.task_id,
+                "group_id": str(int(task.group_id or 0)),
+            },
         )
     except Exception as exc:
         logger.warning("Wake reply generation failed for [{}]: [{}]", task.task_id, type(exc).__name__)

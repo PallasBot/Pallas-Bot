@@ -26,6 +26,8 @@ _by_task: dict[str, dict[str, Any]] = {}
 _by_provider: dict[str, dict[str, Any]] = {}
 _by_model: dict[str, dict[str, Any]] = {}
 _by_hour: dict[str, dict[str, Any]] = {}
+_by_group: dict[str, dict[str, Any]] = {}
+_by_group_task: dict[str, dict[str, dict[str, Any]]] = {}
 
 _EMPTY_ROW: dict[str, Any] = {
     "prompt_tokens": 0,
@@ -72,6 +74,21 @@ def _copy_breakdown_from_persisted(dst: dict[str, dict[str, Any]], src: Any) -> 
         }
 
 
+def _copy_group_task_from_persisted(dst: dict[str, dict[str, dict[str, Any]]], src: Any) -> None:
+    if not isinstance(src, dict):
+        return
+    for group_key, tasks in src.items():
+        if not isinstance(tasks, dict):
+            continue
+        group = str(group_key).strip()
+        if not group:
+            continue
+        copied: dict[str, dict[str, Any]] = {}
+        _copy_breakdown_from_persisted(copied, tasks)
+        if copied:
+            dst[group] = copied
+
+
 def _hydrate_from_disk_locked() -> None:
     """进程内只 hydrate 一次：把当日落盘计数载入内存，避免与内存再次相加。"""
     global _hydrated, _prompt_tokens, _completion_tokens, _cache_read_tokens, _cache_write_tokens, _cost_total, _cost_currency  # noqa: PLW0603, E501
@@ -104,6 +121,8 @@ def _hydrate_from_disk_locked() -> None:
         _copy_breakdown_from_persisted(_by_provider, raw.get("by_provider"))
         _copy_breakdown_from_persisted(_by_model, raw.get("by_model"))
         _copy_breakdown_from_persisted(_by_hour, raw.get("by_hour"))
+        _copy_breakdown_from_persisted(_by_group, raw.get("by_group"))
+        _copy_group_task_from_persisted(_by_group_task, raw.get("by_group_task"))
 
     raw = load_stats_file()
     if not isinstance(raw, dict) or not raw.get("day_key"):
@@ -148,6 +167,8 @@ def rollover_if_needed() -> None:
         _by_provider.clear()
         _by_model.clear()
         _by_hour.clear()
+        _by_group.clear()
+        _by_group_task.clear()
         _day_key = today
         _hydrated = True
         return
@@ -183,6 +204,7 @@ def record_llm_token_usage(
     cache_read_tokens: int = 0,
     cache_write_tokens: int = 0,
     trigger_source: str | None = None,
+    group_id: str | int | None = None,
 ) -> None:
     prompt = max(0, int(prompt_tokens))
     completion = max(0, int(completion_tokens))
@@ -263,6 +285,27 @@ def record_llm_token_usage(
                 cache_write=cache_write,
                 cost=cost,
             )
+            group_key = "" if group_id is None else str(group_id).strip()[:32]
+            if group_key:
+                grow = _by_group.setdefault(group_key, dict(_EMPTY_ROW))
+                _bump_row(
+                    grow,
+                    prompt=prompt,
+                    completion=completion,
+                    cache_read=cache_read,
+                    cache_write=cache_write,
+                    cost=cost,
+                )
+                group_tasks = _by_group_task.setdefault(group_key, {})
+                gtrow = group_tasks.setdefault(task_key, dict(_EMPTY_ROW))
+                _bump_row(
+                    gtrow,
+                    prompt=prompt,
+                    completion=completion,
+                    cache_read=cache_read,
+                    cache_write=cache_write,
+                    cost=cost,
+                )
             day_for_ledger = _day_key or today_key()
         from pallas.product.llm.usage_ledger import append_usage_record
 
@@ -278,6 +321,7 @@ def record_llm_token_usage(
             currency=currency,
             pricing_rule=pricing_rule,
             trigger_source=trigger_source,
+            group_id=group_key or None,
             day_key=day_for_ledger,
         )
         if task_key == "llm_chat":
@@ -333,6 +377,11 @@ def _snapshot_locked(*, day_override: str | None = None) -> dict[str, Any]:
         "by_provider": {key: _row_with_total(values) for key, values in _by_provider.items()},
         "by_model": {key: _row_with_total(values) for key, values in _by_model.items()},
         "by_hour": {hour: _row_with_total(values) for hour, values in sorted(_by_hour.items())},
+        "by_group": {key: _row_with_total(values) for key, values in _by_group.items()},
+        "by_group_task": {
+            group: {task: _row_with_total(values) for task, values in tasks.items()}
+            for group, tasks in _by_group_task.items()
+        },
     }
 
 
@@ -405,3 +454,5 @@ def clear_llm_token_metrics_for_tests() -> None:
         _by_provider.clear()
         _by_model.clear()
         _by_hour.clear()
+        _by_group.clear()
+        _by_group_task.clear()

@@ -89,6 +89,10 @@ def _tokens_snapshot_from_ledger(ledger_tokens: dict[str, Any]) -> dict[str, Any
         "by_provider": ledger_tokens.get("by_provider") if isinstance(ledger_tokens.get("by_provider"), dict) else {},
         "by_model": ledger_tokens.get("by_model") if isinstance(ledger_tokens.get("by_model"), dict) else {},
         "by_hour": by_hour,
+        "by_group": ledger_tokens.get("by_group") if isinstance(ledger_tokens.get("by_group"), dict) else {},
+        "by_group_task": ledger_tokens.get("by_group_task")
+        if isinstance(ledger_tokens.get("by_group_task"), dict)
+        else {},
     }
 
 
@@ -452,6 +456,10 @@ def _normalize_ai_task_stats_snapshot(snapshot: dict[str, Any] | None) -> dict[s
             else {},
             "by_model": tokens_enriched.get("by_model") if isinstance(tokens_enriched.get("by_model"), dict) else {},
             "by_hour": by_hour,
+            "by_group": tokens_enriched.get("by_group") if isinstance(tokens_enriched.get("by_group"), dict) else {},
+            "by_group_task": tokens_enriched.get("by_group_task")
+            if isinstance(tokens_enriched.get("by_group_task"), dict)
+            else {},
         },
         "images": _normalize_images_slice(images_raw, day_key=day_key),
         "rag": _normalize_rag_slice(rag_raw, day_key=day_key, source=str(raw.get("source") or "bot")),

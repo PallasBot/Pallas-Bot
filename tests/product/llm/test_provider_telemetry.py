@@ -94,6 +94,7 @@ def test_provider_usage_receives_trigger_source(
     )
 
     assert captured[0]["trigger_source"] == "alias"
+    assert captured[0]["group_id"] is None
 
 
 def test_telemetry_metadata_preserves_trigger_source() -> None:
@@ -103,6 +104,31 @@ def test_telemetry_metadata_preserves_trigger_source() -> None:
         "turn_id": "turn-1",
         "trigger_source": "followup",
     }
+    assert telemetry_metadata({"turn_id": "turn-1", "group_id": 733291779}) == {
+        "turn_id": "turn-1",
+        "group_id": "733291779",
+    }
+
+
+def test_provider_usage_receives_group_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    from pallas.product.llm import provider_client as mod
+    from pallas.product.llm import token_metrics
+
+    captured: list[dict[str, object]] = []
+    monkeypatch.setattr(
+        token_metrics,
+        "record_llm_token_usage",
+        lambda **kwargs: captured.append(kwargs),
+    )
+    mod._record_usage_from_payload(
+        {"usage": {"prompt_tokens": 3, "completion_tokens": 2}},
+        task="llm_chat",
+        provider_id="demo-provider",
+        model="demo-model",
+        telemetry_context={"trigger_source": "alias", "group_id": "733291779"},
+    )
+
+    assert captured[0]["group_id"] == "733291779"
 
 
 @pytest.mark.asyncio

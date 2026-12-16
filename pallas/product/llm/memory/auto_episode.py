@@ -196,6 +196,7 @@ async def maybe_auto_save_group_episode(*, bot_id: int, group_id: int | None, cf
                     },
                     task="memory_episode",
                     cfg=c,
+                    telemetry_context={"group_id": str(int(gid or 0))},
                 )
         except Exception as exc:
             logger.warning("Group episode summary failed for bot [{}] and group [{}]: [{}]", bid, gid, exc)

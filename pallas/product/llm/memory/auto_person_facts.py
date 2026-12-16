@@ -155,6 +155,7 @@ async def maybe_auto_save_person_facts(
                     },
                     task="memory_person_facts",
                     cfg=c,
+                    telemetry_context={"group_id": str(int(gid or 0))},
                 )
         except Exception as exc:
             logger.warning("Auto person facts extract failed for bot [{}] and group [{}]: [{}]", bid, gid, exc)
