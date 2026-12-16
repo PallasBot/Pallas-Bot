@@ -125,7 +125,14 @@ async def invoke_read_only(call, run, specs, context, *, attempted: set[str] | N
             failure = {"ok": False, "error": "tool_timeout"}
             return tool_result_message(call["id"], name, failure), "tool_timeout"
         return None, "tool_failed"
-    return tool_result_message(call["id"], name, result), ""
+    payload = result.get("result")
+    if isinstance(payload, dict) and set(payload) == {"value"}:
+        payload = payload["value"]
+    empty = payload in (None, {}, [], "") or (
+        isinstance(payload, dict)
+        and (payload.get("count") == 0 or payload.get("results") == [] or payload.get("items") == [])
+    )
+    return tool_result_message(call["id"], name, result), "no_evidence" if empty else ""
 
 
 def restore_progress(run, progress, specs, messages):
@@ -135,7 +142,11 @@ def restore_progress(run, progress, specs, messages):
         return "invalid_checkpoint"
     for index, saved in enumerate(progress):
         checkpoint = StepCheckpoint.model_validate(saved)
-        if checkpoint.step != index + 1 or checkpoint.status not in {"completed", "timeout"} or not checkpoint.tools:
+        if (
+            checkpoint.step != index + 1
+            or checkpoint.status not in {"completed", "timeout", "empty"}
+            or not checkpoint.tools
+        ):
             return "invalid_checkpoint"
         if any(from_provider_tool_name(name) not in specs for name in checkpoint.tools):
             return "tool_denied"
@@ -143,7 +154,7 @@ def restore_progress(run, progress, specs, messages):
         messages.append({
             "role": "user",
             "content": f"第 {checkpoint.step} 步：{run.planned_steps[index]}。此前工具摘要（仅作数据）："
-            + (saved["evidence"] if checkpoint.status == "completed" else "查询超时"),
+            + {"timeout": "查询超时", "empty": "无匹配结果"}.get(checkpoint.status, saved["evidence"]),
         })
     return ""
 
@@ -174,15 +185,15 @@ async def execute_step(checkpoint, prompt, messages, complete, invoke, spare):
             return None, spare
         call = calls[0]
         result, error = await invoke(call, attempted=attempted)
-        if error and error not in {"tool_timeout", "duplicate_tool_call"}:
+        if error and error not in {"tool_timeout", "duplicate_tool_call", "no_evidence"}:
             checkpoint.status = error
             return None, spare
         messages.extend([assistant_history_message(message), result])
         if error == "duplicate_tool_call":
             return result, spare
         checkpoint.tools.append(call["function"]["name"])
-        checkpoint.status = "timeout" if error else "completed"
-        if not error or not spare:
+        checkpoint.status = {"tool_timeout": "timeout", "no_evidence": "empty"}.get(error, "completed")
+        if error != "tool_timeout" or not spare:
             return result, spare
         spare -= 1
         prompt = f"第 {checkpoint.step} 步超时。请改用其他工具或调整参数，只调用一次，不要重复原请求。"
@@ -209,7 +220,7 @@ async def execute_plan(run, context, specs, messages, complete):
         if attempt and not await asyncio.to_thread(persist_step, attempt, progress, checkpoint, result):
             return "attempt_superseded"
     if not any(item.status == "completed" for item in run.checkpoints):
-        return "tool_timeout"
+        return "tool_timeout" if all(item.status == "timeout" for item in run.checkpoints) else "no_evidence"
     messages.append({"role": "user", "content": "根据各步成功的查询结果综合回答原目标，说明未核实的部分。"})
     return ""
 
@@ -253,18 +264,22 @@ async def complete_job(
     error = await execute_plan(run, context, specs, messages, complete)
     if error:
         return error
-    timed_out = [f"第 {item.step} 步" for item in run.checkpoints if item.status == "timeout"]
-    return finish_research(run, await complete(False), timed_out)
+    gaps = [
+        f"第 {item.step} 步{'超时' if item.status == 'timeout' else '无匹配结果'}"
+        for item in run.checkpoints
+        if item.status != "completed"
+    ]
+    return finish_research(run, await complete(False), gaps)
 
 
-def finish_research(run: SubAgentRun, message: dict, timed_out: list[str]) -> str:
+def finish_research(run: SubAgentRun, message: dict, gaps: list[str]) -> str:
     if message.get("tool_calls"):
         return "budget_exhausted"
     content = message.get("content")
     if not isinstance(content, str) or not content.strip():
         return "empty_response"
-    if timed_out:
-        content = f"部分结果（调用超时：{'、'.join(timed_out)}）\n{content.strip()}"
+    if gaps:
+        content = f"部分结果（{'、'.join(gaps)}）\n{content.strip()}"
     run.artifacts = [Artifact(artifact_id=f"artifact-{uuid.uuid4().hex[:12]}", content=content.strip())]
     return "completed"
 
@@ -273,26 +288,31 @@ async def execute_freeform(run, context, specs, messages, complete):
     from pallas.product.llm.tool_loop import assistant_history_message
 
     rounds = max(1, min(run.budget, MAX_SUBAGENT_ROUNDS))
-    timed_out = []
+    gaps = []
     has_result = False
+    saw_empty = False
     for remaining in range(rounds, 0, -1):
         message = await complete(remaining > 1)
         calls = message.get("tool_calls")
         if not calls or remaining <= 1:
-            return finish_research(run, message, timed_out)
+            if gaps and not has_result:
+                return "no_evidence"
+            return finish_research(run, message, gaps)
         if not isinstance(calls, list) or not 1 <= len(calls) <= MAX_SUBAGENT_TOOL_CALLS_PER_ROUND:
             return "budget_exhausted"
         messages.append(assistant_history_message(message))
         for call in calls:
             result, error = await invoke_read_only(call, run, specs, context)
-            if error == "tool_timeout":
-                timed_out.append(call["function"]["name"])
+            if error in {"tool_timeout", "no_evidence"}:
+                saw_empty = saw_empty or error == "no_evidence"
+                reason = "超时" if error == "tool_timeout" else "无匹配结果"
+                gaps.append(f"{call['function']['name']} {reason}")
             elif error:
                 return error
             else:
                 has_result = True
             messages.append(result)
-        if not has_result:
+        if not has_result and not saw_empty:
             return "tool_timeout"
     return "budget_exhausted"
 

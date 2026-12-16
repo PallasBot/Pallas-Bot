@@ -57,7 +57,7 @@ def active_research(bot_id: int | None, group_id: int | None) -> list[dict[str, 
         if not isinstance(progress, list) or not task.get("task_id"):
             continue
         for index, entry in enumerate(progress[: len(steps)]):
-            if isinstance(entry, dict) and entry.get("status") in ("completed", "timeout"):
+            if isinstance(entry, dict) and entry.get("status") in ("completed", "timeout", "empty"):
                 statuses[index] = entry["status"]
         items.append({
             "task_id": task["task_id"],

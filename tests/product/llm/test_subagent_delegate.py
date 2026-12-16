@@ -176,6 +176,29 @@ async def test_background_plan_restarts_from_completed_step(delegate, monkeypatc
     assert "Asia/Shanghai" not in background_store.background_tool_tasks_path().read_text()
 
 
+@pytest.mark.parametrize("payload", [{"count": 0, "results": []}, {"value": []}, None])
+def test_empty_search_cannot_be_reported_as_evidence(delegate, monkeypatch, payload):
+    from pallas.product.llm.tools.delegate import handle_delegate
+
+    async def complete(messages, **kwargs):
+        if not kwargs["tools"]:
+            return {"content": "找到了公告"}
+        response = call("web__search")
+        response["tool_calls"][0]["function"]["arguments"] = '{"query":"公告"}'
+        return response
+
+    async def empty(*args, **kwargs):
+        return {"ok": True, "result": payload}
+
+    monkeypatch.setattr(provider_client, "complete_chat_message", complete)
+    monkeypatch.setattr(registry, "execute_tool_async", empty)
+    args = {"goal": "核对公告", "steps": ["查甲", "查乙"]}
+    result = asyncio.run(handle_delegate(args, ToolInvokeContext(1, 2, 3)))
+    assert result["error"] == "no_evidence"
+    assert not result["result"]["artifacts"]
+    assert [step["status"] for step in result["result"]["checkpoints"]] == ["empty", "empty"]
+
+
 def test_delegate_model_tool_model(delegate, monkeypatch):
     ctx = ToolInvokeContext(1, None, 2, approved_tools=frozenset({"task.create"}), turn_budget=LlmTurnBudget())
     seen = []
