@@ -21,6 +21,7 @@ APPROVE_ALL_GROUPS_ALIASES = ("同意所有入群申请", "同意所有入群邀
 REJECT_ALL_GROUPS_ALIASES = ("拒绝所有入群申请", "拒绝所有入群邀请")
 AUTO_ACCEPT_STATUS_COMMAND = "查看自动同意"
 SET_AUTO_LIMIT_COMMAND = "设置自动同意"
+DISPLAY_AUTO_RECORDS_COMMAND = "查看自动同意记录"
 AUTO_ACCEPT_STATUS_ALIASES = ("查看自动同意状态", "自动同意状态")
 ENABLE_AUTO_FRIEND_COMMAND = "开启自动同意好友"
 DISABLE_AUTO_FRIEND_COMMAND = "关闭自动同意好友"
@@ -41,6 +42,7 @@ REQUEST_HANDLER_USAGE_LINES = (
     f"{APPROVE_ALL_GROUPS_COMMAND} / {REJECT_ALL_GROUPS_COMMAND} — 批量处理当前列表",
     f"{AUTO_ACCEPT_STATUS_COMMAND}；开启 / 关闭自动同意好友；开启 / 关闭自动同意入群 — 查看或切换自动同意",
     f"{SET_AUTO_LIMIT_COMMAND} 好友 5；{SET_AUTO_LIMIT_COMMAND} 入群 3 — 设置本账号每日上限",
+    f"{DISPLAY_AUTO_RECORDS_COMMAND} — 查看今天的自动审批结果",
 )
 
 
