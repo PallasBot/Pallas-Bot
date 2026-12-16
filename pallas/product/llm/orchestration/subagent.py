@@ -112,7 +112,10 @@ async def invoke_read_only(call, run, specs, context):
         return None, "invalid_tool_call"
     result = await registry.execute_tool_async(name, args, context=context)
     if not result["ok"]:
-        return None, "tool_timeout" if result.get("error") == "tool_timeout" else "tool_failed"
+        if result.get("error") == "tool_timeout":
+            failure = {"ok": False, "error": "tool_timeout"}
+            return tool_result_message(call["id"], name, failure), "tool_timeout"
+        return None, "tool_failed"
     return tool_result_message(call["id"], name, result), ""
 
 
@@ -141,6 +144,8 @@ async def complete_job(
     ]
     model = resolve_model(None, cfg=get_llm_config())
     rounds = max(1, min(run.budget, MAX_SUBAGENT_ROUNDS))
+    timed_out = []
+    has_result = False
     for round_index in range(rounds):
         remaining = rounds - round_index
         message = await provider_client.complete_chat_message(
@@ -155,6 +160,8 @@ async def complete_job(
             content = message.get("content")
             if not isinstance(content, str) or not content.strip():
                 return "empty_response"
+            if timed_out:
+                content = f"部分结果（调用超时：{'、'.join(timed_out)}）\n{content.strip()}"
             run.artifacts = [Artifact(artifact_id=f"artifact-{uuid.uuid4().hex[:12]}", content=content.strip())]
             return "completed"
         if remaining <= 1:
@@ -164,9 +171,15 @@ async def complete_job(
         messages.append(assistant_history_message(message))
         for call in calls:
             result, error = await invoke_read_only(call, run, specs, context)
-            if error:
+            if error == "tool_timeout":
+                timed_out.append(call["function"]["name"])
+            elif error:
                 return error
+            else:
+                has_result = True
             messages.append(result)
+        if not has_result:
+            return "tool_timeout"
     return "budget_exhausted"
 
 

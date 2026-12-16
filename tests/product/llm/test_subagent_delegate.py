@@ -23,6 +23,37 @@ def delegate(monkeypatch):
     reset_llm_tools_bootstrap_for_tests()
 
 
+@pytest.mark.parametrize("mixed", [False, True])
+def test_delegate_timeout(delegate, monkeypatch, mixed):
+    original = registry.execute_tool_async
+    attempts = []
+
+    async def execute(name, *args, **kwargs):
+        if name == "time.now":
+            attempts.append(name)
+            if len(attempts) == 1:
+                return {"ok": False, "error": "tool_timeout"}
+        return await original(name, *args, **kwargs)
+
+    async def complete(messages, **kwargs):
+        if not attempts:
+            batch = call("time__now")
+            if mixed:
+                batch["tool_calls"].append(dict(batch["tool_calls"][0], id="two"))
+            return batch
+        assert "tool_timeout" in messages[-2]["content"]
+        return {"content": "北京时间"}
+
+    monkeypatch.setattr(registry, "execute_tool_async", execute)
+    monkeypatch.setattr(provider_client, "complete_chat_message", complete)
+    result = delegate(ToolInvokeContext(1, 2, 3))
+    if mixed:
+        assert result["ok"], result
+        assert "部分" in result["result"]["artifacts"][0]["content"]
+    else:
+        assert result["error"] == "tool_timeout"
+
+
 def test_delegate_model_tool_model(delegate, monkeypatch):
     ctx = ToolInvokeContext(1, None, 2, approved_tools=frozenset({"task.create"}), turn_budget=LlmTurnBudget())
     seen = []

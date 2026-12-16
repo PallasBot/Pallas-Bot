@@ -24,7 +24,9 @@ Pallas-Bot 的普通 LLM 聊天在 Bot 进程内完成。本文说明维护者�
 
 主会话可用 `agent.delegate` 委派一个独立目标。子代理只接收目标，不继承主会话的消息历史、消息附件或工具审批。它最多请求模型 4 轮，每轮可调用最多 4 个只读工具，最后一轮只生成文本。子代理使用独立的墙钟与 HTTP 尝试预算，执行时间上限为 30 秒，不跟随主会话剩余预算缩短。
 
-可用工具限于通过注册表准入的只读工具：内置 `time.now`、`web.search`、`web.fetch`、`memory.search`、`memory.image.search`、`person.profile.query`、`chat.history`、`chat.recent_summary`，以及实现了只读能力标签的插件命令工具。子代理不能继续委派、调用副作用工具或发送消息。成功时主会话收到文本产物；工具失败、超时或预算耗尽时返回错误，不把任务计划当成研究结果。网页搜索仍需要配置搜索后端。
+可用工具限于通过注册表准入的只读工具：内置 `time.now`、`web.search`、`web.fetch`、`memory.search`、`memory.image.search`、`person.profile.query`、`chat.history`、`chat.recent_summary`，以及实现了只读能力标签的插件命令工具。子代理不能继续委派、调用副作用工具或发送消息。网页搜索仍需要配置搜索后端。
+
+单个工具返回 `tool_timeout` 时继续处理同批调用。若当前或此前批次已有成功结果，模型可以继续综合，文本产物标注部分结果和超时工具；否则返回超时错误。其他工具错误、权限拒绝、整体超时或预算耗尽仍终止任务。工具参数的嵌套对象也检查 `required`，错误路径包含数组下标。
 
 ## 工具与可见性
 
