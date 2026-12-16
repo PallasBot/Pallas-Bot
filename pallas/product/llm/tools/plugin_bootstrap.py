@@ -91,15 +91,20 @@ def command_tool_arguments_ready(tool_name: str, args: dict) -> str | None:
     return None
 
 
-def command_dispatch_result_summary(command_text: str) -> str:
+_SING_COMMAND_PREFIXES = ("牛牛点歌", "牛牛唱歌", "牛牛继续唱", "牛牛什么歌")
+
+
+def command_dispatch_result_summary(command_text: str, *, tool_name: str = "") -> str:
     """命令派发成功后写入 tool result.summary，约束后续确认语气。"""
     text = str(command_text or "").strip() or "（空命令）"
-    return (
+    summary = (
         f"已执行「{text}」。若需开口：用极短口语 ack 即可，也可不说话（PASS/空）；"
         "禁止「已派发/帮你找找/正在生成」等系统腔；禁止编造未发生的结果；"
-        "禁止表示尚未执行或引导用户重复执行；"
-        "勿把「随机」「随便」等占位词当歌名念出来；有明确歌名或玩法命令时才可点到。"
+        "禁止表示尚未执行或引导用户重复执行。"
     )
+    if str(tool_name or "").startswith("sing.") or text.startswith(_SING_COMMAND_PREFIXES):
+        summary += "勿把「随机」「随便」等占位词当歌名念出来；有明确歌名或玩法命令时才可点到。"
+    return summary
 
 
 def clear_plugin_command_tools() -> None:
@@ -166,7 +171,7 @@ def build_command_tool_spec(
                     "arguments": {key: str(value) for key, value in prepared.items()},
                 },
             }
-        summary = command_dispatch_result_summary(command_text)
+        summary = command_dispatch_result_summary(command_text, tool_name=decl.name)
         return {
             "ok": True,
             "result": {

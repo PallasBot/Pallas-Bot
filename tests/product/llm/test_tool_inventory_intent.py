@@ -139,7 +139,7 @@ def test_inventory_opens_find_and_deferred_list(monkeypatch) -> None:
     monkeypatch.setattr("pallas.product.llm.tools.registry.get_llm_config", lambda: _cfg())
     monkeypatch.setattr(
         "pallas.product.llm.tools.registry.get_arknights_kb_config",
-        lambda: type("Kb", (), {"arknights_kb_enabled": True})(),
+        lambda: type("Kb", (), {"arknights_kb_enabled": True, "prts_corpus_enabled": True})(),
     )
     _register_memes_and_find()
 
@@ -161,7 +161,7 @@ def test_inventory_ask_has_meme_excludes_recommend(monkeypatch) -> None:
     monkeypatch.setattr("pallas.product.llm.tools.registry.get_llm_config", lambda: _cfg())
     monkeypatch.setattr(
         "pallas.product.llm.tools.registry.get_arknights_kb_config",
-        lambda: type("Kb", (), {"arknights_kb_enabled": True})(),
+        lambda: type("Kb", (), {"arknights_kb_enabled": True, "prts_corpus_enabled": True})(),
     )
     _register_memes_and_find()
 
@@ -178,7 +178,7 @@ def test_make_meme_does_not_force_inventory_list(monkeypatch) -> None:
     monkeypatch.setattr("pallas.product.llm.tools.registry.get_llm_config", lambda: _cfg())
     monkeypatch.setattr(
         "pallas.product.llm.tools.registry.get_arknights_kb_config",
-        lambda: type("Kb", (), {"arknights_kb_enabled": True})(),
+        lambda: type("Kb", (), {"arknights_kb_enabled": True, "prts_corpus_enabled": True})(),
     )
     _register_memes_and_find()
 
@@ -195,7 +195,7 @@ def test_inventory_without_hard_domain_includes_find(monkeypatch) -> None:
     monkeypatch.setattr("pallas.product.llm.tools.registry.get_llm_config", lambda: _cfg())
     monkeypatch.setattr(
         "pallas.product.llm.tools.registry.get_arknights_kb_config",
-        lambda: type("Kb", (), {"arknights_kb_enabled": True})(),
+        lambda: type("Kb", (), {"arknights_kb_enabled": True, "prts_corpus_enabled": True})(),
     )
     clear_tool_registry()
     register_discovery_tools()
@@ -253,7 +253,7 @@ def test_inventory_hit_metric(monkeypatch) -> None:
     monkeypatch.setattr("pallas.product.llm.tools.registry.get_llm_config", lambda: _cfg())
     monkeypatch.setattr(
         "pallas.product.llm.tools.registry.get_arknights_kb_config",
-        lambda: type("Kb", (), {"arknights_kb_enabled": True})(),
+        lambda: type("Kb", (), {"arknights_kb_enabled": True, "prts_corpus_enabled": True})(),
     )
     clear_tool_registry()
     register_discovery_tools()

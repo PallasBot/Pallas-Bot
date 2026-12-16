@@ -101,6 +101,7 @@ def test_master_not_in_group_keeps_privacy(monkeypatch) -> None:
     payload = result["result"]
     assert payload["master_in_group"] is False
     assert payload["masters"] == []
+    assert "不要透露" in payload["summary"]
     raw = str(result)
     assert "3023094357" not in raw
 
@@ -146,6 +147,7 @@ def test_member_find_no_match(monkeypatch) -> None:
     result = asyncio.run(handle_member_find({"query": "不存在的人"}, make_context()))
     assert result["ok"] is True
     assert result["result"]["matches"] == []
+    assert "找不到" in result["result"]["summary"]
     assert is_social_request(BOT_ID, GROUP_ID, REQUEST_ID)
 
 

@@ -205,7 +205,7 @@ def test_selective_hard_command_still_preferred(monkeypatch) -> None:
     monkeypatch.setattr("pallas.product.llm.tools.registry.get_llm_config", lambda: _cfg())
     monkeypatch.setattr(
         "pallas.product.llm.tools.registry.get_arknights_kb_config",
-        lambda: type("Kb", (), {"arknights_kb_enabled": True})(),
+        lambda: type("Kb", (), {"arknights_kb_enabled": True, "prts_corpus_enabled": True})(),
     )
     _register_song_and_duel()
     catalog = tool_catalog_for_chat(task="llm_chat", user_text="放首歌，铁花飞")
@@ -222,7 +222,7 @@ def test_soft_recall_does_not_expand_to_unrelated_tools(monkeypatch) -> None:
     monkeypatch.setattr("pallas.product.llm.tools.registry.get_llm_config", lambda: _cfg())
     monkeypatch.setattr(
         "pallas.product.llm.tools.registry.get_arknights_kb_config",
-        lambda: type("Kb", (), {"arknights_kb_enabled": True})(),
+        lambda: type("Kb", (), {"arknights_kb_enabled": True, "prts_corpus_enabled": True})(),
     )
     _register_song_and_duel()
     hits = select_soft_recall_hits("我想听")
@@ -241,7 +241,7 @@ def test_semantic_recall_falls_back_to_the_best_domain_candidate(monkeypatch) ->
     monkeypatch.setattr("pallas.product.llm.tools.registry.get_llm_config", lambda: _cfg())
     monkeypatch.setattr(
         "pallas.product.llm.tools.registry.get_arknights_kb_config",
-        lambda: type("Kb", (), {"arknights_kb_enabled": True})(),
+        lambda: type("Kb", (), {"arknights_kb_enabled": True, "prts_corpus_enabled": True})(),
     )
     _register_song_and_duel()
     register_tool(

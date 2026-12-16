@@ -48,6 +48,14 @@ _HANDLERS = {
     "arknights.enemy.search": handle_enemy_search,
 }
 
+_TOOL_HINTS = {
+    "arknights.operator.get": frozenset({"明日方舟", "方舟", "干员", "干员资料", "干员档案", "角色介绍"}),
+    "arknights.operator.search": frozenset({"明日方舟", "方舟", "干员", "干员搜索", "角色查找"}),
+    "arknights.skill.get": frozenset({"明日方舟", "方舟", "干员", "技能", "专三"}),
+    "arknights.enemy.get": frozenset({"明日方舟", "方舟", "敌人", "敌方", "图鉴"}),
+    "arknights.enemy.search": frozenset({"明日方舟", "方舟", "敌人", "敌方", "图鉴搜索"}),
+}
+
 
 def register_arknights_tools() -> None:
     for name, contract in service.QUERY_TOOLS.items():
@@ -61,5 +69,6 @@ def register_arknights_tools() -> None:
                 domains=frozenset({"arknights"}),
                 handler=_HANDLERS[name],
                 capabilities=_READ_ONLY,
+                hints=_TOOL_HINTS.get(name, frozenset()),
             )
         )

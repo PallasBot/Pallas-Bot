@@ -31,7 +31,7 @@ def test_deferred_tool_excluded_until_hint_or_activate(monkeypatch) -> None:
     )
     monkeypatch.setattr(
         "pallas.product.llm.tools.registry.get_arknights_kb_config",
-        lambda: type("Kb", (), {"arknights_kb_enabled": True})(),
+        lambda: type("Kb", (), {"arknights_kb_enabled": True, "prts_corpus_enabled": True})(),
     )
     clear_tool_registry()
     visible = build_command_tool_spec(
@@ -171,7 +171,7 @@ def test_music_selective_catalog_excludes_unrelated_command_tools(monkeypatch) -
     )
     monkeypatch.setattr(
         "pallas.product.llm.tools.registry.get_arknights_kb_config",
-        lambda: type("Kb", (), {"arknights_kb_enabled": True})(),
+        lambda: type("Kb", (), {"arknights_kb_enabled": True, "prts_corpus_enabled": True})(),
     )
     clear_tool_registry()
     register_tool(
@@ -279,3 +279,7 @@ def test_command_dispatch_summary_forbids_meta_templates() -> None:
     assert "禁止「已派发/帮你找找/正在生成」" in text
     assert "禁止表示尚未执行或引导用户重复执行" in text
     assert "系统腔" in text
+    assert "歌名" not in text
+
+    song_text = command_dispatch_result_summary("牛牛点歌 铁花飞", tool_name="sing.request_song")
+    assert "歌名" in song_text

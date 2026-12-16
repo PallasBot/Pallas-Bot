@@ -301,8 +301,11 @@ async def handle_master_info(arguments: dict[str, Any], context: ToolInvokeConte
         )
         return {
             "ok": True,
-            "result": {"summary": "owner lookup completed", "master_in_group": False, "masters": []},
-            "summary": "主人不在本群，不要透露主人身份或 QQ，如实说主人不在这个群。",
+            "result": {
+                "summary": "主人不在本群，不要透露主人身份或 QQ，如实说主人不在这个群。",
+                "master_in_group": False,
+                "masters": [],
+            },
         }
     log_rate_limited(
         logger,
@@ -314,7 +317,7 @@ async def handle_master_info(arguments: dict[str, Any], context: ToolInvokeConte
     return {
         "ok": True,
         "result": {
-            "summary": "owner lookup completed",
+            "summary": f"主人在本群（{len(masters)} 位），不要透露 QQ",
             "master_in_group": True,
             "master_names": [item["name"] for item in masters],
             "masters": masters,
@@ -364,8 +367,10 @@ async def handle_member_find(arguments: dict[str, Any], context: ToolInvokeConte
         log_rate_limited(logger, "info", "llm.social.member_find", "social member lookup completed with no match")
         return {
             "ok": True,
-            "result": {"summary": "member lookup completed", "matches": []},
-            "summary": "没找到匹配的群成员，如实说找不到，不要编造。",
+            "result": {
+                "summary": "没找到匹配的群成员，如实说找不到，不要编造。",
+                "matches": [],
+            },
         }
     log_rate_limited(
         logger,
@@ -377,7 +382,7 @@ async def handle_member_find(arguments: dict[str, Any], context: ToolInvokeConte
     return {
         "ok": True,
         "result": {
-            "summary": "member lookup completed",
+            "summary": f"找到 {len(matches)} 位匹配的群成员",
             "matches": matches,
             "member_names": [item["name"] for item in matches],
             "hint": "想 @ 某成员时在回复中写对应的 [[@key]]（如 [[@member_0]]），不想 @ 就只提名字。",

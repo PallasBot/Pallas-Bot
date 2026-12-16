@@ -23,6 +23,13 @@ def _handler_for(name: str):
     return handler
 
 
+_TOOL_HINTS = {
+    "prts.search": frozenset({"PRTS", "方舟剧情", "明日方舟剧情", "剧情检索", "世界观资料"}),
+    "prts.read": frozenset({"PRTS", "原文", "剧情原文"}),
+    "prts.timeline": frozenset({"PRTS", "时间线", "年表", "泰拉"}),
+}
+
+
 def register_prts_tools() -> None:
     for name, contract in service.QUERY_TOOLS.items():
         if not name.startswith("prts."):
@@ -35,6 +42,7 @@ def register_prts_tools() -> None:
                 domains=frozenset({"prts"}),
                 handler=_handler_for(name),
                 capabilities=_READ_ONLY,
+                hints=_TOOL_HINTS.get(name, frozenset()),
                 max_execution_ms=60_000,
             )
         )

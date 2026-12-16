@@ -24,7 +24,6 @@ _ARKNIGHTS_HINTS = (
     "天赋",
     "敌人",
     "关卡",
-    "活动",
     "方舟",
     "明日方舟",
     "arknights",
@@ -58,6 +57,39 @@ _OPERATOR_LOOKUP_HINTS = (
     "干啥的",
     "什么职业",
 )
+
+_OPERATOR_NAMES_CACHE: tuple[str, ...] | None = None
+
+
+def known_operator_names() -> tuple[str, ...]:
+    """知识库已知干员名（跳过单字，避免普通问句误触干员查询）。"""
+    global _OPERATOR_NAMES_CACHE
+    if _OPERATOR_NAMES_CACHE is not None:
+        return _OPERATOR_NAMES_CACHE
+    names: list[str] = []
+    try:
+        from pallas.core.domain.arknights.duel_sync import load_kb_operators_payload
+
+        payload = load_kb_operators_payload()
+    except Exception:
+        payload = None
+    if isinstance(payload, dict) and isinstance(payload.get("operators"), list):
+        for item in payload["operators"]:
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get("name") or "").strip().casefold()
+            if len(name) >= 2:
+                names.append(name)
+    _OPERATOR_NAMES_CACHE = tuple(dict.fromkeys(names))
+    return _OPERATOR_NAMES_CACHE
+
+
+def mentions_operator_name(user_text: str) -> bool:
+    text = _normalize_hint(user_text)
+    if not text:
+        return False
+    return any(name in text for name in known_operator_names())
+
 
 _SOCIAL_HINTS = (
     "你主人",
@@ -231,7 +263,7 @@ def infer_tool_domains(user_text: str) -> frozenset[str]:
 
     domains.update(external_llm_domains_for_text(user_text))
     if any(hint in text for hint in _OPERATOR_LOOKUP_HINTS):
-        if not is_self_identity_question(user_text):
+        if not is_self_identity_question(user_text) and ("arknights" in domains or mentions_operator_name(user_text)):
             domains.add("arknights")
     if any(hint in text for hint in _SOCIAL_HINTS):
         domains.add("social")

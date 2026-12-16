@@ -2,10 +2,79 @@
 
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from pallas.product.llm.tools.registry import LlmToolSpec
+
+_TOKEN_RUN_RE = re.compile(r"[\u3400-\u9fff]+|[a-z0-9_.-]{2,}")
+_DISCOVERY_STOP_BIGRAMS = frozenset({
+    "一个",
+    "一下",
+    "什么",
+    "信息",
+    "内容",
+    "功能",
+    "可以",
+    "哪些",
+    "告诉",
+    "回复",
+    "处理",
+    "工具",
+    "当前",
+    "怎么",
+    "搜索",
+    "操作",
+    "方法",
+    "查询",
+    "查找",
+    "消息",
+    "用户",
+    "生成",
+    "相关",
+    "群内",
+    "群聊",
+    "聊天",
+    "列表",
+    "帮助",
+    "想要",
+    "问题",
+    "需要",
+})
+
+
+def _discovery_tokens(text: str) -> frozenset[str]:
+    """把口语查询切成中文二元组和英文词，供工具发现做关键词重叠。"""
+    out: set[str] = set()
+    for run in _TOKEN_RUN_RE.findall((text or "").lower()):
+        if run[0].isascii():
+            out.add(run)
+            continue
+        for index in range(len(run) - 1):
+            bigram = run[index : index + 2]
+            if bigram not in _DISCOVERY_STOP_BIGRAMS:
+                out.add(bigram)
+    return frozenset(out)
+
+
+def discovery_token_score(
+    query: str,
+    *,
+    name: str,
+    description: str,
+    hints: frozenset[str] | set[str],
+) -> int:
+    """长口语查询与工具文本的关键词重叠分；命中多个词才计入，避免单字误触。"""
+    query_tokens = _discovery_tokens(query)
+    if not query_tokens:
+        return 0
+    haystack = " ".join([str(name or ""), str(description or ""), *(str(item) for item in hints)])
+    overlap = query_tokens.intersection(_discovery_tokens(haystack))
+    if len(overlap) < 2:
+        return 0
+    return min(len(overlap), 4) * 2
+
 
 # 达到该分才把工具域并入 selective 推断（避免单字误触）
 DEFAULT_MIN_SCORE = 6

@@ -38,6 +38,21 @@ def test_operator_lookup_still_infers_arknights(text: str) -> None:
 @pytest.mark.parametrize(
     "text",
     [
+        "雪恋是谁",
+        "仔建国是谁？",
+        "花猪是谁",
+        "游侠是谁",
+        "你知道这游戏吗",
+        "介绍一下这个活动",
+    ],
+)
+def test_generic_person_lookup_does_not_infer_arknights(text: str) -> None:
+    assert "arknights" not in infer_tool_domains(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
         "图片里的是谁[CQ:image,url=https://x1,file=a.png]",
         "图片里是谁[CQ:image,url=https://x2,file=b.png,sub_type=1,summary=&#91;动画表情&#93;]",
         "我这个表情包里是谁[CQ:image,url=https://x3,file=c.png]",

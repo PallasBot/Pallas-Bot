@@ -26,7 +26,7 @@ def search_tools(
     """按口语打分检索工具；visibility=None 时含 visible+deferred。"""
     from pallas.product.llm.tools.overrides import effective_tool_hints, effective_tool_visibility
     from pallas.product.llm.tools.registry import list_registered_tools
-    from pallas.product.llm.tools.score import score_tool_text
+    from pallas.product.llm.tools.score import discovery_token_score, score_tool_text
 
     want = (visibility or "").strip().lower() or None
     scored: list[tuple[int, LlmToolSpec]] = []
@@ -39,7 +39,9 @@ def search_tools(
         if want == "visible" and vis != "visible":
             continue
         hints = effective_tool_hints(spec)
-        score = score_tool_text(query, name=spec.name, description=spec.description, hints=hints)
+        score = score_tool_text(query, name=spec.name, description=spec.description, hints=hints) + (
+            discovery_token_score(query, name=spec.name, description=spec.description, hints=hints)
+        )
         if score <= 0:
             continue
         scored.append((score, spec))
@@ -71,11 +73,15 @@ def register_discovery_tools() -> None:
             matches = search_tools(query, limit=limit, visibility="deferred")
             if not matches:
                 matches = search_tools(query, limit=limit, visibility=None)
+        if matches:
+            hint = "下一轮可直接调用 activate 中的工具名。"
+        else:
+            hint = "没有匹配工具；不要反复换关键词搜索，直接按现有能力回答或如实说明做不到。"
         return {
             "query": query,
             "matches": matches,
             "activate": [item["name"] for item in matches],
-            "hint": "下一轮可直接调用 activate 中的工具名；若列表为空请换关键词。",
+            "hint": hint,
         }
 
     register_tool(

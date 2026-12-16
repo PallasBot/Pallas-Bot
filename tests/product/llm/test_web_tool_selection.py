@@ -27,7 +27,7 @@ def test_search_utterance_infers_web_domain_and_requires_tool(monkeypatch) -> No
     monkeypatch.setattr("pallas.product.llm.tools.registry.get_llm_config", lambda: _cfg())
     monkeypatch.setattr(
         "pallas.product.llm.tools.registry.get_arknights_kb_config",
-        lambda: type("Kb", (), {"arknights_kb_enabled": True})(),
+        lambda: type("Kb", (), {"arknights_kb_enabled": True, "prts_corpus_enabled": True})(),
     )
     clear_tool_registry()
     register_web_tools()

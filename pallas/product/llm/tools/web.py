@@ -37,7 +37,11 @@ def register_web_tools() -> None:
         LlmToolSpec(
             name="web.search",
             description="搜索公开网页，返回结构化结果。未配置时返回 web_search_unconfigured，禁止口头装作搜过。",
-            parameters={"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]},
+            parameters={
+                "type": "object",
+                "properties": {"query": {"type": "string", "minLength": 1}},
+                "required": ["query"],
+            },
             domains=frozenset({"web", "chat"}),
             handler=handle_web_search,
             capabilities=frozenset({ToolCapability.READ_ONLY.value, ToolCapability.EXTERNAL_NETWORK.value}),
