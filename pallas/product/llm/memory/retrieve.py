@@ -284,7 +284,7 @@ def rank_memory_candidates(
             continue
         missing_embeds.append((idx, text, can_cache))
     cap = max(0, int(max_uncached_embeddings))
-    if cap and missing_embeds:
+    if missing_embeds:
         missing_embeds.sort(
             key=lambda entry: (
                 -int(scored[entry[0]].get("score") or 0),

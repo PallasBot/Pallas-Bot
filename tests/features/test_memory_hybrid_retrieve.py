@@ -210,6 +210,28 @@ def test_rank_memory_candidates_caps_uncached_embeddings(monkeypatch) -> None:
     assert len([item for item in ranked if item.get("embedding_dirty")]) == 4
 
 
+def test_rank_memory_candidates_zero_cap_skips_uncached_embeddings(monkeypatch) -> None:
+    calls: list[list[str]] = []
+
+    def fake_vectors(texts, **_kwargs):
+        calls.append(list(texts))
+        return [[0.5, 0.5] for _ in texts]
+
+    monkeypatch.setattr(
+        "pallas.product.llm.knowledge.embedding_client.fetch_embeddings_sync",
+        fake_vectors,
+    )
+    ranked = rank_memory_candidates(
+        "共同关键词",
+        [{"id": 1, "keywords": "共同关键词", "content": "未缓存记忆"}],
+        mode="hybrid",
+        embedding_model="test-model",
+        max_uncached_embeddings=0,
+    )
+    assert calls == [["共同关键词"]]
+    assert not any(item.get("embedding_dirty") for item in ranked)
+
+
 def test_default_vector_retrieve_is_hybrid(monkeypatch) -> None:
     from pallas.product.llm import config as cfg_mod
 
