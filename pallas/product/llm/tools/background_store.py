@@ -89,13 +89,20 @@ def create_background_tool_task(
     return dict(task)
 
 
-def _update_background_tool_task(task_id: str, mutate) -> dict[str, Any] | None:
+def _update_background_tool_task(
+    task_id: str, mutate, *, expected: dict[str, Any] | None = None
+) -> dict[str, Any] | None:
     path = background_tool_tasks_path()
     with interprocess_file_lock(path.with_suffix(path.suffix + ".lock")):
         rows = _load_unlocked(path)
         for index, row in enumerate(rows):
             if str(row.get("task_id") or "") != str(task_id):
                 continue
+            if expected is not None and (
+                row.get("status") not in _RECOVERABLE_STATUSES
+                or any(row.get(key) != expected.get(key) for key in ("task_id", "status", "attempt_id"))
+            ):
+                return None
             updated = mutate(dict(row))
             rows[index] = updated
             _save_unlocked(path, rows)
@@ -103,17 +110,20 @@ def _update_background_tool_task(task_id: str, mutate) -> dict[str, Any] | None:
     return None
 
 
-def mark_background_tool_task_running(task_id: str) -> dict[str, Any] | None:
+def mark_background_tool_task_running(task_id: str, *, expected: dict[str, Any] | None = None) -> dict[str, Any] | None:
     def mutate(task: dict[str, Any]) -> dict[str, Any]:
         if str(task.get("status") or "") in _RECOVERABLE_STATUSES:
             task["status"] = "running"
+            task["attempt_id"] = uuid.uuid4().hex
             task["started_at"] = int(time.time())
         return task
 
-    return _update_background_tool_task(task_id, mutate)
+    return _update_background_tool_task(task_id, mutate, expected=expected)
 
 
-def complete_background_tool_task(task_id: str, raw: dict[str, Any]) -> dict[str, Any] | None:
+def complete_background_tool_task(
+    task_id: str, raw: dict[str, Any], *, expected: dict[str, Any] | None = None
+) -> dict[str, Any] | None:
     def mutate(task: dict[str, Any]) -> dict[str, Any]:
         if str(task.get("status") or "") not in _RECOVERABLE_STATUSES:
             return task
@@ -126,10 +136,12 @@ def complete_background_tool_task(task_id: str, raw: dict[str, Any]) -> dict[str
         task["completed_at"] = int(time.time())
         return task
 
-    return _update_background_tool_task(task_id, mutate)
+    return _update_background_tool_task(task_id, mutate, expected=expected)
 
 
-def fail_background_tool_task(task_id: str, *, error: str, timeout: bool = False) -> dict[str, Any] | None:
+def fail_background_tool_task(
+    task_id: str, *, error: str, timeout: bool = False, expected: dict[str, Any] | None = None
+) -> dict[str, Any] | None:
     def mutate(task: dict[str, Any]) -> dict[str, Any]:
         if str(task.get("status") or "") not in _RECOVERABLE_STATUSES:
             return task
@@ -139,7 +151,7 @@ def fail_background_tool_task(task_id: str, *, error: str, timeout: bool = False
         task["completed_at"] = int(time.time())
         return task
 
-    return _update_background_tool_task(task_id, mutate)
+    return _update_background_tool_task(task_id, mutate, expected=expected)
 
 
 def list_recoverable_background_tool_tasks() -> list[dict[str, Any]]:

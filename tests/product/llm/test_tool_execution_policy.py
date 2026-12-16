@@ -73,7 +73,10 @@ async def test_background_tool_result_is_replayed_only_to_its_original_session(m
 
 
 @pytest.mark.asyncio
-async def test_background_tool_recovery_re_resolves_an_allowlisted_tool(monkeypatch, tmp_path) -> None:
+@pytest.mark.parametrize("already_finished", [False, True])
+async def test_background_tool_recovery_re_resolves_an_allowlisted_tool(monkeypatch, tmp_path, already_finished) -> None:
+    from pallas.product.llm.tools.background_store import complete_background_tool_task
+
     monkeypatch.setenv("PALLAS_DATA_DIR", str(tmp_path))
     clear_background_tool_state()
     monkeypatch.setattr(registry, "ensure_tools_loaded", lambda: None)
@@ -95,7 +98,7 @@ async def test_background_tool_recovery_re_resolves_an_allowlisted_tool(monkeypa
         )
     )
     context = ToolInvokeContext(bot_id=1, group_id=2, user_id=3, approved_tools=frozenset({"demo.background"}))
-    create_background_tool_task(
+    task = create_background_tool_task(
         tool_name="demo.background",
         arguments={"value": "saved"},
         context=context,
@@ -103,8 +106,14 @@ async def test_background_tool_recovery_re_resolves_an_allowlisted_tool(monkeypa
     )
 
     assert await resume_background_tool_tasks() == 1
+    if already_finished:
+        complete_background_tool_task(task["task_id"], {"ok": True, "result": {"summary": "done"}})
     await asyncio.sleep(0)
 
+    if already_finished:
+        assert not calls
+        assert drain_background_tool_events(context)[0]["result"] == {"summary": "done"}
+        return
     assert calls == [{"value": "saved"}]
     assert drain_background_tool_events(context)[0]["result"] == {"summary": "recovered"}
 
