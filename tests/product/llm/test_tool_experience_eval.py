@@ -14,8 +14,8 @@ from pallas.product.llm.tool_experience_eval import (
 def test_default_tool_experience_cases_are_fixed_and_cover_stages() -> None:
     ids = [case.case_id for case in DEFAULT_TOOL_EXPERIENCE_CASES]
 
-    assert ids == [f"S{index:02d}" for index in range(1, 21)]
-    assert len(set(ids)) == 20
+    assert ids == [f"S{index:02d}" for index in range(1, 22)]
+    assert len(set(ids)) == 21
     assert {case.stage for case in DEFAULT_TOOL_EXPERIENCE_CASES} == {"T1", "T2", "T3", "T4", "T5"}
     assert all(case.title and case.oracle for case in DEFAULT_TOOL_EXPERIENCE_CASES)
 
@@ -29,9 +29,9 @@ async def test_tool_experience_replay_reports_per_case_and_separates_call_counts
     assert not failed, failed
     assert report.suite_version == SUITE_VERSION
     assert report.mode == REPLAY_MODE
-    assert report.total == 20
-    assert report.executable == 20
-    assert report.passed == 20
+    assert report.total == 21
+    assert report.executable == 21
+    assert report.passed == 21
     assert report.failed == 0
     assert report.blocked == 0
     assert report.task_success_rate == 1.0
@@ -40,7 +40,8 @@ async def test_tool_experience_replay_reports_per_case_and_separates_call_counts
     assert data["tool_call_count"] == report.tool_call_count
     assert "not a success rate" in data["metric_note"]
     assert "not real model tool selection" in data["metric_note"]
-    assert [item["case_id"] for item in data["cases"]] == [f"S{index:02d}" for index in range(1, 21)]
+    assert [item["case_id"] for item in data["cases"]] == [f"S{index:02d}" for index in range(1, 22)]
+    assert report.cases[-1].tool_call_count == 1
     assert all(item["checks"] for item in data["cases"])
 
     again = await run_tool_experience_eval()

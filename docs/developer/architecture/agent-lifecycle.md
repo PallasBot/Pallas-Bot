@@ -132,6 +132,7 @@ LLM 工具、控制台人工入口与后台结果共用 `task_store` 任务存�
 | --- | --- |
 | 上下文、工具装配 | `tests/product/llm/test_context_assembler.py`、`test_tool_assembler.py` |
 | 工具循环或发现 | `tests/product/llm/test_tool_discovery_loop.py`、相关工具测试 |
+| 工具执行回放 | `tests/product/llm/test_tool_experience_eval.py`：v2 共 21 个脚本场景，S21 验证嵌套缺参路径、纠正后仅执行一次及结果回传；不衡量真实模型选择能力 |
 | 检索或 embedding | `tests/features/test_embedding_client.py`、`test_vector_retrieve_backend.py` |
 | 投递、会话或接话 | `tests/features/test_llm_client.py`、`test_conversation_kernel.py`、`tests/plugins/repeater/` |
 | 任务存储与到期提醒 | `tests/product/llm/test_agent_platform_foundations.py`、`test_session_wake.py`、`test_tools_startup.py` |
