@@ -9,6 +9,11 @@ from typing import TYPE_CHECKING, Any
 from pallas.product.llm.config import LlmConfig, get_llm_config
 from pallas.product.llm.event_observation import record_provider_prompt_hit
 from pallas.product.llm.provider_client import complete_chat_message
+from pallas.product.llm.tools.arguments import (
+    MAX_TOOL_CALLS_PER_RESPONSE,
+    normalize_and_validate_tool_arguments,
+    parse_tool_arguments_strict,
+)
 from pallas.product.llm.tools.context import ToolInvokeContext
 from pallas.product.llm.tools.registry import execute_tool_async
 from pallas.product.llm.turn_budget import (
@@ -173,6 +178,12 @@ def _tool_call_signature(name: str, args: dict[str, Any]) -> str:
         separators=(",", ":"),
         default=str,
     )
+
+
+_TOOL_FAILURE_CONTRACT = (
+    "【工具结果约束】上一轮有工具调用失败或未执行。不要声称已成功、已完成或已派发；"
+    "按工具结果如实说明，缺少必填参数时先自然追问，必要时修正参数后重试一次。"
+)
 
 
 _RETRYABLE_TOOL_ERRORS = frozenset({
@@ -553,6 +564,8 @@ async def complete_with_tool_loop(
         "query_tool_hit_count": 0,
         "duplicate_tool_call_blocked": 0,
         "query_budget_blocked": 0,
+        "tool_call_limit_blocked": 0,
+        "invalid_arguments_rejected": 0,
         "tool_retry_count": 0,
         "provider_calls": [],
     }
@@ -569,6 +582,7 @@ async def complete_with_tool_loop(
     turn_action_untrusted = False
     turn_truncated = False
     turn_action_ambiguous = False
+    failure_notice_sent = False
     budget_stop_reason = "deadline_exceeded"
     final_answer_instruction = (
         "根据已经取得的工具结果直接回答当前问题；有依据就给结论，资料不足就明确说明不足；"
@@ -713,7 +727,8 @@ async def complete_with_tool_loop(
 
         working.append(assistant_history_message(last_message))
         budget_stop = False
-        for call in tool_calls:
+        round_had_failure = False
+        for call_index, call in enumerate(tool_calls, start=1):
             if not isinstance(call, dict):
                 continue
             fn = call.get("function") if isinstance(call.get("function"), dict) else {}
@@ -730,7 +745,7 @@ async def complete_with_tool_loop(
 
             resolved_name = from_provider_tool_name(tool_name)
             call_id = str(call.get("id") or tool_name)
-            args = parse_tool_arguments(fn.get("arguments"))
+            args, args_error = parse_tool_arguments_strict(fn.get("arguments"))
             effective_args = args
             pending_missing_arguments = False
             restored_pending = False
@@ -740,7 +755,8 @@ async def complete_with_tool_loop(
             is_query = _is_query_tool(resolved_name)
             is_side_effect = _is_side_effecting_tool(resolved_name)
             not_offered = resolved_name not in round_offered_names
-            if context is not None and not not_offered:
+            over_response_limit = call_index > MAX_TOOL_CALLS_PER_RESPONSE
+            if context is not None and not not_offered and not args_error and not over_response_limit:
                 from pallas.product.llm.tools.pending_args import merge_pending_tool_arguments
 
                 effective_args, restored_pending = merge_pending_tool_arguments(
@@ -753,7 +769,10 @@ async def complete_with_tool_loop(
             call_signature = _tool_call_signature(resolved_name, effective_args)
             query_count = query_call_counts.get(resolved_name, 0)
             blocked_reason = ""
-            if call_signature in tool_call_signatures:
+            if over_response_limit:
+                blocked_reason = "too_many_tool_calls"
+                agent_trace["tool_call_limit_blocked"] = int(agent_trace.get("tool_call_limit_blocked") or 0) + 1
+            elif call_signature in tool_call_signatures:
                 blocked_reason = "duplicate_tool_call"
                 agent_trace["duplicate_tool_call_blocked"] = (
                     int(agent_trace.get("duplicate_tool_call_blocked") or 0) + 1
@@ -761,6 +780,35 @@ async def complete_with_tool_loop(
             elif is_query and (query_count >= 2 or sum(query_call_counts.values()) >= 3):
                 blocked_reason = "query_budget_exceeded"
                 agent_trace["query_budget_blocked"] = int(agent_trace.get("query_budget_blocked") or 0) + 1
+            argument_error_result: dict[str, Any] | None = None
+            if not not_offered and not blocked_reason:
+                tool_spec = _tool_spec_by_name(resolved_name)
+                if args_error:
+                    agent_trace["invalid_arguments_rejected"] = (
+                        int(agent_trace.get("invalid_arguments_rejected") or 0) + 1
+                    )
+                    argument_error_result = {
+                        "ok": False,
+                        "error": args_error,
+                        "result": {"tool": resolved_name},
+                    }
+                elif tool_spec is not None:
+                    effective_args, validation_errors = normalize_and_validate_tool_arguments(
+                        tool_spec.parameters,
+                        effective_args,
+                    )
+                    if validation_errors:
+                        agent_trace["invalid_arguments_rejected"] = (
+                            int(agent_trace.get("invalid_arguments_rejected") or 0) + 1
+                        )
+                        argument_error_result = {
+                            "ok": False,
+                            "error": "invalid_tool_arguments",
+                            "result": {
+                                "tool": resolved_name,
+                                "invalid_params": validation_errors,
+                            },
+                        }
             background_names = {str(name).strip() for name in (meta.get("background_tool_names") or [])}
             run_in_background = resolved_name in background_names
             already_completed = (
@@ -775,6 +823,8 @@ async def complete_with_tool_loop(
                 if already_completed:
                     tool_result["result"] = {"already_completed": True}
                 force_final_answer = True
+            elif argument_error_result is not None:
+                tool_result = argument_error_result
             else:
                 from pallas.product.llm.tools.pending_args import (
                     missing_required_arguments,
@@ -918,6 +968,7 @@ async def complete_with_tool_loop(
                             agent_trace["activated_tools"].append(CHAT_REPLY_NAME)
                         chat_reply_injected = True
             else:
+                round_had_failure = True
                 if not pending_missing_arguments and not already_completed:
                     record_bot_llm_task(task, "tool_call_fail")
                     # 未执行（未开放 / duplicate / query 预算拒绝）与真实失败都不再可信；
@@ -982,6 +1033,9 @@ async def complete_with_tool_loop(
             activated = _activate_names_from_tool_result(resolved_name, result_dict)
             if resolved_name == "tools.find":
                 record_bot_llm_task(task, "tools_find_call")
+                find_payload = result_dict.get("result") if isinstance(result_dict.get("result"), dict) else {}
+                if isinstance(find_payload, dict) and not find_payload.get("matches"):
+                    record_bot_llm_task(task, "tools_find_empty")
             if activated:
                 record_bot_llm_task(task, "tool_activate")
                 if context is not None:
@@ -1012,6 +1066,9 @@ async def complete_with_tool_loop(
                 stored_ids = agent_trace.setdefault("stored_result_ids", [])
                 if stored_record.result_id not in stored_ids:
                     stored_ids.append(stored_record.result_id)
+        if round_had_failure and not failure_notice_sent:
+            working.append({"role": "user", "content": _TOOL_FAILURE_CONTRACT})
+            failure_notice_sent = True
         agent_trace["rounds"].append(round_trace)
         if budget_stop:
             return finish_without_llm(reason=budget_stop_reason)
