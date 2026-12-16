@@ -182,8 +182,9 @@ def test_soft_recall_idle_chat_empty(monkeypatch) -> None:
     )
     clear_llm_task_metrics_for_tests()
     _register_song_and_duel()
-    assert tool_catalog_for_chat(task="llm_chat", user_text="今天天气不错") is None
-    assert tool_metadata_for_chat(task="llm_chat", user_text="今天天气不错") == {}
+    meta = tool_metadata_for_chat(task="llm_chat", user_text="今天天气不错")
+    assert [item["function"]["name"] for item in meta["tool_schemas"]] == ["tools__find"]
+    assert meta.get("tool_choice_prefer") != "required"
 
     monkeypatch.setattr(
         "pallas.product.llm.tools.registry.get_llm_config",

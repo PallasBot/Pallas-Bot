@@ -218,6 +218,44 @@ def install_prepare_stubs(monkeypatch: pytest.MonkeyPatch, mod, requests: list[o
 
 
 @pytest.mark.asyncio
+async def test_direct_wake_request_reaches_store(monkeypatch, tmp_path):
+    from packages.llm_chat import chat_message as mod
+    from pallas.product.llm.orchestration import task_store
+    from pallas.product.llm.tools.tasks import register_task_tools
+
+    install_tool_runtime(monkeypatch, [])
+    register_task_tools()
+    monkeypatch.setattr(task_store, "_path", lambda: tmp_path / "tasks.json")
+    requests, offered = [], []
+    cfg = install_prepare_stubs(monkeypatch, mod, requests, offered)
+    call = {"name": "task__wait", "arguments": '{"seconds":120,"text":"喝水"}'}
+    responses = [
+        {"role": "assistant", "tool_calls": [{"id": "wake", "type": "function", "function": call}]},
+        {"role": "assistant", "content": "已安排"},
+    ]
+    monkeypatch.setattr("pallas.product.llm.tool_loop.complete_chat_message", AsyncMock(side_effect=responses))
+    text = "2分钟后提醒我喝水"
+    await mod.prepare_and_submit_llm_chat_turn(
+        bot=SimpleNamespace(self_id="10001"),
+        event=make_event(text),
+        msg=text,
+        plain=text,
+        group_id=20002,
+        user_id=30003,
+        message_id=40004,
+        is_to_me=True,
+        speak_trigger="to_me",
+        llm_cfg=cfg,
+        chat_cfg=SimpleNamespace(llm_chat_system_prompt_path=""),
+    )
+    assert offered == [["task__wait"]]
+    assert requests[0].tool_metadata["tool_choice_prefer"] == "required"
+    (task,) = task_store.list_tasks()
+    assert (task.bot_id, task.group_id, task.user_id) == (10001, 20002, 30003)
+    clear_tool_registry()
+
+
+@pytest.mark.asyncio
 async def test_two_user_turns_keep_activated_tool_without_followup_hint(monkeypatch: pytest.MonkeyPatch) -> None:
     from packages.llm_chat import chat_message as mod
 

@@ -100,12 +100,20 @@ def test_existing_scheduler_helpers_keep_their_signatures(tmp_path, monkeypatch)
 
 
 def test_subagent_run_records_artifact(tmp_path, monkeypatch) -> None:
+    from pallas.product.llm import provider_client
+    from pallas.product.llm.tools.context import ToolInvokeContext
+
+    async def complete(messages, **kwargs):
+        assert messages[-1]["content"] == "search\nsummarize"
+        return {"content": "research result"}
+
+    monkeypatch.setattr(provider_client, "complete_chat_message", complete)
     isolate_task_store(monkeypatch, tmp_path)
     task = create_task("research", {"query": "x"}, group_id=1)
     run = create_subagent_run(task.task_id, allowed_tools=["web.search"], budget=2)
-    finished = run_subagent_job(run, steps=["search", "summarize"])
+    finished = asyncio.run(run_subagent_job(run, steps=["search", "summarize"], context=ToolInvokeContext(1, 1, 2)))
     assert finished.status == "completed"
-    assert finished.artifacts
+    assert finished.artifacts[0].content == "research result"
     assert finished.run_id == run.run_id
 
 

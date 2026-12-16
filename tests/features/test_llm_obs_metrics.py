@@ -31,25 +31,16 @@ def test_speak_perception_metrics_buckets() -> None:
     )
 
 
-def test_selective_empty_and_hit_recorded(monkeypatch) -> None:
+def test_selective_miss_offers_discovery_without_counting_a_call() -> None:
     clear_llm_task_metrics_for_tests()
-
-    class _Cfg:
-        llm_tools_enabled = True
-        llm_tools_selective = True
-        llm_tools_blacklist: list[str] = []
-
-    monkeypatch.setattr(
-        "pallas.product.llm.tools.registry.get_llm_config",
-        lambda: _Cfg(),
-    )
-    monkeypatch.setattr(
-        "pallas.product.llm.tools.registry.tool_catalog_for_chat",
-        lambda **_kwargs: None,
-    )
-    assert tool_metadata_for_chat(task="llm_chat", user_text="今天天气不错") == {}
-    snap = llm_task_metrics_snapshot()
-    assert snap["by_task"]["llm_chat"]["selective_empty"] == 1
+    meta = tool_metadata_for_chat(task="llm_chat", user_text="今天天气不错")
+    assert meta["selection_source"] == "discovery"
+    row = llm_task_metrics_snapshot()["by_task"]["llm_chat"]
+    assert row["selective_empty"] == 1
+    assert row["selective_hit"] == 0
+    assert row["tools_find_offered"] == 1
+    assert row["tools_find_call"] == 0
+    assert row["tools_find_empty"] == 0
     clear_llm_task_metrics_for_tests()
 
 

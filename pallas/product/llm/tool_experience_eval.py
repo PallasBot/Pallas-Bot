@@ -267,7 +267,9 @@ def register_fake_tool(
             description=name,
             parameters={
                 "type": "object",
-                "properties": {field: {"type": "string"} for field in required},
+                "properties": {
+                    field: {"type": "integer" if field in {"skill_index", "run_at"} else "string"} for field in required
+                },
                 **({"required": list(required)} if required else {}),
             },
             domains=frozenset({"demo"}),
@@ -748,8 +750,8 @@ async def eval_activation_case(case_id: str) -> tuple[dict[str, bool], int, str]
         now[0] += 601
         expired_meta = assemble_tool_bundle(task="llm_chat", user_text="继续", bot_id=1, group_id=2, user_id=3)
     checks = {
-        "expired_not_exposed": not expired_meta.get("tool_schemas"),
-        "disabled_not_exposed": not blocked_meta.get("tool_schemas"),
+        "expired_not_exposed": [s["function"]["name"] for s in expired_meta["tool_schemas"]] == ["tools__find"],
+        "disabled_not_exposed": [s["function"]["name"] for s in blocked_meta["tool_schemas"]] == ["tools__find"],
     }
     return checks, 0, "activation expiry and permission"
 

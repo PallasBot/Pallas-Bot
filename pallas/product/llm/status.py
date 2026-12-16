@@ -49,9 +49,15 @@ async def build_llm_status_text(*, cfg: LlmConfig | None = None) -> str:
             lines.append("按难度选模型：已启用")
 
     bot_stats = llm_task_metrics_snapshot()
+    totals = bot_stats["totals"]
     lines.extend([
         f"今日任务（Bot）：提交成功 {bot_stats['totals'].get('submit_ok', 0)}",
         f"门控：跳过 {gate_skip_total(bot_stats)}，CD 排队 {gate_defer_total(bot_stats)}",
+        (
+            f"工具发现：兜底 {totals.get('tools_find_offered', 0)}，搜索 {totals.get('tools_find_call', 0)}，"
+            f"无匹配 {totals.get('tools_find_empty', 0)}，失败 {totals.get('tools_find_failed', 0)}，"
+            f"激活 {totals.get('tool_activate', 0)}"
+        ),
         (
             "开关："
             f"门控={'开' if c.llm_reply_gate_enabled else '关'}，"

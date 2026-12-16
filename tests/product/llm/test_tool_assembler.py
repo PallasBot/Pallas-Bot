@@ -19,6 +19,35 @@ from pallas.product.llm.tools.registry import (
 pytestmark = pytest.mark.usefixtures("restore_tool_runtime")
 
 
+def test_discovery_only_fallback(monkeypatch):
+    from pallas.product.llm.tools.discovery import register_discovery_tools
+
+    register_discovery_tools()
+    register_deferred_demo()
+    bundle = assemble_tool_bundle(task="llm_chat", user_text="嗯")
+    assert [s["function"]["name"] for s in bundle["tool_schemas"]] == ["tools__find"]
+    assert bundle.get("tool_choice_prefer") != "required"
+    assert not assemble_tool_bundle(task="drunk", user_text="嗯").get("tool_schemas")
+    monkeypatch.setattr("pallas.product.llm.tools.registry.tool_override_disabled", lambda n: n == "tools.find")
+    assert not assemble_tool_bundle(task="llm_chat", user_text="嗯").get("tool_schemas")
+
+
+def test_discovery_rechecks_eligibility(monkeypatch):
+    from pallas.product.llm.tool_loop import _activate_names_from_tool_result
+    from pallas.product.llm.tools.discovery import register_discovery_tools, search_tools
+
+    register_discovery_tools()
+    register_deferred_demo()
+    matches = search_tools("冷门演示")
+    assert matches
+    result = {"ok": True, "result": {"matches": matches, "activate": ["demo.deferred_ping"]}}
+    assert not _activate_names_from_tool_result("demo.deferred_ping", result)
+    assert not _activate_names_from_tool_result("tools.find", dict(result, ok=False))
+    monkeypatch.setattr("pallas.product.llm.tools.registry.tool_override_disabled", lambda n: n.startswith("demo."))
+    assert not search_tools("冷门演示")
+    assert not _activate_names_from_tool_result("tools.find", result)
+
+
 def test_assemble_tool_bundle_adds_direct_chat_stage_plan(monkeypatch) -> None:
     monkeypatch.setattr(
         "pallas.product.llm.tools.registry.tool_metadata_for_chat",
@@ -78,13 +107,14 @@ def restore_tool_runtime(monkeypatch):
     clear_tool_registry()
 
 
-def register_deferred_demo() -> None:
+def register_deferred_demo(*, approval_required=False) -> None:
     async def handler(_args: dict, _ctx=None) -> dict[str, object]:
         return {"ok": True, "result": {"done": True}}
 
     register_tool(
         LlmToolSpec(
             name="demo.deferred_ping",
+            approval_required=approval_required,
             description="冷门演示工具",
             parameters={"type": "object", "properties": {}},
             domains=frozenset({"demo"}),
@@ -94,6 +124,19 @@ def register_deferred_demo() -> None:
             hints=frozenset({"冷门演示"}),
         )
     )
+
+
+def test_discovery_approval_is_per_turn():
+    from pallas.product.llm.tools.context import ToolInvokeContext
+    from pallas.product.llm.tools.discovery import search_tools
+
+    register_deferred_demo(approval_required=True)
+    assert not search_tools("冷门演示")
+    approved = ToolInvokeContext(1, 2, 3, approved_tools=frozenset({"demo.deferred_ping"}))
+    assert search_tools("冷门演示", context=approved)
+    remember_activated_tools(1, 2, 3, ["demo.deferred_ping"])
+    bundle = assemble_tool_bundle(task="llm_chat", user_text="嗯", bot_id=1, group_id=2, user_id=3)
+    assert not bundle.get("tool_schemas")
 
 
 def test_activated_tool_survives_fresh_or_precomputed_followup() -> None:

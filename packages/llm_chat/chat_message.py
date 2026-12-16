@@ -1188,15 +1188,20 @@ async def prepare_and_submit_llm_chat_turn(
         if not recent_bot_reply_count:
             recent_bot_reply_count = sum(1 for turn in recent_turns if str(getattr(turn, "role", "")) == "assistant")
         from pallas.product.llm.tools.pending_args import clear_pending_tool_draft_for_text
+        from pallas.product.llm.tools.wake_consent import wake_request
 
         clear_pending_tool_draft_for_text(int(bot.self_id), group_id, user_id, focus_text)
+        wake = wake_request(source, group_id, user_id) if is_to_me else None
         tool_meta = assemble_tool_bundle(
             task="llm_chat",
             user_text=focus_text,
+            wake_tool=wake[0] if wake else None,
             bot_id=int(bot.self_id),
             group_id=group_id,
             user_id=user_id,
         )
+        if wake and tool_meta.get("tools_enabled"):
+            tool_meta["wake_consent"] = {wake[0]: wake[1]}
         required_tool_intent = (
             bool(tool_meta.get("tools_enabled"))
             and bool(tool_meta.get("tool_schemas"))

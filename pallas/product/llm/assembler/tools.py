@@ -16,6 +16,7 @@ def assemble_tool_bundle(
     bot_id: int | None = None,
     group_id: int | None = None,
     user_id: int | None = None,
+    wake_tool: str | None = None,
 ) -> dict[str, Any]:
     metadata = (
         dict(tool_metadata)
@@ -26,6 +27,7 @@ def assemble_tool_bundle(
             bot_id=bot_id,
             group_id=group_id,
             user_id=user_id,
+            wake_tool=wake_tool,
         )
     )
     if task == "llm_chat":

@@ -28,6 +28,53 @@ def reset_tools() -> None:
 
 
 @pytest.mark.asyncio
+async def test_find_gap_status_distinguishes_failure(monkeypatch):
+    from pallas.product.llm import status, task_metrics
+
+    clear_tool_registry()
+    register_discovery_tools()
+    task_metrics.clear_llm_task_metrics_for_tests()
+    queries = iter(["绝密xyz987", " ", None])
+
+    async def complete(*args, **kwargs):
+        query = next(queries)
+        if query is None:
+            return {"role": "assistant", "content": "好了"}
+        return {
+            "role": "assistant",
+            "tool_calls": [
+                {
+                    "id": str(len(query)),
+                    "type": "function",
+                    "function": {"name": TOOLS_FIND_NAME, "arguments": {"query": query}},
+                }
+            ],
+        }
+
+    async def empty(**kwargs):
+        return {}
+
+    monkeypatch.setattr("pallas.product.llm.tool_loop.complete_chat_message", complete)
+    monkeypatch.setattr(status, "fetch_model_admin_status", empty)
+    monkeypatch.setattr(status, "fetch_llm_task_stats", empty)
+    cfg = LlmConfig(llm_base_url="http://example.test/v1", llm_model="demo", llm_tools_max_rounds=4)
+    _, assistant = await complete_with_tool_loop(
+        system_prompt="sys",
+        messages=[{"role": "user", "content": "试试"}],
+        metadata={
+            "task": "llm_chat",
+            "tools_enabled": True,
+            "tool_schemas": [{"type": "function", "function": {"name": TOOLS_FIND_NAME}}],
+        },
+        cfg=cfg,
+    )
+    text = await status.build_llm_status_text(cfg=cfg)
+    assert "搜索 2，无匹配 1，失败 1" in text
+    assert "绝密" not in str((text, assistant["_agent_trace"], task_metrics.llm_task_metrics_snapshot()))
+    task_metrics.clear_llm_task_metrics_for_tests()
+
+
+@pytest.mark.asyncio
 async def test_tools_find_activates_deferred_tool_for_next_round(monkeypatch: pytest.MonkeyPatch) -> None:
     clear_tool_registry()
     register_discovery_tools()

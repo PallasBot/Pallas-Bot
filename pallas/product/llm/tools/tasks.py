@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from typing import TYPE_CHECKING, Any
 
 from pallas.product.llm.orchestration.task_store import TaskStoreError, cancel_task, create_reminder, get_task
@@ -40,6 +41,35 @@ def task_result(task: TaskRecord) -> dict[str, Any]:
 
 
 def register_task_tools() -> None:
+    for name, field, description, handler in (
+        ("task.wait", "seconds", "等待指定秒数后在原群继续当前会话一次。", handle_task_wait),
+        (
+            "task.schedule",
+            "run_at",
+            "在指定 Unix 时间戳（秒）到达时在原群继续会话一次。",
+            handle_task_schedule,
+        ),
+    ):
+        register_tool(
+            LlmToolSpec(
+                name=name,
+                description=description + "限未来七天，text 须逐字保留用户指定的事项，不含时间和提醒指令。",
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "text": {"type": "string", "minLength": 1, "maxLength": 200},
+                        field: {"type": "integer", "minimum": 1},
+                    },
+                    "required": ["text", field],
+                    "additionalProperties": False,
+                },
+                domains=frozenset({"task", "chat"}),
+                handler=handler,
+                capabilities=frozenset({ToolCapability.SIDE_EFFECTING.value, ToolCapability.BACKGROUND_TASK.value}),
+                visibility="deferred",
+                approval_required=True,
+            )
+        )
     register_tool(
         LlmToolSpec(
             name="task.create",
@@ -85,12 +115,35 @@ def register_task_tools() -> None:
 
 
 async def handle_task_create(arguments: dict[str, Any], context: ToolInvokeContext | None = None) -> dict[str, Any]:
+    return await create_timed_task("reminder", arguments, context)
+
+
+async def handle_task_wait(arguments: dict[str, Any], context: ToolInvokeContext | None = None) -> dict[str, Any]:
+    seconds = arguments.get("seconds")
+    if type(seconds) is not int or not 1 <= seconds <= 604800 or set(arguments) != {"text", "seconds"}:
+        return {"ok": False, "error": "invalid_wait"}
+    return await create_timed_task(
+        "task.wait", {"text": arguments["text"], "run_at": int(time.time()) + seconds}, context
+    )
+
+
+async def handle_task_schedule(arguments: dict[str, Any], context: ToolInvokeContext | None = None) -> dict[str, Any]:
+    if set(arguments) != {"text", "run_at"}:
+        return {"ok": False, "error": "invalid_schedule"}
+    return await create_timed_task("task.schedule", arguments, context)
+
+
+async def create_timed_task(name: str, arguments: dict[str, Any], context: ToolInvokeContext | None) -> dict[str, Any]:
     owner = _owner(context)
-    if owner is None:
+    if owner is None or (name != "reminder" and not owner[1]):
         return {"ok": False, "error": "task_context_required"}
+    if name != "reminder" and (context is None or not context.is_tool_approved(name)):
+        return {"ok": False, "error": "approval_required"}
     try:
         task = await asyncio.to_thread(
             create_reminder,
+            name=name,
+            wake_request_id=context.request_id if name != "reminder" else "",
             bot_id=owner[0],
             group_id=owner[1],
             user_id=owner[2],

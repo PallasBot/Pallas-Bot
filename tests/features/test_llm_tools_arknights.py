@@ -63,8 +63,10 @@ def test_tool_metadata_for_operator_lookup_question() -> None:
     assert "arknights__operator__get" in names
 
 
-def test_tool_metadata_skips_casual_llm_chat_when_selective() -> None:
-    assert tool_metadata_for_chat(task="llm_chat", user_text="今天天气不错") == {}
+def test_tool_metadata_offers_only_optional_discovery_for_casual_chat() -> None:
+    meta = tool_metadata_for_chat(task="llm_chat", user_text="今天天气不错")
+    assert [item["function"]["name"] for item in meta["tool_schemas"]] == ["tools__find"]
+    assert meta.get("tool_choice_prefer") != "required"
 
 
 def test_tool_metadata_skips_empty_llm_chat_when_selective() -> None:

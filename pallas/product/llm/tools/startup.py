@@ -29,7 +29,7 @@ def register_llm_tools_startup_hook() -> None:
     @driver.on_startup
     async def refresh_plugin_llm_tools() -> None:
         _start_task_worker()
-        register_startup_scheduled("LLM 到期任务", "每 15 秒检查；结果由原会话 task.status 查询")
+        register_startup_scheduled("LLM 到期任务", "每 15 秒检查提醒与原群唤醒；task.status 查询状态")
         from pallas.product.llm.availability import llm_calls_enabled
 
         if not llm_calls_enabled():

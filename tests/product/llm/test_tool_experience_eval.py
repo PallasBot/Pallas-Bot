@@ -48,6 +48,38 @@ async def test_tool_experience_replay_reports_per_case_and_separates_call_counts
 
 
 @pytest.mark.asyncio
+async def test_invalid_followup_preserves_pending_arguments(tmp_path, monkeypatch) -> None:
+    from pallas.product.llm.tool_experience_eval import (
+        evaluation_runtime,
+        explicit_metadata,
+        final_reply,
+        run_scripted_loop,
+        seed_reminder_pending,
+        tool_call,
+    )
+    from pallas.product.llm.tools import registry
+    from pallas.product.llm.tools.pending_args import pending_tool_draft
+
+    monkeypatch.setattr(registry, "_REGISTRY", [])
+    monkeypatch.setattr(registry, "_REGISTERED_NAMES", set())
+    with evaluation_runtime(tmp_path):
+        _, calls = await seed_reminder_pending()
+        await run_scripted_loop(
+            explicit_metadata(["demo.remind"]),
+            "稍后",
+            [tool_call("bad", "demo__remind", '{"run_at":"later"}'), final_reply("具体几点？")],
+        )
+        assert calls == []
+        assert pending_tool_draft(1, 2, 3).arguments == {"text": "开会"}
+        await run_scripted_loop(
+            explicit_metadata(["demo.remind"]),
+            "三点",
+            [tool_call("ok", "demo__remind", '{"run_at":1700003600}'), final_reply("记下了。")],
+        )
+        assert calls == [{"text": "开会", "run_at": 1700003600}]
+
+
+@pytest.mark.asyncio
 async def test_blocked_case_is_counted_outside_executable_denominator() -> None:
     report = await run_tool_experience_eval(cases=(ToolExperienceCase("S99", "T6", "未实现场景", "无"),))
 

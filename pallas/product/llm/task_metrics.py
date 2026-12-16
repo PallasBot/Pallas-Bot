@@ -54,6 +54,8 @@ _EVENTS = frozenset({
     "reply_necessity_skip",
     "ambient_turn_coalesce",
     "tools_find_call",
+    "tools_find_offered",
+    "tools_find_failed",
     "tools_find_empty",
     "tool_activate",
     "tool_call_ok",

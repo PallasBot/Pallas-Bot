@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from pallas.product.llm.config import LlmConfig, get_llm_config
@@ -89,17 +90,31 @@ def offered_tool_names(schemas: list[Any]) -> set[str]:
     return names
 
 
-def _activate_names_from_tool_result(tool_name: str, result: dict[str, Any]) -> list[str]:
-    payload = result.get("result") if isinstance(result.get("result"), dict) else result
+def _activate_names_from_tool_result(
+    tool_name: str, result: dict[str, Any], context: ToolInvokeContext | None = None
+) -> list[str]:
+    from pallas.product.llm.tools.registry import LlmToolSource, tool_can_activate
+
+    if tool_name != "tools.find" or result.get("ok") is not True:
+        return []
+    source = _tool_spec_by_name(tool_name)
+    if source is None or source.source != LlmToolSource.BUILTIN or not tool_can_activate(source, context):
+        return []
+    payload = result.get("result")
     if not isinstance(payload, dict):
         return []
     raw = payload.get("activate")
-    if not isinstance(raw, list):
+    matches = payload.get("matches")
+    if not isinstance(raw, list) or not isinstance(matches, list):
         return []
+    matched = [row.get("name") for row in matches if isinstance(row, dict)]
     names: list[str] = []
     for item in raw:
         name = str(item or "").strip()
-        if name and name not in names:
+        if not name or name == tool_name or name not in matched or name in names:
+            continue
+        spec = _tool_spec_by_name(name)
+        if spec and tool_can_activate(spec, context):
             names.append(name)
     return names
 
@@ -114,6 +129,7 @@ def _merge_activated_tool_schemas(
         list_registered_tools,
         openai_schemas_from_catalog,
         to_provider_tool_name,
+        tool_spec_is_eligible,
     )
 
     if not activated:
@@ -121,7 +137,7 @@ def _merge_activated_tool_schemas(
     existing = {to_provider_tool_name(name) for name in tool_names_from_schemas(schemas)}
     existing.update(tool_names_from_schemas(schemas))
     wanted = {str(name).strip() for name in activated if str(name).strip()}
-    specs = [spec for spec in list_registered_tools() if spec.name in wanted]
+    specs = [spec for spec in list_registered_tools() if spec.name in wanted and tool_spec_is_eligible(spec)]
     if not specs:
         return schemas
     extra = openai_schemas_from_catalog(
@@ -766,6 +782,12 @@ async def complete_with_tool_loop(
                     resolved_name,
                     args,
                 )
+            tool_spec = _tool_spec_by_name(resolved_name) if not not_offered else None
+            validation_errors = {}
+            if tool_spec is not None and not args_error and not over_response_limit:
+                effective_args, validation_errors = normalize_and_validate_tool_arguments(
+                    tool_spec.parameters, effective_args
+                )
             call_signature = _tool_call_signature(resolved_name, effective_args)
             query_count = query_call_counts.get(resolved_name, 0)
             blocked_reason = ""
@@ -782,7 +804,6 @@ async def complete_with_tool_loop(
                 agent_trace["query_budget_blocked"] = int(agent_trace.get("query_budget_blocked") or 0) + 1
             argument_error_result: dict[str, Any] | None = None
             if not not_offered and not blocked_reason:
-                tool_spec = _tool_spec_by_name(resolved_name)
                 if args_error:
                     agent_trace["invalid_arguments_rejected"] = (
                         int(agent_trace.get("invalid_arguments_rejected") or 0) + 1
@@ -792,23 +813,13 @@ async def complete_with_tool_loop(
                         "error": args_error,
                         "result": {"tool": resolved_name},
                     }
-                elif tool_spec is not None:
-                    effective_args, validation_errors = normalize_and_validate_tool_arguments(
-                        tool_spec.parameters,
-                        effective_args,
-                    )
-                    if validation_errors:
-                        agent_trace["invalid_arguments_rejected"] = (
-                            int(agent_trace.get("invalid_arguments_rejected") or 0) + 1
-                        )
-                        argument_error_result = {
-                            "ok": False,
-                            "error": "invalid_tool_arguments",
-                            "result": {
-                                "tool": resolved_name,
-                                "invalid_params": validation_errors,
-                            },
-                        }
+                elif validation_errors:
+                    agent_trace["invalid_arguments_rejected"] += 1
+                    argument_error_result = {
+                        "ok": False,
+                        "error": "invalid_tool_arguments",
+                        "result": {"tool": resolved_name, "invalid_params": validation_errors},
+                    }
             background_names = {str(name).strip() for name in (meta.get("background_tool_names") or [])}
             run_in_background = resolved_name in background_names
             already_completed = (
@@ -831,7 +842,6 @@ async def complete_with_tool_loop(
                     remember_pending_tool_draft,
                 )
 
-                tool_spec = _tool_spec_by_name(resolved_name)
                 validate_required = resolved_name not in {CHAT_REPLY_NAME, "tools.find"}
                 missing_args = (
                     missing_required_arguments(tool_spec, effective_args)
@@ -858,7 +868,12 @@ async def complete_with_tool_loop(
                         },
                     }
                 else:
-                    execute_kwargs = {"context": context}
+                    invoke_context = context
+                    if context and resolved_name in {"task.wait", "task.schedule"}:
+                        consent = meta.get("wake_consent") or {}
+                        if consent.get(resolved_name) == effective_args:
+                            invoke_context = replace(context, approved_tools=frozenset({resolved_name}))
+                    execute_kwargs = {"context": invoke_context}
                     if run_in_background:
                         execute_kwargs["background"] = True
                     await check_exit_gate()
@@ -996,7 +1011,12 @@ async def complete_with_tool_loop(
                             "tool": resolved_name,
                             "reason": summary["error"] or "side_effect_rejected",
                         })
-                    if restored_pending and context is not None:
+                    if (
+                        restored_pending
+                        and context is not None
+                        and argument_error_result is None
+                        and not blocked_reason
+                    ):
                         from pallas.product.llm.tools.pending_args import (
                             clear_pending_tool_draft,
                             remember_pending_tool_draft,
@@ -1028,13 +1048,20 @@ async def complete_with_tool_loop(
             if context is not None:
                 from pallas.product.llm.tools.result_store import prepare_tool_result_context
 
-                context_result, stored_record = prepare_tool_result_context(context, resolved_name, result_dict)
+                context_result, stored_record = prepare_tool_result_context(
+                    context,
+                    resolved_name,
+                    result_dict,
+                    user_intent=str(meta.get("user_text") or user_text),
+                )
             working.append(tool_result_message(call_id, resolved_name, context_result))
-            activated = _activate_names_from_tool_result(resolved_name, result_dict)
+            activated = _activate_names_from_tool_result(resolved_name, result_dict, context)
             if resolved_name == "tools.find":
                 record_bot_llm_task(task, "tools_find_call")
                 find_payload = result_dict.get("result") if isinstance(result_dict.get("result"), dict) else {}
-                if isinstance(find_payload, dict) and not find_payload.get("matches"):
+                if result_dict.get("ok") is not True or not isinstance(find_payload.get("matches"), list):
+                    record_bot_llm_task(task, "tools_find_failed")
+                elif not find_payload["matches"]:
                     record_bot_llm_task(task, "tools_find_empty")
             if activated:
                 record_bot_llm_task(task, "tool_activate")

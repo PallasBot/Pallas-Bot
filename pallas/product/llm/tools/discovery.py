@@ -22,16 +22,17 @@ def search_tools(
     *,
     limit: int = 8,
     visibility: str | None = "deferred",
+    context: ToolInvokeContext | None = None,
 ) -> list[dict[str, Any]]:
     """按口语打分检索工具；visibility=None 时含 visible+deferred。"""
     from pallas.product.llm.tools.overrides import effective_tool_hints, effective_tool_visibility
-    from pallas.product.llm.tools.registry import list_registered_tools
+    from pallas.product.llm.tools.registry import list_registered_tools, tool_can_activate
     from pallas.product.llm.tools.score import discovery_token_score, score_tool_text
 
     want = (visibility or "").strip().lower() or None
     scored: list[tuple[int, LlmToolSpec]] = []
     for spec in list_registered_tools():
-        if spec.name == TOOLS_FIND_NAME:
+        if spec.name == TOOLS_FIND_NAME or not tool_can_activate(spec, context):
             continue
         vis = effective_tool_visibility(spec)
         if want == "deferred" and vis != "deferred":
@@ -60,25 +61,25 @@ def search_tools(
 
 def register_discovery_tools() -> None:
     async def find_handler(args: dict, ctx: ToolInvokeContext | None) -> dict:
-        del ctx
         query = str(args.get("query") or args.get("need") or "").strip()
+        if not query:
+            return {"ok": False, "error": "missing_query"}
         try:
             limit = int(args.get("limit") or 8)
         except (TypeError, ValueError):
             limit = 8
         scope = str(args.get("scope") or "deferred").strip().lower()
         if scope in {"all", "any", "*"}:
-            matches = search_tools(query, limit=limit, visibility=None)
+            matches = search_tools(query, limit=limit, visibility=None, context=ctx)
         else:
-            matches = search_tools(query, limit=limit, visibility="deferred")
+            matches = search_tools(query, limit=limit, visibility="deferred", context=ctx)
             if not matches:
-                matches = search_tools(query, limit=limit, visibility=None)
+                matches = search_tools(query, limit=limit, visibility=None, context=ctx)
         if matches:
             hint = "下一轮可直接调用 activate 中的工具名。"
         else:
             hint = "没有匹配工具；不要反复换关键词搜索，直接按现有能力回答或如实说明做不到。"
         return {
-            "query": query,
             "matches": matches,
             "activate": [item["name"] for item in matches],
             "hint": hint,

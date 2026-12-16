@@ -22,6 +22,8 @@ class TaskStoreError(RuntimeError):
 
 
 _poll_cache_lock = threading.Lock()
+WAKE_NAMES = frozenset({"task.wait", "task.schedule"})
+WAKE_STALE_SEC = 300
 _poll_cache: tuple[tuple[str, int, int, int, int, int], int | None] | None = None
 
 
@@ -104,17 +106,14 @@ def _file_identity(path: Path) -> tuple[str, int, int, int, int, int] | None:
 
 
 def _earliest_pending_reminder(rows: list[TaskRecord]) -> int | None:
-    return min(
-        (
-            task.run_at
-            for task in rows
-            if task.status == "pending"
-            and task.name == "reminder"
-            and task.run_at is not None
-            and _has_valid_owner(task)
-        ),
-        default=None,
-    )
+    deadlines = []
+    for task in rows:
+        if task.name in WAKE_NAMES and task.status == "running":
+            deadlines.append(task.updated_at + WAKE_STALE_SEC)
+        elif task.status == "pending" and task.run_at is not None:
+            if task.name in WAKE_NAMES or (task.name == "reminder" and _has_valid_owner(task)):
+                deadlines.append(task.run_at)
+    return min(deadlines, default=None)
 
 
 def _clear_poll_cache() -> None:
@@ -140,6 +139,7 @@ def create_task(
     run_at: int | None = None,
     expires_at: int | None = None,
     interval_sec: int = 0,
+    wake_request_id: str = "",
 ) -> TaskRecord:
     if bot_id is not None:
         if type(bot_id) is not int or bot_id <= 0:
@@ -150,8 +150,12 @@ def create_task(
             group_id = 0
         elif type(group_id) is not int or group_id < 0:
             raise ValueError("group_id must be a non-negative integer")
+    task_id = f"task-{uuid.uuid4().hex[:12]}"
+    if name in WAKE_NAMES and wake_request_id:
+        scope = f"wake:{bot_id}:{group_id}:{user_id}:{wake_request_id}"
+        task_id = f"task-{uuid.uuid5(uuid.NAMESPACE_URL, scope).hex}"
     task = TaskRecord(
-        task_id=f"task-{uuid.uuid4().hex[:12]}",
+        task_id=task_id,
         name=name,
         payload=payload or {},
         bot_id=bot_id,
@@ -163,6 +167,8 @@ def create_task(
     )
     with _locked_store() as path:
         rows = _load_unlocked(path)
+        if wake_request_id and any(row.task_id == task_id for row in rows):
+            raise ValueError("wake already scheduled for this turn")
         rows.append(task)
         _save_unlocked(path, rows)
     return task
@@ -175,7 +181,11 @@ def create_reminder(
     user_id: int,
     text: str,
     run_at: int,
+    name: str = "reminder",
+    wake_request_id: str = "",
 ) -> TaskRecord:
+    if name != "reminder" and (name not in WAKE_NAMES or not group_id or not bot_id):
+        raise ValueError("session wake requires a group and bot")
     if not isinstance(text, str):
         raise ValueError("text must be a string")
     normalized_text = text.strip()
@@ -188,13 +198,14 @@ def create_reminder(
     if not now < run_at <= now + 7 * 24 * 60 * 60:
         raise ValueError("run_at must be within the next 7 days")
     return create_task(
-        "reminder",
+        name,
         {"text": normalized_text},
         bot_id=bot_id,
         group_id=group_id,
         user_id=user_id,
         run_at=run_at,
         expires_at=run_at + 24 * 60 * 60,
+        wake_request_id=wake_request_id,
     )
 
 
@@ -220,6 +231,8 @@ def update_task_status(task_id: str, status: str) -> TaskRecord | None:
         rows = _load_unlocked(path)
         for index, task in enumerate(rows):
             if task.task_id == task_id and task.status in {"pending", "running"}:
+                if task.name in WAKE_NAMES:
+                    return None
                 if task.name == "reminder" and status == "done":
                     return None
                 updated = task.model_copy(update={"status": status, "updated_at": now})
@@ -236,6 +249,8 @@ def cancel_task(task_id: str, *, owner: tuple[int, int, int] | None = None) -> T
         for index, task in enumerate(rows):
             if task.task_id != task_id or task.status not in {"pending", "running"}:
                 continue
+            if task.name in WAKE_NAMES and task.status == "running":
+                return None
             if owner is not None and not _owner_matches(task, owner):
                 return None
             updated = task.model_copy(update={"status": "cancelled", "updated_at": now})
@@ -245,9 +260,52 @@ def cancel_task(task_id: str, *, owner: tuple[int, int, int] | None = None) -> T
     return None
 
 
+def finish_wake(task: TaskRecord, error: str | None) -> None:
+    with _locked_store() as path:
+        rows = _load_unlocked(path)
+        for row in rows:
+            if row == task and row.status == "running" and row.name in WAKE_NAMES:
+                row.error = error
+                row.status = "failed" if error else "done"
+                row.updated_at = int(time.time())
+                _save_unlocked(path, rows)
+                return
+
+
+def claim_due_wake(*, now: int | None = None) -> TaskRecord | None:
+    _, claimed = poll_timed_tasks(now=now, claim_wake=True)
+    return claimed
+
+
 def settle_due_reminders(*, now: int | None = None) -> int:
+    settled, _ = poll_timed_tasks(now=now, claim_wake=False)
+    return settled
+
+
+def timed_task_error(task: TaskRecord, current: int) -> str | None:
+    if task.name in WAKE_NAMES and (not _has_valid_owner(task) or not task.group_id):
+        return "task_invalid"
+    if task.expires_at is not None and current >= task.expires_at:
+        return "task_expired"
+    text = task.payload.get("text") if set(task.payload) == {"text"} else None
+    if (
+        task.expires_at is None
+        or task.run_at is None
+        or task.expires_at <= task.run_at
+        or task.interval_sec != 0
+        or task.artifacts
+        or not isinstance(text, str)
+        or text != text.strip()
+        or not 1 <= len(text) <= 200
+    ):
+        return "task_invalid"
+    return None
+
+
+def poll_timed_tasks(*, now: int | None, claim_wake: bool) -> tuple[int, TaskRecord | None]:
     current = int(time.time()) if now is None else int(now)
     settled = 0
+    claimed = None
     with _locked_store() as path:
         try:
             identity = _file_identity(path)
@@ -262,7 +320,7 @@ def settle_due_reminders(*, now: int | None = None) -> int:
             and cached[0] == identity
             and (cached[1] is None or current < cached[1])
         ):
-            return 0
+            return 0, None
 
         _clear_poll_cache()
         rows = _load_unlocked(path)
@@ -274,37 +332,33 @@ def settle_due_reminders(*, now: int | None = None) -> int:
         read_stable = identity is not None and read_identity == identity
         changed = False
         for index, task in enumerate(rows):
+            wake = task.name in WAKE_NAMES
+            if wake and (not claim_wake or claimed is not None):
+                continue
+            if wake and task.status == "running" and current >= task.updated_at + WAKE_STALE_SEC:
+                task.status, task.error, task.updated_at = "failed", "wake_interrupted", current
+                changed = True
+                continue
             if (
                 task.status != "pending"
-                or task.name != "reminder"
+                or (not wake and task.name != "reminder")
                 or task.run_at is None
                 or task.run_at > current
-                or not _has_valid_owner(task)
+                or (not wake and not _has_valid_owner(task))
             ):
                 continue
-            error = None
-            text = task.payload.get("text") if set(task.payload) == {"text"} else None
-            if task.expires_at is not None and current >= task.expires_at:
-                error = "task_expired"
-            elif (
-                task.expires_at is None
-                or task.expires_at <= task.run_at
-                or task.interval_sec != 0
-                or task.artifacts
-                or not isinstance(text, str)
-                or text != text.strip()
-                or not 1 <= len(text) <= 200
-            ):
-                error = "task_invalid"
-            if error:
+            if error := timed_task_error(task, current):
                 updated = task.model_copy(update={"status": "failed", "error": error, "updated_at": current})
+            elif wake:
+                updated = task.model_copy(update={"status": "running", "updated_at": current})
+                claimed = updated
             else:
                 updated = task.model_copy(
                     update={
                         "status": "done",
                         "error": None,
                         "updated_at": current,
-                        "artifacts": [Artifact(kind="reminder", content=text, created_at=current)],
+                        "artifacts": [Artifact(kind="reminder", content=task.payload["text"], created_at=current)],
                     }
                 )
             rows[index] = updated
@@ -314,4 +368,4 @@ def settle_due_reminders(*, now: int | None = None) -> int:
             _save_unlocked(path, rows)
         elif read_stable and read_identity is not None:
             _remember_poll_cache(read_identity, _earliest_pending_reminder(rows))
-    return settled
+    return settled, claimed

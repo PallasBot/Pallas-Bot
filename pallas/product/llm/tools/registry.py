@@ -236,6 +236,12 @@ def tool_spec_is_eligible(spec: LlmToolSpec) -> bool:
     return True
 
 
+def tool_can_activate(spec: LlmToolSpec, context: ToolInvokeContext | None = None) -> bool:
+    return tool_spec_is_eligible(spec) and (
+        not spec.approval_required or (context is not None and context.is_tool_approved(spec.name))
+    )
+
+
 def iter_eligible_tool_specs(*, domains: frozenset[str] | None = None) -> tuple[LlmToolSpec, ...]:
     cfg = get_llm_config()
     if not cfg.llm_tools_enabled:
@@ -310,6 +316,8 @@ def tool_catalog_for_chat(
     if user_text and is_plugin_command_plaintext(user_text):
         return None
     cfg = get_llm_config()
+    if not cfg.llm_tools_enabled:
+        return None
     inventory = is_inventory_intent(user_text)
     domains: frozenset[str] | None = None
     inferred_domains: list[str] = []
@@ -356,15 +364,25 @@ def tool_catalog_for_chat(
             elif activated_specs or forced_specs:
                 selection_source = "activated"
             else:
-                return None
+                selection_source = "discovery"
         elif inventory:
             selection_source = "inventory"
         elif activated_specs or forced_specs:
             selection_source = "activated"
         else:
-            return None
+            selection_source = "discovery"
     if soft_hits:
         specs_list = [hit.spec for hit in soft_hits]
+    elif selection_source == "discovery":
+        from pallas.product.llm.tools.discovery import TOOLS_FIND_NAME
+
+        if not str(user_text or "").strip():
+            return None
+        specs_list = [
+            spec
+            for spec in iter_registered_tools(source=LlmToolSource.BUILTIN)
+            if spec.name == TOOLS_FIND_NAME and tool_can_activate(spec)
+        ]
     elif selection_source == "inventory":
         specs_list = []
     elif selection_source == "activated":
@@ -616,6 +634,7 @@ def tool_metadata_for_chat(
     bot_id: int | None = None,
     group_id: int | None = None,
     user_id: int | None = None,
+    wake_tool: str | None = None,
 ) -> dict[str, Any]:
     """写入 Bot 工具 metadata：tool_catalog + 兼容字段 tools_enabled / tool_schemas。"""
     from pallas.product.llm.task_metrics import record_bot_llm_task
@@ -631,19 +650,33 @@ def tool_metadata_for_chat(
         from pallas.product.llm.tools.pending_args import pending_tool_draft, pending_tool_payload
         from pallas.product.llm.tools.result_store import result_recall_tool_names
 
-        activated_names = frozenset(activated_tool_names(bot_id, group_id, user_id))
+        cached = activated_tool_names(bot_id, group_id, user_id)
+        if cached and cfg.llm_tools_enabled:
+            activated_names = frozenset(
+                spec.name for spec in iter_registered_tools() if spec.name in cached and tool_can_activate(spec)
+            )
         pending_payload = pending_tool_payload(pending_tool_draft(bot_id, group_id, user_id))
         if pending_payload is not None:
             pending_names = frozenset({str(pending_payload["tool"])})
         recall_names = result_recall_tool_names(bot_id, group_id, user_id)
-    available_names = activated_names | pending_names
-    catalog = tool_catalog_for_chat(
-        task=task,
-        user_text=user_text,
-        activated_names=available_names,
-        force_tool_names=recall_names,
-    )
-    if catalog is None:
+    if group_id and normalized == "llm_chat" and wake_tool in {"task.wait", "task.schedule"}:
+        specs = [spec for spec in iter_eligible_tool_specs() if spec.name == wake_tool]
+        if not specs:
+            return {}
+        catalog = ToolCatalogSnapshot(
+            tools=[catalog_entry_for_spec(specs[0])],
+            selection=ToolCatalogSelection(tools_enabled=True, schema_count=1, selection_source="wake"),
+        )
+        pending_payload = None
+        recall_names = frozenset()
+    else:
+        catalog = tool_catalog_for_chat(
+            task=task,
+            user_text=user_text,
+            activated_names=activated_names | pending_names,
+            force_tool_names=recall_names,
+        )
+    if catalog is None or catalog.selection.selection_source == "discovery":
         # selective 开启且非 no-tool task：空目录 = 口语未命中硬域与软召回
         if (
             normalized not in _NO_TOOL_TASKS
@@ -654,7 +687,8 @@ def tool_metadata_for_chat(
             record_bot_llm_task(normalized or "llm_chat", "selective_empty")
             if bool(getattr(cfg, "llm_tools_soft_recall_enabled", True)):
                 record_bot_llm_task(normalized or "llm_chat", "soft_recall_empty")
-        return {}
+        if catalog is None:
+            return {}
     source = str(catalog.selection.selection_source or "").strip().lower()
     if catalog.selection.inventory_intent:
         record_bot_llm_task(normalized or "llm_chat", "inventory_hit")
@@ -662,6 +696,8 @@ def tool_metadata_for_chat(
         record_bot_llm_task(normalized or "llm_chat", "soft_recall_hit")
     elif source.startswith("selective"):
         record_bot_llm_task(normalized or "llm_chat", "selective_hit")
+    elif source == "discovery":
+        record_bot_llm_task(normalized or "llm_chat", "tools_find_offered")
     elif catalog.selection.selective_enabled and source not in {"inventory", "all", "activated"}:
         record_bot_llm_task(normalized or "llm_chat", "selective_hit")
     schemas = openai_schemas_from_catalog(catalog)
@@ -676,14 +712,14 @@ def tool_metadata_for_chat(
         "soft_recall_confidence": int(catalog.selection.soft_recall_confidence or 0),
         "semantic_recall_confidence": int(catalog.selection.semantic_recall_confidence or 0),
         "semantic_recall_candidates": list(catalog.selection.semantic_recall_candidates or []),
-        "activated_tools": sorted(activated_names),
+        "activated_tools": sorted(activated_names.intersection(item.name for item in catalog.tools)),
         "pending_tool_call": pending_payload,
         "result_recall_tools": sorted(recall_names),
         "inventory_intent": bool(catalog.selection.inventory_intent),
     }
     # 选择性命中 / 软召回材料齐全 / 盘点：首轮要求必须调工具，避免只口头答应。
     # 软召回缺参时不强制，便于自然追问。
-    if catalog.selection.inventory_intent and catalog.tools:
+    if (source == "wake" or catalog.selection.inventory_intent) and catalog.tools:
         payload["tool_choice_prefer"] = "required"
     elif catalog.tools and not catalog.selection.ask_before_call:
         sources = {str(item.source or "") for item in catalog.tools}

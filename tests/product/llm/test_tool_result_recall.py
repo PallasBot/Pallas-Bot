@@ -109,6 +109,30 @@ def register_image_tool(executed: list[str]) -> None:
     )
 
 
+def register_inventory_tool(executed: list[str]) -> None:
+    async def handler(_args: dict, _ctx=None) -> dict[str, object]:
+        executed.append("inventory")
+        content = "\n".join(
+            ["附录说明：常规记录。" * 20 for _ in range(100)]
+            + ["库存盘点：材料数量为 24 件，批次编号 LOT-2026-051。"]
+            + ["附录说明：历史记录。" * 20 for _ in range(100)]
+        )
+        return {"ok": True, "result": {"content": content}}
+
+    register_tool(
+        LlmToolSpec(
+            name="demo.inventory_query",
+            description="查询库存盘点。",
+            parameters={"type": "object", "properties": {}},
+            domains=frozenset({"demo"}),
+            handler=handler,
+            source=LlmToolSource.BUILTIN,
+            capabilities=frozenset({"read_only"}),
+            hints=frozenset({"库存数量", "批次编号"}),
+        )
+    )
+
+
 def make_responses(*items: dict) -> dict:
     return {"items": iter(items)}
 
@@ -200,6 +224,40 @@ async def test_long_result_compressed_and_recalled_in_same_turn(
     assert '"result_id": "r1"' in prompts[1]
     assert "九百灵石" not in prompts[1]
     assert "隐藏结论：费用是九百灵石" in prompts[2]
+
+
+@pytest.mark.asyncio
+async def test_long_result_digest_uses_current_user_intent(monkeypatch: pytest.MonkeyPatch) -> None:
+    executed: list[str] = []
+    register_inventory_tool(executed)
+    user_text = "查一下库存材料数量和批次编号"
+    metadata = assemble_tool_bundle(task="llm_chat", user_text=user_text, bot_id=1, group_id=2, user_id=3)
+    prompts: list[str] = []
+
+    await run_tool_turn(
+        monkeypatch,
+        metadata,
+        make_responses(
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "inventory-1",
+                        "type": "function",
+                        "function": {"name": "demo__inventory_query", "arguments": "{}"},
+                    }
+                ],
+            },
+            {"role": "assistant", "content": "库存材料数量为 24 件。"},
+        ),
+        user_text=user_text,
+        prompts=prompts,
+    )
+
+    assert executed == ["inventory"]
+    assert "库存盘点：材料数量为 24 件，批次编号 LOT-2026-051。" in prompts[1]
+    assert "附录说明：常规记录。" not in prompts[1]
 
 
 @pytest.mark.asyncio

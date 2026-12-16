@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import heapq
 import html
 import json
 import re
@@ -10,7 +11,10 @@ from array import array
 from dataclasses import dataclass, field
 from itertools import count
 from threading import Lock
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 MAX_INLINE_RESULT_CHARS = 4000
 DEFAULT_READ_RESULT_CHARS = 2000
@@ -21,6 +25,10 @@ MAX_STORED_RESULTS = 1024
 MAX_RESULT_BYTES = 256 * 1024
 MAX_STORED_RESULT_BYTES = 16 * 1024 * 1024
 MAX_IMAGES_PER_RESULT = 32
+MAX_TOOL_RESULT_PREVIEW_CHARS = 1200
+MAX_TOOL_RESULT_PREVIEW_INTENT_CHARS = 512
+MAX_TOOL_RESULT_PREVIEW_SOURCE_CHARS = 64 * 1024
+MAX_TOOL_RESULT_PREVIEW_NODES = 4096
 TOOLS_READ_RESULT_NAME = "tools.read_result"
 TOOLS_SEND_RESULT_IMAGE_NAME = "tools.send_result_image"
 
@@ -40,6 +48,13 @@ _IMAGE_KEYS = frozenset({
 })
 _CQ_IMAGE_RE = re.compile(r"\[CQ:image,([^\]]+)\]")
 _IMAGE_VALUE_KEYS = ("url", "image_url", "file", "src")
+_PREVIEW_SPLIT_RE = re.compile(r"[\r\n]+|(?<=[。！？])|(?<=[.!?])(?=\s)")
+_PREVIEW_ATOM_RE = re.compile(
+    r"https?://[^\s<>\"'，。！？；]+|"
+    r"(?<![\w])[A-Za-z0-9]+(?:[-_:][A-Za-z0-9]+)+(?![\w])|"
+    r"(?<![\w])\d+(?:[.,]\d+)*(?:%|(?=[^\w]|$))(?![\w])",
+    re.IGNORECASE,
+)
 
 
 @dataclass(slots=True)
@@ -385,6 +400,193 @@ def _truncation_info(record: StoredToolResult) -> dict[str, Any]:
     return {}
 
 
+def _intent_terms(user_intent: str) -> tuple[str, ...]:
+    user_intent = user_intent[:MAX_TOOL_RESULT_PREVIEW_INTENT_CHARS].casefold()
+    terms: list[str] = []
+    seen: set[str] = set()
+
+    def add(term: str) -> None:
+        term = term.strip()
+        if len(term) > 1 and term not in seen:
+            seen.add(term)
+            terms.append(term)
+
+    for match in re.finditer(r"[A-Za-z0-9][A-Za-z0-9_.:/-]*", user_intent):
+        add(match.group())
+    for match in re.finditer(r"[\u3400-\u9fff]+", user_intent):
+        run = match.group()
+        if len(run) <= 16:
+            add(run)
+        for width in (2, 3):
+            for index in range(max(0, len(run) - width + 1)):
+                add(run[index : index + width])
+    return tuple(terms[:128])
+
+
+def _preview_fragments(text: str, terms: tuple[str, ...]) -> Iterator[tuple[int, str]]:
+    start = 0
+    for boundary in _PREVIEW_SPLIT_RE.finditer(text):
+        end = boundary.start()
+        raw_piece = text[start:end]
+        leading = len(raw_piece) - len(raw_piece.lstrip())
+        piece = raw_piece.strip()
+        piece_start = start + leading
+        start = boundary.end()
+        if piece:
+            yield from _preview_piece_fragments(piece, piece_start, terms)
+    raw_piece = text[start:]
+    leading = len(raw_piece) - len(raw_piece.lstrip())
+    piece = raw_piece.strip()
+    if piece:
+        yield from _preview_piece_fragments(piece, start + leading, terms)
+
+
+def _preview_piece_fragments(
+    piece: str,
+    start: int,
+    terms: tuple[str, ...],
+) -> Iterator[tuple[int, str]]:
+    if len(piece) <= MAX_TOOL_RESULT_PREVIEW_CHARS:
+        yield start, piece
+        return
+
+    lowered = piece.casefold()
+    positions: set[int] = set()
+    if terms:
+        for term in terms:
+            for position in (lowered.find(term), lowered.rfind(term)):
+                if position >= 0:
+                    positions.add(position)
+    if not positions:
+        limit = max(1, MAX_TOOL_RESULT_PREVIEW_CHARS - 80)
+        end = min(len(piece), limit)
+        for atom in _PREVIEW_ATOM_RE.finditer(piece):
+            if atom.start() >= end:
+                break
+            if atom.start() < end < atom.end():
+                end = atom.start()
+                break
+        prefix = piece[:end].rstrip()
+        if end < len(piece) and len(prefix) < MAX_TOOL_RESULT_PREVIEW_CHARS:
+            prefix += "…"
+        if prefix:
+            yield start, prefix
+        return
+
+    atoms = tuple(_PREVIEW_ATOM_RE.finditer(piece))
+    for position in sorted(positions):
+        left = max(0, position - 100)
+        right = min(len(piece), position + 180)
+        for atom in atoms:
+            if atom.start() < left < atom.end():
+                left = atom.start()
+            if atom.start() < right < atom.end():
+                right = atom.end()
+        snippet = piece[left:right].strip()
+        if len(snippet) <= MAX_TOOL_RESULT_PREVIEW_CHARS - 80:
+            if left:
+                snippet = "…" + snippet
+            if right < len(piece):
+                snippet += "…"
+            yield start + left, snippet
+
+
+def _tool_result_preview(result: Any, user_intent: str) -> str:
+    intent = str(user_intent or "")
+    if len(intent) > MAX_TOOL_RESULT_PREVIEW_INTENT_CHARS:
+        head = MAX_TOOL_RESULT_PREVIEW_INTENT_CHARS // 2
+        tail = MAX_TOOL_RESULT_PREVIEW_INTENT_CHARS - head - 1
+        intent = f"{intent[:head]} {intent[-tail:]}" if tail else intent[:head]
+    terms = _intent_terms(intent)
+    relevant: list[tuple[int, int, str]] = []
+    fallback_first: list[str] = []
+    fallback_last: list[str] = []
+    sequence = 0
+    visited_nodes = 0
+    inspected_chars = 0
+
+    def add_candidate(path: str, text: str) -> None:
+        nonlocal sequence
+        for _offset, fragment in _preview_fragments(text, terms):
+            label = path[-64:]
+            rendered = f"{label}: {fragment}" if label else fragment
+            if len(rendered) > MAX_TOOL_RESULT_PREVIEW_CHARS:
+                continue
+            sequence += 1
+            folded = fragment.casefold()
+            score = sum(term in folded for term in terms)
+            if score:
+                if any(candidate[2] == rendered for candidate in relevant):
+                    continue
+                candidate = (score, sequence, rendered)
+                if len(relevant) < 64:
+                    heapq.heappush(relevant, candidate)
+                elif candidate[:2] > relevant[0][:2]:
+                    heapq.heapreplace(relevant, candidate)
+            else:
+                if rendered not in fallback_first and len(fallback_first) < 4:
+                    fallback_first.append(rendered)
+                if rendered not in fallback_last:
+                    fallback_last.append(rendered)
+                if len(fallback_last) > 4:
+                    fallback_last.pop(0)
+
+    def walk(node: Any, path: str = "") -> None:
+        nonlocal inspected_chars, visited_nodes
+        if visited_nodes >= MAX_TOOL_RESULT_PREVIEW_NODES or inspected_chars >= MAX_TOOL_RESULT_PREVIEW_SOURCE_CHARS:
+            return
+        visited_nodes += 1
+        if isinstance(node, dict):
+            for key, value in node.items():
+                if (
+                    visited_nodes >= MAX_TOOL_RESULT_PREVIEW_NODES
+                    or inspected_chars >= MAX_TOOL_RESULT_PREVIEW_SOURCE_CHARS
+                ):
+                    break
+                child = f"{path}.{key}" if path else str(key)
+                walk(value, child)
+        elif isinstance(node, list):
+            for index, value in enumerate(node):
+                if (
+                    visited_nodes >= MAX_TOOL_RESULT_PREVIEW_NODES
+                    or inspected_chars >= MAX_TOOL_RESULT_PREVIEW_SOURCE_CHARS
+                ):
+                    break
+                walk(value, f"{path}[{index}]")
+        elif isinstance(node, str):
+            remaining = MAX_TOOL_RESULT_PREVIEW_SOURCE_CHARS - inspected_chars
+            if len(node) <= remaining:
+                add_candidate(path, node)
+                inspected_chars += len(node)
+            else:
+                half = remaining // 2
+                if half:
+                    add_candidate(path, node[:half])
+                    add_candidate(path, node[-(remaining - half) :])
+                inspected_chars = MAX_TOOL_RESULT_PREVIEW_SOURCE_CHARS
+        elif isinstance(node, (int, float)) and not isinstance(node, bool):
+            value = str(node)
+            remaining = MAX_TOOL_RESULT_PREVIEW_SOURCE_CHARS - inspected_chars
+            add_candidate(path, value[:remaining])
+            inspected_chars += min(len(value), remaining)
+
+    walk(result)
+    if relevant:
+        ranked = sorted(relevant, reverse=True)
+    else:
+        ranked = [(0, index, text) for index, text in enumerate(dict.fromkeys(fallback_first + fallback_last))]
+    chosen: list[tuple[int, str]] = []
+    used = 0
+    for _score, index, text in ranked:
+        extra = len(text) + (2 if chosen else 0)
+        if used + extra > MAX_TOOL_RESULT_PREVIEW_CHARS:
+            continue
+        chosen.append((index, text))
+        used += extra
+    chosen.sort()
+    return "\n\n".join(text for _index, text in chosen) or "（未提取到完整片段；请通过 result_id 回查原文。）"
+
+
 def claim_result_image_delivery(
     bot_id: int,
     group_id: int | None,
@@ -457,6 +659,8 @@ def prepare_tool_result_context(
     context: Any,
     tool_name: str,
     result: dict[str, Any],
+    *,
+    user_intent: str = "",
 ) -> tuple[dict[str, Any], StoredToolResult | None]:
     name = str(tool_name or "").strip()
     if context is None or name in {TOOLS_READ_RESULT_NAME, TOOLS_SEND_RESULT_IMAGE_NAME}:
@@ -472,9 +676,7 @@ def prepare_tool_result_context(
     ok = bool(result.get("ok", True)) if isinstance(result, dict) else True
     error = str(result.get("error") or "").strip() if isinstance(result, dict) else ""
     if len(text) > MAX_INLINE_RESULT_CHARS:
-        preview = text[:1200].rstrip()
-        if len(text) > 1200:
-            preview += "…"
+        preview = _tool_result_preview(result, user_intent)
         display: dict[str, Any] = {
             "ok": ok,
             "error": error,

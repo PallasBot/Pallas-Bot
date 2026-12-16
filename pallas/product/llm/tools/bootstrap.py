@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pallas.product.llm.tools.arknights import register_arknights_tools
+from pallas.product.llm.tools.delegate import register_delegate_tool
 from pallas.product.llm.tools.discovery import register_discovery_tools
 from pallas.product.llm.tools.external import register_external_llm_tools
 from pallas.product.llm.tools.history import register_history_tools
@@ -42,6 +43,7 @@ def ensure_llm_tools_bootstrapped(*, force: bool = False) -> None:
     register_person_tools()
     register_social_tools()
     register_task_tools()
+    register_delegate_tool()
     register_time_tools()
     register_plugin_command_tools()
     register_external_llm_tools()
