@@ -1180,7 +1180,7 @@ wheels = [
 
 [[package]]
 name = "pallas-bot"
-version = "4.4.7"
+version = "4.5.0"
 source = { directory = "../../" }
 dependencies = [
     { name = "aiohttp" },
