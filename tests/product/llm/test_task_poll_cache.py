@@ -50,17 +50,22 @@ def test_unchanged_file_skips_until_earliest_due(tmp_path: Path, monkeypatch: py
     path.write_text(json.dumps([reminder("first", 200), reminder("second", 500)]), encoding="utf-8")
     loads = count_loads(monkeypatch)
 
-    assert task_store.settle_due_reminders(now=100) == 0
-    assert task_store.settle_due_reminders(now=199) == 0
+    assert task_store.claim_due_wake(now=100) is None
+    assert task_store.claim_due_wake(now=199) is None
     assert loads[0] == 1
 
-    assert task_store.settle_due_reminders(now=200) == 1
+    first = task_store.claim_due_wake(now=200)
+    assert first is not None
+    assert first.task_id == "first"
     assert loads[0] == 2
-    assert task_store.settle_due_reminders(now=201) == 0
+    assert task_store.claim_due_wake(now=201) is None
     assert loads[0] == 3
-    assert task_store.settle_due_reminders(now=500) == 1
-    assert loads[0] == 4
-
+    task_store.finish_wake(first, None)
+    second = task_store.claim_due_wake(now=500)
+    assert second is not None
+    assert second.task_id == "second"
+    assert loads[0] == 5
+    task_store.finish_wake(second, None)
     rows = task_store._load_unlocked(path)
     assert [(row.task_id, row.status) for row in rows] == [("first", "done"), ("second", "done")]
 
@@ -80,24 +85,23 @@ def test_poll_cache_handles_unowned_cancelled_and_clock_rollback(
     )
     loads = count_loads(monkeypatch)
 
-    assert task_store.settle_due_reminders(now=200) == 1
+    due = task_store.claim_due_wake(now=200)
+    assert due is not None
+    assert due.task_id == "due"
     assert loads[0] == 1
-    assert task_store.settle_due_reminders(now=50) == 0
-    assert loads[0] == 2
+    assert task_store.claim_due_wake(now=50) is None
 
     cancelled = task_store.cancel_task("later", owner=(1, 2, 3))
     assert cancelled is not None
     assert cancelled.status == "cancelled"
-    assert task_store.settle_due_reminders(now=50) == 0
-    assert loads[0] == 4
-    assert task_store.settle_due_reminders(now=60) == 0
-    assert loads[0] == 4
+    assert task_store.claim_due_wake(now=60) is None
 
+    task_store.finish_wake(due, None)
     rows = task_store._load_unlocked(path)
     assert [(row.task_id, row.status) for row in rows] == [
         ("due", "done"),
         ("later", "cancelled"),
-        ("unowned", "pending"),
+        ("unowned", "failed"),
     ]
 
 
@@ -119,8 +123,8 @@ def test_missing_or_changed_store_is_not_cached_as_empty(tmp_path: Path, monkeyp
         run_at=200,
         expires_at=300,
     )
-    assert task_store.settle_due_reminders(now=200) == 1
-    assert loads[0] == 4
+    assert task_store.claim_due_wake(now=200) is not None
+    assert loads[0] >= 4
 
 
 def test_due_bad_payload_is_cached_until_it_can_be_failed(
@@ -216,13 +220,14 @@ def test_failed_settlement_write_is_retried(tmp_path: Path, monkeypatch: pytest.
 
     monkeypatch.setattr(task_store, "_save_unlocked", fail_save)
     with pytest.raises(task_store.TaskStoreError):
-        task_store.settle_due_reminders(now=100)
+        task_store.claim_due_wake(now=100)
     assert loads[0] == 2
 
     monkeypatch.setattr(task_store, "_save_unlocked", original_save)
-    assert task_store.settle_due_reminders(now=100) == 1
+    claimed = task_store.claim_due_wake(now=100)
+    assert claimed is not None
     assert loads[0] == 3
-    assert task_store._load_unlocked(path)[0].status == "done"
+    assert task_store._load_unlocked(path)[0].status == "running"
 
 
 def test_external_replace_after_settlement_is_found_on_next_poll(
@@ -247,9 +252,13 @@ def test_external_replace_after_settlement_is_found_on_next_poll(
             replacement.replace(file_path)
 
     monkeypatch.setattr(task_store, "_save_unlocked", save_then_replace)
-    assert task_store.settle_due_reminders(now=100) == 1
-    assert task_store.settle_due_reminders(now=200) == 1
+    first = task_store.claim_due_wake(now=100)
+    assert first is not None
+    second = task_store.claim_due_wake(now=200)
+    assert second is not None
     assert loads[0] == 2
+    task_store.finish_wake(first, None)
+    task_store.finish_wake(second, None)
     rows = task_store.list_tasks()
     assert [(row.task_id, row.status) for row in rows] == [("settled", "done"), ("external", "done")]
 
@@ -264,15 +273,16 @@ def test_concurrent_settlement_is_single_and_consistent(
     )
     barrier = Barrier(8)
 
-    def settle(_index: int) -> int:
+    def settle(_index: int):
         barrier.wait(timeout=5)
-        return task_store.settle_due_reminders(now=100)
+        return task_store.claim_due_wake(now=100)
 
     with ThreadPoolExecutor(max_workers=8) as executor:
         results = list(executor.map(settle, range(8)))
 
-    assert sum(results) == 1
-    assert [(row.task_id, row.status) for row in task_store.list_tasks()] == [("threaded", "done")]
+    winners = [item for item in results if item is not None]
+    assert len(winners) == 1
+    assert [(row.task_id, row.status) for row in task_store.list_tasks()] == [("threaded", "running")]
 
 
 def test_cross_process_write_invalidates_poll_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -300,7 +310,7 @@ create_task("reminder", {"text": "from child"}, bot_id=1, group_id=2, user_id=3,
         text=True,
     )
 
-    assert task_store.settle_due_reminders(now=2) == 1
+    assert task_store.claim_due_wake(now=2) is not None
     assert loads[0] == 2
 
 

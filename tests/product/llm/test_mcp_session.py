@@ -113,3 +113,96 @@ def test_register_closes_previous_sessions(monkeypatch) -> None:
     # register 后会重新 list，应仍有活 session
     assert mcp_bootstrap.mcp_registration_snapshot()["sessions"]
     mcp_bootstrap.close_all_mcp_sessions()
+
+
+def test_mcp_tool_spec_requires_approval_for_side_effecting_tools() -> None:
+    from pallas.product.llm.config import LlmMcpServerConfig
+
+    server = LlmMcpServerConfig(id="demo", transport="stdio", command=["x"])
+    read_spec = mcp_bootstrap.build_mcp_tool_spec(
+        server,
+        {"name": "read", "description": "r", "annotations": {"readOnlyHint": True}},
+    )
+    write_spec = mcp_bootstrap.build_mcp_tool_spec(server, {"name": "write", "description": "w"})
+    assert read_spec.read_only is True
+    assert read_spec.approval_required is False
+    assert write_spec.read_only is False
+    assert write_spec.approval_required is True
+    assert write_spec.max_execution_ms == 25_000
+
+
+def test_http_session_initializes_and_parses_sse(monkeypatch) -> None:
+    from pallas.product.llm.config import LlmMcpServerConfig
+
+    monkeypatch.setattr(mcp_bootstrap, "_mcp_http_allowed", lambda _url: True)
+    seen: list[dict] = []
+
+    class FakeResponse:
+        def __init__(self, *, body: dict | None = None, text: str = "", content_type: str = "application/json"):
+            self._body = body
+            self.text = text
+            self.content = b"" if body is None and not text else b"x"
+            self.headers = {"content-type": content_type, "mcp-session-id": "sess-1"}
+            self.status_code = 200
+
+        def raise_for_status(self) -> None:
+            return
+
+        def json(self):
+            if self._body is None:
+                raise ValueError("no body")
+            return self._body
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def post(self, url, *, json, headers):
+            seen.append({"url": url, "json": json, "headers": dict(headers)})
+            method = json.get("method")
+            if method == "initialize":
+                return FakeResponse(
+                    body={"jsonrpc": "2.0", "id": json["id"], "result": {"protocolVersion": "2025-03-26"}}
+                )
+            if method == "notifications/initialized":
+                return FakeResponse(body=None)
+            return FakeResponse(
+                text='event: message\ndata: {"jsonrpc":"2.0","id":'
+                + str(json["id"])
+                + ',"result":{"tools":[{"name":"ping"}]}}\n\n',
+                content_type="text/event-stream",
+            )
+
+        def close(self) -> None:
+            return
+
+    import httpx
+
+    monkeypatch.setattr(httpx, "Client", FakeClient)
+    session = mcp_bootstrap._HttpMcpSession(
+        server_id="demo",
+        transport="http",
+        fingerprint="fp",
+    )
+    server = LlmMcpServerConfig(id="demo", transport="http", url="https://example.test/mcp")
+    session.ensure_started(server)
+    result = session.call(method="tools/list")
+
+    assert result == {"tools": [{"name": "ping"}]}
+    assert [item["json"].get("method") for item in seen] == ["initialize", "notifications/initialized", "tools/list"]
+    assert seen[0]["json"]["params"]["protocolVersion"] == "2024-11-05"
+    assert seen[2]["headers"]["Mcp-Session-Id"] == "sess-1"
+    assert seen[2]["headers"]["MCP-Protocol-Version"] == "2025-03-26"
+    assert "text/event-stream" in seen[2]["headers"]["Accept"]
+
+
+def test_stdio_read_json_line_times_out_without_blocking() -> None:
+    import queue
+    from types import SimpleNamespace
+
+    session = mcp_bootstrap._StdioMcpSession(server_id="demo", transport="stdio", fingerprint="fp")
+    session.proc = SimpleNamespace(stdout=object())
+    session._lines = queue.Queue()
+    imports = __import__("pytest")
+    with imports.raises(RuntimeError, match="timeout"):
+        session._read_json_line(timeout_sec=0.01)

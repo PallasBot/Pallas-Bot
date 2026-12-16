@@ -28,12 +28,15 @@ import sys
 from pathlib import Path
 import pallas.core.foundation.paths as paths
 paths.plugin_data_dir = lambda _name, create=True: Path(sys.argv[1])
-from pallas.product.llm.orchestration.scheduler import run_due_tasks
-print("SETTLED", run_due_tasks(now=int(sys.argv[2])))
+from pallas.product.llm.orchestration.task_store import claim_due_wake, finish_wake
+task = claim_due_wake(now=int(sys.argv[2]))
+if task is not None:
+    finish_wake(task, None)
+print("CLAIMED", task.task_id if task is not None else "")
 """
 
 
-def _run_due_tasks_in_new_process(data_root: Path, now: int) -> int:
+def _run_due_tasks_in_new_process(data_root: Path, now: int) -> str:
     root = Path(__file__).resolve().parents[3]
     result = subprocess.run(
         [sys.executable, "-c", _DUE_TASK_SCRIPT, str(data_root), str(now)],
@@ -43,10 +46,10 @@ def _run_due_tasks_in_new_process(data_root: Path, now: int) -> int:
         capture_output=True,
         text=True,
     )
-    return int(next(line.split()[1] for line in result.stdout.splitlines() if line.startswith("SETTLED ")))
+    return next(line.split(" ", 1)[1] for line in result.stdout.splitlines() if line.startswith("CLAIMED ")).strip()
 
 
-def _run_due_tasks_in_processes(data_root: Path, now: int, process_count: int) -> list[int]:
+def _run_due_tasks_in_processes(data_root: Path, now: int, process_count: int) -> list[str]:
     root = Path(__file__).resolve().parents[3]
     env = {**os.environ, "PYTHONPATH": str(root)}
     processes = [
@@ -64,7 +67,9 @@ def _run_due_tasks_in_processes(data_root: Path, now: int, process_count: int) -
     for process in processes:
         stdout, stderr = process.communicate(timeout=20)
         assert process.returncode == 0, stderr
-        results.append(int(next(line.split()[1] for line in stdout.splitlines() if line.startswith("SETTLED "))))
+        results.append(
+            next(line.split(" ", 1)[1] for line in stdout.splitlines() if line.startswith("CLAIMED ")).strip()
+        )
     return results
 
 
@@ -185,16 +190,18 @@ def test_reminder_due_result_is_recovered_only_after_execution(tmp_path, monkeyp
         run_at=now - 1,
         expires_at=now + 60,
     )
-    from pallas.product.llm.orchestration import scheduler
 
     before = task_store.get_task(task.task_id, owner=(11, 0, 22))
     assert before is not None
     assert before.status == "pending"
     assert not before.artifacts
-    assert scheduler.run_due_tasks(now=now - 2) == 0
+    assert task_store.claim_due_wake(now=now - 2) is None
     assert task_store.get_task(task.task_id, owner=(11, 0, 22)).status == "pending"
 
-    assert scheduler.run_due_tasks(now=now) == 1
+    claimed = task_store.claim_due_wake(now=now)
+    assert claimed is not None
+    assert claimed.status == "running"
+    task_store.finish_wake(claimed, None)
     finished = task_store.get_task(task.task_id, owner=(11, 0, 22))
     assert finished is not None
     assert finished.status == "done"
@@ -212,13 +219,12 @@ def test_due_settlement_is_atomic_across_competing_pollers(tmp_path, monkeypatch
         run_at=100,
         expires_at=200,
     )
-    from pallas.product.llm.orchestration import scheduler
-
     with ThreadPoolExecutor(max_workers=8) as pool:
-        settled = list(pool.map(lambda _index: scheduler.run_due_tasks(now=101), range(8)))
+        claimed = list(pool.map(lambda _index: task_store.claim_due_wake(now=101), range(8)))
 
-    assert sum(settled) == 1
-    assert task_store.get_task(task.task_id, owner=(11, 33, 22)).status == "done"
+    winners = [item for item in claimed if item is not None]
+    assert len(winners) == 1
+    assert task_store.get_task(task.task_id, owner=(11, 33, 22)).status == "running"
 
 
 def test_due_settlement_is_atomic_across_processes(tmp_path, monkeypatch) -> None:
@@ -233,7 +239,8 @@ def test_due_settlement_is_atomic_across_processes(tmp_path, monkeypatch) -> Non
         expires_at=200,
     )
 
-    assert sum(_run_due_tasks_in_processes(tmp_path, 101, 6)) == 1
+    winners = [item for item in _run_due_tasks_in_processes(tmp_path, 101, 6) if item]
+    assert len(winners) == 1
     finished = task_store.get_task(task.task_id, owner=(11, 33, 22))
     assert finished is not None
     assert finished.status == "done"
@@ -251,8 +258,6 @@ def test_cancel_and_due_settlement_have_one_atomic_winner(tmp_path, monkeypatch)
         run_at=100,
         expires_at=200,
     )
-    from pallas.product.llm.orchestration import scheduler
-
     barrier = threading.Barrier(2)
 
     def cancel():
@@ -261,7 +266,7 @@ def test_cancel_and_due_settlement_have_one_atomic_winner(tmp_path, monkeypatch)
 
     def settle():
         barrier.wait()
-        return scheduler.run_due_tasks(now=101)
+        return task_store.claim_due_wake(now=101)
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         cancelled = pool.submit(cancel)
@@ -269,11 +274,13 @@ def test_cancel_and_due_settlement_have_one_atomic_winner(tmp_path, monkeypatch)
         cancel_result = cancelled.result()
         settle_result = settled.result()
 
+    if settle_result is not None:
+        task_store.finish_wake(settle_result, None)
     final = task_store.get_task(task.task_id, owner=(11, 33, 22))
     assert final is not None
     assert final.status in {"cancelled", "done"}
     assert (final.status == "cancelled") == (cancel_result is not None)
-    assert (final.status == "done") == (settle_result == 1)
+    assert (final.status == "done") == (settle_result is not None)
     assert cancel_task(task.task_id, owner=(11, 33, 22)) is None
 
 
@@ -309,14 +316,16 @@ def test_expired_unowned_and_non_reminder_tasks_are_not_executed(tmp_path, monke
     )
     from pallas.product.llm.orchestration import scheduler
 
-    assert scheduler.run_due_tasks(now=101) == 2
+    assert scheduler.run_due_tasks(now=101) == 4
     assert task_store.get_task(expired.task_id).status == "failed"
     assert task_store.get_task(expired.task_id).error == "task_expired"
     assert task_store.get_task(invalid.task_id).status == "failed"
     assert task_store.get_task(invalid.task_id).error == "task_invalid"
-    assert task_store.get_task(unowned.task_id).status == "pending"
+    assert task_store.get_task(unowned.task_id).status == "failed"
+    assert task_store.get_task(unowned.task_id).error == "task_invalid"
     assert task_store.get_task(unowned.task_id, owner=(11, 0, 22)) is None
-    assert task_store.get_task(other_kind.task_id).status == "pending"
+    assert task_store.get_task(other_kind.task_id).status == "failed"
+    assert task_store.get_task(other_kind.task_id).error == "task_unsupported"
 
 
 @pytest.mark.parametrize(
@@ -365,12 +374,14 @@ def test_persisted_nonpositive_owner_is_not_scheduled(field, value, tmp_path, mo
         json.dumps([valid.model_dump(mode="json"), invalid], ensure_ascii=False),
         encoding="utf-8",
     )
-    from pallas.product.llm.orchestration import scheduler
-
-    assert scheduler.run_due_tasks(now=101) == 1
+    claimed = task_store.claim_due_wake(now=101)
+    assert claimed is not None
+    assert claimed.task_id == valid.task_id
+    task_store.finish_wake(claimed, None)
     rows = {task.task_id: task for task in list_tasks()}
     assert rows[valid.task_id].status == "done"
-    assert rows["task-invalid-owner"].status == "pending"
+    assert rows["task-invalid-owner"].status == "failed"
+    assert rows["task-invalid-owner"].error == "task_invalid"
 
 
 def test_settled_reminder_survives_process_restart_without_reexecution(tmp_path, monkeypatch) -> None:
@@ -385,10 +396,10 @@ def test_settled_reminder_survives_process_restart_without_reexecution(tmp_path,
         expires_at=200,
     )
 
-    assert _run_due_tasks_in_new_process(tmp_path, 101) == 1
+    assert _run_due_tasks_in_new_process(tmp_path, 101) == task.task_id
     assert task_store.get_task(task.task_id, owner=(11, 33, 22)).status == "done"
 
-    assert _run_due_tasks_in_new_process(tmp_path, 101) == 0
+    assert _run_due_tasks_in_new_process(tmp_path, 101) == ""
     finished = task_store.get_task(task.task_id, owner=(11, 33, 22))
     assert finished is not None
     assert finished.status == "done"
@@ -516,3 +527,33 @@ def test_boolean_owner_in_task_file_is_rejected_without_overwrite(tmp_path, monk
     with pytest.raises(task_store.TaskStoreError):
         task_store.settle_due_reminders(now=int(time.time()) + 1)
     assert path.read_bytes() == raw
+
+
+def test_task_list_tool_only_returns_owned_open_tasks(tmp_path, monkeypatch) -> None:
+    isolate_task_store(monkeypatch, tmp_path)
+    from pallas.product.llm.tools.context import ToolInvokeContext
+    from pallas.product.llm.tools.tasks import handle_task_list
+
+    now = int(time.time())
+    own = task_store.create_reminder(
+        bot_id=11,
+        group_id=33,
+        user_id=22,
+        text="自己的提醒",
+        run_at=now + 60,
+    )
+    task_store.create_reminder(
+        bot_id=11,
+        group_id=33,
+        user_id=23,
+        text="别人的提醒",
+        run_at=now + 60,
+    )
+    context = ToolInvokeContext(bot_id=11, group_id=33, user_id=22)
+    result = asyncio.run(handle_task_list({}, context))
+    assert result["ok"] is True
+    assert [item["task_id"] for item in result["result"]["tasks"]] == [own.task_id]
+    assert (
+        asyncio.run(handle_task_list({}, ToolInvokeContext(bot_id=11, group_id=34, user_id=22)))["result"]["tasks"]
+        == []
+    )

@@ -247,3 +247,26 @@ def test_disabled_or_blacklisted_activation_is_not_injected(monkeypatch: pytest.
         state.update(changes)
         bundle = assemble_tool_bundle(task="llm_chat", user_text="那就这样", bot_id=1, group_id=2, user_id=3)
         assert "demo__deferred_ping" not in {item["function"]["name"] for item in bundle.get("tool_schemas") or []}
+
+
+def test_activated_tool_survives_soft_recall_hit() -> None:
+    async def handler(_args, _ctx=None):
+        return {"ok": True}
+
+    register_deferred_demo()
+    register_tool(
+        LlmToolSpec(
+            name="demo.other_query",
+            description="另一个演示查询工具",
+            parameters={"type": "object", "properties": {}},
+            domains=frozenset({"other"}),
+            handler=handler,
+            source=LlmToolSource.BUILTIN,
+            visibility="deferred",
+            hints=frozenset({"触发词"}),
+        )
+    )
+    remember_activated_tools(1, 2, 3, ["demo.deferred_ping"])
+    bundle = assemble_tool_bundle(task="llm_chat", user_text="触发词", bot_id=1, group_id=2, user_id=3)
+    names = {item["function"]["name"] for item in bundle.get("tool_schemas") or []}
+    assert {"demo__deferred_ping", "demo__other_query"} <= names

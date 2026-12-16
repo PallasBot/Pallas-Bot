@@ -155,8 +155,13 @@ async def test_console_reminder_round_trips_only_in_original_tool_session(task_a
     assert (await handle_task_status(query, session))["result"]["status"] == "pending"
     if cancel_before_due:
         assert client.post(TASKS + "/cancel", json={**owner, **query}).status_code == 200
-    run_due_tasks(now=saved["run_at"])
-    run_due_tasks(now=saved["run_at"] + 15)
+        run_due_tasks(now=saved["run_at"])
+    else:
+        from pallas.product.llm.orchestration import task_store
+
+        claimed = task_store.claim_due_wake(now=saved["run_at"])
+        assert claimed is not None
+        task_store.finish_wake(claimed, None)
     final = (await handle_task_status(query, session))["result"]
     assert final["status"] == ("cancelled" if cancel_before_due else "done")
     expected = [] if cancel_before_due else ["还书"]

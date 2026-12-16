@@ -62,3 +62,9 @@ def test_register_proactive_handler_replaces_same_name() -> None:
     pe.register_proactive_handler("demo", second)
     asyncio.run(pe.emit_proactive(pe.ProactiveEmitContext(source="x")))
     assert order == ["second"]
+
+
+def test_emit_proactive_without_handlers_does_not_consume_cooldown() -> None:
+    ctx = pe.ProactiveEmitContext(source="repeater")
+    assert asyncio.run(pe.emit_proactive(ctx)) is False
+    assert pe.proactive_cooldown_remaining("repeater") == 0

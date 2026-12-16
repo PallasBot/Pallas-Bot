@@ -1,7 +1,7 @@
 import pytest
 
-from pallas.product.llm.tools.context import ToolInvokeContext
 from pallas.product.llm.tools import result_store as store
+from pallas.product.llm.tools.context import ToolInvokeContext
 
 
 @pytest.fixture(autouse=True)
@@ -33,8 +33,7 @@ def test_result_budget_keeps_utf8_boundary_and_exposes_truncation(monkeypatch):
 def test_long_result_preview_extracts_intent_and_keeps_source_retrievable():
     intent = "最后的材料数量、批次编号和资料链接"
     relevant = (
-        "最终核对：材料数量为 24 件；批次编号 LOT-2026-051；"
-        "资料链接 https://example.invalid/report?id=LOT-2026-051"
+        "最终核对：材料数量为 24 件；批次编号 LOT-2026-051；资料链接 https://example.invalid/report?id=LOT-2026-051"
     )
     source = "\n".join(["背景说明：此段与当前查询无关。" * 4 for _ in range(100)] + [relevant])
     context = ToolInvokeContext(bot_id=1, group_id=2, user_id=3)
@@ -139,7 +138,7 @@ def test_total_budget_eviction_and_idle_owner_expiration(monkeypatch):
     assert second is not None
     assert store.stored_tool_result(1, 2, 3, first.result_id, now=2) is None
     assert store.stored_tool_result(1, 2, 4, second.result_id, now=2) is second
-    fresh = store.store_tool_result(1, 2, 3, "demo", {"text": "fresh"}, now=1000)
+    fresh = store.store_tool_result(1, 2, 3, "demo", {"text": "fresh"}, now=4000)
     assert fresh is not None
     assert fresh.result_id not in {first.result_id, second.result_id}
     assert (1, 2, 4) not in store._owner_results

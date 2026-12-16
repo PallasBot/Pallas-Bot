@@ -275,6 +275,17 @@ def openai_schemas_from_catalog(catalog: ToolCatalogSnapshot) -> list[dict[str, 
     ]
 
 
+def _merge_specs_unique(base: list[LlmToolSpec], extra: list[LlmToolSpec]) -> list[LlmToolSpec]:
+    merged = list(base)
+    seen = {spec.name for spec in merged}
+    for spec in extra:
+        if spec.name in seen:
+            continue
+        merged.append(spec)
+        seen.add(spec.name)
+    return merged
+
+
 def filter_specs_for_chat_visibility(
     specs: tuple[LlmToolSpec, ...],
     *,
@@ -372,7 +383,7 @@ def tool_catalog_for_chat(
         else:
             selection_source = "discovery"
     if soft_hits:
-        specs_list = [hit.spec for hit in soft_hits]
+        specs_list = _merge_specs_unique([hit.spec for hit in soft_hits], activated_specs)
     elif selection_source == "discovery":
         from pallas.product.llm.tools.discovery import TOOLS_FIND_NAME
 
@@ -384,17 +395,20 @@ def tool_catalog_for_chat(
             if spec.name == TOOLS_FIND_NAME and tool_can_activate(spec)
         ]
     elif selection_source == "inventory":
-        specs_list = []
+        specs_list = _merge_specs_unique([], activated_specs)
     elif selection_source == "activated":
         specs_list = activated_specs
     else:
-        specs_list = list(
-            filter_specs_for_chat_visibility(
-                iter_eligible_tool_specs(domains=domains),
-                user_text=user_text,
-                activated_names=activated_names,
-                matched_domains=domains,
-            )
+        specs_list = _merge_specs_unique(
+            list(
+                filter_specs_for_chat_visibility(
+                    iter_eligible_tool_specs(domains=domains),
+                    user_text=user_text,
+                    activated_names=activated_names,
+                    matched_domains=domains,
+                )
+            ),
+            activated_specs,
         )
     if inventory and cfg.llm_tools_selective:
         specs_list = merge_inventory_overlay_specs(
@@ -422,7 +436,7 @@ def tool_catalog_for_chat(
             eligible_specs=tuple(specs_list),
         )
         if ranked_hits:
-            specs_list = [hit.spec for hit in ranked_hits]
+            specs_list = _merge_specs_unique([hit.spec for hit in ranked_hits], activated_specs)
             soft_fields = soft_recall_snapshot_fields(ranked_hits)
             selection_source = f"{selection_source}+ranked"
         else:
@@ -438,7 +452,7 @@ def tool_catalog_for_chat(
                 max_candidates=int(getattr(cfg, "llm_tools_soft_recall_max_candidates", 3) or 3),
             )
             if semantic_hits:
-                specs_list = [hit.spec for hit in semantic_hits]
+                specs_list = _merge_specs_unique([hit.spec for hit in semantic_hits], activated_specs)
                 soft_fields.update(semantic_recall_snapshot_fields(semantic_hits))
                 selection_source = f"{selection_source}+semantic"
     if not specs_list and not forced_specs:
@@ -674,7 +688,7 @@ def tool_metadata_for_chat(
             task=task,
             user_text=user_text,
             activated_names=activated_names | pending_names,
-            force_tool_names=recall_names,
+            force_tool_names=recall_names | pending_names,
         )
     if catalog is None or catalog.selection.selection_source == "discovery":
         # selective 开启且非 no-tool task：空目录 = 口语未命中硬域与软召回
@@ -719,7 +733,14 @@ def tool_metadata_for_chat(
     }
     # 选择性命中 / 软召回材料齐全 / 盘点：首轮要求必须调工具，避免只口头答应。
     # 软召回缺参时不强制，便于自然追问。
-    if (source == "wake" or catalog.selection.inventory_intent) and catalog.tools:
+    if (
+        source == "activated"
+        and isinstance(pending_payload, dict)
+        and bool(pending_payload.get("requires_confirmation"))
+        and catalog.tools
+    ):
+        payload["tool_choice_prefer"] = "required"
+    elif (source == "wake" or catalog.selection.inventory_intent) and catalog.tools:
         payload["tool_choice_prefer"] = "required"
     elif catalog.tools and not catalog.selection.ask_before_call:
         sources = {str(item.source or "") for item in catalog.tools}

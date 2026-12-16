@@ -177,6 +177,22 @@ def drain_background_tool_events(context: ToolInvokeContext | None) -> list[dict
     return events
 
 
+def acknowledge_background_tool_event(task_id: str) -> bool:
+    target = str(task_id or "").strip()
+    if not target:
+        return False
+
+    def mutate(task: dict[str, Any]) -> dict[str, Any]:
+        if str(task.get("task_id") or "") != target:
+            return task
+        if task.get("event_pending"):
+            task["event_pending"] = False
+            task["delivered_at"] = int(time.time())
+        return task
+
+    return _update_background_tool_task(target, mutate) is not None
+
+
 def clear_background_tool_tasks() -> None:
     path = background_tool_tasks_path()
     with interprocess_file_lock(path.with_suffix(path.suffix + ".lock")):

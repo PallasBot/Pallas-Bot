@@ -39,8 +39,10 @@ def test_delegate_model_tool_model(delegate, monkeypatch):
     assert result["ok"], result
     assert result["result"]["artifacts"][0]["content"] == "已核对北京时间"
     assert len(seen) == 2
-    assert all(item["turn_budget"] is ctx.turn_budget for item in seen)
-    assert {s["function"]["name"] for s in seen[0]["tools"]} <= {"time__now", "web__search"}
+    assert all(item["turn_budget"] is not None for item in seen)
+    assert all(item["turn_budget"] is not ctx.turn_budget for item in seen)
+    offered = {s["function"]["name"] for s in seen[0]["tools"]}
+    assert {"time__now", "web__search", "web__fetch"} <= offered
 
 
 def test_parent_receives_artifact_without_sharing_history(delegate, monkeypatch):
@@ -63,7 +65,7 @@ def test_parent_receives_artifact_without_sharing_history(delegate, monkeypatch)
     assert "北京时间为 UTC+8" in str(result["messages"][1])
 
 
-@pytest.mark.parametrize("name", ["agent__delegate", "task__create", "web__fetch"])
+@pytest.mark.parametrize("name", ["agent__delegate", "task__create", "social__member__find"])
 def test_delegate_denies_ungranted_tools(delegate, monkeypatch, name):
     async def complete(*args, **kwargs):
         return call(name)
@@ -95,3 +97,63 @@ def test_delegate_no_false_artifacts(delegate, monkeypatch, reason):
     assert not result["ok"]
     assert result["error"] == reason
     assert not result["result"]["artifacts"]
+
+
+def test_delegate_runs_multiple_read_only_tools_in_one_round(monkeypatch):
+    from pallas.product.llm.tools import web
+    from pallas.product.llm.tools.bootstrap import ensure_llm_tools_bootstrapped, reset_llm_tools_bootstrap_for_tests
+
+    calls: list[str] = []
+
+    async def fake_search(args, ctx=None):
+        calls.append(f"search:{args['query']}")
+        return {"ok": True, "result": {"results": [{"title": "A", "url": "https://example.test/a", "snippet": "s"}]}}
+
+    async def fake_fetch(args, ctx=None):
+        calls.append(f"fetch:{args['url']}")
+        return {"ok": True, "result": {"url": args["url"], "text": "正文"}}
+
+    monkeypatch.setattr(web, "handle_web_search", fake_search)
+    monkeypatch.setattr(web, "handle_web_fetch", fake_fetch)
+    cfg = registry.get_llm_config().model_copy(update={"llm_tools_enabled": True, "llm_tools_blacklist": []})
+    monkeypatch.setattr(registry, "get_llm_config", lambda: cfg)
+    reset_llm_tools_bootstrap_for_tests()
+    ensure_llm_tools_bootstrapped(force=True)
+    try:
+        responses = [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "search-1",
+                        "type": "function",
+                        "function": {"name": "web__search", "arguments": '{"query":"测试"}'},
+                    },
+                    {
+                        "id": "fetch-1",
+                        "type": "function",
+                        "function": {"name": "web__fetch", "arguments": '{"url":"https://example.test/a"}'},
+                    },
+                ],
+            },
+            {"role": "assistant", "content": "综合结论"},
+        ]
+
+        async def complete(messages, **kwargs):
+            return responses.pop(0)
+
+        monkeypatch.setattr(provider_client, "complete_chat_message", complete)
+        result = asyncio.run(
+            registry.execute_tool_async(
+                "agent.delegate",
+                {"goal": "搜索并抓取网页"},
+                context=ToolInvokeContext(1, 2, 3),
+            )
+        )
+        assert result["ok"] is True
+        assert result["result"]["artifacts"][0]["content"] == "综合结论"
+        assert calls == ["search:测试", "fetch:https://example.test/a"]
+        assert set(result["result"]["allowed_tools"]) >= {"web.search", "web.fetch"}
+    finally:
+        reset_llm_tools_bootstrap_for_tests()

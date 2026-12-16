@@ -1187,11 +1187,24 @@ async def prepare_and_submit_llm_chat_turn(
         recent_bot_reply_count = len(recent_reply_texts)
         if not recent_bot_reply_count:
             recent_bot_reply_count = sum(1 for turn in recent_turns if str(getattr(turn, "role", "")) == "assistant")
-        from pallas.product.llm.tools.pending_args import clear_pending_tool_draft_for_text
+        from pallas.product.llm.tools.pending_args import (
+            clear_pending_tool_draft_for_text,
+            is_confirm_followup_text,
+            pending_tool_draft,
+        )
         from pallas.product.llm.tools.wake_consent import wake_request
 
         clear_pending_tool_draft_for_text(int(bot.self_id), group_id, user_id, focus_text)
+        pending_before_turn = pending_tool_draft(int(bot.self_id), group_id, user_id)
         wake = wake_request(source, group_id, user_id) if is_to_me else None
+        approval_consent: dict[str, dict[str, object]] = {}
+        if (
+            wake is None
+            and pending_before_turn is not None
+            and pending_before_turn.requires_confirmation
+            and is_confirm_followup_text(focus_text)
+        ):
+            approval_consent[pending_before_turn.tool_name] = dict(pending_before_turn.arguments)
         tool_meta = assemble_tool_bundle(
             task="llm_chat",
             user_text=focus_text,
@@ -1202,6 +1215,8 @@ async def prepare_and_submit_llm_chat_turn(
         )
         if wake and tool_meta.get("tools_enabled"):
             tool_meta["wake_consent"] = {wake[0]: wake[1]}
+        if approval_consent and tool_meta.get("tools_enabled"):
+            tool_meta["approval_consent"] = approval_consent
         required_tool_intent = (
             bool(tool_meta.get("tools_enabled"))
             and bool(tool_meta.get("tool_schemas"))

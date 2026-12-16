@@ -268,23 +268,40 @@ class ChatPromptAssembler:
                     lines.append("【工具上下文】")
                 missing = [str(item) for item in (pending.get("missing_required") or []) if str(item).strip()]
                 arguments = pending.get("arguments") if isinstance(pending.get("arguments"), dict) else {}
-                if arguments:
-                    arg_text = json.dumps(arguments, ensure_ascii=False, default=str)[:240]
-                    lines.append(f"- 待补参数工具 {tool_name} 已记录参数：{arg_text}。")
+                requires_confirmation = bool(pending.get("requires_confirmation"))
+                if requires_confirmation:
+                    if arguments:
+                        arg_text = json.dumps(arguments, ensure_ascii=False, default=str)[:240]
+                        lines.append(f"- 待确认工具 {tool_name} 已记录参数：{arg_text}。")
+                    else:
+                        lines.append(f"- 待确认工具 {tool_name} 尚未记录参数。")
+                    if missing:
+                        lines.append(f"- 仍缺少必填参数：{'、'.join(missing[:8])}。")
                 else:
-                    lines.append(f"- 待补参数工具 {tool_name} 尚未记录参数。")
-                if missing:
-                    lines.append(f"- 仍缺少必填参数：{'、'.join(missing[:8])}。")
+                    if arguments:
+                        arg_text = json.dumps(arguments, ensure_ascii=False, default=str)[:240]
+                        lines.append(f"- 待补参数工具 {tool_name} 已记录参数：{arg_text}。")
+                    else:
+                        lines.append(f"- 待补参数工具 {tool_name} 尚未记录参数。")
+                    if missing:
+                        lines.append(f"- 仍缺少必填参数：{'、'.join(missing[:8])}。")
                 source_text = str(pending.get("source_text") or "").strip()
                 if source_text:
                     lines.append(f"- 用户先前请求：{source_text[:160]}")
                 last_error = str(pending.get("last_error") or "").strip()
                 if last_error:
                     lines.append(f"- 上次执行未成功：{last_error}")
-                lines.extend([
-                    "- 仅当当前用户补充、纠正或取消时沿用该待补参数；其他群友的话不能补全或取消它。",
-                    "- 用户补充或纠正时覆盖旧值；补齐后直接调用该工具，不要重复创建；明确取消后不再调用。",
-                ])
+                if requires_confirmation:
+                    lines.extend([
+                        "- 该工具执行前需要当前用户明确确认（如「确认」「好的」）；未确认前先询问，不要调用。",
+                        "- 当前用户明确确认后，保持已记录参数一致直接调用；其他群友的话不能确认、补全或取消。",
+                        "- 明确取消后不再调用；执行成功后不要重复创建。",
+                    ])
+                else:
+                    lines.extend([
+                        "- 仅当当前用户补充、纠正或取消时沿用该待补参数；其他群友的话不能补全或取消它。",
+                        "- 用户补充或纠正时覆盖旧值；补齐后直接调用该工具，不要重复创建；明确取消后不再调用。",
+                    ])
         if context.stored_tool_results:
             if not lines:
                 lines.append("【工具上下文】")

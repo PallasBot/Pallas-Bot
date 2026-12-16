@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from typing import TYPE_CHECKING
 
@@ -62,6 +63,7 @@ def mark_task_done(task_id: str):
 
 
 def run_due_tasks(*, now: int | None = None) -> int:
+    """清理旧任务类型与已过期记录；实际到期投递由 run_due_wakes 完成。"""
     return settle_due_reminders(now=now)
 
 
@@ -79,33 +81,68 @@ async def generate_wake_reply(task: TaskRecord) -> str:
     from pallas.product.llm.session_store import build_llm_chat_messages
 
     cfg = get_llm_config()
-    topic = task.payload["text"]
+    payload = task.payload if isinstance(task.payload, dict) else {}
+    if task.name == "background_result":
+        topic = str(payload.get("summary") or payload.get("text") or "").strip()
+        fallback = topic or "后台任务已完成。"
+        tool = str(payload.get("tool") or "工具")
+        status = str(payload.get("status") or "completed")
+        result = payload.get("result")
+        result_text = json.dumps(result, ensure_ascii=False, default=str)[:1200] if result else ""
+        error = str(payload.get("error") or "").strip()
+        system_prompt = (
+            "后台工具任务已完成。根据下面的结果，用自然简短的中文向用户补充结论；"
+            "不要再次调用工具，不要编造结果中没有的内容；失败或没有可用结果时如实说明。"
+        )
+        topic = "\n".join(
+            part
+            for part in (
+                f"工具：{tool}",
+                f"状态：{status}",
+                f"摘要：{fallback}",
+                f"错误：{error}" if error else "",
+                f"结果：{result_text}" if result_text else "",
+            )
+            if part
+        )
+    else:
+        topic = str(payload.get("text") or "").strip()
+        fallback = topic
+        system_prompt = (
+            "上次约定的时间已到。结合原会话，直接简短地跟进最后一条事项，不要再安排任务。"
+            if task.name in {"task.wait", "task.schedule"}
+            else "到提醒时间了。结合原会话，用自然简短的一句话提醒对方下面的事项，不要添加原文没有的信息。"
+        )
+    if not topic:
+        return ""
     history = await build_llm_chat_messages(task.bot_id, task.group_id, task.user_id, topic, cfg=cfg)
     if not history:
-        return ""
-    # A wake is terminal: no tool bundle or further scheduling on this turn.
-    response = await complete_chat_message(
-        [
-            {
-                "role": "system",
-                "content": "上次约定的时间已到。结合原会话，直接简短地跟进最后一条事项，不要再次安排任务。",
-            },
+        return fallback
+    try:
+        messages = [
+            {"role": "system", "content": system_prompt},
             *({"role": item.role, "content": item.content} for item in history),
-        ],
-        model="",
-        task="llm_chat",
-        cfg=cfg,
-        telemetry_context={"request_id": task.task_id},
-    )
+        ]
+        response = await complete_chat_message(
+            messages,
+            model="",
+            task="llm_chat",
+            cfg=cfg,
+            telemetry_context={"request_id": task.task_id},
+        )
+    except Exception as exc:
+        logger.warning("Wake reply generation failed for [{}]: [{}]", task.task_id, type(exc).__name__)
+        return fallback
     policy = persona_output_firewall_policy_from_data(cfg.llm_persona_output_firewall)
-    return resolve_persona_output(
+    text = resolve_persona_output(
         str(response.get("content") or ""),
         policy=policy,
         self_aliases=[],
-        fallback_text="",
+        fallback_text=fallback,
         retry_count=policy.max_retries,
         current_user_text=topic,
     ).text
+    return text or fallback
 
 
 async def deliver_wake(task: TaskRecord) -> str | None:
@@ -119,26 +156,47 @@ async def deliver_wake(task: TaskRecord) -> str | None:
         return "bot_unavailable"
     if str(getattr(bot, "self_id", "")) != bot_id:
         return "bot_unavailable"
-    if reason := await llm_chat_exit_gate_reason(task.bot_id, task.group_id):
+    is_group = bool(task.group_id and int(task.group_id) > 0)
+    group_id = int(task.group_id) if is_group else None
+    if reason := await llm_chat_exit_gate_reason(task.bot_id, group_id):
         return reason
     text = await generate_wake_reply(task)
     if not text.strip():
         return "wake_empty_reply"
     if get_bot(bot_id) is not bot:
         return "bot_changed"
-    outcome = await deliver_llm_callback_success(
-        task.task_id,
-        {"task_type": "llm_chat", "bot_id": task.bot_id, "group_id": task.group_id, "user_id": task.user_id},
-        bot=bot,
-        bot_id=task.bot_id,
-        bot_id_str=bot_id,
-        group_id=task.group_id,
-        text=text,
-        parsed_agent_trace=None,
-        history_summary=None,
-        history_keep_messages=None,
-    )
-    return None if outcome.text_delivered else f"delivery_{outcome.status}"
+    if is_group:
+        outcome = await deliver_llm_callback_success(
+            task.task_id,
+            {"task_type": "llm_chat", "bot_id": task.bot_id, "group_id": task.group_id, "user_id": task.user_id},
+            bot=bot,
+            bot_id=task.bot_id,
+            bot_id_str=bot_id,
+            group_id=task.group_id,
+            text=text,
+            parsed_agent_trace=None,
+            history_summary=None,
+            history_keep_messages=None,
+        )
+        if not outcome.text_delivered:
+            return f"delivery_{outcome.status}"
+        return None
+    if not task.user_id or int(task.user_id) <= 0:
+        return "delivery_target_missing"
+    from pallas.core.shared.utils.private_send import send_private_msg_compat
+
+    try:
+        await send_private_msg_compat(bot, int(task.user_id), text)
+    except Exception as exc:
+        logger.warning("Private wake delivery failed for [{}]: [{}]", task.task_id, type(exc).__name__)
+        return "delivery_failed"
+    try:
+        from pallas.product.llm import delivery as llm_delivery
+
+        await llm_delivery.append_llm_message(int(task.bot_id), None, int(task.user_id), "assistant", text)
+    except Exception as exc:
+        logger.debug("Private wake history append skipped for [{}]: [{}]", task.task_id, type(exc).__name__)
+    return None
 
 
 async def run_due_wakes(*, now: int | None = None) -> None:
@@ -151,6 +209,19 @@ async def run_due_wakes(*, now: int | None = None) -> None:
             logger.warning("Session wake [{}] failed with [{}]", task.task_id, error)
         finally:
             await asyncio.to_thread(finish_wake, task, error)
+            if error is None and task.name == "background_result":
+                try:
+                    task_id = str((task.payload or {}).get("source_task_id") or "")
+                    if task_id:
+                        from pallas.product.llm.tools.background_store import acknowledge_background_tool_event
+
+                        await asyncio.to_thread(acknowledge_background_tool_event, task_id)
+                except Exception as exc:
+                    logger.debug(
+                        "Background result acknowledgement skipped for [{}]: [{}]",
+                        task.task_id,
+                        type(exc).__name__,
+                    )
 
 
 async def run_task_worker() -> None:

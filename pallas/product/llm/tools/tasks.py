@@ -4,7 +4,13 @@ import asyncio
 import time
 from typing import TYPE_CHECKING, Any
 
-from pallas.product.llm.orchestration.task_store import TaskStoreError, cancel_task, create_reminder, get_task
+from pallas.product.llm.orchestration.task_store import (
+    TaskStoreError,
+    cancel_task,
+    create_reminder,
+    get_task,
+    list_owner_tasks,
+)
 from pallas.product.llm.tools.contracts import ToolCapability
 from pallas.product.llm.tools.registry import LlmToolSpec, register_tool
 
@@ -73,7 +79,7 @@ def register_task_tools() -> None:
     register_tool(
         LlmToolSpec(
             name="task.create",
-            description="创建一条到期后可在本会话查询的一次性提醒。",
+            description="创建一条到期后主动提醒的一次性提醒（执行前会请用户明确确认）。",
             parameters={
                 "type": "object",
                 "properties": {
@@ -93,12 +99,24 @@ def register_task_tools() -> None:
     register_tool(
         LlmToolSpec(
             name="task.cancel",
-            description="取消一个后台任务。",
+            description="取消一个当前用户创建的未完成提醒或会话任务。需要先查询真实 task_id。",
             parameters={"type": "object", "properties": {"task_id": {"type": "string"}}, "required": ["task_id"]},
-            domains=frozenset({"task"}),
+            domains=frozenset({"task", "chat"}),
             handler=handle_task_cancel,
             capabilities=frozenset({ToolCapability.SIDE_EFFECTING.value, ToolCapability.BACKGROUND_TASK.value}),
+            hints=frozenset({"取消提醒", "取消任务", "取消唤醒", "删掉提醒", "task.cancel"}),
             approval_required=True,
+        )
+    )
+    register_tool(
+        LlmToolSpec(
+            name="task.list",
+            description="列出当前用户在本会话创建的未完成提醒和定时任务。",
+            parameters={"type": "object", "properties": {}, "required": []},
+            domains=frozenset({"task", "chat"}),
+            handler=handle_task_list,
+            capabilities=frozenset({ToolCapability.READ_ONLY.value}),
+            hints=frozenset({"我的提醒", "提醒列表", "任务列表", "列出提醒", "有哪些提醒", "查提醒"}),
         )
     )
     register_tool(
@@ -143,7 +161,7 @@ async def create_timed_task(name: str, arguments: dict[str, Any], context: ToolI
         task = await asyncio.to_thread(
             create_reminder,
             name=name,
-            wake_request_id=context.request_id if name != "reminder" else "",
+            wake_request_id=(context.request_id if context is not None and context.request_id else ""),
             bot_id=owner[0],
             group_id=owner[1],
             user_id=owner[2],
@@ -185,3 +203,15 @@ async def handle_task_status(arguments: dict[str, Any], context: ToolInvokeConte
         "error": "" if task else "task_not_found",
         "result": task_result(task) if task else None,
     }
+
+
+async def handle_task_list(arguments: dict[str, Any], context: ToolInvokeContext | None = None) -> dict[str, Any]:
+    del arguments
+    owner = _owner(context)
+    if owner is None:
+        return {"ok": False, "error": "task_context_required", "result": None}
+    try:
+        tasks = await asyncio.to_thread(list_owner_tasks, owner, limit=20)
+    except TaskStoreError:
+        return {"ok": False, "error": "task_store_error", "result": None}
+    return {"ok": True, "result": {"tasks": [task_result(task) for task in tasks]}}

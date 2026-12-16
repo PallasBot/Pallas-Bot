@@ -36,6 +36,29 @@ _CANCEL_PHRASES = frozenset({
     "算了不弄了",
 })
 _CANCEL_PUNCT_RE = re.compile(r"[\s，,。.!！?？~～、；;：:]+")
+_CONFIRM_PHRASES = frozenset({
+    "确认",
+    "确认吧",
+    "确定",
+    "确定吧",
+    "确认执行",
+    "执行",
+    "同意",
+    "同意执行",
+    "可以",
+    "可以的",
+    "没问题",
+    "好",
+    "好的",
+    "行",
+    "行的",
+    "嗯",
+    "嗯嗯",
+    "是的",
+    "对",
+    "就这样",
+    "按这个来",
+})
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,6 +69,7 @@ class PendingToolDraft:
     source_text: str
     last_error: str
     updated_at: float
+    requires_confirmation: bool = False
 
 
 _drafts: dict[tuple[int, int, int], PendingToolDraft] = {}
@@ -96,6 +120,7 @@ def pending_tool_draft(
             source_text=row.source_text,
             last_error=row.last_error,
             updated_at=row.updated_at,
+            requires_confirmation=row.requires_confirmation,
         )
 
 
@@ -107,6 +132,7 @@ def remember_pending_tool_draft(
     missing_required: tuple[str, ...] | list[str],
     source_text: str = "",
     last_error: str = "",
+    requires_confirmation: bool = False,
     now: float | None = None,
 ) -> PendingToolDraft | None:
     key = chat_scope_for_context(context)
@@ -131,6 +157,7 @@ def remember_pending_tool_draft(
             source_text=(source_text or previous_source)[:300],
             last_error=str(last_error or "")[:200],
             updated_at=ts,
+            requires_confirmation=bool(requires_confirmation),
         )
         if len(_drafts) >= _MAX_DRAFTS and key not in _drafts:
             _expire_and_trim_locked(ts)
@@ -177,6 +204,17 @@ def is_cancel_followup_text(text: str) -> bool:
     return bool(normalized) and normalized in _CANCEL_PHRASES
 
 
+def is_confirm_followup_text(text: str) -> bool:
+    normalized = _CANCEL_PUNCT_RE.sub("", str(text or "").strip())
+    if not normalized or is_cancel_followup_text(text):
+        return False
+    for suffix in ("谢谢你", "谢谢", "一下", "吧", "啊", "呀", "了", "哦", "噢"):
+        if normalized.endswith(suffix) and len(normalized) > len(suffix):
+            normalized = normalized[: -len(suffix)]
+            break
+    return normalized in _CONFIRM_PHRASES
+
+
 def clear_pending_tool_draft_for_text(bot_id: int, group_id: int | None, user_id: int, text: str) -> bool:
     if not is_cancel_followup_text(text):
         return False
@@ -211,6 +249,7 @@ def pending_tool_payload(draft: PendingToolDraft | None) -> dict[str, Any] | Non
         "missing_required": list(draft.missing_required),
         "source_text": draft.source_text,
         "last_error": draft.last_error,
+        "requires_confirmation": draft.requires_confirmation,
     }
 
 

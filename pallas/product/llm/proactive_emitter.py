@@ -42,7 +42,10 @@ def proactive_cooldown_remaining(source: str) -> float:
 
 
 async def emit_proactive(ctx: ProactiveEmitContext) -> bool:
-    """单出口：与 governance 冷却共用限流键（按 source）。"""
+    """单出口：与 governance 冷却共用限流键（按 source）。无消费者时不消耗冷却或预算。"""
+    if not _handlers:
+        logger.debug("Proactive emission skipped with no registered handler for source [{}]", ctx.source)
+        return False
     if proactive_cooldown_remaining(ctx.source) > 0:
         logger.debug("Proactive emission was skipped due to cooldown for source [{}]", ctx.source)
         return False

@@ -1,6 +1,6 @@
 from __future__ import annotations
-import asyncio
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -356,7 +356,7 @@ def test_expired_result_is_not_available_for_recall(monkeypatch: pytest.MonkeyPa
     )
     before = assemble_tool_bundle(task="llm_chat", user_text="那里面呢", bot_id=1, group_id=2, user_id=3)
     assert "tools__read_result" in {item["function"]["name"] for item in before["tool_schemas"]}
-    now[0] += 601
+    now[0] += 3601
     after = assemble_tool_bundle(task="llm_chat", user_text="那里面呢", bot_id=1, group_id=2, user_id=3)
     assert not after.get("tool_schemas")
     assert result_store.read_stored_tool_result(1, 2, 3, "r1")["error"] == "result_not_found"

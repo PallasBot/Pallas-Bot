@@ -53,7 +53,7 @@ async def test_query_returns_facts_without_profile(monkeypatch, tmp_path) -> Non
 
     result = await handle_person_profile_query({"user_id": USER_ID}, make_context())
 
-    assert result == {"ok": True, "result": {"user_id": USER_ID, "facts": []}}
+    assert result == {"ok": True, "result": {"user_id": USER_ID, "facts": [], "fact_items": []}}
 
 
 @pytest.mark.asyncio
@@ -92,3 +92,52 @@ async def test_corrected_fact_is_absent_from_prompt_and_person_query(monkeypatch
     assert result["result"]["facts"] == ["likes dogs"]
     assert "likes dogs" in context.system_prompt
     assert "likes cats" not in context.system_prompt
+
+
+@pytest.mark.asyncio
+async def test_correct_tool_updates_person_fact_by_id(monkeypatch, tmp_path) -> None:
+    from pallas.product.llm.memory import person_facts
+    from pallas.product.llm.tools.person import handle_person_profile_correct
+
+    monkeypatch.setattr(person_facts, "_store_path", lambda: tmp_path / "person_facts.json")
+    saved = person_facts.save_person_fact(
+        bot_id=BOT_ID,
+        group_id=GROUP_ID,
+        user_id=USER_ID,
+        content="likes cats",
+    )
+    corrected = await handle_person_profile_correct(
+        {"fact_id": saved.fact_id, "content": "likes dogs", "user_id": USER_ID},
+        make_context(),
+    )
+    assert corrected["ok"] is True
+    assert corrected["result"]["content"] == "likes dogs"
+    assert corrected["result"]["version"] == 2
+    assert corrected["result"]["fact_id"] == saved.fact_id
+
+    forgotten = await handle_person_profile_correct(
+        {"fact_id": saved.fact_id, "status": "forgotten", "user_id": USER_ID},
+        make_context(),
+    )
+    assert forgotten["ok"] is True
+    assert forgotten["result"]["status"] == "forgotten"
+
+
+@pytest.mark.asyncio
+async def test_correct_tool_rejects_mismatched_owner(monkeypatch, tmp_path) -> None:
+    from pallas.product.llm.memory import person_facts
+    from pallas.product.llm.tools.person import handle_person_profile_correct
+
+    monkeypatch.setattr(person_facts, "_store_path", lambda: tmp_path / "person_facts.json")
+    saved = person_facts.save_person_fact(
+        bot_id=BOT_ID,
+        group_id=GROUP_ID,
+        user_id=USER_ID + 1,
+        content="likes cats",
+    )
+    result = await handle_person_profile_correct(
+        {"fact_id": saved.fact_id, "content": "likes dogs", "user_id": USER_ID},
+        make_context(),
+    )
+    assert result["ok"] is False
+    assert result["error"] == "fact_not_found"

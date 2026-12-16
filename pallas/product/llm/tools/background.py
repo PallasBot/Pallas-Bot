@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from typing import Any
+
+from nonebot import logger
 
 from pallas.product.llm.tools.background_store import (
     clear_background_tool_tasks,
@@ -46,6 +49,51 @@ def _background_tool_is_allowed(tool_name: str) -> bool:
     from pallas.product.llm.tools.registry import list_registered_tools
 
     return any(spec.name == tool_name and spec.background_ok for spec in list_registered_tools())
+
+
+def _background_result_summary(task: dict[str, Any]) -> tuple[str, dict[str, Any] | None, str]:
+    status = str(task.get("status") or "completed")
+    tool_name = str(task.get("tool_name") or "工具")
+    result = task.get("result") if isinstance(task.get("result"), dict) else None
+    error = str(task.get("error") or "").strip()
+    if status == "completed":
+        if isinstance(result, dict):
+            summary = str(result.get("summary") or result.get("text") or "").strip()
+            if not summary:
+                summary = json.dumps(result, ensure_ascii=False, default=str)[:480]
+        else:
+            summary = "后台工具已完成"
+        return summary or f"后台工具 {tool_name} 已完成", result, ""
+    return (f"后台工具 {tool_name} 未完成：{error or status}", result, error)
+
+
+def _enqueue_background_result(task: dict[str, Any]) -> None:
+    try:
+        bot_id = int(task.get("bot_id") or 0)
+        user_id = int(task.get("user_id") or 0)
+        if bot_id <= 0 or user_id <= 0:
+            return
+        raw_group = task.get("group_id")
+        group_id = int(raw_group) if raw_group is not None else 0
+        summary, result, error = _background_result_summary(task)
+        from pallas.product.llm.orchestration.task_store import create_background_result
+
+        create_background_result(
+            bot_id=bot_id,
+            group_id=group_id,
+            user_id=user_id,
+            source_task_id=str(task.get("task_id") or ""),
+            tool_name=str(task.get("tool_name") or ""),
+            status=str(task.get("status") or "completed"),
+            summary=summary,
+            result=result,
+            error=error,
+        )
+    except ValueError:
+        # 同一后台任务的重复终态不应重复创建回投任务。
+        return
+    except Exception as exc:
+        logger.warning("Background result wake enqueue failed for [{}]: [{}]", task.get("task_id"), type(exc).__name__)
 
 
 def _background_tool_recovery_error(task: dict[str, Any]) -> str:
@@ -99,15 +147,21 @@ def _schedule_background_tool_task(task: dict[str, Any], *, recovery: bool = Fal
                 if max_execution_ms > 0
                 else await execute
             )
-            complete_background_tool_task(
+            completed = complete_background_tool_task(
                 task_id, result if isinstance(result, dict) else {"ok": True, "result": result}
             )
+            if completed is not None:
+                await asyncio.to_thread(_enqueue_background_result, completed)
         except TimeoutError:
-            fail_background_tool_task(task_id, error="tool_timeout", timeout=True)
+            failed = fail_background_tool_task(task_id, error="tool_timeout", timeout=True)
+            if failed is not None:
+                await asyncio.to_thread(_enqueue_background_result, failed)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            fail_background_tool_task(task_id, error=str(exc))
+            failed = fail_background_tool_task(task_id, error=str(exc))
+            if failed is not None:
+                await asyncio.to_thread(_enqueue_background_result, failed)
         finally:
             _scheduled_task_ids.discard(task_id)
 
@@ -151,4 +205,15 @@ async def resume_background_tool_tasks() -> int:
 
 def drain_background_tool_events(context: ToolInvokeContext | None) -> list[dict[str, Any]]:
     """Consume completed events only in their original bot/group/user session."""
-    return drain_durable_background_tool_events(context)
+    events = drain_durable_background_tool_events(context)
+    if events:
+        try:
+            from pallas.product.llm.orchestration.task_store import cancel_background_result_wake
+
+            for event in events:
+                task_id = str(event.get("task_id") or "").strip()
+                if task_id:
+                    cancel_background_result_wake(task_id)
+        except Exception as exc:
+            logger.debug("Background result wake cancellation skipped: [{}]", type(exc).__name__)
+    return events

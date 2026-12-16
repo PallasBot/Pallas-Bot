@@ -788,6 +788,14 @@ async def complete_with_tool_loop(
                 effective_args, validation_errors = normalize_and_validate_tool_arguments(
                     tool_spec.parameters, effective_args
                 )
+            requested_background = False
+            if (
+                tool_spec is not None
+                and not validation_errors
+                and tool_spec.background_ok
+                and "background" in effective_args
+            ):
+                requested_background = bool(effective_args.pop("background"))
             call_signature = _tool_call_signature(resolved_name, effective_args)
             query_count = query_call_counts.get(resolved_name, 0)
             blocked_reason = ""
@@ -821,7 +829,7 @@ async def complete_with_tool_loop(
                         "result": {"tool": resolved_name, "invalid_params": validation_errors},
                     }
             background_names = {str(name).strip() for name in (meta.get("background_tool_names") or [])}
-            run_in_background = resolved_name in background_names
+            run_in_background = resolved_name in background_names or requested_background
             already_completed = (
                 not not_offered
                 and blocked_reason == "duplicate_tool_call"
@@ -869,9 +877,13 @@ async def complete_with_tool_loop(
                     }
                 else:
                     invoke_context = context
-                    if context and resolved_name in {"task.wait", "task.schedule"}:
-                        consent = meta.get("wake_consent") or {}
-                        if consent.get(resolved_name) == effective_args:
+                    if context:
+                        consent_map: dict[str, Any] = {}
+                        for consent_key in ("wake_consent", "approval_consent"):
+                            raw_consent = meta.get(consent_key)
+                            if isinstance(raw_consent, dict):
+                                consent_map.update(raw_consent)
+                        if resolved_name in consent_map and consent_map.get(resolved_name) == effective_args:
                             invoke_context = replace(context, approved_tools=frozenset({resolved_name}))
                     execute_kwargs = {"context": invoke_context}
                     if run_in_background:
@@ -918,6 +930,11 @@ async def complete_with_tool_loop(
                         break
                     completed_tool_calls += 1
             result_dict = tool_result if isinstance(tool_result, dict) else {"ok": True, "result": tool_result}
+            if result_dict.get("error") == "approval_required":
+                result_dict = {
+                    **result_dict,
+                    "user_hint": "该操作需要当前用户明确确认；先说明将要执行的内容并询问是否确认，不要声称已完成。",
+                }
             summary = summarize_tool_result(result_dict)
             trace_preview = summary["result_preview"]
             payload = result_dict.get("result")
@@ -1011,33 +1028,40 @@ async def complete_with_tool_loop(
                             "tool": resolved_name,
                             "reason": summary["error"] or "side_effect_rejected",
                         })
-                    if (
-                        restored_pending
-                        and context is not None
-                        and argument_error_result is None
-                        and not blocked_reason
-                    ):
+                    if context is not None and argument_error_result is None and not blocked_reason and not not_offered:
                         from pallas.product.llm.tools.pending_args import (
                             clear_pending_tool_draft,
                             remember_pending_tool_draft,
                         )
 
-                        if summary["error"] in {"approval_required", "tool_not_eligible"}:
+                        spec_for_draft = _tool_spec_by_name(resolved_name)
+                        if summary["error"] == "tool_not_eligible":
                             clear_pending_tool_draft(
                                 context.bot_id,
                                 context.group_id,
                                 context.user_id,
                                 tool_name=resolved_name,
                             )
-                        else:
-                            tool_spec = _tool_spec_by_name(resolved_name)
+                        elif summary["error"] == "approval_required" and (
+                            spec_for_draft is not None and spec_for_draft.approval_required
+                        ):
+                            remember_pending_tool_draft(
+                                context,
+                                resolved_name,
+                                effective_args,
+                                missing_required=(),
+                                source_text=user_text,
+                                last_error="approval_required",
+                                requires_confirmation=True,
+                            )
+                        elif restored_pending:
                             remember_pending_tool_draft(
                                 context,
                                 resolved_name,
                                 effective_args,
                                 missing_required=(
-                                    missing_required_arguments(tool_spec, effective_args)
-                                    if tool_spec is not None
+                                    missing_required_arguments(spec_for_draft, effective_args)
+                                    if spec_for_draft is not None
                                     else ()
                                 ),
                                 source_text=user_text,

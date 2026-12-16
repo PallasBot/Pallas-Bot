@@ -370,3 +370,171 @@ async def test_approved_reminder_deduplicates_equivalent_expanded_arguments(monk
 
     assert '"already_completed": true' in prompts[-1]
     assert [(record.payload, record.run_at) for record in task_store.list_tasks()] == [({"text": "开会"}, due)]
+
+
+def test_confirm_followup_text_accepts_common_particles() -> None:
+    from pallas.product.llm.tools.pending_args import is_confirm_followup_text
+
+    for text in ("确认", "确认一下", "好的", "好的谢谢", "可以吧", "嗯嗯", "没问题！"):
+        assert is_confirm_followup_text(text) is True
+    for text in ("不要", "取消", "确认取消", "好的，明天三点", "算了"):
+        assert is_confirm_followup_text(text) is False
+
+
+@pytest.mark.asyncio
+async def test_approval_tool_creates_pending_confirmation_then_executes_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pallas.product.llm.tools.pending_args import pending_tool_draft
+
+    executed: list[dict] = []
+
+    async def handler(args: dict, _ctx=None) -> dict[str, object]:
+        executed.append(dict(args))
+        return {"ok": True, "result": {"summary": "done"}}
+
+    register_tool(
+        LlmToolSpec(
+            name="demo.approved_action",
+            description="需要确认的动作工具。",
+            parameters={
+                "type": "object",
+                "properties": {"job": {"type": "string"}},
+                "required": ["job"],
+                "additionalProperties": False,
+            },
+            domains=frozenset({"demo"}),
+            handler=handler,
+            source=LlmToolSource.BUILTIN,
+            capabilities=frozenset({"side_effect"}),
+            hints=frozenset({"审批演示"}),
+            approval_required=True,
+        )
+    )
+    metadata = assemble_tool_bundle(task="llm_chat", user_text="审批演示", bot_id=1, group_id=2, user_id=3)
+    assert "demo__approved_action" in {item["function"]["name"] for item in metadata["tool_schemas"]}
+
+    first = {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+            {
+                "id": "approve-1",
+                "type": "function",
+                "function": {"name": "demo__approved_action", "arguments": '{"job":"整理"}'},
+            }
+        ],
+    }
+    reply = "需要确认后才执行，确认吗？"
+    content = await run_tool_turn(
+        monkeypatch,
+        metadata,
+        make_responses(first, {"role": "assistant", "content": reply}),
+        prompt_text="审批演示",
+    )
+    assert content == reply
+    assert executed == []
+    draft = pending_tool_draft(1, 2, 3)
+    assert draft is not None
+    assert draft.tool_name == "demo.approved_action"
+    assert draft.arguments == {"job": "整理"}
+    assert draft.requires_confirmation is True
+
+    followup = assemble_tool_bundle(task="llm_chat", user_text="确认", bot_id=1, group_id=2, user_id=3)
+    assert "demo__approved_action" in {item["function"]["name"] for item in followup["tool_schemas"]}
+    assert followup["tool_choice_prefer"] == "required"
+    followup["approval_consent"] = {"demo.approved_action": {"job": "整理"}}
+    calls = [
+        {
+            "id": "approve-2",
+            "type": "function",
+            "function": {"name": "demo__approved_action", "arguments": "{}"},
+        },
+        {
+            "id": "approve-3",
+            "type": "function",
+            "function": {"name": "demo__approved_action", "arguments": '{"job":"整理"}'},
+        },
+    ]
+    final = await run_tool_turn(
+        monkeypatch,
+        followup,
+        make_responses(
+            {"role": "assistant", "content": "", "tool_calls": calls},
+            {"role": "assistant", "content": "已确认"},
+        ),
+        prompt_text="确认",
+    )
+    assert final == "已确认"
+    assert executed == [{"job": "整理"}]
+    assert pending_tool_draft(1, 2, 3) is None
+
+
+@pytest.mark.asyncio
+async def test_wrong_approved_arguments_do_not_execute(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pallas.product.llm.tools.pending_args import pending_tool_draft
+
+    executed: list[dict] = []
+
+    async def handler(args: dict, _ctx=None) -> dict[str, object]:
+        executed.append(dict(args))
+        return {"ok": True, "result": {"summary": "done"}}
+
+    register_tool(
+        LlmToolSpec(
+            name="demo.approved_action",
+            description="需要确认的动作工具。",
+            parameters={
+                "type": "object",
+                "properties": {"job": {"type": "string"}},
+                "required": ["job"],
+                "additionalProperties": False,
+            },
+            domains=frozenset({"demo"}),
+            handler=handler,
+            source=LlmToolSource.BUILTIN,
+            capabilities=frozenset({"side_effect"}),
+            hints=frozenset({"审批演示"}),
+            approval_required=True,
+        )
+    )
+    from types import SimpleNamespace
+
+    from pallas.product.llm.tools.pending_args import remember_pending_tool_draft
+
+    remember_pending_tool_draft(
+        SimpleNamespace(bot_id=1, group_id=2, user_id=3),
+        "demo.approved_action",
+        {"job": "整理"},
+        missing_required=(),
+        source_text="审批演示",
+        requires_confirmation=True,
+    )
+    metadata = assemble_tool_bundle(task="llm_chat", user_text="确认", bot_id=1, group_id=2, user_id=3)
+    metadata["approval_consent"] = {"demo.approved_action": {"job": "整理"}}
+    await run_tool_turn(
+        monkeypatch,
+        metadata,
+        make_responses(
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "wrong-1",
+                        "type": "function",
+                        "function": {"name": "demo__approved_action", "arguments": '{"job":"取消"}'},
+                    }
+                ],
+            },
+            {"role": "assistant", "content": "参数不一致，需要重新确认。"},
+        ),
+        prompt_text="确认",
+    )
+    assert executed == []
+    draft = pending_tool_draft(1, 2, 3)
+    assert draft is not None
+    assert draft.arguments == {"job": "取消"}
+    assert draft.requires_confirmation is True

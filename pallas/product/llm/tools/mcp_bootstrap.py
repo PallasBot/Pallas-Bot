@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import queue
 import subprocess
 import sys
 import threading
@@ -117,7 +118,7 @@ def _mcp_http_allowed(url: str) -> bool:
         return False
     allowed = {item.strip().rstrip("/") for item in allow.split(",") if item.strip()}
     normalized = url.strip().rstrip("/")
-    return any(normalized.startswith(prefix) for prefix in allowed)
+    return any(normalized == prefix or normalized.startswith(f"{prefix}/") for prefix in allowed)
 
 
 @dataclass
@@ -150,6 +151,7 @@ class _McpSessionBase:
 @dataclass
 class _StdioMcpSession(_McpSessionBase):
     proc: subprocess.Popen[str] | None = None
+    _lines: queue.Queue[str | None] | None = None
 
     def alive(self) -> bool:
         return self.proc is not None and self.proc.poll() is None
@@ -183,20 +185,41 @@ class _StdioMcpSession(_McpSessionBase):
             for _line in proc.stderr:
                 continue
 
+        def read_stdout() -> None:
+            assert lines is not None
+            assert proc.stdout is not None
+            try:
+                for line in proc.stdout:
+                    lines.put(line)
+            except Exception:
+                pass
+            finally:
+                lines.put(None)
+
+        lines: queue.Queue[str | None] = queue.Queue()
         threading.Thread(target=drain_stderr, daemon=True).start()
+        threading.Thread(target=read_stdout, daemon=True).start()
         self.proc = proc
+        self._lines = lines
         self._next_id = 1
         self._initialize()
         logger.info("MCP stdio session started for ID [{}]", self.server_id)
 
-    def _read_json_line(self) -> dict[str, Any]:
+    def _read_json_line(self, *, timeout_sec: float = 20.0) -> dict[str, Any]:
         proc = self.proc
-        if proc is None or proc.stdout is None:
+        lines = self._lines
+        if proc is None or proc.stdout is None or lines is None:
             raise RuntimeError("mcp stdio not started")
-        deadline = time.monotonic() + 60.0
-        while time.monotonic() < deadline:
-            line = proc.stdout.readline()
-            if not line:
+        deadline = time.monotonic() + max(0.1, timeout_sec)
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise RuntimeError("mcp stdout timeout waiting for json")
+            try:
+                line = lines.get(timeout=remaining)
+            except queue.Empty:
+                raise RuntimeError("mcp stdout timeout waiting for json") from None
+            if line is None:
                 raise RuntimeError("mcp stdout closed")
             line = line.strip()
             if not line:
@@ -206,7 +229,6 @@ class _StdioMcpSession(_McpSessionBase):
             except json.JSONDecodeError:
                 # npm / uvx 启动横幅等非 JSON 行
                 continue
-        raise RuntimeError("mcp stdout timeout waiting for json")
 
     def _send_json_line(self, payload: dict[str, Any]) -> None:
         proc = self.proc
@@ -260,6 +282,7 @@ class _StdioMcpSession(_McpSessionBase):
     def close(self) -> None:
         proc = self.proc
         self.proc = None
+        self._lines = None
         if proc is None:
             return
         try:
@@ -276,9 +299,71 @@ class _StdioMcpSession(_McpSessionBase):
 class _HttpMcpSession(_McpSessionBase):
     url: str = ""
     client: Any = None
+    session_id: str = ""
+    protocol_version: str = "2024-11-05"
 
     def alive(self) -> bool:
         return self.client is not None and bool(self.url)
+
+    def _headers(self) -> dict[str, str]:
+        headers = {
+            "Accept": "application/json, text/event-stream",
+            "Content-Type": "application/json",
+            "MCP-Protocol-Version": self.protocol_version,
+        }
+        if self.session_id:
+            headers["Mcp-Session-Id"] = self.session_id
+        return headers
+
+    @staticmethod
+    def _parse_sse_response(text: str, request_id: int | None) -> dict[str, Any] | None:
+        data_lines: list[str] = []
+        for raw_line in str(text or "").splitlines():
+            line = raw_line.strip()
+            if not line:
+                if data_lines:
+                    payload = "\n".join(data_lines)
+                    data_lines.clear()
+                    try:
+                        parsed = json.loads(payload)
+                    except json.JSONDecodeError:
+                        continue
+                    if isinstance(parsed, dict) and (request_id is None or parsed.get("id") == request_id):
+                        return parsed
+                continue
+            if line.startswith("data:"):
+                data_lines.append(line[5:].strip())
+        if data_lines:
+            try:
+                parsed = json.loads("\n".join(data_lines))
+            except json.JSONDecodeError:
+                return None
+            if isinstance(parsed, dict) and (request_id is None or parsed.get("id") == request_id):
+                return parsed
+        return None
+
+    def _post_jsonrpc(self, payload: dict[str, Any], *, expect_response: bool = True) -> dict[str, Any]:
+        response = self.client.post(self.url, json=payload, headers=self._headers())
+        session_id = response.headers.get("mcp-session-id")
+        if session_id:
+            self.session_id = str(session_id).strip()
+        response.raise_for_status()
+        if not expect_response or not response.content:
+            return {}
+        content_type = str(response.headers.get("content-type") or "").lower()
+        request_id = payload.get("id")
+        if "text/event-stream" in content_type:
+            data = self._parse_sse_response(response.text, request_id if isinstance(request_id, int) else None)
+            if data is None:
+                raise RuntimeError("invalid mcp sse response")
+            return data
+        try:
+            body = response.json()
+        except ValueError:
+            raise RuntimeError("invalid mcp http response") from None
+        if not isinstance(body, dict):
+            raise RuntimeError("invalid mcp http response")
+        return body
 
     def ensure_started(self, server: LlmMcpServerConfig) -> None:
         import httpx
@@ -292,8 +377,33 @@ class _HttpMcpSession(_McpSessionBase):
             return
         self.close()
         self.url = url
-        self.client = httpx.Client(timeout=30.0)
+        self.client = httpx.Client(timeout=20.0)
         self._next_id = 1
+        self.session_id = ""
+        self.protocol_version = "2024-11-05"
+        try:
+            initialized = self._post_jsonrpc({
+                "jsonrpc": "2.0",
+                "id": self.next_req_id(),
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2024-11-05",
+                    "capabilities": {},
+                    "clientInfo": {"name": "pallas-llm-mcp", "version": "1.0"},
+                },
+            })
+            error = initialized.get("error")
+            if isinstance(error, dict):
+                raise RuntimeError(str(error.get("message") or "mcp initialize failed"))
+            result = initialized.get("result")
+            if isinstance(result, dict) and result.get("protocolVersion"):
+                self.protocol_version = str(result["protocolVersion"])
+            self._post_jsonrpc(
+                {"jsonrpc": "2.0", "method": "notifications/initialized"},
+                expect_response=False,
+            )
+        except Exception as err:
+            logger.debug("MCP HTTP initialize not accepted for ID [{}]: [{}]", self.server_id, err)
         logger.info("MCP HTTP session for ID [{}] is ready at URL [{}]", self.server_id, url)
 
     def call(self, *, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -303,12 +413,8 @@ class _HttpMcpSession(_McpSessionBase):
             payload: dict[str, Any] = {"jsonrpc": "2.0", "id": self.next_req_id(), "method": method}
             if params is not None:
                 payload["params"] = params
-            response = self.client.post(self.url, json=payload)
-            response.raise_for_status()
-            body = response.json()
+            body = self._post_jsonrpc(payload)
             self.call_count += 1
-            if not isinstance(body, dict):
-                raise RuntimeError("invalid mcp http response")
             error = body.get("error")
             if isinstance(error, dict):
                 raise RuntimeError(str(error.get("message") or "mcp call failed"))
@@ -319,6 +425,7 @@ class _HttpMcpSession(_McpSessionBase):
         client = self.client
         self.client = None
         self.url = ""
+        self.session_id = ""
         if client is None:
             return
         try:
@@ -460,6 +567,8 @@ async def execute_mcp_tool_async(spec: LlmToolSpec, arguments: dict[str, Any]) -
 
 
 def build_mcp_tool_spec(server: LlmMcpServerConfig, tool_row: dict[str, Any]) -> LlmToolSpec:
+    capabilities = _tool_capabilities(tool_row)
+    read_only = "read_only" in capabilities
     return LlmToolSpec(
         name=_tool_name(server.id, tool_row),
         description=_tool_description(tool_row, server_id=server.id),
@@ -468,7 +577,11 @@ def build_mcp_tool_spec(server: LlmMcpServerConfig, tool_row: dict[str, Any]) ->
         handler=lambda *_args, **_kwargs: {"ok": False, "error": "mcp tool should use execute branch"},
         source=LlmToolSource.MCP,
         provider_name="mcp",
-        capabilities=_tool_capabilities(tool_row),
+        capabilities=capabilities,
+        read_only=read_only,
+        reversible=read_only,
+        approval_required=not read_only,
+        max_execution_ms=25_000,
         mcp_server_id=server.id,
     )
 

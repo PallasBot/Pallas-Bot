@@ -32,12 +32,12 @@
 | 方法 | 路径 | 写 | 说明 |
 | --- | --- | --- | --- |
 | GET | `/llm/agent-platform/tasks` | | Query：`bot_id`、`group_id`、`state`（`all` / `open` / `closed`）、`offset`（默认 0）、`limit`（默认 50，最大 200） |
-| POST | `/llm/agent-platform/tasks/reminder` | 是 | Body：整数 `bot_id`、`group_id`、`user_id`，`text`（1–200 字）和 `run_at`（未来 7 天内的 Unix 秒）。仅创建一次性提醒，到期结果可查，不主动发送消息 |
+| POST | `/llm/agent-platform/tasks/reminder` | 是 | Body：整数 `bot_id`、`group_id`、`user_id`，`text`（1–200 字）和 `run_at`（未来 7 天内的 Unix 秒）。创建一次性主动提醒，到期后回投原群或私聊 |
 | POST | `/llm/agent-platform/tasks/cancel` | 是 | Body：`task_id` 及该行的整数 `bot_id`、`group_id`、`user_id`。只允许取消与归属完全匹配的未完成任务 |
 
 未传范围时包含归属不完整的历史记录；指定 Bot 或群时仅返回归属明确且匹配的任务，`group_id=0` 指私聊。任务按写入顺序从新到旧排列。`task_count`、`open_tasks` 在状态筛选前统计，未完成仅指 `pending` 和 `running`。`total` 为状态筛选后的总数，`count` 为本页条数。存储不可读时返回 503，不按空列表处理。旧版控制台只传 `task_id` 时无法取消，请同步升级。
 
-创建提醒后保留返回的 `task_id`。在原 Bot、群（或私聊）和用户的会话中，可通过 `task.status` 查询；维护者也可在控制台查看已结束任务。成功时 `artifacts` 仅有一条 `kind=reminder` 的结果。若到期后 24 小时仍未处理，下次检查会标为失败。取消与到期处理以先写入者为准，已结束或归属不符时取消返回 404。
+创建提醒后保留返回的 `task_id`。在原 Bot、群（或私聊）和用户的会话中，可通过 `task.status` 查询、`task.list` 列出未完成任务、`task.cancel` 经确认后取消；维护者也可在控制台查看已结束任务。到期后调度器会向原群或私聊主动投递提醒；成功时 `artifacts` 记录一条 `kind=reminder` 的结果，投递失败或超时则标记为 `failed`。若到期后 24 小时仍未处理，下次检查会标为失败。取消与到期处理以先写入者为准，已结束或归属不符时取消返回 404。
 
 ## 前端对应
 
