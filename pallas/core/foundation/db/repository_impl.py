@@ -616,13 +616,41 @@ class MongoStickerLabelRepository:
             {"content_hash": label.content_hash}, {"$set": values}, upsert=True
         )
 
-    async def list_labels(self, *, limit: int = 100, offset: int = 0):
+    async def list_labels(
+        self,
+        *,
+        limit: int = 100,
+        offset: int = 0,
+        status: str = "all",
+        query: str = "",
+        min_confidence: float = 0.6,
+        current_prompt_version: int = 0,
+    ):
+        import re
+
         from pallas.product.llm.sticker_labels import StickerSemanticLabel
 
+        filters: list[dict[str, Any]] = []
+        if status in {"sticker", "not_sticker"}:
+            filters.append({"is_sticker": status == "sticker"})
+        elif status == "review":
+            filters.append({
+                "is_sticker": True,
+                "$or": [{"confidence": {"$lt": min_confidence}}, {"prompt_version": {"$lt": current_prompt_version}}],
+            })
+        if query:
+            pattern = {"$regex": re.escape(query), "$options": "i"}
+            filters.append({"$or": [
+                {"content_hash": pattern},
+                {"is_sticker": True, "$or": [
+                    {f"label_json.{field}": pattern}
+                    for field in ("caption", "emotions", "actions", "tones", "usage")
+                ]},
+            ]})
         rows = await (
             StickerLabel
             .get_pymongo_collection()
-            .find({}, {"label_json": 1})
+            .find({"$and": filters} if filters else {}, {"label_json": 1})
             .sort([("labeled_at", -1), ("content_hash", 1)])
             .skip(max(0, offset))
             .limit(max(1, limit))

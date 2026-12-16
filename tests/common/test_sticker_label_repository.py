@@ -113,7 +113,9 @@ async def test_mongo_repository_matches_label_contract_without_media_fields(bean
 
     repository = MongoStickerLabelRepository()
     negative = StickerSemanticLabel(content_hash="e" * 64, is_sticker=False, confidence=0.5, labeled_at=10)
-    positive = StickerSemanticLabel(content_hash="f" * 64, is_sticker=True, confidence=0.9, labeled_at=11)
+    positive = StickerSemanticLabel(
+        content_hash="f" * 64, is_sticker=True, caption="猫猫", actions=["挥手"], confidence=0.9, labeled_at=11,
+    )
 
     await repository.upsert(negative)
     await repository.upsert(positive)
@@ -125,6 +127,12 @@ async def test_mongo_repository_matches_label_contract_without_media_fields(bean
         replacement,
         positive,
     ]
+    assert await repository.list_labels(status="sticker", query="猫猫") == [positive]
+    assert await repository.list_labels(status="sticker", query="挥手") == [positive]
+    assert await repository.list_labels(status="review", min_confidence=0.91) == [positive]
+    assert await repository.list_labels(status="review", min_confidence=0.8, current_prompt_version=1) == [positive]
+    assert await repository.list_labels(status="not_sticker") == [replacement]
+    assert await repository.list_labels(query=".*") == []
     assert await repository.stats(min_confidence=0.85) == {
         "total": 2,
         "sticker": 1,
@@ -143,3 +151,54 @@ def test_sticker_label_repository_factory_selects_mongo(monkeypatch: pytest.Monk
     monkeypatch.setattr(db, "get_db_backend", lambda: "mongodb")
 
     assert isinstance(db.make_sticker_label_repository(), MongoStickerLabelRepository)
+
+
+@pytest.mark.asyncio
+async def test_sqlite_catalog_filters_before_paging_and_skips_private_captions(sqlite_repository) -> None:
+    repository, _ = sqlite_repository
+    rows = [
+        StickerSemanticLabel(
+            content_hash="a" * 64,
+            is_sticker=True,
+            caption="猫咪挥手",
+            actions=["挥手"],
+            confidence=0.35,
+            labeled_at=3,
+            prompt_version=3,
+        ),
+        StickerSemanticLabel(
+            content_hash="b" * 64,
+            is_sticker=True,
+            caption="猫咪点赞",
+            actions=["点赞"],
+            confidence=0.95,
+            labeled_at=4,
+            prompt_version=3,
+        ),
+        StickerSemanticLabel(
+            content_hash="c" * 64,
+            is_sticker=False,
+            caption="秘密照片",
+            confidence=0.2,
+            labeled_at=5,
+            prompt_version=1,
+        ),
+        StickerSemanticLabel(
+            content_hash="d" * 64,
+            is_sticker=True,
+            caption="旧版表情",
+            confidence=0.95,
+            labeled_at=2,
+            prompt_version=1,
+        ),
+    ]
+    for row in rows:
+        await repository.upsert(row)
+
+    assert await repository.list_labels(status="review", current_prompt_version=3, limit=1) == [rows[0]]
+    assert await repository.list_labels(status="review", current_prompt_version=3, limit=1, offset=1) == [rows[3]]
+    assert await repository.list_labels(status="sticker", query="猫咪") == [rows[1], rows[0]]
+    assert await repository.list_labels(status="sticker", query="挥手") == [rows[0]]
+    assert await repository.list_labels(status="not_sticker") == [rows[2]]
+    assert await repository.list_labels(query="秘密照片") == []
+    assert await repository.list_labels(query="%") == []

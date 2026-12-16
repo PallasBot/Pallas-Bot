@@ -67,14 +67,40 @@ class StickerLabelRepository:
             await session.execute(self.upsert_statement(label, dialect_name=dialect_name))
             await session.commit()
 
-    async def list_labels(self, *, limit: int = 100, offset: int = 0) -> list[StickerSemanticLabel]:
+    async def list_labels(
+        self,
+        *,
+        limit: int = 100,
+        offset: int = 0,
+        status: str = "all",
+        query: str = "",
+        min_confidence: float = 0.6,
+        current_prompt_version: int = 0,
+    ) -> list[StickerSemanticLabel]:
         from pallas.product.llm.sticker_labels import StickerSemanticLabel
+
+        row = StickerLabelRow
+        stmt = select(row)
+        if status in {"sticker", "not_sticker"}:
+            stmt = stmt.where(row.is_sticker.is_(status == "sticker"))
+        elif status == "review":
+            stmt = stmt.where(
+                row.is_sticker.is_(True),
+                or_(row.confidence < min_confidence, row.prompt_version < current_prompt_version),
+            )
+        if query:
+            matches = [row.content_hash.icontains(query, autoescape=True)]
+            matches.extend(
+                row.label_json[field].as_string().icontains(query, autoescape=True)
+                for field in ("caption", "emotions", "actions", "tones", "usage")
+            )
+            # Ordinary-image descriptions are not searchable in this sticker catalog.
+            stmt = stmt.where(or_(matches[0], row.is_sticker.is_(True) & or_(*matches[1:])))
 
         async with self.session() as session:
             rows = (
                 await session.execute(
-                    select(StickerLabelRow)
-                    .order_by(StickerLabelRow.labeled_at.desc(), StickerLabelRow.content_hash)
+                    stmt.order_by(row.labeled_at.desc(), row.content_hash)
                     .offset(max(0, offset))
                     .limit(max(1, limit))
                 )

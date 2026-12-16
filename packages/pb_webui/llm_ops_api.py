@@ -6,8 +6,8 @@ import asyncio
 import time
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
-from fastapi import APIRouter, Header, HTTPException, Query
-from fastapi.responses import JSONResponse
+from fastapi import APIRouter, Header, HTTPException, Path, Query
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from packages.pb_webui.console_openapi_models import LlmOpsConfigData as _LlmOpsConfigData
@@ -47,6 +47,26 @@ class _StickerLabelOverviewData(BaseModel):
     vlm_refine_avoided: int = 0
     vlm_refine_actual: int = 0
     send_hits: int = 0
+
+
+class _StickerCatalogItemData(BaseModel):
+    content_hash: str
+    kind: Literal["sticker", "not_sticker"]
+    description: str
+    emotions: list[str]
+    actions: list[str]
+    tones: list[str]
+    usage: list[str]
+    avoid: list[str]
+    confidence: float
+    updated_at: int
+    needs_review: bool
+    has_preview: bool
+
+
+class _StickerCatalogData(BaseModel):
+    items: list[_StickerCatalogItemData]
+    has_more: bool
 
 
 class _StickerLabelRequeueBody(BaseModel):
@@ -1141,6 +1161,42 @@ def register_llm_ops_router(
         except Exception as e:  # noqa: BLE001
             raise HTTPException(status_code=500, detail=str(e)) from e
         return JSONResponse({"ok": True, "data": data})
+
+    @router.get(
+        f"{x}/common-config/llm/persona/sticker-labels/items",
+        include_in_schema=True,
+        response_model=_ApiOkResponse[_StickerCatalogData],
+    )
+    async def _sticker_catalog_get(
+        status: Literal["review", "sticker", "not_sticker", "all"] = Query(default="review"),
+        q: str = Query(default="", max_length=100),
+        limit: int = Query(default=24, ge=1, le=48),
+        offset: int = Query(default=0, ge=0, le=10000),
+    ) -> _ApiOkResponse[_StickerCatalogData]:
+        from pallas.product.llm.sticker_catalog import list_sticker_catalog
+
+        result = await list_sticker_catalog(status=status, query=q, limit=limit, offset=offset)
+        return _ApiOkResponse(ok=True, data=_StickerCatalogData.model_validate(result))
+
+    @router.get(
+        f"{x}/common-config/llm/persona/sticker-labels/items/{{content_hash}}/preview",
+        include_in_schema=True,
+        response_class=Response,
+        responses={200: {"content": {"image/png": {"schema": {"type": "string", "format": "binary"}}}}},
+    )
+    async def _sticker_catalog_preview_get(
+        content_hash: str = Path(pattern=r"^[0-9a-f]{64}$"),
+    ) -> Response:
+        from pallas.product.llm.sticker_catalog import get_sticker_catalog_preview
+
+        preview = await get_sticker_catalog_preview(content_hash)
+        if preview is None:
+            raise HTTPException(status_code=404, detail="没有可预览的本地表情")
+        return Response(
+            content=preview,
+            media_type="image/png",
+            headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"},
+        )
 
     @router.post(
         f"{x}/common-config/llm/persona/sticker-labels/manage",
