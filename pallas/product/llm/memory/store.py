@@ -573,25 +573,18 @@ async def list_memory_entries(
         # group_id 未传：按 Bot 全量（与控制台「全部范围」一致）；传入则限定该群
         if group_id is not None:
             stmt = stmt.where(LlmMemoryEntryRow.group_id == normalize_group_scope(group_id))
-        rows = (
-            (
-                await session.execute(
-                    stmt
-                    .order_by(LlmMemoryEntryRow.updated_at.desc(), LlmMemoryEntryRow.id.desc())
-                    .offset(start)
-                    .limit(max_limit * 4)
-                )
+        needle = str(query or "").strip()
+        if needle:
+            stmt = stmt.where(
+                LlmMemoryEntryRow.content.icontains(needle, autoescape=True)
+                | LlmMemoryEntryRow.keywords.icontains(needle, autoescape=True)
             )
-            .scalars()
-            .all()
-        )
-    needle = str(query or "").strip().casefold()
+        stmt = stmt.order_by(LlmMemoryEntryRow.updated_at.desc(), LlmMemoryEntryRow.id.desc())
+        rows = (await session.execute(stmt.offset(start).limit(max_limit))).scalars().all()
     items: list[dict[str, Any]] = []
     for row in rows:
         content = str(row.content or "").strip()
         keywords = str(row.keywords or "").strip()
-        if needle and needle not in content.casefold() and needle not in keywords.casefold():
-            continue
         items.append({
             "id": int(row.id),
             "bot_id": int(row.bot_id),
@@ -607,8 +600,6 @@ async def list_memory_entries(
             "created_at": int(row.created_at or 0),
             "updated_at": int(row.updated_at or 0),
         })
-        if len(items) >= max_limit:
-            break
     return items
 
 
