@@ -1,9 +1,26 @@
 from pydantic import BaseModel, Field
 
 from pallas.console.webui import install_hot_reload_config, plugin_config_proxy
+from pallas.console.webui.field_help import field_help
 
 
 class Config(BaseModel, extra="ignore"):
+    request_handler_friend_daily_limit: int = Field(
+        default=5,
+        ge=0,
+        description=field_help(
+            "每个账号每天自动同意的好友申请上限", "非负整数，0 表示仅人工审批", "好友和入群共用 2～10 分钟随机等待"
+        ),
+    )
+    request_handler_group_daily_limit: int = Field(
+        default=3,
+        ge=0,
+        description=field_help(
+            "每个账号每天自动同意的入群邀请上限，含号主邀请",
+            "非负整数，0 表示仅人工审批",
+            "按服务器本地日期重置，超额转人工",
+        ),
+    )
     request_handler_notify_superusers: bool = Field(
         default=True,
         description="除号主外，是否额外通知不在号主列表中的 SUPERUSER（号主始终通知；默认开启）。",

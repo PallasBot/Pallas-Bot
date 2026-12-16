@@ -2,6 +2,7 @@ from nonebot import get_bots, get_driver, logger
 from nonebot.adapters.onebot.v11 import Bot
 from nonebot_plugin_apscheduler import scheduler
 
+from . import auto
 from .runtime import (
     cached_doubt_friend,
     clear_joined_group_state,
@@ -18,6 +19,16 @@ from .runtime import (
     set_last_notified,
 )
 from .texts import REQUEST_HANDLER_HELP_HINT
+
+
+@scheduler.scheduled_job("interval", seconds=10, id="request_handler_auto", coalesce=True, max_instances=1)
+async def auto_approve_job() -> None:
+    for bot in get_bots().values():
+        if isinstance(bot, Bot) and bot.self_id.isnumeric():
+            try:
+                await auto.process(bot)
+            except Exception:
+                logger.exception("Bot [{}] failed to process automatic approval", bot.self_id)
 
 
 @get_driver().on_bot_connect

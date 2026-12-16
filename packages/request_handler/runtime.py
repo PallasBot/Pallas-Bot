@@ -448,28 +448,35 @@ async def fetch_doubt_friends(bot: Bot) -> dict[str, str]:
 async def get_nickname(bot: Bot, user_id: int) -> str:
     try:
         info = await bot.call_api("get_stranger_info", user_id=user_id)
-        return info.get("nickname", str(user_id))
+        return str(info.get("nickname") or "").strip() or "昵称暂未获取"
     except Exception:
-        return str(user_id)
+        return "昵称暂未获取"
 
 
-async def get_group_name(bot: Bot, group_id: int) -> str:
+async def get_group_name(bot: Bot, group_id: int, hint: str | None = None) -> str:
+    def valid_name(value: object) -> str:
+        name = str(value or "").strip()
+        return name if name != str(group_id) else ""
+
+    if name := valid_name(hint):
+        return name
     try:
         info = await bot.call_api("get_group_info", group_id=group_id)
-        return info.get("group_name", str(group_id))
+        if name := valid_name(info.get("group_name")):
+            return name
     except Exception:
         pass
     try:
         sys_msg = await bot.call_api("get_group_system_msg")
-        all_reqs = (sys_msg.get("join_requests") or []) + (sys_msg.get("invited_requests") or [])
+        all_reqs = (sys_msg.get("invited_requests") or []) + (sys_msg.get("join_requests") or [])
         for req in all_reqs:
-            if req.get("group_id") == group_id:
-                name = req.get("group_name", "")
+            if isinstance(req, dict) and str(req.get("group_id")) == str(group_id):
+                name = valid_name(req.get("group_name"))
                 if name:
                     return name
     except Exception:
         pass
-    return str(group_id)
+    return "群名暂未获取"
 
 
 async def approve_friend_by_uid(bot: Bot, bot_key: str, uid_str: str) -> tuple[bool, str]:

@@ -191,9 +191,7 @@ async def test_friend_request_notice_includes_action_hint(monkeypatch: pytest.Mo
     notified = AsyncMock(return_value=True)
     monkeypatch.setattr(commands, "pending_friend", {})
     monkeypatch.setattr(commands, "persist_pending_friend", Mock())
-    monkeypatch.setattr(
-        commands, "BotConfig", lambda _bot_id: SimpleNamespace(auto_accept_friend=AsyncMock(return_value=False))
-    )
+    monkeypatch.setattr(commands.auto, "enabled", AsyncMock(return_value=False))
     monkeypatch.setattr(commands, "get_nickname", AsyncMock(return_value="申请人"))
     monkeypatch.setattr(commands, "request_handler_plugin_disabled", AsyncMock(return_value=False))
     monkeypatch.setattr(commands, "notify_admins", notified)
@@ -201,10 +199,11 @@ async def test_friend_request_notice_includes_action_hint(monkeypatch: pytest.Mo
 
     await commands.handle_friend_request(
         SimpleNamespace(self_id=1),
-        SimpleNamespace(user_id=123456, flag="flag", comment=""),
+        SimpleNamespace(user_id=123456, flag="flag", comment="申请验证"),
     )
 
     notice = notified.await_args.args[1]
+    assert "申请人（123456）" in notice and "验证：申请验证" in notice
     assert APPROVAL_NOTICE_ACTION_HINT in notice
     assert notice.index(APPROVAL_NOTICE_ACTION_HINT) < notice.index(REQUEST_HANDLER_HELP_HINT)
 
@@ -221,12 +220,8 @@ async def test_group_request_notice_includes_action_hint(monkeypatch: pytest.Mon
     monkeypatch.setattr(
         commands, "UserConfig", lambda _user_id: SimpleNamespace(is_banned=AsyncMock(return_value=False))
     )
-    monkeypatch.setattr(
-        commands, "BotConfig", lambda _bot_id: SimpleNamespace(auto_accept_group=AsyncMock(return_value=False))
-    )
-    monkeypatch.setattr(commands, "user_is_bot_admin", AsyncMock(return_value=False))
+    monkeypatch.setattr(commands.auto, "enabled", AsyncMock(return_value=False))
     monkeypatch.setattr(commands, "get_nickname", AsyncMock(return_value="邀请人"))
-    monkeypatch.setattr(commands, "get_group_name", AsyncMock(return_value="示例群"))
     monkeypatch.setattr(commands, "request_handler_plugin_disabled", AsyncMock(return_value=False))
     monkeypatch.setattr(commands, "notify_admins", notified)
     monkeypatch.setattr(commands, "set_last_notified", Mock())
@@ -238,11 +233,13 @@ async def test_group_request_notice_includes_action_hint(monkeypatch: pytest.Mon
             group_id=234567,
             user_id=123456,
             flag="flag",
-            comment="",
+            comment="邀请附言",
+            group_name="示例群",
         ),
     )
 
     notice = notified.await_args.args[1]
+    assert "示例群（234567）" in notice and "附言：邀请附言" in notice
     assert APPROVAL_NOTICE_ACTION_HINT in notice
     assert notice.index(APPROVAL_NOTICE_ACTION_HINT) < notice.index(REQUEST_HANDLER_HELP_HINT)
 
