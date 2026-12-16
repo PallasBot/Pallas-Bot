@@ -9,6 +9,12 @@ from pallas.product.llm.tools.arguments import (
 )
 
 
+def test_nested_required_path():
+    schema = {"properties": {"addresses": {"type": "array", "items": {"type": "object", "required": ["city"]}}}}
+    _, errors = normalize_and_validate_tool_arguments(schema, {"addresses": [{"city": "上海"}, {}]})
+    assert errors == {"addresses": "addresses[1].city: missing_required"}
+
+
 def test_parse_tool_arguments_strict_distinguishes_empty_and_broken_json() -> None:
     assert parse_tool_arguments_strict(None) == ({}, "")
     assert parse_tool_arguments_strict("") == ({}, "")
