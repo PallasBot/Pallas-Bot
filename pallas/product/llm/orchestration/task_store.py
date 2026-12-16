@@ -26,6 +26,8 @@ _poll_cache_lock = threading.Lock()
 WAKE_NAMES = frozenset({"task.wait", "task.schedule"})
 REMINDER_NAMES = frozenset({"reminder", "background_result"})
 DELIVERABLE_TASK_NAMES = WAKE_NAMES | REMINDER_NAMES
+PAUSABLE_TASK_NAMES = WAKE_NAMES | {"reminder"}
+OPEN_TASK_STATES = frozenset({"pending", "paused", "running"})
 WAKE_STALE_SEC = 300
 _poll_cache: tuple[tuple[str, int, int, int, int, int], int | None] | None = None
 
@@ -288,7 +290,7 @@ def list_owner_tasks(
         for task in list_tasks()
         if _owner_matches(task, owner)
         and task.name in DELIVERABLE_TASK_NAMES
-        and (include_finished or task.status in {"pending", "running"})
+        and (include_finished or task.status in OPEN_TASK_STATES)
     ]
     rows.sort(key=lambda task: (int(task.updated_at or 0), task.task_id), reverse=True)
     return rows[: max(1, min(int(limit), 100))]
@@ -319,12 +321,44 @@ def update_task_status(task_id: str, status: str) -> TaskRecord | None:
     return None
 
 
+def set_task_paused(task_id: str, *, owner: tuple[int, int, int], paused: bool) -> TaskRecord | None:
+    with _locked_store() as path:
+        rows = _load_unlocked(path)
+        now = int(time.time())
+        for index, task in enumerate(rows):
+            if task.task_id != task_id or not _owner_matches(task, owner):
+                continue
+            checkpoint = now if paused else task.updated_at
+            if (
+                task.name not in PAUSABLE_TASK_NAMES
+                or task.status != ("pending" if paused else "paused")
+                or task.run_at is None
+                or task.expires_at is None
+                or not 0 < task.run_at - checkpoint <= 7 * 86400
+                or timed_task_error(task, checkpoint)
+            ):
+                return None
+            delay = now - checkpoint
+            updated = task.model_copy(
+                update={
+                    "status": "paused" if paused else "pending",
+                    "updated_at": now,
+                    "run_at": task.run_at + delay,
+                    "expires_at": task.expires_at + delay,
+                }
+            )
+            rows[index] = updated
+            _save_unlocked(path, rows)
+            return updated
+    return None
+
+
 def cancel_task(task_id: str, *, owner: tuple[int, int, int] | None = None) -> TaskRecord | None:
     now = int(time.time())
     with _locked_store() as path:
         rows = _load_unlocked(path)
         for index, task in enumerate(rows):
-            if task.task_id != task_id or task.status not in {"pending", "running"}:
+            if task.task_id != task_id or task.status not in OPEN_TASK_STATES:
                 continue
             if task.name in DELIVERABLE_TASK_NAMES and task.status == "running":
                 return None
