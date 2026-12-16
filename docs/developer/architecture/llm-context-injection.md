@@ -46,15 +46,16 @@
 | 8 | 关系 | 【与当前对话者的关系备注 — …】 | 关系便签检索 |
 | 9 | 人物事实 | 【当前对话者的稳定偏好 — 仅供参考】 | 人物事实检索 |
 | 10 | 旧话题 | 【相关旧话题】：更早会话摘要，按话题召回 | `recall_mid_term_block` |
-| 11 | 群聊时间线 | 【刚才的群聊】：最近群内发言，按说话人标注 | `group_timeline.py` |
-| 12 | 回复形状 | 【回复形状与输出契约】：段数、单段字数、节奏、输出契约、PASS 语义 | 本轮 `ReplyShapePolicy` |
-| 13 | 本轮策略 | 【本轮策略】：回复目标、严肃度、社交动作 | `TurnPolicy` |
-| 14 | 当前时间 | 【当前时间】 | `tools/time_now.py` |
-| 15 | 工具上下文 | 【工具上下文】：后台工具结果、动作 / 追问 / @ 占位符规则 | `ToolPromptContext` |
+| 11 | 群黑话参考 | 【群黑话参考】：命中当前语境的群内黑话/缩写释义，仅作理解参考 | `pallas/product/jargon.py` |
+| 12 | 群聊时间线 | 【刚才的群聊】：最近群内发言，按说话人标注 | `group_timeline.py` |
+| 13 | 回复形状 | 【回复形状与输出契约】：段数、单段字数、节奏、输出契约、PASS 语义 | 本轮 `ReplyShapePolicy` |
+| 14 | 本轮策略 | 【本轮策略】：回复目标、严肃度、社交动作 | `TurnPolicy` |
+| 15 | 当前时间 | 【当前时间】 | `tools/time_now.py` |
+| 16 | 工具上下文 | 【工具上下文】：后台工具结果、动作 / 追问 / @ 占位符规则 | `ToolPromptContext` |
 
 段序按**变化频率**从低到高排布（静态人设 → 低频群画像 → 逐消息检索块 → 逐轮契约/时间），支持前缀缓存的 Provider 可命中更长的稳定前缀。
 
-`context.blocks()`（`assembler/context.py`）返回 6～11 号段：`[memory, knowledge, relationship, person_facts, mid_term, group_timeline]`。
+`context.blocks()`（`assembler/context.py`）返回 6～12 号段：`[memory, knowledge, relationship, person_facts, mid_term, jargon, group_timeline]`。
 
 插件可对系统提示的任意段做**整段覆盖**：`load_chat_prompt_overrides(bot_id, group_id)` 按 section id 命中后替换对应段（见 `assembler/prompt_overrides.py`）。调试时如需确认实际生效内容，直接打印请求 system prompt 即可。
 

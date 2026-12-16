@@ -30,6 +30,8 @@ _SWEEP_INTERVAL_SEC = 6 * 60 * 60
 _SWEEP_BATCH_SIZE = 1024
 _PAIR_PAGE_LIMIT = 96
 _SWEEP_STARTUP_POLL_SEC = 30
+_JARGON_LOOKBACK_SEC = 24 * 60 * 60
+_JARGON_MAX_MESSAGES = 80
 
 # 群表达指导只看「前句→接话」的回复关系，不关心媒体细节：把 CQ 媒体码替换成
 # 通用占位符（图 → [图片]、表情 → [表情]、其它 → [媒体]），避免 LLM 读到不可读的原始码。
@@ -71,6 +73,8 @@ async def handle_group_insight(payload: dict[str, Any]) -> None:
         await _produce_semantic_profile(payload)
     elif task == "style_profile":
         await _compute_group_style_profile(payload)
+    elif task == "jargon":
+        await _produce_jargon_profile(payload)
     else:
         logger.warning("群洞察忽略未知任务 [{}]", task)
 
@@ -657,6 +661,66 @@ def build_semantic_insight_job(*, bot_id: int, group_id: int, day: int) -> WorkJ
     )
 
 
+def build_jargon_insight_job(*, bot_id: int, group_id: int, day: int) -> WorkJob:
+    return WorkJob.create(
+        kind=GROUP_INSIGHT_KIND,
+        payload={
+            "task": "jargon",
+            "bot_id": int(bot_id),
+            "group_id": int(group_id),
+        },
+        idempotency_key=f"group.insight:jargon:{int(bot_id)}:{int(group_id)}:{int(day)}",
+    )
+
+
+async def _produce_jargon_profile(payload: dict[str, Any]) -> None:
+    group_id = int(payload.get("group_id") or 0)
+    bot_id = int(payload.get("bot_id") or 0)
+    if group_id <= 0:
+        return
+    from pallas.product.llm.availability import llm_calls_enabled
+
+    if not llm_calls_enabled():
+        return
+    now_ts = int(time.time())
+    known_bots = await _known_bots_in_group(group_id)
+    repo = make_message_repository()
+    try:
+        rows = await repo.list_group_messages_after(
+            group_id,
+            after_time=now_ts - _JARGON_LOOKBACK_SEC,
+            limit=240,
+        )
+    except Exception as exc:
+        logger.warning("群洞察黑话扫描读取消息失败，群 [{}]：{}", group_id, exc)
+        return
+    messages: list[dict[str, Any]] = []
+    for row in list(rows):
+        user_id = int(getattr(row, "user_id", 0) or 0)
+        if _is_bot_sender(user_id=user_id, self_bot_id=bot_id, known_bots=known_bots):
+            continue
+        text = _text(getattr(row, "plain_text", "") or getattr(row, "raw_message", ""))
+        message_id = int(getattr(row, "message_id", 0) or 0)
+        if len(text) < 2 or message_id <= 0:
+            continue
+        messages.append({"message_id": message_id, "text": text})
+        if len(messages) >= _JARGON_MAX_MESSAGES:
+            break
+    if len(messages) < 3:
+        return
+    from pallas.product.jargon import learn_jargon_from_messages
+
+    stats = await learn_jargon_from_messages(group_id, messages)
+    if stats.get("saved"):
+        logger.info(
+            "群洞察黑话学习完成，群 [{}]：抽取 [{}]、保存 [{}]、生效 [{}]",
+            group_id,
+            int(stats.get("extracted") or 0),
+            int(stats.get("saved") or 0),
+            int(stats.get("activated") or 0),
+        )
+
+
 async def _sweep_semantic_groups() -> None:
     """低频扫描当天有新消息、尚未积累语义样本的群，入队 group.insight semantic job。
 
@@ -802,6 +866,48 @@ def _sweep_wake_delay(now_ts: int) -> int:
     return _SWEEP_INTERVAL_SEC - (now_ts % _SWEEP_INTERVAL_SEC)
 
 
+async def _sweep_jargon_groups() -> None:
+    from pallas.product.llm.availability import (
+        is_llm_plugin_globally_disabled,
+        llm_calls_enabled,
+        llm_plugin_disabled_for_scope,
+    )
+
+    if is_llm_plugin_globally_disabled() or not llm_calls_enabled():
+        return
+    from pallas.product.jargon import daily_jargon_budget_ok
+
+    if not daily_jargon_budget_ok():
+        return
+    store = build_work_job_store()
+    repo = make_message_repository()
+    now_ts = int(time.time())
+    day = _sweep_slot(now_ts)
+    cutoff = now_ts - _SEMANTIC_LOOKBACK_DAYS * 24 * 60 * 60
+    seen_groups: set[int] = set()
+    for bot_id in await _local_bot_ids():
+        try:
+            group_ids = await repo.list_recent_group_ids_for_bot(bot_id, since_time=cutoff, limit=128)
+        except Exception as exc:
+            logger.warning("群洞察黑话扫描无法列出账号 [{}] 的活跃群：{}", bot_id, exc)
+            continue
+        seen_groups.update(group_ids)
+    enqueued = 0
+    for group_id in sorted(seen_groups)[:_SWEEP_BATCH_SIZE]:
+        semantic_bot = await _resolve_semantic_bot(group_id)
+        if semantic_bot <= 0:
+            continue
+        try:
+            if await llm_plugin_disabled_for_scope(semantic_bot, group_id):
+                continue
+            await store.enqueue(build_jargon_insight_job(bot_id=semantic_bot, group_id=group_id, day=day))
+            enqueued += 1
+        except Exception as exc:
+            logger.warning("群洞察黑话扫描入队失败，群 [{}]：{}", group_id, exc)
+    if enqueued:
+        logger.info("群洞察黑话扫描已入队 [{}] 个任务", enqueued)
+
+
 async def _sweep_loop() -> None:
     while True:
         _local = await _local_bot_ids()
@@ -813,6 +919,10 @@ async def _sweep_loop() -> None:
             await _sweep_semantic_groups()
         except Exception as exc:
             logger.warning("群洞察语义扫描失败：{}", exc)
+        try:
+            await _sweep_jargon_groups()
+        except Exception as exc:
+            logger.warning("群洞察黑话扫描失败：{}", exc)
         await asyncio.sleep(_sweep_wake_delay(int(time.time())))
 
 

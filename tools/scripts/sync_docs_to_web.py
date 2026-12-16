@@ -136,6 +136,7 @@ FILE_MAP: dict[str, str] = {
     "common/webui/api/08-update-ai.md": "common/webui/api/08-update-ai.md",
     "common/webui/api/09-agent-platform.md": "common/webui/api/09-agent-platform.md",
     "common/webui/api/10-sharing-groups.md": "common/webui/api/10-sharing-groups.md",
+    "common/webui/api/11-jargon.md": "common/webui/api/11-jargon.md",
     "common/message_scrub/README.md": "common/message_scrub.md",
     "common/mcp/README.md": "common/mcp/index.md",
     "plugins/README.md": "plugins/index.md",

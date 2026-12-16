@@ -29,6 +29,7 @@ _SECTION_META = (
     ("relationship", "关系上下文", "llm.assembler.context"),
     ("person_facts", "人物事实", "llm.assembler.context"),
     ("mid_term", "中期摘要", "llm.assembler.context"),
+    ("jargon", "群黑话参考", "llm.assembler.context"),
     ("group_timeline", "群聊上下文", "llm.assembler.context"),
     ("reply_shape", "回复形状与输出契约", "llm.reply_shape"),
     ("turn_policy", "本轮策略", "llm.turn_policy"),
@@ -59,6 +60,7 @@ async def build_prompt_preview(
     if not isinstance(context, ChatContextBundle):
         context = ChatContextBundle(
             memory=str(getattr(context, "system_prompt", "") or ""),
+            jargon=str(getattr(context, "jargon", "") or ""),
             stage_durations_ms=dict(getattr(context, "stage_durations_ms", {}) or {}),
         )
 

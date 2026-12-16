@@ -37,7 +37,10 @@ async def test_sharing_groups_crud_and_resolve_api(monkeypatch) -> None:
         empty = await client.get("/pallas/api/sharing-groups")
         assert empty.status_code == 200, empty.text
         assert empty.json()["data"]["items"] == []
-        assert empty.json()["data"]["capabilities"] == [{"id": "corpus", "label": "接话语料"}]
+        assert empty.json()["data"]["capabilities"] == [
+            {"id": "corpus", "label": "接话语料"},
+            {"id": "jargon", "label": "黑话"},
+        ]
 
         created = await client.post(
             "/pallas/api/sharing-groups",

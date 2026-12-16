@@ -1522,6 +1522,7 @@ async def prepare_and_submit_llm_chat_turn(
         else:
             chat_context = ChatContextBundle(
                 memory=str(getattr(assembled_context, "system_prompt", "") or ""),
+                jargon=str(getattr(assembled_context, "jargon", "") or ""),
                 group_timeline=group_timeline,
                 knowledge_retrieval_trace=dict(getattr(assembled_context, "knowledge_retrieval_trace", {}) or {}),
                 hybrid_retrieval_trace=dict(getattr(assembled_context, "hybrid_retrieval_trace", {}) or {}),

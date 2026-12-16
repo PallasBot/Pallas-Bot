@@ -22,6 +22,7 @@ from pallas.core.foundation.logging import log_rate_limited
 
 SHARING_GROUP_CAPABILITIES: dict[str, str] = {
     "corpus": "接话语料",
+    "jargon": "黑话",
 }
 DEFAULT_SHARING_GROUP_COLOR = "#39845A"
 

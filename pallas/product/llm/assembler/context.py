@@ -218,6 +218,7 @@ class ChatContextBundle:
     relationship: str = ""
     person_facts: str = ""
     mid_term: str = ""
+    jargon: str = ""
     knowledge_retrieval_trace: dict[str, Any] = field(default_factory=dict)
     hybrid_retrieval_trace: dict[str, Any] = field(default_factory=dict)
     relationship_trace: dict[str, Any] = field(default_factory=dict)
@@ -228,7 +229,15 @@ class ChatContextBundle:
     def blocks(self) -> list[str]:
         # 检索块在前、群时间线在后：时间线随群内新消息变化最频繁，
         # 靠后可让前缀缓存命中更长的稳定段。
-        return [self.memory, self.knowledge, self.relationship, self.person_facts, self.mid_term, self.group_timeline]
+        return [
+            self.memory,
+            self.knowledge,
+            self.relationship,
+            self.person_facts,
+            self.mid_term,
+            self.jargon,
+            self.group_timeline,
+        ]
 
 
 async def assemble_direct_chat_context(
@@ -376,6 +385,18 @@ async def assemble_direct_chat_context(
         "retrieve_mode": vector_retrieve_mode(cfg),
         **embedding_capability_trace(cfg),
     }
+    jargon_block = ""
+    if group_id and int(group_id) > 0:
+        started = time.perf_counter()
+        from pallas.product.jargon import resolve_jargon_prompt_block
+
+        jargon_block, _matched_jargon = resolve_jargon_prompt_block(
+            int(group_id),
+            [query_text, quoted_topic or "", group_timeline, *(turn.content for turn in recent_user_turns or ())],
+        )
+        stage_durations_ms["jargon"] = int((time.perf_counter() - started) * 1000)
+    else:
+        stage_durations_ms["jargon"] = 0
     memory_result.trace.update(capability)
     knowledge_result.trace.update(capability)
     hybrid_trace = {
@@ -401,6 +422,7 @@ async def assemble_direct_chat_context(
         relationship=relationship_result.system_prompt,
         person_facts=person_facts_result.system_prompt,
         mid_term=mid_term_block,
+        jargon=jargon_block,
         knowledge_retrieval_trace=knowledge_result.trace,
         hybrid_retrieval_trace=hybrid_trace,
         relationship_trace=relationship_result.trace,

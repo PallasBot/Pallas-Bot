@@ -37,7 +37,7 @@ def test_sharing_group_create_update_delete_with_revision() -> None:
     )
     assert created.revision == 1
     assert created.member_group_ids == [100, 200]
-    assert created.capabilities == {"corpus": True}
+    assert created.capabilities == {"corpus": True, "jargon": False}
 
     listed = list_sharing_groups()
     assert [item.group_id for item in listed] == [created.group_id]
@@ -53,7 +53,7 @@ def test_sharing_group_create_update_delete_with_revision() -> None:
     assert updated.revision == 2
     assert updated.name == "正式群"
     assert updated.member_group_ids == [100, 300]
-    assert updated.capabilities == {"corpus": False}
+    assert updated.capabilities == {"corpus": False, "jargon": False}
 
     with pytest.raises(SharingGroupConflictError):
         update_sharing_group(created.group_id, revision=1, name="旧版本")
@@ -110,4 +110,4 @@ def test_resolve_falls_back_to_self_on_corrupt_store() -> None:
 def test_sharing_group_model_requires_hex_color() -> None:
     group = SharingGroup(name="合法", color="#AABBCC", capabilities={"corpus": True})
     assert group.color == "#AABBCC"
-    assert group.capabilities == {"corpus": True}
+    assert group.capabilities == {"corpus": True, "jargon": False}

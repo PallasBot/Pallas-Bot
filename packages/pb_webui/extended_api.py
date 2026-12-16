@@ -106,6 +106,7 @@ def register_extended_api(
     from .extended_common import check_pallas_write_token
     from .file_manager_api import register_file_manager_router
     from .instances_configs_api import register_instances_configs_router
+    from .jargon_api import register_jargon_router
     from .llm_ops_api import register_llm_ops_router
     from .llm_product_api import register_llm_product_router
     from .logs_api import register_logs_router
@@ -155,6 +156,12 @@ def register_extended_api(
         check_write_token=check_pallas_write_token,
     )
     register_sharing_groups_router(
+        router,
+        x=x,
+        plugin_config=plugin_config,
+        check_write_token=check_pallas_write_token,
+    )
+    register_jargon_router(
         router,
         x=x,
         plugin_config=plugin_config,

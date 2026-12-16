@@ -55,6 +55,7 @@ async def test_build_prompt_preview_returns_ordered_sections_and_prompt(monkeypa
         "relationship",
         "person_facts",
         "mid_term",
+        "jargon",
         "group_timeline",
         "reply_shape",
         "turn_policy",
