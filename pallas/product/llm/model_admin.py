@@ -1234,6 +1234,7 @@ async def fetch_llm_task_stats(
             **ai_body,
             "day_key": day,
             "source": ai_body.get("source") or "bot",
+            "provider_request_hours": request_snap.get("provider_request_hours") or {},
             "provider_stats": request_snap.get("provider_stats") or {},
             "model_stats": request_snap.get("model_stats") or {},
             "failure_counts": request_snap.get("failure_counts") or ai_body.get("failure_counts") or {},
@@ -1381,7 +1382,7 @@ async def fetch_llm_task_stats(
         if fallback_ai is not None:
             existing = payload.get("ai") if isinstance(payload.get("ai"), dict) else {}
             keep_images = existing.get("images") if isinstance(existing.get("images"), dict) else None
-            merged_fallback = dict(fallback_ai)
+            merged_fallback = {key: val for key, val in fallback_ai.items() if key != "provider_request_hours"}
             if keep_images:
                 merged_fallback["images"] = keep_images
             payload["ai"] = _normalize_ai_task_stats_snapshot(merged_fallback)

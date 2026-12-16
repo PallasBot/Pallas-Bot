@@ -192,6 +192,7 @@ async def test_fetch_llm_task_stats_falls_back_to_latest_history_when_no_live_to
         "source": "bot",
         "day_key": "2026-06-19",
         "updated_at": 2.0,
+        "provider_request_hours": {"09": {"succeeded": 3, "failed": 1, "total_latency_ms": 2500}},
         "by_task": {
             "llm_chat": {
                 "task_ok": 3,
@@ -267,6 +268,9 @@ async def test_fetch_llm_task_stats_falls_back_to_latest_history_when_no_live_to
 
     payload = await fetch_llm_task_stats(start="2026-06-19", end="2026-06-20")
 
+    dates = {row["date"]: row["ai"] for row in payload["history"]["rows"]}
+    assert dates["2026-06-19"]["provider_request_hours"] == historical_ai["provider_request_hours"]
+    assert "provider_request_hours" not in dates["2026-06-20"]
     assert payload["ai_reachable"] is True
     assert payload["ai"]["state_counts"] == {
         "queued": 0,

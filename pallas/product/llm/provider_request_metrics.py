@@ -10,12 +10,14 @@ from typing import Any
 from pallas.core.foundation.paths import plugin_data_dir
 
 _STORE_VER = 1
+_HOUR_KEYS = frozenset(f"{i:02d}" for i in range(24))
 
 _lock = threading.Lock()
 _day_key = ""
 _hydrated = False
 _by_provider: dict[str, dict[str, Any]] = {}
 _by_model: dict[str, dict[str, Any]] = {}
+_by_hour: dict[str, dict[str, int]] = {}
 _failure_counts: dict[str, int] = {}
 
 _EMPTY_ROW: dict[str, Any] = {
@@ -71,9 +73,9 @@ def _row_with_avg(row: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def rollover_if_needed() -> None:
+def rollover_if_needed(today: str | None = None) -> None:
     global _day_key, _hydrated  # noqa: PLW0603
-    today = today_key()
+    today = today or today_key()
     if _day_key == today:
         return
     if _day_key:
@@ -90,12 +92,14 @@ def rollover_if_needed() -> None:
                     "provider_stats": old.get("provider_stats") or {},
                     "model_stats": old.get("model_stats") or {},
                     "failure_counts": old.get("failure_counts") or {},
+                    "provider_request_hours": old.get("provider_request_hours") or {},
                 },
             )
         except Exception:
             pass
         _by_provider.clear()
         _by_model.clear()
+        _by_hour.clear()
         _failure_counts.clear()
         _day_key = today
         _hydrated = True
@@ -134,6 +138,23 @@ def _hydrate_from_disk_locked() -> None:
             return
         _copy_dimension_from_persisted(_by_provider, raw.get("provider_stats"))
         _copy_dimension_from_persisted(_by_model, raw.get("model_stats"))
+        hours = raw.get("provider_request_hours")
+        if isinstance(hours, dict):
+            for hour, row in hours.items():
+                if hour not in _HOUR_KEYS or not isinstance(row, dict):
+                    continue
+                try:
+                    succeeded = max(0, int(row.get("succeeded") or 0))
+                    failed = max(0, int(row.get("failed") or 0))
+                    total_latency_ms = max(0, int(row.get("total_latency_ms") or 0))
+                except (TypeError, ValueError, OverflowError):
+                    continue
+                if succeeded or failed:
+                    _by_hour[hour] = {
+                        "succeeded": succeeded,
+                        "failed": failed,
+                        "total_latency_ms": total_latency_ms,
+                    }
         fails = raw.get("failure_counts")
         if isinstance(fails, dict):
             for key, count in fails.items():
@@ -159,6 +180,7 @@ def _hydrate_from_disk_locked() -> None:
                     "provider_stats": raw.get("provider_stats") or {},
                     "model_stats": raw.get("model_stats") or {},
                     "failure_counts": raw.get("failure_counts") or {},
+                    "provider_request_hours": raw.get("provider_request_hours") or {},
                 },
             )
         except Exception:
@@ -174,6 +196,7 @@ def _snapshot_locked(*, day_override: str | None = None) -> dict[str, Any]:
         "updated_at": time.time(),
         "provider_stats": {key: _row_with_avg(values) for key, values in _by_provider.items()},
         "model_stats": {key: _row_with_avg(values) for key, values in _by_model.items()},
+        "provider_request_hours": {hour: dict(row) for hour, row in _by_hour.items()},
         "failure_counts": {key: int(count) for key, count in _failure_counts.items() if int(count) > 0},
     }
 
@@ -191,10 +214,15 @@ def record_provider_request(
     latency = max(0, int(latency_ms))
     fail_cls = str(failure_class or "").strip()
     with _lock:
-        rollover_if_needed()
+        now = time.localtime()
+        rollover_if_needed(time.strftime("%Y-%m-%d", now))
         _hydrate_from_disk_locked()
         prow = _by_provider.setdefault(provider_key, _empty_row())
         _bump_row(prow, ok=ok, latency_ms=latency, failure_class=fail_cls)
+        hour = time.strftime("%H", now)
+        hourly = _by_hour.setdefault(hour, {"succeeded": 0, "failed": 0, "total_latency_ms": 0})
+        hourly["succeeded" if ok else "failed"] += 1
+        hourly["total_latency_ms"] += latency
         if model_key:
             mrow = _by_model.setdefault(model_key, _empty_row())
             _bump_row(mrow, ok=ok, latency_ms=latency, failure_class=fail_cls)
@@ -245,6 +273,7 @@ def flush_provider_request_stats_sync() -> None:
                 "provider_stats": snapshot.get("provider_stats") or {},
                 "model_stats": snapshot.get("model_stats") or {},
                 "failure_counts": snapshot.get("failure_counts") or {},
+                "provider_request_hours": snapshot.get("provider_request_hours") or {},
             },
         )
     except Exception:
@@ -258,4 +287,5 @@ def clear_llm_provider_request_metrics_for_tests() -> None:
         _hydrated = True
         _by_provider.clear()
         _by_model.clear()
+        _by_hour.clear()
         _failure_counts.clear()

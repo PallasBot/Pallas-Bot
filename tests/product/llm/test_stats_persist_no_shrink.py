@@ -192,3 +192,13 @@ def test_rag_metrics_use_local_persistence_only(tmp_path, monkeypatch) -> None:
     restored = llm_rag_metrics_snapshot(include_persisted=True)
     assert restored["hit_count"] == 0
     assert restored["miss_count"] == 0
+
+
+def test_provider_hour_merge_preserves_whole_buckets() -> None:
+    original = {"08": {"succeeded": 3, "failed": 2, "total_latency_ms": 8100}}
+    incoming = {
+        "08": {"succeeded": 4, "failed": 0, "total_latency_ms": 9500},
+        "09": {"succeeded": 1, "failed": 0, "total_latency_ms": 900},
+    }
+    result = merge_side_snapshot({"provider_request_hours": original}, {"provider_request_hours": incoming})
+    assert result["provider_request_hours"] == {**incoming, **original}

@@ -71,3 +71,40 @@ def test_record_provider_request_success_and_failure() -> None:
     assert snap["provider_stats"]["deepseek"]["succeeded"] == 1
     assert snap["model_stats"]["gpt-4.1-mini"]["requests"] == 2
     assert snap["failure_counts"]["http_429"] == 1
+
+
+def test_hourly_provider_requests_persist_across_restart_and_rollover(tmp_path, monkeypatch) -> None:
+    import time
+
+    from pallas.product.llm import llm_daily_stats_store as daily
+    from pallas.product.llm import provider_request_metrics as metrics
+
+    now = time.struct_time((2026, 12, 16, 9, 0, 0, 2, 350, -1))
+    monkeypatch.setattr(metrics.time, "localtime", lambda: now)
+    monkeypatch.setattr(metrics, "stats_file_path", lambda: tmp_path / "requests.json")
+    monkeypatch.setattr(daily, "stats_file_path", lambda: tmp_path / "daily.json")
+    metrics.clear_llm_provider_request_metrics_for_tests()
+    try:
+        metrics.record_provider_request(provider="first", ok=True, latency_ms=100)
+        metrics.record_provider_request(provider="second", ok=False, latency_ms=400)
+        metrics.flush_provider_request_stats_sync()
+        assert metrics.load_stats_file()["provider_request_hours"] == {
+            "09": {"succeeded": 1, "failed": 1, "total_latency_ms": 500},
+        }
+
+        metrics.clear_llm_provider_request_metrics_for_tests()
+        monkeypatch.setattr(metrics, "_hydrated", False)
+        now = time.struct_time((2026, 12, 16, 15, 0, 0, 2, 350, -1))
+        metrics.record_provider_request(provider="first", ok=True, latency_ms=900)
+        assert set(metrics.llm_provider_request_metrics_snapshot()["provider_request_hours"]) == {"09", "15"}
+
+        now = time.struct_time((2026, 12, 17, 0, 0, 0, 3, 351, -1))
+        metrics.record_provider_request(provider="first", ok=True, latency_ms=20)
+        assert list(metrics.llm_provider_request_metrics_snapshot()["provider_request_hours"]) == ["00"]
+        rows, _, _ = daily.load_range(start_day="2026-12-16", end_day="2026-12-17")
+        assert rows[0]["ai"]["provider_request_hours"] == {
+            "09": {"succeeded": 1, "failed": 1, "total_latency_ms": 500},
+            "15": {"succeeded": 1, "failed": 0, "total_latency_ms": 900},
+        }
+    finally:
+        metrics.clear_llm_provider_request_metrics_for_tests()

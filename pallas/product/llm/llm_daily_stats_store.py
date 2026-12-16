@@ -272,6 +272,18 @@ def _prefer_complete_metric(key: str, existing: Any, incoming: Any) -> Any:
             if incoming.get("cost_currency"):
                 out["cost_currency"] = incoming.get("cost_currency")
         return out
+    if key == "provider_request_hours":
+        # 与请求计数一同累计；保留整行以免各字段独立取最大值。
+        out = {str(hour): dict(row) for hour, row in existing.items() if isinstance(row, dict)}
+        for hour, row in incoming.items():
+            if not isinstance(row, dict):
+                continue
+            prev = out.get(hour, {})
+            count = int(row.get("succeeded") or 0) + int(row.get("failed") or 0)
+            prev_count = int(prev.get("succeeded") or 0) + int(prev.get("failed") or 0)
+            if count >= prev_count:
+                out[hour] = dict(row)
+        return out
     if key in {"provider_stats", "model_stats"}:
         return _merge_dimension_prefer_max(existing, incoming)
     if key == "by_task":
@@ -291,6 +303,7 @@ def _prefer_complete_metric(key: str, existing: Any, incoming: Any) -> Any:
 _PREFER_COMPLETE_KEYS = frozenset({
     "tokens",
     "images",
+    "provider_request_hours",
     "provider_stats",
     "model_stats",
     "rag",
@@ -317,6 +330,7 @@ def merge_side_snapshot(existing: dict[str, Any] | None, snapshot: dict[str, Any
         "images",
         "classification",
         "reachable",
+        "provider_request_hours",
         "provider_stats",
         "model_stats",
         "failure_counts",
