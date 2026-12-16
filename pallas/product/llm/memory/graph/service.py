@@ -354,15 +354,38 @@ async def retrieve_memory_graph_hits(
         if not edges:
             continue
         entities = await list_entities(bot_id=bot_id, group_id=scope_gid, limit=200)
-        names = {str(entity.get("id")): str(entity.get("name") or "").strip() for entity in entities}
+        entity_meta: dict[str, dict[str, object]] = {}
+        for entity in entities:
+            entity_id = str(entity.get("id") or entity.get("entity_id") or "")
+            if not entity_id:
+                continue
+            tags = [str(tag).strip() for tag in entity.get("tags") or [] if str(tag).strip()][:8]
+            entity_meta[entity_id] = {
+                "name": str(entity.get("name") or "").strip(),
+                "summary": str(entity.get("summary") or "").strip(),
+                "tags": tags,
+            }
         for edge in edges:
             fact = str(edge.get("fact") or "").strip()
             if not fact:
                 continue
-            source_name = names.get(str(edge.get("source_entity_id") or ""), "")
-            target_name = names.get(str(edge.get("target_entity_id") or ""), "")
-            keywords = ",".join(part for part in (source_name, target_name, fact) if part)
-            score = memory_relevance_score(query, keywords=keywords, content=fact)
+            source_id = str(edge.get("source_entity_id") or "")
+            target_id = str(edge.get("target_entity_id") or "")
+            source_meta = entity_meta.get(source_id, {})
+            target_meta = entity_meta.get(target_id, {})
+            source_name = str(source_meta.get("name") or "")
+            target_name = str(target_meta.get("name") or "")
+            entity_text = " ".join(
+                part
+                for meta in (source_meta, target_meta)
+                for part in (
+                    str(meta.get("summary") or ""),
+                    " ".join(str(tag) for tag in meta.get("tags") or []),
+                )
+                if part
+            )
+            keywords = ",".join(part for part in (source_name, target_name, fact, entity_text) if part)
+            score = memory_relevance_score(query, keywords=keywords, content=f"{fact} {entity_text}".strip())
             if score <= 0:
                 continue
             content = (
@@ -378,12 +401,14 @@ async def retrieve_memory_graph_hits(
                 "group_id": int(scope_gid),
                 "visibility": "group" if int(scope_gid) > 0 else "private",
                 "graph_edge_id": edge.get("edge_id"),
+                "mention_count": int(edge.get("mention_count") or 1),
                 "weight": float(edge.get("weight") or 1.0),
                 "updated_at": int(edge.get("updated_at") or 0),
             })
     candidates.sort(
         key=lambda item: (
             int(item.get("score") or 0),
+            int(item.get("mention_count") or 1),
             float(item.get("weight") or 1.0),
             int(item.get("updated_at") or 0),
         ),

@@ -518,7 +518,7 @@ def list_person_facts(
         and (group_id is None or fact.group_id == group_id)
         and (user_id is None or fact.user_id == user_id)
         and (status is None or fact.status == status)
-    ][: max(1, min(limit, 200))]
+    ][: max(1, min(limit, 500))]
 
 
 def _find_correction_target(

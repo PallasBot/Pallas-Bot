@@ -97,7 +97,7 @@ def register_agent_platform_router(
         bot_id: int = Query(..., ge=1),
         group_id: int | None = Query(default=None, ge=0),
         user_id: int | None = Query(default=None, ge=1),
-        limit: int = Query(default=50, ge=1, le=200),
+        limit: int = Query(default=50, ge=1, le=500),
     ) -> JSONResponse:
         from pallas.product.llm.memory.person_facts import list_person_facts
 

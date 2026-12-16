@@ -58,7 +58,7 @@
 - 点名让出：[`pallas/core/platform/ingress/alias_route.py`](../../../pallas/core/platform/ingress/alias_route.py)
 - 接入：[`packages/repeater/`](../../../packages/repeater/)、[`packages/llm_chat/`](../../../packages/llm_chat/)
 
-要点：牛级差异来自账号派生的牛格 / 指纹 + 专属自称；群级风格与表达参考来自本群学习，不是写死整段人设模板。手写分层 / 场景正反例属后续能力，见协作区任务排期。
+要点：牛级差异来自账号派生的牛格 / 指纹 + 专属自称；群级风格与表达参考来自本群学习，不是写死整段人设模板。手写分层属后续能力，见协作区任务排期。
 
 ## 相关链接
 
