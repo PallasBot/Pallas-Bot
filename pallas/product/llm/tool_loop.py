@@ -514,7 +514,7 @@ async def complete_with_tool_loop(
             assistant_message["_agent_trace"] = {"provider_calls": [provider_trace]}
         return content, assistant_message
 
-    from pallas.product.llm.task_metrics import record_bot_llm_task
+    from pallas.product.llm.task_metrics import record_bot_llm_task, record_tool_outcome
 
     max_rounds = max(1, int(c.llm_tools_max_rounds))
     last_message: dict[str, Any] = {}
@@ -938,6 +938,12 @@ async def complete_with_tool_loop(
                     if budget_stop:
                         break
                     completed_tool_calls += 1
+                    if not run_in_background and not meta.get("offline_replay") and tool_spec is not None:
+                        record_tool_outcome(
+                            resolved_name,
+                            ok=not isinstance(tool_result, dict) or bool(tool_result.get("ok", True)),
+                            retried=bool(call_retry_count),
+                        )
             result_dict = tool_result if isinstance(tool_result, dict) else {"ok": True, "result": tool_result}
             if result_dict.get("error") == "approval_required":
                 result_dict = {

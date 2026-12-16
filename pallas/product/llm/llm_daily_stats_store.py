@@ -286,7 +286,7 @@ def _prefer_complete_metric(key: str, existing: Any, incoming: Any) -> Any:
         return out
     if key in {"provider_stats", "model_stats"}:
         return _merge_dimension_prefer_max(existing, incoming)
-    if key == "by_task":
+    if key in {"by_task", "by_tool"}:
         return _merge_by_task_prefer_max(existing, incoming)
     if key in {"totals", "gates"}:
         return _merge_int_map_prefer_max(existing, incoming)
@@ -309,6 +309,7 @@ _PREFER_COMPLETE_KEYS = frozenset({
     "rag",
     "memory_rag",
     "by_task",
+    "by_tool",
     "totals",
     "gates",
     "sticker_vision",
@@ -325,6 +326,7 @@ def merge_side_snapshot(existing: dict[str, Any] | None, snapshot: dict[str, Any
         "day_key",
         "updated_at",
         "by_task",
+        "by_tool",
         "totals",
         "tokens",
         "images",

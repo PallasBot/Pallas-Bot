@@ -310,6 +310,7 @@ async def run_scripted_loop(
         return item(messages) if callable(item) else item
 
     meta = dict(metadata or {})
+    meta["offline_replay"] = True
     meta.update({"task": "llm_chat", "bot_id": bot_id, "group_id": group_id, "user_id": user_id})
     with patched_attr(tool_loop, "complete_chat_message", fake_complete):
         content, assistant = await tool_loop.complete_with_tool_loop(
