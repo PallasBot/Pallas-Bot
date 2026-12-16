@@ -42,6 +42,16 @@ def test_parse_facts_indented_multiline() -> None:
     assert len(_parse_facts(raw)) == 2
 
 
+def test_parse_facts_accepts_ndjson_and_wrapped_facts() -> None:
+    ndjson = "\n".join([
+        '{"ip":"A","fact":"f1","keywords":"k1"}',
+        '{"ip":"B","fact":"f2","keywords":"k2"}',
+    ])
+    assert [item["ip"] for item in _parse_facts(ndjson)] == ["A", "B"]
+    wrapped = '{"facts":[{"ip":"C","fact":"f3","keywords":"k3"},{"ip":"D","fact":"f4","keywords":"k4"}]}'
+    assert [item["ip"] for item in _parse_facts(wrapped)] == ["C", "D"]
+
+
 def test_fact_to_content_formats_with_keywords() -> None:
     item = {"ip": "鸣潮", "fact": "声骸可镶嵌", "keywords": "声骸,镶嵌"}
     assert _fact_to_content(item) == "【鸣潮】声骸可镶嵌（关键词：声骸,镶嵌）"

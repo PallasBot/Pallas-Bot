@@ -1,6 +1,6 @@
 # 相通组 API
 
-按能力划分的跨群共享范围：一个相通组包含若干 QQ 群，并可分别开启共享能力。当前已接线能力为「接话语料」（`corpus`）与「黑话」（`jargon`），后续记忆等可复用同一组合。
+按能力划分的跨群共享范围：一个相通组包含若干 QQ 群，并可分别开启共享能力。当前已接线能力为「接话语料」（`corpus`）、「黑话」（`jargon`）与「群记忆」（`memory`）。
 
 实现：`packages/pb_webui/sharing_groups_api.py`、`pallas/product/sharing_groups.py`。数据保存在 `data/pallas_config/sharing_groups.json`，写入使用跨进程文件锁和原子替换；读取异常时按未配置处理，仅保留本群范围。
 
@@ -18,7 +18,8 @@
 约定：
 
 - `member_group_ids` 为正整数 QQ 群号，不能重复；返回时按升序排列。
-- `capabilities` 只接受已注册能力键（当前为 `corpus`、`jargon`），缺省为关闭。
+- `capabilities` 只接受已注册能力键（当前为 `corpus`、`jargon`、`memory`），缺省为关闭。
 - 同一相通组可被多个功能复用；解析只看当前群是否**直接**属于该组，不因其他成员属于另一组而扩大范围。
 - 组停用或能力关闭只停止共享读取，不影响原有群内数据；本 API 不复制或迁移语料。
 - 接话语料是否使用相通组由 repeater 插件配置 `corpus_share_mode` 决定（`global` 默认，`sharing_groups` 相通模式）。
+- 群记忆在相通组开启 `memory` 能力后，群聊检索会合并当前群与直接相通组的同 Bot 群级记忆（`visibility=group`）；默认不开启，不影响原有单群隔离。

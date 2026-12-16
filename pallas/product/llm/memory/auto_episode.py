@@ -122,7 +122,7 @@ def _group_episode_transcript(messages: list[Any], *, bot_id: int) -> str:
 async def maybe_auto_save_group_episode(*, bot_id: int, group_id: int | None, cfg: LlmConfig | None = None) -> bool:
     """从近期多人群聊中异步摘要共同事件，失败时不影响正常聊天。"""
     c = cfg or get_llm_config()
-    if not c.llm_memory_auto_episode_enabled or not c.llm_memory_auto_episode_summary_enabled:
+    if not c.llm_memory_auto_episode_summary_enabled:
         return False
     if group_id is None or not can_read_persistent_memory(c) or not is_llm_memory_store_available():
         return False

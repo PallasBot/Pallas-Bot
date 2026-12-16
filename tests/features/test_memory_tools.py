@@ -39,6 +39,29 @@ async def test_memory_search_handler(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.asyncio
+async def test_memory_search_merges_memory_graph_hits(monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import AsyncMock
+
+    async def fake_hits(*_a, **_k):
+        return [{"content": "周五开黑", "score": 9, "source": "teach"}]
+
+    monkeypatch.setattr("pallas.product.llm.tools.memory.is_llm_memory_store_available", lambda: True)
+    monkeypatch.setattr(
+        "pallas.product.llm.tools.memory.can_read_persistent_memory",
+        lambda _cfg=None: True,
+    )
+    monkeypatch.setattr("pallas.product.llm.tools.memory.retrieve_memory_hits", fake_hits)
+    monkeypatch.setattr(
+        "pallas.product.llm.memory.graph.service.retrieve_memory_graph_hits",
+        AsyncMock(return_value=[{"content": "小明喜欢踢足球", "score": 8, "source": "memory_graph"}]),
+    )
+    ctx = ToolInvokeContext(bot_id=1, group_id=2, user_id=3)
+    out = await handle_memory_search({"query": "开黑"}, context=ctx)
+    assert [hit["content"] for hit in out["hits"]] == ["周五开黑", "小明喜欢踢足球"]
+    assert out["hits"][1]["source"] == "memory_graph"
+
+
+@pytest.mark.asyncio
 async def test_memory_save_requires_group(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         "pallas.product.llm.tools.memory.is_llm_memory_store_available",

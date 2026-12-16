@@ -1201,18 +1201,14 @@ async def fetch_llm_task_stats(
         )
     except Exception:
         pass
-    try:
-        from pallas.product.llm.token_metrics import (
-            flush_stats_sync,
-            llm_token_metrics_snapshot,
-        )
+    from pallas.product.llm.runtime_metrics import collect_runtime_metrics
 
-        flush_stats_sync()
-        bot_tokens = llm_token_metrics_snapshot(include_persisted=True)
-    except Exception as exc:
-        bot_tokens = {}
+    metrics = collect_runtime_metrics(task_snapshot=bot_snap, include_persisted=True, flush=True)
+    token_error = metrics.errors.get("token")
+    bot_tokens = metrics.token if not token_error else {}
+    if token_error:
         payload["ai_reachable"] = False
-        payload["error"] = f"读取 Bot 本地 token 计量失败: {exc}"
+        payload["error"] = f"读取 Bot 本地 token 计量失败: {token_error}"
 
     if _bot_tokens_have_usage(bot_tokens):
         merged_ai = {
@@ -1230,16 +1226,7 @@ async def fetch_llm_task_stats(
         except Exception:
             pass
 
-    try:
-        from pallas.product.llm.provider_request_metrics import (
-            flush_provider_request_stats_sync,
-            llm_provider_request_metrics_snapshot,
-        )
-
-        flush_provider_request_stats_sync()
-        request_snap = llm_provider_request_metrics_snapshot(include_persisted=True)
-    except Exception:
-        request_snap = {}
+    request_snap = metrics.provider_request
     if isinstance(request_snap, dict) and (request_snap.get("provider_stats") or request_snap.get("model_stats")):
         ai_body = payload.get("ai") if isinstance(payload.get("ai"), dict) else {}
         day = str(ai_body.get("day_key") or request_snap.get("day_key") or bot_snap.get("day_key") or today_key())
@@ -1257,16 +1244,7 @@ async def fetch_llm_task_stats(
         except Exception:
             pass
 
-    try:
-        from pallas.product.llm.rag_metrics import (
-            flush_rag_stats_sync,
-            llm_rag_metrics_snapshot,
-        )
-
-        flush_rag_stats_sync()
-        rag_snap = llm_rag_metrics_snapshot(include_persisted=True)
-    except Exception:
-        rag_snap = {}
+    rag_snap = metrics.rag
     if isinstance(rag_snap, dict) and (
         int(rag_snap.get("hit_count") or 0) > 0 or int(rag_snap.get("miss_count") or 0) > 0
     ):
@@ -1284,16 +1262,7 @@ async def fetch_llm_task_stats(
         except Exception:
             pass
 
-    try:
-        from pallas.product.llm.memory_rag_metrics import (
-            flush_memory_rag_stats_sync,
-            llm_memory_rag_metrics_snapshot,
-        )
-
-        flush_memory_rag_stats_sync()
-        memory_rag_snap = llm_memory_rag_metrics_snapshot(include_persisted=True)
-    except Exception:
-        memory_rag_snap = {}
+    memory_rag_snap = metrics.memory_rag
     if isinstance(memory_rag_snap, dict) and (
         int(memory_rag_snap.get("hit_count") or 0) > 0 or int(memory_rag_snap.get("miss_count") or 0) > 0
     ):

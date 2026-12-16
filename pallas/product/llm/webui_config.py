@@ -1057,7 +1057,7 @@ class LlmWebuiConfig(BaseModel):
         default=True,
         description=field_help(
             "要不要把多人讨论过的共同事件自动摘要成群记忆",
-            "开=成功回复后异步摘要近期多人对话（推荐）；关=仅保留现有启发式自动沉淀",
+            "开=成功回复后异步摘要近期多人对话（推荐，独立于逐条启发式沉淀）；关=不自动摘要",
             "只处理至少两人参与、至少三条群友消息的窗口；模型失败时不会影响正常聊天",
         ),
     )
@@ -1133,6 +1133,14 @@ class LlmWebuiConfig(BaseModel):
             "图谱抽取每日调用上限（次数）",
             "按天计数，含写入后自动抽取与手动抽取；0=不限制（默认 200）",
             "超限后当天跳过抽取，次日自动恢复",
+        ),
+    )
+    llm_memory_graph_retrieve_enabled: bool = Field(
+        default=True,
+        description=field_help(
+            "要不要把群记忆图谱里的相关关系带入对话上下文",
+            "开=普通记忆未命中或名额未满时，按关键词匹配当前群图谱的实体关系作为补充参考（推荐）",
+            "只读取当前群及相通组 memory 能力范围内的有效图谱边，不覆盖人设与当前消息",
         ),
     )
     llm_memory_hiergraph_max_layers: int = Field(
@@ -1397,6 +1405,7 @@ def get_llm_webui_config() -> LlmWebuiConfig:
         llm_memory_graph_extract_enabled=cfg.llm_memory_graph_extract_enabled,
         llm_memory_graph_extract_on_write=cfg.llm_memory_graph_extract_on_write,
         llm_memory_graph_extract_daily_budget=cfg.llm_memory_graph_extract_daily_budget,
+        llm_memory_graph_retrieve_enabled=cfg.llm_memory_graph_retrieve_enabled,
         llm_memory_hiergraph_max_layers=cfg.llm_memory_hiergraph_max_layers,
         llm_memory_decay_half_life_days=cfg.llm_memory_decay_half_life_days,
         llm_memory_decay_min_importance=cfg.llm_memory_decay_min_importance,

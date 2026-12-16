@@ -46,6 +46,7 @@ MEMORY_FIELD_NAMES = (
     "llm_memory_graph_extract_enabled",
     "llm_memory_graph_extract_on_write",
     "llm_memory_graph_extract_daily_budget",
+    "llm_memory_graph_retrieve_enabled",
     "llm_memory_hiergraph_max_layers",
     "llm_memory_decay_half_life_days",
     "llm_memory_decay_min_importance",
@@ -101,6 +102,7 @@ class LlmMemoryOpsConfig(BaseModel):
     llm_memory_graph_extract_enabled: bool = True
     llm_memory_graph_extract_on_write: bool = False
     llm_memory_graph_extract_daily_budget: int = Field(default=200, ge=0, le=100000)
+    llm_memory_graph_retrieve_enabled: bool = True
     llm_memory_hiergraph_max_layers: int = Field(default=3, ge=1, le=6)
     llm_memory_decay_half_life_days: float = Field(default=30.0, ge=0.0, le=3650.0)
     llm_memory_decay_min_importance: float = Field(default=0.6, ge=0.0, le=1.0)

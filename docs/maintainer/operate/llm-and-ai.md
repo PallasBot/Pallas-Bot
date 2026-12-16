@@ -181,7 +181,9 @@ LLM_EMBEDDING_PROVIDER=local
 
 | 变量 | 默认 | 说明 |
 |------|------|------|
-| `LLM_MEMORY_AUTO_EPISODE_ENABLED` | 开 | 有价值发言自动写入 episode |
+| `LLM_MEMORY_AUTO_EPISODE_ENABLED` | 关 | 有价值发言逐条写入 episode（旧启发式，默认关） |
+| `LLM_MEMORY_AUTO_EPISODE_SUMMARY_ENABLED` | 开 | 多人共同事件自动摘要群记忆（独立开关） |
+| `LLM_MEMORY_GRAPH_RETRIEVE_ENABLED` | 开 | 对话检索时补充当前群图谱关系 |
 | `LLM_KNOWLEDGE_SOURCES_ENABLED` | 开 | 知识源总闸 |
 | `LLM_KNOWLEDGE_FILE_INGEST_ENABLED` | 开 | 扫描 `data/pallas_knowledge/` |
 | `LLM_RELATIONSHIP_NOTES_ENABLED` | 开 | 关系备注 |

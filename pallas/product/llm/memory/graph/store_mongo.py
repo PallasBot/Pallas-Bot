@@ -283,6 +283,7 @@ async def upsert_edge_mongo(
     weight: float = 1.0,
     episode_ids: list[str] | None = None,
     source: str = "manual",
+    replace_conflicting: bool = False,
 ) -> dict[str, Any] | None:
     now = int(time.time())
     safe_rel = sanitize_prompt_literal(relation_type, max_len=32) or "related_to"
@@ -295,6 +296,20 @@ async def upsert_edge_mongo(
         "invalid_at": None,
     })
     if existing is None:
+        if replace_conflicting:
+            stale_docs = await LlmMemoryEdge.find({
+                "scope_key": scope_key,
+                "source_entity_id": int(source_entity_id),
+                "target_entity_id": int(target_entity_id),
+                "relation_type": safe_rel,
+                "invalid_at": None,
+            }).to_list()
+            for stale in stale_docs:
+                if str(stale.fact or "") == fact:
+                    continue
+                stale.invalid_at = now
+                stale.updated_at = now
+                await stale.save()
         doc = LlmMemoryEdge(
             edge_id=await next_edge_id(),
             scope_key=scope_key,
@@ -315,6 +330,20 @@ async def upsert_edge_mongo(
         )
         await doc.insert()
         return _edge_dict(doc)
+    if replace_conflicting:
+        stale_docs = await LlmMemoryEdge.find({
+            "scope_key": scope_key,
+            "source_entity_id": int(source_entity_id),
+            "target_entity_id": int(target_entity_id),
+            "relation_type": safe_rel,
+            "invalid_at": None,
+        }).to_list()
+        for stale in stale_docs:
+            if str(stale.fact or "") == fact:
+                continue
+            stale.invalid_at = now
+            stale.updated_at = now
+            await stale.save()
     existing.weight = max(float(existing.weight or 1.0), float(weight))
     existing.mention_count = int(existing.mention_count or 1) + 1
     existing.relation_type = safe_rel

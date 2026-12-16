@@ -39,7 +39,7 @@ Repeater 回放入站消息时优先将 OneBot `original_message`（入站结构
 
 | 步骤 | 位置 | 说明 |
 | --- | --- | --- |
-| 表达语料直投 | `kernel_runner.py` | 表达库 `direct_candidate` 通过去重与配额时直接投递真实语料，跳过 Provider |
+| 群表达直投 | `kernel_runner.py` | 群语义风格 `direct_candidate` 通过去重与配额时直接投递真实语料，跳过 Provider |
 | 生成 + 工具循环 | `complete_with_tool_loop` | 模型提 tool call → 执行工具 → 结果回填上下文继续补全 |
 | 人设输出防火墙 | `pallas/product/llm/persona_output_firewall.py` | 命中规则可带修正指令重试，或回落 fallback |
 | JSON 契约解析 | `structured_reply.py` `parse_structured_reply` | 期望 `reply_segments` 数组逐条成气泡；纯文本退化单段 |
@@ -118,7 +118,7 @@ provider.task_models[task] / default_model → 该提供方下的具体模型
 | --- | --- |
 | Repeater 候选与投递 | `packages/repeater/responder.py`、`packages/repeater/handlers/message.py` |
 | LLM 群级表达指导 | `pallas/product/llm/repeater_semantic_style.py`（注入消费）；`pallas/product/llm/group_insight_processor.py`（从 message 表重建成对样本，批量标注落盘） |
-| 表达库存取 / 学习 | `pallas/product/persona/expression_*.py` |
+| 群语义风格存取 / 学习 | `pallas/product/llm/repeater_semantic_style.py`、`pallas/product/llm/group_insight_processor.py` |
 | 进程内投递 | `pallas/product/llm/delivery.py`（`deliver_llm_chat_result`）；`kernel_runner.py` 调用 delivery |
 | 媒体 / HTTP callback 壳 | `pallas/core/platform/ai_callback/runner.py`（薄壳，复用 delivery） |
 | 配置键 | `pallas/product/llm/config.py`；WebUI 段见 `env_sections.py`（侧栏 **AI 配置**） |
@@ -145,7 +145,7 @@ provider.task_models[task] / default_model → 该提供方下的具体模型
 - `@`、follow-up 与工具回合独立走 `llm_chat`。
 - Repeater 学到的群级表达可以只读注入 `llm_chat`；其中有界 `direct_candidate` 仅替代本次 `llm_chat` Provider 补全，不反向控制 Repeater 候选与投递。
 - 在线链路不再存在 Repeater 的 select、polish 或 fallback LLM 任务。
-- 表达库当前是**单群**；跨群另开任务，不要默认同库检索。
+- 群语义风格当前是**单群**；跨群另开任务，不要默认同库检索。
 
 ## 后续阅读
 

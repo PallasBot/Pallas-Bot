@@ -40,6 +40,7 @@ async def test_sharing_groups_crud_and_resolve_api(monkeypatch) -> None:
         assert empty.json()["data"]["capabilities"] == [
             {"id": "corpus", "label": "接话语料"},
             {"id": "jargon", "label": "黑话"},
+            {"id": "memory", "label": "群记忆"},
         ]
 
         created = await client.post(

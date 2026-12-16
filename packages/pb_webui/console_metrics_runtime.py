@@ -418,21 +418,9 @@ def _flush_today_console_daily_stats_disk() -> None:
     except Exception:  # noqa: BLE001
         pass
     try:
-        from pallas.product.llm.task_metrics import flush_stats_sync
+        from pallas.product.llm.runtime_metrics import flush_runtime_metrics
 
-        flush_stats_sync()
-    except Exception:  # noqa: BLE001
-        pass
-    try:
-        from pallas.product.llm.token_metrics import flush_stats_sync as flush_token_stats_sync
-
-        flush_token_stats_sync()
-    except Exception:  # noqa: BLE001
-        pass
-    try:
-        from pallas.product.llm.rag_metrics import flush_rag_stats_sync
-
-        flush_rag_stats_sync()
+        flush_runtime_metrics()
     except Exception:  # noqa: BLE001
         pass
 

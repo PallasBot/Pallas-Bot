@@ -98,6 +98,7 @@ async def materialize_relationship_notes(
             relation_type="relationship",
             weight=float(note.get("weight") or 1.0),
             source="projected",
+            replace_conflicting=True,
         )
         if edge:
             edge_n += 1
@@ -288,6 +289,76 @@ async def build_graph_payload(
         "total_nodes": len(nodes),
         "total_edges": len(links),
     }
+
+
+async def retrieve_memory_graph_hits(
+    *,
+    bot_id: int,
+    group_id: int | None,
+    query_text: str,
+    limit: int = 2,
+) -> list[dict[str, Any]]:
+    """按关键词从当前群及 memory 相通组的作用域图谱中召回可用关系边。"""
+    query = str(query_text or "").strip()
+    if not query or not is_memory_graph_store_available():
+        return []
+    from pallas.product.llm.memory.retrieve import memory_relevance_score
+    from pallas.product.llm.memory.scope import readable_memory_group_ids
+
+    max_limit = max(1, min(int(limit), 5))
+    group_ids = readable_memory_group_ids(group_id, include_global=False)
+    candidates: list[dict[str, Any]] = []
+    for scope_gid in group_ids:
+        edges = await list_edges(bot_id=bot_id, group_id=scope_gid, limit=200)
+        if not edges:
+            continue
+        entities = await list_entities(bot_id=bot_id, group_id=scope_gid, limit=200)
+        names = {str(entity.get("id")): str(entity.get("name") or "").strip() for entity in entities}
+        for edge in edges:
+            fact = str(edge.get("fact") or "").strip()
+            if not fact:
+                continue
+            source_name = names.get(str(edge.get("source_entity_id") or ""), "")
+            target_name = names.get(str(edge.get("target_entity_id") or ""), "")
+            keywords = ",".join(part for part in (source_name, target_name, fact) if part)
+            score = memory_relevance_score(query, keywords=keywords, content=fact)
+            if score <= 0:
+                continue
+            content = (
+                f"{fact}（{source_name}→{target_name}）"
+                if source_name and target_name and source_name != target_name
+                else fact
+            )
+            candidates.append({
+                "content": content,
+                "score": score,
+                "source": "memory_graph",
+                "bot_id": int(bot_id),
+                "group_id": int(scope_gid),
+                "visibility": "group" if int(scope_gid) > 0 else "private",
+                "graph_edge_id": edge.get("edge_id"),
+                "weight": float(edge.get("weight") or 1.0),
+                "updated_at": int(edge.get("updated_at") or 0),
+            })
+    candidates.sort(
+        key=lambda item: (
+            int(item.get("score") or 0),
+            float(item.get("weight") or 1.0),
+            int(item.get("updated_at") or 0),
+        ),
+        reverse=True,
+    )
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in candidates:
+        content = str(item.get("content") or "").strip()
+        if not content or content in seen:
+            continue
+        seen.add(content)
+        out.append(item)
+        if len(out) >= max_limit:
+            break
+    return out
 
 
 async def search_memory_graph(

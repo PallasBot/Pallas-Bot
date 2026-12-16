@@ -239,7 +239,7 @@ async def test_direct_chat_without_persistent_memory_skips_relationship_and_pers
     assert result.person_facts == ""
     assert result.relationship_trace["hit_count"] == 0
     assert result.relationship_trace["fallback"] is False
-    assert set(result.stage_durations_ms) == {"memory", "knowledge", "relationship", "person_facts", "mid_term"}
+    assert set(result.stage_durations_ms) == {"memory", "knowledge", "relationship", "person_facts", "mid_term", "jargon"}
 
 
 @pytest.mark.asyncio

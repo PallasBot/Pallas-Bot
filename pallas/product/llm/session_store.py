@@ -178,6 +178,7 @@ async def list_group_ambient_messages(
     *,
     limit: int | None = None,
     cfg: LlmConfig | None = None,
+    cap_to_session_window: bool = True,
 ) -> list[LlmChatTurn]:
     if not is_llm_session_store_available():
         return []
@@ -188,7 +189,8 @@ async def list_group_ambient_messages(
     if not c.llm_session_group_ambient_enabled:
         return []
     max_items = limit if limit is not None else c.llm_session_group_window
-    max_items = max(1, min(max_items, c.llm_session_group_window))
+    cap = c.llm_session_group_window if cap_to_session_window else max(1, int(c.llm_session_group_window), 100)
+    max_items = max(1, min(max_items, cap))
     ttl = user_ttl_seconds(scope_gid, c)
     return await resolve_session_backend().list_group_ambient(
         int(bot_id),

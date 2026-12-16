@@ -33,9 +33,10 @@ pallas.toml  →  .env / .env.{ENVIRONMENT}  →  webui.json
 `blacklist_audit`，记录目标、动作、操作者、原因与时间，不参与配置合并。
 
 **跨群共享组**保存在 `data/pallas_config/sharing_groups.json`，由 `pallas/product/sharing_groups.py` 读写：
-组包含名称、成员 QQ 群号、启停与按能力开关（当前接话语料 `corpus`），写入使用跨进程文件锁和原子替换，读取按文件元数据缓存。
+组包含名称、成员 QQ 群号、启停与按能力开关（当前接话语料 `corpus`、黑话 `jargon`、群记忆 `memory`），写入使用跨进程文件锁和原子替换，读取按文件元数据缓存。
 范围解析只取「本群 + 本群直接所属、已启用且开启该能力的组内成员」，不沿其他成员继续传递；读取异常时按未配置降级为仅本群。
 接话语料在 repeater 配置 `corpus_share_mode=sharing_groups` 时使用该范围，默认 `global` 保持原有全局跨群语义。
+群聊记忆在相通组开启 `memory` 能力后，读取当前群与直接成员群的同 Bot `group` 级记忆；关闭能力时保持单群隔离。
 
 **群黑话词条**保存在 `data/pallas_config/jargon.json`（`pallas/product/jargon.py`），按群归属并记录状态（pending/active/rejected）、置信度与证据消息；
 群洞察后台每日从近期真人消息抽取候选，`@` 对话上下文只对命中的 active 词条注入【群黑话参考】，读取范围按相通组 `jargon` 能力合并且非传递。

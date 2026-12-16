@@ -161,6 +161,14 @@ async def maybe_auto_save_person_facts(
             # 请求已发出即计入预算，避免失败后同一用户反复重试
             _bump_daily_budget(cfg=c)
         facts = _parse_facts(str(message.get("content") or "") if isinstance(message, dict) else "")
+        from pallas.product.llm.memory.policy import has_transient_signal
+        from pallas.product.message_scrub.vulgar_lexicon import memory_guidance_block_reason
+
+        facts = [
+            item
+            for item in facts
+            if len(item) >= 2 and not has_transient_signal(item) and not memory_guidance_block_reason(item)
+        ][:5]
         if not facts:
             return 0
         existing = await asyncio.to_thread(_existing_contents, bot_id=bid, group_id=gid, user_id=uid)

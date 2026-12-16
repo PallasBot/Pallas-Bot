@@ -1,7 +1,8 @@
 """自动从群聊提炼可复用的 IP 事实知识（不硬编码 IP 名单，由 LLM 判定）。
 
-与 auto_episode 不同：auto_episode 记「群共同事件」，这里记「跨群通用的 IP 事实」
-（如某游戏角色设定、某番剧剧情、某世界观机制），带 (bot, group) 隔离并走记忆向量检索。
+与 auto_episode 不同：auto_episode 记「群共同事件」，这里记「群内讨论到的 IP 事实」
+（如某游戏角色设定、某番剧剧情、某世界观机制），按 (bot, group) 隔离并走记忆向量检索；
+需要跨群共享时可给相通组开启 memory 能力。
 """
 
 from __future__ import annotations
@@ -35,7 +36,7 @@ IP 指任何作品/IP：游戏（如明日方舟、鸣潮）、番剧、电影�
 - 是客观、稳定、可复用的事实（设定/机制/关系/剧情），不是个人感受、梗、闲聊、或瞬时事件。
 - 群友在讨论并分享信息（哪怕有错，提炼当下讨论中的信息即可）。
 
-每个事实输出一条 JSON，格式：
+只输出一个 JSON 数组，每项格式：
 {"ip": "作品名", "fact": "一句话客观陈述（≤80字）", "keywords": "3-6个检索关键词，逗号分隔"}
 
 没有可提炼的 IP 事实时，只输出空数组 []。不要解释，不要 Markdown，只输出 JSON。"""
@@ -80,19 +81,34 @@ def _parse_facts(raw: str) -> list[dict[str, str]]:
         return []
     text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text).strip()
     try:
-        payload = json.loads(text)
+        payload: object = json.loads(text)
     except json.JSONDecodeError:
-        return []
+        payload = []
+        for line in text.splitlines():
+            line = line.strip().rstrip(",")
+            if not line or line in {"[", "]"}:
+                continue
+            try:
+                payload.append(json.loads(line))
+            except json.JSONDecodeError:
+                continue
     items = payload if isinstance(payload, list) else ([payload] if isinstance(payload, dict) else [])
     out: list[dict[str, str]] = []
     for item in items:
         if not isinstance(item, dict):
             continue
-        ip = str(item.get("ip") or "").strip()[:40]
-        fact = str(item.get("fact") or "").strip()[:120]
-        keywords = str(item.get("keywords") or "").strip()[:200]
-        if ip and fact:
-            out.append({"ip": ip, "fact": fact, "keywords": keywords})
+        if isinstance(item.get("facts"), list):
+            nested = item.get("facts") or []
+        else:
+            nested = [item]
+        for entry in nested:
+            if not isinstance(entry, dict):
+                continue
+            ip = str(entry.get("ip") or "").strip()[:40]
+            fact = str(entry.get("fact") or "").strip()[:120]
+            keywords = str(entry.get("keywords") or "").strip()[:200]
+            if ip and fact:
+                out.append({"ip": ip, "fact": fact, "keywords": keywords})
     return out
 
 
@@ -132,7 +148,7 @@ async def maybe_auto_save_ip_knowledge(
     _in_flight.add(key)
     try:
         try:
-            turns = await list_group_ambient_messages(bid, gid, limit=12, cfg=c)
+            turns = await list_group_ambient_messages(bid, gid, limit=16, cfg=c, cap_to_session_window=False)
         except Exception as exc:
             logger.warning("Auto IP knowledge history read failed for bot [{}] and group [{}]: [{}]", bid, gid, exc)
             return False

@@ -108,8 +108,8 @@ async def save_memory_entry_mongo(
     normalized_source = (source or "").strip()
     if normalized_source in ("teach", "auto_episode", "auto_episode_summary", ""):
         kind = classify_memory_candidate(safe_content)
-        if normalized_source in ("teach", ""):
-            normalized_source = kind or "teach"
+        if normalized_source == "":
+            normalized_source = "teach"
         safe_content = normalize_episode_note(safe_content, max_len=c.llm_memory_content_max_len)
         if normalized_source in ("auto_episode", "auto_episode_summary") and not kind:
             return False
@@ -134,7 +134,7 @@ async def save_memory_entry_mongo(
     scope_gid = normalize_group_scope(group_id)
     metadata = derive_memory_metadata(
         group_id=group_id,
-        source=source,
+        source=normalized_source,
         importance=importance,
         confidence=confidence,
         expires_at=expires_at,
@@ -166,7 +166,7 @@ async def save_memory_entry_mongo(
             embedding_json = dump_embedding_json(vectors[0])
             embedding_model = embedding_model_name(c)
 
-    safe_source = sanitize_prompt_literal(normalized_source, max_len=16) or "teach"
+    safe_source = sanitize_prompt_literal(normalized_source, max_len=64) or "teach"
     existing = await find_reusable_memory_entry_mongo(
         bot_id=int(bot_id),
         group_id=scope_gid,
@@ -230,13 +230,15 @@ async def retrieve_memory_hits_mongo(
     suppress_auto_group_event_noise: bool = False,
 ) -> list[dict[str, Any]]:
     c = cfg or get_llm_config()
-    scope_gid = normalize_group_scope(group_id)
+    from pallas.product.llm.memory.scope import readable_memory_group_ids, shared_memory_group_ids
+
+    group_ids = readable_memory_group_ids(group_id)
     top_k = max(1, min(int(c.llm_memory_rag_top_k), 8))
     rows = (
         await LlmMemoryEntry
         .find({
             "bot_id": int(bot_id),
-            "group_id": {"$in": [scope_gid, 0]},
+            "group_id": {"$in": list(group_ids)},
         })
         .sort([("updated_at", SortDirection.DESCENDING), ("entry_id", SortDirection.DESCENDING)])
         .limit(max(50, top_k * 10))
@@ -274,6 +276,7 @@ async def retrieve_memory_hits_mongo(
         bot_id=int(bot_id),
         group_id=group_id,
         now=int(time.time()),
+        shared_group_ids=shared_memory_group_ids(group_id),
     )
     # rank 内会请求 embedding，同步执行会阻塞事件循环，移到线程
     scored = await asyncio.to_thread(
@@ -285,7 +288,7 @@ async def retrieve_memory_hits_mongo(
     )
     from pallas.product.llm.memory.store import apply_memory_lifecycle_overlay
 
-    scored = apply_memory_lifecycle_overlay(scored)
+    scored = apply_memory_lifecycle_overlay(scored, cfg=c)
     dirty = [item for item in scored if item.get("embedding_dirty") and item.get("id") and item.get("embedding")]
     if dirty:
         try:
@@ -311,7 +314,36 @@ async def retrieve_memory_hits_mongo(
         out.append(item)
         if len(out) >= top_k:
             break
+    await touch_memory_hit_timestamps_mongo(
+        [int(item["id"]) for item in out if str(item.get("id") or "").isdigit()],
+        cfg=c,
+    )
     return out
+
+
+async def touch_memory_hit_timestamps_mongo(
+    entry_ids: list[int],
+    *,
+    cfg: LlmConfig | None = None,
+) -> None:
+    if not entry_ids:
+        return
+    c = cfg or get_llm_config()
+    if not getattr(c, "llm_memory_hit_boost_enabled", True):
+        return
+    boost_sec = max(0, int(getattr(c, "llm_memory_hit_boost_sec", 3600) or 0))
+    now = int(time.time())
+    try:
+        for entry_id in entry_ids:
+            row = await LlmMemoryEntry.find_one({"entry_id": int(entry_id)})
+            if row is None:
+                continue
+            if boost_sec > 0 and (now - int(row.updated_at or 0)) < boost_sec:
+                continue
+            row.updated_at = now
+            await row.save()
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Memory hit timestamp touch skipped in mongo: {}", exc)
 
 
 async def list_memory_entries_mongo(

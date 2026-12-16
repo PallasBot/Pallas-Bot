@@ -69,7 +69,28 @@ async def handle_memory_search(arguments: dict[str, Any], context: ToolInvokeCon
     group_id = getattr(context, "group_id", None) if context is not None else None
     if bot_id <= 0:
         return {"ok": False, "error": "bot_context_required"}
-    hits = await retrieve_memory_hits(bot_id, group_id, query, cfg=cfg)
+    hits = list(await retrieve_memory_hits(bot_id, group_id, query, cfg=cfg))
+    if getattr(cfg, "llm_memory_graph_retrieve_enabled", True):
+        try:
+            from pallas.product.llm.memory.graph.service import retrieve_memory_graph_hits
+
+            graph_hits = await retrieve_memory_graph_hits(
+                bot_id=bot_id,
+                group_id=group_id,
+                query_text=query,
+                limit=3,
+            )
+        except Exception:  # noqa: BLE001
+            graph_hits = []
+        seen = {str(item.get("content") or "").strip() for item in hits}
+        for item in graph_hits:
+            content = str(item.get("content") or "").strip()
+            if not content or content in seen:
+                continue
+            seen.add(content)
+            hits.append(item)
+            if len(hits) >= 8:
+                break
     return {
         "ok": True,
         "hits": [

@@ -20,6 +20,18 @@ GROUP_EXPERIENCE_SOURCES = frozenset({
     "episode_note",
     "ambient_episode_note",
 })
+LEGACY_MEMORY_SOURCE_ALIASES = {
+    "auto_ip_knowledg": "auto_ip_knowledge",
+    "auto_episode_sum": "auto_episode_summary",
+}
+
+
+def canonical_memory_source(source: object) -> str:
+    """把历史 16 字符截断来源名归并到当前稳定来源名。"""
+    name = str(source or "").strip().lower()
+    return LEGACY_MEMORY_SOURCE_ALIASES.get(name, name)
+
+
 _CQ_MEDIA_RE = re.compile(r"\[CQ:(?:image|record|video|file|audio|mface|flash)[^\]]*(?:\]|$)", re.IGNORECASE)
 _MARKDOWN_IMAGE_RE = re.compile(r"!\[[^\]]*\]\([^)]*(?:\)|$)")
 _INCOMPLETE_MARKDOWN_IMAGE_RE = re.compile(r"!\[[^\]]*$")
@@ -46,9 +58,11 @@ def filter_memory_candidates_for_scope(
     bot_id: int,
     group_id: int | None,
     now: int,
+    shared_group_ids: set[int] | tuple[int, ...] | list[int] | None = None,
 ) -> list[dict[str, Any]]:
     """在排序前执行账号、范围与过期守卫；历史缺字段按私域处理。"""
     scope_group_id = 0 if group_id is None else int(group_id)
+    shared_ids = {int(gid) for gid in (shared_group_ids or ()) if int(gid) > 0 and int(gid) != scope_group_id}
     out: list[dict[str, Any]] = []
     for item in candidates:
         if int(item.get("bot_id") or 0) != int(bot_id):
@@ -61,6 +75,9 @@ def filter_memory_candidates_for_scope(
         if candidate_group_id == scope_group_id:
             if visibility in {"group", "private", "bot_global"}:
                 out.append(dict(item))
+            continue
+        if candidate_group_id in shared_ids and visibility == "group":
+            out.append(dict(item))
             continue
         if group_id is not None and candidate_group_id == 0 and visibility == "bot_global":
             out.append(dict(item))

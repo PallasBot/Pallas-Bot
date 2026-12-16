@@ -390,3 +390,38 @@ async def test_auto_episode_counts_failed_call_against_daily_budget(monkeypatch:
     # 预算已耗尽：第二次连请求都不该发出
     assert await maybe_auto_save_group_episode(bot_id=1, group_id=2, cfg=cfg) is False
     assert calls["n"] == 1
+
+
+@pytest.mark.asyncio
+async def test_auto_episode_summary_runs_with_default_config(monkeypatch: pytest.MonkeyPatch) -> None:
+    clear_auto_episode_cooldown_for_tests()
+    saved: dict[str, str] = {}
+
+    async def fake_list(*_args, **_kwargs):
+        return [
+            LlmChatTurn(role="user", content="周五晚上一起开黑吗", user_id=11, created_at=1),
+            LlmChatTurn(role="user", content="可以，我带新图", user_id=22, created_at=2),
+            LlmChatTurn(role="user", content="八点在群里喊", user_id=11, created_at=3),
+        ]
+
+    async def fake_complete(*_args, **_kwargs):
+        return {"content": "群友约定周五晚上八点在群里开黑"}
+
+    async def fake_save(_bot, _gid, content, *, source="teach", cfg=None):
+        saved["content"] = content
+        saved["source"] = source
+        return True
+
+    monkeypatch.setattr("pallas.product.llm.memory.auto_episode.is_llm_memory_store_available", lambda: True)
+    monkeypatch.setattr("pallas.product.llm.memory.auto_episode.can_read_persistent_memory", lambda _cfg=None: True)
+    monkeypatch.setattr(
+        "pallas.product.llm.memory.auto_episode.make_message_repository", lambda: message_repo(fake_list)
+    )
+    monkeypatch.setattr("pallas.product.llm.memory.auto_episode.complete_chat_message", fake_complete)
+    monkeypatch.setattr("pallas.product.llm.memory.auto_episode.save_memory_entry", fake_save)
+
+    cfg = LlmConfig()
+    assert cfg.llm_memory_auto_episode_enabled is False
+    assert cfg.llm_memory_auto_episode_summary_enabled is True
+    assert await maybe_auto_save_group_episode(bot_id=1, group_id=2, cfg=cfg) is True
+    assert saved["source"] == "auto_episode_summary"

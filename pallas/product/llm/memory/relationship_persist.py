@@ -17,7 +17,7 @@ from pallas.product.llm.memory.relationship_auto import (
 )
 from pallas.product.llm.memory.relationship_store import upsert_relationship_profile
 
-_HARD_SPEAK_TRIGGERS = frozenset({"to_me", "mention", "followup"})
+_HARD_SPEAK_TRIGGERS = frozenset({"to_me", "mention", "followup", "alias"})
 _AMBIENT_TRIGGERS = frozenset({"ambient"})
 _affinity_llm_last_scored = WriteCooldown()
 _affinity_llm_daily_budget = DailyBudget()

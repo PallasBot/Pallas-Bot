@@ -6,7 +6,7 @@ import json
 import time
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from pallas.core.foundation.db.repository_pg import (
     LlmMemoryCategoryRow,
@@ -440,6 +440,7 @@ async def upsert_edge(
     weight: float = 1.0,
     episode_ids: list[str] | None = None,
     source: str = "manual",
+    replace_conflicting: bool = False,
 ) -> dict[str, Any] | None:
     if not is_memory_graph_store_available():
         return None
@@ -461,6 +462,7 @@ async def upsert_edge(
             weight=weight,
             episode_ids=episode_ids,
             source=source,
+            replace_conflicting=replace_conflicting,
         )
     if not _use_sqlalchemy_backend():
         return None
@@ -480,6 +482,19 @@ async def upsert_edge(
             )
         ).scalar_one_or_none()
         if existing is None:
+            if replace_conflicting:
+                await session.execute(
+                    update(LlmMemoryEdgeRow)
+                    .where(
+                        LlmMemoryEdgeRow.scope_key == sk,
+                        LlmMemoryEdgeRow.source_entity_id == int(source_entity_id),
+                        LlmMemoryEdgeRow.target_entity_id == int(target_entity_id),
+                        LlmMemoryEdgeRow.relation_type == safe_rel,
+                        LlmMemoryEdgeRow.invalid_at.is_(None),
+                        LlmMemoryEdgeRow.fact != safe_fact,
+                    )
+                    .values(invalid_at=now, updated_at=now)
+                )
             row = LlmMemoryEdgeRow(
                 scope_key=sk,
                 bot_id=bid,
@@ -501,6 +516,19 @@ async def upsert_edge(
             await session.flush()
             await session.commit()
             return _edge_dict_from_row(row)
+        if replace_conflicting:
+            await session.execute(
+                update(LlmMemoryEdgeRow)
+                .where(
+                    LlmMemoryEdgeRow.scope_key == sk,
+                    LlmMemoryEdgeRow.source_entity_id == int(source_entity_id),
+                    LlmMemoryEdgeRow.target_entity_id == int(target_entity_id),
+                    LlmMemoryEdgeRow.relation_type == safe_rel,
+                    LlmMemoryEdgeRow.invalid_at.is_(None),
+                    LlmMemoryEdgeRow.fact != safe_fact,
+                )
+                .values(invalid_at=now, updated_at=now)
+            )
         existing.weight = max(float(existing.weight or 1.0), float(weight))
         existing.mention_count = int(existing.mention_count or 1) + 1
         existing.relation_type = safe_rel

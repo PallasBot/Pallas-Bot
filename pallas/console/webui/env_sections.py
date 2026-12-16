@@ -398,6 +398,7 @@ def _llm_section() -> WebuiEnvSection:
             "llm_memory_graph_extract_enabled": "LLM_MEMORY_GRAPH_EXTRACT_ENABLED",
             "llm_memory_graph_extract_on_write": "LLM_MEMORY_GRAPH_EXTRACT_ON_WRITE",
             "llm_memory_graph_extract_daily_budget": "LLM_MEMORY_GRAPH_EXTRACT_DAILY_BUDGET",
+            "llm_memory_graph_retrieve_enabled": "LLM_MEMORY_GRAPH_RETRIEVE_ENABLED",
             "llm_memory_hiergraph_max_layers": "LLM_MEMORY_HIERGRAPH_MAX_LAYERS",
             "llm_memory_decay_half_life_days": "LLM_MEMORY_DECAY_HALF_LIFE_DAYS",
             "llm_memory_decay_min_importance": "LLM_MEMORY_DECAY_MIN_IMPORTANCE",

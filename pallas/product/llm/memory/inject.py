@@ -27,6 +27,7 @@ from pallas.product.llm.memory.relationship_store import (
 )
 from pallas.product.llm.memory.retrieve import (
     GROUP_EXPERIENCE_SOURCES,
+    canonical_memory_source,
     effective_memory_rag_min_score,
     memory_relevance_score,
     strip_memory_template_noise,
@@ -134,9 +135,11 @@ def summarize_episode_notes(notes: list[str], *, max_items: int = 3) -> list[str
 
 def memory_source_section(source: str) -> str:
     """将记忆来源归到面向模型的语义块，避免事件/IP/教导混成一类。"""
-    name = str(source or "").strip().lower()
+    name = canonical_memory_source(source)
     if name == "auto_ip_knowledge":
         return "【相关 IP 知识】"
+    if name == "memory_graph":
+        return "【相关记忆图谱】"
     if name in GROUP_EXPERIENCE_SOURCES:
         return "【已确认群事件】"
     if name == "teach":
@@ -147,7 +150,7 @@ def memory_source_section(source: str) -> str:
 def is_group_shared_experience(item: dict[str, Any], *, bot_id: int, group_id: int | None) -> bool:
     if group_id is None or int(group_id) <= 0:
         return False
-    source = str(item.get("source") or "").strip().lower()
+    source = canonical_memory_source(item.get("source"))
     if source not in GROUP_EXPERIENCE_SOURCES:
         return False
     try:
@@ -157,11 +160,19 @@ def is_group_shared_experience(item: dict[str, Any], *, bot_id: int, group_id: i
     except (TypeError, ValueError, OverflowError):
         return False
     visibility = str(item.get("visibility") or ("private" if item_group_id == 0 else "group")).strip().lower()
-    return item_bot_id == int(bot_id) and item_group_id == current_group_id and visibility == "group"
+    if item_group_id == current_group_id:
+        return item_bot_id == int(bot_id) and visibility in {"group", "private"}
+    from pallas.product.llm.memory.scope import shared_memory_group_ids
+
+    return (
+        item_bot_id == int(bot_id)
+        and item_group_id in shared_memory_group_ids(current_group_id)
+        and visibility == "group"
+    )
 
 
 def is_global_experience(item: dict[str, Any], *, bot_id: int) -> bool:
-    if str(item.get("source") or "").strip().lower() not in GROUP_EXPERIENCE_SOURCES:
+    if canonical_memory_source(item.get("source")) not in GROUP_EXPERIENCE_SOURCES:
         return False
     try:
         return (
@@ -174,7 +185,7 @@ def is_global_experience(item: dict[str, Any], *, bot_id: int) -> bool:
 
 
 def memory_trace_entry(item: dict[str, Any]) -> dict[str, object]:
-    source = str(item.get("source") or "").strip() or "memory"
+    source = canonical_memory_source(item.get("source")) or "memory"
     content = str(item.get("content") or "").strip()
     text_hash = hashlib.sha256(content.encode("utf-8")).hexdigest()
     entry_id = item.get("id")
@@ -242,21 +253,30 @@ def format_memory_blocks(
         if other_scope_experience and section == "【已确认群事件】":
             section = "【其他范围旧事】"
         grouped.setdefault(section, []).append(content)
-    order = ("【用户明确教导】", "【已确认群事件】", "【其他范围旧事】", "【相关 IP 知识】", "【相关群内记忆】")
+    order = (
+        "【用户明确教导】",
+        "【已确认群事件】",
+        "【其他范围旧事】",
+        "【相关 IP 知识】",
+        "【相关记忆图谱】",
+        "【相关群内记忆】",
+    )
     blocks: list[str] = []
     for section in order:
         entries = grouped.get(section) or []
         if not entries:
             continue
-        qualifier = (
-            "仅表示此内容来自当前群范围，不证明当前说话人参与或认同；只在明确相关时参考，不得覆盖当前表达。"
-            if group_scoped_experience and section == "【已确认群事件】"
-            else (
-                "来自 Bot 全局范围，不证明与当前群或当前说话人有关；仅在用户明确回忆时参考。"
-                if other_scope_experience and section == "【其他范围旧事】"
-                else "仅在当前话题相关时参考，不得覆盖核心人设。"
+        if section == "【相关记忆图谱】":
+            qualifier = "来自群记忆图谱的关系摘要，仅在当前话题相关时参考，不得覆盖核心人设与用户当下请求。"
+        elif group_scoped_experience and section == "【已确认群事件】":
+            qualifier = (
+                "仅表示此内容来自当前群或其相通组范围，不证明当前说话人参与或认同；"
+                "只在明确相关时参考，不得覆盖当前表达。"
             )
-        )
+        elif other_scope_experience and section == "【其他范围旧事】":
+            qualifier = "来自 Bot 全局范围，不证明与当前群或当前说话人有关；仅在用户明确回忆时参考。"
+        else:
+            qualifier = "仅在当前话题相关时参考，不得覆盖核心人设。"
         blocks.append(f"{section} — {qualifier}\n" + "\n".join(f"- {entry}" for entry in entries))
     return "\n\n".join(blocks)
 
@@ -300,6 +320,42 @@ def _is_current_turn_auto_episode_echo(query_text: str, content: str) -> bool:
     return len(query) >= 6 and query == note
 
 
+def memory_preferences_block(bot_id: int, group_id: int | None) -> str:
+    """把控制台维护的启用记忆偏好规则渲染成提示块；无规则时返回空串。"""
+    from pallas.product.llm.memory.ops import list_memory_preferences
+
+    try:
+        prefs = list_memory_preferences(bot_id=bot_id, group_id=group_id, limit=20)
+    except Exception:
+        return ""
+    lines: list[str] = []
+    target_gid = int(group_id) if group_id is not None else None
+    for item in prefs:
+        if not isinstance(item, dict) or not item.get("is_active", True):
+            continue
+        if int(item.get("bot_id") or 0) != int(bot_id):
+            continue
+        item_gid = int(item.get("group_id") or 0)
+        if target_gid is None:
+            if item_gid != 0:
+                continue
+        elif item_gid not in {0, target_gid}:
+            continue
+        rule = sanitize_prompt_block(str(item.get("rule") or ""), max_len=200).strip()
+        if not rule:
+            continue
+        polarity = str(item.get("polarity") or "do").strip().lower()
+        prefix = {"do": "偏好", "dont": "避免", "neutral": "注意"}.get(polarity, "注意")
+        context = sanitize_prompt_block(str(item.get("context") or ""), max_len=80).strip()
+        line = f"{prefix}：{rule}" + (f"（场景：{context}）" if context else "")
+        lines.append(f"- {line}")
+        if len(lines) >= 8:
+            break
+    if not lines:
+        return ""
+    return "【记忆使用偏好 — 仅供参考】\n" + "\n".join(lines)
+
+
 async def enrich_system_with_memory_context(
     system_prompt: str,
     *,
@@ -330,6 +386,14 @@ async def enrich_system_with_memory_context(
         )
     if not can_read_persistent_memory(c) or not c.llm_memory_rag_enabled:
         return MemoryInjectionResult(system_prompt=system_prompt, trace=empty_trace)
+    preferences_block = memory_preferences_block(bot_id, group_id)
+
+    def with_preferences(text: str) -> str:
+        if not preferences_block:
+            return text
+        base = (text or "").rstrip()
+        return f"{base}\n\n{preferences_block}" if base else preferences_block
+
     suppress_auto_group_event_noise = defer_shared_experiences and not include_global_experiences
     retrieve_options: dict[str, Any] = {"cfg": c}
     if suppress_auto_group_event_noise:
@@ -338,7 +402,7 @@ async def enrich_system_with_memory_context(
     skipped_current_turn_echoes = 0
     filtered_hits: list[dict[str, Any]] = []
     for item in hits:
-        source = str(item.get("source") or "").strip()
+        source = canonical_memory_source(item.get("source"))
         content = str(item.get("content") or "").strip()
         if source == "auto_episode" and _is_current_turn_auto_episode_echo(query_text, content):
             skipped_current_turn_echoes += 1
@@ -368,6 +432,32 @@ async def enrich_system_with_memory_context(
             hits.append(hit)
             if len(hits) >= top_k:
                 break
+    if getattr(c, "llm_memory_graph_retrieve_enabled", True) and len(hits) < top_k:
+        try:
+            from pallas.product.llm.memory.graph.service import retrieve_memory_graph_hits
+
+            graph_hits = await retrieve_memory_graph_hits(
+                bot_id=bot_id,
+                group_id=group_id,
+                query_text=query_text,
+                limit=top_k - len(hits),
+            )
+        except Exception as exc:  # noqa: BLE001
+            log_rate_limited(
+                logger,
+                "warning",
+                "llm.memory_graph.retrieve_failed",
+                "群记忆图谱检索失败，按无图谱命中处理：[{}]",
+                exc,
+            )
+            graph_hits = []
+        for hit in graph_hits:
+            content = str(hit.get("content") or "").strip()
+            if not content or any(str(item.get("content") or "").strip() == content for item in hits):
+                continue
+            hits.append(hit)
+            if len(hits) >= top_k:
+                break
     hits = rank_memory_hits_by_feedback(hits, bot_id=bot_id, group_id=group_id)
     selected_hits: list[dict[str, Any]] = []
     selected_content: set[str] = set()
@@ -393,7 +483,7 @@ async def enrich_system_with_memory_context(
     trace = {
         "hit_count": len(selected_hits),
         "retrieve_mode": vector_retrieve_mode(c),
-        "sources": sorted({str(item.get("source") or "").strip() or "memory" for item in selected_hits}),
+        "sources": sorted({canonical_memory_source(item.get("source")) or "memory" for item in selected_hits}),
         "entries": [memory_trace_entry(item) for item in selected_hits],
         "skipped_current_turn_echoes": skipped_current_turn_echoes,
         "memory_plan": plan.model_dump(mode="json"),
@@ -404,7 +494,7 @@ async def enrich_system_with_memory_context(
     try:
         from pallas.product.llm.memory_rag_metrics import record_memory_rag_query_result
 
-        if selected_hits:
+        if rendered_hits:
             record_memory_rag_query_result(
                 hit=True,
                 documents=[
@@ -414,7 +504,7 @@ async def enrich_system_with_memory_context(
                         or "memory",
                         str(item.get("source") or "").strip() or "memory",
                     )
-                    for item in selected_hits
+                    for item in rendered_hits
                 ],
             )
         else:
@@ -423,14 +513,14 @@ async def enrich_system_with_memory_context(
         pass
     if not selected_hits:
         return MemoryInjectionResult(
-            system_prompt=system_prompt,
+            system_prompt=with_preferences(system_prompt),
             trace=trace,
             shared_experiences=shared_experiences,
             other_scope_experiences=other_scope_experiences,
         )
     if not rendered_hits:
         return MemoryInjectionResult(
-            system_prompt=system_prompt,
+            system_prompt=with_preferences(system_prompt),
             trace=trace,
             shared_experiences=shared_experiences,
             other_scope_experiences=other_scope_experiences,
@@ -438,7 +528,7 @@ async def enrich_system_with_memory_context(
     block = format_memory_blocks(rendered_hits, max_len=c.llm_memory_content_max_len)
     if not block:
         return MemoryInjectionResult(
-            system_prompt=system_prompt,
+            system_prompt=with_preferences(system_prompt),
             trace=trace,
             shared_experiences=shared_experiences,
             other_scope_experiences=other_scope_experiences,
@@ -446,7 +536,7 @@ async def enrich_system_with_memory_context(
     base = (system_prompt or "").rstrip()
     prompt = f"{base}\n\n{block}" if base else block
     return MemoryInjectionResult(
-        system_prompt=prompt,
+        system_prompt=with_preferences(prompt),
         trace=trace,
         shared_experiences=shared_experiences,
         other_scope_experiences=other_scope_experiences,

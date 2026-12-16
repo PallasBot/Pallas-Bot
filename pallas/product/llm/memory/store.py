@@ -71,13 +71,15 @@ def derive_memory_metadata(
     expires_at: int = 0,
     visibility: str | None = None,
 ) -> dict[str, float | int | str]:
+    from pallas.product.llm.memory.retrieve import canonical_memory_source
+
     source_defaults = {
         "teach": (0.8, 0.9),
         "auto_episode": (0.3, 0.4),
         "auto_episode_summary": (0.5, 0.6),
         "auto_ip_knowledge": (0.6, 0.7),
     }
-    default_importance, default_confidence = source_defaults.get((source or "").strip(), (0.5, 0.5))
+    default_importance, default_confidence = source_defaults.get(canonical_memory_source(source), (0.5, 0.5))
 
     def bounded(value: float | None, default: float) -> float:
         try:
@@ -107,13 +109,17 @@ def memory_lifecycle_overlay(entry_id: int) -> dict[str, Any]:
     return get_overlay(entry_id)
 
 
-def apply_memory_lifecycle_overlay(candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def apply_memory_lifecycle_overlay(
+    candidates: list[dict[str, Any]],
+    *,
+    cfg: LlmConfig | None = None,
+) -> list[dict[str, Any]]:
     from pallas.product.llm.config import get_llm_config
     from pallas.product.llm.memory.retrieve import memory_time_decay_factor
 
-    cfg = get_llm_config()
-    half_life = float(getattr(cfg, "llm_memory_decay_half_life_days", 0.0) or 0.0)
-    min_importance = float(getattr(cfg, "llm_memory_decay_min_importance", 0.6) or 0.6)
+    active_cfg = cfg or get_llm_config()
+    half_life = float(getattr(active_cfg, "llm_memory_decay_half_life_days", 0.0) or 0.0)
+    min_importance = float(getattr(active_cfg, "llm_memory_decay_min_importance", 0.6) or 0.6)
     now = time.time()
     updated: list[dict[str, Any]] = []
     for item in candidates:
@@ -221,8 +227,8 @@ async def save_memory_entry(
     normalized_source = (source or "").strip()
     if normalized_source in ("teach", "auto_episode", "auto_episode_summary", ""):
         kind = classify_memory_candidate(safe_content)
-        if normalized_source in ("teach", ""):
-            normalized_source = kind or "teach"
+        if normalized_source == "":
+            normalized_source = "teach"
         safe_content = normalize_episode_note(safe_content, max_len=c.llm_memory_content_max_len)
         if normalized_source in ("auto_episode", "auto_episode_summary") and not kind:
             return False
@@ -247,7 +253,7 @@ async def save_memory_entry(
     scope_gid = normalize_group_scope(group_id)
     metadata = derive_memory_metadata(
         group_id=group_id,
-        source=source,
+        source=normalized_source,
         importance=importance,
         confidence=confidence,
         expires_at=expires_at,
@@ -279,7 +285,7 @@ async def save_memory_entry(
             embedding_json = dump_embedding_json(vectors[0])
             embedding_model = embedding_model_name(c)
     async with get_session() as session:
-        safe_source = sanitize_prompt_literal(normalized_source, max_len=16) or "teach"
+        safe_source = sanitize_prompt_literal(normalized_source, max_len=64) or "teach"
         existing = await find_reusable_memory_entry(
             session,
             bot_id=int(bot_id),
@@ -394,6 +400,11 @@ async def touch_memory_hit_timestamps(
     ids = [int(item) for item in entry_ids if str(item or "").isdigit() and int(item) > 0]
     if not ids:
         return
+    if _use_mongodb_backend():
+        from pallas.product.llm.memory.store_mongo import touch_memory_hit_timestamps_mongo
+
+        await touch_memory_hit_timestamps_mongo(ids, cfg=cfg)
+        return
     c = cfg or get_llm_config()
     if not getattr(c, "llm_memory_hit_boost_enabled", True):
         return
@@ -437,7 +448,9 @@ async def retrieve_memory_hits(
     if not _use_sqlalchemy_backend():
         return []
     c = cfg or get_llm_config()
-    scope_gid = normalize_group_scope(group_id)
+    from pallas.product.llm.memory.scope import readable_memory_group_ids, shared_memory_group_ids
+
+    group_ids = readable_memory_group_ids(group_id)
     top_k = max(1, min(int(c.llm_memory_rag_top_k), 8))
     async with get_session(read_only=True) as session:
         rows = (
@@ -446,7 +459,7 @@ async def retrieve_memory_hits(
                     select(LlmMemoryEntryRow)
                     .where(
                         LlmMemoryEntryRow.bot_id == int(bot_id),
-                        LlmMemoryEntryRow.group_id.in_([scope_gid, 0]),
+                        LlmMemoryEntryRow.group_id.in_(list(group_ids)),
                     )
                     .order_by(LlmMemoryEntryRow.updated_at.desc(), LlmMemoryEntryRow.id.desc())
                     .limit(max(50, top_k * 10))
@@ -487,6 +500,7 @@ async def retrieve_memory_hits(
         bot_id=int(bot_id),
         group_id=group_id,
         now=int(time.time()),
+        shared_group_ids=shared_memory_group_ids(group_id),
     )
     # rank 内会请求 embedding，同步执行会阻塞事件循环，移到线程
     scored = await asyncio.to_thread(
@@ -496,7 +510,7 @@ async def retrieve_memory_hits(
         embedding_model=embedding_model_name(c),
         suppress_auto_group_event_noise=suppress_auto_group_event_noise,
     )
-    scored = apply_memory_lifecycle_overlay(scored)
+    scored = apply_memory_lifecycle_overlay(scored, cfg=c)
     dirty = [item for item in scored if item.get("embedding_dirty") and item.get("id") and item.get("embedding")]
     if dirty:
         try:

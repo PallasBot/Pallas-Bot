@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 
 from pallas.core.foundation.fs_lock import atomic_write_text, interprocess_file_lock
 from pallas.core.foundation.logging import log_rate_limited
+from pallas.product.persona.prompt_guard import sanitize_prompt_literal
 
 PersonFactScope = Literal["group", "global"]
 PersonFactStatus = Literal["active", "frozen", "forgotten"]
@@ -189,12 +190,15 @@ def _save_person_fact(
 
         if not can_use_global_person_facts(user_id, platform="qq"):
             safe_scope = "group"
+    safe_content = sanitize_prompt_literal(content, max_len=240)
+    if not safe_content:
+        return None
     now = int(time.time())
     fact = PersonFact(
         bot_id=bot_id,
         group_id=0 if safe_scope == "global" else group_id,
         user_id=user_id,
-        content=content.strip(),
+        content=safe_content,
         source=source.strip() or "conversation",
         confidence=max(0.0, min(1.0, confidence)),
         scope=safe_scope,
@@ -238,7 +242,8 @@ def save_person_fact(
         confidence=confidence,
         scope=scope,
     )
-    assert fact is not None
+    if fact is None:
+        raise ValueError("content required")
     return fact
 
 
@@ -300,7 +305,7 @@ def replace_person_fact_by_source(
     旧 active 事实置 forgotten 再追加新条，供确定性管线（如表情包习惯）反复
     刷新同一条画像而不堆积。content 为空时不做任何改动。
     """
-    normalized = content.strip()
+    normalized = sanitize_prompt_literal(content, max_len=240)
     if not normalized:
         return None
     created = replace_person_facts_by_source_batch(
@@ -352,7 +357,7 @@ def replace_person_facts_by_scope_batch(
         created: list[PersonFact] = []
         changed = False
         for bot_id, group_id, user_id, source, content, confidence in replacements:
-            normalized = content.strip()
+            normalized = sanitize_prompt_literal(content, max_len=240)
             if not normalized:
                 continue
             bot_id, group_id, user_id = int(bot_id), int(group_id), int(user_id)
@@ -539,7 +544,7 @@ def preview_person_fact_correction(
     expected_user_id: int | None = None,
     expected_scope: PersonFactScope | None = None,
 ) -> dict[str, object] | None:
-    normalized = content.strip()
+    normalized = sanitize_prompt_literal(content, max_len=240)
     if not normalized:
         raise ValueError("content required")
     facts = _read_facts_unlocked(_store_path())
@@ -592,7 +597,7 @@ def correct_person_fact(
     expected_user_id: int | None = None,
     expected_scope: PersonFactScope | None = None,
 ) -> PersonFact | None:
-    normalized = content.strip()
+    normalized = sanitize_prompt_literal(content, max_len=240)
     if not normalized:
         raise ValueError("content required")
     path = _store_path()

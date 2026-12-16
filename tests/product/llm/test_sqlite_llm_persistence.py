@@ -291,3 +291,188 @@ async def test_sqlite_llm_memory_graph_persists_entities_edges_and_categories(
         assert await list_categories(bot_id=10, group_id=20) == []
     finally:
         await dispose_sqlite_storage()
+
+
+@pytest.mark.asyncio
+async def test_sqlite_memory_entry_preserves_full_sources_and_section_mapping(sqlite_llm_database, monkeypatch) -> None:
+    from pallas.product.llm.memory.inject import memory_source_section
+    from pallas.product.llm.memory.store import (
+        list_memory_entries,
+        retrieve_memory_hits,
+        save_memory_entry,
+    )
+
+    cfg = LlmConfig(
+        llm_session_enabled=True,
+        llm_memory_rag_enabled=True,
+        llm_vector_retrieve="keyword",
+        llm_memory_rag_min_score=0,
+    )
+    enable_llm_sqlite_for_test(monkeypatch, cfg)
+    await init_sqlite_storage(sqlite_llm_database)
+    try:
+        assert await save_memory_entry(10, 20, "群主说周五晚上开黑", source="teach", cfg=cfg)
+        assert await save_memory_entry(
+            10,
+            20,
+            "【鸣潮】声骸可镶嵌（关键词：声骸,镶嵌）",
+            source="auto_ip_knowledge",
+            cfg=cfg,
+        )
+        assert await save_memory_entry(
+            10,
+            20,
+            "群友约定周五晚上八点开黑",
+            source="auto_episode_summary",
+            cfg=cfg,
+        )
+
+        entries = await list_memory_entries(10, 20, limit=50)
+        sources = {item["source"] for item in entries}
+        assert {"teach", "auto_ip_knowledge", "auto_episode_summary"} <= sources
+        assert not {"auto_ip_knowledg", "auto_episode_sum", "episode_note"} & sources
+
+        hits = await retrieve_memory_hits(10, 20, "声骸", cfg=cfg)
+        assert any(item["source"] == "auto_ip_knowledge" for item in hits)
+        for source in sources:
+            assert memory_source_section(source) in {
+                "【用户明确教导】",
+                "【已确认群事件】",
+                "【相关 IP 知识】",
+                "【相关群内记忆】",
+            }
+    finally:
+        await dispose_sqlite_storage()
+
+
+@pytest.mark.asyncio
+async def test_sqlite_memory_graph_retrieval_conflict_and_shared_scope(
+    sqlite_llm_database,
+    monkeypatch,
+    tmp_path,
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from pallas.product.llm.memory.graph.service import retrieve_memory_graph_hits
+    from pallas.product.llm.memory.graph.store import list_edges, upsert_edge, upsert_entity
+    from pallas.product.llm.memory.inject import enrich_system_with_memory_context
+    from pallas.product.sharing_groups import clear_sharing_groups_cache, create_sharing_group
+
+    monkeypatch.setenv("PALLAS_SHARING_GROUPS_PATH", str(tmp_path / "sharing_groups.json"))
+    clear_sharing_groups_cache()
+    try:
+        cfg = LlmConfig(
+            llm_session_enabled=True,
+            llm_memory_rag_enabled=True,
+            llm_memory_rag_min_score=0,
+            llm_memory_graph_retrieve_enabled=True,
+        )
+        enable_llm_sqlite_for_test(monkeypatch, cfg)
+        await init_sqlite_storage(sqlite_llm_database)
+        try:
+            xiaoming = await upsert_entity(bot_id=10, group_id=20, name="小明", kind="person")
+            basketball = await upsert_entity(bot_id=10, group_id=20, name="篮球", kind="concept")
+            assert xiaoming is not None
+            assert basketball is not None
+            old_edge = await upsert_edge(
+                bot_id=10,
+                group_id=20,
+                fact="小明喜欢打篮球",
+                source_entity_id=xiaoming["entity_id"],
+                target_entity_id=basketball["entity_id"],
+                relation_type="hobby",
+            )
+            new_edge = await upsert_edge(
+                bot_id=10,
+                group_id=20,
+                fact="小明喜欢踢足球",
+                source_entity_id=xiaoming["entity_id"],
+                target_entity_id=basketball["entity_id"],
+                relation_type="hobby",
+                replace_conflicting=True,
+            )
+            assert old_edge is not None
+            assert new_edge is not None
+            active = await list_edges(bot_id=10, group_id=20, limit=20)
+            assert [edge["fact"] for edge in active] == ["小明喜欢踢足球"]
+            assert len(await list_edges(bot_id=10, group_id=20, include_invalid=True, limit=20)) == 2
+
+            hits = await retrieve_memory_graph_hits(bot_id=10, group_id=20, query_text="小明 足球", limit=3)
+            assert hits
+            assert hits[0]["source"] == "memory_graph"
+            assert "小明喜欢踢足球" in hits[0]["content"]
+            assert "小明喜欢打篮球" not in "\\n".join(hit["content"] for hit in hits)
+
+            create_sharing_group(name="小组", member_group_ids=[20, 21], capabilities={"memory": True})
+            xiaohong = await upsert_entity(bot_id=10, group_id=21, name="小红", kind="person")
+            cat = await upsert_entity(bot_id=10, group_id=21, name="猫", kind="concept")
+            assert xiaohong is not None
+            assert cat is not None
+            await upsert_edge(
+                bot_id=10,
+                group_id=21,
+                fact="小红喜欢画猫",
+                source_entity_id=xiaohong["entity_id"],
+                target_entity_id=cat["entity_id"],
+                relation_type="hobby",
+            )
+            shared_hits = await retrieve_memory_graph_hits(bot_id=10, group_id=20, query_text="小红 画猫", limit=3)
+            assert any("小红喜欢画猫" in hit["content"] for hit in shared_hits)
+
+            monkeypatch.setattr("pallas.product.llm.memory.inject.can_read_persistent_memory", lambda _cfg=None: True)
+            monkeypatch.setattr(
+                "pallas.product.llm.memory.inject.retrieve_memory_hits",
+                AsyncMock(return_value=[]),
+            )
+            monkeypatch.setattr(
+                "pallas.product.llm.memory.inject.list_group_ambient_messages",
+                AsyncMock(return_value=[]),
+            )
+            result = await enrich_system_with_memory_context(
+                "",
+                bot_id=10,
+                group_id=20,
+                query_text="小明踢足球",
+                cfg=cfg,
+            )
+            assert "【相关记忆图谱】" in result.system_prompt
+            assert "小明喜欢踢足球" in result.system_prompt
+            assert "memory_graph" in result.trace["sources"]
+        finally:
+            await dispose_sqlite_storage()
+    finally:
+        clear_sharing_groups_cache()
+
+
+@pytest.mark.asyncio
+async def test_sqlite_memory_retrieve_merges_sharing_group_entries(
+    sqlite_llm_database,
+    monkeypatch,
+    tmp_path,
+) -> None:
+    from pallas.product.llm.memory.store import retrieve_memory_hits, save_memory_entry
+    from pallas.product.sharing_groups import clear_sharing_groups_cache, create_sharing_group
+
+    monkeypatch.setenv("PALLAS_SHARING_GROUPS_PATH", str(tmp_path / "sharing_groups.json"))
+    clear_sharing_groups_cache()
+    try:
+        cfg = LlmConfig(
+            llm_session_enabled=True,
+            llm_memory_rag_enabled=True,
+            llm_vector_retrieve="keyword",
+            llm_memory_rag_min_score=0,
+        )
+        enable_llm_sqlite_for_test(monkeypatch, cfg)
+        await init_sqlite_storage(sqlite_llm_database)
+        try:
+            assert await save_memory_entry(10, 21, "群友约好周六一起打球", source="teach", cfg=cfg)
+            assert await retrieve_memory_hits(10, 20, "周六一起打球", cfg=cfg) == []
+
+            create_sharing_group(name="小组", member_group_ids=[20, 21], capabilities={"memory": True})
+            hits = await retrieve_memory_hits(10, 20, "周六一起打球", cfg=cfg)
+            assert [item["content"] for item in hits] == ["群友约好周六一起打球"]
+            assert int(hits[0]["group_id"]) == 21
+        finally:
+            await dispose_sqlite_storage()
+    finally:
+        clear_sharing_groups_cache()
