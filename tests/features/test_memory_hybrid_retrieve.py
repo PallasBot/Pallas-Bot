@@ -75,7 +75,7 @@ def test_rank_memory_candidates_uses_cached_embedding(monkeypatch) -> None:
         fake_vectors,
     )
     monkeypatch.setattr(
-        "pallas.product.llm.knowledge.embedding_client.embedding_model_name",
+        "pallas.product.llm.knowledge.embedding_client.resolved_embedding_model_name",
         lambda _cfg=None: "stub",
     )
     rows = rank_memory_candidates(
@@ -182,6 +182,32 @@ def test_rank_memory_candidates_parses_stringified_embedding_json(monkeypatch) -
     # query only；命中缓存的条目不再送入
     assert calls == [["摸鱼"]]
     assert not ranked[0].get("embedding_dirty")
+
+
+def test_rank_memory_candidates_caps_uncached_embeddings(monkeypatch) -> None:
+    calls: list[list[str]] = []
+
+    def fake_vectors(texts, **_kwargs):
+        calls.append(list(texts))
+        return [[0.5, 0.5] for _ in texts]
+
+    monkeypatch.setattr(
+        "pallas.product.llm.knowledge.embedding_client.fetch_embeddings_sync",
+        fake_vectors,
+    )
+    candidates = [
+        {"id": index, "keywords": "共同关键词", "content": f"第{index}条记忆", "updated_at": index}
+        for index in range(30)
+    ]
+    ranked = rank_memory_candidates(
+        "共同关键词",
+        candidates,
+        mode="hybrid",
+        embedding_model="test-model",
+        max_uncached_embeddings=4,
+    )
+    assert len(calls[0]) == 5
+    assert len([item for item in ranked if item.get("embedding_dirty")]) == 4
 
 
 def test_default_vector_retrieve_is_hybrid(monkeypatch) -> None:

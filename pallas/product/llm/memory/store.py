@@ -268,8 +268,8 @@ async def save_memory_entry(
     if vector_retrieve_mode(c) != "keyword":
         from pallas.product.llm.knowledge.embedding_client import (
             EMBEDDING_QUERY_TIMEOUT_SEC,
-            embedding_model_name,
             fetch_embeddings_sync,
+            resolved_embedding_model_name,
         )
         from pallas.product.llm.memory.retrieve import dump_embedding_json, memory_embedding_text
 
@@ -283,7 +283,7 @@ async def save_memory_entry(
         )
         if vectors and len(vectors) == 1:
             embedding_json = dump_embedding_json(vectors[0])
-            embedding_model = embedding_model_name(c)
+            embedding_model = resolved_embedding_model_name(c)
     async with get_session() as session:
         safe_source = sanitize_prompt_literal(normalized_source, max_len=64) or "teach"
         existing = await find_reusable_memory_entry(
@@ -452,6 +452,8 @@ async def retrieve_memory_hits(
 
     group_ids = readable_memory_group_ids(group_id)
     top_k = max(1, min(int(c.llm_memory_rag_top_k), 8))
+    max_per_group = max(1, int(getattr(c, "llm_memory_max_per_group", 200) or 200))
+    candidate_limit = max(50, min(2000, max_per_group * max(1, len(group_ids))))
     async with get_session(read_only=True) as session:
         rows = (
             (
@@ -462,13 +464,13 @@ async def retrieve_memory_hits(
                         LlmMemoryEntryRow.group_id.in_(list(group_ids)),
                     )
                     .order_by(LlmMemoryEntryRow.updated_at.desc(), LlmMemoryEntryRow.id.desc())
-                    .limit(max(50, top_k * 10))
+                    .limit(candidate_limit)
                 )
             )
             .scalars()
             .all()
         )
-    from pallas.product.llm.knowledge.embedding_client import embedding_model_name
+    from pallas.product.llm.knowledge.embedding_client import resolved_embedding_model_name
     from pallas.product.llm.memory.retrieve import (
         dump_embedding_json,
         effective_memory_rag_min_score,
@@ -507,7 +509,7 @@ async def retrieve_memory_hits(
         rank_memory_candidates,
         query_text,
         candidates,
-        embedding_model=embedding_model_name(c),
+        embedding_model=resolved_embedding_model_name(c),
         suppress_auto_group_event_noise=suppress_auto_group_event_noise,
     )
     scored = apply_memory_lifecycle_overlay(scored, cfg=c)
@@ -520,7 +522,7 @@ async def retrieve_memory_hits(
                     if row is None:
                         continue
                     row.embedding_json = dump_embedding_json(list(item["embedding"]))
-                    row.embedding_model = str(item.get("embedding_model") or embedding_model_name(c))
+                    row.embedding_model = str(item.get("embedding_model") or resolved_embedding_model_name(c))
                 await session.commit()
         except Exception as exc:
             logger.warning("Memory embedding cache persistence failed: [{}]", exc)

@@ -82,3 +82,32 @@ def test_embedding_status_probe(monkeypatch) -> None:
     assert response.json()["data"]["probe_ok"] is True
     assert calls
     assert calls[0].get("probe") is True
+
+
+def test_embedding_backfill_route(monkeypatch) -> None:
+    calls: list[dict] = []
+
+    async def fake_backfill(**kwargs):
+        calls.append(dict(kwargs))
+        return {
+            "available": True,
+            "model": "BAAI/bge-small-zh-v1.5",
+            "updated": 64,
+            "scanned": 64,
+            "remaining": 12,
+        }
+
+    monkeypatch.setattr(
+        "pallas.product.llm.memory.embedding_backfill.backfill_memory_embeddings",
+        fake_backfill,
+    )
+    client = _build_client(monkeypatch)
+    response = client.post(
+        "/pallas/api/common-config/llm/embedding-status/backfill",
+        json={"bot_id": 10, "group_id": 20, "limit": 64, "batch_size": 16},
+    )
+    assert response.status_code == 200, response.text
+    data = response.json()["data"]
+    assert data["updated"] == 64
+    assert data["remaining"] == 12
+    assert calls == [{"bot_id": 10, "group_id": 20, "limit": 64, "batch_size": 16}]

@@ -451,7 +451,6 @@ def test_llm_section_does_not_map_fields_outside_webui_model() -> None:
         "llm_api_key",
         "llm_model",
         "llm_knowledge_file_ingest_enabled",
-        "llm_memory_auto_person_facts_enabled",
     ):
         assert stale not in section.field_to_env
         assert stale not in section.skip_fields

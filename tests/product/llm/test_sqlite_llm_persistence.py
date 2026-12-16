@@ -617,3 +617,81 @@ async def test_sqlite_graph_episode_detach_keeps_multi_source_edges_active(
         assert await list_edges(bot_id=10, group_id=20) == []
     finally:
         await dispose_sqlite_storage()
+
+
+@pytest.mark.asyncio
+async def test_sqlite_memory_retrieval_covers_entries_beyond_latest_50(
+    sqlite_llm_database,
+    monkeypatch,
+) -> None:
+    from pallas.product.llm.memory.store import retrieve_memory_hits, save_memory_entry
+
+    cfg = LlmConfig(
+        llm_memory_rag_enabled=True,
+        llm_vector_retrieve="keyword",
+        llm_memory_rag_top_k=3,
+        llm_memory_rag_min_score=0,
+        llm_memory_max_per_group=200,
+    )
+    enable_llm_sqlite_for_test(monkeypatch, cfg)
+    await init_sqlite_storage(sqlite_llm_database)
+    try:
+        assert await save_memory_entry(10, 20, "很久以前约定周末去爬山", source="teach", cfg=cfg)
+        for index in range(55):
+            assert await save_memory_entry(10, 20, f"普通群聊记录{index}", source="auto_episode", cfg=cfg)
+        hits = await retrieve_memory_hits(10, 20, "周末去爬山", cfg=cfg)
+        assert any("爬山" in item["content"] for item in hits)
+    finally:
+        await dispose_sqlite_storage()
+
+
+@pytest.mark.asyncio
+async def test_sqlite_memory_embedding_backfill_writes_resolved_model(
+    sqlite_llm_database,
+    monkeypatch,
+) -> None:
+    from sqlalchemy import select
+
+    from pallas.core.foundation.db.repository_pg import LlmMemoryEntryRow
+    from pallas.product.llm.memory import embedding_backfill
+    from pallas.product.llm.memory.store import save_memory_entry
+    from pallas.product.llm.sql_session import get_llm_sql_session
+
+    cfg = LlmConfig(
+        llm_memory_rag_enabled=True,
+        llm_vector_retrieve="keyword",
+        llm_memory_rag_min_score=0,
+        llm_memory_max_per_group=50,
+    )
+    enable_llm_sqlite_for_test(monkeypatch, cfg)
+    await init_sqlite_storage(sqlite_llm_database)
+    try:
+        assert await save_memory_entry(10, 20, "群友约好周五开黑", source="teach", cfg=cfg)
+        assert await save_memory_entry(10, 20, "周末一起去吃火锅", source="teach", cfg=cfg)
+        monkeypatch.setattr(embedding_backfill, "vector_retrieve_mode", lambda *_a, **_k: "hybrid")
+        monkeypatch.setattr(
+            embedding_backfill,
+            "resolved_embedding_model_name",
+            lambda *_a, **_k: "BAAI/bge-small-zh-v1.5",
+        )
+        monkeypatch.setattr(
+            embedding_backfill,
+            "fetch_embeddings_sync",
+            lambda texts, **_kwargs: [[0.25, 0.75] for _ in texts],
+        )
+        result = await embedding_backfill.backfill_memory_embeddings(cfg=cfg)
+        assert result["available"] is True
+        assert result["model"] == "BAAI/bge-small-zh-v1.5"
+        assert result["updated"] == 2
+        assert result["remaining"] == 0
+        async with get_llm_sql_session(read_only=True) as session:
+            rows = (
+                (await session.execute(select(LlmMemoryEntryRow).where(LlmMemoryEntryRow.bot_id == 10))).scalars().all()
+            )
+            assert {row.embedding_model for row in rows} == {"BAAI/bge-small-zh-v1.5"}
+            assert all(row.embedding_json for row in rows)
+        again = await embedding_backfill.backfill_memory_embeddings(cfg=cfg)
+        assert again["updated"] == 0
+        assert again["remaining"] == 0
+    finally:
+        await dispose_sqlite_storage()

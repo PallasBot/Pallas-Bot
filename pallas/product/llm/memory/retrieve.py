@@ -201,6 +201,9 @@ def dump_embedding_json(vector: list[float]) -> str:
     return json.dumps([float(x) for x in vector], separators=(",", ":"))
 
 
+_MAX_UNCACHED_EMBED_PER_QUERY = 16
+
+
 def rank_memory_candidates(
     query_text: str,
     candidates: list[dict[str, Any]],
@@ -208,6 +211,7 @@ def rank_memory_candidates(
     mode: VectorRetrieveMode | None = None,
     embedding_model: str | None = None,
     suppress_auto_group_event_noise: bool = False,
+    max_uncached_embeddings: int = _MAX_UNCACHED_EMBED_PER_QUERY,
 ) -> list[dict[str, Any]]:
     """为记忆候选打分并降序排序；优先用行内 embedding 缓存，缺失时批量请求。"""
     query = (query_text or "").strip()
@@ -246,12 +250,12 @@ def rank_memory_candidates(
 
     from pallas.product.llm.knowledge.embedding_client import (
         EMBEDDING_QUERY_TIMEOUT_SEC,
-        embedding_model_name,
         fetch_embeddings_sync,
+        resolved_embedding_model_name,
     )
     from pallas.product.llm.knowledge.embedding_score import embedding_relevance_score
 
-    expected_model = (embedding_model or embedding_model_name()).strip() or "stub"
+    expected_model = (embedding_model or resolved_embedding_model_name()).strip() or "stub"
     cached_vecs: dict[int, list[float]] = {}
     embed_inputs = [query]
     auto_event_query_pos = 0
@@ -260,7 +264,7 @@ def rank_memory_candidates(
     elif auto_event_embedding_texts and auto_event_query != query:
         auto_event_query_pos = len(embed_inputs)
         embed_inputs.append(auto_event_query)
-    pending: list[tuple[int, int, bool]] = []
+    missing_embeds: list[tuple[int, str, bool]] = []
     for idx, item in enumerate(scored):
         raw_text = memory_embedding_text(
             keywords=str(item.get("keywords") or ""),
@@ -272,13 +276,27 @@ def rank_memory_candidates(
             continue
         cached = None
         model_ok = str(item.get("embedding_model") or "").strip() == expected_model
-        if model_ok and (not is_auto_event or text == raw_text):
+        can_cache = not is_auto_event or text == raw_text
+        if model_ok and can_cache:
             cached = parse_cached_embedding(item.get("embedding") or item.get("embedding_json"))
         if cached is not None:
             cached_vecs[idx] = cached
             continue
+        missing_embeds.append((idx, text, can_cache))
+    cap = max(0, int(max_uncached_embeddings))
+    if cap and missing_embeds:
+        missing_embeds.sort(
+            key=lambda entry: (
+                -int(scored[entry[0]].get("score") or 0),
+                -int(scored[entry[0]].get("updated_at") or 0),
+                entry[0],
+            )
+        )
+        missing_embeds = missing_embeds[:cap]
+    pending: list[tuple[int, int, bool]] = []
+    for idx, text, can_cache in missing_embeds:
         embed_inputs.append(text)
-        pending.append((idx, len(embed_inputs) - 1, not is_auto_event or text == raw_text))
+        pending.append((idx, len(embed_inputs) - 1, can_cache))
 
     vectors = fetch_embeddings_sync(embed_inputs, timeout_sec=EMBEDDING_QUERY_TIMEOUT_SEC, fallback_stub=False)
     if vectors is None or len(vectors) != len(embed_inputs):

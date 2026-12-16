@@ -1109,6 +1109,34 @@ class LlmWebuiConfig(BaseModel):
             "过密提炼会产生重复知识",
         ),
     )
+    llm_memory_auto_person_facts_enabled: bool = Field(
+        default=True,
+        description=field_help(
+            "要不要自动总结群友的长期个人偏好",
+            "开=按用户近期消息归纳稳定偏好并写入人物资料（推荐）；关=不自动总结",
+            "同一用户有冷却与每日总预算；只记录明显且可复用的偏好",
+        ),
+    )
+    llm_memory_auto_person_facts_cooldown_sec: int = Field(
+        default=43200,
+        ge=0,
+        le=86400,
+        description=field_help(
+            "同一用户两次自动总结偏好至少隔多少秒",
+            "默认 43200（12 小时）。想更及时调低；0=不冷却",
+            "过密会重复调用模型并产生相似资料",
+        ),
+    )
+    llm_memory_auto_person_facts_daily_budget: int = Field(
+        default=200,
+        ge=0,
+        le=100000,
+        description=field_help(
+            "每天最多自动总结几次群友偏好",
+            "默认 200。想控制费用调低；0=不限制",
+            "须开启「自动总结群友个人偏好」",
+        ),
+    )
     llm_memory_graph_extract_enabled: bool = Field(
         default=True,
         description=field_help(
@@ -1402,6 +1430,9 @@ def get_llm_webui_config() -> LlmWebuiConfig:
         llm_memory_auto_ip_enabled=cfg.llm_memory_auto_ip_enabled,
         llm_memory_auto_ip_daily_budget=cfg.llm_memory_auto_ip_daily_budget,
         llm_memory_auto_ip_cooldown_sec=cfg.llm_memory_auto_ip_cooldown_sec,
+        llm_memory_auto_person_facts_enabled=cfg.llm_memory_auto_person_facts_enabled,
+        llm_memory_auto_person_facts_cooldown_sec=cfg.llm_memory_auto_person_facts_cooldown_sec,
+        llm_memory_auto_person_facts_daily_budget=cfg.llm_memory_auto_person_facts_daily_budget,
         llm_memory_graph_extract_enabled=cfg.llm_memory_graph_extract_enabled,
         llm_memory_graph_extract_on_write=cfg.llm_memory_graph_extract_on_write,
         llm_memory_graph_extract_daily_budget=cfg.llm_memory_graph_extract_daily_budget,

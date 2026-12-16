@@ -98,7 +98,7 @@ def test_vector_recall_does_not_use_a_pure_template_cached_embedding(monkeypatch
     from pallas.product.llm.knowledge import embedding_client
 
     calls = []
-    monkeypatch.setattr(embedding_client, "embedding_model_name", lambda *_args: "test-model")
+    monkeypatch.setattr(embedding_client, "resolved_embedding_model_name", lambda *_args: "test-model")
     monkeypatch.setattr(
         embedding_client,
         "fetch_embeddings_sync",
@@ -127,7 +127,7 @@ def test_vector_recall_uses_cleaned_event_text_in_one_embedding_request(monkeypa
         calls.append(texts)
         return [[1.0, 0.0] for _ in texts]
 
-    monkeypatch.setattr(embedding_client, "embedding_model_name", lambda *_args: "test-model")
+    monkeypatch.setattr(embedding_client, "resolved_embedding_model_name", lambda *_args: "test-model")
     monkeypatch.setattr(embedding_client, "fetch_embeddings_sync", fetch_embeddings)
     body = "周五群赛结束后约好周末继续开黑"
     query = f"{body}\n{_MEDIA_TEMPLATE}"

@@ -149,8 +149,8 @@ async def save_memory_entry_mongo(
     if vector_retrieve_mode(c) != "keyword":
         from pallas.product.llm.knowledge.embedding_client import (
             EMBEDDING_QUERY_TIMEOUT_SEC,
-            embedding_model_name,
             fetch_embeddings_sync,
+            resolved_embedding_model_name,
         )
         from pallas.product.llm.memory.retrieve import dump_embedding_json, memory_embedding_text
 
@@ -164,7 +164,7 @@ async def save_memory_entry_mongo(
         )
         if vectors and len(vectors) == 1:
             embedding_json = dump_embedding_json(vectors[0])
-            embedding_model = embedding_model_name(c)
+            embedding_model = resolved_embedding_model_name(c)
 
     safe_source = sanitize_prompt_literal(normalized_source, max_len=64) or "teach"
     existing = await find_reusable_memory_entry_mongo(
@@ -234,6 +234,8 @@ async def retrieve_memory_hits_mongo(
 
     group_ids = readable_memory_group_ids(group_id)
     top_k = max(1, min(int(c.llm_memory_rag_top_k), 8))
+    max_per_group = max(1, int(getattr(c, "llm_memory_max_per_group", 200) or 200))
+    candidate_limit = max(50, min(2000, max_per_group * max(1, len(group_ids))))
     rows = (
         await LlmMemoryEntry
         .find({
@@ -241,10 +243,10 @@ async def retrieve_memory_hits_mongo(
             "group_id": {"$in": list(group_ids)},
         })
         .sort([("updated_at", SortDirection.DESCENDING), ("entry_id", SortDirection.DESCENDING)])
-        .limit(max(50, top_k * 10))
+        .limit(candidate_limit)
         .to_list()
     )
-    from pallas.product.llm.knowledge.embedding_client import embedding_model_name
+    from pallas.product.llm.knowledge.embedding_client import resolved_embedding_model_name
     from pallas.product.llm.memory.retrieve import (
         dump_embedding_json,
         effective_memory_rag_min_score,
@@ -283,7 +285,7 @@ async def retrieve_memory_hits_mongo(
         rank_memory_candidates,
         query_text,
         candidates,
-        embedding_model=embedding_model_name(c),
+        embedding_model=resolved_embedding_model_name(c),
         suppress_auto_group_event_noise=suppress_auto_group_event_noise,
     )
     from pallas.product.llm.memory.store import apply_memory_lifecycle_overlay
@@ -297,7 +299,7 @@ async def retrieve_memory_hits_mongo(
                 if row is None:
                     continue
                 row.embedding_json = dump_embedding_json(list(item["embedding"]))
-                row.embedding_model = str(item.get("embedding_model") or embedding_model_name(c))
+                row.embedding_model = str(item.get("embedding_model") or resolved_embedding_model_name(c))
                 await row.save()
         except Exception as exc:
             logger.warning("Memory embedding cache persistence failed: [{}]", exc)
