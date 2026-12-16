@@ -101,20 +101,35 @@ def test_fetch_extracts_html_and_marks_untrusted(monkeypatch) -> None:
     assert "Hello world" in out["result"]["text"]
     assert "x()" not in out["result"]["text"]
     assert out["result"]["untrusted"] is True
-    assert str(seen[0].url) == "https://example.test/doc"
+    assert str(seen[0].url) == "https://93.184.216.34/doc"
+    assert seen[0].headers["host"] == "example.test"
+    assert seen[0].extensions.get("sni_hostname") == "example.test"
 
 
 def test_fetch_follows_public_redirect(monkeypatch) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
-        if str(request.url) == "https://example.test/start":
+        if request.url.path == "/start":
             return httpx.Response(302, headers={"location": "https://example.test/final"})
         return httpx.Response(200, headers={"content-type": "text/plain"}, content=b"final text")
 
-    _mock_async_client(monkeypatch, handler)
+    seen = _mock_async_client(monkeypatch, handler)
     out = asyncio.run(web.handle_web_fetch({"url": "https://example.test/start"}))
     assert out["ok"] is True
     assert out["result"]["url"] == "https://example.test/final"
     assert out["result"]["text"] == "final text"
+    assert [request.headers["host"] for request in seen] == ["example.test", "example.test"]
+
+
+def test_fetch_pins_verified_ip_instead_of_reresolving(monkeypatch) -> None:
+    seen = _mock_async_client(
+        monkeypatch,
+        lambda req: httpx.Response(200, headers={"content-type": "text/plain"}, content=b"ok"),
+    )
+    out = asyncio.run(web.handle_web_fetch({"url": "https://example.test/doc"}))
+    assert out["ok"] is True
+    assert seen[0].url.host == "93.184.216.34"
+    assert seen[0].headers["host"] == "example.test"
+    assert out["result"]["url"] == "https://example.test/doc"
 
 
 def test_fetch_blocks_redirect_to_private_address(monkeypatch) -> None:

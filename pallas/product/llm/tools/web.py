@@ -293,37 +293,60 @@ def _resolve_host_ips(hostname: str, port: int) -> list[ipaddress.IPv4Address | 
     return addresses
 
 
-async def validate_public_url(url: str) -> str | None:
+async def _resolve_public_url(
+    url: str,
+) -> tuple[ipaddress.IPv4Address | ipaddress.IPv6Address | None, str | None]:
     raw = str(url or "").strip()
     parsed = urlparse(raw)
     if parsed.scheme not in {"http", "https"} or not parsed.netloc or not parsed.hostname:
-        return "http_url_required"
+        return None, "http_url_required"
     if parsed.username or parsed.password:
-        return "url_credentials_not_allowed"
+        return None, "url_credentials_not_allowed"
     host = parsed.hostname.strip().lower().rstrip(".")
     if host == "localhost" or host.endswith((".localhost", ".local", ".internal")):
-        return "private_url_not_allowed"
+        return None, "private_url_not_allowed"
     try:
         port = parsed.port or (443 if parsed.scheme == "https" else 80)
     except ValueError:
-        return "invalid_url"
+        return None, "invalid_url"
     if port not in {80, 443}:
-        return "url_port_not_allowed"
+        return None, "url_port_not_allowed"
     try:
         direct_ip = ipaddress.ip_address(host.strip("[]"))
     except ValueError:
         direct_ip = None
     if direct_ip is not None:
-        return "private_url_not_allowed" if _blocked_ip(direct_ip) else None
+        return (None, "private_url_not_allowed") if _blocked_ip(direct_ip) else (direct_ip, None)
     try:
         addresses = await asyncio.to_thread(_resolve_host_ips, host, port)
     except Exception:
-        return "dns_resolution_failed"
+        return None, "dns_resolution_failed"
     if not addresses:
-        return "dns_resolution_failed"
+        return None, "dns_resolution_failed"
     if any(_blocked_ip(address) for address in addresses):
-        return "private_url_not_allowed"
-    return None
+        return None, "private_url_not_allowed"
+    return next((address for address in addresses if address.version == 4), addresses[0]), None
+
+
+async def validate_public_url(url: str) -> str | None:
+    _address, error = await _resolve_public_url(url)
+    return error
+
+
+def _pinned_request_target(
+    url: str,
+    address: ipaddress.IPv4Address | ipaddress.IPv6Address,
+) -> tuple[str, dict[str, str], dict[str, Any]]:
+    parsed = urlparse(url)
+    host = parsed.hostname or ""
+    default_port = 443 if parsed.scheme == "https" else 80
+    port = parsed.port or default_port
+    host_text = f"[{address.compressed}]" if address.version == 6 else str(address)
+    netloc = host_text if port == default_port else f"{host_text}:{port}"
+    pinned_url = parsed._replace(netloc=netloc).geturl()
+    headers = {"Host": parsed.netloc}
+    extensions: dict[str, Any] = {"sni_hostname": host} if parsed.scheme == "https" else {}
+    return pinned_url, headers, extensions
 
 
 class _TextExtractor(HTMLParser):
@@ -432,10 +455,16 @@ async def handle_web_fetch(arguments: dict[str, Any], context: ToolInvokeContext
             headers={"User-Agent": "PallasBot/4.4 (+web.fetch)"},
         ) as client:
             for _ in range(_MAX_REDIRECTS + 1):
-                url_error = await validate_public_url(current_url)
-                if url_error:
-                    return {"ok": False, "error": url_error}
-                async with client.stream("GET", current_url) as response:
+                address, url_error = await _resolve_public_url(current_url)
+                if url_error or address is None:
+                    return {"ok": False, "error": url_error or "dns_resolution_failed"}
+                request_url, request_headers, request_extensions = _pinned_request_target(current_url, address)
+                async with client.stream(
+                    "GET",
+                    request_url,
+                    headers=request_headers,
+                    extensions=request_extensions,
+                ) as response:
                     if response.status_code in {301, 302, 303, 307, 308}:
                         location = response.headers.get("location")
                         if not location:
@@ -459,7 +488,7 @@ async def handle_web_fetch(arguments: dict[str, Any], context: ToolInvokeContext
                             break
                         chunks.extend(chunk)
                     raw_text = bytes(chunks).decode(response.encoding or "utf-8", errors="replace")
-                    final_url = str(response.url)
+                    final_url = current_url
                     if content_type in {"text/html", "application/xhtml+xml"}:
                         title, text = extract_readable_text(raw_text)
                     else:
