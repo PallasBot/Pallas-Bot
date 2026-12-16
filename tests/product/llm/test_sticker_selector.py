@@ -179,6 +179,22 @@ def test_select_sticker_candidate_keeps_missing_label_lazy_path() -> None:
     assert selected.content_hash == first
 
 
+def test_select_sticker_candidate_handles_negative_matched_score() -> None:
+    from pallas.product.llm.sticker_selector import select_sticker_candidate
+
+    first = "a" * 64
+    ranked = rank_sticker_candidates(
+        "emotion:开心 usage:触发词",
+        [StickerCandidate("a", first)],
+        {first: label(first, emotions=("开心",), avoid=("触发词",))},
+        recent_hashes=(),
+    )
+    assert ranked[0].score < 0
+    selected = select_sticker_candidate("emotion:开心 usage:触发词", ranked)
+    assert selected is not None
+    assert selected.content_hash == first
+
+
 def test_select_sticker_candidate_uses_weighted_top_when_close() -> None:
     import random
 

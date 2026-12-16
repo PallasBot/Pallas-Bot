@@ -165,8 +165,11 @@ def select_sticker_candidate(
         else:
             # 标签尚未生成时维持懒标注链路，由调用方决定是否发起视觉标注。
             pass
+    if not candidates:
+        return None
     leader_score = max(candidate_score(item) for item in candidates)
-    top = [item for item in candidates if candidate_score(item) >= leader_score * 0.85][:3]
+    threshold = leader_score - abs(leader_score) * 0.15
+    top = [item for item in candidates if candidate_score(item) >= threshold][:3]
     if len(top) <= 1:
         return top[0]
     weights = [max(0.01, candidate_score(item)) for item in top]
