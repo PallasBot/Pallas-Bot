@@ -1,4 +1,4 @@
-"""社交型 Agent 平台控制台 API：人物、观察队列、任务、口癖、工具目录。"""
+"""社交型 Agent 平台控制台 API：人物、同意、任务与工具目录。"""
 
 from __future__ import annotations
 

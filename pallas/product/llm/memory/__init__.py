@@ -1,11 +1,5 @@
 from .auto_episode import maybe_auto_save_episode
 from .consent import ConsentRecord, can_use_global_person_facts, get_consent, set_consent
-from .group_profile import (
-    GroupProfileSnapshot,
-    compile_group_profile_prompt_lines,
-    get_group_profile,
-    upsert_group_profile_hints,
-)
 from .inject import (
     append_memory_context,
     append_relationship_context,
@@ -62,10 +56,6 @@ __all__ = [
     "can_use_global_person_facts",
     "get_consent",
     "set_consent",
-    "GroupProfileSnapshot",
-    "compile_group_profile_prompt_lines",
-    "get_group_profile",
-    "upsert_group_profile_hints",
     "PersonFact",
     "correct_person_fact",
     "forget_person_fact",
