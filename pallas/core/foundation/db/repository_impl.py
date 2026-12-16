@@ -640,13 +640,18 @@ class MongoStickerLabelRepository:
             })
         if query:
             pattern = {"$regex": re.escape(query), "$options": "i"}
-            filters.append({"$or": [
-                {"content_hash": pattern},
-                {"is_sticker": True, "$or": [
-                    {f"label_json.{field}": pattern}
-                    for field in ("caption", "emotions", "actions", "tones", "usage")
-                ]},
-            ]})
+            filters.append({
+                "$or": [
+                    {"content_hash": pattern},
+                    {
+                        "is_sticker": True,
+                        "$or": [
+                            {f"label_json.{field}": pattern}
+                            for field in ("caption", "emotions", "actions", "tones", "usage")
+                        ],
+                    },
+                ]
+            })
         rows = await (
             StickerLabel
             .get_pymongo_collection()

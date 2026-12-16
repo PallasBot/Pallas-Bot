@@ -56,7 +56,8 @@ def _catalog_item(label: StickerSemanticLabel) -> dict[str, object]:
         "avoid": list(label.avoid) if label.is_sticker else [],
         "confidence": label.confidence,
         "updated_at": label.labeled_at,
-        "needs_review": label.is_sticker and needs_relabel(
+        "needs_review": label.is_sticker
+        and needs_relabel(
             label,
             prompt_version=STICKER_LABEL_PROMPT_VERSION,
             min_confidence=STICKER_LABEL_MIN_CONFIDENCE,

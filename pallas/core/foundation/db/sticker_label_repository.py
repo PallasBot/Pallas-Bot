@@ -100,9 +100,7 @@ class StickerLabelRepository:
         async with self.session() as session:
             rows = (
                 await session.execute(
-                    stmt.order_by(row.labeled_at.desc(), row.content_hash)
-                    .offset(max(0, offset))
-                    .limit(max(1, limit))
+                    stmt.order_by(row.labeled_at.desc(), row.content_hash).offset(max(0, offset)).limit(max(1, limit))
                 )
             ).scalars()
             return [StickerSemanticLabel.model_validate(row.label_json) for row in rows]
