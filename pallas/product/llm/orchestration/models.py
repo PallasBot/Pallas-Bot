@@ -30,6 +30,12 @@ class TaskRecord(BaseModel):
     artifacts: list[Artifact] = Field(default_factory=list)
 
 
+class StepCheckpoint(BaseModel):
+    step: int
+    status: str = "pending"
+    tools: list[str] = Field(default_factory=list)
+
+
 class SubAgentRun(BaseModel):
     run_id: str
     task_id: str
@@ -38,4 +44,5 @@ class SubAgentRun(BaseModel):
     budget: int = 3
     deadline: int | None = None
     planned_steps: list[str] = Field(default_factory=list)
+    checkpoints: list[StepCheckpoint] = Field(default_factory=list)
     artifacts: list[Artifact] = Field(default_factory=list)

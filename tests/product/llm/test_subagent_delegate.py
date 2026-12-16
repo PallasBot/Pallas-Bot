@@ -54,6 +54,81 @@ def test_delegate_timeout(delegate, monkeypatch, mixed):
         assert result["error"] == "tool_timeout"
 
 
+@pytest.mark.parametrize("fallback", [False, True])
+def test_planned_delegate_preserves_progress(delegate, monkeypatch, fallback):
+    from pallas.product.llm.tools.delegate import handle_delegate
+
+    seen = []
+    tools = []
+
+    async def execute(name, args, **kwargs):
+        tools.append(name)
+        if len(tools) == 2:
+            return {"ok": False, "error": "tool_timeout"}
+        return {"ok": True, "result": {"text": "有效依据"}}
+
+    async def complete(messages, **kwargs):
+        seen.append(messages[-1]["content"])
+        if len(seen) == 1:
+            assert "核对时间" in seen[-1]
+            return call("time__now")
+        if len(seen) == 2:
+            assert "查公告" in seen[-1] and "有效依据" in str(messages)
+            response = call("web__search")
+            response["tool_calls"][0]["function"]["arguments"] = '{"query":"公告"}'
+            return response
+        if len(seen) == 3:
+            assert "超时" in seen[-1]
+            response = call("web__search")
+            query = "替代来源" if fallback else "公告"
+            response["tool_calls"][0]["function"]["arguments"] = '{"query":"' + query + '"}'
+            return response
+        assert kwargs["tools"] is None
+        return {"content": "综合结论"}
+
+    monkeypatch.setattr(provider_client, "complete_chat_message", complete)
+    monkeypatch.setattr(registry, "execute_tool_async", execute)
+    args = {"goal": "核对最新公告", "steps": ["核对时间", "查公告"]}
+    result = asyncio.run(handle_delegate(args, ToolInvokeContext(1, 2, 3)))
+    assert result["ok"], result
+    assert tools == ["time.now", "web.search"] + (["web.search"] if fallback else [])
+    job = result["result"]
+    assert [step["status"] for step in job["checkpoints"]] == ["completed", "completed" if fallback else "timeout"]
+    assert "有效依据" not in str(job["checkpoints"])
+    assert ("部分结果" in job["artifacts"][0]["content"]) == (not fallback)
+    assert len(seen) == 4
+
+
+@pytest.mark.parametrize("steps", [[], ["a"], ["a", " "], ["a", 1], ["a", "b", "c", "d"]])
+def test_invalid_plan_rejected(steps):
+    from pallas.product.llm.tools.delegate import handle_delegate
+
+    result = asyncio.run(handle_delegate({"goal": "查公告", "steps": steps}, ToolInvokeContext(1, 2, 3)))
+    assert result["error"] == "invalid_steps"
+
+
+def test_three_step_timeouts_do_not_manufacture_results(delegate, monkeypatch):
+    from pallas.product.llm.tools.delegate import handle_delegate
+
+    prompts = []
+
+    async def complete(messages, **kwargs):
+        prompts.append(messages[-1]["content"])
+        return call("time__now")
+
+    async def timeout(*args, **kwargs):
+        return {"ok": False, "error": "tool_timeout"}
+
+    monkeypatch.setattr(provider_client, "complete_chat_message", complete)
+    monkeypatch.setattr(registry, "execute_tool_async", timeout)
+    args = {"goal": "查时间", "steps": ["核对甲", "核对乙", "核对丙"]}
+    result = asyncio.run(handle_delegate(args, ToolInvokeContext(1, 2, 3)))
+    assert result["error"] == "tool_timeout"
+    assert len(prompts) == 3
+    assert not result["result"]["artifacts"]
+    assert all(item["status"] == "timeout" for item in result["result"]["checkpoints"])
+
+
 def test_delegate_model_tool_model(delegate, monkeypatch):
     ctx = ToolInvokeContext(1, None, 2, approved_tools=frozenset({"task.create"}), turn_budget=LlmTurnBudget())
     seen = []
