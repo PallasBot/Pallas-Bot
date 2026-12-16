@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import threading
 import time
 import uuid
 from pathlib import Path  # noqa: TC003
@@ -124,25 +125,63 @@ def _warn_tolerant_read() -> None:
     )
 
 
-def _read_facts() -> list[PersonFact]:
-    # Writers replace atomically, so readers can parse one complete snapshot without queuing behind them.
+_facts_cache_lock = threading.Lock()
+_facts_cache_signature: tuple[str, int, int, int] | None = None
+_facts_cache: tuple[PersonFact, ...] = ()
+
+
+def _facts_file_signature(path: Path) -> tuple[str, int, int, int] | None:
     try:
-        items = _read_fact_items_unlocked(_store_path())
+        stat = path.stat()
+    except OSError:
+        return None
+    return (str(path), int(stat.st_mtime_ns), int(stat.st_size), int(stat.st_ino))
+
+
+def clear_person_facts_cache_for_tests() -> None:
+    global _facts_cache_signature, _facts_cache
+    with _facts_cache_lock:
+        _facts_cache_signature = None
+        _facts_cache = ()
+
+
+def _read_facts() -> list[PersonFact]:
+    # Writers replace atomically, so readers cache one complete snapshot by file metadata.
+    global _facts_cache_signature, _facts_cache
+    try:
+        path = _store_path()
+        signature = _facts_file_signature(path)
+    except OSError:
+        _warn_tolerant_read()
+        return []
+    if signature is None:
+        with _facts_cache_lock:
+            _facts_cache_signature = None
+            _facts_cache = ()
+        if os.path.lexists(path):
+            _warn_tolerant_read()
+        return []
+    with _facts_cache_lock:
+        if _facts_cache_signature == signature:
+            return list(_facts_cache)
+    try:
+        items = _read_fact_items_unlocked(path)
     except (PersonFactsStoreError, OSError):
         _warn_tolerant_read()
         return []
-    if items is None:
-        return []
     facts: list[PersonFact] = []
     invalid_records = False
-    for item in items:
+    for item in items or []:
         try:
             facts.append(PersonFact.model_validate(item))
         except Exception:
             invalid_records = True
     if invalid_records:
         _warn_tolerant_read()
-    return facts
+    with _facts_cache_lock:
+        _facts_cache_signature = signature
+        _facts_cache = tuple(facts)
+    return list(facts)
 
 
 def _write_facts_unlocked(

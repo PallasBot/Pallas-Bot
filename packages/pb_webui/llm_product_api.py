@@ -15,10 +15,11 @@ from pallas.product.llm.ops_api import (
     build_conversation_kernel_status,
     clear_feedback_entry_correction,
     clear_rage_state,
+    correct_memory_entry,
     delete_feedback_entry,
-    delete_memory_entry,
     delete_relationship_note,
     find_feedback_entry,
+    forget_memory_entry,
     group_feedback_bias_snapshot,
     list_active_knowledge_sources,
     list_group_feedback_entries,
@@ -720,13 +721,37 @@ def register_llm_product_router(
         bot_id = int(body.get("bot_id") or 0)
         if entry_id <= 0 or bot_id <= 0:
             raise HTTPException(status_code=400, detail="id and bot_id required")
+        dry_run = bool(body.get("dry_run") or body.get("preview_only"))
         try:
-            ok = await delete_memory_entry(entry_id, bot_id=bot_id)
+            data = await forget_memory_entry(entry_id, bot_id=bot_id, dry_run=dry_run)
         except Exception as e:  # noqa: BLE001
             raise HTTPException(status_code=500, detail=str(e)) from e
-        if not ok:
+        if data is None:
             raise HTTPException(status_code=404, detail="未找到该记忆条目")
-        return JSONResponse({"ok": True, "data": {"id": entry_id}})
+        return JSONResponse({"ok": True, "data": data})
+
+    @router.post(f"{x}/llm/conversation-kernel/memory/correct", include_in_schema=True)
+    async def _llm_conversation_kernel_memory_correct(
+        body: dict[str, Any],
+        token: str | None = Query(default=None),
+        x_pallas_token: str | None = Header(default=None, alias="X-Pallas-Token"),
+    ) -> JSONResponse:
+        check_pallas_write_token(plugin_config, x_pallas_token=x_pallas_token, token=token)
+        entry_id = int(body.get("id") or 0)
+        bot_id = int(body.get("bot_id") or 0)
+        content = str(body.get("content") or "").strip()
+        if entry_id <= 0 or bot_id <= 0 or not content:
+            raise HTTPException(status_code=400, detail="id, bot_id and content required")
+        dry_run = bool(body.get("dry_run") or body.get("preview_only"))
+        try:
+            data = await correct_memory_entry(entry_id, content, bot_id=bot_id, dry_run=dry_run)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        except Exception as e:  # noqa: BLE001
+            raise HTTPException(status_code=500, detail=str(e)) from e
+        if data is None:
+            raise HTTPException(status_code=404, detail="未找到该记忆条目")
+        return JSONResponse({"ok": True, "data": data})
 
     @router.get(f"{x}/llm/conversation-kernel/relationship-notes", include_in_schema=True)
     async def _llm_conversation_kernel_relationship_notes_get(

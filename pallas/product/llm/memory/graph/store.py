@@ -68,6 +68,15 @@ def _episode_ids_from_json(raw: str | None) -> list[str]:
     return [str(x).strip() for x in data if str(x).strip()][:32]
 
 
+def _merge_episode_ids(existing: list[str], incoming: list[str] | None) -> list[str]:
+    merged = [str(item).strip() for item in existing if str(item).strip()]
+    for item in incoming or []:
+        text = str(item).strip()
+        if text and text not in merged:
+            merged.append(text)
+    return merged[:32]
+
+
 def _entity_dict_from_row(row: LlmMemoryEntityRow) -> dict[str, Any]:
     return {
         "id": str(int(row.id)),
@@ -534,7 +543,9 @@ async def upsert_edge(
         existing.relation_type = safe_rel
         existing.source = safe_source
         if episode_ids is not None:
-            existing.episode_ids_json = _episode_ids_to_json(episode_ids)
+            existing.episode_ids_json = _episode_ids_to_json(
+                _merge_episode_ids(_episode_ids_from_json(existing.episode_ids_json), episode_ids)
+            )
         existing.updated_at = now
         await session.flush()
         await session.commit()
@@ -626,6 +637,81 @@ async def restore_edge(edge_id: int, *, bot_id: int | None = None) -> bool:
         await session.flush()
         await session.commit()
         return True
+
+
+async def episode_linked_edges(
+    *,
+    bot_id: int,
+    group_id: int | None,
+    episode_id: str,
+    apply: bool = False,
+) -> dict[str, Any]:
+    """预览或执行解除某条 episode 与图谱边的关联：仅引用该 episode 的边会失效。"""
+    empty = {"matched": 0, "detached": 0, "invalidated": 0, "edges": []}
+    ep = str(episode_id or "").strip()
+    if not is_memory_graph_store_available() or not ep:
+        return empty
+    sk, _bid, _gid = resolve_scope(bot_id=bot_id, group_id=group_id)
+    if _use_mongodb_backend():
+        from pallas.product.llm.memory.graph.store_mongo import episode_linked_edges_mongo
+
+        return await episode_linked_edges_mongo(scope_key=sk, episode_id=ep, apply=apply)
+    if not _use_sqlalchemy_backend():
+        return empty
+    now = int(time.time())
+    edges_out: list[dict[str, Any]] = []
+    detached = 0
+    invalidated = 0
+    session_ctx = get_session() if apply else get_session(read_only=True)
+    async with session_ctx as session:
+        rows = (
+            (
+                await session.execute(
+                    select(LlmMemoryEdgeRow).where(
+                        LlmMemoryEdgeRow.scope_key == sk,
+                        LlmMemoryEdgeRow.episode_ids_json.like(f"%{ep}%"),
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        for row in rows:
+            episode_ids = _episode_ids_from_json(row.episode_ids_json)
+            if ep not in episode_ids:
+                continue
+            remaining = [item for item in episode_ids if item != ep]
+            if row.invalid_at is not None:
+                action = "already_invalid"
+            elif remaining:
+                action = "detached"
+                detached += 1
+                if apply:
+                    row.episode_ids_json = _episode_ids_to_json(remaining)
+                    row.updated_at = now
+                    session.add(row)
+            else:
+                action = "invalidated"
+                invalidated += 1
+                if apply:
+                    row.invalid_at = now
+                    row.updated_at = now
+                    row.episode_ids_json = _episode_ids_to_json([])
+                    session.add(row)
+            edges_out.append({
+                "edge_id": int(row.id),
+                "fact": str(row.fact or ""),
+                "action": action,
+                "remaining_episode_ids": remaining,
+            })
+        if apply and edges_out:
+            await session.commit()
+    return {
+        "matched": len(edges_out),
+        "detached": detached,
+        "invalidated": invalidated,
+        "edges": edges_out,
+    }
 
 
 async def upsert_category(

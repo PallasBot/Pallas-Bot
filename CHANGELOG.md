@@ -16,6 +16,9 @@
 
 ### Changed
 
+* fix(memory): 自动摘要/单条沉淀冷却、摘要签名与 in-flight 改为跨进程共享状态，摘要每日预算原子预占且单条与摘要冷却拆分；IP 知识传输失败不再消耗每日预算但写入冷却
+* fix(memory): 删除/忘记记忆条目支持 `dry_run` 预览，实际删除清理生命周期 overlay 并解除图谱派生化边关联；新增记忆内容更正接口并按 episode 失效旧图谱边；图谱边合并保留多 episode 来源
+* perf(memory): 人物事实 JSON 读取按文件签名缓存，写入后自动失效，避免每次检索全量读盘
 * fix(memory): 自动摘要不再被逐条自动沉淀开关门控；保留稳定来源名（`auto_ip_knowledge`/`auto_episode_summary`/`teach`）并兼容历史截断来源，图谱边冲突替换时旧边失效
 * fix(memory): IP 知识提取兼容 NDJSON/包装 JSON，扩大样本窗口；人物事实写入清洗；别名触发纳入关系硬触发；Mongo 命中强化补齐
 * refactor(metrics): 新增运行时指标统一 facade，收敛任务、Token、Provider 请求、RAG 与记忆 RAG 的刷盘与快照收集

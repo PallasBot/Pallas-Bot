@@ -349,7 +349,12 @@ async def upsert_edge_mongo(
     existing.relation_type = safe_rel
     existing.source = safe_source
     if episode_ids is not None:
-        existing.episode_ids = [str(x) for x in episode_ids if str(x).strip()][:32]
+        merged_ids = [str(x).strip() for x in (existing.episode_ids or []) if str(x).strip()]
+        for item in episode_ids:
+            text = str(item).strip()
+            if text and text not in merged_ids:
+                merged_ids.append(text)
+        existing.episode_ids = merged_ids[:32]
     existing.updated_at = now
     await existing.save()
     return _edge_dict(existing)
@@ -403,6 +408,56 @@ async def restore_edge_mongo(edge_id: int, *, bot_id: int | None = None) -> bool
     doc.updated_at = int(time.time())
     await doc.save()
     return True
+
+
+async def episode_linked_edges_mongo(
+    *,
+    scope_key: str,
+    episode_id: str,
+    apply: bool = False,
+) -> dict[str, Any]:
+    ep = str(episode_id or "").strip()
+    if not ep:
+        return {"matched": 0, "detached": 0, "invalidated": 0, "edges": []}
+    docs = await LlmMemoryEdge.find({"scope_key": scope_key, "episode_ids": ep}).to_list()
+    now = int(time.time())
+    edges_out: list[dict[str, Any]] = []
+    detached = 0
+    invalidated = 0
+    for doc in docs:
+        episode_ids = [str(x).strip() for x in (doc.episode_ids or []) if str(x).strip()]
+        if ep not in episode_ids:
+            continue
+        remaining = [item for item in episode_ids if item != ep]
+        if doc.invalid_at is not None:
+            action = "already_invalid"
+        elif remaining:
+            action = "detached"
+            detached += 1
+            if apply:
+                doc.episode_ids = remaining
+                doc.updated_at = now
+                await doc.save()
+        else:
+            action = "invalidated"
+            invalidated += 1
+            if apply:
+                doc.invalid_at = now
+                doc.updated_at = now
+                doc.episode_ids = []
+                await doc.save()
+        edges_out.append({
+            "edge_id": int(doc.edge_id),
+            "fact": str(doc.fact or ""),
+            "action": action,
+            "remaining_episode_ids": remaining,
+        })
+    return {
+        "matched": len(edges_out),
+        "detached": detached,
+        "invalidated": invalidated,
+        "edges": edges_out,
+    }
 
 
 async def upsert_category_mongo(

@@ -598,6 +598,119 @@ async def list_memory_entries(
     return items
 
 
+def memory_entry_dict_from_row(row: LlmMemoryEntryRow) -> dict[str, Any]:
+    return {
+        "id": int(row.id),
+        "bot_id": int(row.bot_id),
+        "group_id": int(row.group_id),
+        "keywords": str(row.keywords or "").strip(),
+        "content": str(row.content or "").strip(),
+        "source": str(row.source or "").strip() or "teach",
+        "importance": float(getattr(row, "importance", 0.5) or 0.5),
+        "confidence": float(getattr(row, "confidence", 0.5) or 0.5),
+        "expires_at": int(getattr(row, "expires_at", 0) or 0),
+        "visibility": str(getattr(row, "visibility", "") or "")
+        or ("private" if int(row.group_id or 0) == 0 else "group"),
+        "created_at": int(row.created_at or 0),
+        "updated_at": int(row.updated_at or 0),
+    }
+
+
+def normalize_memory_entry_content(content: str, source: str, *, cfg: LlmConfig) -> str:
+    safe_content = sanitize_prompt_block(content, max_len=cfg.llm_memory_content_max_len)
+    normalized_source = str(source or "").strip()
+    if normalized_source in ("teach", "auto_episode", "auto_episode_summary", "episode_note", ""):
+        safe_content = normalize_episode_note(safe_content, max_len=cfg.llm_memory_content_max_len)
+    return safe_content.strip()
+
+
+async def find_memory_entry_id(bot_id: int, group_id: int | None, content: str) -> int | None:
+    if not is_llm_memory_store_available():
+        return None
+    c = get_llm_config()
+    safe_content = sanitize_prompt_block(content, max_len=c.llm_memory_content_max_len).strip()
+    if not safe_content:
+        return None
+    scope_gid = normalize_group_scope(group_id)
+    if _use_mongodb_backend():
+        from pallas.product.llm.memory.store_mongo import find_memory_entry_id_mongo
+
+        return await find_memory_entry_id_mongo(int(bot_id), scope_gid, safe_content)
+    if not _use_sqlalchemy_backend():
+        return None
+    async with get_session(read_only=True) as session:
+        row_id = (
+            await session.execute(
+                select(LlmMemoryEntryRow.id)
+                .where(
+                    LlmMemoryEntryRow.bot_id == int(bot_id),
+                    LlmMemoryEntryRow.group_id == scope_gid,
+                    LlmMemoryEntryRow.content == safe_content,
+                )
+                .order_by(LlmMemoryEntryRow.id.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+    return int(row_id) if row_id is not None else None
+
+
+async def get_memory_entry(entry_id: int, *, bot_id: int | None = None) -> dict[str, Any] | None:
+    if not is_llm_memory_store_available() or int(entry_id) <= 0:
+        return None
+    if _use_mongodb_backend():
+        from pallas.product.llm.memory.store_mongo import get_memory_entry_mongo
+
+        return await get_memory_entry_mongo(int(entry_id), bot_id=bot_id)
+    if not _use_sqlalchemy_backend():
+        return None
+    async with get_session(read_only=True) as session:
+        row = await session.get(LlmMemoryEntryRow, int(entry_id))
+    if row is None:
+        return None
+    if bot_id is not None and int(row.bot_id or 0) != int(bot_id):
+        return None
+    return memory_entry_dict_from_row(row)
+
+
+async def update_memory_entry_content(
+    entry_id: int,
+    content: str,
+    *,
+    bot_id: int | None = None,
+    cfg: LlmConfig | None = None,
+) -> dict[str, Any] | None:
+    if not is_llm_memory_store_available():
+        return None
+    c = cfg or get_llm_config()
+    if _use_mongodb_backend():
+        from pallas.product.llm.memory.store_mongo import update_memory_entry_content_mongo
+
+        return await update_memory_entry_content_mongo(int(entry_id), content, bot_id=bot_id, cfg=c)
+    if not _use_sqlalchemy_backend():
+        return None
+    async with get_session() as session:
+        row = await session.get(LlmMemoryEntryRow, int(entry_id))
+        if row is None:
+            return None
+        if bot_id is not None and int(row.bot_id or 0) != int(bot_id):
+            return None
+        safe_content = normalize_memory_entry_content(content, str(row.source or ""), cfg=c)
+        if not safe_content:
+            raise ValueError("content required")
+        from pallas.product.message_scrub.vulgar_lexicon import memory_guidance_block_reason
+
+        if memory_guidance_block_reason(safe_content):
+            raise ValueError("memory content blocked")
+        row.content = safe_content
+        row.keywords = derive_memory_keywords(safe_content)
+        row.embedding_json = None
+        row.embedding_model = None
+        row.updated_at = int(time.time())
+        await session.flush()
+        await session.commit()
+        return memory_entry_dict_from_row(row)
+
+
 async def delete_memory_entry(entry_id: int, *, bot_id: int | None = None) -> bool:
     if not is_llm_memory_store_available():
         return False

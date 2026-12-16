@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 from typing import Any
 
 from nonebot import logger
@@ -11,19 +12,18 @@ from pallas.core.foundation.db import make_message_repository
 from pallas.product.llm.config import LlmConfig, get_llm_config
 from pallas.product.llm.inference_params import task_token_budget
 from pallas.product.llm.kernel.memory_governance import can_read_persistent_memory
+from pallas.product.llm.memory import auto_state
 from pallas.product.llm.memory.policy import (
     classify_memory_candidate,
     has_event_signal,
     has_transient_signal,
 )
-from pallas.product.llm.memory.rate_limit import DailyBudget, WriteCooldown, memory_llm_sem
+from pallas.product.llm.memory.rate_limit import memory_llm_sem
 from pallas.product.llm.memory.store import is_llm_memory_store_available, save_memory_entry
 from pallas.product.llm.provider_client import complete_chat_message
 
-_last_write_at = WriteCooldown()
-_last_summary_signature: dict[tuple[int, int], str] = {}
-_group_episode_summary_in_flight: set[tuple[int, int]] = set()
-_daily_budget = DailyBudget()
+_BUDGET_NAME = "llm_memory_auto_episode"
+_BUDGET_KEY = "summary"
 _group_episode_message_limit = 20
 _group_episode_max_chars = 2400
 _group_episode_system = """你是群聊共同事件摘要助手。只总结群友明确达成的约定、共同经历或已确认事件。
@@ -31,20 +31,34 @@ _group_episode_system = """你是群聊共同事件摘要助手。只总结群�
 输出一条不超过120字的中文陈述，不要标题、列表或解释。"""
 
 
-def _cooldown_ok(bot_id: int, group_id: int, *, cooldown_sec: int) -> bool:
-    return _last_write_at.ok((int(bot_id), int(group_id)), cooldown_sec)
+def _cooldown_ok(bot_id: int, group_id: int, *, cooldown_sec: int, scope: str = "episode") -> bool:
+    return auto_state.cooldown_ok(int(bot_id), int(group_id), cooldown_sec=cooldown_sec, scope=scope)
 
 
-def _mark_written(bot_id: int, group_id: int) -> None:
-    _last_write_at.mark((int(bot_id), int(group_id)))
+def _mark_written(bot_id: int, group_id: int, *, scope: str = "episode") -> None:
+    auto_state.mark_cooldown(int(bot_id), int(group_id), scope=scope)
 
 
 def _daily_budget_ok(*, cfg: LlmConfig) -> bool:
-    return _daily_budget.ok(int(cfg.llm_memory_auto_episode_daily_budget))
+    limit = int(cfg.llm_memory_auto_episode_daily_budget)
+    if limit <= 0:
+        return True
+    from pallas.product.llm.daily_budget import used_today
+
+    return used_today(_BUDGET_NAME, key=_BUDGET_KEY)["calls"] < limit
 
 
-def _bump_daily_budget(*, cfg: LlmConfig) -> None:
-    _daily_budget.bump(int(cfg.llm_memory_auto_episode_daily_budget))
+def _reserve_daily_budget(*, cfg: LlmConfig) -> bool:
+    limit = int(cfg.llm_memory_auto_episode_daily_budget)
+    if limit <= 0:
+        return True
+    from pallas.product.llm.daily_budget import reserve_today
+
+    return reserve_today(_BUDGET_NAME, key=_BUDGET_KEY, count=1, limit=limit)
+
+
+def _transcript_signature(transcript: str) -> str:
+    return hashlib.sha256(transcript.encode("utf-8")).hexdigest()
 
 
 async def _save_auto_episode(*, bot_id: int, group_id: int, content: str, source: str, cfg: LlmConfig) -> bool:
@@ -55,11 +69,28 @@ async def _save_auto_episode(*, bot_id: int, group_id: int, content: str, source
         return False
     if not ok:
         return False
-    _mark_written(bot_id, group_id)
+    scope = "summary" if source == "auto_episode_summary" else "episode"
+    _mark_written(bot_id, group_id, scope=scope)
     try:
         from pallas.product.llm.memory.graph.extract import maybe_extract_after_episode_write
 
-        await maybe_extract_after_episode_write(bot_id=bot_id, group_id=group_id, text=content)
+        episode_id: str | None = None
+        if cfg.llm_memory_graph_extract_enabled and cfg.llm_memory_graph_extract_on_write:
+            try:
+                from pallas.product.llm.memory.policy import normalize_episode_note
+                from pallas.product.llm.memory.store import find_memory_entry_id
+
+                normalized = normalize_episode_note(content, max_len=cfg.llm_memory_content_max_len)
+                entry_id = await find_memory_entry_id(bot_id, group_id, normalized)
+                episode_id = str(entry_id) if entry_id is not None else None
+            except Exception:  # noqa: BLE001
+                episode_id = None
+        await maybe_extract_after_episode_write(
+            bot_id=bot_id,
+            group_id=group_id,
+            text=content,
+            episode_id=episode_id,
+        )
     except Exception as exc:  # noqa: BLE001
         logger.warning("Auto episode extract hook failed for bot [{}] and group [{}]: [{}]", bot_id, group_id, exc)
     return True
@@ -85,7 +116,9 @@ async def maybe_auto_save_episode(
         return False
     if not has_event_signal(raw):
         return False
-    if not _cooldown_ok(int(bot_id), int(group_id), cooldown_sec=c.llm_memory_auto_episode_cooldown_sec):
+    if not _cooldown_ok(
+        int(bot_id), int(group_id), cooldown_sec=c.llm_memory_auto_episode_cooldown_sec, scope="episode"
+    ):
         return False
     return await _save_auto_episode(
         bot_id=int(bot_id), group_id=int(group_id), content=raw, source="auto_episode", cfg=c
@@ -131,14 +164,12 @@ async def maybe_auto_save_group_episode(*, bot_id: int, group_id: int | None, cf
     if await llm_plugin_disabled_for_scope(bot_id, group_id):
         return False
     bid, gid = int(bot_id), int(group_id)
-    if not _cooldown_ok(bid, gid, cooldown_sec=c.llm_memory_auto_episode_cooldown_sec):
+    if not _cooldown_ok(bid, gid, cooldown_sec=c.llm_memory_auto_episode_cooldown_sec, scope="summary"):
         return False
     if not _daily_budget_ok(cfg=c):
         return False
-    key = (bid, gid)
-    if key in _group_episode_summary_in_flight:
+    if not auto_state.acquire_summary_inflight(bid, gid):
         return False
-    _group_episode_summary_in_flight.add(key)
     try:
         try:
             messages = await make_message_repository().find_recent_in_group(gid, limit=_group_episode_message_limit + 1)
@@ -146,7 +177,12 @@ async def maybe_auto_save_group_episode(*, bot_id: int, group_id: int | None, cf
             logger.warning("Group episode message read failed for bot [{}] and group [{}]: [{}]", bid, gid, exc)
             return False
         transcript = _group_episode_transcript(messages, bot_id=bid)
-        if not transcript or _last_summary_signature.get(key) == transcript:
+        if not transcript:
+            return False
+        signature = _transcript_signature(transcript)
+        if auto_state.summary_signature_matches(bid, gid, signature):
+            return False
+        if not _reserve_daily_budget(cfg=c):
             return False
         try:
             async with memory_llm_sem():
@@ -163,9 +199,6 @@ async def maybe_auto_save_group_episode(*, bot_id: int, group_id: int | None, cf
         except Exception as exc:
             logger.warning("Group episode summary failed for bot [{}] and group [{}]: [{}]", bid, gid, exc)
             return False
-        finally:
-            # 请求已发出即计入预算：失败不扣会让同一群人反复重试到刷爆额度
-            _bump_daily_budget(cfg=c)
         summary = str(message.get("content") or "").strip() if isinstance(message, dict) else ""
         if summary in {"", "无", "无。"} or classify_memory_candidate(summary) != "episode_note":
             return False
@@ -173,10 +206,10 @@ async def maybe_auto_save_group_episode(*, bot_id: int, group_id: int | None, cf
             return False
         ok = await _save_auto_episode(bot_id=bid, group_id=gid, content=summary, source="auto_episode_summary", cfg=c)
         if ok:
-            _last_summary_signature[key] = transcript
+            auto_state.remember_summary_signature(bid, gid, signature)
         return ok
     finally:
-        _group_episode_summary_in_flight.discard(key)
+        auto_state.release_summary_inflight(bid, gid)
 
 
 def schedule_auto_save_group_episode(*, bot_id: int, group_id: int | None, cfg: LlmConfig | None = None) -> None:
@@ -184,9 +217,9 @@ def schedule_auto_save_group_episode(*, bot_id: int, group_id: int | None, cfg: 
     if group_id is None or not c.llm_memory_auto_episode_summary_enabled:
         return
     bid, gid = int(bot_id), int(group_id)
-    if not _cooldown_ok(bid, gid, cooldown_sec=c.llm_memory_auto_episode_cooldown_sec):
+    if not _cooldown_ok(bid, gid, cooldown_sec=c.llm_memory_auto_episode_cooldown_sec, scope="summary"):
         return
-    if (bid, gid) in _group_episode_summary_in_flight or not _daily_budget_ok(cfg=c):
+    if auto_state.summary_inflight_active(bid, gid) or not _daily_budget_ok(cfg=c):
         return
     try:
         asyncio.get_running_loop().create_task(
@@ -198,15 +231,15 @@ def schedule_auto_save_group_episode(*, bot_id: int, group_id: int | None, cfg: 
 
 
 def clear_auto_episode_cooldown_for_tests() -> None:
-    _last_write_at.clear()
-    _last_summary_signature.clear()
-    _group_episode_summary_in_flight.clear()
-    _daily_budget.reset()
+    auto_state.clear_memory_auto_state_for_tests()
 
 
 def auto_episode_status_snapshot() -> dict[str, Any]:
+    from pallas.product.llm.daily_budget import used_today
+
+    snapshot = auto_state.auto_state_snapshot()
     return {
-        "tracked_groups": _last_write_at.tracked(),
-        "in_flight": len(_group_episode_summary_in_flight),
-        "daily_budget_used": _daily_budget.used(),
+        "tracked_groups": snapshot["tracked_groups"],
+        "in_flight": snapshot["in_flight"],
+        "daily_budget_used": int(used_today(_BUDGET_NAME, key=_BUDGET_KEY)["calls"]),
     }

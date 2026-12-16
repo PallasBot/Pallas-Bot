@@ -391,6 +391,72 @@ async def list_memory_entries_mongo(
     return items
 
 
+def memory_entry_dict_mongo(row: LlmMemoryEntry) -> dict[str, Any]:
+    return {
+        "id": int(row.entry_id),
+        "bot_id": int(row.bot_id),
+        "group_id": int(row.group_id),
+        "keywords": str(row.keywords or "").strip(),
+        "content": str(row.content or "").strip(),
+        "source": str(row.source or "").strip() or "teach",
+        "importance": float(getattr(row, "importance", 0.5) or 0.5),
+        "confidence": float(getattr(row, "confidence", 0.5) or 0.5),
+        "expires_at": int(getattr(row, "expires_at", 0) or 0),
+        "visibility": str(getattr(row, "visibility", "") or "")
+        or ("private" if int(row.group_id or 0) == 0 else "group"),
+        "created_at": int(row.created_at or 0),
+        "updated_at": int(row.updated_at or 0),
+    }
+
+
+async def find_memory_entry_id_mongo(bot_id: int, group_id: int, content: str) -> int | None:
+    row = await LlmMemoryEntry.find_one(
+        {"bot_id": int(bot_id), "group_id": int(group_id), "content": content},
+        sort=[("entry_id", SortDirection.DESCENDING)],
+    )
+    return int(row.entry_id) if row is not None else None
+
+
+async def get_memory_entry_mongo(entry_id: int, *, bot_id: int | None = None) -> dict[str, Any] | None:
+    row = await LlmMemoryEntry.find_one({"entry_id": int(entry_id)})
+    if row is None:
+        return None
+    if bot_id is not None and int(row.bot_id or 0) != int(bot_id):
+        return None
+    return memory_entry_dict_mongo(row)
+
+
+async def update_memory_entry_content_mongo(
+    entry_id: int,
+    content: str,
+    *,
+    bot_id: int | None = None,
+    cfg: LlmConfig | None = None,
+) -> dict[str, Any] | None:
+    c = cfg or get_llm_config()
+    row = await LlmMemoryEntry.find_one({"entry_id": int(entry_id)})
+    if row is None:
+        return None
+    if bot_id is not None and int(row.bot_id or 0) != int(bot_id):
+        return None
+    from pallas.product.llm.memory.store import normalize_memory_entry_content
+
+    safe_content = normalize_memory_entry_content(content, str(row.source or ""), cfg=c)
+    if not safe_content:
+        raise ValueError("content required")
+    from pallas.product.message_scrub.vulgar_lexicon import memory_guidance_block_reason
+
+    if memory_guidance_block_reason(safe_content):
+        raise ValueError("memory content blocked")
+    row.content = safe_content
+    row.keywords = derive_memory_keywords(safe_content)
+    row.embedding_json = None
+    row.embedding_model = None
+    row.updated_at = int(time.time())
+    await row.save()
+    return memory_entry_dict_mongo(row)
+
+
 async def delete_memory_entry_mongo(entry_id: int, *, bot_id: int | None = None) -> bool:
     row = await LlmMemoryEntry.find_one({"entry_id": int(entry_id)})
     if row is None:

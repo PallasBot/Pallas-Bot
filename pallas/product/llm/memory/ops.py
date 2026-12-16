@@ -13,9 +13,12 @@ from sqlalchemy import delete, func, select
 from pallas.product.llm.config import LlmConfig, get_llm_config
 from pallas.product.llm.memory.inject import enrich_system_with_memory_context
 from pallas.product.llm.memory.store import (
+    delete_memory_entry,
+    get_memory_entry,
     is_llm_memory_store_available,
     list_memory_entries,
     retrieve_memory_hits,
+    update_memory_entry_content,
 )
 from pallas.product.llm.session_models import normalize_group_scope
 from pallas.product.persona.prompt_guard import sanitize_prompt_block, sanitize_prompt_literal
@@ -118,6 +121,104 @@ def apply_memory_lifecycle(
     }
     _save_lifecycle_state(state)
     return {"id": int(entry_id), **state[key]}
+
+
+def clear_memory_lifecycle_overlay(entry_id: int) -> None:
+    state = _lifecycle_state()
+    key = str(int(entry_id))
+    if key in state:
+        state.pop(key, None)
+        _save_lifecycle_state(state)
+
+
+async def _episode_graph_impact(entry: dict[str, Any], *, apply: bool) -> dict[str, Any]:
+    from pallas.product.llm.memory.graph.service import detach_episode_from_graph, preview_episode_graph_impact
+
+    fn = detach_episode_from_graph if apply else preview_episode_graph_impact
+    try:
+        return await fn(
+            bot_id=int(entry.get("bot_id") or 0),
+            group_id=int(entry.get("group_id") or 0) or None,
+            episode_id=str(int(entry.get("id") or 0)),
+        )
+    except Exception:  # noqa: BLE001
+        return {"available": False, "matched": 0, "detached": 0, "invalidated": 0, "edges": []}
+
+
+async def preview_memory_forget(
+    entry_id: int,
+    *,
+    bot_id: int | None = None,
+) -> dict[str, Any] | None:
+    entry = await get_memory_entry(entry_id, bot_id=bot_id)
+    if entry is None:
+        return None
+    return {
+        "entry": entry,
+        "preview_only": True,
+        "lifecycle": memory_lifecycle_overlay(entry_id),
+        "graph": await _episode_graph_impact(entry, apply=False),
+    }
+
+
+async def forget_memory_entry(
+    entry_id: int,
+    *,
+    bot_id: int | None = None,
+    dry_run: bool = False,
+) -> dict[str, Any] | None:
+    """遗忘一条群记忆：默认删除条目、清理生命周期 overlay 并解除图谱派生化关联。"""
+    entry = await get_memory_entry(entry_id, bot_id=bot_id)
+    if entry is None:
+        return None
+    if dry_run:
+        return await preview_memory_forget(entry_id, bot_id=bot_id)
+    target_bot = int(bot_id) if bot_id is not None else int(entry.get("bot_id") or 0)
+    if not await delete_memory_entry(entry_id, bot_id=target_bot):
+        return None
+    clear_memory_lifecycle_overlay(entry_id)
+    graph = await _episode_graph_impact(entry, apply=True)
+    return {
+        "id": int(entry_id),
+        "bot_id": int(entry.get("bot_id") or 0),
+        "group_id": int(entry.get("group_id") or 0),
+        "forgotten": True,
+        "deleted": True,
+        "graph": graph,
+    }
+
+
+async def correct_memory_entry(
+    entry_id: int,
+    content: str,
+    *,
+    bot_id: int | None = None,
+    dry_run: bool = False,
+) -> dict[str, Any] | None:
+    """更正一条群记忆内容；旧图谱派生边会解除关联，避免旧事实继续被召回。"""
+    proposed = str(content or "").strip()
+    if not proposed:
+        raise ValueError("content required")
+    entry = await get_memory_entry(entry_id, bot_id=bot_id)
+    if entry is None:
+        return None
+    if dry_run:
+        return {
+            "entry": entry,
+            "proposed_content": proposed,
+            "preview_only": True,
+            "lifecycle": memory_lifecycle_overlay(entry_id),
+            "graph": await _episode_graph_impact(entry, apply=False),
+        }
+    updated = await update_memory_entry_content(entry_id, content, bot_id=bot_id)
+    if updated is None:
+        return None
+    graph = await _episode_graph_impact(entry, apply=True)
+    return {
+        "entry": updated,
+        "corrected": True,
+        "graph": graph,
+    }
 
 
 async def build_memory_stats(*, bot_id: int | None = None, group_id: int | None = None) -> dict[str, Any]:

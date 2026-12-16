@@ -476,3 +476,144 @@ async def test_sqlite_memory_retrieve_merges_sharing_group_entries(
             await dispose_sqlite_storage()
     finally:
         clear_sharing_groups_cache()
+
+
+@pytest.mark.asyncio
+async def test_sqlite_memory_forget_and_correct_invalidate_derived_graph_edges(
+    sqlite_llm_database,
+    monkeypatch,
+    tmp_path,
+) -> None:
+    from pallas.product.llm.memory.graph.store import list_edges, upsert_edge, upsert_entity
+    from pallas.product.llm.memory.ops import (
+        apply_memory_lifecycle,
+        correct_memory_entry,
+        forget_memory_entry,
+        preview_memory_forget,
+    )
+    from pallas.product.llm.memory.store import (
+        find_memory_entry_id,
+        get_memory_entry,
+        save_memory_entry,
+    )
+
+    monkeypatch.setenv("PALLAS_DATA_DIR", str(tmp_path))
+    cfg = LlmConfig(
+        llm_session_enabled=True,
+        llm_memory_rag_enabled=True,
+        llm_vector_retrieve="keyword",
+    )
+    enable_llm_sqlite_for_test(monkeypatch, cfg)
+    await init_sqlite_storage(sqlite_llm_database)
+    try:
+        assert await save_memory_entry(10, 20, "群友约好周五晚上开黑", source="teach", cfg=cfg)
+        entry_id = await find_memory_entry_id(10, 20, "群友约好周五晚上开黑")
+        assert entry_id is not None
+        entry = await get_memory_entry(entry_id, bot_id=10)
+        assert entry is not None
+        apply_memory_lifecycle(entry_id, action="reinforce")
+
+        person = await upsert_entity(bot_id=10, group_id=20, name="小明", kind="person")
+        event = await upsert_entity(bot_id=10, group_id=20, name="开黑", kind="event")
+        assert person is not None
+        assert event is not None
+        await upsert_edge(
+            bot_id=10,
+            group_id=20,
+            fact="小明参加周五开黑",
+            source_entity_id=person["entity_id"],
+            target_entity_id=event["entity_id"],
+            episode_ids=[str(entry_id)],
+            source="extract",
+        )
+
+        preview = await preview_memory_forget(entry_id, bot_id=10)
+        assert preview is not None
+        assert preview["preview_only"] is True
+        assert preview["graph"]["matched"] == 1
+        assert preview["graph"]["invalidated"] == 1
+        assert len(await list_edges(bot_id=10, group_id=20)) == 1
+        assert await get_memory_entry(entry_id, bot_id=10) is not None
+
+        forgotten = await forget_memory_entry(entry_id, bot_id=10)
+        assert forgotten is not None
+        assert forgotten["deleted"] is True
+        assert forgotten["graph"]["invalidated"] == 1
+        assert await get_memory_entry(entry_id, bot_id=10) is None
+        assert await list_edges(bot_id=10, group_id=20) == []
+
+        assert await save_memory_entry(10, 20, "群友约好周六一起打球", source="teach", cfg=cfg)
+        second_id = await find_memory_entry_id(10, 20, "群友约好周六一起打球")
+        assert second_id is not None
+        await upsert_edge(
+            bot_id=10,
+            group_id=20,
+            fact="小明周六打球",
+            source_entity_id=person["entity_id"],
+            target_entity_id=event["entity_id"],
+            episode_ids=[str(second_id)],
+            source="extract",
+        )
+        corrected_preview = await correct_memory_entry(
+            second_id,
+            "群友约好周日一起打球",
+            bot_id=10,
+            dry_run=True,
+        )
+        assert corrected_preview is not None
+        assert corrected_preview["preview_only"] is True
+        assert corrected_preview["graph"]["invalidated"] == 1
+
+        corrected = await correct_memory_entry(second_id, "群友约好周日一起打球", bot_id=10)
+        assert corrected is not None
+        assert corrected["entry"]["content"] == "群友约好周日一起打球"
+        assert corrected["graph"]["invalidated"] == 1
+        stored = await get_memory_entry(second_id, bot_id=10)
+        assert stored is not None
+        assert stored["content"] == "群友约好周日一起打球"
+        assert await list_edges(bot_id=10, group_id=20) == []
+    finally:
+        await dispose_sqlite_storage()
+
+
+@pytest.mark.asyncio
+async def test_sqlite_graph_episode_detach_keeps_multi_source_edges_active(
+    sqlite_llm_database,
+    monkeypatch,
+) -> None:
+    from pallas.product.llm.memory.graph.store import episode_linked_edges, list_edges, upsert_edge, upsert_entity
+
+    cfg = LlmConfig(llm_session_enabled=True)
+    enable_llm_sqlite_for_test(monkeypatch, cfg)
+    await init_sqlite_storage(sqlite_llm_database)
+    try:
+        source = await upsert_entity(bot_id=10, group_id=20, name="小明", kind="person")
+        target = await upsert_entity(bot_id=10, group_id=20, name="猫", kind="concept")
+        assert source is not None
+        assert target is not None
+        await upsert_edge(
+            bot_id=10,
+            group_id=20,
+            fact="小明喜欢猫",
+            source_entity_id=source["entity_id"],
+            target_entity_id=target["entity_id"],
+            episode_ids=["ep-1", "ep-2"],
+            source="extract",
+        )
+        preview = await episode_linked_edges(bot_id=10, group_id=20, episode_id="ep-1", apply=False)
+        assert preview["matched"] == 1
+        assert preview["detached"] == 1
+        assert preview["invalidated"] == 0
+        assert len(await list_edges(bot_id=10, group_id=20)) == 1
+
+        applied = await episode_linked_edges(bot_id=10, group_id=20, episode_id="ep-1", apply=True)
+        assert applied["detached"] == 1
+        active = await list_edges(bot_id=10, group_id=20)
+        assert len(active) == 1
+        assert active[0]["episode_ids"] == ["ep-2"]
+
+        final = await episode_linked_edges(bot_id=10, group_id=20, episode_id="ep-2", apply=True)
+        assert final["invalidated"] == 1
+        assert await list_edges(bot_id=10, group_id=20) == []
+    finally:
+        await dispose_sqlite_storage()

@@ -586,11 +586,14 @@ def test_person_fact_correction_is_scoped_versioned_and_does_not_reactivate(monk
     )
     assert updated is not None
     assert (updated.content, updated.status, updated.version) == ("likes dogs", "active", 2)
-    assert person_facts.replace_person_facts_by_source_batch(
-        bot_id=1,
-        group_id=2,
-        replacements=[(3, "sticker_habit", "likes cats", 0.8)],
-    ) == []
+    assert (
+        person_facts.replace_person_facts_by_source_batch(
+            bot_id=1,
+            group_id=2,
+            replacements=[(3, "sticker_habit", "likes cats", 0.8)],
+        )
+        == []
+    )
     facts = {fact.fact_id: fact for fact in person_facts.list_person_facts(status=None)}
     assert (facts[duplicate.fact_id].status, facts[duplicate.fact_id].version) == ("forgotten", 2)
     assert facts[frozen.fact_id].status == "frozen"
@@ -622,21 +625,22 @@ def test_person_fact_correction_is_scoped_versioned_and_does_not_reactivate(monk
             "likes birds",
             expected_version=1,
         )
-    assert person_facts.correct_person_fact(
-        target.fact_id,
-        "likes birds",
-        expected_version=2,
-        expected_group_id=4,
-    ) is None
+    assert (
+        person_facts.correct_person_fact(
+            target.fact_id,
+            "likes birds",
+            expected_version=2,
+            expected_group_id=4,
+        )
+        is None
+    )
     with pytest.raises(ValueError, match="content required"):
         person_facts.correct_person_fact(target.fact_id, "  ")
     with pytest.raises(person_facts.PersonFactCorrectionConflictError):
         person_facts.correct_person_fact(frozen.fact_id, "likes birds")
     with pytest.raises(person_facts.PersonFactCorrectionConflictError):
         person_facts.correct_person_fact(forgotten.fact_id, "likes birds")
-    assert person_facts.list_person_facts(
-        bot_id=1, group_id=2, user_id=3, status=None
-    )[2].status == "frozen"
+    assert person_facts.list_person_facts(bot_id=1, group_id=2, user_id=3, status=None)[2].status == "frozen"
 
 
 def test_global_correction_guard_does_not_block_group_projection_after_consent_revocation(
@@ -738,3 +742,28 @@ def test_person_fact_prompt_retrieval_filters_before_limit_and_keeps_consent(mon
         "current group fact",
         "global fact",
     ]
+
+
+def test_person_facts_read_cache_hits_and_invalidates_on_write(monkeypatch, tmp_path) -> None:
+    from pallas.product.llm.memory import person_facts
+
+    monkeypatch.setenv("PALLAS_DATA_DIR", str(tmp_path))
+    person_facts.clear_person_facts_cache_for_tests()
+    read_items = person_facts._read_fact_items_unlocked
+    calls = {"count": 0}
+
+    def counting_read(path):
+        calls["count"] += 1
+        return read_items(path)
+
+    monkeypatch.setattr(person_facts, "_read_fact_items_unlocked", counting_read)
+    person_facts.save_person_fact(bot_id=1, group_id=2, user_id=3, content="爱发表情包")
+    calls["count"] = 0
+
+    assert [fact.content for fact in person_facts.list_person_facts(bot_id=1)] == ["爱发表情包"]
+    assert [fact.content for fact in person_facts.list_person_facts(bot_id=1)] == ["爱发表情包"]
+    assert calls["count"] == 1
+
+    person_facts.save_person_fact(bot_id=1, group_id=2, user_id=3, content="喜欢夜聊")
+    assert len(person_facts.list_person_facts(bot_id=1)) == 2
+    assert calls["count"] == 2

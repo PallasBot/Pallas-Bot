@@ -6,6 +6,7 @@ from typing import Any
 
 from pallas.product.llm.memory.graph.scope import make_scope_key, resolve_scope
 from pallas.product.llm.memory.graph.store import (
+    episode_linked_edges,
     is_memory_graph_store_available,
     list_categories,
     list_edges,
@@ -289,6 +290,46 @@ async def build_graph_payload(
         "total_nodes": len(nodes),
         "total_edges": len(links),
     }
+
+
+async def preview_episode_graph_impact(
+    *,
+    bot_id: int,
+    group_id: int | None,
+    episode_id: str,
+) -> dict[str, Any]:
+    if not is_memory_graph_store_available():
+        return {"available": False, "matched": 0, "detached": 0, "invalidated": 0, "edges": []}
+    try:
+        data = await episode_linked_edges(
+            bot_id=bot_id,
+            group_id=group_id,
+            episode_id=episode_id,
+            apply=False,
+        )
+        return {"available": True, **data}
+    except Exception:  # noqa: BLE001
+        return {"available": False, "matched": 0, "detached": 0, "invalidated": 0, "edges": []}
+
+
+async def detach_episode_from_graph(
+    *,
+    bot_id: int,
+    group_id: int | None,
+    episode_id: str,
+) -> dict[str, Any]:
+    if not is_memory_graph_store_available():
+        return {"available": False, "matched": 0, "detached": 0, "invalidated": 0, "edges": []}
+    try:
+        data = await episode_linked_edges(
+            bot_id=bot_id,
+            group_id=group_id,
+            episode_id=episode_id,
+            apply=True,
+        )
+        return {"available": True, **data}
+    except Exception:  # noqa: BLE001
+        return {"available": False, "matched": 0, "detached": 0, "invalidated": 0, "edges": []}
 
 
 async def retrieve_memory_graph_hits(

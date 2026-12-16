@@ -153,6 +153,76 @@ def test_memory_ops_retrieve_clear_lifecycle(monkeypatch, tmp_path) -> None:
     assert life.json()["data"]["weight"] >= 1.0
 
 
+def test_memory_delete_correct_and_lifecycle_forget_preview(monkeypatch, tmp_path) -> None:
+    calls: list[tuple[str, object]] = []
+
+    async def fake_forget(entry_id, *, bot_id=None, dry_run=False):
+        calls.append(("forget", (entry_id, bot_id, dry_run)))
+        return {
+            "id": entry_id,
+            "bot_id": bot_id,
+            "group_id": 2,
+            "forgotten": not dry_run,
+            "deleted": not dry_run,
+            "preview_only": dry_run,
+            "graph": {"matched": 1, "detached": 0, "invalidated": 1, "edges": []},
+        }
+
+    async def fake_correct(entry_id, content, *, bot_id=None, dry_run=False):
+        calls.append(("correct", (entry_id, content, bot_id, dry_run)))
+        if content == "blocked":
+            raise ValueError("memory content blocked")
+        return {"entry": {"id": entry_id, "content": content}, "corrected": not dry_run, "graph": {"matched": 0}}
+
+    monkeypatch.setenv("PALLAS_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr("packages.pb_webui.llm_product_api.forget_memory_entry", fake_forget)
+    monkeypatch.setattr("packages.pb_webui.llm_product_api.correct_memory_entry", fake_correct)
+    monkeypatch.setattr("pallas.product.llm.ops_api.forget_memory_entry", fake_forget)
+
+    client = _build_client(monkeypatch)
+    preview = client.post(
+        "/pallas/api/llm/conversation-kernel/memory/delete",
+        json={"id": 7, "bot_id": 1, "dry_run": True},
+    )
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["data"]["preview_only"] is True
+
+    deleted = client.post(
+        "/pallas/api/llm/conversation-kernel/memory/delete",
+        json={"id": 7, "bot_id": 1},
+    )
+    assert deleted.status_code == 200, deleted.text
+    assert deleted.json()["data"]["deleted"] is True
+
+    lifecycle_forget = client.post(
+        "/pallas/api/llm/conversation-kernel/memory/lifecycle",
+        json={"id": 7, "bot_id": 1, "action": "forget", "preview_only": True},
+    )
+    assert lifecycle_forget.status_code == 200, lifecycle_forget.text
+    assert lifecycle_forget.json()["data"]["preview_only"] is True
+
+    corrected = client.post(
+        "/pallas/api/llm/conversation-kernel/memory/correct",
+        json={"id": 7, "bot_id": 1, "content": "新的记忆内容"},
+    )
+    assert corrected.status_code == 200, corrected.text
+    assert corrected.json()["data"]["corrected"] is True
+
+    blocked = client.post(
+        "/pallas/api/llm/conversation-kernel/memory/correct",
+        json={"id": 7, "bot_id": 1, "content": "blocked"},
+    )
+    assert blocked.status_code == 400
+
+    assert calls == [
+        ("forget", (7, 1, True)),
+        ("forget", (7, 1, False)),
+        ("forget", (7, 1, True)),
+        ("correct", (7, "新的记忆内容", 1, False)),
+        ("correct", (7, "blocked", 1, False)),
+    ]
+
+
 def test_memory_preferences_and_mid_term(monkeypatch, tmp_path) -> None:
     monkeypatch.setenv("PALLAS_DATA_DIR", str(tmp_path))
 

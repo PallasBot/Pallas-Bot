@@ -169,10 +169,11 @@ async def maybe_auto_save_ip_knowledge(
                 )
         except Exception as exc:
             logger.warning("Auto IP knowledge extract failed for bot [{}] and group [{}]: [{}]", bid, gid, exc)
+            # 传输失败不扣每日预算，但记录冷却，避免 provider 故障时反复重试刷请求
+            _mark_written(bid, gid)
             return False
-        finally:
-            # 请求已发出即计入预算，避免失败后同一群人反复重试
-            _bump_daily_budget(cfg=c)
+        # 收到模型响应即已产生调用成本，无论是否解析出可用事实都计入预算
+        _bump_daily_budget(cfg=c)
         facts = _parse_facts(str(message.get("content") or "") if isinstance(message, dict) else "")
         if not facts:
             return False

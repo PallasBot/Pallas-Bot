@@ -585,6 +585,18 @@ def register_llm_ops_router(
             raise HTTPException(status_code=400, detail="id required")
         if action not in {"reinforce", "weaken", "freeze", "unfreeze", "forget"}:
             raise HTTPException(status_code=400, detail="invalid action")
+        if action == "forget":
+            from pallas.product.llm.ops_api import forget_memory_entry
+
+            bot_id = int(body.get("bot_id") or 0) or None
+            dry_run = bool(body.get("dry_run") or body.get("preview_only"))
+            try:
+                forgotten = await forget_memory_entry(entry_id, bot_id=bot_id, dry_run=dry_run)
+            except Exception as e:  # noqa: BLE001
+                raise HTTPException(status_code=500, detail=str(e)) from e
+            if forgotten is None:
+                raise HTTPException(status_code=404, detail="未找到该记忆条目")
+            return JSONResponse({"ok": True, "data": forgotten})
         tags = body.get("entity_tags")
         try:
             data = apply_memory_lifecycle(

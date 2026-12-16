@@ -21,6 +21,17 @@ from pallas.product.llm.memory.auto_episode import (
 from pallas.product.llm.session_models import LlmChatTurn
 
 
+@pytest.fixture(autouse=True)
+def _isolate_memory_auto_state(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    from pallas.product.llm import daily_budget
+
+    monkeypatch.setenv("PALLAS_MEMORY_AUTO_STATE_PATH", str(tmp_path / "memory_auto_state.json"))
+    monkeypatch.setattr(daily_budget, "_budget_path", lambda name: tmp_path / f"{name}_budget.json")
+    clear_auto_episode_cooldown_for_tests()
+    yield
+    clear_auto_episode_cooldown_for_tests()
+
+
 def message_repo(fetch):
     class Repo:
         async def find_recent_in_group(self, group_id: int, *, limit: int):  # noqa: ARG002
@@ -425,3 +436,83 @@ async def test_auto_episode_summary_runs_with_default_config(monkeypatch: pytest
     assert cfg.llm_memory_auto_episode_summary_enabled is True
     assert await maybe_auto_save_group_episode(bot_id=1, group_id=2, cfg=cfg) is True
     assert saved["source"] == "auto_episode_summary"
+
+
+@pytest.mark.asyncio
+async def test_auto_episode_summary_skips_same_transcript_after_shared_signature(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clear_auto_episode_cooldown_for_tests()
+    calls = {"complete": 0, "save": 0}
+
+    async def fake_list(*_args, **_kwargs):
+        return [
+            LlmChatTurn(role="user", content="周五晚上一起开黑吗", user_id=11, created_at=1),
+            LlmChatTurn(role="user", content="可以，我带新图", user_id=22, created_at=2),
+            LlmChatTurn(role="user", content="八点在群里喊", user_id=11, created_at=3),
+        ]
+
+    async def fake_complete(*_args, **_kwargs):
+        calls["complete"] += 1
+        return {"content": "群友约定周五晚上八点在群里开黑"}
+
+    async def fake_save(*_args, **_kwargs):
+        calls["save"] += 1
+        return True
+
+    monkeypatch.setattr("pallas.product.llm.memory.auto_episode.is_llm_memory_store_available", lambda: True)
+    monkeypatch.setattr("pallas.product.llm.memory.auto_episode.can_read_persistent_memory", lambda _cfg=None: True)
+    monkeypatch.setattr(
+        "pallas.product.llm.memory.auto_episode.make_message_repository", lambda: message_repo(fake_list)
+    )
+    monkeypatch.setattr("pallas.product.llm.memory.auto_episode.complete_chat_message", fake_complete)
+    monkeypatch.setattr("pallas.product.llm.memory.auto_episode.save_memory_entry", fake_save)
+
+    cfg = LlmConfig(
+        llm_memory_auto_episode_summary_enabled=True,
+        llm_memory_auto_episode_cooldown_sec=0,
+    )
+    assert await maybe_auto_save_group_episode(bot_id=1, group_id=2, cfg=cfg) is True
+    assert await maybe_auto_save_group_episode(bot_id=1, group_id=2, cfg=cfg) is False
+    assert calls == {"complete": 1, "save": 1}
+
+
+@pytest.mark.asyncio
+async def test_auto_episode_extract_hook_receives_saved_entry_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    from pallas.product.llm.memory import auto_episode
+
+    captured: dict[str, object] = {}
+
+    async def fake_save(*_args, **_kwargs):
+        return True
+
+    async def fake_find(*_args, **_kwargs):
+        return 42
+
+    async def fake_extract(**kwargs):
+        captured.update(kwargs)
+
+    monkeypatch.setattr(auto_episode, "is_llm_memory_store_available", lambda: True)
+    monkeypatch.setattr(auto_episode, "can_read_persistent_memory", lambda _cfg=None: True)
+    monkeypatch.setattr(auto_episode, "save_memory_entry", fake_save)
+    monkeypatch.setattr("pallas.product.llm.memory.store.find_memory_entry_id", fake_find)
+    monkeypatch.setattr(
+        "pallas.product.llm.memory.graph.extract.maybe_extract_after_episode_write",
+        fake_extract,
+    )
+    cfg = LlmConfig(
+        llm_memory_auto_episode_enabled=True,
+        llm_memory_auto_episode_cooldown_sec=0,
+        llm_memory_graph_extract_enabled=True,
+        llm_memory_graph_extract_on_write=True,
+    )
+    assert (
+        await auto_episode.maybe_auto_save_episode(
+            bot_id=1,
+            group_id=2,
+            user_text="记住：本群周五固定开黑",
+            cfg=cfg,
+        )
+        is True
+    )
+    assert captured.get("episode_id") == "42"

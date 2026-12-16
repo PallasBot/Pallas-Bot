@@ -101,3 +101,47 @@ def test_status_snapshot_and_clear() -> None:
 )
 def test_parse_facts_parametrized(text: str, expected: int) -> None:
     assert len(_parse_facts(text)) == expected
+
+
+@pytest.mark.asyncio
+async def test_auto_ip_failure_does_not_consume_daily_budget_and_marks_cooldown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+
+    from pallas.product.llm.config import LlmConfig
+    from pallas.product.llm.memory import auto_ip_knowledge as mod
+    from pallas.product.llm.session_models import LlmChatTurn
+
+    mod.clear_auto_ip_cooldown_for_tests()
+
+    async def enabled_for_scope(*_args):
+        return False
+
+    async def recent_turns(*_args, **_kwargs):
+        return [
+            LlmChatTurn(role="user", content="鸣潮声骸怎么配", user_id=11, created_at=1),
+            LlmChatTurn(role="user", content="用这个套装", user_id=22, created_at=2),
+            LlmChatTurn(role="user", content="我去试试", user_id=11, created_at=3),
+        ]
+
+    async def failing_complete(*_args, **_kwargs):
+        raise RuntimeError("provider unavailable")
+
+    monkeypatch.setattr("pallas.product.llm.availability.llm_plugin_disabled_for_scope", enabled_for_scope)
+    monkeypatch.setattr(mod, "can_read_persistent_memory", lambda _cfg=None: True)
+    monkeypatch.setattr(mod, "is_llm_memory_store_available", lambda: True)
+    monkeypatch.setattr(mod, "list_group_ambient_messages", recent_turns)
+    monkeypatch.setattr(mod, "complete_chat_message", failing_complete)
+    monkeypatch.setattr(mod, "memory_llm_sem", lambda: asyncio.Semaphore(1))
+
+    cfg = LlmConfig(
+        llm_memory_auto_ip_enabled=True,
+        llm_memory_auto_ip_cooldown_sec=600,
+        llm_memory_auto_ip_daily_budget=10,
+    )
+    assert await mod.maybe_auto_save_ip_knowledge(bot_id=1, group_id=2, cfg=cfg) is False
+    snapshot = mod.auto_ip_status_snapshot()
+    assert snapshot["daily_budget_used"] == 0
+    assert snapshot["tracked_groups"] == 1
+    mod.clear_auto_ip_cooldown_for_tests()
