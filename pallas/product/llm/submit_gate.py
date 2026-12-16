@@ -49,9 +49,9 @@ def assess_llm_kernel_submit_gate(cfg=None) -> LlmSubmitGateResult:
 
 
 def llm_chat_daily_budget_ok(cfg=None) -> bool:
-    """llm_chat 每日调用/输入 token 预算闸（软上限，0=不限制）。
+    """llm_chat 每日调用/总 Token 预算闸（软上限，0=不限制）。
 
-    调用数或输入 token 任一达到上限即拒绝新对话，次日按天重置。
+    调用数或总 Token 任一达到上限即拒绝新对话，次日按天重置。
     """
     from pallas.product.llm.config import get_llm_config
     from pallas.product.llm.daily_budget import used_today

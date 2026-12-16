@@ -390,9 +390,9 @@ class LlmWebuiConfig(BaseModel):
         ge=0,
         le=1000000000,
         description=field_help(
-            "智能对话每日输入 token 上限",
+            "智能对话每日总 Token 上限",
             "默认 0=不限制。达到上限后当天不再发起新的智能对话，次日自动恢复",
-            "用于控制每日 LLM 输入成本；0 表示不限制",
+            "按已计入的输入与输出 Token 合计；0 表示不限制",
         ),
     )
     llm_tools_enabled: bool = Field(

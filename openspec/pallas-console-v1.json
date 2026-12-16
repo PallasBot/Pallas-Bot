@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Pallas-Bot 控制台 API",
-    "version": "v4.4.6-95-g302fd79c-dirty",
+    "version": "v4.4.6-96-gc5968f61-dirty",
     "description": "仅包含控制台 API 前缀下的接口。"
   },
   "paths": {
@@ -18020,6 +18020,87 @@
             "content": {
               "application/json": {
                 "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/pallas/api/common-config/llm/chat-budget-usage": {
+      "get": {
+        "tags": [
+          "Pallas-Bot 控制台"
+        ],
+        "summary": "Llm Chat Budget Usage Get",
+        "operationId": "llm_chat_budget_usage_get_pallas_api_common_config_llm_chat_budget_usage_get",
+        "parameters": [
+          {
+            "name": "token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Token"
+            }
+          },
+          {
+            "name": "X-Pallas-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Pallas-Token"
+            }
+          },
+          {
+            "name": "X-Pallas-Api-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Pallas-Api-Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ApiOkResponse__LlmChatBudgetUsageData_"
+                }
               }
             }
           },
@@ -38296,6 +38377,28 @@
         ],
         "title": "_ApiOkResponse[_GroupStyleGovernanceData]"
       },
+      "_ApiOkResponse__LlmChatBudgetUsageData_": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": true,
+            "title": "Ok",
+            "default": true
+          },
+          "data": {
+            "$ref": "#/components/schemas/_LlmChatBudgetUsageData"
+          },
+          "error": {
+            "type": "null",
+            "title": "Error"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "title": "_ApiOkResponse[_LlmChatBudgetUsageData]"
+      },
       "_ApiOkResponse__LlmEmbeddingStatusData_": {
         "properties": {
           "ok": {
@@ -39877,6 +39980,44 @@
         "additionalProperties": false,
         "type": "object",
         "title": "_HelpMenuVisibilityBody"
+      },
+      "_LlmChatBudgetUsageData": {
+        "properties": {
+          "day": {
+            "type": "string",
+            "title": "Day"
+          },
+          "resets_at": {
+            "type": "integer",
+            "title": "Resets At"
+          },
+          "calls_used": {
+            "type": "integer",
+            "title": "Calls Used"
+          },
+          "calls_limit": {
+            "type": "integer",
+            "title": "Calls Limit"
+          },
+          "tokens_used": {
+            "type": "integer",
+            "title": "Tokens Used"
+          },
+          "tokens_limit": {
+            "type": "integer",
+            "title": "Tokens Limit"
+          }
+        },
+        "type": "object",
+        "required": [
+          "day",
+          "resets_at",
+          "calls_used",
+          "calls_limit",
+          "tokens_used",
+          "tokens_limit"
+        ],
+        "title": "_LlmChatBudgetUsageData"
       },
       "_LlmConfigSaveApplication": {
         "properties": {

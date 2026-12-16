@@ -1,6 +1,7 @@
 """Pallas-Bot WebUI console API: common-config routes."""
 
 import asyncio
+import time
 from datetime import date as _date
 from typing import Annotated, Any, Literal
 
@@ -159,6 +160,15 @@ class _ServiceProbeResultData(BaseModel):
 class _ServiceGatewaysConnectivityCheckData(BaseModel):
     lines: list[str] = Field(default_factory=list)
     results: list[_ServiceProbeResultData] = Field(default_factory=list)
+
+
+class _LlmChatBudgetUsageData(BaseModel):
+    day: str
+    resets_at: int
+    calls_used: int
+    calls_limit: int
+    tokens_used: int
+    tokens_limit: int
 
 
 class _LlmEmbeddingStatusData(BaseModel):
@@ -665,6 +675,31 @@ def register_common_config_router(
         except Exception as e:  # noqa: BLE001
             raise HTTPException(status_code=500, detail=str(e)) from e
         return JSONResponse({"ok": True, "data": data})
+
+    @router.get(
+        f"{x}/common-config/llm/chat-budget-usage",
+        include_in_schema=True,
+        response_model=_ApiOkResponse[_LlmChatBudgetUsageData],
+    )
+    def llm_chat_budget_usage_get() -> dict[str, Any]:
+        from pallas.product.llm.config import get_llm_config
+        from pallas.product.llm.daily_budget import natural_day_key, natural_day_start, used_today
+
+        cfg = get_llm_config()
+        now = int(time.time())
+        day = natural_day_key(now)
+        used = used_today("llm_chat", key="llm_chat", day_key=day)
+        return {
+            "ok": True,
+            "data": {
+                "day": day,
+                "resets_at": natural_day_start(now) + 86_400,
+                "calls_used": int(used["calls"]),
+                "calls_limit": cfg.llm_chat_daily_calls_limit,
+                "tokens_used": int(used["tokens"]),
+                "tokens_limit": cfg.llm_chat_daily_tokens_limit,
+            },
+        }
 
     @router.get(
         f"{x}/common-config/llm/embedding-status",
