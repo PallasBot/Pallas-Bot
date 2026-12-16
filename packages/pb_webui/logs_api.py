@@ -39,7 +39,7 @@ def register_logs_router(
             LogScope,
             Query(
                 description=(
-                    "all=全部（合并主进程、分片 worker 与辅进程落盘日志）；"
+                    "all=全部（合并主进程与辅进程落盘日志）；"
                     "message=消息面（OneBot 消息事件 / 复读发送等）；"
                     "console=控制台（pb_webui / [pallas-webui] / /pallas/ access）；"
                     "other=其它（含无 facet 的旧日志）"

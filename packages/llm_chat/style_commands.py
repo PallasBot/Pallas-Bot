@@ -28,7 +28,11 @@ async def handle_reset_group_style(ctx: PluginHandlerContext) -> None:
     if not bot_id or not group_id:
         return
     removed = clear_group_style_for(bot_id, group_id)
-    await ctx.matcher.send(f"已清空本牛在本群的表达风格记录（{removed} 条示例），会重新学习。")
+    if removed:
+        message = f"已清空本牛在本群的表达风格记录（{removed} 条示例），会重新学习。"
+    else:
+        message = "本群暂无已学到的表达风格记录，会继续学习。"
+    await ctx.matcher.send(message)
     logger.info(
         format_plugin_event(
             "reset_group_style",

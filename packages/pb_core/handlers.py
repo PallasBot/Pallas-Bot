@@ -152,4 +152,4 @@ async def handle_restart(ctx: PluginHandlerContext) -> None:
             f"Bot [{ctx.event.self_id}] scheduled a [{mode}] restart at user [{ctx.user_id}]'s request",
         )
     )
-    await ctx.finish(f"将在约 3 秒后重启（{mode}）。恢复后会私聊通知你。")
+    await ctx.finish("将在约 3 秒后重启，恢复后会私聊通知你。")

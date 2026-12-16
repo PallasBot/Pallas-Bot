@@ -24,6 +24,7 @@ if TYPE_CHECKING:
     type SendMessage = Callable[[object], Awaitable[object]]
 
 _ROULETTE_START_PLUGIN = "roulette_start"
+_PEACE_MESSAGE = "听啊，悲鸣停止了。这是幸福的和平到来前的宁静。"
 
 
 async def start_roulette(
@@ -116,7 +117,7 @@ async def prepare_fire_roulette(
             game.roulette_player.clear(event.group_id)
             shot_awaitable = await game.shot(event.self_id, event.user_id, event.group_id)
             if not shot_awaitable:
-                await send("听啊，悲鸣停止了。这是幸福的和平到来前的宁静。")
+                await send(_PEACE_MESSAGE)
                 return None
             reply_msg = (
                 MessageSegment.text(SHOT_CFG.hit_msg.split("{at}")[0])
@@ -141,6 +142,7 @@ async def prepare_fire_roulette(
             )
             await send(reply_msg)
         if not shot_awaitable_list:
+            await send(_PEACE_MESSAGE)
             return None
         return lambda: delayed_shots(shot_awaitable_list, let_the_bullets_fly)
 

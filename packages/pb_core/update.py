@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from nonebot import logger
+
 from pallas.core.foundation.command_prefix import extract_command_tail
 from pallas.core.foundation.config.repo_settings import merged_repo_settings_upper
 from pallas.core.shared.utils.format_exception import format_exception_for_log
@@ -225,7 +227,8 @@ async def format_update_check_text() -> str:
         else:
             bot_bits.append("已是最新")
     except Exception as exc:  # noqa: BLE001
-        bot_bits.append(f"检查失败：{format_exception_for_log(exc)}")
+        logger.warning("Bot 更新检查失败，原因 [{}]", format_exception_for_log(exc))
+        bot_bits.append("检查失败，请稍后重试")
 
     deploy = inspect_bot_deployment()
     mode = str(deploy.get("deployment_mode") or "").strip() or "unknown"
@@ -251,7 +254,8 @@ async def format_update_check_text() -> str:
         else:
             web_bits.append("已是最新或无法比较")
     except Exception as exc:  # noqa: BLE001
-        web_bits.append(f"检查失败：{format_exception_for_log(exc)}")
+        logger.warning("WebUI 更新检查失败，原因 [{}]", format_exception_for_log(exc))
+        web_bits.append("检查失败，请稍后重试")
     lines.append("【WebUI】" + " · ".join(web_bits))
 
     try:
@@ -262,7 +266,8 @@ async def format_update_check_text() -> str:
         com_n = sum(1 for e in community.values() if isinstance(e, dict) and e.get("has_update") is True)
         lines.append(f"【插件】待更新 官方 {off_n} · 社区 {com_n}")
     except Exception as exc:  # noqa: BLE001
-        lines.append(f"【插件】快照失败：{format_exception_for_log(exc)}")
+        logger.warning("插件更新快照读取失败，原因 [{}]", format_exception_for_log(exc))
+        lines.append("【插件】快照读取失败，请稍后重试")
 
     auto = auto_update_status_payload(cfg)
     lines.append("【自动更新】")
@@ -374,7 +379,8 @@ def apply_update_config_command(cmd: UpdateConfigCommand) -> str:
             return "已设置汇报发送号：任选当前在线的牛"
         return f"已设置汇报发送号：{int(cmd.bot_id)}"
     except Exception as exc:  # noqa: BLE001
-        return f"配置失败：{format_exception_for_log(exc)}"
+        logger.warning("自动更新配置保存失败，原因 [{}]", format_exception_for_log(exc))
+        return "配置失败，请稍后重试或查看日志。"
 
 
 async def apply_update_action(action: UpdateAction) -> str:
@@ -413,4 +419,5 @@ async def apply_update_action(action: UpdateAction) -> str:
         out = await _apply_bot()
         return _summarize_target("Bot", out)
     except Exception as exc:  # noqa: BLE001
-        return f"更新失败：{format_exception_for_log(exc)}"
+        logger.warning("更新应用失败，操作 [{}]，原因 [{}]", action, format_exception_for_log(exc))
+        return "更新失败，请稍后重试或查看日志。"

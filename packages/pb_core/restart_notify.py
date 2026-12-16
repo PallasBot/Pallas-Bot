@@ -88,10 +88,8 @@ def load_restart_notify_pending() -> RestartNotifyPending | None:
 
 
 def format_restart_online_message(*, bot_id: int, mode: str) -> str:
-    lines = ["【牛牛重启完成】", f"账号：{bot_id}"]
-    if mode:
-        lines.append(f"模式：{mode}")
-    return "\n".join(lines)
+    del mode
+    return "\n".join(["【牛牛重启完成】", f"账号：{bot_id}"])
 
 
 async def maybe_notify_restart_online(bot: Bot) -> None:

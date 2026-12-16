@@ -135,8 +135,12 @@ async def is_admin_recall_self_msg(bot: Bot, event: GroupRecallNoticeEvent):
         return False
     if operator_id == self_id:
         return False
-    operator_info = await bot.get_group_member_info(group_id=group_id, user_id=operator_id)
-    return operator_info["role"] == "owner" or operator_info["role"] == "admin"
+    try:
+        operator_info = await bot.get_group_member_info(group_id=group_id, user_id=operator_id)
+    except ActionFailed as e:
+        logger.warning("bot [{}] recall operator lookup failed group [{}]: {}", self_id, group_id, e)
+        return False
+    return operator_info.get("role") in {"owner", "admin"}
 
 
 async def message_is_ban(bot: Bot, event: GroupMessageEvent, state: T_State) -> bool:

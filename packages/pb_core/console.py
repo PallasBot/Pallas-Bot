@@ -10,7 +10,9 @@ from pallas.core.platform.bot_runtime.plugin_matrix import (
     EXTRA_PLUGIN_NAMES,
     extra_package_for_plugin,
     is_core_plugin,
+    is_extra_plugin,
 )
+from pallas.core.platform.plugin_runtime.plugin_identity import canonical_plugin_id
 
 
 def format_console_hint_text() -> str:
@@ -42,14 +44,15 @@ def format_console_hint_text() -> str:
 
 
 def format_plugins_summary_text(*, loaded_names: set[str]) -> str:
-    core = sorted(name for name in loaded_names if is_core_plugin(name))
-    extra = sorted(name for name in loaded_names if name in EXTRA_PLUGIN_NAMES)
+    canonical = {canonical_plugin_id(name) for name in loaded_names if name and name.strip()}
+    core = sorted(name for name in canonical if is_core_plugin(name))
+    extra = sorted(name for name in canonical if is_extra_plugin(name))
     lines = [
         "【牛牛插件】",
         f"Core：已加载 {len(core)}/{len(CORE_PLUGIN_NAMES)} · {', '.join(core) if core else '（无）'}",
         f"扩展：已加载 {len(extra)}/{len(EXTRA_PLUGIN_NAMES)} · {', '.join(extra) if extra else '（无）'}",
     ]
-    missing_core = sorted(CORE_PLUGIN_NAMES - loaded_names)
+    missing_core = sorted(CORE_PLUGIN_NAMES - canonical)
     if missing_core:
         lines.append(f"未加载 core：{', '.join(missing_core)}")
     if extra:

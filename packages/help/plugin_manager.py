@@ -895,7 +895,7 @@ async def _handle_group_plugin_operation(
     is_globally_disabled = await is_plugin_globally_disabled(plugin_name, bot_id)
     fleet_disabled = is_fleet_runtime_disabled(plugin_name, group_id=group_id)
     runtime_constrained = not is_superuser and (is_globally_disabled or fleet_disabled)
-    scope_info = f"在{group_id}这块地方"
+    scope_info = f"在群 {group_id} 里"
 
     should_disable = (
         plugin_name not in current_disabled if action == "toggle" else True if action == "disable" else False
@@ -978,7 +978,8 @@ async def find_plugin_by_identifier(plugin_identifier: str, ignored_plugins: lis
             None,
             (
                 f"博士，'{plugin_identifier}' 这个数字太大了，"
-                f"在米诺斯女神允许的情况下，我们可以使用 1 到 {len(sorted_plugins)} 之间的序号。"
+                f"在米诺斯女神允许的情况下，我们可以使用 1 到 {len(sorted_plugins)} 之间的序号；"
+                "也可以发「牛牛帮助」查看总览和序号。"
             ),
         )
 

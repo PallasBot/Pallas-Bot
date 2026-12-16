@@ -1818,7 +1818,7 @@ async def _scheduled_cleanup_matcher_error_logs() -> None:
     drop_read_cache(("plugin-run-stats:", "log-errors:", "home-overview"))
     logger.info(
         "[WebUI] 控制台异常记录已按计划清理（每日 4:00，"
-        "matcher_errors.jsonl、matcher_durations.jsonl、log_errors.jsonl、分片 errors/*.jsonl 与进程内缓冲）"
+        "matcher_errors.jsonl、matcher_durations.jsonl、log_errors.jsonl 与进程内缓冲）"
     )
 
 

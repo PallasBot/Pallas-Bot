@@ -137,7 +137,7 @@ class Config(BaseModel, extra="ignore"):
         default=False,
         description=field_help(
             "同群有多只牛时，是否让多只牛一起接话",
-            "分片或多牛部署可开；单牛单进程保持关闭",
+            "多牛部署可开；单牛单进程保持关闭",
         ),
         json_schema_extra=_ui("学习与持久化", 60),
     )

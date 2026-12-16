@@ -13,6 +13,7 @@ from nonebot.adapters.onebot.v11 import (
 from nonebot.exception import ActionFailed
 from nonebot.params import CommandArg
 from nonebot.rule import Rule
+from nonebot.typing import T_State
 
 from packages.request_handler.approval_notice_text import parse_approval_notice_meta
 from packages.request_handler.approval_reply_text import (
@@ -33,6 +34,7 @@ from packages.request_handler.runtime import (
     get_last_notified,
     get_nickname,
     joined_groups,
+    normalize_request_id,
     notify_admins,
     notify_ts_expired,
     pending_friend,
@@ -46,6 +48,7 @@ from packages.request_handler.runtime import (
     set_last_notified,
 )
 from packages.request_handler.texts import (
+    APPROVAL_NOTICE_ACTION_HINT,
     APPROVE_ALL_FRIENDS_COMMAND,
     APPROVE_ALL_GROUPS_ALIASES,
     APPROVE_ALL_GROUPS_COMMAND,
@@ -204,7 +207,7 @@ disable_auto_group_cmd = on_command(
 )
 
 
-async def approval_reply_rule(bot: Bot, event: Event) -> bool:
+async def approval_reply_rule(bot: Bot, event: Event, state: T_State) -> bool:
     if not isinstance(event, PrivateMessageEvent):
         return False
     has_perm = False
@@ -230,7 +233,8 @@ async def approval_reply_rule(bot: Bot, event: Event) -> bool:
             if not bot_msgs:
                 approval_notice_map.pop(bot_key, None)
             persist_approval_notice_map(bot_key)
-            return False
+            state["approval_notice_expired"] = True
+            return True
         return True
     return parse_approval_notice_meta(quoted_body) is not None
 
@@ -239,7 +243,12 @@ approval_reply_cmd = on_message(rule=Rule(approval_reply_rule), priority=4, bloc
 
 
 @approval_reply_cmd.handle()
-async def handle_approval_reply(bot: Bot, event: PrivateMessageEvent):
+async def handle_approval_reply(bot: Bot, event: PrivateMessageEvent, state: T_State):
+    if state.get("approval_notice_expired"):
+        await approval_reply_cmd.finish(
+            "这条审批提醒已过期，请重新发送「查看好友申请」或「查看入群申请」查看当前列表。"
+        )
+        return
     bot_key = str(bot.self_id)
     mid = str(event.reply.message_id)
     quoted_body = None
@@ -300,7 +309,8 @@ async def handle_friend_request(bot: Bot, event: FriendRequestEvent):
         nickname = await get_nickname(bot, event.user_id)
         msg = (
             f"[好友申请]\n申请人：{nickname}（{event.user_id}）\n"
-            f"验证：{event.comment or '-'}\n{REQUEST_HANDLER_HELP_HINT}"
+            f"验证：{event.comment or '-'}\n"
+            f"{APPROVAL_NOTICE_ACTION_HINT}\n{REQUEST_HANDLER_HELP_HINT}"
         )
         if await notify_admins(bot, msg, kind="friend", target_id=str(event.user_id)):
             set_last_notified(bot_key, "friend", str(event.user_id))
@@ -381,13 +391,15 @@ async def handle_approve_friend(bot: Bot, event: MessageEvent, args: Message = C
     if not await satisfies_command_permission(bot, event, "request.approve_friend"):
         return
     arg = args.extract_plain_text().strip()
-    if not arg.isdigit():
-        await approve_friend_cmd.finish(f"格式：{APPROVE_FRIEND_COMMAND} <QQ号>")
+    uid_str = normalize_request_id(arg)
+    if uid_str is None:
+        await approve_friend_cmd.finish(f"格式：{APPROVE_FRIEND_COMMAND} <QQ号>，例如 {APPROVE_FRIEND_COMMAND} 123456")
+        return
 
     bot_key = str(bot.self_id)
-    ok, msg = await approve_friend_by_uid(bot, bot_key, arg)
+    ok, msg = await approve_friend_by_uid(bot, bot_key, uid_str)
     if ok:
-        clear_quick_approve_state(bot_key, "friend", arg)
+        clear_quick_approve_state(bot_key, "friend", uid_str)
     await approve_friend_cmd.finish(msg)
 
 
@@ -396,13 +408,15 @@ async def handle_reject_friend(bot: Bot, event: MessageEvent, args: Message = Co
     if not await satisfies_command_permission(bot, event, "request.reject_friend"):
         return
     arg = args.extract_plain_text().strip()
-    if not arg.isdigit():
-        await reject_friend_cmd.finish(f"格式：{REJECT_FRIEND_COMMAND} <QQ号>")
+    uid_str = normalize_request_id(arg)
+    if uid_str is None:
+        await reject_friend_cmd.finish(f"格式：{REJECT_FRIEND_COMMAND} <QQ号>，例如 {REJECT_FRIEND_COMMAND} 123456")
+        return
 
     bot_key = str(bot.self_id)
-    ok, msg = await reject_friend_by_uid(bot, bot_key, arg)
+    ok, msg = await reject_friend_by_uid(bot, bot_key, uid_str)
     if ok:
-        clear_quick_approve_state(bot_key, "friend", arg)
+        clear_quick_approve_state(bot_key, "friend", uid_str)
     await reject_friend_cmd.finish(msg)
 
 
@@ -474,7 +488,7 @@ async def handle_group_request(bot: Bot, event: GroupRequestEvent):
                 f"[入群邀请]\n"
                 f"邀请人：{nickname}（{event.user_id}）\n"
                 f"群：{group_name}（{event.group_id}）\n"
-                f"{REQUEST_HANDLER_HELP_HINT}"
+                f"{APPROVAL_NOTICE_ACTION_HINT}\n{REQUEST_HANDLER_HELP_HINT}"
             )
             if await notify_admins(bot, msg, kind="group", target_id=group_key):
                 set_last_notified(bot_key, "group", group_key)
@@ -488,8 +502,10 @@ async def handle_approve_all_friends(bot: Bot, event: MessageEvent):
     bot_pending = pending_friend.get(bot_key, {})
     doubt_requests = await fetch_doubt_friends(bot)
     cached_doubt_friend[bot_key] = doubt_requests
+    pending_uids = set(bot_pending)
+    doubt_only = {uid: flag for uid, flag in doubt_requests.items() if uid not in pending_uids}
 
-    if not bot_pending and not doubt_requests:
+    if not bot_pending and not doubt_only:
         await approve_all_friends_cmd.finish("暂无待处理好友申请")
 
     ok, fail = 0, 0
@@ -508,7 +524,7 @@ async def handle_approve_all_friends(bot: Bot, event: MessageEvent):
             fail += 1
     persist_pending_friend(bot_key)
 
-    for uid, flag in list(doubt_requests.items()):
+    for uid, flag in list(doubt_only.items()):
         try:
             await bot.call_api("set_doubt_friends_add_request", flag=flag, approve=True)
             cached_doubt_friend[bot_key].pop(uid, None)
@@ -542,8 +558,10 @@ async def handle_reject_all_friends(bot: Bot, event: MessageEvent):
     bot_pending = pending_friend.get(bot_key, {})
     doubt_requests = await fetch_doubt_friends(bot)
     cached_doubt_friend[bot_key] = doubt_requests
+    pending_uids = set(bot_pending)
+    doubt_only = {uid: flag for uid, flag in doubt_requests.items() if uid not in pending_uids}
 
-    if not bot_pending and not doubt_requests:
+    if not bot_pending and not doubt_only:
         await reject_all_friends_cmd.finish("暂无待处理好友申请")
 
     ok, fail = 0, 0
@@ -562,7 +580,7 @@ async def handle_reject_all_friends(bot: Bot, event: MessageEvent):
             fail += 1
     persist_pending_friend(bot_key)
 
-    for uid, flag in list(doubt_requests.items()):
+    for uid, flag in list(doubt_only.items()):
         try:
             await bot.call_api("set_doubt_friends_add_request", flag=flag, approve=False)
             cached_doubt_friend[bot_key].pop(uid, None)
@@ -663,11 +681,12 @@ async def handle_approve_group(bot: Bot, event: MessageEvent, args: Message = Co
     if not await satisfies_command_permission(bot, event, "request.approve_group"):
         return
     arg = args.extract_plain_text().strip()
-    if not arg.isdigit():
-        await approve_group_cmd.finish(f"格式：{APPROVE_GROUP_COMMAND} <群号>")
+    group_key = normalize_request_id(arg)
+    if group_key is None:
+        await approve_group_cmd.finish(f"格式：{APPROVE_GROUP_COMMAND} <群号>，例如 {APPROVE_GROUP_COMMAND} 123456")
+        return
 
     bot_key = str(bot.self_id)
-    group_key = str(int(arg))
     ok, msg = await approve_group_invite_by_gid(bot, bot_key, group_key)
     if ok:
         clear_quick_approve_state(bot_key, "group", group_key)
@@ -735,11 +754,12 @@ async def handle_reject_group(bot: Bot, event: MessageEvent, args: Message = Com
     if not await satisfies_command_permission(bot, event, "request.reject_group"):
         return
     arg = args.extract_plain_text().strip()
-    if not arg.isdigit():
-        await reject_group_cmd.finish(f"格式：{REJECT_GROUP_COMMAND} <群号>")
+    group_key = normalize_request_id(arg)
+    if group_key is None:
+        await reject_group_cmd.finish(f"格式：{REJECT_GROUP_COMMAND} <群号>，例如 {REJECT_GROUP_COMMAND} 123456")
+        return
 
     bot_key = str(bot.self_id)
-    group_key = str(int(arg))
     ok, msg = await reject_group_invite_by_gid(bot, bot_key, group_key)
     if ok:
         clear_quick_approve_state(bot_key, "group", group_key)

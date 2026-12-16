@@ -92,7 +92,7 @@ def _ensure_bot_session_hooks() -> None:
 
 
 def _resolve_local_onebot_ws_port() -> int | None:
-    """本进程 OneBot 反向 WS 监听端口（分片 worker / unified 的 PORT）。"""
+    """本进程 OneBot 反向 WS 监听端口（unified 的 PORT）。"""
     try:
         from pallas.core.platform.shard.worker_port import current_worker_port
 

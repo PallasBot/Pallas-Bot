@@ -179,3 +179,26 @@ async def test_latest_feedback_failure_does_not_block_ban(monkeypatch) -> None:
     chat_ban.assert_awaited_once()
     bot.delete_msg.assert_awaited_once_with(message_id=40001)
     finish_ack.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_admin_recall_rule_returns_false_when_operator_lookup_fails() -> None:
+    from nonebot.adapters.onebot.v11.exception import ActionFailed
+
+    from packages.repeater.handlers import ban
+
+    lookup_failed = ActionFailed(retcode=100, message="lookup failed")
+    bot = SimpleNamespace(get_group_member_info=AsyncMock(side_effect=lookup_failed))
+    event = SimpleNamespace(self_id=10001, group_id=20001, user_id=10001, operator_id=30001)
+
+    assert await ban.is_admin_recall_self_msg(bot, event) is False
+
+
+@pytest.mark.asyncio
+async def test_admin_recall_rule_accepts_owner_and_admin_roles() -> None:
+    from packages.repeater.handlers import ban
+
+    for role, expected in (("owner", True), ("admin", True), ("member", False)):
+        bot = SimpleNamespace(get_group_member_info=AsyncMock(return_value={"role": role}))
+        event = SimpleNamespace(self_id=10001, group_id=20001, user_id=10001, operator_id=30001)
+        assert await ban.is_admin_recall_self_msg(bot, event) is expected

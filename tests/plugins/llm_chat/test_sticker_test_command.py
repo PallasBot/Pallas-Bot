@@ -29,7 +29,7 @@ async def test_sticker_test_reports_when_no_cached_image_is_available(monkeypatc
 
     result = await status_commands.run_sticker_test(bot, event)
 
-    assert result == "没有可发送的 Repeater 缓存表情图。"
+    assert result == "没有可发送的缓存表情图。"
 
 
 @pytest.mark.asyncio
@@ -61,4 +61,18 @@ async def test_llm_sticker_test_requires_matching_text() -> None:
     bot = MagicMock()
     event = SimpleNamespace(group_id=222, user_id=333, get_plaintext=lambda: "牛牛测试LLM表情")
 
-    assert await status_commands.run_llm_sticker_test(bot, event) == "请在命令后附上待匹配的文本。"
+    assert await status_commands.run_llm_sticker_test(bot, event) == (
+        "请在命令后附上待匹配文本，例如「牛牛测试LLM表情 太好笑了」。"
+    )
+
+
+@pytest.mark.asyncio
+async def test_llm_sticker_test_reports_when_too_few_cached_images(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        "pallas.core.shared.utils.media_cache.get_recent_images",
+        AsyncMock(return_value=[("a", b"a"), ("b", b"b")]),
+    )
+    bot = MagicMock()
+    event = SimpleNamespace(group_id=222, user_id=333, message_id=444, get_plaintext=lambda: "牛牛测试LLM表情 太好笑了")
+
+    assert await status_commands.run_llm_sticker_test(bot, event) == ("没有足够的缓存表情图供选择，请稍后再试。")

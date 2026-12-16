@@ -42,11 +42,14 @@ def format_runtime_status_text(*, self_id: str | int | None = None) -> str:
     if self_id is not None and str(self_id).strip():
         lines.append(f"本机 QQ：{self_id}")
 
-    lines.extend((f"运行时长：{_format_uptime(time.monotonic() - _PROCESS_STARTED_AT)}", "运行模式：单进程 unified"))
+    lines.extend((
+        f"运行时长：{_format_uptime(time.monotonic() - _PROCESS_STARTED_AT)}",
+        "运行模式：单进程统一运行时",
+    ))
 
     if unified_bot_running():
-        lines.append("编排脚本检测：unified 运行中")
+        lines.append("编排脚本检测：统一运行时正在运行")
     elif bot_lifecycle_available():
-        lines.append("编排脚本检测：未运行（当前应为 nb 前台或自定义守护）")
+        lines.append("编排脚本检测：未运行（当前为前台或自定义守护）")
 
     return "\n".join(lines)

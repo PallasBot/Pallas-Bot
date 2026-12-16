@@ -38,6 +38,15 @@ def test_user_menu_items_cover_chat_clear_and_drunk():
     assert "卸模型" not in funcs
 
 
+def test_clear_memory_knowledge_scope_is_per_user_and_current_turn():
+    sources = __plugin_meta__.extra["knowledge_sources"]
+    content = next(
+        chunk["content"] for source in sources for chunk in source["chunks"] if chunk["title"] == "清空本轮记录"
+    )
+
+    assert "清空你与本群牛牛的这一轮对话记录" in content
+
+
 def test_drunk_chat_menu_item_present():
     menu = __plugin_meta__.extra.get("menu_data") or []
     drunk = next(item for item in menu if item.get("func") == "酒后聊天")

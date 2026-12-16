@@ -66,11 +66,8 @@ __plugin_meta__ = PluginMetadata(
                 "trigger_scene": SCENE_BOTH,
                 "trigger_condition": "#pallas",
                 "command_permission": "pb_core.status",
-                "brief_des": "群内/私聊发 #pallas，查看进程与分片信息",
-                "detail_des": (
-                    "群内或私聊发送 #pallas。"
-                    "会返回当前牛 QQ、运行时长，以及分片环境下的协调信息，方便排查是否正常在线。"
-                ),
+                "brief_des": "群内/私聊发 #pallas，查看运行状态与版本",
+                "detail_des": "群内或私聊发送 #pallas。会返回当前牛 QQ、运行时长和运行模式，方便排查是否正常在线。",
             },
             {
                 "func": "牛牛控制台",

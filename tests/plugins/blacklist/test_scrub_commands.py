@@ -295,9 +295,10 @@ async def test_list_empty_group(monkeypatch: pytest.MonkeyPatch, scrub_env: None
     from packages.blacklist.scrub_commands import handle_scrub_list
 
     _install_repo(monkeypatch, _row())
-    ctx = _ctx("/查看屏蔽词")
-    await handle_scrub_list(ctx)
-    assert "还没有" in _text(ctx)
+    for command in ("/查看屏蔽词", "/查看屏蔽词 2"):
+        ctx = _ctx(command)
+        await handle_scrub_list(ctx)
+        assert "还没有" in _text(ctx)
 
 
 @pytest.mark.asyncio

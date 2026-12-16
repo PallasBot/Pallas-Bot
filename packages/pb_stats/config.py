@@ -33,7 +33,7 @@ class Config(BaseModel):
         description=field_help(
             "是否向社区中心上报本机在线情况",
             "开启后「统计与语料」页可看到全网大致数据；关闭不影响牛牛聊天",
-            "默认开启；单进程总机上报，分片 worker 不上报",
+            "默认开启；仅在当前实例上报",
         ),
     )
     endpoint: str = Field(

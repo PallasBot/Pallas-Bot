@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from typing import Any
 
+from nonebot import logger
+
+from pallas.core.shared.utils.format_exception import format_exception_for_log
 from pallas.product.llm.config import LlmConfig, get_llm_config
 from pallas.product.llm.model_admin import fetch_llm_task_stats, fetch_model_admin_status
 from pallas.product.llm.task_metrics import llm_task_metrics_snapshot
@@ -36,8 +39,9 @@ async def build_llm_status_text(*, cfg: LlmConfig | None = None) -> str:
     lines: list[str] = []
     try:
         admin = await fetch_model_admin_status(cfg=c)
-    except Exception as exc:
-        lines.append(f"模型状态：读取失败（{exc}）")
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("LLM 模型状态读取失败，原因 [{}]", format_exception_for_log(exc))
+        lines.append("模型状态：读取失败，请稍后重试或查看日志")
         admin = {}
     else:
         model = str(admin.get("model") or "未配置").strip()
@@ -69,8 +73,9 @@ async def build_llm_status_text(*, cfg: LlmConfig | None = None) -> str:
 
     try:
         merged = await fetch_llm_task_stats(cfg=c)
-    except Exception as exc:
-        lines.append(f"LLM 计量：读取失败（{exc}）")
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("LLM 计量读取失败，原因 [{}]", format_exception_for_log(exc))
+        lines.append("LLM 计量：读取失败，请稍后重试或查看日志")
         return "\n".join(lines)
 
     ai_body = merged.get("ai") if isinstance(merged.get("ai"), dict) else {}

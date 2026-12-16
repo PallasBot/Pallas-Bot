@@ -95,3 +95,23 @@ async def test_fire_roulette_schedules_penalty_after_announcing_hit(monkeypatch:
     assert penalty_task is not None
     penalty.assert_not_awaited()
     penalty_task().close()
+
+
+@pytest.mark.asyncio
+async def test_drunk_fire_announces_peace_when_every_candidate_is_protected(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    event = Event(self_id=1, group_id=100, user_id=2, time=123, plain_text="牛牛开枪")
+    send = AsyncMock()
+    game.roulette_status[100] = 1
+    game.roulette_count[100] = 5
+    game.roulette_player.append(2, 100)
+    monkeypatch.setattr(service.random, "random", lambda: 1.0)
+    monkeypatch.setattr(service.random, "randint", lambda _start, _end: 1)
+    monkeypatch.setattr(service.BotConfig, "drunkenness", AsyncMock(return_value=1))
+    monkeypatch.setattr(service.game, "shot", AsyncMock(return_value=None))
+
+    penalty = await service.prepare_fire_roulette(event, send)
+
+    assert penalty is None
+    send.assert_awaited_once_with("听啊，悲鸣停止了。这是幸福的和平到来前的宁静。")

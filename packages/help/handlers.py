@@ -132,7 +132,9 @@ async def handle_help_command(
                 f"Bot [{bot_id}] help query rejected with too many args in group [{group_id or '-'}]",
             )
         )
-        await matcher.finish("博士，你说的太多了，我跟不上了...")
+        await matcher.finish(
+            "博士，一次最多说两项（插件 + 功能），例如「牛牛帮助 牛牛复读 不可以」；也可以只发「牛牛帮助 功能关键词」。"
+        )
         return
 
     ignored_plugins = None if show_ignored else (plugin_config.ignored_plugins if plugin_config else [])
@@ -362,7 +364,9 @@ async def handle_plugin_operation(
     plugin_identifier = args[0] if args else ""
 
     if not plugin_identifier:
-        await matcher.finish(f"博士，即使身为大祭司，你不说想要{action}什么，我也帮不了你呀")
+        action_name = "开启" if action == "enable" else "关闭"
+        command = "牛牛开启" if action == "enable" else "牛牛关闭"
+        await matcher.finish(f"博士，请说明要{action_name}哪个功能，例如「{command} 牛牛复读」。")
         return
 
     from .styles import load_config

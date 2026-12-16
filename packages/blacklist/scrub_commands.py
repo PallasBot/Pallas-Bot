@@ -37,7 +37,7 @@ SCRUB_PAGE_SIZE = 20
 
 _ADD_USAGE = f"用法：{ADD_SCRUB_PREFIX} + 要屏蔽的词（可含空格，最多 {MAX_GROUP_SCRUB_EXTRA_WORD_LEN} 个字符）。"
 _REMOVE_USAGE = f"用法：{REMOVE_SCRUB_PREFIX} + 要移除的词。"
-_LIST_USAGE = f"用法：{LIST_SCRUB_PREFIX} [页码]，页码为数字。"
+_LIST_USAGE = f"用法：{LIST_SCRUB_PREFIX} [页码]，页码为数字，如「{LIST_SCRUB_PREFIX} 2」。"
 
 _group_locks: dict[int, asyncio.Lock] = defaultdict(asyncio.Lock)
 _bot_locks: dict[int, asyncio.Lock] = defaultdict(asyncio.Lock)
@@ -251,11 +251,11 @@ async def handle_scrub_list(ctx: PluginHandlerContext) -> None:
         return
     total = len(words)
     total_pages = max(1, (total + SCRUB_PAGE_SIZE - 1) // SCRUB_PAGE_SIZE)
-    if page > total_pages:
-        await ctx.finish(f"页码超出范围，本群共 {total_pages} 页。")
-        return
     if total == 0:
         await ctx.finish("本群还没有追加屏蔽词。")
+        return
+    if page > total_pages:
+        await ctx.finish(f"页码超出范围，本群共 {total_pages} 页。")
         return
     start = (page - 1) * SCRUB_PAGE_SIZE
     chunk = words[start : start + SCRUB_PAGE_SIZE]
@@ -343,11 +343,11 @@ async def handle_bot_scrub_list(ctx: PluginHandlerContext) -> None:
         return
     total = len(words)
     total_pages = max(1, (total + SCRUB_PAGE_SIZE - 1) // SCRUB_PAGE_SIZE)
-    if page > total_pages:
-        await ctx.finish(f"页码超出范围，当前 Bot 共 {total_pages} 页。")
-        return
     if total == 0:
         await ctx.finish("当前 Bot 还没有追加屏蔽词。")
+        return
+    if page > total_pages:
+        await ctx.finish(f"页码超出范围，当前 Bot 共 {total_pages} 页。")
         return
     start = (page - 1) * SCRUB_PAGE_SIZE
     chunk = words[start : start + SCRUB_PAGE_SIZE]

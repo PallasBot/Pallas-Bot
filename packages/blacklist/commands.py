@@ -4,6 +4,7 @@ from nonebot.adapters.onebot.v11 import GroupMessageEvent, PrivateMessageEvent
 
 from pallas.api.logging import format_plugin_event
 from pallas.api.perm import permission_for_command
+from pallas.core.foundation.command_prefix import extract_command_tail_any
 from pallas.core.foundation.config import GroupConfig, UserConfig
 
 from .ban_gate import apply_group_banned_change, apply_group_blocked_users_change, apply_user_banned_change
@@ -66,10 +67,15 @@ async def handle_blacklist_list(bot: Bot, event: GroupMessageEvent | PrivateMess
 @blacklist_add_cmd.handle()
 async def handle_blacklist_add(bot: Bot, event: GroupMessageEvent | PrivateMessageEvent):
     plain = event.get_plaintext()
-    targets = collect_target_qqs_from_plain_and_message(plain, event.message)
-    targets = [u for u in targets if u != event.self_id]
+    raw_targets = collect_target_qqs_from_plain_and_message(plain, event.message)
+    targets = [u for u in raw_targets if u != event.self_id]
     if not targets:
-        await blacklist_add_cmd.finish("博士，谁将失去米诺斯的眷顾？")
+        if raw_targets:
+            await blacklist_add_cmd.finish("博士，不能把牛牛自己拉黑，请换一位成员，例如「牛牛拉黑 123456」。")
+        else:
+            await blacklist_add_cmd.finish(
+                "博士，谁将失去米诺斯的眷顾？请附上 QQ 号或 @ 对方，例如「牛牛拉黑 123456」。"
+            )
         return
     if isinstance(event, PrivateMessageEvent):
         for uid in targets:
@@ -104,10 +110,15 @@ async def handle_blacklist_add(bot: Bot, event: GroupMessageEvent | PrivateMessa
 @blacklist_remove_cmd.handle()
 async def handle_blacklist_remove(bot: Bot, event: GroupMessageEvent | PrivateMessageEvent):
     plain = event.get_plaintext()
-    targets = collect_target_qqs_from_plain_and_message(plain, event.message)
-    targets = [u for u in targets if u != event.self_id]
+    raw_targets = collect_target_qqs_from_plain_and_message(plain, event.message)
+    targets = [u for u in raw_targets if u != event.self_id]
     if not targets:
-        await blacklist_remove_cmd.finish("博士，有哪一些人又获得了米诺斯的眷顾？")
+        if raw_targets:
+            await blacklist_remove_cmd.finish("博士，牛牛自己不需要解禁，请指定其他成员，例如「牛牛解禁 123456」。")
+        else:
+            await blacklist_remove_cmd.finish(
+                "博士，有哪一些人又获得了米诺斯的眷顾？请附上 QQ 号或 @ 对方，例如「牛牛解禁 123456」。"
+            )
         return
     if isinstance(event, PrivateMessageEvent):
         for uid in targets:
@@ -145,11 +156,19 @@ async def handle_blacklist_add_group(bot: Bot, event: GroupMessageEvent | Privat
     if isinstance(event, GroupMessageEvent):
         targets = collect_group_ids_from_plain(plain)
         if not targets:
+            tail = extract_command_tail_any(plain, "牛牛拉黑群", "牛牛屏蔽群")
+            if tail:
+                await blacklist_add_group_cmd.finish(
+                    "群号格式不正确，请填写 5～15 位数字，例如「牛牛拉黑群 123456」；不带群号则作用于本群。"
+                )
+                return
             targets = [event.group_id]
     else:
         targets = collect_group_ids_from_plain(plain)
         if not targets:
-            await blacklist_add_group_cmd.finish("博士，哪些群将失去米诺斯的眷顾？")
+            await blacklist_add_group_cmd.finish(
+                "博士，哪些群将失去米诺斯的眷顾？请附上群号，例如「牛牛拉黑群 123456」。"
+            )
             return
     for gid in targets:
         await GroupConfig(gid).ban(operator=f"u:{event.user_id}", reason="牛牛拉黑群命令")
@@ -175,11 +194,19 @@ async def handle_blacklist_remove_group(bot: Bot, event: GroupMessageEvent | Pri
     if isinstance(event, GroupMessageEvent):
         targets = collect_group_ids_from_plain(plain)
         if not targets:
+            tail = extract_command_tail_any(plain, "牛牛解禁群", "牛牛取消屏蔽群", "牛牛取消拉黑群")
+            if tail:
+                await blacklist_remove_group_cmd.finish(
+                    "群号格式不正确，请填写 5～15 位数字，例如「牛牛解禁群 123456」；不带群号则作用于本群。"
+                )
+                return
             targets = [event.group_id]
     else:
         targets = collect_group_ids_from_plain(plain)
         if not targets:
-            await blacklist_remove_group_cmd.finish("博士，有哪些群又获得了米诺斯的眷顾？")
+            await blacklist_remove_group_cmd.finish(
+                "博士，有哪些群又获得了米诺斯的眷顾？请附上群号，例如「牛牛解禁群 123456」。"
+            )
             return
     for gid in targets:
         await GroupConfig(gid).unban(operator=f"u:{event.user_id}", reason="牛牛解禁群命令")

@@ -30,6 +30,7 @@ def test_pb_core_status_is_staff_and_user_help_visible():
     assert is_user_help_menu_item(status_item) is True
     assert status_item.get("func") == "运行状态"
     assert status_item.get("trigger_condition") == "#pallas"
+    assert "运行模式" in status_item["detail_des"]
     assert [i["func"] for i in iter_user_help_menu(menu)] == ["运行状态"]
     assert len(menu) == 6
     for item in menu:

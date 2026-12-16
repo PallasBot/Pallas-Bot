@@ -104,7 +104,7 @@ async def handle_enable_command(bot: Bot, event: GroupMessageEvent | PrivateMess
         plugin_count=toggle_command_plugin_count(),
     )
     if not args:
-        await plugin_enable_cmd.finish("博士，即使身为大祭司，你不说想要开启什么，我也帮不了你呀")
+        await plugin_enable_cmd.finish("博士，请说明要开启哪个功能，例如「牛牛开启 牛牛复读」。")
         return
 
     state["toggle_args"] = args
@@ -119,7 +119,7 @@ async def handle_disable_command(bot: Bot, event: GroupMessageEvent | PrivateMes
         plugin_count=toggle_command_plugin_count(),
     )
     if not args:
-        await plugin_disable_cmd.finish("博士，即使身为大祭司，你不说想要关闭什么，我也帮不了你呀")
+        await plugin_disable_cmd.finish("博士，请说明要关闭哪个功能，例如「牛牛关闭 牛牛复读」。")
         return
 
     state["toggle_args"] = args
@@ -142,6 +142,7 @@ async def toggle_all_plugins(bot: Bot, event: GroupMessageEvent | PrivateMessage
     )
 
     count = 0
+    failed = 0
     for plugin in plugins:
         success, _ = await toggle_plugin(
             plugin.name or "",
@@ -153,6 +154,8 @@ async def toggle_all_plugins(bot: Bot, event: GroupMessageEvent | PrivateMessage
         )
         if success:
             count += 1
+        else:
+            failed += 1
 
     action_name = "启用" if action == "enable" else "停止"
     logger.info(
@@ -161,7 +164,13 @@ async def toggle_all_plugins(bot: Bot, event: GroupMessageEvent | PrivateMessage
             f"Bot [{bot_id}] {action}d [{count}] plugins in group [{group_id or '-'}]",
         )
     )
-    await matcher.finish(f"在米诺斯女神的允许下，我将{action_name} {count} 个能力")
+    if failed and not count:
+        await matcher.finish(f"呜...这次没能{action_name}任何功能，请稍后再试。")
+        return
+    message = f"在米诺斯女神的允许下，我将{action_name} {count} 个能力"
+    if failed:
+        message += f"，另有 {failed} 个没成功"
+    await matcher.finish(message)
 
 
 @plugin_enable_all_cmd.handle()

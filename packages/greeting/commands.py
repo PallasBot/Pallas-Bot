@@ -47,6 +47,15 @@ from .welcome_storage import (
     user_is_group_admin_or_owner,
 )
 
+_WELCOME_CANCEL_WORDS = {"取消", "算了", "退出", "cancel"}
+
+
+def is_welcome_cancel_message(event: MessageEvent) -> bool:
+    message = event.get_message()
+    return all(segment.type == "text" for segment in message) and (
+        event.get_plaintext().strip().casefold() in _WELCOME_CANCEL_WORDS
+    )
+
 
 async def greeting_plugin_disabled(
     group_id: int | None,
@@ -77,12 +86,16 @@ set_friend_welcome = on_command(
 
 @set_friend_welcome.handle()
 async def handle_set_friend_welcome(bot: Bot, event: PrivateMessageEvent, state: T_State):
-    await set_friend_welcome.send("请发送你想要设置的好友欢迎消息（可以是文本、图片或图文混合）：")
+    await set_friend_welcome.send("请发送好友欢迎消息（文本、图片或图文混合），回复「取消」可退出：")
     state["bot_id"] = event.self_id
 
 
 @set_friend_welcome.got("message")
 async def handle_friend_welcome_message(bot: Bot, event: PrivateMessageEvent, state: T_State):
+    if is_welcome_cancel_message(event):
+        await set_friend_welcome.finish("已取消设置好友欢迎。")
+        return
+
     bot_id: int = state["bot_id"]
     message = event.get_message()
     images = [seg for seg in message if seg.type == "image"]
@@ -93,20 +106,27 @@ async def handle_friend_welcome_message(bot: Bot, event: PrivateMessageEvent, st
         await set_friend_welcome.reject("欢迎消息不能为空，请重新发送（可以是文本或图片）：")
 
     d = bot_dir(bot_id)
-    clear_welcome_files(d)
-
-    if text_content:
-        (d / "friend_welcome.txt").write_text(text_content, encoding="utf-8")
-
+    image_payload = None
     if images:
-        image_url = images[0].data.get("url") or images[0].data.get("file", "")
+        image_url = (images[0].data.get("url") or images[0].data.get("file") or "").strip()
         if not image_url:
             await set_friend_welcome.reject("无法获取图片链接，请重新发送：")
         try:
-            data, ext = await download_image(image_url)
-            (d / f"friend_welcome{ext}").write_bytes(data)
-        except Exception as e:
-            await set_friend_welcome.reject(f"图片下载失败：{e}\n请重新发送：")
+            image_payload = await download_image(image_url)
+        except Exception as exc:
+            logger.warning(
+                "Greeting welcome image download failed for bot [{}]: [{}]",
+                bot_id,
+                type(exc).__name__,
+            )
+            await set_friend_welcome.reject("图片下载失败，请重新发送或换一张图片。")
+
+    clear_welcome_files(d)
+    if text_content:
+        (d / "friend_welcome.txt").write_text(text_content, encoding="utf-8")
+    if image_payload:
+        data, ext = image_payload
+        (d / f"friend_welcome{ext}").write_bytes(data)
 
     parts = []
     if text_content:
@@ -162,7 +182,7 @@ set_group_welcome = on_command(
 async def handle_set_group_welcome(bot: Bot, event: GroupMessageEvent, state: T_State):
     if not await user_is_group_admin_or_owner(event.self_id, event.group_id, event.user_id):
         await set_group_welcome.finish("只有群主或群管理员可以设置本群欢迎")
-    await set_group_welcome.send("请发送你想要设置的本群入群欢迎（可以是文本、图片或图文混合）：")
+    await set_group_welcome.send("请发送本群入群欢迎消息（文本、图片或图文混合），回复「取消」可退出：")
     state["bot_id"] = event.self_id
     state["group_id"] = event.group_id
 
@@ -176,6 +196,11 @@ async def handle_group_welcome_message(bot: Bot, event: MessageEvent, state: T_S
         await set_group_welcome.reject("请在发起设置的同一个群内发送欢迎消息内容：")
     if not await user_is_group_admin_or_owner(event.self_id, event.group_id, event.user_id):
         await set_group_welcome.finish("只有群主或群管理员可以设置本群欢迎")
+        return
+
+    if is_welcome_cancel_message(event):
+        await set_group_welcome.finish("已取消设置本群入群欢迎。")
+        return
 
     bot_id: int = state["bot_id"]
     message = event.get_message()
@@ -187,20 +212,28 @@ async def handle_group_welcome_message(bot: Bot, event: MessageEvent, state: T_S
         await set_group_welcome.reject("欢迎消息不能为空，请重新发送（可以是文本或图片）：")
 
     d = group_welcome_dir(bot_id, group_id)
-    clear_group_welcome_files(d)
-
-    if text_content:
-        (d / "group_welcome.txt").write_text(text_content, encoding="utf-8")
-
+    image_payload = None
     if images:
-        image_url = images[0].data.get("url") or images[0].data.get("file", "")
+        image_url = (images[0].data.get("url") or images[0].data.get("file") or "").strip()
         if not image_url:
             await set_group_welcome.reject("无法获取图片链接，请重新发送：")
         try:
-            data, ext = await download_image(image_url)
-            (d / f"group_welcome{ext}").write_bytes(data)
-        except Exception as e:
-            await set_group_welcome.reject(f"图片下载失败：{e}\n请重新发送：")
+            image_payload = await download_image(image_url)
+        except Exception as exc:
+            logger.warning(
+                "Greeting welcome image download failed for bot [{}] group [{}]: [{}]",
+                bot_id,
+                group_id,
+                type(exc).__name__,
+            )
+            await set_group_welcome.reject("图片下载失败，请重新发送或换一张图片。")
+
+    clear_group_welcome_files(d)
+    if text_content:
+        (d / "group_welcome.txt").write_text(text_content, encoding="utf-8")
+    if image_payload:
+        data, ext = image_payload
+        (d / f"group_welcome{ext}").write_bytes(data)
 
     parts = []
     if text_content:

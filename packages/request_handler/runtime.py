@@ -15,6 +15,7 @@ from packages.request_handler.storage import (
 from pallas.api.logging import format_plugin_event
 from pallas.core.foundation.config import get_bot_admins
 from pallas.core.foundation.paths import plugin_data_dir
+from pallas.core.shared.utils.format_exception import format_exception_for_log
 
 PLUGIN_NAME = "request_handler"
 
@@ -86,15 +87,23 @@ def notify_ts_expired(ts: float, now: float | None = None) -> bool:
     return bool(ts > 0 and now - ts > _NOTIFY_RECORD_MAX_AGE_SEC)
 
 
+def normalize_request_id(raw: str) -> str | None:
+    value = raw.strip()
+    if not value.isascii() or not value.isdigit() or not 5 <= len(value) <= 15:
+        return None
+    normalized = str(int(value))
+    return normalized if normalized != "0" else None
+
+
 def api_failure_is_request_gone(exc: BaseException) -> bool:
     """协议返回「请求已不存在 / 已失效」等。"""
     if not isinstance(exc, ActionFailed):
         return False
-    for arg in exc.args:
+    for arg in (*exc.args, getattr(exc, "info", None)):
         if isinstance(arg, dict):
             if arg.get("retcode") == 120:
                 return True
-            wording = str(arg.get("wording", ""))
+            wording = " ".join(str(arg.get(key) or "") for key in ("wording", "message"))
             if any(k in wording for k in ("失效", "过期", "不存在", "已处理", "无效")):
                 return True
     return False
@@ -122,8 +131,18 @@ def failure_cleanup_group(bot_key: str, group_key: str) -> None:
 
 
 def api_failure_user_message(exc: ActionFailed) -> str:
-    suffix = "（请求失效或已处理）" if api_failure_is_request_gone(exc) else "（已从待处理列表移除）"
-    return f"失败：{exc}{suffix}"
+    logger.warning("Request handler API action failed: [{}]", format_exception_for_log(exc))
+    if api_failure_is_request_gone(exc):
+        return "处理失败：该申请可能已失效或已处理，已从待处理列表移除。"
+    return "处理失败，已从待处理列表移除，请稍后重试。"
+
+
+def log_request_action_failure(action: str, exc: Exception) -> None:
+    logger.warning(
+        "Request handler operation [{}] failed: [{}]",
+        action,
+        format_exception_for_log(exc),
+    )
 
 
 def load_last_notified_store() -> tuple[dict[str, dict[str, str | float]], bool]:
@@ -463,7 +482,8 @@ async def approve_friend_by_uid(bot: Bot, bot_key: str, uid_str: str) -> tuple[b
             failure_cleanup_friend(bot_key, uid_str)
             return False, api_failure_user_message(e)
         except Exception as e:
-            return False, f"操作未成功：{e}（请稍后重试）"
+            log_request_action_failure("approve friend", e)
+            return False, "操作未成功，请稍后重试。"
         bot_pending.pop(uid_str, None)
         persist_pending_friend(bot_key)
         nickname = await get_nickname(bot, int(uid_str))
@@ -488,7 +508,8 @@ async def approve_friend_by_uid(bot: Bot, bot_key: str, uid_str: str) -> tuple[b
         failure_cleanup_friend(bot_key, uid_str)
         return False, api_failure_user_message(e)
     except Exception as e:
-        return False, f"操作未成功：{e}（请稍后重试）"
+        log_request_action_failure("approve filtered friend", e)
+        return False, "操作未成功，请稍后重试。"
     cached_doubt_friend[bot_key].pop(uid_str, None)
     nickname = await get_nickname(bot, int(uid_str))
     logger.info(
@@ -510,7 +531,8 @@ async def reject_friend_by_uid(bot: Bot, bot_key: str, uid_str: str) -> tuple[bo
             failure_cleanup_friend(bot_key, uid_str)
             return False, api_failure_user_message(e)
         except Exception as e:
-            return False, f"操作未成功：{e}（请稍后重试）"
+            log_request_action_failure("reject friend", e)
+            return False, "操作未成功，请稍后重试。"
         bot_pending.pop(uid_str, None)
         persist_pending_friend(bot_key)
         nickname = await get_nickname(bot, int(uid_str))
@@ -535,7 +557,8 @@ async def reject_friend_by_uid(bot: Bot, bot_key: str, uid_str: str) -> tuple[bo
         failure_cleanup_friend(bot_key, uid_str)
         return False, api_failure_user_message(e)
     except Exception as e:
-        return False, f"操作未成功：{e}（请稍后重试）"
+        log_request_action_failure("reject filtered friend", e)
+        return False, "操作未成功，请稍后重试。"
     cached_doubt_friend[bot_key].pop(uid_str, None)
     nickname = await get_nickname(bot, int(uid_str))
     logger.info(
@@ -561,7 +584,8 @@ async def approve_group_invite_by_gid(bot: Bot, bot_key: str, group_key: str) ->
         failure_cleanup_group(bot_key, group_key)
         return False, api_failure_user_message(e)
     except Exception as e:
-        return False, f"操作未成功：{e}（请稍后重试）"
+        log_request_action_failure("approve group invitation", e)
+        return False, "操作未成功，请稍后重试。"
     bot_pending.pop(group_key, None)
     persist_pending_group(bot_key)
     joined_groups.setdefault(bot_key, set()).add(group_key)
@@ -590,7 +614,8 @@ async def reject_group_invite_by_gid(bot: Bot, bot_key: str, group_key: str) -> 
         failure_cleanup_group(bot_key, group_key)
         return False, api_failure_user_message(e)
     except Exception as e:
-        return False, f"操作未成功：{e}（请稍后重试）"
+        log_request_action_failure("reject group invitation", e)
+        return False, "操作未成功，请稍后重试。"
     bot_pending.pop(group_key, None)
     persist_pending_group(bot_key)
     nickname = await get_nickname(bot, req["user_id"])

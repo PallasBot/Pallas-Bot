@@ -201,3 +201,56 @@ async def test_ambiguous_function_reply_lists_copyable_commands(monkeypatch) -> 
     message = matcher.finish.await_args.args[0]
     assert "→ 牛牛帮助 1 1" in message
     assert "→ 牛牛帮助 2 2" in message
+
+
+@pytest.mark.asyncio
+async def test_help_query_with_too_many_args_includes_usage_example(monkeypatch) -> None:
+    import packages.help.handlers as handlers
+
+    matcher = _matcher()
+    monkeypatch.setattr(handlers, "SUPERUSER", AsyncMock(return_value=False))
+    monkeypatch.setattr(handlers, "get_help_menu_plugins", lambda **_kwargs: [])
+
+    await handle_help_command(
+        SimpleNamespace(self_id="1"),
+        _event("牛牛帮助 插件 功能 多余"),
+        {},
+        SimpleNamespace(ignored_plugins=[]),
+        {},
+        "",
+        matcher,
+    )
+
+    matcher.finish.assert_awaited_once()
+    message = matcher.finish.await_args.args[0]
+    assert "一次最多说两项" in message
+    assert "牛牛帮助 牛牛复读 不可以" in message
+    assert "牛牛帮助 功能关键词" in message
+
+
+@pytest.mark.asyncio
+async def test_toggle_all_reports_total_failure_and_partial_failures(monkeypatch) -> None:
+    import nonebot.permission
+
+    from packages.help import plugin_manager, styles
+    from packages.help.commands import toggle_all_plugins
+
+    plugins = [SimpleNamespace(name="first"), SimpleNamespace(name="second")]
+    monkeypatch.setattr(nonebot.permission, "SUPERUSER", AsyncMock(return_value=False))
+    monkeypatch.setattr(styles, "load_config", lambda: None)
+    monkeypatch.setattr(plugin_manager, "get_help_menu_plugins", lambda **_kwargs: plugins)
+    toggle = AsyncMock(side_effect=[(False, "failed"), (False, "failed")])
+    monkeypatch.setattr(plugin_manager, "toggle_plugin", toggle)
+    matcher = _matcher()
+    event = SimpleNamespace(user_id=10)
+
+    await toggle_all_plugins(SimpleNamespace(self_id="1"), event, "enable", matcher)
+
+    matcher.finish.assert_awaited_once_with("呜...这次没能启用任何功能，请稍后再试。")
+
+    toggle.side_effect = [(True, "ok"), (False, "failed")]
+    matcher = _matcher()
+
+    await toggle_all_plugins(SimpleNamespace(self_id="1"), event, "disable", matcher)
+
+    matcher.finish.assert_awaited_once_with("在米诺斯女神的允许下，我将停止 1 个能力，另有 1 个没成功")

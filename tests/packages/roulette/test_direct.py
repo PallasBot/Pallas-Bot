@@ -5,8 +5,7 @@ from unittest.mock import ANY, AsyncMock
 
 import pytest
 
-from packages.roulette import direct, game
-from packages.roulette import __plugin_meta__
+from packages.roulette import __plugin_meta__, direct, game
 from pallas.api.runtime import DirectCommandContext
 
 
@@ -49,12 +48,28 @@ def test_roulette_declares_group_admin_owner_without_fanout() -> None:
 async def test_start_uses_cached_group_admin_capability(monkeypatch: pytest.MonkeyPatch) -> None:
     capability = AsyncMock(return_value=False)
     monkeypatch.setattr(direct, "resolve_group_admin_capability", capability)
+    monkeypatch.setattr(direct, "can_roulette_start", lambda _group_id: True)
 
     result = await direct.start(context("牛牛轮盘"))
 
     capability.assert_awaited_once_with(100, 1, bot=ANY)
     assert result.fallback_to_matcher is False
     assert result.effects == ()
+    assert result.replies == ()
+
+
+@pytest.mark.asyncio
+async def test_start_stays_silent_when_roulette_is_already_active(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(direct, "can_roulette_start", lambda _group_id: False)
+    capability = AsyncMock()
+    monkeypatch.setattr(direct, "resolve_group_admin_capability", capability)
+
+    result = await direct.start(context("牛牛轮盘"))
+
+    assert result.fallback_to_matcher is False
+    assert result.effects == ()
+    assert result.replies == ()
+    capability.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -62,11 +77,14 @@ async def test_start_stops_matchers_without_side_effect_when_bot_is_not_group_ad
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(direct, "bot_is_group_admin", AsyncMock(return_value=False))
+    monkeypatch.setattr(direct, "can_roulette_start", lambda _group_id: True)
+    monkeypatch.setattr(direct, "resolve_group_admin_capability", AsyncMock(return_value=True))
 
     result = await direct.start(context("牛牛轮盘"))
 
     assert result.fallback_to_matcher is False
     assert result.effects == ()
+    assert result.replies == ()
 
 
 @pytest.mark.asyncio
@@ -90,6 +108,33 @@ async def test_fire_defers_only_the_roulette_penalty(monkeypatch: pytest.MonkeyP
 
     assert result.effects[0].wait_for_completion is False
     penalty.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_fire_falls_back_when_bot_is_not_group_admin(monkeypatch: pytest.MonkeyPatch) -> None:
+    game.roulette_status[100] = 1
+    monkeypatch.setattr(direct, "bot_is_group_admin", AsyncMock(return_value=False))
+
+    result = await direct.fire(context("牛牛开枪"))
+
+    assert result.fallback_to_matcher is True
+    assert result.fallback_reason == "bot_not_group_admin"
+    assert result.effects == ()
+    assert result.replies == ()
+
+
+@pytest.mark.asyncio
+async def test_fire_still_falls_back_when_roulette_is_inactive(monkeypatch: pytest.MonkeyPatch) -> None:
+    game.roulette_status[100] = 0
+    is_admin = AsyncMock()
+    monkeypatch.setattr(direct, "bot_is_group_admin", is_admin)
+
+    result = await direct.fire(context("牛牛开枪"))
+
+    assert result.fallback_to_matcher is True
+    assert result.fallback_reason == "inactive"
+    assert result.effects == ()
+    is_admin.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -128,6 +173,7 @@ async def test_resolve_judgment_falls_back_without_side_effect_when_bot_is_not_g
 
     assert result.fallback_to_matcher is True
     assert result.effects == ()
+    assert result.replies == ()
 
 
 @pytest.mark.asyncio

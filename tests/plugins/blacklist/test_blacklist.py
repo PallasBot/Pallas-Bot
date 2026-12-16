@@ -426,6 +426,64 @@ async def test_handle_blacklist_add_no_targets_prompt(beanie_fixture):
         await handle_blacklist_add(bot, event)
     mock_finish.assert_awaited_once()
     assert "米诺斯" in mock_finish.await_args.args[0]
+    assert "牛牛拉黑 123456" in mock_finish.await_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_handle_blacklist_add_rejects_only_bot_target(beanie_fixture):
+    from packages.blacklist import blacklist_add_cmd, handle_blacklist_add
+
+    bot_id = 12345
+    event = GroupMessageEvent(
+        time=1,
+        self_id=bot_id,
+        post_type="message",
+        message_type="group",
+        sub_type="normal",
+        message_id=1,
+        user_id=100,
+        message=Message(f"牛牛拉黑 {bot_id}"),
+        raw_message=f"牛牛拉黑 {bot_id}",
+        font=0,
+        sender={"user_id": 100, "nickname": "a", "card": "", "role": "owner"},
+        group_id=1,
+    )
+    bot = SimpleNamespace(self_id=str(bot_id))
+
+    with patch.object(blacklist_add_cmd, "finish", new_callable=AsyncMock) as mock_finish:
+        await handle_blacklist_add(bot, event)
+
+    mock_finish.assert_awaited_once()
+    assert "不能把牛牛自己拉黑" in mock_finish.await_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_handle_blacklist_add_group_rejects_invalid_target_in_group(beanie_fixture):
+    from packages.blacklist import blacklist_add_group_cmd, handle_blacklist_add_group
+
+    group_id = 93005
+    event = GroupMessageEvent(
+        time=1,
+        self_id=1,
+        post_type="message",
+        message_type="group",
+        sub_type="normal",
+        message_id=1,
+        user_id=100,
+        message=Message("牛牛拉黑群 123"),
+        raw_message="牛牛拉黑群 123",
+        font=0,
+        sender={"user_id": 100, "nickname": "a", "card": "", "role": "owner"},
+        group_id=group_id,
+    )
+    bot = SimpleNamespace(self_id="1")
+
+    with patch.object(blacklist_add_group_cmd, "finish", new_callable=AsyncMock) as mock_finish:
+        await handle_blacklist_add_group(bot, event)
+
+    assert await GroupConfig(group_id).is_banned() is False
+    mock_finish.assert_awaited_once()
+    assert "群号格式不正确" in mock_finish.await_args.args[0]
 
 
 @pytest.mark.asyncio

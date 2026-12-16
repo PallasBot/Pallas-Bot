@@ -78,10 +78,7 @@ async def sync_role_cache(bot: Bot, event: GroupMessageEvent | GroupAdminNoticeE
 
 
 async def is_set_group_admin(event: GroupAdminNoticeEvent) -> bool:
-    if event.notice_type == "set_group_admin":
-        if event.user_id == event.self_id:
-            return True
-    return False
+    return event.notice_type == "group_admin" and event.sub_type in {"set", "unset"} and event.user_id == event.self_id
 
 
 def can_roulette_start(group_id: int) -> bool:
@@ -396,7 +393,10 @@ async def rescue_or_judgment_handler(bot: Bot, event: GroupMessageEvent):
                     "set_group_ban", user_id=target_user_id, group_id=current_group_id, duration=duration
                 )
                 processed_users.append(target_user_id)
-                ban_players.find_and_refresh(target_user_id, current_group_id)
+                if is_rescue:
+                    ban_players.remove(target_user_id, current_group_id)
+                else:
+                    ban_players.find_and_refresh(target_user_id, current_group_id)
                 logger.info(
                     format_plugin_event(
                         "resolve_judgment",
