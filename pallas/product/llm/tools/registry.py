@@ -92,6 +92,9 @@ def ensure_tools_loaded() -> None:
 
 
 def clear_tool_registry() -> None:
+    from pallas.product.llm.tools.retry_history import clear_retry_history
+
+    clear_retry_history()
     _REGISTRY.clear()
     _REGISTERED_NAMES.clear()
     _IDEMPOTENT_RESULTS.clear()

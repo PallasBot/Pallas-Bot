@@ -17,6 +17,7 @@ from pallas.product.llm.tools.arguments import (
 )
 from pallas.product.llm.tools.context import ToolInvokeContext
 from pallas.product.llm.tools.registry import execute_tool_async
+from pallas.product.llm.tools.retry_history import retry_skip_reason
 from pallas.product.llm.turn_budget import (
     LlmTurnBudget,
     LlmTurnBudgetExceeded,
@@ -219,7 +220,7 @@ def is_retryable_tool_failure(spec: Any, result: Any) -> bool:
     from pallas.product.llm.tools.contracts import ToolCapability
 
     capabilities = getattr(spec, "capabilities", None) or frozenset()
-    if ToolCapability.READ_ONLY.value not in capabilities:
+    if ToolCapability.READ_ONLY.value not in capabilities or ToolCapability.SIDE_EFFECTING.value in capabilities:
         return False
     error = str(result.get("error") or "").strip().lower()
     if not error:
@@ -766,6 +767,7 @@ async def complete_with_tool_loop(
             pending_missing_arguments = False
             restored_pending = False
             call_retry_count = 0
+            retry_skipped = ""
             round_trace["tool_calls"].append(resolved_name)
             agent_trace["proposed_tool_call_count"] = int(agent_trace.get("proposed_tool_call_count") or 0) + 1
             is_query = _is_query_tool(resolved_name)
@@ -914,7 +916,14 @@ async def complete_with_tool_loop(
                             budget_stop = True
                             break
                         await check_exit_gate()
-                        if call_retry_count >= 1 or not is_retryable_tool_failure(tool_spec, tool_result):
+                        retryable = is_retryable_tool_failure(tool_spec, tool_result)
+                        if run_in_background or is_side_effect or resolved_name == "agent.delegate":
+                            break
+                        if retryable or (is_query and isinstance(tool_result, dict) and tool_result.get("ok")):
+                            retry_skipped = retry_skip_reason(
+                                context, resolved_name, tool_result, retried=bool(call_retry_count)
+                            )
+                        if call_retry_count >= 1 or not retryable or retry_skipped:
                             break
                         if turn_budget is not None and (turn_budget.expired() or turn_budget.http_attempts_exhausted()):
                             break
@@ -948,6 +957,7 @@ async def complete_with_tool_loop(
                 "error": summary["error"],
                 "result_preview": trace_preview,
                 "retry_count": call_retry_count,
+                **({"retry_skipped": retry_skipped} if retry_skipped else {}),
                 "execution_mode": "background" if run_in_background else "inline",
             })
             if summary["ok"]:
