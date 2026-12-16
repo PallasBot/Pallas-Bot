@@ -1,0 +1,110 @@
+from datetime import datetime
+from random import randint
+from time import time
+
+from nonebot.adapters.onebot.v11 import Bot
+
+from pallas.core.foundation.config import BotConfig, user_is_bot_admin
+
+from .runtime import (
+    DATA_DIR,
+    approve_friend_by_uid,
+    approve_group_invite_by_gid,
+    clear_quick_approve_state,
+    pending_friend,
+    pending_group,
+    plugin_config,
+)
+from .storage import load_json_file, save_json_file
+
+
+def limit(state: dict, kind: str) -> int:
+    if kind in state.get("limits", {}):
+        return state["limits"][kind]
+    cfg = plugin_config()
+    return cfg.request_handler_friend_daily_limit if kind == "friend" else cfg.request_handler_group_daily_limit
+
+
+def pending_flag(key: str, kind: str, target: str) -> str | None:
+    if kind == "friend":
+        return pending_friend.get(key, {}).get(target)
+    return pending_group.get(key, {}).get(target, {}).get("flag")
+
+
+def state_for(key: str) -> dict:
+    path = DATA_DIR / f"auto_{key}.json"
+    state = load_json_file(path)
+    day = datetime.fromtimestamp(time()).date().isoformat()
+    if state.get("day") != day:
+        state.update(day=day, friend=0, group=0)
+    state["queue"] = [row for row in state.get("queue", []) if row[2] and pending_flag(key, row[0], row[1]) == row[2]]
+    return state
+
+
+def set_limit(key: str, kind: str, value: int | None) -> int:
+    state = state_for(key)
+    limits = state.setdefault("limits", {})
+    if value is None:
+        limits.pop(kind, None)
+    else:
+        limits[kind] = value
+    maximum = limit(state, kind)
+    remaining = max(0, maximum - state[kind])
+    excess = [row for row in state["queue"] if row[0] == kind][remaining:]
+    state["queue"] = [row for row in state["queue"] if row not in excess]
+    save_json_file(DATA_DIR / f"auto_{key}.json", state)
+    return maximum
+
+
+def enqueue(key: str, kind: str, target: str, flag: str) -> bool:
+    state = state_for(key)
+    queue = state["queue"]
+    if not flag or flag != pending_flag(key, kind, target):
+        return False
+    if [kind, target, flag] in queue:
+        return True
+    if state[kind] + sum(row[0] == kind for row in queue) >= limit(state, kind):
+        return False
+    if not queue:
+        state["due"] = time() + randint(120, 600)
+    queue.append([kind, target, flag])
+    save_json_file(DATA_DIR / f"auto_{key}.json", state)
+    return True
+
+
+async def enabled(key: str, kind: str, target: str) -> bool:
+    config = BotConfig(int(key))
+    if kind == "friend":
+        return await config.auto_accept_friend()
+    req = pending_group.get(key, {}).get(target)
+    return bool(req) and (await config.auto_accept_group() or await user_is_bot_admin(int(key), req["user_id"]))
+
+
+async def process(bot: Bot) -> None:
+    key = str(bot.self_id)
+    path = DATA_DIR / f"auto_{key}.json"
+    state = state_for(key)
+    if not state["queue"] or state["due"] > time():
+        return
+    kind, target, flag = state["queue"][0]
+    active = await enabled(key, kind, target)
+    # 等待权限查询时可能收到新申请。
+    state = state_for(key)
+    if not state["queue"] or state["queue"][0] != [kind, target, flag]:
+        return
+    state["queue"].pop(0)
+    if not active or state[kind] >= limit(state, kind):
+        save_json_file(path, state)
+        return
+    state[kind] += 1
+    state["due"] = time() + randint(120, 600)
+    save_json_file(path, state)
+    approve = approve_friend_by_uid if kind == "friend" else approve_group_invite_by_gid
+    ok, _ = await approve(bot, key, target)
+    if ok:
+        clear_quick_approve_state(key, kind, target)
+    else:
+        latest = state_for(key)
+        if latest["day"] == state["day"]:
+            latest[kind] -= 1
+            save_json_file(path, latest)

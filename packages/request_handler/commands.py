@@ -1,3 +1,5 @@
+import re
+
 from nonebot import logger, on_command, on_message, on_notice, on_request
 from nonebot.adapters import Event
 from nonebot.adapters.onebot.v11 import (
@@ -15,6 +17,7 @@ from nonebot.params import CommandArg
 from nonebot.rule import Rule
 from nonebot.typing import T_State
 
+from packages.request_handler import auto
 from packages.request_handler.approval_notice_text import parse_approval_notice_meta
 from packages.request_handler.approval_reply_text import (
     classify_approval_reply_text,
@@ -72,13 +75,14 @@ from packages.request_handler.texts import (
     REJECT_GROUP_COMMAND,
     REJECT_LATEST_COMMAND,
     REQUEST_HANDLER_HELP_HINT,
+    SET_AUTO_LIMIT_COMMAND,
     build_list_tail,
     build_quick_action_arg_hint,
     build_quick_action_missing_hint,
 )
 from pallas.api.logging import format_plugin_event
 from pallas.api.perm import private_message_permission_for_command, satisfies_command_permission
-from pallas.core.foundation.config import BotConfig, GroupConfig, UserConfig, user_is_bot_admin
+from pallas.core.foundation.config import BotConfig, GroupConfig, UserConfig
 
 request_cmd = on_request(priority=14, block=False)
 
@@ -180,6 +184,12 @@ auto_accept_status_cmd = on_command(
     priority=5,
     block=True,
     permission=private_message_permission_for_command("request.auto_accept_status"),
+)
+set_auto_limit_cmd = on_command(
+    SET_AUTO_LIMIT_COMMAND,
+    priority=5,
+    block=True,
+    permission=private_message_permission_for_command("request.set_auto_limit"),
 )
 enable_auto_friend_cmd = on_command(
     ENABLE_AUTO_FRIEND_COMMAND,
@@ -292,24 +302,15 @@ async def handle_friend_request(bot: Bot, event: FriendRequestEvent):
     pending_friend.setdefault(bot_key, {})[str(event.user_id)] = event.flag
     persist_pending_friend(bot_key)
 
-    bot_config = BotConfig(bot_id)
-    if await bot_config.auto_accept_friend():
-        await event.approve(bot)
-        pending_friend.get(bot_key, {}).pop(str(event.user_id), None)
-        persist_pending_friend(bot_key)
-        logger.info(
-            format_plugin_event(
-                "auto_approve_friend",
-                f"Bot [{bot_id}] automatically approved a friend request from user [{event.user_id}]",
-            )
-        )
-        return
+    uid = str(event.user_id)
+    queued = await auto.enabled(bot_key, "friend", uid) and auto.enqueue(bot_key, "friend", uid, event.flag)
 
     if not await request_handler_plugin_disabled(bot_id=bot_id):
         nickname = await get_nickname(bot, event.user_id)
         msg = (
             f"[好友申请]\n申请人：{nickname}（{event.user_id}）\n"
             f"验证：{event.comment or '-'}\n"
+            f"状态：{'已排队，等待自动同意' if queued else '等待手动处理'}\n"
             f"{APPROVAL_NOTICE_ACTION_HINT}\n{REQUEST_HANDLER_HELP_HINT}"
         )
         if await notify_admins(bot, msg, kind="friend", target_id=str(event.user_id)):
@@ -431,8 +432,10 @@ async def handle_list_groups(bot: Bot, event: MessageEvent):
     lines = [f"待处理入群申请（共 {len(bot_pending)} 条）："]
     for group_key, req in bot_pending.items():
         nickname = await get_nickname(bot, req["user_id"])
-        group_name = await get_group_name(bot, int(group_key))
+        group_name = req.get("group_name") or await get_group_name(bot, int(group_key))
         lines.append(f"  {group_name}（{group_key}）← {nickname}（{req['user_id']}）邀请")
+        if req.get("comment"):
+            lines.append(f"  附言：{req['comment']}")
     lines.append(build_list_tail("group"))
     await list_groups_cmd.finish("\n".join(lines))
 
@@ -465,29 +468,25 @@ async def handle_group_request(bot: Bot, event: GroupRequestEvent):
         }
         persist_pending_group(bot_key)
 
-        bot_config = BotConfig(bot_id)
-        inviter_is_bot_admin = await user_is_bot_admin(bot_id, event.user_id)
-        if await bot_config.auto_accept_group() or inviter_is_bot_admin:
-            await event.approve(bot)
-            pending_group.get(bot_key, {}).pop(group_key, None)
-            persist_pending_group(bot_key)
-            reason = "the inviter is a bot admin" if inviter_is_bot_admin else "auto approval is enabled"
-            logger.info(
-                format_plugin_event(
-                    "auto_approve_group",
-                    f"Bot [{bot_id}] automatically approved an invitation to group [{event.group_id}] "
-                    f"from user [{event.user_id}]: {reason}",
-                )
-            )
-            return
+        queued = await auto.enabled(bot_key, "group", group_key) and auto.enqueue(
+            bot_key, "group", group_key, event.flag
+        )
 
         if not await request_handler_plugin_disabled(bot_id=bot_id):
             nickname = await get_nickname(bot, event.user_id)
-            group_name = await get_group_name(bot, event.group_id)
+            group_name = await get_group_name(bot, event.group_id, getattr(event, "group_name", None))
+            req = pending_group.get(bot_key, {}).get(group_key)
+            if not req or req["flag"] != event.flag:
+                return
+            if group_name != "群名暂未获取":
+                req["group_name"] = group_name
+                persist_pending_group(bot_key)
             msg = (
                 f"[入群邀请]\n"
                 f"邀请人：{nickname}（{event.user_id}）\n"
                 f"群：{group_name}（{event.group_id}）\n"
+                f"附言：{event.comment or '-'}\n"
+                f"状态：{'已排队，等待自动同意' if queued else '等待手动处理'}\n"
                 f"{APPROVAL_NOTICE_ACTION_HINT}\n{REQUEST_HANDLER_HELP_HINT}"
             )
             if await notify_admins(bot, msg, kind="group", target_id=group_key):
@@ -693,6 +692,18 @@ async def handle_approve_group(bot: Bot, event: MessageEvent, args: Message = Co
     await approve_group_cmd.finish(msg)
 
 
+def auto_status_line(state: dict, kind: str, enabled: bool) -> str:
+    label = "好友申请" if kind == "friend" else "入群邀请"
+    source = "本账号" if kind in state.get("limits", {}) else "控制台"
+    maximum = auto.limit(state, kind)
+    queued = sum(row[0] == kind for row in state["queue"])
+    remaining = max(0, maximum - state[kind] - queued)
+    return (
+        f"{label}：{'已开启' if enabled else '已关闭'}\n"
+        f"每日上限 {maximum}（{source}）｜今日已通过 {state[kind]}，排队 {queued}，剩余名额 {remaining}"
+    )
+
+
 @auto_accept_status_cmd.handle()
 async def handle_auto_accept_status(bot: Bot, event: MessageEvent):
     if not await satisfies_command_permission(bot, event, "request.auto_accept_status"):
@@ -700,13 +711,37 @@ async def handle_auto_accept_status(bot: Bot, event: MessageEvent):
     bot_config = BotConfig(int(bot.self_id))
     friend_on = await bot_config.auto_accept_friend()
     group_on = await bot_config.auto_accept_group()
-    friend_str = "✅ 开启" if friend_on else "❌ 关闭"
-    group_str = "✅ 开启" if group_on else "❌ 关闭"
+    state = auto.state_for(str(bot.self_id))
     await auto_accept_status_cmd.finish(
-        f"好友自动同意：{friend_str}\n入群自动同意：{group_str}\n"
-        f"切换：{ENABLE_AUTO_FRIEND_COMMAND} / {DISABLE_AUTO_FRIEND_COMMAND}；"
-        f"{ENABLE_AUTO_GROUP_COMMAND} / {DISABLE_AUTO_GROUP_COMMAND}"
+        f"【自动同意】\n{auto_status_line(state, 'friend', friend_on)}\n"
+        f"{auto_status_line(state, 'group', group_on)}\n"
+        "好友和入群共用队列，每次随机等待 2～10 分钟。\n"
+        "关闭入群自动同意后，号主邀请仍受每日上限控制。\n\n"
+        "开关示例：开启自动同意好友、关闭自动同意入群\n"
+        "上限示例：设置自动同意 好友 5\n"
+        "恢复默认：设置自动同意 入群 默认"
     )
+
+
+@set_auto_limit_cmd.handle()
+async def handle_set_auto_limit(bot: Bot, event: MessageEvent, args: Message = CommandArg()):  # noqa: B008
+    if not await satisfies_command_permission(bot, event, "request.set_auto_limit"):
+        return
+    match = re.fullmatch(r"(好友|入群|群)\s*(\d{1,9}|默认)", args.extract_plain_text().strip())
+    if not match:
+        await set_auto_limit_cmd.finish(
+            "请指定申请类型和每日上限，例如：\n设置自动同意 好友 5\n设置自动同意 入群 3\n"
+            "填 0 改为手动处理，填「默认」跟随控制台。"
+        )
+        return
+    label, raw = match.groups()
+    kind = "friend" if label == "好友" else "group"
+    value = None if raw == "默认" else int(raw)
+    maximum = auto.set_limit(str(bot.self_id), kind, value)
+    source = "已恢复控制台默认值" if value is None else "已更新本账号的每日上限"
+    label = "好友申请" if kind == "friend" else "入群邀请"
+    result = f"每天最多自动同意 {maximum} 条{label}。" if maximum else f"{label}全部改为手动处理。"
+    await set_auto_limit_cmd.finish(f"{source}。{result}\n自动同意开关和今日已用名额不变。")
 
 
 @enable_auto_friend_cmd.handle()
@@ -715,7 +750,7 @@ async def handle_enable_auto_friend(bot: Bot, event: MessageEvent):
         return
     await BotConfig(int(bot.self_id)).set_auto_accept_friend(True)
     logger.info(format_plugin_event("enable_auto_friend", f"Bot [{bot.self_id}] enabled automatic friend approval"))
-    await enable_auto_friend_cmd.finish("已开启好友自动同意")
+    await enable_auto_friend_cmd.finish(auto_status_line(auto.state_for(str(bot.self_id)), "friend", True))
 
 
 @disable_auto_friend_cmd.handle()
@@ -724,7 +759,7 @@ async def handle_disable_auto_friend(bot: Bot, event: MessageEvent):
         return
     await BotConfig(int(bot.self_id)).set_auto_accept_friend(False)
     logger.info(format_plugin_event("disable_auto_friend", f"Bot [{bot.self_id}] disabled automatic friend approval"))
-    await disable_auto_friend_cmd.finish("已关闭好友自动同意")
+    await disable_auto_friend_cmd.finish("已关闭好友自动同意。新申请请手动处理。")
 
 
 @enable_auto_group_cmd.handle()
@@ -735,7 +770,7 @@ async def handle_enable_auto_group(bot: Bot, event: MessageEvent):
     logger.info(
         format_plugin_event("enable_auto_group", f"Bot [{bot.self_id}] enabled automatic group invitation approval")
     )
-    await enable_auto_group_cmd.finish("已开启入群自动同意")
+    await enable_auto_group_cmd.finish(auto_status_line(auto.state_for(str(bot.self_id)), "group", True))
 
 
 @disable_auto_group_cmd.handle()
@@ -746,7 +781,9 @@ async def handle_disable_auto_group(bot: Bot, event: MessageEvent):
     logger.info(
         format_plugin_event("disable_auto_group", f"Bot [{bot.self_id}] disabled automatic group invitation approval")
     )
-    await disable_auto_group_cmd.finish("已关闭入群自动同意")
+    await disable_auto_group_cmd.finish(
+        "已关闭入群自动同意。号主邀请仍会在额度内自动通过。\n如需全部手动处理，请发送「设置自动同意 入群 0」。"
+    )
 
 
 @reject_group_cmd.handle()

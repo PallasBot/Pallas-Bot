@@ -75,6 +75,7 @@ DEFAULT_COMMAND_PERMISSIONS: dict[str, PermissionLevel] = {
     "request.reject_group": "bot_moderator",
     "request.auto_accept_status": "bot_moderator",
     "request.enable_auto_friend": "bot_moderator",
+    "request.set_auto_limit": "bot_moderator",
     "request.disable_auto_friend": "bot_moderator",
     "request.enable_auto_group": "bot_moderator",
     "request.disable_auto_group": "bot_moderator",
