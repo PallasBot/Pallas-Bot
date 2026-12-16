@@ -101,6 +101,13 @@ def _affinity_limit(cfg: LlmConfig) -> float:
     return float(getattr(cfg, "llm_relationship_affinity_delta_max", 0.15) or 0.15)
 
 
+def _affinity_daily_step(cfg: LlmConfig) -> float:
+    raw = getattr(cfg, "llm_relationship_affinity_daily_decay_step", 0.02)
+    if raw is None:
+        return 0.02
+    return max(0.0, float(raw))
+
+
 async def upsert_relationship_profile(
     bot_id: int,
     group_id: int | None,
@@ -190,9 +197,13 @@ async def upsert_relationship_profile(
                 float(existing.assertiveness_delta or 0.0) + float(assertiveness_delta_add),
                 limit=limit,
             )
-            existing.affinity = clamp_affinity(
-                float(getattr(existing, "affinity", 0.0) or 0.0) + float(affinity_delta_add)
+            decayed_affinity = decay_affinity_toward_neutral(
+                clamp_affinity(float(getattr(existing, "affinity", 0.0) or 0.0)),
+                int(existing.updated_at or 0),
+                daily_step=_affinity_daily_step(c),
+                now=now,
             )
+            existing.affinity = clamp_affinity(decayed_affinity + float(affinity_delta_add))
             existing.weight = 1.0
             existing.updated_at = now
         else:
@@ -415,7 +426,7 @@ async def retrieve_relationship_profile(
     affinity = decay_affinity_toward_neutral(
         clamp_affinity(float(getattr(row, "affinity", 0.0) or 0.0)),
         int(row.updated_at or 0),
-        daily_step=float(getattr(c, "llm_relationship_affinity_daily_decay_step", 0.02) or 0.02),
+        daily_step=_affinity_daily_step(c),
         now=now,
     )
     if (
@@ -605,7 +616,7 @@ async def list_relationship_notes(
             "affinity": decay_affinity_toward_neutral(
                 float(getattr(row, "affinity", 0.0) or 0.0),
                 int(row.updated_at or 0),
-                daily_step=float(getattr(c, "llm_relationship_affinity_daily_decay_step", 0.02) or 0.02),
+                daily_step=_affinity_daily_step(c),
             ),
             "created_at": int(row.created_at or 0),
             "updated_at": int(row.updated_at or 0),

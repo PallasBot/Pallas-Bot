@@ -263,6 +263,13 @@ async def send_repeater_answers(bot_id: int, group_id: int, answers, *, fanout: 
 
         await config.refresh_cooldown("repeat")
 
+        from pallas.product.llm.secret_guard import check_outbound_leak, log_secret_leak
+
+        leaked, leak_reason = check_outbound_leak(str(msg or ""))
+        if leaked:
+            log_secret_leak("group", leak_reason, str(msg or ""))
+            continue
+
         try:
             from pallas.product.llm.sticker_followup import suppress_outgoing_sticker_followup
 

@@ -70,9 +70,14 @@ def sanitize_stored_content(role: str, content: str, *, max_len: int) -> str:
             from pallas.product.llm.vision_content import strip_vision_segments_for_history
 
             raw = strip_vision_segments_for_history(raw)
+    from pallas.product.llm.secret_guard import redact_secrets
+
     if role_key == "assistant":
-        return sanitize_prompt_literal(raw, max_len=max_len)
-    return sanitize_prompt_block(raw, max_len=max_len)
+        safe = sanitize_prompt_literal(raw, max_len=max_len)
+    else:
+        safe = sanitize_prompt_block(raw, max_len=max_len)
+    redacted, hit = redact_secrets(safe)
+    return redacted if hit else safe
 
 
 async def append_llm_message(

@@ -55,7 +55,7 @@ Repeater 回放入站消息时优先将 OneBot `original_message`（入站结构
 
 LLM 回调的文本发送会用异步上下文标记来源，供 `BaseBot.on_called_api` 的普通表情跟随后续任务继承；结构化表情走同一来源标记。LLM 来源在取图前及缓存读取后、实际发图前复核共享出口门禁。视觉表情任务将可选 `delivery.llm_origin` 持久化，work handler 与最终 dispatcher 继续检查；关闸时以固定原因落为 `failed`，不伪报 `sent`。缺少来源标记的既有视觉任务和 Repeater 发送保持原行为。
 
-表情语义标签在受控标签之外保存可选描述向量（`StickerSemanticLabel.embedding/embedding_model`）：标注任务在现有 Embedding 能力可用时写入 caption + 情绪/动作/语气/用途的向量；表情选择在候选标签存在同模型向量时把 query 向量余弦相似度并入排序分，stub/keyword 模式或缺少向量的旧标签自动退回原受控标签排序。
+表情语义标签在受控标签之外保存可选描述向量（`StickerSemanticLabel.embedding/embedding_model`）：标注任务在现有 Embedding 能力可用时写入 caption + 情绪/动作/语气/用途的向量；表情选择在候选标签存在同模型向量时把 query 向量余弦相似度并入排序分，stub/keyword 模式或缺少向量的旧标签自动退回原受控标签排序。实际发送前，带受控意图的候选若已有标签但无任何情绪/动作/语气/用途/语义命中则跳过，不硬发不相关图；接近分候选在 top 3 内按分数加权随机选择，避免长期总是同一张。标签缺失时仍保留懒标注与视觉精挑链路。
 
 ## LLM turn telemetry
 

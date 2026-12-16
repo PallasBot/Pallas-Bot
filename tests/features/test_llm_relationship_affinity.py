@@ -714,3 +714,19 @@ def test_memory_ops_config_maps_affinity_fields() -> None:
     assert ops.llm_relationship_affinity_daily_decay_step == 0.005
     assert ops.llm_relationship_affinity_silence_threshold == -0.45
     assert ops.llm_relationship_affinity_silence_max_penalty == 40
+
+
+def test_relationship_profile_parses_taboo_and_follow_up_slots() -> None:
+    from pallas.product.llm.memory.relationship_profile import (
+        build_relationship_render_parts,
+        parse_relationship_fact_view,
+    )
+
+    view = parse_relationship_fact_view("希望被叫作阿明；雷点：别提早恋；待跟进：面试结果（2026-06-01提起）")
+    assert view.taboos == ["别提早恋"]
+    assert view.follow_ups == ["面试结果（2026-06-01提起）"]
+    retained, guidance = build_relationship_render_parts(view, compact=True)
+    guidance_text = "\n".join(guidance)
+    assert "避免主动提及：别提早恋" in guidance_text
+    assert "可在合适时机自然跟进：面试结果" in guidance_text
+    assert all("雷点" not in item and "待跟进" not in item for item in retained)

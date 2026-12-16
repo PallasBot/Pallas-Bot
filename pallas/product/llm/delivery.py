@@ -242,7 +242,7 @@ async def send_repeater_emotion_image(
         should_send_repeater_image,
     )
     from pallas.product.llm.sticker_labels import content_hash_for_bytes
-    from pallas.product.llm.sticker_selector import should_refine_with_vision
+    from pallas.product.llm.sticker_selector import select_sticker_candidate, should_refine_with_vision
 
     ranked, labels = await rank_cached_sticker_candidates(
         user_text,
@@ -251,7 +251,10 @@ async def send_repeater_emotion_image(
     )
     if not ranked:
         return False
-    raw_image = ranked[0].candidate.cq_code
+    selected = select_sticker_candidate(user_text, ranked)
+    if selected is None:
+        return False
+    raw_image = selected.candidate.cq_code
     if llm_origin and await llm_sticker_followup_gate_reason(bot_id, group_id):
         return False
 

@@ -57,6 +57,11 @@ Provider 输出 / direct_candidate 直投
 - 拦：坏 token、单条超 500 字、无正文。
 - 内建校验，无独立开关。
 
+**密钥泄露防护 · `secret_guard.py`**
+
+- 入站：LLM 用户文本、会话存储内容、群消息旁路记录与记忆写入前，对当前配置/环境/Provider 中的密钥值和常见 `sk-`/`key-`/`ghp_` 格式打码为 `[已屏蔽]`。
+- 出站：LLM 群聊/私聊投递、Repeater 群回复与跨进程 bot action 发送前检查疑似密钥；命中则取消该次发送，并把脱敏后的原因与截断上下文写入 `data/llm/security/secret_leak.log`，日志不包含密钥原文。
+
 ### 表现护栏
 
 由 `reply_postprocess.py`、`structured_reply.py` 的拆分逻辑与 `delivery.py` 的去重 / 节奏控制组成：

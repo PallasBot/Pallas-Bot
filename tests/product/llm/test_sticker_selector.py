@@ -149,3 +149,50 @@ def test_rank_sticker_candidates_skips_semantic_for_other_embedding_model() -> N
     )
 
     assert all(not any(reason.startswith("semantic:") for reason in item.reasons) for item in ranked)
+
+
+def test_select_sticker_candidate_rejects_unrelated_labeled_candidates() -> None:
+    from pallas.product.llm.sticker_selector import select_sticker_candidate
+
+    happy = "a" * 64
+    ranked = rank_sticker_candidates(
+        "emotion:开心",
+        [StickerCandidate("a", happy)],
+        {happy: label(happy, emotions=("难过",))},
+        recent_hashes=(),
+    )
+    assert select_sticker_candidate("emotion:开心", ranked) is None
+
+
+def test_select_sticker_candidate_keeps_missing_label_lazy_path() -> None:
+    from pallas.product.llm.sticker_selector import select_sticker_candidate
+
+    first = "a" * 64
+    ranked = rank_sticker_candidates(
+        "emotion:开心",
+        [StickerCandidate("a", first)],
+        {},
+        recent_hashes=(),
+    )
+    selected = select_sticker_candidate("emotion:开心", ranked)
+    assert selected is not None
+    assert selected.content_hash == first
+
+
+def test_select_sticker_candidate_uses_weighted_top_when_close() -> None:
+    import random
+
+    from pallas.product.llm.sticker_selector import select_sticker_candidate
+
+    first = "a" * 64
+    second = "b" * 64
+    ranked = rank_sticker_candidates(
+        "emotion:开心",
+        [StickerCandidate("a", first), StickerCandidate("b", second)],
+        {first: label(first, emotions=("开心",)), second: label(second, emotions=("开心",))},
+        recent_hashes=(),
+    )
+    chosen = {
+        select_sticker_candidate("emotion:开心", ranked, rng=random.Random(seed)).content_hash for seed in range(10)
+    }
+    assert chosen == {first, second}

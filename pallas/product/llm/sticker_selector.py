@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import random
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -129,6 +130,48 @@ def rank_sticker_candidates(
         ))
     ordered = sorted(ranked, key=lambda pair: (-pair[1].score, -pair[1].confidence, pair[0]))
     return tuple(item for _index, item in ordered)
+
+
+_MATCH_REASON_PREFIXES = ("emotion:", "action:", "tone:", "usage:", "semantic:")
+
+
+def sticker_candidate_matches_intent(candidate: RankedStickerCandidate) -> bool:
+    reasons = getattr(candidate, "reasons", ()) or ()
+    return any(str(reason).startswith(_MATCH_REASON_PREFIXES) for reason in reasons)
+
+
+def select_sticker_candidate(
+    intent: str | StickerIntent | None,
+    ranked: Sequence[RankedStickerCandidate],
+    *,
+    rng: random.Random | None = None,
+) -> RankedStickerCandidate | None:
+    """在排序候选中选出实际发送项：无命中不硬发，接近分随机避免总发同一张。"""
+    if not ranked:
+        return None
+    normalized = normalize_sticker_intent(intent)
+    has_intent = bool(normalized.emotions or normalized.actions or normalized.tones or normalized.usage)
+    candidates = list(ranked)
+
+    def candidate_score(item: object) -> float:
+        return float(getattr(item, "score", 0.0) or 0.0)
+
+    if has_intent:
+        matched = [item for item in candidates if sticker_candidate_matches_intent(item)]
+        if matched:
+            candidates = matched
+        elif any("missing_label" not in (getattr(item, "reasons", ()) or ()) for item in candidates):
+            return None
+        else:
+            # 标签尚未生成时维持懒标注链路，由调用方决定是否发起视觉标注。
+            pass
+    leader_score = max(candidate_score(item) for item in candidates)
+    top = [item for item in candidates if candidate_score(item) >= leader_score * 0.85][:3]
+    if len(top) <= 1:
+        return top[0]
+    weights = [max(0.01, candidate_score(item)) for item in top]
+    chooser = rng or random
+    return chooser.choices(top, weights=weights, k=1)[0]
 
 
 def should_refine_with_vision(

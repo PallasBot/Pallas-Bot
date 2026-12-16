@@ -452,11 +452,13 @@ async def handle_llm_chat(
         return
 
     cfg = get_llm_chat_config()
-    plain = event.get_plaintext().strip()
+    from pallas.product.llm.secret_guard import redact_secrets
+
+    plain, _plain_hit = redact_secrets(event.get_plaintext().strip())
     if plain.casefold() in ("clear", "unload", "model"):
         return
 
-    msg = str(event.get_message()).strip()
+    msg, _msg_hit = redact_secrets(str(event.get_message()).strip())
     has_vision_content = user_message_has_vision_content(msg)
     if not msg:
         if not plain and not getattr(event, "reply", None):

@@ -71,7 +71,12 @@ async def maybe_send_repeater_sticker_followup(
     )
     if not ranked:
         return False
-    image_key = ranked[0].candidate.cq_code
+    from pallas.product.llm.sticker_selector import select_sticker_candidate
+
+    selected = select_sticker_candidate(derive_repeater_sticker_intent(text), ranked)
+    if selected is None:
+        return False
+    image_key = selected.candidate.cq_code
     image = next(image for key, image in candidates if key == image_key)
     if not should_send_repeater_image(group_id, image_key, cooldown_sec=int(config.sticker_followup_cooldown_sec)):
         return False

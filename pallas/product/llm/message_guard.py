@@ -40,7 +40,12 @@ def contains_likely_prompt_injection(text: str) -> bool:
 
 def sanitize_user_message(text: str, *, max_len: int = 4000) -> str:
     cleaned = sanitize_prompt_block(text, max_len=max_len)
-    return cleaned
+    if not cleaned:
+        return cleaned
+    from pallas.product.llm.secret_guard import redact_secrets
+
+    redacted, hit = redact_secrets(cleaned)
+    return redacted if hit else cleaned
 
 
 def format_user_turn(text: str, *, max_len: int = 4000) -> str:
@@ -87,14 +92,18 @@ def normalize_llm_chat_user_text(
     mention_names: tuple[str, ...] | list[str] | None = None,
 ) -> str:
     """@ 闲聊提交给 LLM 的用户句：优先 plain，并剥掉开头 @ bot。"""
-    raw_text = str(raw or "").strip()
+    from pallas.product.llm.secret_guard import redact_secrets
+
+    raw_redacted, _raw_hit = redact_secrets(str(raw or "").strip())
+    raw_text = raw_redacted
     if user_message_has_vision_content(raw_text):
         return strip_leading_self_at_mentions(
             raw_text,
             bot_self_id=bot_self_id,
             mention_names=mention_names,
         )
-    base = str(plain or "").strip()
+    plain_redacted, _plain_hit = redact_secrets(str(plain or "").strip())
+    base = plain_redacted.strip()
     if not base:
         base = raw_text
     stripped = strip_leading_self_at_mentions(

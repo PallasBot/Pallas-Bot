@@ -60,6 +60,12 @@ async def send_private_msg_compat(
     group_id: int | None = None,
     event: Event | None = None,
 ) -> Any:
+    from pallas.product.llm.secret_guard import check_outbound_leak, log_secret_leak
+
+    leaked, leak_reason = check_outbound_leak(str(message or ""))
+    if leaked:
+        log_secret_leak("private", leak_reason, str(message or ""))
+        return None
     gid = group_id if group_id is not None else group_temp_private_group_id(event)
     payload: dict[str, Any] = {"user_id": int(user_id), "message": message}
     if gid is not None and int(gid) > 0:

@@ -1095,3 +1095,58 @@ async def test_sqlite_graph_backfill_skips_linked_memories(
         assert not any("旧事三" in item for item in captured)
     finally:
         await dispose_sqlite_storage()
+
+
+@pytest.mark.asyncio
+async def test_sqlite_affinity_write_settles_prior_decay(
+    sqlite_llm_database,
+    monkeypatch,
+) -> None:
+    import time
+
+    from sqlalchemy import select
+
+    from pallas.core.foundation.db.repository_pg import LlmRelationshipNoteRow
+    from pallas.product.llm.memory.relationship_store import (
+        retrieve_relationship_profile,
+        upsert_relationship_profile,
+    )
+    from pallas.product.llm.sql_session import get_llm_sql_session
+
+    cfg = LlmConfig(
+        llm_relationship_notes_enabled=True,
+        llm_relationship_half_life_days=0,
+        llm_relationship_affinity_daily_decay_step=0.02,
+    )
+    enable_llm_sqlite_for_test(monkeypatch, cfg)
+    await init_sqlite_storage(sqlite_llm_database)
+    try:
+        assert await upsert_relationship_profile(
+            10,
+            20,
+            30,
+            content="老熟人",
+            source="teach",
+            affinity_delta_add=0.5,
+            cfg=cfg,
+        )
+        async with get_llm_sql_session() as session:
+            row = (
+                await session.execute(select(LlmRelationshipNoteRow).where(LlmRelationshipNoteRow.user_id == 30))
+            ).scalar_one()
+            row.affinity = 0.5
+            row.updated_at = int(time.time()) - 3 * 86400
+            await session.commit()
+
+        assert await upsert_relationship_profile(
+            10,
+            20,
+            30,
+            affinity_delta_add=0.1,
+            cfg=cfg,
+        )
+        profile = await retrieve_relationship_profile(10, 20, 30, cfg=cfg)
+        assert profile is not None
+        assert profile.affinity == pytest.approx(0.54)
+    finally:
+        await dispose_sqlite_storage()

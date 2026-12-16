@@ -159,6 +159,14 @@ async def _execute_local(action: str, bot_qq: int, payload: dict[str, Any]) -> t
         if action == "send_group_msg":
             if gid is None:
                 return False, None
+            from pallas.product.llm.secret_guard import check_outbound_leak, log_secret_leak
+
+            leaked, leak_reason = check_outbound_leak(
+                str(payload.get("message_text") or payload.get("message_cq") or "")
+            )
+            if leaked:
+                log_secret_leak("group", leak_reason, str(payload.get("message_text") or ""))
+                return False, None
             msg = _message_from_payload(payload)
             await inst.send_group_msg(group_id=int(gid), message=msg)
             return True, None
@@ -174,6 +182,14 @@ async def _execute_local(action: str, bot_qq: int, payload: dict[str, Any]) -> t
         if action == "send_private_msg":
             uid = payload.get("user_id")
             if uid is None:
+                return False, None
+            from pallas.product.llm.secret_guard import check_outbound_leak, log_secret_leak
+
+            leaked, leak_reason = check_outbound_leak(
+                str(payload.get("message_text") or payload.get("message_cq") or "")
+            )
+            if leaked:
+                log_secret_leak("private", leak_reason, str(payload.get("message_text") or ""))
                 return False, None
             msg = _message_from_payload(payload)
             await inst.send_private_msg(user_id=int(uid), message=msg)

@@ -82,6 +82,12 @@ async def send_group_message_with_receipt(
     reply_to_message_id: int | None = None,
     at_user_id: int | None = None,
 ) -> DeliveryReceipt:
+    from pallas.product.llm.secret_guard import check_outbound_leak, log_secret_leak
+
+    leaked, leak_reason = check_outbound_leak(str(message or ""))
+    if leaked:
+        log_secret_leak("group", leak_reason, str(message or ""))
+        return DeliveryReceipt(delivered=False)
     outgoing = build_group_text_message(
         message,
         reply_to_message_id=reply_to_message_id,

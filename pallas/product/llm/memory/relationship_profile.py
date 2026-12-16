@@ -11,6 +11,8 @@ from pallas.product.persona.prompt_guard import sanitize_prompt_literal
 _CALL_AS_RE = re.compile(r"^希望被叫作(?P<name>.+)$")
 _AVOID_CALL_RE = re.compile(r"^不喜欢被叫作(?P<name>.+)$")
 _ROLE_RE = re.compile(r"^是本群(?P<label>.+)$")
+_TABOO_RE = re.compile(r"^(?:雷点|禁忌)[：:]\s*(?P<text>.+)$")
+_FOLLOW_UP_RE = re.compile(r"^待跟进[：:]\s*(?P<text>.+)$")
 
 # 同槽只保留最新一条
 _SINGLETON_SLOTS = frozenset({"call_as", "role", "no_nickname", "direct"})
@@ -62,6 +64,8 @@ class RelationshipFactView:
     role_label: str = ""
     prefer_direct: bool = False
     dislike_nickname: bool = False
+    taboos: list[str] = field(default_factory=list)
+    follow_ups: list[str] = field(default_factory=list)
 
     @property
     def has_facts(self) -> bool:
@@ -75,6 +79,8 @@ def parse_relationship_fact_view(content: str) -> RelationshipFactView:
     role = ""
     prefer_direct = False
     dislike_nickname = False
+    taboos: list[str] = []
+    follow_ups: list[str] = []
     for item in facts:
         if matched := _CALL_AS_RE.match(item):
             preferred = str(matched.group("name") or "").strip()
@@ -86,6 +92,16 @@ def parse_relationship_fact_view(content: str) -> RelationshipFactView:
             continue
         if matched := _ROLE_RE.match(item):
             role = str(matched.group("label") or "").strip()
+            continue
+        if matched := _TABOO_RE.match(item):
+            text = str(matched.group("text") or "").strip()
+            if text and text not in taboos:
+                taboos.append(text)
+            continue
+        if matched := _FOLLOW_UP_RE.match(item):
+            text = str(matched.group("text") or "").strip()
+            if text and text not in follow_ups:
+                follow_ups.append(text)
             continue
         if item == "偏好直接沟通":
             prefer_direct = True
@@ -99,6 +115,8 @@ def parse_relationship_fact_view(content: str) -> RelationshipFactView:
         role_label=role,
         prefer_direct=prefer_direct,
         dislike_nickname=dislike_nickname,
+        taboos=taboos,
+        follow_ups=follow_ups,
     )
 
 
@@ -122,6 +140,18 @@ def build_relationship_guidance_lines(view: RelationshipFactView, *, max_avoid_n
         role = sanitize_prompt_literal(view.role_label, max_len=12)
         if role:
             lines.append(f"对方是本群{role}，可自然认身份，别官腔。")
+    if view.taboos:
+        labels = "、".join(
+            item for item in (sanitize_prompt_literal(text, max_len=40) for text in view.taboos[:3]) if item
+        )
+        if labels:
+            lines.append(f"避免主动提及：{labels}。")
+    if view.follow_ups:
+        labels = "、".join(
+            item for item in (sanitize_prompt_literal(text, max_len=60) for text in view.follow_ups[:3]) if item
+        )
+        if labels:
+            lines.append(f"可在合适时机自然跟进：{labels}。")
     if view.has_facts and not lines:
         lines.append("已有稳定印象，可自然使用下列事实，勿当自我介绍念出来。")
     return lines
@@ -157,6 +187,8 @@ def build_relationship_render_parts(
         role_label=role_label,
         prefer_direct=view.prefer_direct,
         dislike_nickname=view.dislike_nickname,
+        taboos=view.taboos,
+        follow_ups=view.follow_ups,
     )
     guidance = build_relationship_guidance_lines(guidance_view, max_avoid_names=None)
     covered_slots = guided_avoid_slots | {
@@ -169,10 +201,12 @@ def build_relationship_render_parts(
         )
         if enabled
     }
+    covered_fact_texts = {fact for fact in view.facts if _TABOO_RE.match(fact) or _FOLLOW_UP_RE.match(fact)}
     retained = [
         fact
         for fact in view.facts
-        if (slot := relationship_fact_slot(fact)) not in covered_slots
+        if fact not in covered_fact_texts
+        and (slot := relationship_fact_slot(fact)) not in covered_slots
         and (slot not in {"call_as", "role"} or fact == latest_slots.get(slot))
     ]
     return retained, guidance

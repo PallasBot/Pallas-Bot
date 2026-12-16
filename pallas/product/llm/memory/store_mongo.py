@@ -105,6 +105,9 @@ async def save_memory_entry_mongo(
 ) -> bool:
     c = cfg or get_llm_config()
     safe_content = sanitize_prompt_block(content, max_len=c.llm_memory_content_max_len)
+    from pallas.product.llm.secret_guard import redact_secrets
+
+    safe_content, _secret_hit = redact_secrets(safe_content)
     normalized_source = (source or "").strip()
     if normalized_source in ("teach", "auto_episode", "auto_episode_summary", ""):
         kind = classify_memory_candidate(safe_content)

@@ -36,6 +36,10 @@ def build_message(event: GroupMessageEvent, bot: Bot) -> Message:
     sender_name = getattr(sender, "card", "") or getattr(sender, "nickname", "") or ""
     raw_message = event_message_to_cq(event)
     plain_text = str(event.get_plaintext() or "")
+    from pallas.product.llm.secret_guard import redact_secrets
+
+    raw_message, _raw_hit = redact_secrets(raw_message)
+    plain_text, _plain_hit = redact_secrets(plain_text)
     return Message.model_construct(
         group_id=int(getattr(event, "group_id", 0) or 0),
         user_id=int(getattr(event, "user_id", 0) or 0),
