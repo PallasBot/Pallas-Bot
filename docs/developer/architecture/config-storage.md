@@ -40,6 +40,8 @@ pallas.toml  →  .env / .env.{ENVIRONMENT}  →  webui.json
 **群黑话词条**保存在 `data/pallas_config/jargon.json`（`pallas/product/jargon.py`），按群归属并记录状态（pending/active/rejected）、置信度与证据消息；
 群洞察后台每日从近期真人消息抽取候选，`@` 对话上下文只对命中的 active 词条注入【群黑话参考】，读取范围按相通组 `jargon` 能力合并且非传递。
 
+**图片记忆**保存在 `data/pb_webui/pallas_llm/image_memory.json`（`pallas/product/llm/image_memory.py`），按群与图片内容哈希记录同图描述；视觉模型描述生成后写入，原生视觉/文字回退路径在本群再次看到同图时注入【这张图此前的记忆】，读取异常按无记忆降级。
+
 启动：`bot.py` 在 `nonebot.init()` 前调用 `apply_repo_settings_to_environ()`，仅填充环境中尚未存在的键（保留 Docker Compose 注入）。
 
 数据库备份 CLI 在解析参数后也调用 `apply_repo_settings_to_environ()`，读取同一合并配置；它不初始化 NoneBot，已有进程环境变量仍优先。

@@ -390,6 +390,7 @@ async def describe_images_as_text(
     exclude_provider_id: str = "",
     context_text: str = "",
     turn_budget: LlmTurnBudget | None = None,
+    group_id: int | None = None,
 ) -> str:
     urls = vision_urls_from_metadata(metadata)
     if not urls:
@@ -399,6 +400,15 @@ async def describe_images_as_text(
     if not data_uris:
         return f"[用户发送了 {len(urls)} 张图片：拉取失败，已省略]"
 
+    from pallas.product.llm import image_memory
+
+    hashes = [image_memory.image_hash_from_data_uri(uri) for uri in data_uris]
+    cache_hash = hashes[0] if len(hashes) == 1 else None
+    if group_id is not None and cache_hash:
+        cached = image_memory.recall_image_observations(group_id, cache_hash, limit=1)
+        if cached:
+            return f"[图片理解]\n{cached[0]}"
+
     plain = vision_user_plain_text(metadata)
     prompt = _vision_describe_prompt(plain, context_text=context_text)
     content = openai_vision_user_content(prompt, data_uris)
@@ -406,7 +416,7 @@ async def describe_images_as_text(
     # 优先复用用户配置的视觉模型（sticker_vision 任务端点），无则回退自动探测
     endpoint = resolve_endpoint_for_task("sticker_vision")
     if endpoint is not None and "image" in endpoint.capabilities:
-        return await _run_vision_description(
+        described = await _run_vision_description(
             content,
             urls_count=len(urls),
             provider_id=str(endpoint.provider_id or ""),
@@ -416,6 +426,8 @@ async def describe_images_as_text(
             request_method=getattr(endpoint, "request_method", None),
             turn_budget=turn_budget,
         )
+        _remember_image_description(group_id, cache_hash, described)
+        return described
 
     from pallas.product.llm.providers_store import (
         provider_task_model,
@@ -426,7 +438,7 @@ async def describe_images_as_text(
     helper = find_image_capable_provider(exclude_id=exclude_provider_id)
     if helper is None:
         return f"[用户发送了 {len(urls)} 张图片：当前无可用看图模型，已省略图片内容]"
-    return await _run_vision_description(
+    described = await _run_vision_description(
         content,
         urls_count=len(urls),
         provider_id=str(helper.get("id") or ""),
@@ -434,6 +446,24 @@ async def describe_images_as_text(
         base_url=resolve_provider_base_url(helper),
         api_key=resolve_provider_api_key(helper),
         turn_budget=turn_budget,
+    )
+    _remember_image_description(group_id, cache_hash, described)
+    return described
+
+
+def _remember_image_description(group_id: int | None, content_hash: str | None, described: str) -> None:
+    if group_id is None or not content_hash or not str(described or "").startswith("[图片理解]"):
+        return
+    text = str(described).removeprefix("[图片理解]").strip()
+    if not text:
+        return
+    from pallas.product.llm import image_memory
+
+    image_memory.record_image_observation(
+        group_id=group_id,
+        content_hash=content_hash,
+        text=text,
+        source="description",
     )
 
 
@@ -459,8 +489,11 @@ async def describe_vision_content_for_history(
         "has_image": True,
     }
     context_text = await build_vision_context_text(group_id, bot_id=bot_id)
+    kwargs: dict[str, Any] = {"context_text": context_text}
+    if group_id is not None:
+        kwargs["group_id"] = group_id
     try:
-        described = await describe_images_as_text(metadata, context_text=context_text)
+        described = await describe_images_as_text(metadata, **kwargs)
     except Exception as exc:
         logger.warning(format_business_event("历史图片描述", "已跳过", error=type(exc).__name__))
         return raw
@@ -496,8 +529,11 @@ async def describe_placeholder_images(
         "has_image": True,
     }
     context_text = await build_vision_context_text(group_id, bot_id=bot_id)
+    kwargs: dict[str, Any] = {"context_text": context_text}
+    if group_id is not None:
+        kwargs["group_id"] = group_id
     try:
-        described = await describe_images_as_text(metadata, context_text=context_text)
+        described = await describe_images_as_text(metadata, **kwargs)
     except Exception as exc:
         logger.warning(format_business_event("延迟图片识别", "已跳过", error=type(exc).__name__))
         return raw
@@ -539,8 +575,27 @@ async def prepare_messages_for_provider_capabilities(
                 # 附加独立识别指示，避免模型被罗德岛/方舟背景带偏，把非方舟角色套成方舟干员。
                 recognition = _is_recognition_ask(user_text)
                 vision_plain = plain
+                group_id = int(meta.get("group_id") or 0) or None
+                if group_id is not None:
+                    from pallas.product.llm import image_memory
+
+                    memory_blocks: list[str] = []
+                    for data_uri in data_uris:
+                        content_hash = image_memory.image_hash_from_data_uri(data_uri)
+                        if not content_hash:
+                            continue
+                        block = image_memory.build_image_memory_block(group_id, content_hash)
+                        if block and block not in memory_blocks:
+                            memory_blocks.append(block)
+                    if memory_blocks:
+                        memory_text = "\n\n".join(memory_blocks)
+                        vision_plain = f"{vision_plain}\n\n{memory_text}".strip() if vision_plain else memory_text
                 if recognition:
-                    vision_plain = f"{plain}\n{_VISION_RECOGNITION_HINT}".strip() if plain else _VISION_RECOGNITION_HINT
+                    vision_plain = (
+                        f"{vision_plain}\n{_VISION_RECOGNITION_HINT}".strip()
+                        if vision_plain
+                        else _VISION_RECOGNITION_HINT
+                    )
                 content = openai_vision_user_content(vision_plain, data_uris)
                 logger.debug(
                     format_business_event(
@@ -568,7 +623,13 @@ async def prepare_messages_for_provider_capabilities(
 
     plain = vision_user_plain_text(metadata, user_text)
     pid = str((provider_row or {}).get("id") or "")
-    described = await describe_images_as_text(metadata, exclude_provider_id=pid, turn_budget=turn_budget)
+    group_id = int(meta.get("group_id") or 0) or None
+    described = await describe_images_as_text(
+        metadata,
+        exclude_provider_id=pid,
+        turn_budget=turn_budget,
+        group_id=group_id,
+    )
     merged = plain
     if described:
         merged = f"{plain}\n{described}".strip() if plain else described
