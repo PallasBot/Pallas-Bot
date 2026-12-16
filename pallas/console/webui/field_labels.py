@@ -450,6 +450,8 @@ FIELD_LABELS: dict[str, str] = {
     "reply_with_same_emoji": "跟回应用相同表情",
     "request_endpoint": "唱歌请求路径",
     "request_handler_notify_superusers": "额外通知超管",
+    "request_handler_digest_enabled": "自动审批日报",
+    "request_handler_digest_time": "日报推送时间",
     "request_handler_friend_daily_limit": "每日自动同意好友上限",
     "request_handler_group_daily_limit": "每日自动同意入群上限",
     "request_handler_poll_doubt_friends": "轮询可疑好友",

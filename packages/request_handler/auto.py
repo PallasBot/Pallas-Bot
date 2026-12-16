@@ -11,9 +11,12 @@ from .runtime import (
     approve_friend_by_uid,
     approve_group_invite_by_gid,
     clear_quick_approve_state,
+    notify_admins,
     pending_friend,
     pending_group,
     plugin_config,
+    request_handler_plugin_disabled,
+    set_last_notified,
 )
 from .storage import load_json_file, save_json_file
 
@@ -41,7 +44,26 @@ def state_for(key: str) -> dict:
     return state
 
 
-def set_limit(key: str, kind: str, value: int | None) -> int:
+def record(key: str, kind: str, ok: bool, detail: str) -> None:
+    state = state_for(key)
+    now = time()
+    rows = state.setdefault("results", [])
+    rows.append([now, kind, ok, detail])
+    state["results"] = [row for row in rows if row[0] >= now - 2 * 86400]
+    save_json_file(DATA_DIR / f"auto_{key}.json", state)
+
+
+async def manual_notice(bot: Bot, kind: str, target: str, reason: str) -> None:
+    if await request_handler_plugin_disabled(bot_id=int(bot.self_id)):
+        return
+    label = "好友申请" if kind == "friend" else "入群邀请"
+    text = f"【{label}】{target}\n{reason}\n请查看{'好友' if kind == 'friend' else '入群'}申请并手动处理。"
+    if await notify_admins(bot, text, kind=kind, target_id=target):
+        set_last_notified(str(bot.self_id), kind, target)
+
+
+async def set_limit(bot: Bot, kind: str, value: int | None) -> int:
+    key = str(bot.self_id)
     state = state_for(key)
     limits = state.setdefault("limits", {})
     if value is None:
@@ -53,6 +75,8 @@ def set_limit(key: str, kind: str, value: int | None) -> int:
     excess = [row for row in state["queue"] if row[0] == kind][remaining:]
     state["queue"] = [row for row in state["queue"] if row not in excess]
     save_json_file(DATA_DIR / f"auto_{key}.json", state)
+    for _, target, _ in excess:
+        await manual_notice(bot, kind, target, "每日上限已调整，申请已转为手动处理。")
     return maximum
 
 
@@ -95,12 +119,14 @@ async def process(bot: Bot) -> None:
     state["queue"].pop(0)
     if not active or state[kind] >= limit(state, kind):
         save_json_file(path, state)
+        await manual_notice(bot, kind, target, "自动同意已关闭或今日名额已用完。")
         return
     state[kind] += 1
     state["due"] = time() + randint(120, 600)
     save_json_file(path, state)
     approve = approve_friend_by_uid if kind == "friend" else approve_group_invite_by_gid
-    ok, _ = await approve(bot, key, target)
+    ok, message = await approve(bot, key, target)
+    record(key, kind, ok, message if ok else f"{target}：{message}")
     if ok:
         clear_quick_approve_state(key, kind, target)
     else:
@@ -108,3 +134,5 @@ async def process(bot: Bot) -> None:
         if latest["day"] == state["day"]:
             latest[kind] -= 1
             save_json_file(path, latest)
+        if pending_flag(key, kind, target) == flag:
+            await manual_notice(bot, kind, target, "自动同意未成功。")

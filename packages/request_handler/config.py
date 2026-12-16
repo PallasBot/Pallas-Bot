@@ -5,6 +5,15 @@ from pallas.console.webui.field_help import field_help
 
 
 class Config(BaseModel, extra="ignore"):
+    request_handler_digest_enabled: bool = Field(
+        default=True,
+        description=field_help("推送自动审批日报", "有自动审批记录时私聊本账号号主，未配置号主时发给超级用户"),
+    )
+    request_handler_digest_time: str = Field(
+        default="23:00",
+        pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$",
+        description=field_help("设置日报推送时间", "服务器本地时间，格式 HH:MM", "推送后的审批结果计入次日日报"),
+    )
     request_handler_friend_daily_limit: int = Field(
         default=5,
         ge=0,

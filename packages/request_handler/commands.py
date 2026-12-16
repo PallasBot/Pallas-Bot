@@ -17,7 +17,7 @@ from nonebot.params import CommandArg
 from nonebot.rule import Rule
 from nonebot.typing import T_State
 
-from packages.request_handler import auto
+from packages.request_handler import auto, digest
 from packages.request_handler.approval_notice_text import parse_approval_notice_meta
 from packages.request_handler.approval_reply_text import (
     classify_approval_reply_text,
@@ -62,6 +62,7 @@ from packages.request_handler.texts import (
     AUTO_ACCEPT_STATUS_COMMAND,
     DISABLE_AUTO_FRIEND_COMMAND,
     DISABLE_AUTO_GROUP_COMMAND,
+    DISPLAY_AUTO_RECORDS_COMMAND,
     ENABLE_AUTO_FRIEND_COMMAND,
     ENABLE_AUTO_GROUP_COMMAND,
     LIST_FRIEND_ALIASES,
@@ -185,6 +186,12 @@ auto_accept_status_cmd = on_command(
     block=True,
     permission=private_message_permission_for_command("request.auto_accept_status"),
 )
+auto_records_cmd = on_command(
+    DISPLAY_AUTO_RECORDS_COMMAND,
+    priority=5,
+    block=True,
+    permission=private_message_permission_for_command("request.auto_records"),
+)
 set_auto_limit_cmd = on_command(
     SET_AUTO_LIMIT_COMMAND,
     priority=5,
@@ -305,12 +312,12 @@ async def handle_friend_request(bot: Bot, event: FriendRequestEvent):
     uid = str(event.user_id)
     queued = await auto.enabled(bot_key, "friend", uid) and auto.enqueue(bot_key, "friend", uid, event.flag)
 
-    if not await request_handler_plugin_disabled(bot_id=bot_id):
+    if not queued and not await request_handler_plugin_disabled(bot_id=bot_id):
         nickname = await get_nickname(bot, event.user_id)
         msg = (
             f"[好友申请]\n申请人：{nickname}（{event.user_id}）\n"
             f"验证：{event.comment or '-'}\n"
-            f"状态：{'已排队，等待自动同意' if queued else '等待手动处理'}\n"
+            "状态：等待手动处理\n"
             f"{APPROVAL_NOTICE_ACTION_HINT}\n{REQUEST_HANDLER_HELP_HINT}"
         )
         if await notify_admins(bot, msg, kind="friend", target_id=str(event.user_id)):
@@ -461,6 +468,7 @@ async def handle_group_request(bot: Bot, event: GroupRequestEvent):
             return
         pending_group.setdefault(bot_key, {})[group_key] = {
             "flag": event.flag,
+            "group_name": getattr(event, "group_name", None),
             "sub_type": "invite",
             "user_id": event.user_id,
             "group_id": event.group_id,
@@ -472,7 +480,7 @@ async def handle_group_request(bot: Bot, event: GroupRequestEvent):
             bot_key, "group", group_key, event.flag
         )
 
-        if not await request_handler_plugin_disabled(bot_id=bot_id):
+        if not queued and not await request_handler_plugin_disabled(bot_id=bot_id):
             nickname = await get_nickname(bot, event.user_id)
             group_name = await get_group_name(bot, event.group_id, getattr(event, "group_name", None))
             req = pending_group.get(bot_key, {}).get(group_key)
@@ -486,7 +494,7 @@ async def handle_group_request(bot: Bot, event: GroupRequestEvent):
                 f"邀请人：{nickname}（{event.user_id}）\n"
                 f"群：{group_name}（{event.group_id}）\n"
                 f"附言：{event.comment or '-'}\n"
-                f"状态：{'已排队，等待自动同意' if queued else '等待手动处理'}\n"
+                "状态：等待手动处理\n"
                 f"{APPROVAL_NOTICE_ACTION_HINT}\n{REQUEST_HANDLER_HELP_HINT}"
             )
             if await notify_admins(bot, msg, kind="group", target_id=group_key):
@@ -723,6 +731,16 @@ async def handle_auto_accept_status(bot: Bot, event: MessageEvent):
     )
 
 
+@auto_records_cmd.handle()
+async def handle_auto_records(bot: Bot, event: MessageEvent):
+    if not await satisfies_command_permission(bot, event, "request.auto_records"):
+        return
+    if event.user_id not in digest.superusers() and event.user_id not in await digest.get_bot_admins(int(bot.self_id)):
+        await auto_records_cmd.finish("只能查看自己管理的账号的审批记录。")
+        return
+    await auto_records_cmd.finish(digest.today(str(bot.self_id)))
+
+
 @set_auto_limit_cmd.handle()
 async def handle_set_auto_limit(bot: Bot, event: MessageEvent, args: Message = CommandArg()):  # noqa: B008
     if not await satisfies_command_permission(bot, event, "request.set_auto_limit"):
@@ -737,7 +755,7 @@ async def handle_set_auto_limit(bot: Bot, event: MessageEvent, args: Message = C
     label, raw = match.groups()
     kind = "friend" if label == "好友" else "group"
     value = None if raw == "默认" else int(raw)
-    maximum = auto.set_limit(str(bot.self_id), kind, value)
+    maximum = await auto.set_limit(bot, kind, value)
     source = "已恢复控制台默认值" if value is None else "已更新本账号的每日上限"
     label = "好友申请" if kind == "friend" else "入群邀请"
     result = f"每天最多自动同意 {maximum} 条{label}。" if maximum else f"{label}全部改为手动处理。"

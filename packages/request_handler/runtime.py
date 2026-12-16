@@ -597,7 +597,7 @@ async def approve_group_invite_by_gid(bot: Bot, bot_key: str, group_key: str) ->
     persist_pending_group(bot_key)
     joined_groups.setdefault(bot_key, set()).add(group_key)
     nickname = await get_nickname(bot, req["user_id"])
-    group_name = await get_group_name(bot, group_id)
+    group_name = await get_group_name(bot, group_id, req.get("group_name"))
     logger.info(
         format_plugin_event(
             "approve_group",

@@ -95,6 +95,7 @@ COMMAND_LABEL_FALLBACKS: dict[str, str] = {
     "request.auto_accept_status": "查看自动同意",
     "request.enable_auto_friend": "开启自动同意好友",
     "request.set_auto_limit": "设置自动同意上限",
+    "request.auto_records": "查看自动同意记录",
     "request.disable_auto_friend": "关闭自动同意好友",
     "request.enable_auto_group": "开启自动同意入群",
     "request.disable_auto_group": "关闭自动同意入群",

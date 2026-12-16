@@ -1,8 +1,10 @@
+from datetime import datetime
+
 from nonebot import get_bots, get_driver, logger
 from nonebot.adapters.onebot.v11 import Bot
 from nonebot_plugin_apscheduler import scheduler
 
-from . import auto
+from . import auto, digest
 from .runtime import (
     cached_doubt_friend,
     clear_joined_group_state,
@@ -29,6 +31,18 @@ async def auto_approve_job() -> None:
                 await auto.process(bot)
             except Exception:
                 logger.exception("Bot [{}] failed to process automatic approval", bot.self_id)
+
+
+@scheduler.scheduled_job("interval", minutes=1, id="request_handler_digest", coalesce=True, max_instances=1)
+async def approval_digest_job() -> None:
+    cfg = plugin_config()
+    now = datetime.now()
+    for bot in get_bots().values():
+        if isinstance(bot, Bot) and bot.self_id.isnumeric():
+            try:
+                await digest.deliver(bot, cfg, now)
+            except Exception:
+                logger.exception("Bot [{}] failed to prepare its approval digest", bot.self_id)
 
 
 @get_driver().on_bot_connect
