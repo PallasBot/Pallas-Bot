@@ -128,7 +128,7 @@ async def test_corpus_share_mode_sharing_groups_filters_cross_group_answers(monk
             # 组内 2 个群达到 default cross_group_threshold=2，应可合并为候选
             _answer("shared", group_id=200, message="shared_one"),
             _answer("shared", group_id=201, message="shared_two"),
-            # 组外 2 个群即使同样达到阈值也不应在相通模式下参与
+            # 组外 2 个群即使同样达到阈值也不应在互通模式下参与
             _answer("outer", group_id=300, message="outer_one"),
             _answer("outer", group_id=301, message="outer_two"),
         ]

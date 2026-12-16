@@ -54,7 +54,7 @@ class Config(BaseModel, extra="ignore"):
         default="global",
         description=field_help(
             "接话语料跨群共享范围",
-            "默认全局：所有群共享；相通模式：仅与本群所在、已启用且开启「接话语料」能力的相通组互通",
+            "默认全局：所有群共享；互通模式：仅与本群所在、已启用且开启「接话语料」能力的互通组互通",
         ),
         json_schema_extra=_ui("接话", 55),
     )

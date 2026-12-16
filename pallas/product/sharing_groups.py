@@ -33,15 +33,15 @@ _cache_groups: tuple[SharingGroup, ...] = ()
 
 
 class SharingGroupStoreError(ValueError):
-    """相通组存储无法安全读取或写入。"""
+    """互通组存储无法安全读取或写入。"""
 
 
 class SharingGroupNotFoundError(KeyError):
-    """相通组不存在。"""
+    """互通组不存在。"""
 
 
 class SharingGroupConflictError(ValueError):
-    """相通组版本已被修改。"""
+    """互通组版本已被修改。"""
 
 
 class SharingGroup(BaseModel):
@@ -63,7 +63,7 @@ class SharingGroup(BaseModel):
     def validate_name(cls, value: str) -> str:
         text = str(value or "").strip()
         if not text:
-            raise ValueError("相通组名称不能为空")
+            raise ValueError("互通组名称不能为空")
         return text
 
     @field_validator("member_group_ids")
@@ -106,25 +106,25 @@ def read_sharing_groups_strict(path: Path | None = None) -> list[SharingGroup]:
         text = target.read_text(encoding="utf-8")
     except FileNotFoundError:
         if os.path.lexists(target):
-            raise SharingGroupStoreError("相通组存储目标缺失") from None
+            raise SharingGroupStoreError("互通组存储目标缺失") from None
         return []
     if not text.strip():
         return []
     try:
         raw = json.loads(text)
     except (OSError, ValueError) as exc:
-        raise SharingGroupStoreError(f"相通组存储 JSON 无法解析：{exc}") from exc
+        raise SharingGroupStoreError(f"互通组存储 JSON 无法解析：{exc}") from exc
     items = raw.get("items") if isinstance(raw, dict) else raw
     if not isinstance(items, list):
-        raise SharingGroupStoreError("相通组存储结构无效")
+        raise SharingGroupStoreError("互通组存储结构无效")
     groups: list[SharingGroup] = []
     for item in items:
         if not isinstance(item, dict):
-            raise SharingGroupStoreError("相通组条目结构无效")
+            raise SharingGroupStoreError("互通组条目结构无效")
         try:
             groups.append(SharingGroup.model_validate(item))
         except ValueError as exc:
-            raise SharingGroupStoreError(f"相通组条目校验失败：{exc}") from exc
+            raise SharingGroupStoreError(f"互通组条目校验失败：{exc}") from exc
     return groups
 
 
@@ -257,7 +257,7 @@ def update_sharing_group(
         if current is None:
             raise SharingGroupNotFoundError(key)
         if int(revision) != int(current.revision):
-            raise SharingGroupConflictError("相通组已被修改，请刷新后重试")
+            raise SharingGroupConflictError("互通组已被修改，请刷新后重试")
         updated = _validated_group(
             group_id=current.group_id,
             name=name,
@@ -285,14 +285,14 @@ def delete_sharing_group(group_id: str, *, revision: int) -> None:
         if current is None:
             raise SharingGroupNotFoundError(key)
         if int(revision) != int(current.revision):
-            raise SharingGroupConflictError("相通组已被修改，请刷新后重试")
+            raise SharingGroupConflictError("互通组已被修改，请刷新后重试")
         groups = [group for group in groups if group.group_id != key]
         _write_sharing_groups_strict(groups, path)
     clear_sharing_groups_cache()
 
 
 def resolve_shared_group_ids(group_id: int, capability: str = "corpus") -> set[int]:
-    """返回本群与直接所属、已启用且开启该能力的相通组成员群并集（不传递扩展）。"""
+    """返回本群与直接所属、已启用且开启该能力的互通组成员群并集（不传递扩展）。"""
     current_group_id = int(group_id)
     result = {current_group_id}
     if capability not in SHARING_GROUP_CAPABILITIES:
@@ -304,7 +304,7 @@ def resolve_shared_group_ids(group_id: int, capability: str = "corpus") -> set[i
             logger,
             "warning",
             "sharing_groups.read_failed",
-            "相通组配置读取失败，按未配置处理，仅保留本群范围：[{}]",
+            "互通组配置读取失败，按未配置处理，仅保留本群范围：[{}]",
             exc,
         )
         return result

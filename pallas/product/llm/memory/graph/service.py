@@ -339,7 +339,7 @@ async def retrieve_memory_graph_hits(
     query_text: str,
     limit: int = 2,
 ) -> list[dict[str, Any]]:
-    """按关键词从当前群及 memory 相通组的作用域图谱中召回可用关系边。"""
+    """按关键词从当前群及 memory 互通组的作用域图谱中召回可用关系边。"""
     query = str(query_text or "").strip()
     if not query or not is_memory_graph_store_available():
         return []

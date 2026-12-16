@@ -1,4 +1,4 @@
-"""记忆读取范围：本群、Bot 全局与相通组 memory 能力的统一解析。"""
+"""记忆读取范围：本群、Bot 全局与互通组 memory 能力的统一解析。"""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from pallas.product.sharing_groups import resolve_shared_group_ids
 
 
 def readable_memory_group_ids(group_id: int | None, *, include_global: bool = True) -> tuple[int, ...]:
-    """返回当前轮可读记忆的 group_id 范围（当前群 + 直接相通组成员）。"""
+    """返回当前轮可读记忆的 group_id 范围（当前群 + 直接互通组成员）。"""
     scope_gid = normalize_group_scope(group_id)
     if scope_gid <= 0:
         return (0,)

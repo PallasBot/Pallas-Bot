@@ -270,7 +270,7 @@ def format_memory_blocks(
             qualifier = "来自群记忆图谱的关系摘要，仅在当前话题相关时参考，不得覆盖核心人设与用户当下请求。"
         elif group_scoped_experience and section == "【已确认群事件】":
             qualifier = (
-                "仅表示此内容来自当前群或其相通组范围，不证明当前说话人参与或认同；"
+                "仅表示此内容来自当前群或其互通组范围，不证明当前说话人参与或认同；"
                 "只在明确相关时参考，不得覆盖当前表达。"
             )
         elif other_scope_experience and section == "【其他范围旧事】":

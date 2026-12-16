@@ -58,7 +58,7 @@ FIELD_CHOICE_LABELS: dict[str, dict[str, str]] = {
     },
     "corpus_share_mode": {
         "global": "全局共享",
-        "sharing_groups": "相通组共享",
+        "sharing_groups": "互通组共享",
     },
 }
 

@@ -50,7 +50,7 @@
 | [实例与账号配置](07-instances-configs.md) | instances、bot/group/user config |
 | [更新与 AI 扩展](08-update-ai.md) | WebUI/Bot 更新、媒体 / RWKV AI 扩展、NCM |
 | [Agent Platform](09-agent-platform.md) | 人物事实、同意、任务、工具目录 |
-| [相通组](10-sharing-groups.md) | 按能力划分的跨群共享组管理与范围解析 |
+| [互通组](10-sharing-groups.md) | 按能力划分的跨群共享组管理与范围解析 |
 | [黑话词条](11-jargon.md) | 群内黑话词条学习结果、释义与审核管理 |
 
 ## 写操作与热重载

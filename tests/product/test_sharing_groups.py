@@ -67,7 +67,7 @@ def test_sharing_group_create_update_delete_with_revision() -> None:
 
 
 def test_sharing_group_validation() -> None:
-    with pytest.raises(ValueError, match="相通组名称不能为空"):
+    with pytest.raises(ValueError, match="互通组名称不能为空"):
         create_sharing_group(name="   ")
     with pytest.raises(ValueError, match="成员群号不能重复"):
         create_sharing_group(name="重复群", member_group_ids=[1, 1])

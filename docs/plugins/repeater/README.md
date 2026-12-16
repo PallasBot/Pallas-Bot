@@ -39,9 +39,9 @@
 | `speak_threshold` | 主动插话积极程度 |
 | `fanout_enabled` | 多只牛是否一起接话 |
 | `cross_group_threshold` | 至少多少个可共享群出现相同短句后，才提升为跨群可复用语料 |
-| `corpus_share_mode` | 接话语料跨群范围：`global`（默认，所有群共享）或 `sharing_groups`（仅与所在相通组互通） |
+| `corpus_share_mode` | 接话语料跨群范围：`global`（默认，所有群共享）或 `sharing_groups`（仅与所在互通组互通） |
 
-保存后写入 `data/pallas_config/webui.json`。相通模式需先在控制台配置相通组，参见 [相通组 API](/common/webui/api/10-sharing-groups)。
+保存后写入 `data/pallas_config/webui.json`。互通模式需先在控制台配置互通组，参见 [互通组 API](/common/webui/api/10-sharing-groups)。
 
 ## 排障
 

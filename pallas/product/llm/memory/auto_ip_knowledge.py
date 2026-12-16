@@ -2,7 +2,7 @@
 
 与 auto_episode 不同：auto_episode 记「群共同事件」，这里记「群内讨论到的 IP 事实」
 （如某游戏角色设定、某番剧剧情、某世界观机制），按 (bot, group) 隔离并走记忆向量检索；
-需要跨群共享时可给相通组开启 memory 能力。
+需要跨群共享时可给互通组开启 memory 能力。
 """
 
 from __future__ import annotations

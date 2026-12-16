@@ -1140,7 +1140,7 @@ class LlmWebuiConfig(BaseModel):
         description=field_help(
             "要不要把群记忆图谱里的相关关系带入对话上下文",
             "开=普通记忆未命中或名额未满时，按关键词匹配当前群图谱的实体关系作为补充参考（推荐）",
-            "只读取当前群及相通组 memory 能力范围内的有效图谱边，不覆盖人设与当前消息",
+            "只读取当前群及互通组 memory 能力范围内的有效图谱边，不覆盖人设与当前消息",
         ),
     )
     llm_memory_hiergraph_max_layers: int = Field(

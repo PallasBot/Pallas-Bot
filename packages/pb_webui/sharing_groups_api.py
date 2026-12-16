@@ -1,4 +1,4 @@
-"""控制台相通组管理 API：按能力划分的跨群共享范围。"""
+"""控制台互通组管理 API：按能力划分的跨群共享范围。"""
 
 from __future__ import annotations
 
@@ -54,7 +54,7 @@ def register_sharing_groups_router(
         try:
             groups = await asyncio.to_thread(list_sharing_groups)
         except SharingGroupStoreError as exc:
-            raise HTTPException(status_code=503, detail="相通组存储暂不可用") from exc
+            raise HTTPException(status_code=503, detail="互通组存储暂不可用") from exc
         return JSONResponse({
             "ok": True,
             "data": {
@@ -88,9 +88,9 @@ def register_sharing_groups_router(
         try:
             group = await asyncio.to_thread(get_sharing_group, group_id)
         except SharingGroupStoreError as exc:
-            raise HTTPException(status_code=503, detail="相通组存储暂不可用") from exc
+            raise HTTPException(status_code=503, detail="互通组存储暂不可用") from exc
         if group is None:
-            raise HTTPException(status_code=404, detail="相通组不存在")
+            raise HTTPException(status_code=404, detail="互通组不存在")
         return JSONResponse({"ok": True, "data": group.model_dump(mode="json")})
 
     @router.post(f"{x}/sharing-groups", include_in_schema=True)
@@ -111,7 +111,7 @@ def register_sharing_groups_router(
                 capabilities=body.capabilities,
             )
         except SharingGroupStoreError as exc:
-            raise HTTPException(status_code=503, detail="相通组存储暂不可用") from exc
+            raise HTTPException(status_code=503, detail="互通组存储暂不可用") from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return JSONResponse({"ok": True, "data": group.model_dump(mode="json")})
@@ -137,11 +137,11 @@ def register_sharing_groups_router(
                 capabilities=body.capabilities,
             )
         except SharingGroupNotFoundError as exc:
-            raise HTTPException(status_code=404, detail="相通组不存在") from exc
+            raise HTTPException(status_code=404, detail="互通组不存在") from exc
         except SharingGroupConflictError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except SharingGroupStoreError as exc:
-            raise HTTPException(status_code=503, detail="相通组存储暂不可用") from exc
+            raise HTTPException(status_code=503, detail="互通组存储暂不可用") from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return JSONResponse({"ok": True, "data": group.model_dump(mode="json")})
@@ -157,11 +157,11 @@ def register_sharing_groups_router(
         try:
             await asyncio.to_thread(delete_sharing_group, group_id, revision=revision)
         except SharingGroupNotFoundError as exc:
-            raise HTTPException(status_code=404, detail="相通组不存在") from exc
+            raise HTTPException(status_code=404, detail="互通组不存在") from exc
         except SharingGroupConflictError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except SharingGroupStoreError as exc:
-            raise HTTPException(status_code=503, detail="相通组存储暂不可用") from exc
+            raise HTTPException(status_code=503, detail="互通组存储暂不可用") from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return JSONResponse({"ok": True, "data": {"deleted": True, "group_id": group_id}})

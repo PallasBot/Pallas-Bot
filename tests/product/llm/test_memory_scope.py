@@ -87,7 +87,7 @@ async def test_group_experience_defer_accepts_shared_group_and_legacy_private(mo
                     "group_id": 200,
                     "visibility": "group",
                     "source": "auto_episode",
-                    "content": "相通组事件",
+                    "content": "互通组事件",
                     "score": 80,
                 },
                 {
@@ -95,7 +95,7 @@ async def test_group_experience_defer_accepts_shared_group_and_legacy_private(mo
                     "group_id": 300,
                     "visibility": "group",
                     "source": "auto_episode",
-                    "content": "非相通组事件",
+                    "content": "非互通组事件",
                     "score": 80,
                 },
                 global_event,
@@ -114,11 +114,11 @@ async def test_group_experience_defer_accepts_shared_group_and_legacy_private(mo
         include_global_experiences=True,
     )
 
-    assert [item["content"] for item in result.shared_experiences] == ["旧版私域群事件", "相通组事件"]
+    assert [item["content"] for item in result.shared_experiences] == ["旧版私域群事件", "互通组事件"]
     assert [item["content"] for item in result.other_scope_experiences] == ["Bot 全局范围的旧事件"]
     assert "明确教过的规则" in result.system_prompt
     assert "旧版私域群事件" not in result.system_prompt
-    assert "非相通组事件" not in result.system_prompt
+    assert "非互通组事件" not in result.system_prompt
 
 
 def test_legacy_source_aliases_map_to_current_sections() -> None:

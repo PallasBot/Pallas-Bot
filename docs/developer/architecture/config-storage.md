@@ -12,7 +12,7 @@
 | `config/pallas.toml` | 启动 / 基础设施（`[bootstrap]` / `[env]`） | **忽略** |
 | `.env` / `.env.{ENVIRONMENT}` | 遗留只读合并；nb/pip 插件项 | 可选保留 |
 | `data/pallas_config/webui.json` | 运行态最高优先级（插件页、通用段） | 随 `data/` 部署 |
-| `data/pallas_config/sharing_groups.json` | 相通组动态配置（组名、成员群号、能力开关、revision） | 随 `data/` 部署 |
+| `data/pallas_config/sharing_groups.json` | 互通组动态配置（组名、成员群号、能力开关、revision） | 随 `data/` 部署 |
 | `data/pallas_config/jargon.json` | 群黑话词条、释义、证据与审核状态 | 随 `data/` 部署 |
 | `config/pallas.webui.export.toml` | 保存时自动生成的只读 TOML 快照 | **忽略**（勿手改） |
 | `local/plugins/` | 站点自有插件（`extra_plugin_dirs`） | 跟踪 `.gitkeep` |
@@ -36,10 +36,10 @@ pallas.toml  →  .env / .env.{ENVIRONMENT}  →  webui.json
 组包含名称、成员 QQ 群号、启停与按能力开关（当前接话语料 `corpus`、黑话 `jargon`、群记忆 `memory`），写入使用跨进程文件锁和原子替换，读取按文件元数据缓存。
 范围解析只取「本群 + 本群直接所属、已启用且开启该能力的组内成员」，不沿其他成员继续传递；读取异常时按未配置降级为仅本群。
 接话语料在 repeater 配置 `corpus_share_mode=sharing_groups` 时使用该范围，默认 `global` 保持原有全局跨群语义。
-群聊记忆在相通组开启 `memory` 能力后，读取当前群与直接成员群的同 Bot `group` 级记忆；关闭能力时保持单群隔离。
+群聊记忆在互通组开启 `memory` 能力后，读取当前群与直接成员群的同 Bot `group` 级记忆；关闭能力时保持单群隔离。
 
 **群黑话词条**保存在 `data/pallas_config/jargon.json`（`pallas/product/jargon.py`），按群归属并记录状态（pending/active/rejected）、置信度与证据消息；
-群洞察后台每日从近期真人消息抽取候选，`@` 对话上下文只对命中的 active 词条注入【群黑话参考】，读取范围按相通组 `jargon` 能力合并且非传递。
+群洞察后台每日从近期真人消息抽取候选，`@` 对话上下文只对命中的 active 词条注入【群黑话参考】，读取范围按互通组 `jargon` 能力合并且非传递。
 
 **图片记忆**保存在 `data/pb_webui/pallas_llm/image_memory.json`（`pallas/product/llm/image_memory.py`），按群与图片内容哈希记录同图描述；视觉模型描述生成后写入，原生视觉/文字回退路径在本群再次看到同图时注入【这张图此前的记忆】，读取异常按无记忆降级。每日图片缓存清理任务同时按 180 天保留期裁剪图片记忆记录与旧观察；模型可通过 `memory.image.search` 工具按关键词检索本群图片描述记忆。
 
