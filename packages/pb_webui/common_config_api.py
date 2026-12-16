@@ -200,8 +200,8 @@ class _LlmEmbeddingProbeBody(BaseModel):
 class _LlmEmbeddingBackfillBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    bot_id: int | None = Field(default=None, ge=1)
-    group_id: int | None = Field(default=None, ge=0)
+    bot_id: int = Field(ge=1)
+    group_id: int = Field(ge=1)
     limit: int = Field(default=128, ge=1, le=500)
     batch_size: int = Field(default=24, ge=1, le=32)
 
@@ -760,20 +760,19 @@ def register_common_config_router(
         response_model=_ApiOkResponse[_LlmEmbeddingBackfillData],
     )
     async def _llm_embedding_status_backfill(
-        body: _LlmEmbeddingBackfillBody | None = None,
+        body: _LlmEmbeddingBackfillBody,
         token: str | None = Query(default=None),
         x_pallas_token: str | None = Header(default=None, alias="X-Pallas-Token"),
     ) -> dict[str, Any]:
         check_pallas_write_token(plugin_config, x_pallas_token=x_pallas_token, token=token)
         from pallas.product.llm.memory.embedding_backfill import backfill_memory_embeddings
 
-        payload = body or _LlmEmbeddingBackfillBody()
         try:
             data = await backfill_memory_embeddings(
-                bot_id=payload.bot_id,
-                group_id=payload.group_id,
-                limit=payload.limit,
-                batch_size=payload.batch_size,
+                bot_id=body.bot_id,
+                group_id=body.group_id,
+                limit=body.limit,
+                batch_size=body.batch_size,
             )
         except Exception as e:  # noqa: BLE001
             raise HTTPException(status_code=500, detail=str(e)) from e

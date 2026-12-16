@@ -668,6 +668,8 @@ async def test_sqlite_memory_embedding_backfill_writes_resolved_model(
     try:
         assert await save_memory_entry(10, 20, "群友约好周五开黑", source="teach", cfg=cfg)
         assert await save_memory_entry(10, 20, "周末一起去吃火锅", source="teach", cfg=cfg)
+        assert await save_memory_entry(10, 30, "隔壁群原本的记录", source="teach", cfg=cfg)
+        assert await save_memory_entry(11, 20, "另一只牛牛的记录", source="teach", cfg=cfg)
         monkeypatch.setattr(embedding_backfill, "vector_retrieve_mode", lambda *_a, **_k: "hybrid")
         monkeypatch.setattr(
             embedding_backfill,
@@ -679,19 +681,136 @@ async def test_sqlite_memory_embedding_backfill_writes_resolved_model(
             "fetch_embeddings_sync",
             lambda texts, **_kwargs: [[0.25, 0.75] for _ in texts],
         )
-        result = await embedding_backfill.backfill_memory_embeddings(cfg=cfg)
+        result = await embedding_backfill.backfill_memory_embeddings(bot_id=10, group_id=20, cfg=cfg)
         assert result["available"] is True
         assert result["model"] == "BAAI/bge-small-zh-v1.5"
         assert result["updated"] == 2
         assert result["remaining"] == 0
         async with get_llm_sql_session(read_only=True) as session:
             rows = (
-                (await session.execute(select(LlmMemoryEntryRow).where(LlmMemoryEntryRow.bot_id == 10))).scalars().all()
+                (await session.execute(select(LlmMemoryEntryRow))).scalars().all()
             )
-            assert {row.embedding_model for row in rows} == {"BAAI/bge-small-zh-v1.5"}
-            assert all(row.embedding_json for row in rows)
-        again = await embedding_backfill.backfill_memory_embeddings(cfg=cfg)
+            scoped = [row for row in rows if (row.bot_id, row.group_id) == (10, 20)]
+            other = [row for row in rows if (row.bot_id, row.group_id) != (10, 20)]
+            assert len(scoped) == len(other) == 2
+            assert {row.embedding_model for row in scoped} == {"BAAI/bge-small-zh-v1.5"}
+            assert all(row.embedding_json for row in scoped)
+            assert all(not row.embedding_json and not row.embedding_model for row in other)
+        again = await embedding_backfill.backfill_memory_embeddings(bot_id=10, group_id=20, cfg=cfg)
         assert again["updated"] == 0
         assert again["remaining"] == 0
+    finally:
+        await dispose_sqlite_storage()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cache_path", ["backfill", "recall"])
+async def test_sqlite_memory_embedding_cache_skips_edited_text(sqlite_llm_database, monkeypatch, cache_path):
+    import asyncio
+
+    from sqlalchemy import select
+
+    from pallas.core.foundation.db.repository_pg import LlmMemoryEntryRow
+    from pallas.product.llm.knowledge import embedding_client
+    from pallas.product.llm.memory import embedding_backfill
+    from pallas.product.llm.memory import retrieve as memory_retrieve
+    from pallas.product.llm.memory.store import retrieve_memory_hits, save_memory_entry, update_memory_entry_content
+    from pallas.product.llm.sql_session import get_llm_sql_session
+
+    cfg = LlmConfig(llm_memory_rag_enabled=True, llm_vector_retrieve="keyword", llm_memory_rag_min_score=0)
+    enable_llm_sqlite_for_test(monkeypatch, cfg)
+    await init_sqlite_storage(sqlite_llm_database)
+    try:
+        assert await save_memory_entry(10, 20, "群友约好周五开黑", source="teach", cfg=cfg)
+        async with get_llm_sql_session(read_only=True) as session:
+            row_id = (await session.execute(select(LlmMemoryEntryRow.id))).scalar_one()
+
+        async def edit_text():
+            assert await update_memory_entry_content(row_id, "群友约好周六打羽毛球", bot_id=10, cfg=cfg)
+
+        def model_name(*_args, **_kwargs):
+            return "test-model"
+
+        if cache_path == "backfill":
+            async def embed_during_edit(texts, **_kwargs):
+                assert any("周五开黑" in text for text in texts)
+                await edit_text()
+                return [[0.25, 0.75] for _ in texts]
+
+            monkeypatch.setattr(embedding_backfill, "vector_retrieve_mode", lambda *_a, **_k: "hybrid")
+            monkeypatch.setattr(embedding_backfill, "resolved_embedding_model_name", model_name)
+            monkeypatch.setattr(embedding_backfill, "_embed_texts", embed_during_edit)
+            result = await embedding_backfill.backfill_memory_embeddings(bot_id=10, group_id=20, cfg=cfg)
+            assert result["updated"] == 0
+            assert result["remaining"] == 1
+        else:
+            loop = asyncio.get_running_loop()
+
+            def embed_during_edit(texts, **_kwargs):
+                assert any("周五开黑" in text for text in texts)
+                asyncio.run_coroutine_threadsafe(edit_text(), loop).result(timeout=5)
+                return [[0.25, 0.75] for _ in texts]
+
+            monkeypatch.setattr(memory_retrieve, "vector_retrieve_mode", lambda *_a, **_k: "hybrid")
+            monkeypatch.setattr(embedding_client, "resolved_embedding_model_name", model_name)
+            monkeypatch.setattr(embedding_client, "fetch_embeddings_sync", embed_during_edit)
+            await retrieve_memory_hits(10, 20, "开黑是哪一天", cfg=cfg)
+
+        async with get_llm_sql_session(read_only=True) as session:
+            row = await session.get(LlmMemoryEntryRow, row_id)
+            assert row is not None
+            assert row.content == "群友约好周六打羽毛球"
+            assert row.embedding_model is None
+            assert row.embedding_json is None
+    finally:
+        await dispose_sqlite_storage()
+
+
+@pytest.mark.asyncio
+async def test_sqlite_chat_context_recalls_corrected_group_memory_only(sqlite_llm_database, monkeypatch):
+    from sqlalchemy import select
+
+    from pallas.core.foundation.db.repository_pg import LlmMemoryEntryRow
+    from pallas.product.llm.assembler.context import assemble_direct_chat_context
+    from pallas.product.llm.memory.store import save_memory_entry, update_memory_entry_content
+    from pallas.product.llm.session_store import append_llm_message
+    from pallas.product.llm.sql_session import get_llm_sql_session
+
+    cfg = LlmConfig(
+        llm_chat_enabled=True,
+        llm_session_enabled=True,
+        llm_knowledge_sources_enabled=False,
+        llm_relationship_notes_enabled=False,
+        llm_memory_rag_enabled=True,
+        llm_vector_retrieve="keyword",
+        llm_memory_rag_min_score=0,
+    )
+    enable_llm_sqlite_for_test(monkeypatch, cfg)
+    await init_sqlite_storage(sqlite_llm_database)
+    try:
+        assert await save_memory_entry(10, 20, "周末活动原定周五开黑", source="teach", cfg=cfg)
+        assert await append_llm_message(10, 20, 30, "user", "换个话题，晚饭吃什么")
+        assert await append_llm_message(10, 20, 30, "assistant", "吃面吧")
+        assert await append_llm_message(10, 20, 30, "user", "好，晚点见")
+        async with get_llm_sql_session(read_only=True) as session:
+            row_id = (await session.execute(select(LlmMemoryEntryRow.id))).scalar_one()
+
+        async def recall(group_id):
+            return await assemble_direct_chat_context(
+                bot_id=10,
+                group_id=group_id,
+                user_id=30,
+                query_text="周末活动怎么安排来着？",
+                cfg=cfg,
+            )
+
+        assert "周五开黑" in (await recall(20)).memory
+        assert await update_memory_entry_content(row_id, "周末活动改成周六打羽毛球", bot_id=10, cfg=cfg)
+        corrected = (await recall(20)).memory
+        assert "周六打羽毛球" in corrected
+        assert "周五开黑" not in corrected
+        other_group = (await recall(21)).memory
+        assert "周六打羽毛球" not in other_group
+        assert "周五开黑" not in other_group
     finally:
         await dispose_sqlite_storage()

@@ -247,13 +247,14 @@ async def retrieve_memory_hits_mongo(
         .to_list()
     )
     from pallas.product.llm.knowledge.embedding_client import resolved_embedding_model_name
+    from pallas.product.llm.memory.embedding_cache import MemoryEmbeddingSnapshot, write_memory_embedding_mongo
     from pallas.product.llm.memory.retrieve import (
-        dump_embedding_json,
         effective_memory_rag_min_score,
         filter_memory_candidates_for_scope,
         rank_memory_candidates,
     )
 
+    snapshots = {int(row.entry_id): MemoryEmbeddingSnapshot.from_row(row) for row in rows}
     candidates = [
         {
             "id": int(row.entry_id),
@@ -295,12 +296,13 @@ async def retrieve_memory_hits_mongo(
     if dirty:
         try:
             for item in dirty:
-                row = await LlmMemoryEntry.find_one({"entry_id": int(item["id"])})
-                if row is None:
-                    continue
-                row.embedding_json = dump_embedding_json(list(item["embedding"]))
-                row.embedding_model = str(item.get("embedding_model") or resolved_embedding_model_name(c))
-                await row.save()
+                entry_id = int(item["id"])
+                await write_memory_embedding_mongo(
+                    entry_id,
+                    snapshots[entry_id],
+                    list(item["embedding"]),
+                    str(item.get("embedding_model") or resolved_embedding_model_name(c)),
+                )
         except Exception as exc:
             logger.warning("Memory embedding cache persistence failed: [{}]", exc)
     min_score = effective_memory_rag_min_score(c)

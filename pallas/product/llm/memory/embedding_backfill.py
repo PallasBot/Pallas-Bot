@@ -13,7 +13,12 @@ from pallas.product.llm.knowledge.embedding_client import (
     resolved_embedding_model_name,
 )
 from pallas.product.llm.knowledge.vector_backend import vector_retrieve_mode
-from pallas.product.llm.memory.retrieve import dump_embedding_json, memory_embedding_text
+from pallas.product.llm.memory.embedding_cache import (
+    MemoryEmbeddingSnapshot,
+    write_memory_embedding_mongo,
+    write_memory_embedding_sql,
+)
+from pallas.product.llm.memory.retrieve import memory_embedding_text
 from pallas.product.llm.session_backend import llm_product_storage_ready
 from pallas.product.llm.session_models import normalize_group_scope
 
@@ -187,12 +192,13 @@ async def _backfill_sql(
             .scalars()
             .all()
         )
-    pending_rows: list[tuple[int, str]] = []
-    for row in rows:
-        text = _embedding_text(row.keywords, row.content)
-        if text:
-            pending_rows.append((int(row.id), text))
-    updated: dict[int, list[float]] = {}
+    snapshots = {int(row.id): MemoryEmbeddingSnapshot.from_row(row) for row in rows}
+    pending_rows = [
+        (row_id, text)
+        for row_id, snapshot in snapshots.items()
+        if (text := _embedding_text(snapshot.keywords, snapshot.content))
+    ]
+    computed: dict[int, list[float]] = {}
     error = ""
     for start in range(0, len(pending_rows), batch_size):
         chunk = pending_rows[start : start + batch_size]
@@ -201,15 +207,14 @@ async def _backfill_sql(
             error = "向量服务请求失败或超时"
             break
         for (row_id, _text), vector in zip(chunk, vectors, strict=True):
-            updated[row_id] = vector
-    if updated:
+            computed[row_id] = vector
+    written = 0
+    if computed:
         async with get_llm_sql_session() as session:
-            for row_id, vector in updated.items():
-                row = await session.get(LlmMemoryEntryRow, row_id)
-                if row is None:
-                    continue
-                row.embedding_json = dump_embedding_json(vector)
-                row.embedding_model = expected_model
+            for row_id, vector in computed.items():
+                written += await write_memory_embedding_sql(
+                    session, row_id, snapshots[row_id], vector, expected_model
+                )
             await session.commit()
     remaining = await count_memory_embeddings_needing_backfill(
         bot_id=bot_id,
@@ -220,7 +225,7 @@ async def _backfill_sql(
     return {
         "available": True,
         "model": expected_model,
-        "updated": len(updated),
+        "updated": written,
         "scanned": len(pending_rows),
         "remaining": remaining,
         **({"error": error} if error else {}),
@@ -248,12 +253,13 @@ async def _backfill_mongo(
         .limit(limit)
         .to_list()
     )
-    pending_rows: list[tuple[int, str]] = []
-    for row in rows:
-        text = _embedding_text(row.keywords, row.content)
-        if text:
-            pending_rows.append((int(row.entry_id), text))
-    updated: dict[int, list[float]] = {}
+    snapshots = {int(row.entry_id): MemoryEmbeddingSnapshot.from_row(row) for row in rows}
+    pending_rows = [
+        (row_id, text)
+        for row_id, snapshot in snapshots.items()
+        if (text := _embedding_text(snapshot.keywords, snapshot.content))
+    ]
+    computed: dict[int, list[float]] = {}
     error = ""
     for start in range(0, len(pending_rows), batch_size):
         chunk = pending_rows[start : start + batch_size]
@@ -262,20 +268,15 @@ async def _backfill_mongo(
             error = "向量服务请求失败或超时"
             break
         for (row_id, _text), vector in zip(chunk, vectors, strict=True):
-            updated[row_id] = vector
-    if updated:
-        for row_id, vector in updated.items():
-            row = await LlmMemoryEntry.find_one({"entry_id": row_id})
-            if row is None:
-                continue
-            row.embedding_json = dump_embedding_json(vector)
-            row.embedding_model = expected_model
-            await row.save()
+            computed[row_id] = vector
+    written = 0
+    for row_id, vector in computed.items():
+        written += await write_memory_embedding_mongo(row_id, snapshots[row_id], vector, expected_model)
     remaining = int(await LlmMemoryEntry.find(query).count())
     return {
         "available": True,
         "model": expected_model,
-        "updated": len(updated),
+        "updated": written,
         "scanned": len(pending_rows),
         "remaining": remaining,
         **({"error": error} if error else {}),

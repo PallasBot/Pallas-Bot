@@ -111,3 +111,10 @@ def test_embedding_backfill_route(monkeypatch) -> None:
     assert data["updated"] == 64
     assert data["remaining"] == 12
     assert calls == [{"bot_id": 10, "group_id": 20, "limit": 64, "batch_size": 16}]
+    calls.clear()
+    for payload in [None, {}, {"bot_id": 10}, {"group_id": 20}, {"bot_id": 10, "group_id": 0}]:
+        response = client.post(
+            "/pallas/api/common-config/llm/embedding-status/backfill", json=payload
+        )
+        assert response.status_code == 422, response.text
+    assert not calls

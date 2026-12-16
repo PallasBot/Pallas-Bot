@@ -471,13 +471,14 @@ async def retrieve_memory_hits(
             .all()
         )
     from pallas.product.llm.knowledge.embedding_client import resolved_embedding_model_name
+    from pallas.product.llm.memory.embedding_cache import MemoryEmbeddingSnapshot, write_memory_embedding_sql
     from pallas.product.llm.memory.retrieve import (
-        dump_embedding_json,
         effective_memory_rag_min_score,
         filter_memory_candidates_for_scope,
         rank_memory_candidates,
     )
 
+    snapshots = {int(row.id): MemoryEmbeddingSnapshot.from_row(row) for row in rows}
     candidates = [
         {
             "id": int(row.id),
@@ -518,11 +519,14 @@ async def retrieve_memory_hits(
         try:
             async with get_session() as session:
                 for item in dirty:
-                    row = await session.get(LlmMemoryEntryRow, int(item["id"]))
-                    if row is None:
-                        continue
-                    row.embedding_json = dump_embedding_json(list(item["embedding"]))
-                    row.embedding_model = str(item.get("embedding_model") or resolved_embedding_model_name(c))
+                    entry_id = int(item["id"])
+                    await write_memory_embedding_sql(
+                        session,
+                        entry_id,
+                        snapshots[entry_id],
+                        list(item["embedding"]),
+                        str(item.get("embedding_model") or resolved_embedding_model_name(c)),
+                    )
                 await session.commit()
         except Exception as exc:
             logger.warning("Memory embedding cache persistence failed: [{}]", exc)

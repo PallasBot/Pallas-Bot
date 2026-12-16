@@ -17990,18 +17990,11 @@
           }
         ],
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
-                "anyOf": [
-                  {
-                    "$ref": "#/components/schemas/_LlmEmbeddingBackfillBody"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ],
-                "title": "Body"
+                "$ref": "#/components/schemas/_LlmEmbeddingBackfillBody"
               }
             }
           }
@@ -39894,27 +39887,13 @@
       "_LlmEmbeddingBackfillBody": {
         "properties": {
           "bot_id": {
-            "anyOf": [
-              {
-                "type": "integer",
-                "minimum": 1.0
-              },
-              {
-                "type": "null"
-              }
-            ],
+            "type": "integer",
+            "minimum": 1.0,
             "title": "Bot Id"
           },
           "group_id": {
-            "anyOf": [
-              {
-                "type": "integer",
-                "minimum": 0.0
-              },
-              {
-                "type": "null"
-              }
-            ],
+            "type": "integer",
+            "minimum": 1.0,
             "title": "Group Id"
           },
           "limit": {
@@ -39934,6 +39913,10 @@
         },
         "additionalProperties": false,
         "type": "object",
+        "required": [
+          "bot_id",
+          "group_id"
+        ],
         "title": "_LlmEmbeddingBackfillBody"
       },
       "_LlmEmbeddingBackfillData": {
