@@ -212,9 +212,7 @@ async def _backfill_sql(
     if computed:
         async with get_llm_sql_session() as session:
             for row_id, vector in computed.items():
-                written += await write_memory_embedding_sql(
-                    session, row_id, snapshots[row_id], vector, expected_model
-                )
+                written += await write_memory_embedding_sql(session, row_id, snapshots[row_id], vector, expected_model)
             await session.commit()
     remaining = await count_memory_embeddings_needing_backfill(
         bot_id=bot_id,
