@@ -94,6 +94,29 @@ def test_pause_freezes_remaining_time_and_resumes_once(task_api, name, monkeypat
     assert task_store.claim_due_wake(now=now + 61) is None
 
 
+def test_active_research_progress_is_scoped_and_excludes_evidence(task_api, monkeypatch, tmp_path):
+    from pallas.product.llm.tools import background_store
+    from pallas.product.llm.tools.context import ToolInvokeContext
+
+    monkeypatch.setenv("PALLAS_DATA_DIR", str(tmp_path))
+    client, _ = task_api
+    task = background_store.create_background_tool_task(
+        tool_name="agent.delegate",
+        arguments={"goal": "秘密", "steps": ["甲", "乙"]},
+        context=ToolInvokeContext(1, None, 3),
+        max_execution_ms=31000,
+    )
+    running = background_store.mark_background_tool_task_running(task["task_id"])
+    background_store.save_research_progress(
+        running, [{"step": 1, "status": "completed", "tools": ["time.now"], "evidence": "秘密"}]
+    )
+    data = client.get(TASKS, params={"bot_id": 1, "group_id": 0}).json()["data"]
+    assert "秘密" not in str(data)
+    assert data["research"][0]["statuses"] == ["completed", "pending"]
+    for scope in ({"bot_id": 2}, {"group_id": 2}, {"state": "closed"}):
+        assert not client.get(TASKS, params=scope).json()["data"].get("research")
+
+
 def test_task_cancel_requires_matching_owner_and_open_state(task_api):
     client, _ = task_api
     route = TASKS + "/cancel"

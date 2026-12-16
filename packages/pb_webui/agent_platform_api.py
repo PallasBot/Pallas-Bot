@@ -34,6 +34,42 @@ class AgentReminderCreate(AgentTaskOwner):
     run_at: int = Field(strict=True, ge=1)
 
 
+def active_research(bot_id: int | None, group_id: int | None) -> list[dict[str, Any]]:
+    from pallas.product.llm.tools.background_store import list_recoverable_background_tool_tasks
+
+    items = []
+    for task in list_recoverable_background_tool_tasks():
+        if task.get("tool_name") != "agent.delegate":
+            continue
+        bot, group, user = task.get("bot_id"), task.get("group_id"), task.get("user_id")
+        if group is None:
+            group = 0
+        if not all(type(n) is int for n in (bot, group, user)) or bot <= 0 or group < 0 or user <= 0:
+            continue
+        if (bot_id is not None and bot != bot_id) or (group_id is not None and group != group_id):
+            continue
+        args = task.get("arguments")
+        steps = args.get("steps") if isinstance(args, dict) else None
+        if not isinstance(steps, list) or not 2 <= len(steps) <= 3:
+            continue
+        statuses = ["pending"] * len(steps)
+        progress = task.get("progress", [])
+        if not isinstance(progress, list) or not task.get("task_id"):
+            continue
+        for index, entry in enumerate(progress[: len(steps)]):
+            if isinstance(entry, dict) and entry.get("status") in ("completed", "timeout"):
+                statuses[index] = entry["status"]
+        items.append({
+            "task_id": task["task_id"],
+            "bot_id": bot,
+            "group_id": group,
+            "user_id": user,
+            "statuses": statuses,
+            "queued": task["status"] == "pending",
+        })
+    return items
+
+
 def task_view(
     bot_id: int | None, group_id: int | None, state: str = "all", offset: int = 0, limit: int = 0
 ) -> dict[str, Any]:
@@ -74,6 +110,8 @@ def task_view(
         if row["status"] == "paused" and row["run_at"]:
             row["remaining_sec"] = row["run_at"] - row["updated_at"]
     result.update(items=rows, count=len(rows), total=len(tasks), pausable_names=sorted(PAUSABLE_TASK_NAMES))
+    if state != "closed" and not offset:
+        result["research"] = active_research(bot_id, group_id)
     return result
 
 

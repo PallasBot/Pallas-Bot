@@ -42,6 +42,7 @@ def _context_from_task(task: dict[str, Any]) -> ToolInvokeContext:
         user_id=int(task.get("user_id") or 0),
         request_id=str(task.get("task_id") or ""),
         approved_tools=approved_tools,
+        research_attempt=task if tool_name == "agent.delegate" else None,
     )
 
 

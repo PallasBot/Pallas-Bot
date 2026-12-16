@@ -129,6 +129,53 @@ def test_three_step_timeouts_do_not_manufacture_results(delegate, monkeypatch):
     assert all(item["status"] == "timeout" for item in result["result"]["checkpoints"])
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("revoked", [False, True])
+async def test_background_plan_restarts_from_completed_step(delegate, monkeypatch, tmp_path, revoked):
+    from pallas.product.llm.tools import background, background_store
+
+    monkeypatch.setenv("PALLAS_DATA_DIR", str(tmp_path))
+    context = ToolInvokeContext(1, 2, 3)
+    interrupted = asyncio.Event()
+    prompts = []
+
+    async def complete(messages, **kwargs):
+        prompts.append(messages[-1]["content"])
+        if len(prompts) == 2:
+            interrupted.set()
+            await asyncio.Future()
+        if kwargs["tools"]:
+            return call("time__now")
+        assert "Asia/Shanghai" in str(messages)
+        return {"content": "核对完成"}
+
+    monkeypatch.setattr(provider_client, "complete_chat_message", complete)
+    args = {"goal": "核对时间", "steps": ["查询甲", "查询乙"]}
+    queued = await registry.execute_tool_async("agent.delegate", args, context=context, background=True)
+    assert queued["ok"], queued
+    await asyncio.wait_for(interrupted.wait(), 3)
+    running = list(background._running)
+    for worker in running:
+        worker.cancel()
+    await asyncio.gather(*running, return_exceptions=True)
+    saved = background_store.list_recoverable_background_tool_tasks()[0]
+    assert len(saved["progress"]) == 1
+    if revoked:
+        from pallas.product.llm.orchestration import subagent
+
+        monkeypatch.setattr(subagent, "authorized_tools", lambda run: {})
+    assert await background.resume_background_tool_tasks() == 1
+    await asyncio.gather(*background._running)
+    assert not background.drain_background_tool_events(ToolInvokeContext(1, 2, 4))
+    (event,) = background.drain_background_tool_events(context)
+    if revoked:
+        assert event["error"] == "tool_denied" and len(prompts) == 2
+    else:
+        assert len(prompts) == 4 and "查询乙" in prompts[2]
+        assert event["result"]["summary"] == "核对完成"
+    assert "Asia/Shanghai" not in background_store.background_tool_tasks_path().read_text()
+
+
 def test_delegate_model_tool_model(delegate, monkeypatch):
     ctx = ToolInvokeContext(1, None, 2, approved_tools=frozenset({"task.create"}), turn_budget=LlmTurnBudget())
     seen = []

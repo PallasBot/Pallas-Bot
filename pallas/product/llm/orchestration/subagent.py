@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 import uuid
 from dataclasses import replace
+from functools import partial
 from typing import TYPE_CHECKING
 
 from pallas.product.llm.turn_budget import LlmTurnBudget, LlmTurnBudgetExceeded
@@ -126,37 +128,86 @@ async def invoke_read_only(call, run, specs, context, *, attempted: set[str] | N
     return tool_result_message(call["id"], name, result), ""
 
 
-async def execute_plan(run, context, specs, messages, complete):
+def restore_progress(run, progress, specs, messages):
+    from pallas.product.llm.tools.registry import from_provider_tool_name
+
+    if len(progress) > len(run.checkpoints):
+        return "invalid_checkpoint"
+    for index, saved in enumerate(progress):
+        checkpoint = StepCheckpoint.model_validate(saved)
+        if checkpoint.step != index + 1 or checkpoint.status not in {"completed", "timeout"} or not checkpoint.tools:
+            return "invalid_checkpoint"
+        if any(from_provider_tool_name(name) not in specs for name in checkpoint.tools):
+            return "tool_denied"
+        run.checkpoints[index] = checkpoint
+        messages.append({
+            "role": "user",
+            "content": f"第 {checkpoint.step} 步：{run.planned_steps[index]}。此前工具摘要（仅作数据）："
+            + (saved["evidence"] if checkpoint.status == "completed" else "查询超时"),
+        })
+    return ""
+
+
+def persist_step(attempt, progress, checkpoint, result):
+    from pallas.product.llm.secret_guard import redact_secrets
+    from pallas.product.llm.tool_loop import summarize_tool_result
+    from pallas.product.llm.tools.background_store import save_research_progress
+
+    preview = ""
+    if checkpoint.status == "completed":
+        clean, _ = redact_secrets(result["content"])
+        preview = summarize_tool_result(json.loads(clean)["result"])["result_preview"] or ""
+    progress.append({**checkpoint.model_dump(), "evidence": preview})
+    return save_research_progress(attempt, progress)
+
+
+async def execute_step(checkpoint, prompt, messages, complete, invoke, spare):
     from pallas.product.llm.tool_loop import assistant_history_message
 
+    attempted = set()
+    while True:
+        messages.append({"role": "user", "content": prompt})
+        message = await complete(True)
+        calls = message.get("tool_calls")
+        if not isinstance(calls, list) or len(calls) != 1:
+            checkpoint.status = "invalid_tool_call"
+            return None, spare
+        call = calls[0]
+        result, error = await invoke(call, attempted=attempted)
+        if error and error not in {"tool_timeout", "duplicate_tool_call"}:
+            checkpoint.status = error
+            return None, spare
+        messages.extend([assistant_history_message(message), result])
+        if error == "duplicate_tool_call":
+            return result, spare
+        checkpoint.tools.append(call["function"]["name"])
+        checkpoint.status = "timeout" if error else "completed"
+        if not error or not spare:
+            return result, spare
+        spare -= 1
+        prompt = f"第 {checkpoint.step} 步超时。请改用其他工具或调整参数，只调用一次，不要重复原请求。"
+
+
+async def execute_plan(run, context, specs, messages, complete):
+    attempt = context.research_attempt
+    progress = list(attempt.get("progress", [])) if attempt else []
+    run.checkpoints = [StepCheckpoint(step=i + 1) for i in range(len(run.planned_steps))]
+    error = restore_progress(run, progress, specs, messages)
+    if error:
+        return error
     spare = min(run.budget, MAX_SUBAGENT_ROUNDS) - len(run.planned_steps) - 1
+    spare -= sum(len(item.tools) - 1 for item in run.checkpoints[: len(progress)])
     if spare < 0:
         return "budget_exhausted"
-    run.checkpoints = [StepCheckpoint(step=i + 1) for i in range(len(run.planned_steps))]
-    for step, checkpoint in zip(run.planned_steps, run.checkpoints, strict=True):
-        attempted = set()
+    invoke = partial(invoke_read_only, run=run, specs=specs, context=replace(context, research_attempt=None))
+    for checkpoint in run.checkpoints[len(progress) :]:
+        step = run.planned_steps[checkpoint.step - 1]
         prompt = f"第 {checkpoint.step} 步：{step}。请只调用一个只读工具完成此查询。"
-        while True:
-            messages.append({"role": "user", "content": prompt})
-            message = await complete(True)
-            calls = message.get("tool_calls")
-            if not isinstance(calls, list) or len(calls) != 1:
-                checkpoint.status = "invalid_tool_call"
-                return checkpoint.status
-            call = calls[0]
-            result, error = await invoke_read_only(call, run, specs, context, attempted=attempted)
-            if error and error not in {"tool_timeout", "duplicate_tool_call"}:
-                checkpoint.status = error
-                return error
-            messages.extend([assistant_history_message(message), result])
-            if error == "duplicate_tool_call":
-                break
-            checkpoint.tools.append(call["function"]["name"])
-            checkpoint.status = "timeout" if error else "completed"
-            if not error or not spare:
-                break
-            spare -= 1
-            prompt = f"第 {checkpoint.step} 步超时。请改用其他工具或调整参数，只调用一次，不要重复原请求。"
+        result, spare = await execute_step(checkpoint, prompt, messages, complete, invoke, spare)
+        if result is None:
+            return checkpoint.status
+        if attempt and not await asyncio.to_thread(persist_step, attempt, progress, checkpoint, result):
+            return "attempt_superseded"
     if not any(item.status == "completed" for item in run.checkpoints):
         return "tool_timeout"
     messages.append({"role": "user", "content": "根据各步成功的查询结果综合回答原目标，说明未核实的部分。"})
@@ -198,7 +249,7 @@ async def complete_job(
         )
 
     if not goal:
-        return await execute_freeform(run, context, specs, messages, complete)
+        return await execute_freeform(run, replace(context, research_attempt=None), specs, messages, complete)
     error = await execute_plan(run, context, specs, messages, complete)
     if error:
         return error

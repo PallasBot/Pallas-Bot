@@ -121,6 +121,14 @@ def mark_background_tool_task_running(task_id: str, *, expected: dict[str, Any] 
     return _update_background_tool_task(task_id, mutate, expected=expected)
 
 
+def save_research_progress(attempt: dict[str, Any], progress: list[dict[str, Any]]) -> bool:
+    def mutate(task):
+        task["progress"] = progress
+        return task
+
+    return _update_background_tool_task(attempt["task_id"], mutate, expected=attempt) is not None
+
+
 def complete_background_tool_task(
     task_id: str, raw: dict[str, Any], *, expected: dict[str, Any] | None = None
 ) -> dict[str, Any] | None:
@@ -128,6 +136,7 @@ def complete_background_tool_task(
         if str(task.get("status") or "") not in _RECOVERABLE_STATUSES:
             return task
         ok = bool(raw.get("ok", True))
+        task.pop("progress", None)
         result = raw.get("result")
         task["status"] = "completed" if ok else "failed"
         task["result"] = dict(result) if isinstance(result, dict) else {"value": result} if result is not None else None
@@ -146,6 +155,7 @@ def fail_background_tool_task(
         if str(task.get("status") or "") not in _RECOVERABLE_STATUSES:
             return task
         task["status"] = "timeout" if timeout else "failed"
+        task.pop("progress", None)
         task["error"] = str(error or "tool_failed")
         task["event_pending"] = True
         task["completed_at"] = int(time.time())
