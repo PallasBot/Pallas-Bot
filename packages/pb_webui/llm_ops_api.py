@@ -867,6 +867,23 @@ def register_llm_ops_router(
         }
         return JSONResponse({"ok": True, "data": response_sections})
 
+    @router.delete(
+        f"{x}/common-config/llm/persona/prompt-overrides/persona",
+        include_in_schema=True,
+        response_model=_ApiOkResponse[dict[str, _PromptOverrideBody]],
+    )
+    async def _llm_persona_prompt_override_delete(
+        bot_id: int = Query(..., ge=1),
+        group_id: int = Query(..., ge=1),
+        token: str | None = Query(default=None),
+        x_pallas_token: str | None = Header(default=None, alias="X-Pallas-Token"),
+    ) -> JSONResponse:
+        check_write_token(plugin_config, x_pallas_token=x_pallas_token, token=token)
+        from pallas.product.llm.assembler.prompt_overrides import clear_core_persona_override
+
+        data = clear_core_persona_override(bot_id=bot_id, group_id=group_id)
+        return JSONResponse({"ok": True, "data": data})
+
     @router.get(
         f"{x}/common-config/llm/persona/semantic-style-examples",
         include_in_schema=True,

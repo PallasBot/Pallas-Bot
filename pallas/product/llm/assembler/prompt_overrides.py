@@ -85,6 +85,25 @@ def save_prompt_overrides(
     return merged
 
 
+def clear_core_persona_override(*, bot_id: int, group_id: int) -> dict[str, PromptSectionOverride]:
+    if bot_id < 1 or group_id < 1:
+        raise ValueError("bot_id and group_id must be positive integers")
+    path = prompt_overrides_path()
+    with interprocess_file_lock(path.with_suffix(path.suffix + ".lock")):
+        state = _load_state()
+        scope_key = _scope_key(bot_id, group_id)
+        scope = state["scopes"].get(scope_key)
+        sections = scope.get("sections") if isinstance(scope, dict) else None
+        if not isinstance(sections, dict):
+            return {}
+        if "persona" in sections:
+            del sections["persona"]
+            if not sections:
+                del state["scopes"][scope_key]
+            atomic_write_text(path, json.dumps(state, ensure_ascii=False, separators=(",", ":")))
+        return _normalise_sections(sections)
+
+
 def apply_prompt_section_overrides(
     section_ids: tuple[str, ...],
     sections: list[str],

@@ -92,6 +92,8 @@ Bot 进程启动后约 5 分钟开始的同一 6 小时清理任务，只扫描�
 
 at-chat 系统提示词 `pallas/product/persona/at_chat_system_prompt.txt` 只承载背景 / 输出边界 / 群聊边界等不变原则，不再内嵌具体对话示范；接话的差异化由语义风格按 **bot × 群** 注入（见上表「群表达指导」「真人接话参考」）。`ChatPromptAssembler`（`pallas/product/llm/assembler/chat_prompt.py`）按变化频率从低到高依次组装：persona 核心 → 群表达指导 / 真人接话参考（随 profile 有数据才注入）→ 近期上下文（检索块 → 群时间线）→ reply_shape（回复形状与输出契约）→ turn policy → 当前时间 → 工具上下文，使支持前缀缓存的 Provider 可命中更长的稳定前缀。
 
+控制台的群内人设按 Bot 与群独立覆盖核心 `persona` 段。恢复继承只删除该范围的覆写，下一次组装重新采用默认核心人设；不同于停用本段，也不修改身份、回复形状或其他群的设置。
+
 ## 任务路由与模型选择
 
 所有 LLM 任务经 `resolve_endpoint_candidates_for_task(task)`（`pallas/product/llm/providers_store.py`）取提供方候选：

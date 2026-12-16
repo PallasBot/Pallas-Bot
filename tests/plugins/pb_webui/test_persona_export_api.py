@@ -5,8 +5,9 @@ import json
 from types import SimpleNamespace
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.routing import _IncludedRouter
+from fastapi.testclient import TestClient
 
 from packages.pb_webui import extended_api as mod
 from packages.pb_webui import llm_ops_api
@@ -167,12 +168,8 @@ async def test_prompt_overrides_endpoints_roundtrip_current_scope(monkeypatch) -
     )
     app = FastAPI()
     mod.register_extended_api(app, api_base="/pallas/api", plugin_config=Config())
-    get_endpoint = _find_console_route_endpoint(
-        app, "/pallas/api/common-config/llm/persona/prompt-overrides", "GET"
-    )
-    put_endpoint = _find_console_route_endpoint(
-        app, "/pallas/api/common-config/llm/persona/prompt-overrides", "PUT"
-    )
+    get_endpoint = _find_console_route_endpoint(app, "/pallas/api/common-config/llm/persona/prompt-overrides", "GET")
+    put_endpoint = _find_console_route_endpoint(app, "/pallas/api/common-config/llm/persona/prompt-overrides", "PUT")
     response = await get_endpoint(bot_id=10, group_id=20)
     assert response.status_code == 200
     assert json.loads(response.body)["data"]["persona"]["content"] == "新的 persona"
@@ -189,6 +186,45 @@ async def test_prompt_overrides_endpoints_roundtrip_current_scope(monkeypatch) -
     response = await put_endpoint(body=body)
     assert response.status_code == 200
     assert saved == [(10, 20, body.sections)]
+
+
+def test_delete_group_persona_override_is_protected_and_preserves_other_scopes(monkeypatch, tmp_path) -> None:
+    from pallas.product.llm.assembler import prompt_overrides
+
+    monkeypatch.setattr(prompt_overrides, "prompt_overrides_path", lambda: tmp_path / "overrides.json")
+    persona = {"mode": "disable", "content": ""}
+    identity = {"mode": "append", "content": "群内称呼"}
+    prompt_overrides.save_prompt_overrides(bot_id=10, group_id=20, sections={"persona": persona, "identity": identity})
+    prompt_overrides.save_prompt_overrides(bot_id=10, group_id=21, sections={"persona": persona})
+    prompt_overrides.save_prompt_overrides(bot_id=11, group_id=20, sections={"persona": persona})
+
+    def require_token(_config, *, x_pallas_token, token):
+        if x_pallas_token != "local-test":
+            raise HTTPException(status_code=403, detail="write access required")
+
+    monkeypatch.setattr("packages.pb_webui.extended_common.check_pallas_write_token", require_token)
+    monkeypatch.setattr(mod, "_require_pallas_token_configured", lambda *a, **k: None)
+    monkeypatch.setattr(mod, "ensure_console_metrics_hooks", lambda: None)
+    app = FastAPI()
+    mod.register_extended_api(app, api_base="/pallas/api", plugin_config=Config())
+    path = "/pallas/api/common-config/llm/persona/prompt-overrides/persona"
+    with TestClient(app) as client:
+        params = {"bot_id": 10, "group_id": 20}
+        headers = {"X-Pallas-Token": "local-test"}
+        assert client.delete(path, params=params).status_code == 403
+        assert prompt_overrides.load_prompt_overrides(bot_id=10, group_id=20)["persona"] == persona
+        assert client.delete(path, params={"bot_id": 10, "group_id": 0}, headers=headers).status_code == 422
+        response = client.delete(path, params=params, headers=headers)
+        assert response.status_code == 200
+        assert response.json() == {"ok": True, "data": {"identity": identity}}
+        assert client.delete(path, params=params, headers=headers).json() == response.json()
+        assert client.delete(path, params={"bot_id": 10, "group_id": 999}, headers=headers).json() == {
+            "ok": True,
+            "data": {},
+        }
+    assert prompt_overrides.load_prompt_overrides(bot_id=10, group_id=20) == {"identity": identity}
+    assert prompt_overrides.load_prompt_overrides(bot_id=10, group_id=21) == {"persona": persona}
+    assert prompt_overrides.load_prompt_overrides(bot_id=11, group_id=20) == {"persona": persona}
 
 
 def test_prompt_overrides_body_rejects_invalid_scope_and_content() -> None:
