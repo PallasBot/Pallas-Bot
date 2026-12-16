@@ -245,6 +245,15 @@ data/pb_webui/repeater_semantic_style/protocol_cooldowns.json
 
 日常 Repeater 接话仍直接投递 Repeater 语料，不调用语义标注 LLM，也不经过 LLM 选句或润色。
 
+## 6d. 群表达学习视图与样本维护
+
+控制台 **AI 治理 → 群风格与语义** 提供独立的「群表达学习」卡片，不依赖顶部 Bot/群选择，可跨群浏览已学到的表达学习记录：
+
+- `GET /pallas/api/common-config/llm/persona/semantic-style-groups` 按 `(bot_id, group_id, scene)` 返回画像摘要、接话策略、受控行为模式与续句模式；`query` 可匹配群号、Bot、前句/接话或策略文本，`limit` 上限 100。
+- 选中某个群后，页面复用既有 `semantic-style-examples` 与 `persona/group-style` 接口查看该群的实际语义样本与回复习惯画像。
+- `PUT /pallas/api/common-config/llm/persona/semantic-style-examples/{example_id}` 可修改样本的前句与接话；`DELETE` 可删除单条样本。写操作需写 token，并校验 `bot_id`、`group_id`、`scene` 归属。
+- 编辑或删除后会原子重写 `examples.jsonl`、重建全部语义 profile 并刷新进程内画像缓存；删除清理已落库接话 ID 索引，不会改动原始群聊天记录，也不会创建新的手工表达库。
+
 ## 7. 回复形状不是语义风格
 
 群回复画像由 `group_profiler` 从 `message` 表计算并写入 `group_config.style_profile`。它统计：

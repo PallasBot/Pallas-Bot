@@ -139,6 +139,65 @@ class _SemanticStyleExamplesData(BaseModel):
     total: int = 0
 
 
+class _SemanticStyleBehaviorPatternData(BaseModel):
+    interaction_action: str = "agree"
+    semantic_relation: str = "echo"
+    form: str = "short"
+    intensity: str = "neutral"
+    count: int = 0
+    representative_triggers: list[str] = Field(default_factory=list)
+    injectable: bool = False
+
+
+class _SemanticStyleContinuationPatternData(BaseModel):
+    semantic_relation: str = "echo"
+    form: str = "short"
+    intensity: str = "neutral"
+    count: int = 0
+    representative_triggers: list[str] = Field(default_factory=list)
+    injectable: bool = False
+
+
+class _SemanticStyleGroupLearningData(BaseModel):
+    bot_id: int
+    group_id: int
+    scene: str
+    updated_at: int = 0
+    sample_count: int = 0
+    direct_example_count: int = 0
+    direct_pair_count: int = 0
+    rewrite_seed_count: int = 0
+    intensity_counts: dict[str, int] = Field(default_factory=dict)
+    form_counts: dict[str, int] = Field(default_factory=dict)
+    rhythm_distribution: dict[str, float] = Field(default_factory=dict)
+    style_anchor: str = ""
+    behavior_strategies: list[_SemanticStyleBehaviorStrategyData] = Field(default_factory=list)
+    behavior_patterns: list[_SemanticStyleBehaviorPatternData] = Field(default_factory=list)
+    continuation_patterns: list[_SemanticStyleContinuationPatternData] = Field(default_factory=list)
+
+
+class _SemanticStyleLearningGroupsData(BaseModel):
+    items: list[_SemanticStyleGroupLearningData] = Field(default_factory=list)
+    total: int = 0
+
+
+class _SemanticStyleExampleUpdateBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    bot_id: int = Field(ge=1)
+    group_id: int = Field(ge=1)
+    scene: str = Field(default="group_chat", min_length=1, max_length=64)
+    trigger_text: str = Field(min_length=1, max_length=500)
+    reply_text: str = Field(min_length=1, max_length=500)
+
+    @field_validator("trigger_text", "reply_text")
+    @classmethod
+    def _require_non_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("must not be blank")
+        return value
+
+
 class _BasePromptPreviewVersion(BaseModel):
     id: str
     mode: str = "append"
@@ -255,39 +314,39 @@ def _base_prompt_preview_summary(status: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def semantic_style_example_response_item(example: Any) -> _SemanticStyleExampleData:
+    strategy = getattr(example, "behavior_strategy", None)
+    strategy_data = (
+        _SemanticStyleBehaviorStrategyData.model_validate(strategy.model_dump(mode="json"))
+        if strategy is not None
+        else None
+    )
+    learning_type = strategy_data.learning_type if strategy_data is not None else None
+    if bool(getattr(example, "bot_style_positive", False)):
+        learning_type = "self_reflection"
+        if strategy_data is not None:
+            strategy_data = strategy_data.model_copy(update={"learning_type": learning_type})
+    label = getattr(example, "label", None)
+    label_data = _SemanticStyleLabelData(
+        interaction_actions=list(getattr(label, "interaction_actions", []) or []),
+        semantic_relations=list(getattr(label, "semantic_relations", []) or []),
+        intensity=str(getattr(label, "intensity", "neutral") or "neutral"),
+        forms=list(getattr(label, "forms", []) or []),
+    )
+    return _SemanticStyleExampleData(
+        example_id=str(example.example_id),
+        created_at=int(example.created_at),
+        pair_relation=example.pair_relation,
+        trigger_text=str(example.trigger_text),
+        reply_text=str(example.reply_text),
+        learning_type=learning_type,
+        label=label_data,
+        behavior_strategy=strategy_data,
+    )
+
+
 def semantic_style_examples_response_data(examples: list[Any]) -> dict[str, Any]:
-    items: list[_SemanticStyleExampleData] = []
-    for example in examples:
-        strategy = getattr(example, "behavior_strategy", None)
-        strategy_data = (
-            _SemanticStyleBehaviorStrategyData.model_validate(strategy.model_dump(mode="json"))
-            if strategy is not None
-            else None
-        )
-        learning_type = strategy_data.learning_type if strategy_data is not None else None
-        if bool(getattr(example, "bot_style_positive", False)):
-            learning_type = "self_reflection"
-            if strategy_data is not None:
-                strategy_data = strategy_data.model_copy(update={"learning_type": learning_type})
-        label = getattr(example, "label", None)
-        label_data = _SemanticStyleLabelData(
-            interaction_actions=list(getattr(label, "interaction_actions", []) or []),
-            semantic_relations=list(getattr(label, "semantic_relations", []) or []),
-            intensity=str(getattr(label, "intensity", "neutral") or "neutral"),
-            forms=list(getattr(label, "forms", []) or []),
-        )
-        items.append(
-            _SemanticStyleExampleData(
-                example_id=str(example.example_id),
-                created_at=int(example.created_at),
-                pair_relation=example.pair_relation,
-                trigger_text=str(example.trigger_text),
-                reply_text=str(example.reply_text),
-                learning_type=learning_type,
-                label=label_data,
-                behavior_strategy=strategy_data,
-            )
-        )
+    items = [semantic_style_example_response_item(example) for example in examples]
     return _SemanticStyleExamplesData(items=items, total=len(items)).model_dump(mode="json")
 
 
@@ -820,6 +879,88 @@ def register_llm_ops_router(
         except Exception as e:  # noqa: BLE001
             raise HTTPException(status_code=500, detail=str(e)) from e
         return JSONResponse({"ok": True, "data": semantic_style_examples_response_data(examples)})
+
+    @router.get(
+        f"{x}/common-config/llm/persona/semantic-style-groups",
+        include_in_schema=True,
+        response_model=_ApiOkResponse[_SemanticStyleLearningGroupsData],
+    )
+    async def _llm_persona_semantic_style_groups_get(
+        query: str = Query(default="", max_length=200),
+        limit: int = Query(default=50, ge=1, le=100),
+    ) -> JSONResponse:
+        from pallas.product.llm import repeater_semantic_style
+
+        try:
+            items = await asyncio.to_thread(
+                repeater_semantic_style.list_semantic_style_learning_groups,
+                query=query,
+                limit=limit,
+            )
+        except Exception as e:  # noqa: BLE001
+            raise HTTPException(status_code=500, detail=str(e)) from e
+        return JSONResponse({"ok": True, "data": {"items": items, "total": len(items)}})
+
+    @router.put(
+        f"{x}/common-config/llm/persona/semantic-style-examples/{{example_id}}",
+        include_in_schema=True,
+        response_model=_ApiOkResponse[_SemanticStyleExampleData],
+    )
+    async def _llm_persona_semantic_style_example_put(
+        example_id: str,
+        body: _SemanticStyleExampleUpdateBody,
+        token: str | None = Query(default=None),
+        x_pallas_token: str | None = Header(default=None, alias="X-Pallas-Token"),
+    ) -> JSONResponse:
+        check_write_token(plugin_config, x_pallas_token=x_pallas_token, token=token)
+        from pallas.product.llm import repeater_semantic_style
+
+        try:
+            updated = await asyncio.to_thread(
+                repeater_semantic_style.update_semantic_style_example,
+                example_id,
+                bot_id=body.bot_id,
+                group_id=body.group_id,
+                scene=body.scene,
+                trigger_text=body.trigger_text,
+                reply_text=body.reply_text,
+            )
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        except Exception as e:  # noqa: BLE001
+            raise HTTPException(status_code=500, detail=str(e)) from e
+        if updated is None:
+            raise HTTPException(status_code=404, detail="semantic style example not found")
+        return JSONResponse({"ok": True, "data": semantic_style_example_response_item(updated).model_dump(mode="json")})
+
+    @router.delete(
+        f"{x}/common-config/llm/persona/semantic-style-examples/{{example_id}}",
+        include_in_schema=True,
+    )
+    async def _llm_persona_semantic_style_example_delete(
+        example_id: str,
+        bot_id: int = Query(..., ge=1),
+        group_id: int = Query(..., ge=1),
+        scene: str = Query(default="group_chat", min_length=1, max_length=64),
+        token: str | None = Query(default=None),
+        x_pallas_token: str | None = Header(default=None, alias="X-Pallas-Token"),
+    ) -> JSONResponse:
+        check_write_token(plugin_config, x_pallas_token=x_pallas_token, token=token)
+        from pallas.product.llm import repeater_semantic_style
+
+        try:
+            deleted = await asyncio.to_thread(
+                repeater_semantic_style.delete_semantic_style_example,
+                example_id,
+                bot_id=bot_id,
+                group_id=group_id,
+                scene=scene,
+            )
+        except Exception as e:  # noqa: BLE001
+            raise HTTPException(status_code=500, detail=str(e)) from e
+        if not deleted:
+            raise HTTPException(status_code=404, detail="semantic style example not found")
+        return JSONResponse({"ok": True, "data": {"deleted": True, "example_id": example_id}})
 
     @router.get(
         f"{x}/common-config/llm/persona/group-style",

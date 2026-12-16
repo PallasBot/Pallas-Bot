@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Pallas-Bot 控制台 API",
-    "version": "v4.4.7-5-gd90a5521-dirty",
+    "version": "v4.4.7-7-g4c1d72ea-dirty",
     "description": "仅包含控制台 API 前缀下的接口。"
   },
   "paths": {
@@ -3754,6 +3754,328 @@
                 "schema": {
                   "$ref": "#/components/schemas/_ApiOkResponse__SemanticStyleExamplesData_"
                 }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/pallas/api/common-config/llm/persona/semantic-style-groups": {
+      "get": {
+        "tags": [
+          "Pallas-Bot 控制台"
+        ],
+        "summary": " Llm Persona Semantic Style Groups Get",
+        "operationId": "_llm_persona_semantic_style_groups_get_pallas_api_common_config_llm_persona_semantic_style_groups_get",
+        "parameters": [
+          {
+            "name": "query",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 200,
+              "default": "",
+              "title": "Query"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Token"
+            }
+          },
+          {
+            "name": "X-Pallas-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Pallas-Token"
+            }
+          },
+          {
+            "name": "X-Pallas-Api-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Pallas-Api-Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ApiOkResponse__SemanticStyleLearningGroupsData_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/pallas/api/common-config/llm/persona/semantic-style-examples/{example_id}": {
+      "put": {
+        "tags": [
+          "Pallas-Bot 控制台"
+        ],
+        "summary": " Llm Persona Semantic Style Example Put",
+        "operationId": "_llm_persona_semantic_style_example_put_pallas_api_common_config_llm_persona_semantic_style_examples__example_id__put",
+        "parameters": [
+          {
+            "name": "example_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Example Id"
+            }
+          },
+          {
+            "name": "token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Token"
+            }
+          },
+          {
+            "name": "X-Pallas-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Pallas-Token"
+            }
+          },
+          {
+            "name": "X-Pallas-Api-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Pallas-Api-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/_SemanticStyleExampleUpdateBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ApiOkResponse__SemanticStyleExampleData_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Pallas-Bot 控制台"
+        ],
+        "summary": " Llm Persona Semantic Style Example Delete",
+        "operationId": "_llm_persona_semantic_style_example_delete_pallas_api_common_config_llm_persona_semantic_style_examples__example_id__delete",
+        "parameters": [
+          {
+            "name": "example_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Example Id"
+            }
+          },
+          {
+            "name": "bot_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "title": "Bot Id"
+            }
+          },
+          {
+            "name": "group_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "title": "Group Id"
+            }
+          },
+          {
+            "name": "scene",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "default": "group_chat",
+              "title": "Scene"
+            }
+          },
+          {
+            "name": "token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Token"
+            }
+          },
+          {
+            "name": "X-Pallas-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Pallas-Token"
+            }
+          },
+          {
+            "name": "X-Pallas-Api-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Pallas-Api-Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
               }
             }
           },
@@ -37958,6 +38280,28 @@
         ],
         "title": "_ApiOkResponse[_PersonaObserveData]"
       },
+      "_ApiOkResponse__SemanticStyleExampleData_": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": true,
+            "title": "Ok",
+            "default": true
+          },
+          "data": {
+            "$ref": "#/components/schemas/_SemanticStyleExampleData"
+          },
+          "error": {
+            "type": "null",
+            "title": "Error"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "title": "_ApiOkResponse[_SemanticStyleExampleData]"
+      },
       "_ApiOkResponse__SemanticStyleExamplesData_": {
         "properties": {
           "ok": {
@@ -37979,6 +38323,28 @@
           "data"
         ],
         "title": "_ApiOkResponse[_SemanticStyleExamplesData]"
+      },
+      "_ApiOkResponse__SemanticStyleLearningGroupsData_": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": true,
+            "title": "Ok",
+            "default": true
+          },
+          "data": {
+            "$ref": "#/components/schemas/_SemanticStyleLearningGroupsData"
+          },
+          "error": {
+            "type": "null",
+            "title": "Error"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "title": "_ApiOkResponse[_SemanticStyleLearningGroupsData]"
       },
       "_ApiOkResponse__SemanticStyleStatusData_": {
         "properties": {
@@ -41492,6 +41858,49 @@
         ],
         "title": "_RequestBatchGroupRow"
       },
+      "_SemanticStyleBehaviorPatternData": {
+        "properties": {
+          "interaction_action": {
+            "type": "string",
+            "title": "Interaction Action",
+            "default": "agree"
+          },
+          "semantic_relation": {
+            "type": "string",
+            "title": "Semantic Relation",
+            "default": "echo"
+          },
+          "form": {
+            "type": "string",
+            "title": "Form",
+            "default": "short"
+          },
+          "intensity": {
+            "type": "string",
+            "title": "Intensity",
+            "default": "neutral"
+          },
+          "count": {
+            "type": "integer",
+            "title": "Count",
+            "default": 0
+          },
+          "representative_triggers": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Representative Triggers"
+          },
+          "injectable": {
+            "type": "boolean",
+            "title": "Injectable",
+            "default": false
+          }
+        },
+        "type": "object",
+        "title": "_SemanticStyleBehaviorPatternData"
+      },
       "_SemanticStyleBehaviorStrategyData": {
         "properties": {
           "scene": {
@@ -41526,6 +41935,44 @@
         },
         "type": "object",
         "title": "_SemanticStyleBehaviorStrategyData"
+      },
+      "_SemanticStyleContinuationPatternData": {
+        "properties": {
+          "semantic_relation": {
+            "type": "string",
+            "title": "Semantic Relation",
+            "default": "echo"
+          },
+          "form": {
+            "type": "string",
+            "title": "Form",
+            "default": "short"
+          },
+          "intensity": {
+            "type": "string",
+            "title": "Intensity",
+            "default": "neutral"
+          },
+          "count": {
+            "type": "integer",
+            "title": "Count",
+            "default": 0
+          },
+          "representative_triggers": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Representative Triggers"
+          },
+          "injectable": {
+            "type": "boolean",
+            "title": "Injectable",
+            "default": false
+          }
+        },
+        "type": "object",
+        "title": "_SemanticStyleContinuationPatternData"
       },
       "_SemanticStyleExampleData": {
         "properties": {
@@ -41593,6 +42040,48 @@
         ],
         "title": "_SemanticStyleExampleData"
       },
+      "_SemanticStyleExampleUpdateBody": {
+        "properties": {
+          "bot_id": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Bot Id"
+          },
+          "group_id": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Group Id"
+          },
+          "scene": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Scene",
+            "default": "group_chat"
+          },
+          "trigger_text": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Trigger Text"
+          },
+          "reply_text": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Reply Text"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "bot_id",
+          "group_id",
+          "trigger_text",
+          "reply_text"
+        ],
+        "title": "_SemanticStyleExampleUpdateBody"
+      },
       "_SemanticStyleExamplesData": {
         "properties": {
           "items": {
@@ -41610,6 +42099,101 @@
         },
         "type": "object",
         "title": "_SemanticStyleExamplesData"
+      },
+      "_SemanticStyleGroupLearningData": {
+        "properties": {
+          "bot_id": {
+            "type": "integer",
+            "title": "Bot Id"
+          },
+          "group_id": {
+            "type": "integer",
+            "title": "Group Id"
+          },
+          "scene": {
+            "type": "string",
+            "title": "Scene"
+          },
+          "updated_at": {
+            "type": "integer",
+            "title": "Updated At",
+            "default": 0
+          },
+          "sample_count": {
+            "type": "integer",
+            "title": "Sample Count",
+            "default": 0
+          },
+          "direct_example_count": {
+            "type": "integer",
+            "title": "Direct Example Count",
+            "default": 0
+          },
+          "direct_pair_count": {
+            "type": "integer",
+            "title": "Direct Pair Count",
+            "default": 0
+          },
+          "rewrite_seed_count": {
+            "type": "integer",
+            "title": "Rewrite Seed Count",
+            "default": 0
+          },
+          "intensity_counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Intensity Counts"
+          },
+          "form_counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Form Counts"
+          },
+          "rhythm_distribution": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Rhythm Distribution"
+          },
+          "style_anchor": {
+            "type": "string",
+            "title": "Style Anchor",
+            "default": ""
+          },
+          "behavior_strategies": {
+            "items": {
+              "$ref": "#/components/schemas/_SemanticStyleBehaviorStrategyData"
+            },
+            "type": "array",
+            "title": "Behavior Strategies"
+          },
+          "behavior_patterns": {
+            "items": {
+              "$ref": "#/components/schemas/_SemanticStyleBehaviorPatternData"
+            },
+            "type": "array",
+            "title": "Behavior Patterns"
+          },
+          "continuation_patterns": {
+            "items": {
+              "$ref": "#/components/schemas/_SemanticStyleContinuationPatternData"
+            },
+            "type": "array",
+            "title": "Continuation Patterns"
+          }
+        },
+        "type": "object",
+        "required": [
+          "bot_id",
+          "group_id",
+          "scene"
+        ],
+        "title": "_SemanticStyleGroupLearningData"
       },
       "_SemanticStyleLabelData": {
         "properties": {
@@ -41642,6 +42226,24 @@
         },
         "type": "object",
         "title": "_SemanticStyleLabelData"
+      },
+      "_SemanticStyleLearningGroupsData": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/_SemanticStyleGroupLearningData"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "title": "_SemanticStyleLearningGroupsData"
       },
       "_SemanticStyleManageBody": {
         "properties": {

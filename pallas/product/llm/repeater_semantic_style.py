@@ -26,6 +26,7 @@ from pallas.core.foundation.paths import plugin_data_dir
 from pallas.core.foundation.startup_report import register_startup_ready
 from pallas.core.platform.work_jobs.models import WorkJob
 from pallas.product.llm.inference_params import task_token_budget
+from pallas.product.persona.prompt_guard import sanitize_prompt_block
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
@@ -1817,6 +1818,179 @@ def list_semantic_style_examples(
             and example.scene == target_scene
         ]
     return sorted(scoped, key=lambda item: (item.created_at, item.example_id), reverse=True)[:cap]
+
+
+def semantic_style_learning_group_data(profile: SemanticStyleProfile) -> dict[str, Any]:
+    """学习浏览页使用的群级语义画像（不暴露成员 ID 等内部字段）。"""
+    summary = semantic_style_profile_summary(profile) or {}
+    behavior_patterns = [
+        {
+            "interaction_action": pattern.interaction_action,
+            "semantic_relation": pattern.semantic_relation,
+            "form": pattern.form,
+            "intensity": pattern.intensity,
+            "count": int(pattern.count),
+            "representative_triggers": list(pattern.representative_triggers),
+            "injectable": behavioral_pattern_injectable(pattern) and bool(pattern.representative_triggers),
+        }
+        for pattern in profile.behavior_patterns
+    ]
+    continuation_patterns = [
+        {
+            "semantic_relation": pattern.semantic_relation,
+            "form": pattern.form,
+            "intensity": pattern.intensity,
+            "count": int(pattern.count),
+            "representative_triggers": list(pattern.representative_triggers),
+            "injectable": continuation_pattern_injectable(pattern),
+        }
+        for pattern in profile.continuation_patterns
+    ]
+    return {
+        **summary,
+        "bot_id": int(profile.bot_id),
+        "group_id": int(profile.group_id),
+        "style_anchor": profile.style_anchor,
+        "behavior_strategies": [item.model_dump(mode="json") for item in profile.behavior_strategies],
+        "behavior_patterns": behavior_patterns,
+        "continuation_patterns": continuation_patterns,
+    }
+
+
+def list_semantic_style_learning_groups(*, query: str = "", limit: int = 50) -> list[dict[str, Any]]:
+    """列出有语义画像的 (bot, group, scene)，可按群号/样本/策略文本检索。"""
+    cap = max(1, min(int(limit), 100))
+    needle = str(query or "").strip().casefold()
+    with semantic_style_data_lock():
+        profiles = _load_profiles(semantic_style_active_read_profiles_path())
+        examples = _load_semantic_style_examples(semantic_style_examples_path())
+    samples_by_scope: dict[tuple[int, int, str], list[str]] = {}
+    for example in examples:
+        if example.source_kind != "human_pair":
+            continue
+        key = _profile_key(example.bot_id, example.group_id, example.scene)
+        text = " ".join((example.trigger_text or "", example.reply_text or "")).strip()
+        if text:
+            samples_by_scope.setdefault(key, []).append(text)
+    rows: list[dict[str, Any]] = []
+    for key, profile in profiles.items():
+        if not (
+            int(profile.sample_count) > 0
+            or profile.direct_pairs
+            or profile.behavior_strategies
+            or profile.behavior_patterns
+            or profile.continuation_patterns
+        ):
+            continue
+        if needle:
+            searchable = [
+                str(profile.bot_id),
+                str(profile.group_id),
+                profile.scene,
+                profile.style_anchor,
+                *samples_by_scope.get(key, ()),
+                *(f"{item.scene} {item.action} {item.outcome} {item.trigger}" for item in profile.behavior_strategies),
+                *(
+                    f"{item.interaction_action} {item.semantic_relation} {item.form} {item.intensity} "
+                    + " ".join(item.representative_triggers)
+                    for item in profile.behavior_patterns
+                ),
+                *(
+                    f"{item.semantic_relation} {item.form} {item.intensity} " + " ".join(item.representative_triggers)
+                    for item in profile.continuation_patterns
+                ),
+            ]
+            if not any(needle in str(part or "").casefold() for part in searchable):
+                continue
+        rows.append(semantic_style_learning_group_data(profile))
+    rows.sort(
+        key=lambda item: (
+            -int(item.get("updated_at") or 0),
+            int(item.get("group_id") or 0),
+            int(item.get("bot_id") or 0),
+            str(item.get("scene") or ""),
+        )
+    )
+    return rows[:cap]
+
+
+def update_semantic_style_example(
+    example_id: str,
+    *,
+    bot_id: int,
+    group_id: int,
+    scene: str = "group_chat",
+    trigger_text: str,
+    reply_text: str,
+) -> SemanticStyleExample | None:
+    """编辑一条群表达样本的前句/接话，并重建画像。"""
+    target_id = str(example_id or "").strip()
+    if not target_id:
+        raise ValueError("example_id required")
+    safe_trigger = sanitize_prompt_block(trigger_text, max_len=500).strip()
+    safe_reply = sanitize_prompt_block(reply_text, max_len=500).strip()
+    if not safe_trigger:
+        raise ValueError("前句不能为空")
+    if not safe_reply:
+        raise ValueError("接话不能为空")
+    target_bot_id = int(bot_id)
+    target_group_id = int(group_id)
+    target_scene = str(scene or "group_chat")
+    with semantic_style_data_lock():
+        examples = load_examples_with_legacy_migration_locked()
+        target_index: int | None = None
+        for index, example in enumerate(examples):
+            if (
+                example.example_id == target_id
+                and example.bot_id == target_bot_id
+                and example.group_id == target_group_id
+                and example.scene == target_scene
+            ):
+                target_index = index
+                break
+        if target_index is None:
+            return None
+        updated = examples[target_index].model_copy(update={"trigger_text": safe_trigger, "reply_text": safe_reply})
+        examples[target_index] = updated
+        _write_semantic_style_examples(semantic_style_examples_path(), examples)
+        _write_profiles(_rebuild_profiles(examples, now=int(time.time())))
+    return updated
+
+
+def delete_semantic_style_example(
+    example_id: str,
+    *,
+    bot_id: int,
+    group_id: int,
+    scene: str = "group_chat",
+) -> bool:
+    """删除一条群表达样本，并重建画像。"""
+    target_id = str(example_id or "").strip()
+    if not target_id:
+        return False
+    target_bot_id = int(bot_id)
+    target_group_id = int(group_id)
+    target_scene = str(scene or "group_chat")
+    with semantic_style_data_lock():
+        examples = load_examples_with_legacy_migration_locked()
+        retained: list[SemanticStyleExample] = []
+        removed = False
+        for example in examples:
+            if (
+                not removed
+                and example.example_id == target_id
+                and example.bot_id == target_bot_id
+                and example.group_id == target_group_id
+                and example.scene == target_scene
+            ):
+                removed = True
+                continue
+            retained.append(example)
+        if not removed:
+            return False
+        _write_semantic_style_examples(semantic_style_examples_path(), retained)
+        _write_profiles(_rebuild_profiles(retained, now=int(time.time())))
+    return True
 
 
 def migrate_legacy_profiles_to_examples(
