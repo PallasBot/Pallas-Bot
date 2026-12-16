@@ -352,12 +352,42 @@ async def rank_cached_sticker_candidates(
             followup_task.add_done_callback(_consume_sticker_label_enqueue_result)
         else:
             labels[content_hash] = label
+    query_embedding: list[float] | None = None
+    embedding_model = ""
+    if any(label.embedding for label in labels.values()):
+        try:
+            from pallas.product.llm.knowledge.embedding_client import (
+                EMBEDDING_QUERY_TIMEOUT_SEC,
+                fetch_embeddings_sync,
+                resolved_embedding_model_name,
+            )
+            from pallas.product.llm.knowledge.vector_backend import vector_retrieve_mode
+            from pallas.product.llm.sticker_selector import sticker_intent_embedding_text
+
+            cfg = get_llm_config()
+            if vector_retrieve_mode(cfg) != "keyword":
+                text = sticker_intent_embedding_text(intent)
+                if text:
+                    vectors = await asyncio.to_thread(
+                        fetch_embeddings_sync,
+                        [text],
+                        cfg=cfg,
+                        timeout_sec=EMBEDDING_QUERY_TIMEOUT_SEC,
+                        fallback_stub=False,
+                    )
+                    if vectors and len(vectors) == 1:
+                        query_embedding = [float(value) for value in vectors[0]]
+                        embedding_model = resolved_embedding_model_name(cfg)
+        except Exception as exc:
+            logger.debug("sticker semantic embedding skipped: {}", exc)
     return (
         rank_sticker_candidates(
             intent,
             [StickerCandidate(cq_code, content_hash_for_bytes(image)) for cq_code, image in candidates],
             labels,
             recent_hashes=recent_hashes,
+            query_embedding=query_embedding,
+            embedding_model=embedding_model,
         ),
         labels,
     )

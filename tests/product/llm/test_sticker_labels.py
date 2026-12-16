@@ -84,3 +84,47 @@ def test_negative_label_is_cacheable_and_relabel_policy_is_explicit() -> None:
     assert needs_relabel(low_confidence, prompt_version=3, min_confidence=0.6)
     assert needs_relabel(old_prompt, prompt_version=3, min_confidence=0.6)
     assert not needs_relabel(negative.model_copy(update={"confidence": 0.6}), prompt_version=3, min_confidence=0.6)
+
+
+def test_sticker_label_embedding_attachment_uses_semantic_provider(monkeypatch) -> None:
+    from pallas.product.llm.knowledge import embedding_client, vector_backend
+    from pallas.product.llm.sticker_labels import attach_sticker_label_embedding_sync, sticker_label_embedding_text
+
+    label = StickerSemanticLabel(
+        content_hash="a" * 64,
+        is_sticker=True,
+        emotions=("开心",),
+        actions=("挥手",),
+        caption="挥手小猫",
+        confidence=0.9,
+    )
+    assert "挥手小猫" in sticker_label_embedding_text(label)
+
+    monkeypatch.setattr(vector_backend, "vector_retrieve_mode", lambda _cfg=None: "hybrid")
+    monkeypatch.setattr(embedding_client, "fetch_embeddings_sync", lambda texts, **_kwargs: [[0.25, 0.5]])
+    monkeypatch.setattr(embedding_client, "resolved_embedding_model_name", lambda _cfg=None: "embed-test")
+
+    attached = attach_sticker_label_embedding_sync(label)
+    assert attached.embedding == [0.25, 0.5]
+    assert attached.embedding_model == "embed-test"
+    assert attach_sticker_label_embedding_sync(attached) == attached
+
+
+def test_sticker_label_embedding_attachment_skips_in_keyword_mode_and_non_stickers(monkeypatch) -> None:
+    from pallas.product.llm.knowledge import embedding_client, vector_backend
+    from pallas.product.llm.sticker_labels import attach_sticker_label_embedding_sync
+
+    calls: list[list[str]] = []
+    monkeypatch.setattr(vector_backend, "vector_retrieve_mode", lambda _cfg=None: "keyword")
+    monkeypatch.setattr(
+        embedding_client,
+        "fetch_embeddings_sync",
+        lambda texts, **_kwargs: calls.append(texts) or [[1.0, 0.0]],
+    )
+    sticker = StickerSemanticLabel(content_hash="b" * 64, is_sticker=True, caption="猫")
+    negative = StickerSemanticLabel(content_hash="c" * 64, is_sticker=False, caption="截图")
+
+    assert attach_sticker_label_embedding_sync(sticker).embedding == []
+    monkeypatch.setattr(vector_backend, "vector_retrieve_mode", lambda _cfg=None: "hybrid")
+    assert attach_sticker_label_embedding_sync(negative).embedding == []
+    assert calls == []

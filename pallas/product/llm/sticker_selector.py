@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from pallas.product.llm.knowledge.embedding_score import cosine_similarity
 from pallas.product.llm.sticker_labels import (
     ACTION_VOCABULARY,
     EMOTION_VOCABULARY,
@@ -58,11 +59,21 @@ def normalize_sticker_intent(intent: str | StickerIntent | None) -> StickerInten
     )
 
 
+def sticker_intent_embedding_text(intent: str | StickerIntent | None) -> str:
+    normalized = normalize_sticker_intent(intent)
+    parts = [*normalized.emotions, *normalized.actions, *normalized.tones, *normalized.usage]
+    text = " ".join(part for part in parts if part).strip()
+    return text or str(intent or "").strip()
+
+
 def rank_sticker_candidates(
     intent: str | StickerIntent | None,
     candidates: Sequence[StickerCandidate],
     labels: Mapping[str, StickerSemanticLabel],
     recent_hashes: Collection[str],
+    *,
+    query_embedding: Sequence[float] | None = None,
+    embedding_model: str = "",
 ) -> tuple[RankedStickerCandidate, ...]:
     """稳定地按标签匹配度排序，不读取图片也不调用模型。"""
     normalized = normalize_sticker_intent(intent)
@@ -99,6 +110,13 @@ def rank_sticker_candidates(
                 if usage in label.avoid:
                     score -= 40.0
                     reasons.append(f"avoid:{usage}")
+            if query_embedding and label.embedding:
+                model_ok = not embedding_model or not label.embedding_model or label.embedding_model == embedding_model
+                if model_ok:
+                    similarity = cosine_similarity(list(query_embedding), list(label.embedding))
+                    if similarity > 0:
+                        score += 18.0 * similarity
+                        reasons.append(f"semantic:{similarity:.2f}")
         ranked.append((
             index,
             RankedStickerCandidate(

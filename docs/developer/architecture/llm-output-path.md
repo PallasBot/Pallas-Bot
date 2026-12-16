@@ -55,6 +55,8 @@ Repeater 回放入站消息时优先将 OneBot `original_message`（入站结构
 
 LLM 回调的文本发送会用异步上下文标记来源，供 `BaseBot.on_called_api` 的普通表情跟随后续任务继承；结构化表情走同一来源标记。LLM 来源在取图前及缓存读取后、实际发图前复核共享出口门禁。视觉表情任务将可选 `delivery.llm_origin` 持久化，work handler 与最终 dispatcher 继续检查；关闸时以固定原因落为 `failed`，不伪报 `sent`。缺少来源标记的既有视觉任务和 Repeater 发送保持原行为。
 
+表情语义标签在受控标签之外保存可选描述向量（`StickerSemanticLabel.embedding/embedding_model`）：标注任务在现有 Embedding 能力可用时写入 caption + 情绪/动作/语气/用途的向量；表情选择在候选标签存在同模型向量时把 query 向量余弦相似度并入排序分，stub/keyword 模式或缺少向量的旧标签自动退回原受控标签排序。
+
 ## LLM turn telemetry
 
 LLM turn telemetry 从消息进入 `llm_chat` handler 后开始，以随机 `turn_id` 关联 `ingress`、speak perception、reply gate、necessity、submit、Provider、output 和 delivery 各阶段。Provider 保持空可用输出校验，并仅按协议结构把失败归为固定类别；拒绝、纯思考、截断、失败、无输出及未知原因不会把上游正文写入事件或作为 Bot 答复。仅 CPA 的 Chat Completions `no_output` 失败可额外记录固定 `no_output_shape`：`sse_no_usable_output`、`json_empty_choices` 或 `json_no_usable_message`，仅描述 Pallas 收到的响应结构，不归因 CPA 或其上游；非 CPA、其他失败和没有 Provider 响应时该字段缺失。事件构建与直接写入都严格校验枚举，非法值不经代码清洗后保留。首期不覆盖完全未匹配 `llm_chat` rule 的入站消息，也不改变任何门控、生成或投递决策。

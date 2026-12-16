@@ -74,6 +74,8 @@ class StickerSemanticLabel(BaseModel):
     model: str = ""
     prompt_version: int = Field(default=0, ge=0)
     labeled_at: int = Field(default_factory=lambda: int(time.time()), ge=0)
+    embedding: list[float] = Field(default_factory=list)
+    embedding_model: str = ""
 
     @field_validator("content_hash")
     @classmethod
@@ -102,7 +104,7 @@ class StickerSemanticLabel(BaseModel):
     def normalize_text_items(cls, value: object) -> tuple[str, ...]:
         return _normalize_text_items(value)
 
-    @field_validator("caption", "model", mode="before")
+    @field_validator("caption", "model", "embedding_model", mode="before")
     @classmethod
     def normalize_text(cls, value: object) -> str:
         return str(value or "").strip()[:_MAX_TEXT_LENGTH]
@@ -116,3 +118,49 @@ def needs_relabel(
 ) -> bool:
     """缺失、低置信度或旧 prompt 的标签都应重新标注。"""
     return label is None or label.confidence < min_confidence or label.prompt_version < prompt_version
+
+
+def sticker_label_embedding_text(label: StickerSemanticLabel) -> str:
+    parts = [
+        label.caption,
+        *label.emotions,
+        *label.actions,
+        *label.tones,
+        *label.usage,
+    ]
+    return " ".join(part.strip() for part in parts if str(part or "").strip())[:400]
+
+
+def attach_sticker_label_embedding_sync(label: StickerSemanticLabel, *, cfg=None) -> StickerSemanticLabel:
+    """在语义检索可用时为表情标签补充描述向量；不可用或失败时保持原标签。"""
+    if not label.is_sticker or label.embedding:
+        return label
+    text = sticker_label_embedding_text(label)
+    if not text:
+        return label
+    try:
+        from pallas.product.llm.knowledge.embedding_client import (
+            EMBEDDING_QUERY_TIMEOUT_SEC,
+            fetch_embeddings_sync,
+            resolved_embedding_model_name,
+        )
+        from pallas.product.llm.knowledge.vector_backend import vector_retrieve_mode
+
+        if vector_retrieve_mode(cfg) == "keyword":
+            return label
+        vectors = fetch_embeddings_sync(
+            [text],
+            cfg=cfg,
+            timeout_sec=EMBEDDING_QUERY_TIMEOUT_SEC,
+            fallback_stub=False,
+        )
+        if not vectors or len(vectors) != 1:
+            return label
+        model_name = resolved_embedding_model_name(cfg)
+        if not model_name or model_name.lower() == "stub":
+            return label
+        return label.model_copy(
+            update={"embedding": [float(value) for value in vectors[0]], "embedding_model": model_name}
+        )
+    except Exception:  # noqa: BLE001
+        return label

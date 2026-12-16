@@ -355,6 +355,12 @@ async def handle_sticker_label_visual(payload: dict[str, Any]) -> None:
         finally:
             if acquired:
                 _STICKER_LABEL_SEMAPHORE.release()
+        try:
+            from pallas.product.llm.sticker_labels import attach_sticker_label_embedding_sync
+
+            label = await asyncio.to_thread(attach_sticker_label_embedding_sync, label)
+        except Exception:
+            pass
         await sticker_label_repository().upsert(label)
         sticker_label_circuit_record(True)
         from pallas.product.llm.task_metrics import record_bot_llm_task

@@ -614,3 +614,82 @@ async def test_describe_placeholder_images_describe_failure_keeps_raw(
     raw = "[图片]:url=https://example.com/a.png 这是谁"
     out = await describe_placeholder_images(raw)
     assert out == raw
+
+
+@pytest.mark.asyncio
+async def test_native_vision_caps_current_plus_timeline_images(monkeypatch: pytest.MonkeyPatch) -> None:
+    fetched_urls: list[str] = []
+
+    async def fake_fetch(url: str) -> str | None:
+        fetched_urls.append(url)
+        return f"data:image/png;base64,{url.rsplit('/', 1)[-1]}"
+
+    monkeypatch.setattr("pallas.product.llm.vision_messages.fetch_image_data_uri", fake_fetch)
+    messages = [
+        {"role": "system", "content": "system"},
+        {"role": "user", "content": "现在呢"},
+    ]
+    prepared = await prepare_messages_for_provider_capabilities(
+        messages,
+        metadata={
+            "has_image": True,
+            "vision_image_urls": ["https://example.com/current.png"],
+            "vision_plain_text": "现在呢",
+            "group_timeline_images": [
+                {"speaker": "甲", "text": "图1", "url": "https://example.com/h1.png"},
+                {"speaker": "乙", "text": "图2", "url": "https://example.com/h2.png"},
+                {"speaker": "丙", "text": "图3", "url": "https://example.com/h3.png"},
+            ],
+        },
+        provider_row={"id": "vision", "capabilities": ["text", "image"]},
+        model="vision-model",
+    )
+
+    assert fetched_urls == [
+        "https://example.com/current.png",
+        "https://example.com/h1.png",
+        "https://example.com/h2.png",
+    ]
+    history = prepared[-2]["content"]
+    assert [part["type"] for part in history].count("image_url") == 2
+    last = prepared[-1]["content"]
+    assert [part["type"] for part in last].count("image_url") == 1
+
+
+@pytest.mark.asyncio
+async def test_native_vision_skips_timeline_fetch_when_current_images_fill_cap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fetched_urls: list[str] = []
+
+    async def fake_fetch(url: str) -> str | None:
+        fetched_urls.append(url)
+        return f"data:image/png;base64,{url.rsplit('/', 1)[-1]}"
+
+    monkeypatch.setattr("pallas.product.llm.vision_messages.fetch_image_data_uri", fake_fetch)
+    messages = [{"role": "user", "content": "现在呢"}]
+    prepared = await prepare_messages_for_provider_capabilities(
+        messages,
+        metadata={
+            "has_image": True,
+            "vision_image_urls": [
+                "https://example.com/c1.png",
+                "https://example.com/c2.png",
+                "https://example.com/c3.png",
+            ],
+            "vision_plain_text": "现在呢",
+            "group_timeline_images": [
+                {"speaker": "甲", "text": "图1", "url": "https://example.com/h1.png"},
+            ],
+        },
+        provider_row={"id": "vision", "capabilities": ["text", "image"]},
+        model="vision-model",
+    )
+
+    assert fetched_urls == [
+        "https://example.com/c1.png",
+        "https://example.com/c2.png",
+        "https://example.com/c3.png",
+    ]
+    assert [item["role"] for item in prepared] == ["user"]
+    assert [part["type"] for part in prepared[0]["content"]].count("image_url") == 3

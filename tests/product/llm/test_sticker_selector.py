@@ -111,3 +111,41 @@ def test_refine_with_vision_skips_clear_high_confidence_leader() -> None:
     )
 
     assert not should_refine_with_vision(ranked, labels)
+
+
+def test_rank_sticker_candidates_adds_semantic_similarity_when_embeddings_match() -> None:
+    first = "a" * 64
+    second = "b" * 64
+    ranked = rank_sticker_candidates(
+        "自然语言接梗",
+        [StickerCandidate("a", first), StickerCandidate("b", second)],
+        {
+            first: label(first, emotions=("开心",), embedding=[0.1, 0.9], embedding_model="m1"),
+            second: label(second, emotions=("开心",), embedding=[0.95, 0.05], embedding_model="m1"),
+        },
+        recent_hashes=(),
+        query_embedding=[1.0, 0.0],
+        embedding_model="m1",
+    )
+
+    assert [item.content_hash for item in ranked] == [second, first]
+    assert any(reason.startswith("semantic:") for reason in ranked[0].reasons)
+    assert ranked[0].score > ranked[1].score
+
+
+def test_rank_sticker_candidates_skips_semantic_for_other_embedding_model() -> None:
+    first = "a" * 64
+    second = "b" * 64
+    ranked = rank_sticker_candidates(
+        "emotion:开心",
+        [StickerCandidate("a", first), StickerCandidate("b", second)],
+        {
+            first: label(first, emotions=("开心",), embedding=[1.0, 0.0], embedding_model="old"),
+            second: label(second, emotions=("开心",), embedding_model="old"),
+        },
+        recent_hashes=(),
+        query_embedding=[1.0, 0.0],
+        embedding_model="new",
+    )
+
+    assert all(not any(reason.startswith("semantic:") for reason in item.reasons) for item in ranked)

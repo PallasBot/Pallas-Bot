@@ -233,9 +233,14 @@ async def fetch_vision_data_uris(metadata: dict[str, Any] | None) -> list[str]:
 
 async def fetch_group_timeline_data_uris(
     metadata: dict[str, Any] | None,
+    *,
+    max_images: int = _VISION_MAX_IMAGES,
 ) -> list[tuple[dict[str, str], str]]:
+    limit = max(0, int(max_images))
+    if limit <= 0:
+        return []
     fetched: list[tuple[dict[str, str], str]] = []
-    for item in group_timeline_images_from_metadata(metadata):
+    for item in group_timeline_images_from_metadata(metadata)[:limit]:
         try:
             data_uri = await fetch_image_data_uri(item["url"])
         except Exception as exc:
@@ -605,8 +610,12 @@ async def prepare_messages_for_provider_capabilities(
                 working = replace_last_user_content(working, content)
                 # 识别问句（这是谁/这是什么）时别再注入「刚才群聊中的图片」，
                 # 避免历史图抢占模型对当前图的注意力。
-                if not recognition:
-                    fetched_history = await fetch_group_timeline_data_uris(metadata)
+                remaining_history_slots = max(0, _VISION_MAX_IMAGES - len(data_uris))
+                if not recognition and remaining_history_slots > 0:
+                    fetched_history = await fetch_group_timeline_data_uris(
+                        metadata,
+                        max_images=remaining_history_slots,
+                    )
                     if fetched_history:
                         working = insert_before_last_user_content(
                             working,
