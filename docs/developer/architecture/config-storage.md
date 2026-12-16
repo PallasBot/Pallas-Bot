@@ -41,7 +41,7 @@ pallas.toml  →  .env / .env.{ENVIRONMENT}  →  webui.json
 **群黑话词条**保存在 `data/pallas_config/jargon.json`（`pallas/product/jargon.py`），按群归属并记录状态（pending/active/rejected）、置信度与证据消息；
 群洞察后台每日从近期真人消息抽取候选，`@` 对话上下文只对命中的 active 词条注入【群黑话参考】，读取范围按相通组 `jargon` 能力合并且非传递。
 
-**图片记忆**保存在 `data/pb_webui/pallas_llm/image_memory.json`（`pallas/product/llm/image_memory.py`），按群与图片内容哈希记录同图描述；视觉模型描述生成后写入，原生视觉/文字回退路径在本群再次看到同图时注入【这张图此前的记忆】，读取异常按无记忆降级。
+**图片记忆**保存在 `data/pb_webui/pallas_llm/image_memory.json`（`pallas/product/llm/image_memory.py`），按群与图片内容哈希记录同图描述；视觉模型描述生成后写入，原生视觉/文字回退路径在本群再次看到同图时注入【这张图此前的记忆】，读取异常按无记忆降级。每日图片缓存清理任务同时按 180 天保留期裁剪图片记忆记录与旧观察；模型可通过 `memory.image.search` 工具按关键词检索本群图片描述记忆。
 
 **自动记忆写入共享状态**保存在 `data/pb_webui/pallas_llm/memory_auto_state.json`（`pallas/product/llm/memory/auto_state.py`），跨进程记录单条沉淀/摘要冷却、摘要 transcript 签名和摘要 in-flight 租约；摘要每日预算通过 `daily_budget` 的 `llm_memory_auto_episode` 桶在调用前原子预占。人物事实文件按文件元数据缓存读取，写入原子替换后自动失效。
 

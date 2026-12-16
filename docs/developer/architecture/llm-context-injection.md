@@ -158,7 +158,7 @@ Behavior Lab 事件观察开启时，会从同一份 `snapshot_sources` 旁路�
 
 注入宽度因触发方式不同（见 [Bot 内置 Agent 生命周期](agent-lifecycle.md)）：`ambient` 感知接话只带 4 条短时间线，`@`/别名/接续触发带 8 条。查询最多取 32 条，对其中同一非零消息 ID 的多账号回显去重；若重复项较多，唯一消息可能不足目标条数。未命中这些触发时群时间线为空。
 
-视觉入口另接入同图记忆（`pallas/product/llm/image_memory.py`）：同一群再次发送相同 content_hash 的图片时，视觉模型描述或原生视觉消息会附带【这张图此前的记忆】参考；描述本身按群与哈希缓存，下次描述同一张图优先复用缓存，跨群不共享。
+视觉入口另接入同图记忆（`pallas/product/llm/image_memory.py`）：同一群再次发送相同 content_hash 的图片时，视觉模型描述或原生视觉消息会附带【这张图此前的记忆】参考；描述本身按群与哈希缓存，下次描述同一张图优先复用缓存，跨群不共享。图片记忆每日随图片缓存清理按保留期裁剪，并可通过 `memory.image.search` 工具按关键词查询本群历史图片描述。
 
 时间线的文字仍作为 `ChatContextBundle.group_timeline` 进入 system prompt。构建时间线时同时从 `Message.raw_message` 解析最近消息里的 `image` / `mface` CQ 段：图片消息在文字块中显示 `[图片]`，有效 HTTP(S) 图片按时间线顺序最多保留 3 张，并通过 `ChatSubmitRequest.group_timeline_images` 传到 kernel metadata。
 

@@ -24,6 +24,7 @@ from pallas.product.persona.prompt_guard import sanitize_prompt_block
 
 MAX_IMAGE_MEMORY_RECORDS = 5000
 MAX_OBSERVATIONS_PER_IMAGE = 6
+IMAGE_MEMORY_RETENTION_DAYS = 180
 
 _store_lock = threading.Lock()
 _cache_signature: tuple[str, int, int, int] | None = None
@@ -219,6 +220,111 @@ def recall_image_observations(
             if str(obs.get("text") or "").strip()
         ]
     return []
+
+
+def prune_image_memory_records(
+    *,
+    max_age_days: int = IMAGE_MEMORY_RETENTION_DAYS,
+    now: int | None = None,
+) -> dict[str, int]:
+    """按保留天数清理图片描述记忆；缺失或损坏时按无操作降级。"""
+    if int(max_age_days) <= 0:
+        return {"removed_records": 0, "removed_observations": 0, "remaining": 0}
+    path = image_memory_path()
+    current = int(time.time()) if now is None else int(now)
+    cutoff = current - int(max_age_days) * 86400
+    try:
+        with interprocess_file_lock(path.with_suffix(path.suffix + ".lock")):
+            items = _read_items_strict(path)
+            retained: list[dict[str, Any]] = []
+            removed_records = 0
+            removed_observations = 0
+            for item in items:
+                old_observations = list(item.get("observations") or [])
+                kept_observations = [
+                    obs
+                    for obs in old_observations
+                    if int(obs.get("created_at") or 0) <= 0 or int(obs.get("created_at") or 0) >= cutoff
+                ]
+                removed_observations += len(old_observations) - len(kept_observations)
+                if not kept_observations:
+                    removed_records += 1
+                    continue
+                if len(kept_observations) != len(old_observations):
+                    item = {**item, "observations": kept_observations}
+                retained.append(item)
+            if removed_records or removed_observations:
+                _write_items(path, retained)
+    except (ValueError, OSError) as exc:
+        log_rate_limited(
+            logger,
+            "warning",
+            "llm.image_memory.prune_failed",
+            "图片记忆清理失败，已跳过本轮：[{}]",
+            exc,
+        )
+        return {"removed_records": 0, "removed_observations": 0, "remaining": 0}
+    if removed_records or removed_observations:
+        clear_image_memory_cache_for_tests()
+    return {
+        "removed_records": removed_records,
+        "removed_observations": removed_observations,
+        "remaining": len(retained),
+    }
+
+
+def search_image_observations(
+    group_id: int | None,
+    query_text: str,
+    *,
+    limit: int = 5,
+) -> list[dict[str, Any]]:
+    """按关键词检索本群图片记忆描述，返回按相关度排序的命中。"""
+    if group_id is None or int(group_id) <= 0 or not str(query_text or "").strip():
+        return []
+    try:
+        items = _load_cached_items()
+    except (ValueError, OSError) as exc:
+        log_rate_limited(
+            logger,
+            "warning",
+            "llm.image_memory.read_failed",
+            "图片记忆读取失败，本轮按无历史图片记忆处理：[{}]",
+            exc,
+        )
+        return []
+    from pallas.product.llm.memory.retrieve import memory_relevance_score
+
+    query = str(query_text or "").strip()
+    hits: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in items:
+        if int(item.get("group_id") or 0) != int(group_id):
+            continue
+        content_hash = str(item.get("content_hash") or "")
+        if not content_hash:
+            continue
+        for obs in item.get("observations") or []:
+            text = str(obs.get("text") or "").strip()
+            if not text or text in seen:
+                continue
+            score = memory_relevance_score(query, keywords=text, content=text)
+            if score <= 0:
+                continue
+            seen.add(text)
+            hits.append({
+                "content": text,
+                "content_hash": content_hash,
+                "score": score,
+                "source": str(obs.get("source") or "description"),
+                "created_at": int(obs.get("created_at") or 0),
+                "updated_at": int(item.get("updated_at") or 0),
+            })
+    hits.sort(
+        key=lambda hit: (int(hit.get("score") or 0), int(hit.get("updated_at") or 0), int(hit.get("created_at") or 0)),
+        reverse=True,
+    )
+    return hits[: max(1, min(int(limit), 10))]
 
 
 def build_image_memory_block(group_id: int | None, content_hash: str, *, limit: int = 3) -> str:

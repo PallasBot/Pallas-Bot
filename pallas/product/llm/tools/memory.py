@@ -41,6 +41,23 @@ def register_memory_tools() -> None:
     )
     register_tool(
         LlmToolSpec(
+            name="memory.image.search",
+            description="按关键词检索本群此前见过的图片描述记忆（仅当前群）。",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "要查的图片内容描述或关键词"},
+                },
+                "required": ["query"],
+            },
+            domains=frozenset({"chat", "memory"}),
+            handler=handle_memory_image_search,
+            capabilities=_READ_ONLY | frozenset({ToolCapability.REQUIRES_GROUP_CONTEXT.value}),
+            hints=frozenset({"图片记忆", "之前那张图", "发过的图", "图里是什么", "找图"}),
+        )
+    )
+    register_tool(
+        LlmToolSpec(
             name="memory.save",
             description="把一条值得长期记住的群内事实写入记忆（勿保存闲聊情绪）。",
             parameters={
@@ -98,6 +115,39 @@ async def handle_memory_search(arguments: dict[str, Any], context: ToolInvokeCon
                 "content": str(item.get("content") or ""),
                 "score": int(item.get("score") or 0),
                 "source": str(item.get("source") or ""),
+            }
+            for item in hits
+        ],
+    }
+
+
+async def handle_memory_image_search(
+    arguments: dict[str, Any],
+    context: ToolInvokeContext | None = None,
+) -> dict[str, Any]:
+    cfg = get_llm_config()
+    if not cfg.llm_memory_rag_enabled:
+        return {"ok": False, "error": "memory_disabled"}
+    query = str((arguments or {}).get("query") or "").strip()
+    if not query:
+        return {"ok": False, "error": "query_required"}
+    bot_id = int(getattr(context, "bot_id", 0) or 0) if context is not None else 0
+    group_id = getattr(context, "group_id", None) if context is not None else None
+    if bot_id <= 0 or group_id is None:
+        return {"ok": False, "error": "group_context_required"}
+    import asyncio
+
+    from pallas.product.llm import image_memory
+
+    hits = await asyncio.to_thread(image_memory.search_image_observations, int(group_id), query, limit=5)
+    return {
+        "ok": True,
+        "hits": [
+            {
+                "content": str(item.get("content") or ""),
+                "content_hash": str(item.get("content_hash") or ""),
+                "score": int(item.get("score") or 0),
+                "created_at": int(item.get("created_at") or 0),
             }
             for item in hits
         ],

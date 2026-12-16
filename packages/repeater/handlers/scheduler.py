@@ -26,6 +26,19 @@ async def run_image_cache_prune() -> None:
         await run_lifecycle_dataset_maintenance("image_cache")
     except Exception:
         logger.exception("image cache prune failed")
+    try:
+        from pallas.product.llm.image_memory import prune_image_memory_records
+
+        report = await asyncio.to_thread(prune_image_memory_records)
+        if report["removed_records"] or report["removed_observations"]:
+            logger.info(
+                "Image memory pruned [{}] records and [{}] observations, leaving [{}] records",
+                report["removed_records"],
+                report["removed_observations"],
+                report["remaining"],
+            )
+    except Exception:
+        logger.exception("image memory prune failed")
 
 
 @driver.on_startup

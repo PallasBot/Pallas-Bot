@@ -72,3 +72,20 @@ async def test_memory_save_requires_group(monkeypatch: pytest.MonkeyPatch) -> No
     assert out["ok"] is False
     assert out["error"] == "group_context_required"
     assert "群聊" in str(out.get("message") or "")
+
+
+@pytest.mark.asyncio
+async def test_memory_image_search_handler(monkeypatch: pytest.MonkeyPatch) -> None:
+    from pallas.product.llm.tools.memory import handle_memory_image_search
+
+    monkeypatch.setattr(
+        "pallas.product.llm.image_memory.search_image_observations",
+        lambda group_id, query, limit=5: [
+            {"content": "一只黑猫趴在键盘上", "content_hash": "a" * 64, "score": 12, "created_at": 1}
+        ],
+    )
+    ctx = ToolInvokeContext(bot_id=1, group_id=2, user_id=3)
+    out = await handle_memory_image_search({"query": "黑猫"}, context=ctx)
+    assert out["ok"] is True
+    assert out["hits"][0]["content"] == "一只黑猫趴在键盘上"
+    assert out["hits"][0]["content_hash"] == "a" * 64

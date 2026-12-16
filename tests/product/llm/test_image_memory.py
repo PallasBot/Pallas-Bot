@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import pathlib
 from unittest.mock import AsyncMock
 
 import pytest
@@ -128,3 +129,69 @@ async def test_native_vision_injects_same_image_memory(monkeypatch) -> None:
     )
     other_parts = [part.get("text", "") for part in other_group[-1]["content"] if part.get("type") == "text"]
     assert not any("群友以前发过的猫猫图" in text for text in other_parts)
+
+
+def test_image_memory_prune_and_search() -> None:
+    import json
+    import os
+
+    from pallas.product.llm.image_memory import (
+        prune_image_memory_records,
+        search_image_observations,
+    )
+
+    path = os.environ["PALLAS_IMAGE_MEMORY_PATH"]
+    now = 1_700_000_000
+    old_ts = now - 200 * 86400
+    new_ts = now - 10 * 86400
+    with pathlib.Path(path).open("w", encoding="utf-8") as handle:
+        json.dump(
+            {
+                "version": 1,
+                "items": [
+                    {
+                        "group_id": 100,
+                        "content_hash": "a" * 64,
+                        "observations": [
+                            {"text": "一只橘猫在窗台", "source": "description", "created_at": old_ts},
+                            {"text": "后来窗台上有两只猫", "source": "description", "created_at": new_ts},
+                        ],
+                        "updated_at": new_ts,
+                    },
+                    {
+                        "group_id": 100,
+                        "content_hash": "b" * 64,
+                        "observations": [
+                            {"text": "很久以前的狗", "source": "description", "created_at": old_ts},
+                        ],
+                        "updated_at": old_ts,
+                    },
+                    {
+                        "group_id": 200,
+                        "content_hash": "c" * 64,
+                        "observations": [
+                            {"text": "其他群的猫", "source": "description", "created_at": new_ts},
+                        ],
+                        "updated_at": new_ts,
+                    },
+                ],
+            },
+            handle,
+            ensure_ascii=False,
+        )
+    clear_image_memory_cache_for_tests()
+
+    hits = search_image_observations(100, "橘猫 窗台")
+    assert hits
+    assert hits[0]["content_hash"] == "a" * 64
+    assert hits[0]["content"] == "一只橘猫在窗台"
+    assert all(hit["content_hash"] != "c" * 64 for hit in hits)
+
+    report = prune_image_memory_records(max_age_days=180, now=now)
+    assert report == {"removed_records": 1, "removed_observations": 2, "remaining": 2}
+    with pathlib.Path(path).open(encoding="utf-8") as handle:
+        payload = json.load(handle)
+    assert [item["content_hash"] for item in payload["items"]] == ["a" * 64, "c" * 64]
+    assert payload["items"][0]["observations"] == [
+        {"text": "后来窗台上有两只猫", "source": "description", "created_at": new_ts}
+    ]
