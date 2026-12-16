@@ -1,3 +1,5 @@
+from typing import Literal
+
 from pydantic import BaseModel, Field
 
 from pallas.console.webui import install_hot_reload_config
@@ -45,8 +47,16 @@ class Config(BaseModel, extra="ignore"):
     )
     cross_group_threshold: int = Field(
         default=2,
-        description="至少多少个群出现相同短句后，才将其提升为全局可复用语料。",
+        description="至少多少个可共享群出现相同短句后，才将其提升为跨群可复用语料。",
         json_schema_extra=_ui("接话", 50),
+    )
+    corpus_share_mode: Literal["global", "sharing_groups"] = Field(
+        default="global",
+        description=field_help(
+            "接话语料跨群共享范围",
+            "默认全局：所有群共享；相通模式：仅与本群所在、已启用且开启「接话语料」能力的相通组互通",
+        ),
+        json_schema_extra=_ui("接话", 55),
     )
     repeat_threshold: int = Field(
         default=3,

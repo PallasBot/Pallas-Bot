@@ -7,7 +7,7 @@
 实现源码：
 
 - 编排入口：`packages/pb_webui/extended_api.py`（`register_extended_api`，挂载各域 `register_*_router`）
-- 域路由模块：`auth_security_api`、`system_home_api`、`plugins_console_api`、`common_config_api`、`llm_product_api`、`stats_dashboard_api`、`social_api`、`db_api`、`instances_configs_api`、`update_api`、`ai_extension_api`、`logs_api`，以及 `acl_api`、`llm_ops_api`、`memory_graph_api`、`agent_platform_api`、`console_metrics_runtime`、`extended_common`
+- 域路由模块：`auth_security_api`、`system_home_api`、`plugins_console_api`、`common_config_api`、`llm_product_api`、`stats_dashboard_api`、`social_api`、`db_api`、`instances_configs_api`、`update_api`、`ai_extension_api`、`logs_api`，以及 `acl_api`、`llm_ops_api`、`memory_graph_api`、`agent_platform_api`、`sharing_groups_api`、`console_metrics_runtime`、`extended_common`
 - 轻量健康检查：`packages/pb_webui/api.py`
 - 登录与静态页：`packages/pb_webui/public.py`
 - 配置段 / 插件页：`pallas/console/webui/`
@@ -49,7 +49,8 @@
 | [数据库](06-database.md) | 概览、备份、表行编辑 |
 | [实例与账号配置](07-instances-configs.md) | instances、bot/group/user config |
 | [更新与 AI 扩展](08-update-ai.md) | WebUI/Bot 更新、媒体 / RWKV AI 扩展、NCM |
-| [Agent Platform](09-agent-platform.md) | 人物事实、观察队列、任务、口癖、工具目录 |
+| [Agent Platform](09-agent-platform.md) | 人物事实、同意、任务、工具目录 |
+| [相通组](10-sharing-groups.md) | 按能力划分的跨群共享组管理与范围解析 |
 
 ## 写操作与热重载
 

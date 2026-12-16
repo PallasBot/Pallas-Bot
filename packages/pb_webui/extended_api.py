@@ -112,6 +112,7 @@ def register_extended_api(
     from .memory_graph_api import register_memory_graph_router
     from .message_runtime_candidate_api import register_message_runtime_candidate_router
     from .plugins_console_api import register_plugins_console_router
+    from .sharing_groups_api import register_sharing_groups_router
     from .social_api import register_social_router
     from .stats_dashboard_api import register_stats_dashboard_router
     from .system_home_api import register_system_home_router
@@ -148,6 +149,12 @@ def register_extended_api(
     )
     register_message_runtime_candidate_router(router, x=x)
     register_agent_platform_router(
+        router,
+        x=x,
+        plugin_config=plugin_config,
+        check_write_token=check_pallas_write_token,
+    )
+    register_sharing_groups_router(
         router,
         x=x,
         plugin_config=plugin_config,

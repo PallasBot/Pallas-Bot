@@ -56,6 +56,10 @@ FIELD_CHOICE_LABELS: dict[str, dict[str, str]] = {
         "pillow": "Pillow（兼容）",
         "html": "HTML / Playwright（新版）",
     },
+    "corpus_share_mode": {
+        "global": "全局共享",
+        "sharing_groups": "相通组共享",
+    },
 }
 
 

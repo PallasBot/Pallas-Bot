@@ -681,6 +681,12 @@ class Responder:
         else:
             cross_group_threshold = Responder.CROSS_GROUP_THRESHOLD
 
+        allowed_group_ids: set[int] | None = None
+        if str(getattr(plugin_config, "corpus_share_mode", "global") or "global") == "sharing_groups":
+            from pallas.product.sharing_groups import resolve_shared_group_ids
+
+            allowed_group_ids = resolve_shared_group_ids(group_id, "corpus")
+
         t_ban = time.perf_counter()
         ban_keywords = await BanManager.find_ban_keywords(context=context, group_id=group_id)
         ban_ms = (time.perf_counter() - t_ban) * 1000.0
@@ -767,10 +773,13 @@ class Responder:
 
             if answer.group_id == group_id:
                 candidate_append(candidate_answers, answer)
-            # 别的群的 at, 忽略
-            elif "[CQ:at,qq=" in sample_msg:
                 continue
-            elif is_drunk and count > answer_count_threshold:
+            if allowed_group_ids is not None and int(answer.group_id) not in allowed_group_ids:
+                continue
+            # 别的群的 at, 忽略
+            if "[CQ:at,qq=" in sample_msg:
+                continue
+            if is_drunk and count > answer_count_threshold:
                 candidate_append(candidate_answers, answer)
             else:  # 有这么 N 个群都有相同的回复，就作为全局回复
                 answers_count[answer_key] += 1

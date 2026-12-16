@@ -29,6 +29,7 @@ FIELD_LABELS: dict[str, str] = {
     "corpus_backfill_enabled": "把历史语料同步到社区",
     "corpus_backfill_interval_sec": "同步间隔（秒）",
     "corpus_backfill_max_per_minute": "同步限速（次/分钟）",
+    "corpus_share_mode": "接话跨群共享模式",
     "community_enabled": "使用社区共享接话库",
     "community_stats_enabled": "上报在线统计",
     "community_stats_endpoint": "统计上报地址",
