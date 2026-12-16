@@ -356,8 +356,10 @@ async def list_memory_entries_mongo(
     *,
     query: str = "",
     limit: int = 50,
+    offset: int = 0,
 ) -> list[dict[str, Any]]:
     max_limit = max(1, min(int(limit), 200))
+    start = max(0, int(offset))
     filt: dict[str, Any] = {"bot_id": int(bot_id)}
     if group_id is not None:
         filt["group_id"] = normalize_group_scope(group_id)
@@ -365,6 +367,7 @@ async def list_memory_entries_mongo(
         await LlmMemoryEntry
         .find(filt)
         .sort([("updated_at", SortDirection.DESCENDING), ("entry_id", SortDirection.DESCENDING)])
+        .skip(start)
         .limit(max_limit * 4)
         .to_list()
     )

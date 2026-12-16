@@ -573,6 +573,16 @@ def _correction_version_row(fact: PersonFact, *, action: str) -> dict[str, int |
     }
 
 
+def get_person_fact(fact_id: str) -> PersonFact | None:
+    target_id = str(fact_id or "").strip()
+    if not target_id:
+        return None
+    for fact in _read_facts():
+        if fact.fact_id == target_id:
+            return fact
+    return None
+
+
 def preview_person_fact_correction(
     fact_id: str,
     content: str,

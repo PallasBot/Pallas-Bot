@@ -45,6 +45,7 @@ MEMORY_FIELD_NAMES = (
     "llm_memory_auto_ip_cooldown_sec",
     "llm_memory_graph_extract_enabled",
     "llm_memory_graph_extract_on_write",
+    "llm_memory_graph_extract_on_write_group_ids",
     "llm_memory_graph_extract_daily_budget",
     "llm_memory_graph_retrieve_enabled",
     "llm_memory_hiergraph_max_layers",
@@ -101,6 +102,7 @@ class LlmMemoryOpsConfig(BaseModel):
     llm_memory_auto_ip_cooldown_sec: int = Field(default=1800, ge=0, le=86400)
     llm_memory_graph_extract_enabled: bool = True
     llm_memory_graph_extract_on_write: bool = False
+    llm_memory_graph_extract_on_write_group_ids: list[int] = Field(default_factory=list)
     llm_memory_graph_extract_daily_budget: int = Field(default=200, ge=0, le=100000)
     llm_memory_graph_retrieve_enabled: bool = True
     llm_memory_hiergraph_max_layers: int = Field(default=3, ge=1, le=6)

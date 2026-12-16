@@ -687,9 +687,7 @@ async def test_sqlite_memory_embedding_backfill_writes_resolved_model(
         assert result["updated"] == 2
         assert result["remaining"] == 0
         async with get_llm_sql_session(read_only=True) as session:
-            rows = (
-                (await session.execute(select(LlmMemoryEntryRow))).scalars().all()
-            )
+            rows = (await session.execute(select(LlmMemoryEntryRow))).scalars().all()
             scoped = [row for row in rows if (row.bot_id, row.group_id) == (10, 20)]
             other = [row for row in rows if (row.bot_id, row.group_id) != (10, 20)]
             assert len(scoped) == len(other) == 2
@@ -732,6 +730,7 @@ async def test_sqlite_memory_embedding_cache_skips_edited_text(sqlite_llm_databa
             return "test-model"
 
         if cache_path == "backfill":
+
             async def embed_during_edit(texts, **_kwargs):
                 assert any("周五开黑" in text for text in texts)
                 await edit_text()
@@ -812,5 +811,287 @@ async def test_sqlite_chat_context_recalls_corrected_group_memory_only(sqlite_ll
         other_group = (await recall(21)).memory
         assert "周六打羽毛球" not in other_group
         assert "周五开黑" not in other_group
+    finally:
+        await dispose_sqlite_storage()
+
+
+@pytest.mark.asyncio
+async def test_sqlite_graph_entity_alias_dedup_and_merge_migrates_edges(
+    sqlite_llm_database,
+    monkeypatch,
+) -> None:
+    from pallas.product.llm.memory.graph.store import (
+        list_categories,
+        list_edges,
+        list_entities,
+        upsert_category,
+        upsert_edge,
+        upsert_entity,
+    )
+
+    cfg = LlmConfig(llm_session_enabled=True)
+    enable_llm_sqlite_for_test(monkeypatch, cfg)
+    await init_sqlite_storage(sqlite_llm_database)
+    try:
+        first = await upsert_entity(bot_id=10, group_id=20, name="阿米娅", kind="person")
+        second = await upsert_entity(bot_id=10, group_id=20, name="amiya", kind="person")
+        concept = await upsert_entity(bot_id=10, group_id=20, name="罗德岛", kind="concept")
+        assert first is not None and second is not None and concept is not None
+        assert first["entity_id"] != second["entity_id"]
+        await upsert_edge(
+            bot_id=10,
+            group_id=20,
+            fact="阿米娅在罗德岛",
+            source_entity_id=first["entity_id"],
+            target_entity_id=concept["entity_id"],
+            relation_type="所在",
+        )
+        await upsert_edge(
+            bot_id=10,
+            group_id=20,
+            fact="阿米娅在罗德岛",
+            source_entity_id=second["entity_id"],
+            target_entity_id=concept["entity_id"],
+            relation_type="所在",
+        )
+        await upsert_category(
+            bot_id=10,
+            group_id=20,
+            name="干员",
+            layer=1,
+            member_entity_ids=[str(first["entity_id"])],
+        )
+
+        merged = await upsert_entity(
+            bot_id=10,
+            group_id=20,
+            name="Amiya",
+            aliases=["阿米娅"],
+            kind="person",
+        )
+        assert merged is not None
+        active_entities = await list_entities(bot_id=10, group_id=20)
+        assert len(active_entities) == 2
+        assert len([item for item in active_entities if item["kind"] == "person"]) == 1
+        person = next(item for item in active_entities if item["kind"] == "person")
+        assert merged["entity_id"] == person["entity_id"]
+        assert "amiya" in {str(person["name"]).casefold(), *(person.get("aliases") or [])}
+        assert "阿米娅" in {str(person["name"]), *(person.get("aliases") or [])}
+
+        active_edges = await list_edges(bot_id=10, group_id=20)
+        assert len(active_edges) == 1
+        assert active_edges[0]["mention_count"] == 2
+        assert active_edges[0]["source_entity_id"] == str(person["entity_id"])
+        categories = await list_categories(bot_id=10, group_id=20)
+        assert categories[0]["member_entity_ids"] == [str(person["entity_id"])]
+
+        again = await upsert_entity(bot_id=10, group_id=20, name="ＡＭＩＹＡ", kind="person")
+        assert again is not None
+        assert again["entity_id"] == person["entity_id"]
+
+        from pallas.product.llm.memory.graph.store import delete_entity
+
+        assert await delete_entity(int(concept["entity_id"]), bot_id=10) is True
+        revived = await upsert_entity(bot_id=10, group_id=20, name="罗德岛", kind="concept")
+        assert revived is not None
+        assert revived["entity_id"] == concept["entity_id"]
+        assert revived["deleted_at"] is None
+    finally:
+        await dispose_sqlite_storage()
+
+
+@pytest.mark.asyncio
+async def test_sqlite_graph_extraction_alias_confidence_and_conflict_supersede(
+    sqlite_llm_database,
+    monkeypatch,
+) -> None:
+    from pallas.product.llm.memory.graph.extract import _apply_extraction_payload
+    from pallas.product.llm.memory.graph.store import list_edges, list_entities
+
+    cfg = LlmConfig(llm_session_enabled=True)
+    enable_llm_sqlite_for_test(monkeypatch, cfg)
+    await init_sqlite_storage(sqlite_llm_database)
+    try:
+        entities_n, edges_n = await _apply_extraction_payload(
+            bot_id=10,
+            group_id=20,
+            episode_id="ep-1",
+            payload={
+                "entities": [
+                    {
+                        "n": "阿米娅",
+                        "s": "罗德岛干员",
+                        "t": ["人"],
+                        "a": ["amiya"],
+                        "c": 0.9,
+                    }
+                ],
+                "edges": [
+                    {"src": "阿米娅", "tgt": "罗德岛", "f": "阿米娅在罗德岛", "r": "所在", "c": 0.9},
+                    {"src": "阿米娅", "tgt": "罗德岛", "f": "低置信度关系", "r": "所在", "c": 0.1},
+                ],
+            },
+        )
+        assert entities_n == 2
+        assert edges_n == 1
+        assert len(await list_entities(bot_id=10, group_id=20)) == 2
+
+        entities_n2, edges_n2 = await _apply_extraction_payload(
+            bot_id=10,
+            group_id=20,
+            episode_id="ep-2",
+            payload={
+                "entities": [{"n": "Amiya", "t": ["人"], "c": 0.9}],
+                "edges": [{"src": "Amiya", "tgt": "罗德岛", "f": "阿米娅离开罗德岛", "r": "所在", "c": 0.8}],
+            },
+        )
+        assert entities_n2 == 2
+        assert edges_n2 == 1
+        active_entities = await list_entities(bot_id=10, group_id=20)
+        assert len(active_entities) == 2
+        active_edges = await list_edges(bot_id=10, group_id=20)
+        assert [edge["fact"] for edge in active_edges] == ["阿米娅离开罗德岛"]
+        assert active_edges[0]["weight"] == pytest.approx(0.8)
+        assert active_edges[0]["episode_ids"] == ["ep-2"]
+        all_edges = await list_edges(bot_id=10, group_id=20, include_invalid=True)
+        assert len(all_edges) == 2
+    finally:
+        await dispose_sqlite_storage()
+
+
+@pytest.mark.asyncio
+async def test_sqlite_graph_expired_memory_edges_are_filtered_and_invalidated(
+    sqlite_llm_database,
+    monkeypatch,
+) -> None:
+    from pallas.product.llm.memory.graph.service import retrieve_memory_graph_hits
+    from pallas.product.llm.memory.graph.store import list_edges, upsert_edge, upsert_entity
+    from pallas.product.llm.memory.store import find_memory_entry_id, save_memory_entry
+
+    cfg = LlmConfig(
+        llm_session_enabled=True,
+        llm_memory_rag_enabled=True,
+        llm_vector_retrieve="keyword",
+    )
+    enable_llm_sqlite_for_test(monkeypatch, cfg)
+    await init_sqlite_storage(sqlite_llm_database)
+    try:
+        assert await save_memory_entry(
+            10,
+            20,
+            "群友约定周五晚上开黑",
+            source="teach",
+            expires_at=1,
+            cfg=cfg,
+        )
+        entry_id = await find_memory_entry_id(10, 20, "群友约定周五晚上开黑")
+        assert entry_id is not None
+        person = await upsert_entity(bot_id=10, group_id=20, name="小明", kind="person")
+        event = await upsert_entity(bot_id=10, group_id=20, name="开黑", kind="event")
+        assert person is not None and event is not None
+        await upsert_edge(
+            bot_id=10,
+            group_id=20,
+            fact="小明参加周五开黑",
+            source_entity_id=person["entity_id"],
+            target_entity_id=event["entity_id"],
+            relation_type="参与",
+            episode_ids=[str(entry_id)],
+            source="extract",
+        )
+
+        hits = await retrieve_memory_graph_hits(
+            bot_id=10,
+            group_id=20,
+            query_text="小明 周五开黑",
+            limit=3,
+            cfg=cfg,
+        )
+        assert hits == []
+        assert await list_edges(bot_id=10, group_id=20) == []
+    finally:
+        await dispose_sqlite_storage()
+
+
+@pytest.mark.asyncio
+async def test_sqlite_graph_person_fact_invalidation_helper(
+    sqlite_llm_database,
+    monkeypatch,
+) -> None:
+    from pallas.product.llm.memory.graph.service import invalidate_edges_for_fact
+    from pallas.product.llm.memory.graph.store import list_edges, upsert_edge, upsert_entity
+
+    cfg = LlmConfig(llm_session_enabled=True)
+    enable_llm_sqlite_for_test(monkeypatch, cfg)
+    await init_sqlite_storage(sqlite_llm_database)
+    try:
+        person = await upsert_entity(bot_id=10, group_id=20, name="小明", kind="person")
+        hobby = await upsert_entity(bot_id=10, group_id=20, name="猫", kind="concept")
+        assert person is not None and hobby is not None
+        await upsert_edge(
+            bot_id=10,
+            group_id=20,
+            fact="小明喜欢猫",
+            source_entity_id=person["entity_id"],
+            target_entity_id=hobby["entity_id"],
+            relation_type="喜欢",
+        )
+        assert await invalidate_edges_for_fact(bot_id=10, group_id=20, content="小明喜欢猫") == 1
+        assert await list_edges(bot_id=10, group_id=20) == []
+    finally:
+        await dispose_sqlite_storage()
+
+
+@pytest.mark.asyncio
+async def test_sqlite_graph_backfill_skips_linked_memories(
+    sqlite_llm_database,
+    monkeypatch,
+) -> None:
+    import json
+
+    from pallas.product.llm.memory.graph import extract as graph_extract
+    from pallas.product.llm.memory.graph.store import upsert_edge, upsert_entity
+    from pallas.product.llm.memory.store import find_memory_entry_id, save_memory_entry
+
+    cfg = LlmConfig(
+        llm_session_enabled=True,
+        llm_memory_rag_enabled=True,
+        llm_vector_retrieve="keyword",
+    )
+    enable_llm_sqlite_for_test(monkeypatch, cfg)
+    await init_sqlite_storage(sqlite_llm_database)
+    try:
+        contents = ["旧事一：周五开黑", "旧事二：周六打球", "旧事三：周日聚餐"]
+        for content in contents:
+            assert await save_memory_entry(10, 20, content, source="teach", cfg=cfg)
+        linked_id = await find_memory_entry_id(10, 20, "旧事三：周日聚餐")
+        assert linked_id is not None
+        person = await upsert_entity(bot_id=10, group_id=20, name="小明", kind="person")
+        event = await upsert_entity(bot_id=10, group_id=20, name="聚餐", kind="event")
+        assert person is not None and event is not None
+        await upsert_edge(
+            bot_id=10,
+            group_id=20,
+            fact="小明参加周日聚餐",
+            source_entity_id=person["entity_id"],
+            target_entity_id=event["entity_id"],
+            relation_type="参与",
+            episode_ids=[str(linked_id)],
+            source="extract",
+        )
+
+        captured: list[str] = []
+
+        async def fake_batch(items, **_kwargs):
+            captured.extend(items)
+            return json.dumps([{"entities": [], "edges": []} for _ in items])
+
+        monkeypatch.setattr(graph_extract, "_reserve_graph_extract_budget", lambda count=1: True)
+        monkeypatch.setattr(graph_extract, "_call_extract_batch", fake_batch)
+        result = await graph_extract.extract_from_episodes(bot_id=10, group_id=20, limit=10)
+        assert result["linked_skipped"] == 1
+        assert result["episodes"] == 2
+        assert len(captured) == 2
+        assert not any("旧事三" in item for item in captured)
     finally:
         await dispose_sqlite_storage()

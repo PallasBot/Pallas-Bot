@@ -95,19 +95,35 @@ async def handle_memory_search(arguments: dict[str, Any], context: ToolInvokeCon
                 bot_id=bot_id,
                 group_id=group_id,
                 query_text=query,
-                limit=3,
+                limit=8,
+                cfg=cfg,
             )
         except Exception:  # noqa: BLE001
             graph_hits = []
+        from pallas.product.llm.memory.retrieve import effective_memory_rag_min_score
+
+        min_score = effective_memory_rag_min_score(cfg)
         seen = {str(item.get("content") or "").strip() for item in hits}
+        added_graph = False
         for item in graph_hits:
+            if int(item.get("score") or 0) < min_score:
+                continue
             content = str(item.get("content") or "").strip()
             if not content or content in seen:
                 continue
             seen.add(content)
             hits.append(item)
-            if len(hits) >= 8:
-                break
+            added_graph = True
+        if added_graph:
+            hits.sort(
+                key=lambda item: (
+                    int(item.get("score") or 0),
+                    float(item.get("importance") or 0.0),
+                    int(item.get("updated_at") or item.get("created_at") or 0),
+                ),
+                reverse=True,
+            )
+            hits = hits[:8]
     return {
         "ok": True,
         "hits": [

@@ -183,7 +183,10 @@ LLM_EMBEDDING_PROVIDER=local
 |------|------|------|
 | `LLM_MEMORY_AUTO_EPISODE_ENABLED` | 关 | 有价值发言逐条写入 episode（旧启发式，默认关） |
 | `LLM_MEMORY_AUTO_EPISODE_SUMMARY_ENABLED` | 开 | 多人共同事件自动摘要群记忆（独立开关） |
-| `LLM_MEMORY_GRAPH_RETRIEVE_ENABLED` | 开 | 对话检索时补充当前群图谱关系 |
+| `LLM_MEMORY_GRAPH_EXTRACT_ENABLED` | 开 | 记忆图谱抽取总能力开关 |
+| `LLM_MEMORY_GRAPH_EXTRACT_ON_WRITE` | 关 | 自动记忆/人物事实写入后后台异步抽取实体关系 |
+| `LLM_MEMORY_GRAPH_EXTRACT_ON_WRITE_GROUP_IDS` | `[]` | 写入后自动抽取的灰度群号（JSON 数组；留空=所有群） |
+| `LLM_MEMORY_GRAPH_RETRIEVE_ENABLED` | 开 | 对话检索时让当前群图谱关系与普通记忆一起参与排序 |
 | `LLM_KNOWLEDGE_SOURCES_ENABLED` | 开 | 知识源总闸 |
 | `LLM_KNOWLEDGE_FILE_INGEST_ENABLED` | 开 | 扫描 `data/pallas_knowledge/` |
 | `LLM_RELATIONSHIP_NOTES_ENABLED` | 开 | 关系备注 |

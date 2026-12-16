@@ -126,6 +126,7 @@ async def handle_person_profile_correct(
         if target is None:
             return {"ok": False, "error": "fact_not_found"}
         if content:
+            old_content = target.content
             updated = await asyncio.to_thread(
                 correct_person_fact,
                 fact_id,
@@ -138,12 +139,35 @@ async def handle_person_profile_correct(
             )
             if updated is None:
                 return {"ok": False, "error": "fact_not_found"}
+            if updated.content != old_content:
+                try:
+                    from pallas.product.llm.memory.graph.service import invalidate_edges_for_fact
+
+                    await invalidate_edges_for_fact(
+                        bot_id=context.bot_id,
+                        group_id=context.group_id,
+                        content=old_content,
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
             return {"ok": True, "result": _fact_view(updated)}
         if status not in {"active", "frozen", "forgotten"}:
             return {"ok": False, "error": "invalid_status"}
+        old_content = target.content
         updated = await asyncio.to_thread(update_person_fact_status, fact_id, status)
         if updated is None:
             return {"ok": False, "error": "fact_not_found"}
+        if status == "forgotten":
+            try:
+                from pallas.product.llm.memory.graph.service import invalidate_edges_for_fact
+
+                await invalidate_edges_for_fact(
+                    bot_id=context.bot_id,
+                    group_id=context.group_id,
+                    content=old_content,
+                )
+            except Exception:  # noqa: BLE001
+                pass
         return {"ok": True, "result": _fact_view(updated)}
     except PersonFactCorrectionConflictError as exc:
         return {"ok": False, "error": "fact_conflict", "message": str(exc)}

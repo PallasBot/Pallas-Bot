@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from typing import Any
 
 from pallas.product.llm.memory.graph.scope import make_scope_key, resolve_scope
@@ -12,6 +13,7 @@ from pallas.product.llm.memory.graph.store import (
     list_edges,
     list_entities,
     list_scopes,
+    soft_delete_edge,
     upsert_edge,
     upsert_entity,
 )
@@ -27,10 +29,11 @@ async def list_episodes(
     group_id: int | None = None,
     query: str = "",
     limit: int = 50,
+    offset: int = 0,
 ) -> list[dict[str, Any]]:
     if not is_llm_memory_store_available():
         return []
-    entries = await list_memory_entries(bot_id, group_id, query=query, limit=limit)
+    entries = await list_memory_entries(bot_id, group_id, query=query, limit=limit, offset=offset)
     out: list[dict[str, Any]] = []
     for entry in entries:
         gid = int(entry.get("group_id") or 0)
@@ -43,6 +46,7 @@ async def list_episodes(
             "keywords": str(entry.get("keywords") or ""),
             "source": str(entry.get("source") or "teach"),
             "speaker_ids": [],
+            "expires_at": int(entry.get("expires_at") or 0),
             "created_at": int(entry.get("created_at") or 0),
             "updated_at": int(entry.get("updated_at") or 0),
             "valid_at": int(entry.get("updated_at") or entry.get("created_at") or 0),
@@ -332,20 +336,44 @@ async def detach_episode_from_graph(
         return {"available": False, "matched": 0, "detached": 0, "invalidated": 0, "edges": []}
 
 
+async def _edge_episode_sources_expired(edge: dict[str, Any], *, bot_id: int, now: int) -> bool:
+    episode_ids = [str(item).strip() for item in (edge.get("episode_ids") or []) if str(item).strip()]
+    if not episode_ids or any(not item.isdigit() for item in episode_ids):
+        return False
+    from pallas.product.llm.memory.store import get_memory_entry, is_llm_memory_store_available
+
+    if not is_llm_memory_store_available():
+        return False
+    for episode_id in episode_ids:
+        entry = await get_memory_entry(int(episode_id), bot_id=bot_id)
+        if entry is None:
+            continue
+        expires_at = int(entry.get("expires_at") or 0)
+        if expires_at <= 0 or expires_at > now:
+            return False
+    return True
+
+
 async def retrieve_memory_graph_hits(
     *,
     bot_id: int,
     group_id: int | None,
     query_text: str,
     limit: int = 2,
+    cfg: Any | None = None,
 ) -> list[dict[str, Any]]:
     """按关键词从当前群及 memory 互通组的作用域图谱中召回可用关系边。"""
     query = str(query_text or "").strip()
     if not query or not is_memory_graph_store_available():
         return []
-    from pallas.product.llm.memory.retrieve import memory_relevance_score
+    from pallas.product.llm.config import get_llm_config
+    from pallas.product.llm.memory.retrieve import memory_relevance_score, memory_time_decay_factor
     from pallas.product.llm.memory.scope import readable_memory_group_ids
 
+    active_cfg = cfg or get_llm_config()
+    half_life = float(getattr(active_cfg, "llm_memory_decay_half_life_days", 0.0) or 0.0)
+    min_importance = float(getattr(active_cfg, "llm_memory_decay_min_importance", 0.6) or 0.6)
+    now = int(time.time())
     max_limit = max(1, min(int(limit), 5))
     group_ids = readable_memory_group_ids(group_id, include_global=False)
     candidates: list[dict[str, Any]] = []
@@ -360,10 +388,12 @@ async def retrieve_memory_graph_hits(
             if not entity_id:
                 continue
             tags = [str(tag).strip() for tag in entity.get("tags") or [] if str(tag).strip()][:8]
+            aliases = [str(alias).strip() for alias in entity.get("aliases") or [] if str(alias).strip()][:8]
             entity_meta[entity_id] = {
                 "name": str(entity.get("name") or "").strip(),
                 "summary": str(entity.get("summary") or "").strip(),
                 "tags": tags,
+                "aliases": aliases,
             }
         for edge in edges:
             fact = str(edge.get("fact") or "").strip()
@@ -381,11 +411,31 @@ async def retrieve_memory_graph_hits(
                 for part in (
                     str(meta.get("summary") or ""),
                     " ".join(str(tag) for tag in meta.get("tags") or []),
+                    " ".join(str(alias) for alias in meta.get("aliases") or []),
                 )
                 if part
             )
             keywords = ",".join(part for part in (source_name, target_name, fact, entity_text) if part)
-            score = memory_relevance_score(query, keywords=keywords, content=f"{fact} {entity_text}".strip())
+            base_score = memory_relevance_score(query, keywords=keywords, content=f"{fact} {entity_text}".strip())
+            if base_score <= 0:
+                continue
+            if await _edge_episode_sources_expired(edge, bot_id=bot_id, now=now):
+                edge_id = int(edge.get("edge_id") or 0)
+                if edge_id > 0:
+                    await soft_delete_edge(edge_id, bot_id=bot_id)
+                continue
+            mention_count = int(edge.get("mention_count") or 1)
+            weight = float(edge.get("weight") or 1.0)
+            confidence = max(0.0, min(1.0, weight))
+            decay = memory_time_decay_factor(
+                int(edge.get("updated_at") or 0),
+                half_life_days=half_life,
+                min_importance=min_importance,
+                importance=confidence,
+                now=now,
+            )
+            mention_bonus = min(6, max(0, mention_count - 1))
+            score = round((base_score + mention_bonus) * (0.75 + 0.25 * confidence) * decay)
             if score <= 0:
                 continue
             content = (
@@ -395,14 +445,15 @@ async def retrieve_memory_graph_hits(
             )
             candidates.append({
                 "content": content,
-                "score": score,
+                "score": int(score),
+                "confidence": confidence,
                 "source": "memory_graph",
                 "bot_id": int(bot_id),
                 "group_id": int(scope_gid),
                 "visibility": "group" if int(scope_gid) > 0 else "private",
                 "graph_edge_id": edge.get("edge_id"),
-                "mention_count": int(edge.get("mention_count") or 1),
-                "weight": float(edge.get("weight") or 1.0),
+                "mention_count": mention_count,
+                "weight": weight,
                 "updated_at": int(edge.get("updated_at") or 0),
             })
     candidates.sort(
@@ -425,6 +476,30 @@ async def retrieve_memory_graph_hits(
         if len(out) >= max_limit:
             break
     return out
+
+
+async def invalidate_edges_for_fact(
+    *,
+    bot_id: int,
+    group_id: int | None,
+    content: str,
+    limit: int = 500,
+) -> int:
+    """人物事实更正/遗忘后，失效当前 scope 中引用旧事实的图谱边。"""
+    needle = "".join(str(content or "").casefold().split())
+    if len(needle) < 2 or not is_memory_graph_store_available():
+        return 0
+    edges = await list_edges(bot_id=bot_id, group_id=group_id, limit=limit)
+    invalidated = 0
+    for edge in edges:
+        fact = "".join(str(edge.get("fact") or "").casefold().split())
+        if not fact:
+            continue
+        if needle in fact or (len(fact) >= 4 and fact in needle):
+            edge_id = int(edge.get("edge_id") or 0)
+            if edge_id > 0 and await soft_delete_edge(edge_id, bot_id=bot_id):
+                invalidated += 1
+    return invalidated
 
 
 async def search_memory_graph(

@@ -84,6 +84,7 @@ async def import_scope_graph(
             name=name,
             summary=str(item.get("summary") or ""),
             tags=item.get("tags") if isinstance(item.get("tags"), list) else None,
+            aliases=item.get("aliases") if isinstance(item.get("aliases"), list) else None,
             kind=str(item.get("kind") or "concept"),
             user_id=int(item["user_id"]) if item.get("user_id") is not None else None,
             source=str(item.get("source") or "import"),

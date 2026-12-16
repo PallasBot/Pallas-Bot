@@ -8,6 +8,12 @@ from typing import Any
 from pymongo import SortDirection
 
 from pallas.core.foundation.db.modules import LlmMemoryCategory, LlmMemoryEdge, LlmMemoryEntity, LlmMemoryHierStatus
+from pallas.product.llm.memory.graph.entity_alias import (
+    alias_tag_for,
+    build_entity_tags,
+    normalize_entity_key,
+    split_entity_tags,
+)
 from pallas.product.llm.mongo_id import allocate_mongo_int_id
 from pallas.product.persona.prompt_guard import sanitize_prompt_literal
 
@@ -40,15 +46,18 @@ async def next_category_id() -> int:
 
 
 def _entity_dict(doc: LlmMemoryEntity) -> dict[str, Any]:
+    name = str(doc.name or "")
+    tags, aliases = split_entity_tags(list(doc.tags or []), name=name)
     return {
         "id": str(int(doc.entity_id)),
         "entity_id": int(doc.entity_id),
         "scope_key": str(doc.scope_key),
         "bot_id": int(doc.bot_id),
         "group_id": int(doc.group_id),
-        "name": str(doc.name or ""),
+        "name": name,
         "summary": str(doc.summary or ""),
-        "tags": list(doc.tags or [])[:16],
+        "tags": tags,
+        "aliases": aliases,
         "kind": str(doc.kind or "concept"),
         "user_id": int(doc.user_id) if doc.user_id is not None else None,
         "is_speaker": str(doc.kind or "") == "person",
@@ -116,6 +125,137 @@ def _hier_status_dict(doc: LlmMemoryHierStatus) -> dict[str, Any]:
     }
 
 
+async def _merge_entity_relations_mongo(
+    *,
+    scope_key: str,
+    target_id: int,
+    source_ids: list[int],
+    now: int,
+) -> None:
+    source_id_texts = {str(int(item)) for item in source_ids}
+    for source_id in source_ids:
+        edges = await LlmMemoryEdge.find({
+            "$or": [
+                {"source_entity_id": int(source_id)},
+                {"target_entity_id": int(source_id)},
+            ]
+        }).to_list()
+        for edge in edges:
+            new_source = int(target_id) if int(edge.source_entity_id) == int(source_id) else int(edge.source_entity_id)
+            new_target = int(target_id) if int(edge.target_entity_id) == int(source_id) else int(edge.target_entity_id)
+            if new_source == new_target:
+                if edge.invalid_at is None:
+                    edge.invalid_at = now
+                    edge.updated_at = now
+                    await edge.save()
+                continue
+            if edge.invalid_at is not None:
+                edge.source_entity_id = new_source
+                edge.target_entity_id = new_target
+                await edge.save()
+                continue
+            duplicate = await LlmMemoryEdge.find_one({
+                "scope_key": scope_key,
+                "source_entity_id": new_source,
+                "target_entity_id": new_target,
+                "fact": edge.fact,
+                "relation_type": edge.relation_type,
+                "invalid_at": None,
+                "edge_id": {"$ne": int(edge.edge_id)},
+            })
+            if duplicate is not None:
+                duplicate.mention_count = int(duplicate.mention_count or 1) + int(edge.mention_count or 1)
+                duplicate.weight = max(float(duplicate.weight or 1.0), float(edge.weight or 1.0))
+                merged_ids = [str(x).strip() for x in (duplicate.episode_ids or []) if str(x).strip()]
+                for item in edge.episode_ids or []:
+                    text = str(item).strip()
+                    if text and text not in merged_ids:
+                        merged_ids.append(text)
+                duplicate.episode_ids = merged_ids[:32]
+                duplicate.updated_at = now
+                await duplicate.save()
+                if edge.invalid_at is None:
+                    edge.invalid_at = now
+                    edge.updated_at = now
+                    await edge.save()
+                continue
+            edge.source_entity_id = new_source
+            edge.target_entity_id = new_target
+            edge.updated_at = now
+            await edge.save()
+    categories = await LlmMemoryCategory.find({"scope_key": scope_key}).to_list()
+    for category in categories:
+        members = [str(x).strip() for x in (category.member_entity_ids or []) if str(x).strip()]
+        remapped: list[str] = []
+        for member in members:
+            value = str(target_id) if member in source_id_texts else member
+            if value not in remapped:
+                remapped.append(value)
+        if remapped != members:
+            category.member_entity_ids = remapped[:128]
+            category.updated_at = now
+            await category.save()
+
+
+async def merge_entities_mongo(
+    *,
+    scope_key: str,
+    target_entity_id: int,
+    source_entity_ids: list[int],
+    bot_id: int | None = None,
+) -> dict[str, Any] | None:
+    target = await LlmMemoryEntity.find_one({"entity_id": int(target_entity_id)})
+    if target is None or str(target.scope_key) != scope_key:
+        return None
+    if bot_id is not None and int(target.bot_id) != int(bot_id):
+        return None
+    source_ids = [int(item) for item in source_entity_ids if int(item) > 0 and int(item) != int(target_entity_id)]
+    if not source_ids:
+        return _entity_dict(target)
+    now = int(time.time())
+    target_display, target_aliases = split_entity_tags(list(target.tags or []), name=str(target.name or ""))
+    merged_tags = list(target_display)
+    aliases_all = list(target_aliases)
+    names_all = [str(target.name or "")]
+    sources: list[LlmMemoryEntity] = []
+    for source_id in source_ids:
+        source = await LlmMemoryEntity.find_one({"entity_id": int(source_id), "scope_key": scope_key})
+        if source is None or (bot_id is not None and int(source.bot_id) != int(bot_id)):
+            continue
+        source_display, source_aliases = split_entity_tags(list(source.tags or []), name=str(source.name or ""))
+        merged_tags.extend(source_display)
+        aliases_all.extend(source_aliases)
+        names_all.extend([str(source.name or ""), *source_aliases])
+        if not str(target.summary or "").strip() and str(source.summary or "").strip():
+            target.summary = str(source.summary or "")
+        if target.user_id is None and source.user_id is not None:
+            target.user_id = int(source.user_id)
+        sources.append(source)
+    if not sources:
+        return _entity_dict(target)
+    await _merge_entity_relations_mongo(
+        scope_key=scope_key,
+        target_id=int(target.entity_id),
+        source_ids=[int(item.entity_id) for item in sources],
+        now=now,
+    )
+    target.tags = build_entity_tags(
+        existing_tags=list(target.tags or []),
+        tags=merged_tags,
+        aliases=aliases_all,
+        names=names_all,
+        name=str(target.name or ""),
+    )
+    target.deleted_at = None
+    target.updated_at = now
+    await target.save()
+    for source in sources:
+        source.deleted_at = now
+        source.updated_at = now
+        await source.save()
+    return _entity_dict(target)
+
+
 async def upsert_entity_mongo(
     *,
     scope_key: str,
@@ -124,6 +264,7 @@ async def upsert_entity_mongo(
     name: str,
     summary: str = "",
     tags: list[str] | None = None,
+    aliases: list[str] | None = None,
     kind: str = "concept",
     user_id: int | None = None,
     source: str = "manual",
@@ -132,10 +273,56 @@ async def upsert_entity_mongo(
     safe_summary = sanitize_prompt_literal(summary, max_len=500) or ""
     safe_kind = sanitize_prompt_literal(kind, max_len=32) or "concept"
     safe_source = sanitize_prompt_literal(source, max_len=16) or "manual"
-    cleaned_tags = [sanitize_prompt_literal(t, max_len=32) for t in (tags or [])]
-    cleaned_tags = [t for t in cleaned_tags if t][:16]
-    existing = await LlmMemoryEntity.find_one({"scope_key": scope_key, "name": name})
+    clean_aliases = [
+        alias
+        for raw in (aliases or [])
+        if (alias := sanitize_prompt_literal(str(raw or ""), max_len=64))
+        and normalize_entity_key(alias) != normalize_entity_key(name)
+    ]
+    lookup_names = [name, *clean_aliases]
+    lookup_keys = {key for key in (normalize_entity_key(item) for item in lookup_names) if key}
+    alias_tags = [tag for tag in (alias_tag_for(item) for item in lookup_names) if tag]
+    conditions: list[dict[str, Any]] = [
+        {"name": {"$in": lookup_names}},
+        {"tags": {"$in": alias_tags}},
+    ]
+    if lookup_keys:
+        conditions.append({"name": {"$in": sorted(lookup_keys)}})
+    if user_id:
+        conditions.append({"kind": "person", "user_id": int(user_id)})
+    docs = (
+        await LlmMemoryEntity
+        .find({
+            "scope_key": scope_key,
+            "deleted_at": None,
+            "$or": conditions,
+        })
+        .sort([("updated_at", SortDirection.DESCENDING), ("entity_id", SortDirection.DESCENDING)])
+        .limit(20)
+        .to_list()
+    )
+    if not docs:
+        docs = (
+            await LlmMemoryEntity
+            .find({
+                "scope_key": scope_key,
+                "name": {"$in": lookup_names},
+            })
+            .sort([("updated_at", SortDirection.DESCENDING), ("entity_id", SortDirection.DESCENDING)])
+            .limit(1)
+            .to_list()
+        )
+    existing = next((doc for doc in docs if str(doc.name or "") == name), None)
+    if existing is None and docs:
+        existing = docs[0]
     if existing is None:
+        stored_tags = build_entity_tags(
+            existing_tags=None,
+            tags=tags,
+            aliases=clean_aliases,
+            names=lookup_names,
+            name=name,
+        )
         doc = LlmMemoryEntity(
             entity_id=await next_entity_id(),
             scope_key=scope_key,
@@ -143,7 +330,7 @@ async def upsert_entity_mongo(
             group_id=group_id,
             name=name,
             summary=safe_summary,
-            tags=cleaned_tags,
+            tags=stored_tags,
             kind=safe_kind,
             user_id=int(user_id) if user_id else None,
             source=safe_source,
@@ -153,10 +340,46 @@ async def upsert_entity_mongo(
         )
         await doc.insert()
         return _entity_dict(doc)
+    sources = [doc for doc in docs if int(doc.entity_id) != int(existing.entity_id)]
+    existing_display, existing_aliases = split_entity_tags(list(existing.tags or []), name=str(existing.name or ""))
+    aliases_all = [*clean_aliases, *existing_aliases]
+    names_all = [*lookup_names, str(existing.name or "")]
+    merged_tags = list(existing_display)
+    if sources:
+        for source_doc in sources:
+            source_display, source_aliases = split_entity_tags(
+                list(source_doc.tags or []), name=str(source_doc.name or "")
+            )
+            merged_tags.extend(source_display)
+            aliases_all.extend(source_aliases)
+            names_all.extend([str(source_doc.name or ""), *source_aliases])
+            if not safe_summary and not str(existing.summary or "").strip():
+                existing.summary = str(source_doc.summary or "")
+            if existing.user_id is None and source_doc.user_id is not None:
+                existing.user_id = int(source_doc.user_id)
+        await _merge_entity_relations_mongo(
+            scope_key=scope_key,
+            target_id=int(existing.entity_id),
+            source_ids=[int(item.entity_id) for item in sources],
+            now=now,
+        )
+        for source_doc in sources:
+            source_doc.deleted_at = now
+            source_doc.updated_at = now
+            await source_doc.save()
+    final_tags = tags if tags is not None else merged_tags
+    if sources and tags is not None:
+        final_tags = [*tags, *[tag for tag in merged_tags if tag not in tags]]
     existing.summary = safe_summary or str(existing.summary or "")
-    if tags is not None:
-        existing.tags = cleaned_tags
-    existing.kind = safe_kind
+    existing.tags = build_entity_tags(
+        existing_tags=list(existing.tags or []),
+        tags=final_tags,
+        aliases=aliases_all,
+        names=names_all,
+        name=str(existing.name or ""),
+    )
+    if safe_kind != "concept" or str(existing.kind or "concept") == "concept":
+        existing.kind = safe_kind
     if user_id is not None:
         existing.user_id = int(user_id)
     existing.source = safe_source
@@ -197,7 +420,8 @@ async def list_entities_mongo(
     out: list[dict[str, Any]] = []
     for doc in docs:
         item = _entity_dict(doc)
-        if needle and needle not in item["name"].casefold() and needle not in item["summary"].casefold():
+        searchable = " ".join([item["name"], item["summary"], *item.get("aliases", [])]).casefold()
+        if needle and needle not in searchable:
             continue
         out.append(item)
         if len(out) >= max_limit:
@@ -381,6 +605,21 @@ async def list_edges_mongo(
         .to_list()
     )
     return [_edge_dict(doc) for doc in docs]
+
+
+async def episode_ids_linked_to_edges_mongo(*, scope_key: str, episode_ids: list[str]) -> set[str]:
+    wanted = {str(item).strip() for item in episode_ids if str(item).strip()}
+    if not wanted:
+        return set()
+    docs = await LlmMemoryEdge.find({
+        "scope_key": scope_key,
+        "invalid_at": None,
+        "episode_ids": {"$in": sorted(wanted)},
+    }).to_list()
+    linked: set[str] = set()
+    for doc in docs:
+        linked.update(str(item).strip() for item in (doc.episode_ids or []) if str(item).strip() in wanted)
+    return linked
 
 
 async def soft_delete_edge_mongo(edge_id: int, *, bot_id: int | None = None) -> bool:

@@ -144,6 +144,7 @@ def register_memory_graph_router(
                 name=name,
                 summary=str(body.get("summary") or ""),
                 tags=body.get("tags") if isinstance(body.get("tags"), list) else None,
+                aliases=body.get("aliases") if isinstance(body.get("aliases"), list) else None,
                 kind=str(body.get("kind") or "concept"),
                 user_id=int(body["user_id"]) if body.get("user_id") is not None else None,
                 source=str(body.get("source") or "manual"),
@@ -508,6 +509,8 @@ def register_memory_graph_router(
                     bot_id=bot_id,
                     group_id=gid,
                     limit=int(body.get("limit") or 20),
+                    offset=int(body.get("offset") or 0),
+                    skip_linked=bool(body.get("skip_linked", True)),
                 )
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e)) from e

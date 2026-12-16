@@ -155,3 +155,60 @@ def test_graph_extract_budget_persists_across_process_restart(monkeypatch: pytes
     # 模拟重启：清掉进程内状态（现在无进程内计数，直接读文件）
     extract.clear_extract_state_for_tests()
     assert extract._reserve_graph_extract_budget() is False
+
+
+def test_on_write_group_allowlist_controls_gray_rollout() -> None:
+    gray = LlmConfig(
+        llm_memory_graph_extract_enabled=True,
+        llm_memory_graph_extract_on_write=True,
+        llm_memory_graph_extract_on_write_group_ids=[733291779],
+    )
+    assert extract._extract_group_enabled(gray, 733291779) is True
+    assert extract._extract_group_enabled(gray, 626266902) is False
+    assert extract._extract_group_enabled(gray, None) is False
+
+    all_groups = LlmConfig(
+        llm_memory_graph_extract_enabled=True,
+        llm_memory_graph_extract_on_write=True,
+        llm_memory_graph_extract_on_write_group_ids=[],
+    )
+    assert extract._extract_group_enabled(all_groups, 626266902) is True
+
+    disabled = LlmConfig(
+        llm_memory_graph_extract_enabled=True,
+        llm_memory_graph_extract_on_write=False,
+        llm_memory_graph_extract_on_write_group_ids=[],
+    )
+    assert extract._extract_group_enabled(disabled, 733291779) is False
+
+
+@pytest.mark.asyncio
+async def test_schedule_extract_runs_in_background(monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+
+    extract.clear_extract_state_for_tests()
+    started = asyncio.Event()
+    release = asyncio.Event()
+    calls: list[dict[str, object]] = []
+
+    async def fake_maybe(**kwargs):
+        calls.append(kwargs)
+        started.set()
+        await release.wait()
+
+    cfg = LlmConfig(
+        llm_memory_graph_extract_enabled=True,
+        llm_memory_graph_extract_on_write=True,
+        llm_memory_graph_extract_on_write_group_ids=[2],
+    )
+    monkeypatch.setattr(extract, "maybe_extract_after_episode_write", fake_maybe)
+    monkeypatch.setattr(extract, "_graph_extract_budget_ok", lambda: True)
+
+    assert extract.schedule_extract_after_episode_write(bot_id=1, group_id=2, text="小明喜欢猫", cfg=cfg) is True
+    assert extract.schedule_extract_after_episode_write(bot_id=1, group_id=3, text="其他群", cfg=cfg) is False
+    assert calls == []
+    await started.wait()
+    assert calls[0]["text"] == "小明喜欢猫"
+    release.set()
+    await asyncio.sleep(0)
+    extract.clear_extract_state_for_tests()

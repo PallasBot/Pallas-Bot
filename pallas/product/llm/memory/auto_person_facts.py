@@ -173,6 +173,7 @@ async def maybe_auto_save_person_facts(
             return 0
         existing = await asyncio.to_thread(_existing_contents, bot_id=bid, group_id=gid, user_id=uid)
         saved = 0
+        saved_contents: list[str] = []
         for content in facts:
             if content.casefold() in existing:
                 continue
@@ -191,11 +192,25 @@ async def maybe_auto_save_person_facts(
                     _mark_written(bid, gid, uid)
                     continue
                 saved += 1
+                saved_contents.append(content)
                 existing.add(content.casefold())
             except Exception as exc:
                 logger.warning("Auto person fact save failed for bot [{}] and group [{}]: [{}]", bid, gid, exc)
         if saved:
             _mark_written(bid, gid, uid)
+            try:
+                from pallas.product.llm.memory.graph.extract import schedule_extract_after_episode_write
+
+                schedule_extract_after_episode_write(
+                    bot_id=bid,
+                    group_id=gid,
+                    text="\n".join(saved_contents),
+                    cfg=c,
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "Auto person fact graph extract hook failed for bot [{}] and group [{}]: [{}]", bid, gid, exc
+                )
             logger.info("Auto person facts saved {} fact(s) for user [{}] in group [{}]", saved, uid, gid)
         return saved
     finally:

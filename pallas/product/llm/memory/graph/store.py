@@ -6,7 +6,7 @@ import json
 import time
 from typing import Any
 
-from sqlalchemy import select, update
+from sqlalchemy import and_, func, or_, select, update
 
 from pallas.core.foundation.db.repository_pg import (
     LlmMemoryCategoryRow,
@@ -15,6 +15,13 @@ from pallas.core.foundation.db.repository_pg import (
     LlmMemoryHierStatusRow,
 )
 from pallas.core.foundation.db.runtime import require_supported_db_backend
+from pallas.product.llm.memory.graph.entity_alias import (
+    alias_tag_for,
+    build_entity_tags,
+    normalize_entity_key,
+    parse_entity_tags_json,
+    split_entity_tags,
+)
 from pallas.product.llm.memory.graph.scope import make_scope_key, resolve_scope
 from pallas.product.llm.session_backend import llm_product_storage_ready
 from pallas.product.llm.sql_session import get_llm_sql_session as get_session
@@ -78,15 +85,18 @@ def _merge_episode_ids(existing: list[str], incoming: list[str] | None) -> list[
 
 
 def _entity_dict_from_row(row: LlmMemoryEntityRow) -> dict[str, Any]:
+    name = str(row.name or "")
+    tags, aliases = split_entity_tags(parse_entity_tags_json(row.tags_json), name=name)
     return {
         "id": str(int(row.id)),
         "entity_id": int(row.id),
         "scope_key": str(row.scope_key),
         "bot_id": int(row.bot_id),
         "group_id": int(row.group_id),
-        "name": str(row.name or ""),
+        "name": name,
         "summary": str(row.summary or ""),
-        "tags": _tags_from_json(row.tags_json),
+        "tags": tags,
+        "aliases": aliases,
         "kind": str(row.kind or "concept"),
         "user_id": int(row.user_id) if row.user_id is not None else None,
         "is_speaker": str(row.kind or "") == "person",
@@ -169,6 +179,104 @@ def _edge_dict_from_row(row: LlmMemoryEdgeRow) -> dict[str, Any]:
     }
 
 
+async def _merge_entity_relations_sql(
+    session,
+    *,
+    scope_key: str,
+    target_id: int,
+    source_ids: list[int],
+    now: int,
+) -> None:
+    source_id_texts = {str(int(item)) for item in source_ids}
+    for source_id in source_ids:
+        edges = (
+            (
+                await session.execute(
+                    select(LlmMemoryEdgeRow).where(
+                        or_(
+                            LlmMemoryEdgeRow.source_entity_id == int(source_id),
+                            LlmMemoryEdgeRow.target_entity_id == int(source_id),
+                        )
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        for edge in edges:
+            new_source = int(target_id) if int(edge.source_entity_id) == int(source_id) else int(edge.source_entity_id)
+            new_target = int(target_id) if int(edge.target_entity_id) == int(source_id) else int(edge.target_entity_id)
+            if new_source == new_target:
+                if edge.invalid_at is None:
+                    edge.invalid_at = now
+                    edge.updated_at = now
+                continue
+            if edge.invalid_at is not None:
+                edge.source_entity_id = new_source
+                edge.target_entity_id = new_target
+                continue
+            duplicate = (
+                (
+                    await session.execute(
+                        select(LlmMemoryEdgeRow).where(
+                            LlmMemoryEdgeRow.scope_key == scope_key,
+                            LlmMemoryEdgeRow.source_entity_id == new_source,
+                            LlmMemoryEdgeRow.target_entity_id == new_target,
+                            LlmMemoryEdgeRow.fact == edge.fact,
+                            LlmMemoryEdgeRow.relation_type == edge.relation_type,
+                            LlmMemoryEdgeRow.invalid_at.is_(None),
+                            LlmMemoryEdgeRow.id != edge.id,
+                        )
+                    )
+                )
+                .scalars()
+                .first()
+            )
+            if duplicate is not None:
+                duplicate.mention_count = int(duplicate.mention_count or 1) + int(edge.mention_count or 1)
+                duplicate.weight = max(float(duplicate.weight or 1.0), float(edge.weight or 1.0))
+                duplicate.episode_ids_json = _episode_ids_to_json(
+                    _merge_episode_ids(
+                        _episode_ids_from_json(duplicate.episode_ids_json),
+                        _episode_ids_from_json(edge.episode_ids_json),
+                    )
+                )
+                duplicate.updated_at = now
+                if edge.invalid_at is None:
+                    edge.invalid_at = now
+                    edge.updated_at = now
+                continue
+            edge.source_entity_id = new_source
+            edge.target_entity_id = new_target
+            edge.updated_at = now
+    categories = (
+        (await session.execute(select(LlmMemoryCategoryRow).where(LlmMemoryCategoryRow.scope_key == scope_key)))
+        .scalars()
+        .all()
+    )
+    for category in categories:
+        members = _member_ids_from_json(category.member_entity_ids_json)
+        remapped: list[str] = []
+        for member in members:
+            value = str(target_id) if str(member) in source_id_texts else member
+            if value not in remapped:
+                remapped.append(value)
+        if remapped != members:
+            category.member_entity_ids_json = _member_ids_to_json(remapped)
+            category.updated_at = now
+
+
+def _matching_entity_rows(
+    rows: list[LlmMemoryEntityRow],
+    *,
+    safe_name: str,
+) -> tuple[LlmMemoryEntityRow | None, list[LlmMemoryEntityRow]]:
+    if not rows:
+        return None, []
+    primary = next((row for row in rows if str(row.name or "") == safe_name), rows[0])
+    return primary, [row for row in rows if int(row.id) != int(primary.id)]
+
+
 async def upsert_entity(
     *,
     bot_id: int,
@@ -177,6 +285,7 @@ async def upsert_entity(
     name: str,
     summary: str = "",
     tags: list[str] | None = None,
+    aliases: list[str] | None = None,
     kind: str = "concept",
     user_id: int | None = None,
     source: str = "manual",
@@ -187,6 +296,11 @@ async def upsert_entity(
     safe_name = sanitize_prompt_literal(name, max_len=64)
     if not safe_name:
         return None
+    clean_aliases: list[str] = []
+    for raw_alias in aliases or []:
+        alias = sanitize_prompt_literal(str(raw_alias or ""), max_len=64)
+        if alias and alias not in clean_aliases and normalize_entity_key(alias) != normalize_entity_key(safe_name):
+            clean_aliases.append(alias)
     if _use_mongodb_backend():
         from pallas.product.llm.memory.graph.store_mongo import upsert_entity_mongo
 
@@ -197,6 +311,7 @@ async def upsert_entity(
             name=safe_name,
             summary=summary,
             tags=tags,
+            aliases=clean_aliases,
             kind=kind,
             user_id=user_id,
             source=source,
@@ -207,24 +322,62 @@ async def upsert_entity(
     safe_summary = sanitize_prompt_literal(summary, max_len=500) or ""
     safe_kind = sanitize_prompt_literal(kind, max_len=32) or "concept"
     safe_source = sanitize_prompt_literal(source, max_len=16) or "manual"
-    tags_json = _tags_to_json(tags)
+    lookup_names = [safe_name, *clean_aliases]
+    lookup_keys = [key for key in (normalize_entity_key(item) for item in lookup_names) if key]
+    alias_tags = [tag for tag in (alias_tag_for(item) for item in lookup_names) if tag]
+    conditions = [LlmMemoryEntityRow.name.in_(lookup_names)]
+    if lookup_keys:
+        conditions.append(func.lower(LlmMemoryEntityRow.name).in_(lookup_keys))
+    conditions.extend(LlmMemoryEntityRow.tags_json.like(f'%"{tag}"%') for tag in alias_tags)
+    if user_id:
+        conditions.append(and_(LlmMemoryEntityRow.kind == "person", LlmMemoryEntityRow.user_id == int(user_id)))
     async with get_session() as session:
-        existing = (
-            await session.execute(
-                select(LlmMemoryEntityRow).where(
-                    LlmMemoryEntityRow.scope_key == sk,
-                    LlmMemoryEntityRow.name == safe_name,
+        rows = list(
+            (
+                await session.execute(
+                    select(LlmMemoryEntityRow)
+                    .where(
+                        LlmMemoryEntityRow.scope_key == sk,
+                        LlmMemoryEntityRow.deleted_at.is_(None),
+                        or_(*conditions),
+                    )
+                    .order_by(LlmMemoryEntityRow.updated_at.desc(), LlmMemoryEntityRow.id.desc())
+                    .limit(20)
                 )
             )
-        ).scalar_one_or_none()
+            .scalars()
+            .all()
+        )
+        if not rows:
+            deleted_row = (
+                await session.execute(
+                    select(LlmMemoryEntityRow)
+                    .where(
+                        LlmMemoryEntityRow.scope_key == sk,
+                        LlmMemoryEntityRow.name.in_(lookup_names),
+                    )
+                    .order_by(LlmMemoryEntityRow.updated_at.desc(), LlmMemoryEntityRow.id.desc())
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+            if deleted_row is not None:
+                rows = [deleted_row]
+        existing, sources = _matching_entity_rows(rows, safe_name=safe_name)
         if existing is None:
+            stored_tags = build_entity_tags(
+                existing_tags=None,
+                tags=tags,
+                aliases=clean_aliases,
+                names=lookup_names,
+                name=safe_name,
+            )
             row = LlmMemoryEntityRow(
                 scope_key=sk,
                 bot_id=bid,
                 group_id=gid,
                 name=safe_name,
                 summary=safe_summary,
-                tags_json=tags_json,
+                tags_json=json.dumps(stored_tags, ensure_ascii=False),
                 kind=safe_kind,
                 user_id=int(user_id) if user_id else None,
                 source=safe_source,
@@ -236,9 +389,50 @@ async def upsert_entity(
             await session.flush()
             await session.commit()
             return _entity_dict_from_row(row)
+        existing_display, existing_aliases = split_entity_tags(
+            parse_entity_tags_json(existing.tags_json), name=str(existing.name or "")
+        )
+        aliases_all = [*clean_aliases, *existing_aliases]
+        names_all = [*lookup_names, str(existing.name or "")]
+        merged_tags = list(existing_display)
+        if sources:
+            for source_row in sources:
+                source_display, source_aliases = split_entity_tags(
+                    parse_entity_tags_json(source_row.tags_json), name=str(source_row.name or "")
+                )
+                merged_tags.extend(source_display)
+                aliases_all.extend(source_aliases)
+                names_all.extend([str(source_row.name or ""), *source_aliases])
+                if not safe_summary and not str(existing.summary or "").strip():
+                    existing.summary = str(source_row.summary or "")
+                if existing.user_id is None and source_row.user_id is not None:
+                    existing.user_id = int(source_row.user_id)
+            await _merge_entity_relations_sql(
+                session,
+                scope_key=sk,
+                target_id=int(existing.id),
+                source_ids=[int(source_row.id) for source_row in sources],
+                now=now,
+            )
+            for source_row in sources:
+                source_row.deleted_at = now
+                source_row.updated_at = now
+        final_tags = tags if tags is not None else merged_tags
+        if sources and tags is not None:
+            final_tags = [*tags, *[tag for tag in merged_tags if tag not in tags]]
         existing.summary = safe_summary or str(existing.summary or "")
-        existing.tags_json = tags_json if tags is not None else existing.tags_json
-        existing.kind = safe_kind
+        existing.tags_json = json.dumps(
+            build_entity_tags(
+                existing_tags=parse_entity_tags_json(existing.tags_json),
+                tags=final_tags,
+                aliases=aliases_all,
+                names=names_all,
+                name=str(existing.name or ""),
+            ),
+            ensure_ascii=False,
+        )
+        if safe_kind != "concept" or str(existing.kind or "concept") == "concept":
+            existing.kind = safe_kind
         if user_id is not None:
             existing.user_id = int(user_id)
         existing.source = safe_source
@@ -247,6 +441,99 @@ async def upsert_entity(
         await session.flush()
         await session.commit()
         return _entity_dict_from_row(existing)
+
+
+async def merge_entities(
+    *,
+    bot_id: int,
+    group_id: int | None = None,
+    scope_key: str | None = None,
+    target_entity_id: int,
+    source_entity_ids: list[int],
+) -> dict[str, Any] | None:
+    """把同一 scope 的重复实体合并到目标实体，迁移边与分类成员并保留软删来源。"""
+    if not is_memory_graph_store_available() or int(target_entity_id) <= 0:
+        return None
+    sk, bid, _gid = resolve_scope(bot_id=bot_id, group_id=group_id, scope_key=scope_key)
+    source_ids = sorted({
+        int(item) for item in source_entity_ids if int(item) > 0 and int(item) != int(target_entity_id)
+    })
+    if _use_mongodb_backend():
+        from pallas.product.llm.memory.graph.store_mongo import merge_entities_mongo
+
+        return await merge_entities_mongo(
+            scope_key=sk,
+            target_entity_id=int(target_entity_id),
+            source_entity_ids=source_ids,
+            bot_id=bid,
+        )
+    if not _use_sqlalchemy_backend():
+        return None
+    async with get_session() as session:
+        target = await session.get(LlmMemoryEntityRow, int(target_entity_id))
+        if target is None or str(target.scope_key) != sk or int(target.bot_id) != bid:
+            return None
+        if not source_ids:
+            return _entity_dict_from_row(target)
+        source_rows = (
+            (
+                await session.execute(
+                    select(LlmMemoryEntityRow).where(
+                        LlmMemoryEntityRow.id.in_(source_ids),
+                        LlmMemoryEntityRow.scope_key == sk,
+                        LlmMemoryEntityRow.bot_id == bid,
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        sources = [row for row in source_rows if int(row.id) != int(target.id)]
+        if not sources:
+            return _entity_dict_from_row(target)
+        now = int(time.time())
+        target_display, target_aliases = split_entity_tags(
+            parse_entity_tags_json(target.tags_json), name=str(target.name or "")
+        )
+        merged_tags = list(target_display)
+        aliases_all = list(target_aliases)
+        names_all = [str(target.name or "")]
+        for source_row in sources:
+            source_display, source_aliases = split_entity_tags(
+                parse_entity_tags_json(source_row.tags_json), name=str(source_row.name or "")
+            )
+            merged_tags.extend(source_display)
+            aliases_all.extend(source_aliases)
+            names_all.extend([str(source_row.name or ""), *source_aliases])
+            if not str(target.summary or "").strip() and str(source_row.summary or "").strip():
+                target.summary = str(source_row.summary or "")
+            if target.user_id is None and source_row.user_id is not None:
+                target.user_id = int(source_row.user_id)
+        await _merge_entity_relations_sql(
+            session,
+            scope_key=sk,
+            target_id=int(target.id),
+            source_ids=[int(source_row.id) for source_row in sources],
+            now=now,
+        )
+        target.tags_json = json.dumps(
+            build_entity_tags(
+                existing_tags=parse_entity_tags_json(target.tags_json),
+                tags=merged_tags,
+                aliases=aliases_all,
+                names=names_all,
+                name=str(target.name or ""),
+            ),
+            ensure_ascii=False,
+        )
+        target.deleted_at = None
+        target.updated_at = now
+        for source_row in sources:
+            source_row.deleted_at = now
+            source_row.updated_at = now
+        await session.flush()
+        await session.commit()
+        return _entity_dict_from_row(target)
 
 
 async def list_entities(
@@ -302,7 +589,8 @@ async def list_entities(
     out: list[dict[str, Any]] = []
     for row in rows:
         item = _entity_dict_from_row(row)
-        if needle and needle not in item["name"].casefold() and needle not in item["summary"].casefold():
+        searchable = " ".join([item["name"], item["summary"], *item.get("aliases", [])]).casefold()
+        if needle and needle not in searchable:
             continue
         out.append(item)
         if len(out) >= max_limit:
@@ -586,6 +874,43 @@ async def list_edges(
             .all()
         )
     return [_edge_dict_from_row(row) for row in rows]
+
+
+async def episode_ids_linked_to_edges(
+    *,
+    bot_id: int,
+    group_id: int | None,
+    episode_ids: list[str],
+) -> set[str]:
+    """返回给定 episode 列表中已关联有效图谱边的 episode id 集合。"""
+    wanted = {str(item).strip() for item in episode_ids if str(item).strip()}
+    if not wanted or not is_memory_graph_store_available():
+        return set()
+    sk, _bid, _gid = resolve_scope(bot_id=bot_id, group_id=group_id)
+    if _use_mongodb_backend():
+        from pallas.product.llm.memory.graph.store_mongo import episode_ids_linked_to_edges_mongo
+
+        return await episode_ids_linked_to_edges_mongo(scope_key=sk, episode_ids=sorted(wanted))
+    if not _use_sqlalchemy_backend():
+        return set()
+    async with get_session(read_only=True) as session:
+        rows = (
+            (
+                await session.execute(
+                    select(LlmMemoryEdgeRow.episode_ids_json).where(
+                        LlmMemoryEdgeRow.scope_key == sk,
+                        LlmMemoryEdgeRow.invalid_at.is_(None),
+                        or_(*[LlmMemoryEdgeRow.episode_ids_json.like(f'%"{item}"%') for item in sorted(wanted)]),
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+    linked: set[str] = set()
+    for raw in rows:
+        linked.update(item for item in _episode_ids_from_json(raw) if item in wanted)
+    return linked
 
 
 async def soft_delete_edge(edge_id: int, *, bot_id: int | None = None) -> bool:

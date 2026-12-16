@@ -400,6 +400,7 @@ def _llm_section() -> WebuiEnvSection:
             "llm_memory_auto_person_facts_daily_budget": "LLM_MEMORY_AUTO_PERSON_FACTS_DAILY_BUDGET",
             "llm_memory_graph_extract_enabled": "LLM_MEMORY_GRAPH_EXTRACT_ENABLED",
             "llm_memory_graph_extract_on_write": "LLM_MEMORY_GRAPH_EXTRACT_ON_WRITE",
+            "llm_memory_graph_extract_on_write_group_ids": "LLM_MEMORY_GRAPH_EXTRACT_ON_WRITE_GROUP_IDS",
             "llm_memory_graph_extract_daily_budget": "LLM_MEMORY_GRAPH_EXTRACT_DAILY_BUDGET",
             "llm_memory_graph_retrieve_enabled": "LLM_MEMORY_GRAPH_RETRIEVE_ENABLED",
             "llm_memory_hiergraph_max_layers": "LLM_MEMORY_HIERGRAPH_MAX_LAYERS",

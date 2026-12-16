@@ -489,16 +489,17 @@ async def test_auto_episode_extract_hook_receives_saved_entry_id(monkeypatch: py
     async def fake_find(*_args, **_kwargs):
         return 42
 
-    async def fake_extract(**kwargs):
+    def fake_schedule(**kwargs):
         captured.update(kwargs)
+        return True
 
     monkeypatch.setattr(auto_episode, "is_llm_memory_store_available", lambda: True)
     monkeypatch.setattr(auto_episode, "can_read_persistent_memory", lambda _cfg=None: True)
     monkeypatch.setattr(auto_episode, "save_memory_entry", fake_save)
     monkeypatch.setattr("pallas.product.llm.memory.store.find_memory_entry_id", fake_find)
     monkeypatch.setattr(
-        "pallas.product.llm.memory.graph.extract.maybe_extract_after_episode_write",
-        fake_extract,
+        "pallas.product.llm.memory.graph.extract.schedule_extract_after_episode_write",
+        fake_schedule,
     )
     cfg = LlmConfig(
         llm_memory_auto_episode_enabled=True,

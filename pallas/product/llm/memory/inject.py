@@ -432,7 +432,7 @@ async def enrich_system_with_memory_context(
             hits.append(hit)
             if len(hits) >= top_k:
                 break
-    if getattr(c, "llm_memory_graph_retrieve_enabled", True) and len(hits) < top_k:
+    if getattr(c, "llm_memory_graph_retrieve_enabled", True):
         try:
             from pallas.product.llm.memory.graph.service import retrieve_memory_graph_hits
 
@@ -440,7 +440,8 @@ async def enrich_system_with_memory_context(
                 bot_id=bot_id,
                 group_id=group_id,
                 query_text=query_text,
-                limit=top_k - len(hits),
+                limit=top_k,
+                cfg=c,
             )
         except Exception as exc:  # noqa: BLE001
             log_rate_limited(
@@ -451,13 +452,25 @@ async def enrich_system_with_memory_context(
                 exc,
             )
             graph_hits = []
+        added_graph = False
         for hit in graph_hits:
+            if int(hit.get("score") or 0) < min_score:
+                continue
             content = str(hit.get("content") or "").strip()
             if not content or any(str(item.get("content") or "").strip() == content for item in hits):
                 continue
             hits.append(hit)
-            if len(hits) >= top_k:
-                break
+            added_graph = True
+        if added_graph:
+            hits.sort(
+                key=lambda item: (
+                    int(item.get("score") or 0),
+                    float(item.get("importance") or 0.0),
+                    int(item.get("updated_at") or item.get("created_at") or 0),
+                ),
+                reverse=True,
+            )
+            hits = hits[:top_k]
     hits = rank_memory_hits_by_feedback(hits, bot_id=bot_id, group_id=group_id)
     selected_hits: list[dict[str, Any]] = []
     selected_content: set[str] = set()

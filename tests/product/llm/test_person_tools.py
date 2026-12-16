@@ -99,6 +99,16 @@ async def test_correct_tool_updates_person_fact_by_id(monkeypatch, tmp_path) -> 
     from pallas.product.llm.memory import person_facts
     from pallas.product.llm.tools.person import handle_person_profile_correct
 
+    invalidated: list[dict[str, object]] = []
+
+    async def fake_invalidate(**kwargs):
+        invalidated.append(kwargs)
+        return 1
+
+    monkeypatch.setattr(
+        "pallas.product.llm.memory.graph.service.invalidate_edges_for_fact",
+        fake_invalidate,
+    )
     monkeypatch.setattr(person_facts, "_store_path", lambda: tmp_path / "person_facts.json")
     saved = person_facts.save_person_fact(
         bot_id=BOT_ID,
@@ -114,6 +124,7 @@ async def test_correct_tool_updates_person_fact_by_id(monkeypatch, tmp_path) -> 
     assert corrected["result"]["content"] == "likes dogs"
     assert corrected["result"]["version"] == 2
     assert corrected["result"]["fact_id"] == saved.fact_id
+    assert invalidated[0]["content"] == "likes cats"
 
     forgotten = await handle_person_profile_correct(
         {"fact_id": saved.fact_id, "status": "forgotten", "user_id": USER_ID},
@@ -121,6 +132,7 @@ async def test_correct_tool_updates_person_fact_by_id(monkeypatch, tmp_path) -> 
     )
     assert forgotten["ok"] is True
     assert forgotten["result"]["status"] == "forgotten"
+    assert invalidated[1]["content"] == "likes dogs"
 
 
 @pytest.mark.asyncio

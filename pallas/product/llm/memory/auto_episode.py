@@ -72,7 +72,7 @@ async def _save_auto_episode(*, bot_id: int, group_id: int, content: str, source
     scope = "summary" if source == "auto_episode_summary" else "episode"
     _mark_written(bot_id, group_id, scope=scope)
     try:
-        from pallas.product.llm.memory.graph.extract import maybe_extract_after_episode_write
+        from pallas.product.llm.memory.graph.extract import schedule_extract_after_episode_write
 
         episode_id: str | None = None
         if cfg.llm_memory_graph_extract_enabled and cfg.llm_memory_graph_extract_on_write:
@@ -85,11 +85,12 @@ async def _save_auto_episode(*, bot_id: int, group_id: int, content: str, source
                 episode_id = str(entry_id) if entry_id is not None else None
             except Exception:  # noqa: BLE001
                 episode_id = None
-        await maybe_extract_after_episode_write(
+        schedule_extract_after_episode_write(
             bot_id=bot_id,
             group_id=group_id,
             text=content,
             episode_id=episode_id,
+            cfg=cfg,
         )
     except Exception as exc:  # noqa: BLE001
         logger.warning("Auto episode extract hook failed for bot [{}] and group [{}]: [{}]", bot_id, group_id, exc)

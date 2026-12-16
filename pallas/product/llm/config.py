@@ -321,6 +321,7 @@ class LlmConfig(BaseModel):
     llm_memory_auto_person_facts_daily_budget: int = Field(default=200, ge=0, le=100000)
     llm_memory_graph_extract_enabled: bool = Field(default=True)
     llm_memory_graph_extract_on_write: bool = Field(default=False)
+    llm_memory_graph_extract_on_write_group_ids: list[int] = Field(default_factory=list)
     llm_memory_graph_extract_daily_budget: int = Field(default=200, ge=0, le=100000)
     llm_memory_graph_retrieve_enabled: bool = Field(default=True)
     llm_memory_hiergraph_max_layers: int = Field(default=3, ge=1, le=6)
@@ -591,6 +592,9 @@ def get_llm_config() -> LlmConfig:
             llm_sticker_habit_backfill_days=_env_int("LLM_STICKER_HABIT_BACKFILL_DAYS", 7),
             llm_memory_graph_extract_enabled=_env_bool("LLM_MEMORY_GRAPH_EXTRACT_ENABLED", True),
             llm_memory_graph_extract_on_write=_env_bool("LLM_MEMORY_GRAPH_EXTRACT_ON_WRITE", False),
+            llm_memory_graph_extract_on_write_group_ids=_env_group_id_list(
+                "LLM_MEMORY_GRAPH_EXTRACT_ON_WRITE_GROUP_IDS"
+            ),
             llm_memory_graph_extract_daily_budget=_env_int("LLM_MEMORY_GRAPH_EXTRACT_DAILY_BUDGET", 200),
             llm_memory_graph_retrieve_enabled=_env_bool("LLM_MEMORY_GRAPH_RETRIEVE_ENABLED", True),
             llm_memory_hiergraph_max_layers=_env_int("LLM_MEMORY_HIERGRAPH_MAX_LAYERS", 3),

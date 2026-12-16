@@ -53,12 +53,12 @@ async def test_memory_search_merges_memory_graph_hits(monkeypatch: pytest.Monkey
     monkeypatch.setattr("pallas.product.llm.tools.memory.retrieve_memory_hits", fake_hits)
     monkeypatch.setattr(
         "pallas.product.llm.memory.graph.service.retrieve_memory_graph_hits",
-        AsyncMock(return_value=[{"content": "小明喜欢踢足球", "score": 8, "source": "memory_graph"}]),
+        AsyncMock(return_value=[{"content": "小明喜欢踢足球", "score": 40, "source": "memory_graph"}]),
     )
     ctx = ToolInvokeContext(bot_id=1, group_id=2, user_id=3)
     out = await handle_memory_search({"query": "开黑"}, context=ctx)
-    assert [hit["content"] for hit in out["hits"]] == ["周五开黑", "小明喜欢踢足球"]
-    assert out["hits"][1]["source"] == "memory_graph"
+    assert [hit["content"] for hit in out["hits"]] == ["小明喜欢踢足球", "周五开黑"]
+    assert out["hits"][0]["source"] == "memory_graph"
 
 
 @pytest.mark.asyncio

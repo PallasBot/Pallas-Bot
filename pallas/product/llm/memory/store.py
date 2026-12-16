@@ -553,16 +553,18 @@ async def list_memory_entries(
     *,
     query: str = "",
     limit: int = 50,
+    offset: int = 0,
 ) -> list[dict[str, Any]]:
     if not is_llm_memory_store_available():
         return []
     if _use_mongodb_backend():
         from pallas.product.llm.memory.store_mongo import list_memory_entries_mongo
 
-        return await list_memory_entries_mongo(bot_id, group_id, query=query, limit=limit)
+        return await list_memory_entries_mongo(bot_id, group_id, query=query, limit=limit, offset=offset)
     if not _use_sqlalchemy_backend():
         return []
     max_limit = max(1, min(int(limit), 200))
+    start = max(0, int(offset))
     async with get_session(read_only=True) as session:
         stmt = select(LlmMemoryEntryRow).where(LlmMemoryEntryRow.bot_id == int(bot_id))
         # group_id 未传：按 Bot 全量（与控制台「全部范围」一致）；传入则限定该群
@@ -571,7 +573,10 @@ async def list_memory_entries(
         rows = (
             (
                 await session.execute(
-                    stmt.order_by(LlmMemoryEntryRow.updated_at.desc(), LlmMemoryEntryRow.id.desc()).limit(max_limit * 4)
+                    stmt
+                    .order_by(LlmMemoryEntryRow.updated_at.desc(), LlmMemoryEntryRow.id.desc())
+                    .offset(start)
+                    .limit(max_limit * 4)
                 )
             )
             .scalars()

@@ -153,6 +153,7 @@ def register_agent_platform_router(
             PersonFactCorrectionConflictError,
             PersonFactsStoreError,
             correct_person_fact,
+            get_person_fact,
             preview_person_fact_correction,
         )
 
@@ -199,11 +200,13 @@ def register_agent_platform_router(
                 raise HTTPException(status_code=400, detail="invalid correction scope")
             expected_scope["scope"] = scope
 
+        fact_id = str(body.get("fact_id") or "")
+        old_fact = None if preview_only else await asyncio.to_thread(get_person_fact, fact_id)
         try:
             correction = preview_person_fact_correction if preview_only else correct_person_fact
             item = await asyncio.to_thread(
                 correction,
-                str(body.get("fact_id") or ""),
+                fact_id,
                 content.strip(),
                 expected_version=expected_version,
                 expected_bot_id=expected_scope.get("bot_id"),
@@ -221,6 +224,20 @@ def register_agent_platform_router(
             raise HTTPException(status_code=404, detail="fact not found")
         if preview_only:
             return JSONResponse({"ok": True, "data": item})
+        should_invalidate = old_fact is not None and (
+            old_fact.content != item.content or (item.status == "forgotten" and old_fact.status != "forgotten")
+        )
+        if should_invalidate and old_fact is not None:
+            try:
+                from pallas.product.llm.memory.graph.service import invalidate_edges_for_fact
+
+                await invalidate_edges_for_fact(
+                    bot_id=old_fact.bot_id,
+                    group_id=old_fact.group_id if old_fact.scope == "group" else None,
+                    content=old_fact.content,
+                )
+            except Exception:  # noqa: BLE001
+                pass
         return JSONResponse({"ok": True, "data": item.model_dump()})
 
     @router.get(f"{x}/llm/agent-platform/consent", include_in_schema=True)

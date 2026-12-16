@@ -1153,6 +1153,14 @@ class LlmWebuiConfig(BaseModel):
             "须开启图谱抽取总开关；频繁开启会明显增加模型请求",
         ),
     )
+    llm_memory_graph_extract_on_write_group_ids: list[int] = Field(
+        default_factory=list,
+        description=field_help(
+            "写入后自动抽取图谱的灰度群号列表（JSON 数组）",
+            "留空 [] = 开启「写入后自动抽取」时对所有群生效；填写群号如 [733291779] 则只在这些群后台抽取",
+            "用于按群灰度验证自动抽取；手动批量抽取不受本项限制",
+        ),
+    )
     llm_memory_graph_extract_daily_budget: int = Field(
         default=200,
         ge=0,
@@ -1435,6 +1443,7 @@ def get_llm_webui_config() -> LlmWebuiConfig:
         llm_memory_auto_person_facts_daily_budget=cfg.llm_memory_auto_person_facts_daily_budget,
         llm_memory_graph_extract_enabled=cfg.llm_memory_graph_extract_enabled,
         llm_memory_graph_extract_on_write=cfg.llm_memory_graph_extract_on_write,
+        llm_memory_graph_extract_on_write_group_ids=list(cfg.llm_memory_graph_extract_on_write_group_ids or []),
         llm_memory_graph_extract_daily_budget=cfg.llm_memory_graph_extract_daily_budget,
         llm_memory_graph_retrieve_enabled=cfg.llm_memory_graph_retrieve_enabled,
         llm_memory_hiergraph_max_layers=cfg.llm_memory_hiergraph_max_layers,

@@ -62,8 +62,9 @@ WebUI 可覆盖单工具的描述、hints 与可见性（**AI 配置 → 接话 
 
 这是运行时降级策略，不应把配置中的 `hybrid` 直接当成实际检索方式。排障时查看运行追踪和 [LLM 与 AI 运维](/maintainer/operate/llm-and-ai)。
 
-群记忆条目按 `bot × group` 存储，读取范围由 `pallas/product/llm/memory/scope.py` 统一解析：本群、Bot 全局（`bot_global`）与开启 `memory` 能力的直接互通组；旧截断来源名在读取端归并到稳定来源，教导保留 `teach` 分类。图谱关系在日常检索有空余名额时补充进入【相关记忆图谱】，图谱自动抽取默认只在手动/后台任务执行。
-删除或更正记忆条目会先解除图谱边上的 episode 关联（仅被该条目支撑的边失效），并在写接口返回影响计数；`memory/delete` 与 lifecycle `forget` 支持 `dry_run`/`preview_only` 预览影响，删除同时清理生命周期 overlay。图谱写入后抽取会把保存后的记忆条目 ID 写入边，支持后续追溯。
+群记忆条目按 `bot × group` 存储，读取范围由 `pallas/product/llm/memory/scope.py` 统一解析：本群、Bot 全局（`bot_global`）与开启 `memory` 能力的直接互通组；旧截断来源名在读取端归并到稳定来源，教导保留 `teach` 分类。图谱关系与普通记忆统一按分数阈值参与主排序，命中结果带权重/置信度与时间衰减，来源标为【相关记忆图谱】。
+图谱自动抽取默认关闭，开启 `LLM_MEMORY_GRAPH_EXTRACT_ON_WRITE` 后由后台任务在自动 episode/人物事实写入后异步执行，可用 `LLM_MEMORY_GRAPH_EXTRACT_ON_WRITE_GROUP_IDS` 按群灰度；抽取只保留稳定事实并带可选关系类型、别名与置信度。实体按归一化名称/别名去重，历史重复实体合并时迁移边和分类成员并软删来源；同一主谓关系的新事实会 supersede 旧边。历史记忆可用 `/memory/graph/extract` 的 `offset`/`limit` 分页回填，默认跳过已有图谱关联的记忆。
+删除或更正记忆条目会先解除图谱边上的 episode 关联（仅被该条目支撑的边失效），过期记忆支撑的边在检索时过滤并失效；人物事实更正或遗忘会同步失效当前 scope 的对应图谱边。上述操作在写接口返回影响计数；`memory/delete` 与 lifecycle `forget` 支持 `dry_run`/`preview_only` 预览影响，删除同时清理生命周期 overlay。图谱写入后抽取会把保存后的记忆条目 ID 写入边，支持后续追溯。
 
 清醒群聊只在有关系事实或非零好感度时自动生成关系段，已完整转成称呼或沟通提示的事实不再重复展示。此选择只影响[上下文装配](llm-context-injection.md#上下文装配顺序)，不删除便签，也不改变好感度计算和发言门控。
 
