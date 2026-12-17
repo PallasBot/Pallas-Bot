@@ -67,6 +67,56 @@ def test_task_scope_counts_before_paging_and_separates_private_and_legacy(task_a
     assert client.get(TASKS, params={"state": "invalid"}).status_code == 422
 
 
+@pytest.mark.parametrize("name", ["reminder", "task.wait", "task.schedule", "followup"])
+def test_pause_freezes_remaining_time_and_resumes_once(task_api, name, monkeypatch):
+    from pallas.product.llm.orchestration import task_store
+
+    client, _ = task_api
+    now = int(time.time())
+    monkeypatch.setattr(task_store.time, "time", lambda: now)
+    owner = {"bot_id": 1, "group_id": 2, "user_id": 3}
+    task = task_store.create_reminder(**owner, name=name, text="出门", run_at=now + 60)
+    body = {**owner, "task_id": task.task_id}
+    route = TASKS + "/pause"
+    assert client.post(route, json={**body, "user_id": 4, "paused": True}).status_code == 404
+    assert client.post(route, json={**body, "paused": True}).json()["data"]["status"] == "paused"
+    assert client.post(route, json={**body, "paused": True}).status_code == 404
+    now += 100000
+    assert task_store.claim_due_wake(now=now) is None
+    page = client.get(TASKS, params={"state": "open"}).json()["data"]
+    assert page["items"][0]["remaining_sec"] == 60
+    resumed = client.post(route, json={**body, "paused": False}).json()["data"]
+    assert resumed["run_at"] == now + 60
+    assert resumed["expires_at"] == now + 60 + 86400
+    assert task_store.claim_due_wake(now=now + 59) is None
+    assert task_store.claim_due_wake(now=now + 60).task_id == task.task_id
+    assert client.post(route, json={**body, "paused": True}).status_code == 404
+    assert task_store.claim_due_wake(now=now + 61) is None
+
+
+def test_active_research_progress_is_scoped_and_excludes_evidence(task_api, monkeypatch, tmp_path):
+    from pallas.product.llm.tools import background_store
+    from pallas.product.llm.tools.context import ToolInvokeContext
+
+    monkeypatch.setenv("PALLAS_DATA_DIR", str(tmp_path))
+    client, _ = task_api
+    task = background_store.create_background_tool_task(
+        tool_name="agent.delegate",
+        arguments={"goal": "秘密", "steps": ["甲", "乙"]},
+        context=ToolInvokeContext(1, None, 3),
+        max_execution_ms=31000,
+    )
+    running = background_store.mark_background_tool_task_running(task["task_id"])
+    background_store.save_research_progress(
+        running, [{"step": 1, "status": "completed", "tools": ["time.now"], "evidence": "秘密"}]
+    )
+    data = client.get(TASKS, params={"bot_id": 1, "group_id": 0}).json()["data"]
+    assert "秘密" not in str(data)
+    assert data["research"][0]["statuses"] == ["completed", "pending"]
+    for scope in ({"bot_id": 2}, {"group_id": 2}, {"state": "closed"}):
+        assert not client.get(TASKS, params=scope).json()["data"].get("research")
+
+
 def test_task_cancel_requires_matching_owner_and_open_state(task_api):
     client, _ = task_api
     route = TASKS + "/cancel"
@@ -113,6 +163,7 @@ def test_reminder_is_bounded_and_requires_console_write_permission(task_api):
     assert denied.post(route, json=body).status_code == 403
     cancel = {"task_id": "1", "bot_id": 1, "group_id": 2, "user_id": 3}
     assert denied.post(TASKS + "/cancel", json=cancel).status_code == 403
+    assert denied.post(TASKS + "/pause", json={**cancel, "paused": True}).status_code == 403
     for bad in (
         {"text": " "},
         {"text": "x" * 201},
@@ -134,6 +185,11 @@ def test_reminder_is_bounded_and_requires_console_write_permission(task_api):
     assert saved["group_id"] == 0
     private = client.get(TASKS, params={"bot_id": 1, "group_id": 0}).json()["data"]
     assert private["items"][0] == saved
+    assert "reminder" in private["pausable_names"]
+    target = {**cancel, "task_id": saved["task_id"], "group_id": 0, "user_id": saved["user_id"]}
+    assert client.post(TASKS + "/pause", json={**target, "paused": True}).status_code == 200
+    assert client.post(TASKS + "/cancel", json=target).status_code == 200
+    assert client.post(TASKS + "/pause", json={**target, "paused": False}).status_code == 404
 
 
 @pytest.mark.parametrize("cancel_before_due", [True, False])

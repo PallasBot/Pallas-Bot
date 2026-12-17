@@ -641,6 +641,12 @@ async def test_sqlite_memory_retrieval_covers_entries_beyond_latest_50(
             assert await save_memory_entry(10, 20, f"普通群聊记录{index}", source="auto_episode", cfg=cfg)
         hits = await retrieve_memory_hits(10, 20, "周末去爬山", cfg=cfg)
         assert any("爬山" in item["content"] for item in hits)
+        from pallas.product.llm.memory.store import list_memory_entries
+
+        assert len(await list_memory_entries(10, 20, query="爬山", limit=10)) == 1
+        assert await list_memory_entries(10, 20, query="%_") == []
+        assert await list_memory_entries(10, 21, query="爬山") == []
+        assert await list_memory_entries(10, 20, query="爬山", limit=10, offset=1) == []
     finally:
         await dispose_sqlite_storage()
 

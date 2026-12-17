@@ -289,6 +289,24 @@ async def test_wrapper_and_acquire_use_stable_runtime_enabled_state(monkeypatch:
 
 
 @pytest.mark.asyncio
+async def test_acquire_reads_one_snapshot_per_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(dispatch_lanes, "dispatch_lanes_enabled", lambda: True)
+    dispatch_lanes.install_dispatch_lanes()
+    snapshot = dispatch_lanes.get_ingress_dispatch_runtime_config()
+    reads = []
+
+    def read():
+        reads.append(snapshot)
+        return snapshot
+
+    monkeypatch.setattr(dispatch_lanes, "get_ingress_dispatch_runtime_config", read)
+    for _ in range(2):
+        assert (await dispatch_lanes.acquire_lane(DispatchLane.COMMAND))[0]
+        await dispatch_lanes.release_lane(DispatchLane.COMMAND)
+    assert len(reads) == 2
+
+
+@pytest.mark.asyncio
 async def test_new_config_revision_syncs_existing_controller_limits(monkeypatch: pytest.MonkeyPatch) -> None:
     limits = {
         DispatchLane.COMMAND: 4,

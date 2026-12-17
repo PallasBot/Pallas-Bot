@@ -10,6 +10,7 @@ from typing import Any
 from pallas.core.foundation.paths import plugin_data_dir
 
 _STORE_VER = 1
+_TOOL_OUTCOMES = frozenset({"first_ok", "retry_ok", "failed", "retry_failed"})
 _TASKS = frozenset({
     "llm_chat",
     "affect_refine",
@@ -101,8 +102,13 @@ def today_key() -> str:
 
 def snapshot_locked(*, day_override: str | None = None) -> dict[str, Any]:
     by_task: dict[str, dict[str, int]] = {}
+    by_tool: dict[str, dict[str, int]] = {}
     totals = dict.fromkeys(_EVENTS, 0)
     for compound, value in _counters.items():
+        if compound.startswith("tool:"):
+            _, outcome, name = compound.split(":", 2)
+            by_tool.setdefault(name, {})[outcome] = value
+            continue
         if compound.startswith("route:"):
             _, task, route = compound.split(":", 2)
             row = by_task.setdefault(task, dict.fromkeys(_EVENTS, 0))
@@ -123,6 +129,7 @@ def snapshot_locked(*, day_override: str | None = None) -> dict[str, Any]:
         "day_key": day_override or _day_key or today_key(),
         "updated_at": time.time(),
         "by_task": by_task,
+        "by_tool": by_tool,
         "totals": totals,
     }
 
@@ -170,6 +177,14 @@ def _hydrate_from_disk_locked() -> None:
         loaded = _counters_from_snapshot(raw)
         if loaded:
             _counters.update(loaded)
+        tools = raw.get("by_tool")
+        if isinstance(tools, dict):
+            for name, counts in tools.items():
+                if not isinstance(counts, dict):
+                    continue
+                for outcome, count in counts.items():
+                    if outcome in _TOOL_OUTCOMES and type(count) is int and count > 0:
+                        _counters[f"tool:{outcome}:{name}"] = count
 
     path = stats_file_path()
     if not path.is_file():
@@ -216,12 +231,23 @@ def rollover_if_needed() -> None:
 def record_bot_llm_task(task: str | None, event: str) -> None:
     if event not in _EVENTS:
         return
-    key = normalize_llm_task_name(task)
+    increment_counter(f"{normalize_llm_task_name(task)}:{event}")
+
+
+def record_tool_outcome(name: str, *, ok: bool, retried: bool) -> None:
+    if retried:
+        outcome = "retry_ok" if ok else "retry_failed"
+    else:
+        outcome = "first_ok" if ok else "failed"
+    increment_counter(f"tool:{outcome}:{name}")
+
+
+def increment_counter(key: str) -> None:
     try:
         with _lock:
             rollover_if_needed()
             _hydrate_from_disk_locked()
-            _counters[f"{key}:{event}"] = int(_counters.get(f"{key}:{event}", 0)) + 1
+            _counters[key] = _counters.get(key, 0) + 1
     except Exception:
         pass
 
@@ -236,14 +262,7 @@ def normalize_llm_route_name(raw: str | None) -> str:
 def record_bot_llm_route(task: str | None, route: str | None) -> None:
     key = normalize_llm_task_name(task)
     route_key = normalize_llm_route_name(route)
-    try:
-        with _lock:
-            rollover_if_needed()
-            _hydrate_from_disk_locked()
-            compound = f"route:{key}:{route_key}"
-            _counters[compound] = int(_counters.get(compound, 0)) + 1
-    except Exception:
-        pass
+    increment_counter(f"route:{key}:{route_key}")
 
 
 def llm_task_metrics_snapshot() -> dict[str, Any]:
@@ -255,7 +274,7 @@ def llm_task_metrics_snapshot() -> dict[str, Any]:
 
 def flush_stats_sync() -> None:
     snapshot = llm_task_metrics_snapshot()
-    if not snapshot.get("by_task") and not any(snapshot.get("totals", {}).values()):
+    if not snapshot.get("by_task") and not snapshot.get("by_tool") and not any(snapshot.get("totals", {}).values()):
         return
     path = stats_file_path()
     payload = {"v": _STORE_VER, **snapshot}

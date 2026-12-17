@@ -46,6 +46,7 @@ async def run_tool_loop(
     responses: dict[str, Any],
     *,
     messages: list[list[dict[str, Any]]] | None = None,
+    group_id: int = 3,
 ) -> tuple[str, dict[str, Any]]:
     async def fake_complete(current_messages, *, tools=None, **_kwargs):
         del tools
@@ -62,7 +63,7 @@ async def run_tool_loop(
             "tool_schemas": [{"type": "function", "function": {"name": name}} for name in tool_names],
             "bot_id": 1,
             "user_id": 2,
-            "group_id": 3,
+            "group_id": group_id,
         },
         cfg=LlmConfig(
             llm_base_url="http://example.test/v1",
@@ -125,6 +126,9 @@ async def test_parallel_queries_keep_success_and_failure_results(monkeypatch: py
 
 @pytest.mark.asyncio
 async def test_readonly_timeout_retries_once_then_succeeds(monkeypatch: pytest.MonkeyPatch) -> None:
+    from pallas.product.llm import task_metrics
+
+    task_metrics.clear_llm_task_metrics_for_tests()
     calls: list[int] = []
 
     async def flaky(_args, _ctx=None):
@@ -154,6 +158,7 @@ async def test_readonly_timeout_retries_once_then_succeeds(monkeypatch: pytest.M
     )
 
     assert content == "查到了：恢复成功。"
+    assert task_metrics.llm_task_metrics_snapshot()["by_tool"] == {"demo.flaky": {"retry_ok": 1}}
     assert calls == [1, 2]
     trace = assistant["_agent_trace"]
     assert trace["tool_retry_count"] == 1
@@ -195,6 +200,47 @@ async def test_readonly_timeout_retry_is_bounded(monkeypatch: pytest.MonkeyPatch
     assert trace["tool_retry_count"] == 1
     assert trace["failed_tool_call_count"] == 1
     assert trace["rounds"][0]["calls"][0]["error"] == "tool_timeout"
+
+
+@pytest.mark.asyncio
+async def test_retry_cooldown_is_scoped_and_recovers(monkeypatch):
+    from pallas.product.llm.tools import retry_history
+
+    now = 1000
+    monkeypatch.setattr(retry_history, "monotonic", lambda: now)
+    error = "tool_timeout"
+    calls = []
+
+    async def handler(_args, _ctx=None):
+        calls.append(error)
+        return {"ok": not error, "error": error}
+
+    register_query_tool("demo.lookup", handler)
+
+    async def query(group=3):
+        call = {"id": "q", "type": "function", "function": {"name": "demo__lookup", "arguments": "{}"}}
+        _, assistant = await run_tool_loop(
+            monkeypatch,
+            ["demo__lookup"],
+            make_responses({"role": "assistant", "tool_calls": [call]}, {"role": "assistant", "content": "结束"}),
+            group_id=group,
+        )
+        return assistant["_agent_trace"]["rounds"][0]["calls"][0]
+
+    assert (await query())["retry_count"] == 1
+    assert (await query())["retry_count"] == 1
+    assert (await query())["retry_skipped"] == "recent_failures"
+    assert len(calls) == 5
+    assert (await query(4))["retry_count"] == 1
+    now += 121
+    assert (await query())["retry_count"] == 1
+    await query()
+    error = ""
+    assert (await query())["ok"]
+    error = "tool_timeout"
+    assert (await query())["retry_count"] == 1
+    error = "rate_limited"
+    assert (await query())["retry_skipped"] == "rate_limited"
 
 
 @pytest.mark.asyncio

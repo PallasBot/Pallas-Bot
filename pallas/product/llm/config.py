@@ -242,6 +242,7 @@ class LlmConfig(BaseModel):
     llm_chat_queue_max: int = Field(default=8, ge=1, le=64)
     llm_chat_queue_wait_sec: float = Field(default=20.0, ge=0.1, le=120.0)
     llm_chat_char_budget: int = Field(default=12000, ge=0, le=200000)
+    llm_agent_followup_daily_limit: int = Field(default=3, ge=0, le=1000)
     llm_chat_daily_calls_limit: int = Field(default=0, ge=0, le=1000000)
     llm_chat_daily_tokens_limit: int = Field(default=0, ge=0, le=1000000000)
     llm_chat_disabled_group_ids: list[int] = Field(default_factory=list)
@@ -501,6 +502,7 @@ def get_llm_config() -> LlmConfig:
             llm_chat_queue_max=_env_int("LLM_CHAT_QUEUE_MAX", 8),
             llm_chat_queue_wait_sec=_env_float("LLM_CHAT_QUEUE_WAIT_SEC", 20.0),
             llm_chat_char_budget=_env_int("LLM_CHAT_CHAR_BUDGET", 12000),
+            llm_agent_followup_daily_limit=_env_int("LLM_AGENT_FOLLOWUP_DAILY_LIMIT", 3),
             llm_chat_daily_calls_limit=_env_int("LLM_CHAT_DAILY_CALLS_LIMIT", 0),
             llm_chat_daily_tokens_limit=_env_int("LLM_CHAT_DAILY_TOKENS_LIMIT", 0),
             llm_chat_disabled_group_ids=_env_group_id_list("LLM_CHAT_DISABLED_GROUP_IDS"),

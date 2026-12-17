@@ -98,25 +98,53 @@ def register_task_tools() -> None:
     )
     register_tool(
         LlmToolSpec(
+            name="task.followup",
+            description=(
+                "安排一次经当前用户明确确认后生效的主动跟进，在指定时间回到原群结合上下文询问进展。"
+                "仅限群聊，限未来七天；repeat_sec 可选，按间隔重复直到过期。"
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "text": {"type": "string", "minLength": 1, "maxLength": 200},
+                    "run_at": {"type": "integer"},
+                    "repeat_sec": {"type": "integer", "minimum": 3600, "maximum": 604800},
+                },
+                "required": ["text", "run_at"],
+                "additionalProperties": False,
+            },
+            domains=frozenset({"task", "chat"}),
+            handler=handle_task_followup,
+            capabilities=frozenset({
+                ToolCapability.SIDE_EFFECTING.value,
+                ToolCapability.BACKGROUND_TASK.value,
+                ToolCapability.PROACTIVE_SEND.value,
+            }),
+            hints=frozenset({"主动跟进", "跟进一下", "问问进展", "后来问我", "回头问问", "持续关注"}),
+            approval_required=True,
+        )
+    )
+    register_tool(
+        LlmToolSpec(
             name="task.cancel",
-            description="取消一个当前用户创建的未完成提醒或会话任务。需要先查询真实 task_id。",
+            description="取消一个当前用户创建的未完成提醒、主动跟进或会话任务。需要先查询真实 task_id。",
             parameters={"type": "object", "properties": {"task_id": {"type": "string"}}, "required": ["task_id"]},
             domains=frozenset({"task", "chat"}),
             handler=handle_task_cancel,
             capabilities=frozenset({ToolCapability.SIDE_EFFECTING.value, ToolCapability.BACKGROUND_TASK.value}),
-            hints=frozenset({"取消提醒", "取消任务", "取消唤醒", "删掉提醒", "task.cancel"}),
+            hints=frozenset({"取消提醒", "取消任务", "取消唤醒", "取消跟进", "删掉提醒", "task.cancel"}),
             approval_required=True,
         )
     )
     register_tool(
         LlmToolSpec(
             name="task.list",
-            description="列出当前用户在本会话创建的未完成提醒和定时任务。",
+            description="列出当前用户在本会话创建的未完成提醒、主动跟进和定时任务。",
             parameters={"type": "object", "properties": {}, "required": []},
             domains=frozenset({"task", "chat"}),
             handler=handle_task_list,
             capabilities=frozenset({ToolCapability.READ_ONLY.value}),
-            hints=frozenset({"我的提醒", "提醒列表", "任务列表", "列出提醒", "有哪些提醒", "查提醒"}),
+            hints=frozenset({"我的提醒", "提醒列表", "任务列表", "列出提醒", "有哪些提醒", "查提醒", "我的跟进"}),
         )
     )
     register_tool(
@@ -134,6 +162,21 @@ def register_task_tools() -> None:
 
 async def handle_task_create(arguments: dict[str, Any], context: ToolInvokeContext | None = None) -> dict[str, Any]:
     return await create_timed_task("reminder", arguments, context)
+
+
+async def handle_task_followup(arguments: dict[str, Any], context: ToolInvokeContext | None = None) -> dict[str, Any]:
+    if not isinstance(arguments, dict) or not set(arguments) <= {"text", "run_at", "repeat_sec"}:
+        return {"ok": False, "error": "invalid_followup"}
+    if not {"text", "run_at"} <= set(arguments):
+        return {"ok": False, "error": "invalid_followup"}
+    owner = _owner(context)
+    if owner is None:
+        return {"ok": False, "error": "task_context_required"}
+    if not owner[1]:
+        return {"ok": False, "error": "followup_group_required"}
+    if context is None or not context.is_tool_approved("task.followup"):
+        return {"ok": False, "error": "approval_required"}
+    return await create_timed_task("followup", arguments, context)
 
 
 async def handle_task_wait(arguments: dict[str, Any], context: ToolInvokeContext | None = None) -> dict[str, Any]:
@@ -155,7 +198,10 @@ async def create_timed_task(name: str, arguments: dict[str, Any], context: ToolI
     owner = _owner(context)
     if owner is None or (name != "reminder" and not owner[1]):
         return {"ok": False, "error": "task_context_required"}
-    if name != "reminder" and (context is None or not context.is_tool_approved(name)):
+    if name == "followup" and not owner[1]:
+        return {"ok": False, "error": "followup_group_required"}
+    approval_name = "task.followup" if name == "followup" else name
+    if name != "reminder" and (context is None or not context.is_tool_approved(approval_name)):
         return {"ok": False, "error": "approval_required"}
     try:
         task = await asyncio.to_thread(
@@ -167,6 +213,7 @@ async def create_timed_task(name: str, arguments: dict[str, Any], context: ToolI
             user_id=owner[2],
             text=(arguments or {}).get("text"),
             run_at=(arguments or {}).get("run_at"),
+            repeat_sec=(arguments or {}).get("repeat_sec", 0),
         )
     except ValueError:
         return {"ok": False, "error": "invalid_reminder"}

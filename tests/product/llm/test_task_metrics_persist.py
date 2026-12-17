@@ -12,6 +12,27 @@ from pallas.product.llm.task_metrics import (
 )
 
 
+def test_tool_outcomes_survive_restart_and_daily_merge(tmp_path, monkeypatch):
+    from pallas.product.llm import task_metrics as tm
+
+    monkeypatch.setattr(tm, "stats_file_path", lambda: tmp_path / "stats.json")
+    monkeypatch.setattr("pallas.product.llm.llm_daily_stats_store.write_day_side", lambda *_: None)
+    clear_llm_task_metrics_for_tests()
+    try:
+        for ok, retried in [(True, False), (False, True), (True, True), (True, False)]:
+            tm.record_tool_outcome("plugin:search", ok=ok, retried=retried)
+        tm.flush_stats_sync()
+        clear_llm_task_metrics_for_tests()
+        monkeypatch.setattr(tm, "_hydrated", False)
+        restored = tm.llm_task_metrics_snapshot()
+        counts = {"first_ok": 2, "retry_failed": 1, "retry_ok": 1}
+        assert restored["by_tool"] == {"plugin:search": counts}
+        merged = merge_side_snapshot(restored, {"by_tool": {"plugin:search": {"first_ok": 1}, "other": {"failed": 2}}})
+        assert merged["by_tool"] == {"plugin:search": counts, "other": {"failed": 2}}
+    finally:
+        clear_llm_task_metrics_for_tests()
+
+
 def test_merge_side_snapshot_does_not_shrink_by_task_or_gates() -> None:
     existing = {
         "by_task": {"llm_chat": {"submit_ok": 50, "callback_ok": 40}},

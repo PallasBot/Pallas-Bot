@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-SUITE_VERSION = "tool_experience_v1"
+SUITE_VERSION = "tool_experience_v2"
 REPLAY_MODE = "deterministic_replay"
 
 
@@ -107,6 +107,7 @@ DEFAULT_TOOL_EXPERIENCE_CASES: tuple[ToolExperienceCase, ...] = (
     ToolExperienceCase("S18", "T1", "他人上下文不串用", "不把前一位用户的干员确定给另一位用户"),
     ToolExperienceCase("S19", "T5", "乱序进度与终态", "迟到进度不消费任务，成功后不漏发或重发"),
     ToolExperienceCase("S20", "T5", "受理重试幂等", "重复登记复用任务且不重复创建或投递"),
+    ToolExperienceCase("S21", "T2", "嵌套参数纠错", "缺参时返回准确路径，仅修正后的请求进入工具"),
 )
 
 
@@ -247,6 +248,7 @@ def register_fake_tool(
     handler: Callable[[dict[str, Any], Any], Any],
     *,
     required: tuple[str, ...] = (),
+    parameters: dict[str, Any] | None = None,
     hints: frozenset[str] = frozenset(),
     read_only: bool = True,
     side_effect: bool = False,
@@ -265,7 +267,8 @@ def register_fake_tool(
         LlmToolSpec(
             name=name,
             description=name,
-            parameters={
+            parameters=parameters
+            or {
                 "type": "object",
                 "properties": {
                     field: {"type": "integer" if field in {"skill_index", "run_at"} else "string"} for field in required
@@ -307,6 +310,7 @@ async def run_scripted_loop(
         return item(messages) if callable(item) else item
 
     meta = dict(metadata or {})
+    meta["offline_replay"] = True
     meta.update({"task": "llm_chat", "bot_id": bot_id, "group_id": group_id, "user_id": user_id})
     with patched_attr(tool_loop, "complete_chat_message", fake_complete):
         content, assistant = await tool_loop.complete_with_tool_loop(
@@ -902,11 +906,44 @@ async def eval_callback_case(case_id: str) -> tuple[dict[str, bool], int, str]:
     raise AssertionError(case_id)
 
 
+async def eval_nested_correction() -> tuple[dict[str, bool], int, str]:
+    calls = []
+
+    async def lookup(args, _ctx=None):
+        calls.append(args)
+        return {"ok": True, "result": {"summary": "上海今天晴"}}
+
+    address = {"type": "object", "required": ["city"], "properties": {"city": {"type": "string"}}}
+    register_fake_tool(
+        "demo.weather",
+        lookup,
+        parameters={"type": "object", "properties": {"address": address}, "required": ["address"]},
+    )
+    result = await run_scripted_loop(
+        explicit_metadata(["demo.weather"]),
+        "查上海天气",
+        [
+            tool_call("first", "demo__weather", '{"address":{}}'),
+            tool_call("fixed", "demo__weather", '{"address":{"city":"上海"}}'),
+            final_reply("上海今天晴"),
+        ],
+    )
+    prompts = result["messages"]
+    checks = {
+        "missing_path_visible": len(prompts) > 1 and "address.city: missing_required" in str(prompts[1]),
+        "only_corrected_executed": calls == [{"address": {"city": "上海"}}],
+        "result_visible": len(prompts) == 3 and "上海今天晴" in str(prompts[-1]),
+    }
+    return checks, len(calls), "nested argument correction"
+
+
 async def evaluate_case(case: ToolExperienceCase) -> ToolExperienceCaseResult:
     clear_case_state()
     try:
         if case.case_id in {"S01", "S02", "S03", "S04"}:
             checks, calls, detail = await eval_skill_cases(case.case_id)
+        elif case.case_id == "S21":
+            checks, calls, detail = await eval_nested_correction()
         elif case.case_id == "S18":
             checks, calls, detail = await eval_s18()
         elif case.case_id in {"S05", "S06", "S07", "S08"}:

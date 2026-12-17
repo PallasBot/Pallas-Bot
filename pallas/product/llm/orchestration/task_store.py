@@ -25,7 +25,10 @@ class TaskStoreError(RuntimeError):
 _poll_cache_lock = threading.Lock()
 WAKE_NAMES = frozenset({"task.wait", "task.schedule"})
 REMINDER_NAMES = frozenset({"reminder", "background_result"})
-DELIVERABLE_TASK_NAMES = WAKE_NAMES | REMINDER_NAMES
+FOLLOWUP_NAMES = frozenset({"followup"})
+DELIVERABLE_TASK_NAMES = WAKE_NAMES | REMINDER_NAMES | FOLLOWUP_NAMES
+PAUSABLE_TASK_NAMES = WAKE_NAMES | {"reminder", "followup"}
+OPEN_TASK_STATES = frozenset({"pending", "paused", "running"})
 WAKE_STALE_SEC = 300
 _poll_cache: tuple[tuple[str, int, int, int, int, int], int | None] | None = None
 
@@ -191,10 +194,11 @@ def create_reminder(
     run_at: int,
     name: str = "reminder",
     wake_request_id: str = "",
+    repeat_sec: int = 0,
 ) -> TaskRecord:
     if name not in DELIVERABLE_TASK_NAMES:
         raise ValueError("unsupported task name")
-    if name in WAKE_NAMES and (not group_id or not bot_id):
+    if (name in WAKE_NAMES or name in FOLLOWUP_NAMES) and (not group_id or not bot_id):
         raise ValueError("session wake requires a group and bot")
     if not isinstance(text, str):
         raise ValueError("text must be a string")
@@ -203,18 +207,29 @@ def create_reminder(
         raise ValueError("text must contain 1 to 200 characters")
     if isinstance(run_at, bool) or not isinstance(run_at, int):
         raise ValueError("run_at must be an integer timestamp")
+    if name == "followup":
+        if isinstance(repeat_sec, bool) or not isinstance(repeat_sec, int) or repeat_sec < 0:
+            raise ValueError("repeat_sec must be a non-negative integer")
+        if repeat_sec and not 3600 <= repeat_sec <= 7 * 24 * 60 * 60:
+            raise ValueError("repeat_sec must be zero or between 1 and 7 days")
+    elif repeat_sec:
+        raise ValueError("repeat_sec is only supported for followup")
 
     now = int(time.time())
     if not now < run_at <= now + 7 * 24 * 60 * 60:
         raise ValueError("run_at must be within the next 7 days")
+    payload: dict[str, Any] = {"text": normalized_text}
+    if repeat_sec:
+        payload["repeat_sec"] = repeat_sec
+    expires_at = run_at + (7 * 24 * 60 * 60 if name == "followup" and repeat_sec else 24 * 60 * 60)
     return create_task(
         name,
-        {"text": normalized_text},
+        payload,
         bot_id=bot_id,
         group_id=group_id,
         user_id=user_id,
         run_at=run_at,
-        expires_at=run_at + 24 * 60 * 60,
+        expires_at=expires_at,
         wake_request_id=wake_request_id,
     )
 
@@ -288,7 +303,7 @@ def list_owner_tasks(
         for task in list_tasks()
         if _owner_matches(task, owner)
         and task.name in DELIVERABLE_TASK_NAMES
-        and (include_finished or task.status in {"pending", "running"})
+        and (include_finished or task.status in OPEN_TASK_STATES)
     ]
     rows.sort(key=lambda task: (int(task.updated_at or 0), task.task_id), reverse=True)
     return rows[: max(1, min(int(limit), 100))]
@@ -319,12 +334,44 @@ def update_task_status(task_id: str, status: str) -> TaskRecord | None:
     return None
 
 
+def set_task_paused(task_id: str, *, owner: tuple[int, int, int], paused: bool) -> TaskRecord | None:
+    with _locked_store() as path:
+        rows = _load_unlocked(path)
+        now = int(time.time())
+        for index, task in enumerate(rows):
+            if task.task_id != task_id or not _owner_matches(task, owner):
+                continue
+            checkpoint = now if paused else task.updated_at
+            if (
+                task.name not in PAUSABLE_TASK_NAMES
+                or task.status != ("pending" if paused else "paused")
+                or task.run_at is None
+                or task.expires_at is None
+                or not 0 < task.run_at - checkpoint <= 7 * 86400
+                or timed_task_error(task, checkpoint)
+            ):
+                return None
+            delay = now - checkpoint
+            updated = task.model_copy(
+                update={
+                    "status": "paused" if paused else "pending",
+                    "updated_at": now,
+                    "run_at": task.run_at + delay,
+                    "expires_at": task.expires_at + delay,
+                }
+            )
+            rows[index] = updated
+            _save_unlocked(path, rows)
+            return updated
+    return None
+
+
 def cancel_task(task_id: str, *, owner: tuple[int, int, int] | None = None) -> TaskRecord | None:
     now = int(time.time())
     with _locked_store() as path:
         rows = _load_unlocked(path)
         for index, task in enumerate(rows):
-            if task.task_id != task_id or task.status not in {"pending", "running"}:
+            if task.task_id != task_id or task.status not in OPEN_TASK_STATES:
                 continue
             if task.name in DELIVERABLE_TASK_NAMES and task.status == "running":
                 return None
@@ -337,18 +384,35 @@ def cancel_task(task_id: str, *, owner: tuple[int, int, int] | None = None) -> T
     return None
 
 
-def finish_wake(task: TaskRecord, error: str | None) -> None:
+def finish_wake(task: TaskRecord, error: str | None, *, next_run_at: int | None = None) -> None:
     now = int(time.time())
     with _locked_store() as path:
         rows = _load_unlocked(path)
         for row in rows:
             if row == task and row.status == "running" and row.name in DELIVERABLE_TASK_NAMES:
+                if (
+                    error is None
+                    and next_run_at is not None
+                    and row.name in FOLLOWUP_NAMES
+                    and row.expires_at is not None
+                    and next_run_at < row.expires_at
+                ):
+                    row.status = "pending"
+                    row.run_at = next_run_at
+                    row.updated_at = now
+                    row.error = None
+                    row.artifacts = []
+                    _save_unlocked(path, rows)
+                    return
                 row.error = error
                 row.status = "failed" if error else "done"
                 row.updated_at = now
                 if row.name == "reminder" and not error:
                     text = str(row.payload.get("text") or "")
                     row.artifacts = [Artifact(kind="reminder", content=text, created_at=now)]
+                elif row.name == "followup" and not error:
+                    text = str(row.payload.get("text") or "")
+                    row.artifacts = [Artifact(kind="followup", content=text, created_at=now)]
                 elif row.name == "background_result" and not error:
                     text = str(row.payload.get("summary") or row.payload.get("text") or "")
                     row.artifacts = [Artifact(kind="text", content=text, created_at=now)]
@@ -381,7 +445,18 @@ def _payload_error(task: TaskRecord) -> str | None:
         if task.expires_at <= task.run_at:
             return "task_invalid"
         return None
-    text = task.payload.get("text") if set(task.payload) == {"text"} else None
+    if task.name in FOLLOWUP_NAMES:
+        payload = task.payload
+        if set(payload) not in ({"text"}, {"text", "repeat_sec"}):
+            return "task_invalid"
+        repeat_sec = payload.get("repeat_sec", 0)
+        if isinstance(repeat_sec, bool) or not isinstance(repeat_sec, int) or repeat_sec < 0:
+            return "task_invalid"
+        if repeat_sec and not 3600 <= repeat_sec <= 7 * 24 * 60 * 60:
+            return "task_invalid"
+        text = payload.get("text")
+    else:
+        text = task.payload.get("text") if set(task.payload) == {"text"} else None
     if (
         task.expires_at is None
         or task.run_at is None
@@ -401,7 +476,7 @@ def timed_task_error(task: TaskRecord, current: int) -> str | None:
         return "task_unsupported"
     if not _has_valid_owner(task):
         return "task_invalid"
-    if task.name in WAKE_NAMES and not task.group_id:
+    if (task.name in WAKE_NAMES or task.name in FOLLOWUP_NAMES) and not task.group_id:
         return "task_invalid"
     if task.expires_at is not None and current >= task.expires_at:
         return "task_expired"

@@ -259,6 +259,7 @@ FIELD_LABELS: dict[str, str] = {
     "llm_speak_followup_window_sec": "续聊软窗时长（秒）",
     "llm_speak_followup_max_total_sec": "续聊最长总时长（秒）",
     "llm_chat_char_budget": "LLM 对话上下文字符预算",
+    "llm_agent_followup_daily_limit": "Agent 每群每日主动跟进上限",
     "llm_chat_daily_calls_limit": "智能对话每日调用上限",
     "llm_chat_daily_tokens_limit": "智能对话每日总 Token 上限",
     "llm_tools_enabled": "允许调用工具",

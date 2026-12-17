@@ -25,15 +25,60 @@ class AgentTaskCancel(AgentTaskOwner):
     task_id: str = Field(min_length=1)
 
 
+class AgentTaskPause(AgentTaskCancel):
+    paused: bool = Field(strict=True)
+
+
 class AgentReminderCreate(AgentTaskOwner):
     text: str = Field(min_length=1, max_length=200)
     run_at: int = Field(strict=True, ge=1)
 
 
+def active_research(bot_id: int | None, group_id: int | None) -> list[dict[str, Any]]:
+    from pallas.product.llm.tools.background_store import list_recoverable_background_tool_tasks
+
+    items = []
+    for task in list_recoverable_background_tool_tasks():
+        if task.get("tool_name") != "agent.delegate":
+            continue
+        bot, group, user = task.get("bot_id"), task.get("group_id"), task.get("user_id")
+        if group is None:
+            group = 0
+        if not all(type(n) is int for n in (bot, group, user)) or bot <= 0 or group < 0 or user <= 0:
+            continue
+        if (bot_id is not None and bot != bot_id) or (group_id is not None and group != group_id):
+            continue
+        args = task.get("arguments")
+        steps = args.get("steps") if isinstance(args, dict) else None
+        if not isinstance(steps, list) or not 2 <= len(steps) <= 3:
+            continue
+        statuses = ["pending"] * len(steps)
+        progress = task.get("progress", [])
+        if not isinstance(progress, list) or not task.get("task_id"):
+            continue
+        for index, entry in enumerate(progress[: len(steps)]):
+            if isinstance(entry, dict) and entry.get("status") in ("completed", "timeout", "empty"):
+                statuses[index] = entry["status"]
+        items.append({
+            "task_id": task["task_id"],
+            "bot_id": bot,
+            "group_id": group,
+            "user_id": user,
+            "statuses": statuses,
+            "queued": task["status"] == "pending",
+        })
+    return items
+
+
 def task_view(
     bot_id: int | None, group_id: int | None, state: str = "all", offset: int = 0, limit: int = 0
 ) -> dict[str, Any]:
-    from pallas.product.llm.orchestration.task_store import TaskStoreError, list_tasks
+    from pallas.product.llm.orchestration.task_store import (
+        OPEN_TASK_STATES,
+        PAUSABLE_TASK_NAMES,
+        TaskStoreError,
+        list_tasks,
+    )
 
     try:
         tasks = list_tasks()
@@ -50,19 +95,23 @@ def task_view(
             and (bot_id is None or item.bot_id == bot_id)
             and (group_id is None or item.group_id == group_id)
         ]
-    open_states = {"pending", "running"}
     result = {
         "scope": {"bot_id": bot_id, "group_id": group_id},
         "task_count": len(tasks),
-        "open_tasks": sum(item.status in open_states for item in tasks),
+        "open_tasks": sum(item.status in OPEN_TASK_STATES for item in tasks),
     }
     if not limit:
         return result
     if state != "all":
-        tasks = [item for item in tasks if (item.status in open_states) == (state == "open")]
+        tasks = [item for item in tasks if (item.status in OPEN_TASK_STATES) == (state == "open")]
     tasks.reverse()
     rows = [item.model_dump() for item in tasks[offset : offset + limit]]
-    result.update(items=rows, count=len(rows), total=len(tasks))
+    for row in rows:
+        if row["status"] == "paused" and row["run_at"]:
+            row["remaining_sec"] = row["run_at"] - row["updated_at"]
+    result.update(items=rows, count=len(rows), total=len(tasks), pausable_names=sorted(PAUSABLE_TASK_NAMES))
+    if state != "closed" and not offset:
+        result["research"] = active_research(bot_id, group_id)
     return result
 
 
@@ -293,6 +342,25 @@ def register_agent_platform_router(
             raise HTTPException(status_code=503, detail="任务存储暂不可用") from exc
         except ValueError as exc:
             raise HTTPException(status_code=422, detail="请输入提醒内容，并选择未来 7 天内的时间") from exc
+        return JSONResponse({"ok": True, "data": item.model_dump()})
+
+    @router.post(f"{x}/llm/agent-platform/tasks/pause", include_in_schema=True)
+    async def tasks_pause(
+        body: AgentTaskPause,
+        token: str | None = Query(default=None),
+        x_pallas_token: str | None = Header(default=None, alias="X-Pallas-Token"),
+    ) -> JSONResponse:
+        check_write_token(plugin_config, x_pallas_token=x_pallas_token, token=token)
+        from pallas.product.llm.orchestration.task_store import TaskStoreError, set_task_paused
+
+        try:
+            item = await asyncio.to_thread(
+                set_task_paused, body.task_id, owner=(body.bot_id, body.group_id, body.user_id), paused=body.paused
+            )
+        except TaskStoreError as exc:
+            raise HTTPException(status_code=503, detail="任务存储暂不可用") from exc
+        if item is None:
+            raise HTTPException(status_code=404, detail="任务已到期、状态已变更或不属于当前范围")
         return JSONResponse({"ok": True, "data": item.model_dump()})
 
     @router.post(f"{x}/llm/agent-platform/tasks/cancel", include_in_schema=True)

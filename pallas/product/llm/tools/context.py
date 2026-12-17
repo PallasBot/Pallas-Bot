@@ -19,6 +19,7 @@ class ToolInvokeContext:
     approved_tools: frozenset[str] = frozenset()
     # 纯运行期对象：只在本轮内联工具执行时注入，不入 payload / 序列化 / compare / repr。
     turn_budget: LlmTurnBudget | None = field(default=None, compare=False, repr=False)
+    research_attempt: dict[str, Any] | None = field(default=None, compare=False, repr=False)
 
     @classmethod
     def from_payload(cls, payload: dict, *, turn_budget: LlmTurnBudget | None = None) -> ToolInvokeContext | None:

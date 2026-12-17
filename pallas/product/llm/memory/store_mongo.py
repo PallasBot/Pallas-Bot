@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from typing import Any
 
@@ -364,6 +365,10 @@ async def list_memory_entries_mongo(
     max_limit = max(1, min(int(limit), 200))
     start = max(0, int(offset))
     filt: dict[str, Any] = {"bot_id": int(bot_id)}
+    needle = str(query or "").strip()
+    if needle:
+        match = {"$regex": re.escape(needle), "$options": "i"}
+        filt["$or"] = [{"content": match}, {"keywords": match}]
     if group_id is not None:
         filt["group_id"] = normalize_group_scope(group_id)
     rows = (
@@ -371,16 +376,13 @@ async def list_memory_entries_mongo(
         .find(filt)
         .sort([("updated_at", SortDirection.DESCENDING), ("entry_id", SortDirection.DESCENDING)])
         .skip(start)
-        .limit(max_limit * 4)
+        .limit(max_limit)
         .to_list()
     )
-    needle = str(query or "").strip().casefold()
     items: list[dict[str, Any]] = []
     for row in rows:
         content = str(row.content or "").strip()
         keywords = str(row.keywords or "").strip()
-        if needle and needle not in content.casefold() and needle not in keywords.casefold():
-            continue
         items.append({
             "id": int(row.entry_id),
             "bot_id": int(row.bot_id),
@@ -396,8 +398,6 @@ async def list_memory_entries_mongo(
             "created_at": int(row.created_at or 0),
             "updated_at": int(row.updated_at or 0),
         })
-        if len(items) >= max_limit:
-            break
     return items
 
 

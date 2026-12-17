@@ -9,6 +9,22 @@ from pallas.product.llm.tools.background_store import (
 from pallas.product.llm.tools.context import ToolInvokeContext
 
 
+def test_background_recovery_claim_rejects_stale_workers(monkeypatch, tmp_path):
+    monkeypatch.setenv("PALLAS_DATA_DIR", str(tmp_path))
+    context = ToolInvokeContext(bot_id=1, group_id=2, user_id=3)
+    pending = create_background_tool_task(tool_name="web.search", arguments={}, context=context, max_execution_ms=1000)
+    key = pending["task_id"]
+    first = mark_background_tool_task_running(key, expected=pending)
+    assert first and mark_background_tool_task_running(key, expected=pending) is None
+    second = mark_background_tool_task_running(key, expected=first)
+    assert second and mark_background_tool_task_running(key, expected=first) is None
+    assert fail_background_tool_task(key, error="late", expected=first) is None
+    assert complete_background_tool_task(key, {"ok": True}, expected=first) is None
+    assert not drain_background_tool_events(context)
+    assert complete_background_tool_task(key, {"ok": True}, expected=second)["status"] == "completed"
+    assert len(drain_background_tool_events(context)) == 1
+
+
 def test_background_tool_store_preserves_recovery_state_and_scoped_completion(monkeypatch, tmp_path) -> None:
     monkeypatch.setenv("PALLAS_DATA_DIR", str(tmp_path))
     context = ToolInvokeContext(bot_id=1, group_id=2, user_id=3, approved_tools=frozenset({"web.search"}))

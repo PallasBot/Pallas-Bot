@@ -115,6 +115,12 @@ def _validate_value(schema: dict[str, Any], value: Any, path: str) -> tuple[Any,
                 normalized_items.append(clean_item)
             value = normalized_items
 
+    required = schema.get("required")
+    if isinstance(value, dict) and isinstance(required, list):
+        for key in required:
+            if isinstance(key, str) and key not in value:
+                return value, f"{path}.{key}: missing_required"
+
     if isinstance(value, dict) and isinstance(schema.get("properties"), dict):
         properties = schema["properties"]
         normalized = dict(value)

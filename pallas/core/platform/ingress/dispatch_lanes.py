@@ -12,6 +12,7 @@ from nonebot.log import logger
 
 from pallas.core.foundation.db.pool_budget import pg_pool_capacity, pg_pool_under_pressure
 from pallas.core.platform.ingress.dispatch_runtime_config import (
+    IngressDispatchRuntimeConfig,
     dispatch_env_int_any,
     get_ingress_dispatch_runtime_config,
 )
@@ -188,12 +189,13 @@ def clear_dispatch_lanes_cache() -> None:
     install_dispatch_lanes()
 
 
-def sync_dispatch_lane_limits() -> None:
+def sync_dispatch_lane_limits(config: IngressDispatchRuntimeConfig | None = None) -> None:
     """新快照出现时原地同步上限；保留 controller 身份/占用，不覆盖自适应扩容。"""
     global _LAST_LIMIT_SNAPSHOT
     if _LANES_RUNTIME_ENABLED is not True or not _LANES:
         return
-    config = get_ingress_dispatch_runtime_config()
+    if config is None:
+        config = get_ingress_dispatch_runtime_config()
     if config is _LAST_LIMIT_SNAPSHOT:
         return
     _LAST_LIMIT_SNAPSHOT = config
@@ -298,11 +300,12 @@ async def acquire_lane(lane: str, *, wait_budget_sec: float | None = None) -> tu
     normalized = normalize_lane(lane) or lane
     if not dispatch_lanes_runtime_enabled():
         return True, 0.0
-    sync_dispatch_lane_limits()
+    config = get_ingress_dispatch_runtime_config()
+    sync_dispatch_lane_limits(config)
     controller = lane_controller(normalized)
     if controller is None:
         return True, 0.0
-    budget = lane_acquire_timeout_sec() if wait_budget_sec is None else max(0.0, wait_budget_sec)
+    budget = config.lane_acquire_timeout_sec if wait_budget_sec is None else max(0.0, wait_budget_sec)
     if normalized == DispatchLane.STORAGE and pg_pool_under_pressure(threshold=0.80) and budget > 0:
         budget = min(budget, 0.05)
     return await controller.acquire(budget)

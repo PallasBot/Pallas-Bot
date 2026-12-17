@@ -42,6 +42,7 @@ def _context_from_task(task: dict[str, Any]) -> ToolInvokeContext:
         user_id=int(task.get("user_id") or 0),
         request_id=str(task.get("task_id") or ""),
         approved_tools=approved_tools,
+        research_attempt=task if tool_name == "agent.delegate" else None,
     )
 
 
@@ -120,26 +121,31 @@ def _schedule_background_tool_task(task: dict[str, Any], *, recovery: bool = Fal
         return False
     if str(task.get("status") or "") not in {"pending", "running"}:
         return False
+    if task["status"] == "running" and not recovery:
+        return False
     if not _background_tool_is_allowed(tool_name):
-        fail_background_tool_task(task_id, error="background_not_supported")
+        fail_background_tool_task(task_id, error="background_not_supported", expected=task)
         return False
     if recovery:
         recovery_error = _background_tool_recovery_error(task)
         if recovery_error:
-            fail_background_tool_task(task_id, error=recovery_error)
+            fail_background_tool_task(task_id, error=recovery_error, expected=task)
             return False
     _scheduled_task_ids.add(task_id)
 
     async def run() -> None:
+        attempt = task
         try:
-            mark_background_tool_task_running(task_id)
+            attempt = mark_background_tool_task_running(task_id, expected=task)
+            if attempt is None:
+                return
             from pallas.product.llm.tools.registry import execute_tool_async
 
-            context = _context_from_task(task)
-            max_execution_ms = int(task.get("max_execution_ms") or 0)
+            context = _context_from_task(attempt)
+            max_execution_ms = int(attempt.get("max_execution_ms") or 0)
             execute = execute_tool_async(
                 tool_name,
-                dict(task.get("arguments") or {}),
+                dict(attempt.get("arguments") or {}),
                 context=context,
             )
             result = (
@@ -148,18 +154,18 @@ def _schedule_background_tool_task(task: dict[str, Any], *, recovery: bool = Fal
                 else await execute
             )
             completed = complete_background_tool_task(
-                task_id, result if isinstance(result, dict) else {"ok": True, "result": result}
+                task_id, result if isinstance(result, dict) else {"ok": True, "result": result}, expected=attempt
             )
             if completed is not None:
                 await asyncio.to_thread(_enqueue_background_result, completed)
         except TimeoutError:
-            failed = fail_background_tool_task(task_id, error="tool_timeout", timeout=True)
+            failed = fail_background_tool_task(task_id, error="tool_timeout", timeout=True, expected=attempt)
             if failed is not None:
                 await asyncio.to_thread(_enqueue_background_result, failed)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            failed = fail_background_tool_task(task_id, error=str(exc))
+            failed = fail_background_tool_task(task_id, error=str(exc), expected=attempt)
             if failed is not None:
                 await asyncio.to_thread(_enqueue_background_result, failed)
         finally:
