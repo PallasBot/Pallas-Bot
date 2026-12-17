@@ -8,6 +8,34 @@ from pallas.api.runtime import DirectBotAction, DirectWorkResult
 
 
 @pytest.mark.asyncio
+async def test_lost_lease_does_not_publish_result(monkeypatch) -> None:
+    from pallas.core.platform.work_jobs.models import WorkJob
+    from pallas.core.platform.work_jobs.store import MemoryWorkJobStore
+    from pallas.core.platform.work_jobs.worker import WorkJobWorker
+
+    store = MemoryWorkJobStore()
+    await store.enqueue(WorkJob.create(kind="test", payload={}, idempotency_key="lost"))
+
+    async def reply(_payload):
+        return DirectWorkResult((DirectBotAction("send_group_msg", 1, {"group_id": 2, "message_text": "late"}),))
+
+    worker = WorkJobWorker(store=store, owner="worker", handlers={"test": reply}, max_attempts=1)
+    monkeypatch.setattr(worker, "_renew_lease", lambda job: asyncio.sleep(0))
+    await worker.run_once()
+    assert (await store.stats())["pending"] == 0
+    assert (await store.stats())["dead_lettered"] == 1
+
+
+def test_interactive_budget_is_capped_by_global_timeout() -> None:
+    from pallas.core.platform.work_jobs.worker import handler_budget
+
+    assert handler_budget("sing.submit", 600) == 90
+    assert handler_budget("tts.submit", 8) == 8
+    assert handler_budget("group.insight", 600) == 600
+    assert handler_budget("sing.request_song", None) is None
+
+
+@pytest.mark.asyncio
 async def test_group_work_round_trip_and_replay() -> None:
     from pallas.api.runtime import DirectCommandContext, group_work_handler
     from pallas.core.platform.work_jobs.models import WorkJob
@@ -410,14 +438,15 @@ async def test_worker_renews_lease_while_handler_is_running() -> None:
 
 
 @pytest.mark.asyncio
-async def test_worker_cancels_handler_after_losing_its_lease(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("stalled", [False, True])
+async def test_worker_cancels_handler_after_losing_its_lease(monkeypatch: pytest.MonkeyPatch, stalled: bool) -> None:
     from pallas.core.platform.work_jobs.models import WorkJob
     from pallas.core.platform.work_jobs.store import MemoryWorkJobStore
     from pallas.core.platform.work_jobs.worker import WorkJobWorker
 
     store = MemoryWorkJobStore()
     await store.enqueue(WorkJob.create(kind="test", payload={}, idempotency_key="test:lost-lease"))
-    monkeypatch.setattr(store, "renew", lambda **_kwargs: asyncio.sleep(0, result=False))
+    monkeypatch.setattr(store, "renew", lambda **_kwargs: asyncio.sleep(60 if stalled else 0, result=False))
     cancelled = asyncio.Event()
 
     async def handler(_payload: dict) -> None:
@@ -429,7 +458,7 @@ async def test_worker_cancels_handler_after_losing_its_lease(monkeypatch: pytest
 
     worker = WorkJobWorker(store=store, owner="worker", handlers={"test": handler}, lease_sec=1, retry_after_sec=0)
 
-    assert await worker.run_once() is True
+    assert await asyncio.wait_for(worker.run_once(), timeout=3) is True
     assert cancelled.is_set()
     assert await store.claim(owner="replacement", lease_sec=1) is not None
 

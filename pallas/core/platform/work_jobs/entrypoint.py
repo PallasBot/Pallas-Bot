@@ -15,6 +15,7 @@ from pallas.core.foundation.logging import (
 )
 from pallas.core.foundation.loop import install_uvloop
 from pallas.core.platform.work_jobs.service import run_work_service
+from pallas.core.platform.work_jobs.worker import INTERACTIVE_KINDS
 
 
 def repeater_work_handlers():
@@ -76,12 +77,7 @@ def main() -> None:
 
     # 其他任务按等待程度分桶；短链路池使用 FIFO，避免图片被消息或学习任务饿死。
     priority_tiers = (
-        frozenset({
-            SEND_JOB_KIND,
-            "sing.submit",
-            "sing.request_song",
-            "tts.submit",
-        }),
+        INTERACTIVE_KINDS | {SEND_JOB_KIND},
         frozenset({"repeater.message"}),
         frozenset({"repeater.learn"}),
     )

@@ -19,6 +19,13 @@ if TYPE_CHECKING:
     from .store import WorkJobStore
 
 WorkJobHandler = Callable[[dict[str, Any]], Awaitable[DirectWorkResult | None]]
+INTERACTIVE_KINDS = frozenset({"sing.submit", "sing.request_song", "tts.submit"})
+
+
+def handler_budget(kind: str, timeout: float | None) -> float | None:
+    if timeout is not None and kind in INTERACTIVE_KINDS:
+        return min(timeout, 90.0)
+    return timeout
 
 
 class WorkJobClaimError(Exception):
@@ -216,13 +223,19 @@ class WorkJobWorker:
 
     async def _run_handler_with_timeout(
         self,
+        kind: str,
         handler: WorkJobHandler,
         payload: dict[str, Any],
     ) -> DirectWorkResult | None:
         """运行单个 handler；开启硬超时后，超时即抛 TimeoutError 交由调用方按失败处理。"""
-        if self.handler_timeout_sec is None:
+        budget = handler_budget(kind, self.handler_timeout_sec)
+        if budget is None:
             return await handler(payload)
-        return await asyncio.wait_for(handler(payload), timeout=self.handler_timeout_sec)
+        async with asyncio.timeout(budget) as deadline:
+            result = await handler(payload)
+        if deadline.expired():
+            raise TimeoutError(f"handler ignored cancellation after {budget}s")
+        return result
 
     async def _run_job(self, job) -> str | None:
         stats = self.metrics.by_kind.setdefault(job.kind, {"running": 0, "succeeded": 0, "failed": 0, "cancelled": 0})
@@ -254,7 +267,7 @@ class WorkJobWorker:
         if job.kind == "sticker.label.visual":
             payload["job_id"] = job.id
         handler_task = asyncio.create_task(
-            self._run_handler_with_timeout(handler, payload),
+            self._run_handler_with_timeout(job.kind, handler, payload),
             name=f"work_job_handler:{job.id}",
         )
         try:
@@ -262,6 +275,8 @@ class WorkJobWorker:
             if handler_task in done:
                 result = await handler_task
                 if result is not None:
+                    if lease_task.done():
+                        raise RuntimeError("lease renewal stopped before result submission")
                     await self.result_committer.commit(
                         result,
                         job_kind=job.kind,
@@ -270,17 +285,11 @@ class WorkJobWorker:
             elif lease_task in done:
                 handler_task.cancel()
                 await asyncio.gather(handler_task, return_exceptions=True)
-                self.metrics.record_failed()
-                if await self.store.fail(
-                    job_id=job.id,
-                    owner=self.owner,
-                    lease_id=job.lease_id or "",
-                    retry_after_sec=self.retry_after_sec,
-                ):
-                    self.metrics.record_retried()
-                return None
+                await lease_task
+                raise RuntimeError("lease lost while handler was running")
         except Exception as exc:
-            logger.warning("Work auxiliary job of kind [{}] with ID [{}] failed: [{}].", job.kind, job.id, exc)
+            reason = str(exc) or type(exc).__name__
+            logger.warning("Work auxiliary job of kind [{}] with ID [{}] failed: [{}].", job.kind, job.id, reason)
             self.metrics.record_failed()
             if getattr(exc, "committed", False):
                 dead_lettered = await self.store.dead_letter(
@@ -292,7 +301,7 @@ class WorkJobWorker:
                 if dead_lettered:
                     self.metrics.record_dead_lettered()
                 return None
-            await self._fail_or_dead_letter(job, str(exc))
+            await self._fail_or_dead_letter(job, reason)
             return None
         finally:
             if not handler_task.done():
@@ -324,12 +333,13 @@ class WorkJobWorker:
     async def _renew_lease(self, job) -> None:
         while True:
             await asyncio.sleep(self.lease_sec / 3)
-            if await self.store.renew(
-                job_id=job.id,
-                owner=self.owner,
-                lease_id=job.lease_id or "",
-                lease_sec=self.lease_sec,
-            ):
-                continue
+            async with asyncio.timeout(self.lease_sec / 3):
+                if await self.store.renew(
+                    job_id=job.id,
+                    owner=self.owner,
+                    lease_id=job.lease_id or "",
+                    lease_sec=self.lease_sec,
+                ):
+                    continue
             logger.warning("Work auxiliary lease for job [{}] was lost by owner [{}].", job.id, self.owner)
             return

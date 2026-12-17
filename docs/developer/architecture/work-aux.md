@@ -45,6 +45,10 @@ def work_handlers():
 
 ## 运行与扩展
 
+`queue_by_kind` 从持久化队列按类型聚合等待数、租约数、死信数、最大尝试次数与最早等待任务的年龄，包含本机没有 handler 的任务。年龄从首次创建算起，包含退避，并非可立即执行的等待时间。`pallas status` 显示积压；心跳超过 30 秒则提示检查日志。队列统计查询超过 10 秒取消，下轮重试。心跳过期也可能是数据库变慢，不能据此直接重启进程。
+
+`sing.submit`、`sing.request_song`、`tts.submit` 启用超时时取全局预算和 90 秒的较小值；全局关闭超时仍生效。超时依赖协程响应取消。续租查询预算为租期的三分之一，失败时取消未完成的处理，按原租约条件重试或转死信。提交回复前若已发现续租停止，则丢弃结果。已发生的外部操作无法回滚。
+
 `uv run pallas`、`uv run pallas run unified` 会同时维护消息实例与一个 `work aux`；`uv run pallas status` 显示它的 pid 和日志。
 
 CLI 与容器通过 `python -m pallas.core.platform.work_jobs.entrypoint` 启动消费者。
