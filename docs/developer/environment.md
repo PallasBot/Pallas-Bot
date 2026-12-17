@@ -11,7 +11,7 @@
 3. 打开 `http://127.0.0.1:8088/pallas/`，确认控制台可登录。
 4. 跑一遍 `ruff` / `pytest`，与 CI 对齐。
 
-可选：Docker（数据库 / 镜像校验）、Node.js（仅开发 [Pallas-Bot-WebUI](https://github.com/PallasBot/Pallas-Bot-WebUI)）。联邦协同、本机 Embedding 等按需功能可配置 Redis；`redis` 客户端已在主依赖。
+可选：Docker（数据库 / 镜像校验）、Node.js（仅开发 [Pallas-Bot-WebUI](https://github.com/PallasBot/Pallas-Bot-WebUI)）。联邦协同等按需功能可配置 Redis；`redis` 客户端已在主依赖。
 
 ## 克隆与安装依赖
 
@@ -30,7 +30,7 @@ uv sync --dev
 | 类别 | 典型包 | 如何装 |
 | --- | --- | --- |
 | 官方扩展（7 个） | `pallas-plugin-duel`、`pallas-plugin-maa` 等 | `uv run pallas ext install <package>` 或 WebUI 插件商店 |
-| Redis 客户端 | `redis` | 联邦协同、本机 Embedding 等按需功能；已在主依赖 |
+| Redis 客户端 | `redis` | 联邦协同等按需功能；已在主依赖 |
 | PostgreSQL 驱动 | `sqlalchemy`、`asyncpg` | 已在主依赖；`uv sync` 即可 |
 
 约束：

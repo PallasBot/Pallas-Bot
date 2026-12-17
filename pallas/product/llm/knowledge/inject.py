@@ -186,7 +186,7 @@ async def enrich_system_with_knowledge_sources(
             pass
         return KnowledgeInjectionResult(system_prompt=system_prompt, trace=empty_trace)
 
-    # 检索内会做 embedding（走 Redis 队列或远程），同步执行会阻塞事件循环，移到线程
+    # 检索内会做 embedding（本机或远程），同步执行会阻塞事件循环，移到线程
     hits = await asyncio.to_thread(
         retrieve_from_knowledge_sources,
         resolved_query,

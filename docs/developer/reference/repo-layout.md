@@ -33,7 +33,7 @@ Pallas-Bot 多仓分工与主仓目录。
 | --- | --- | --- | --- |
 | `bot.py` | unified 单进程（消息 + 控制台） | `bot.py` | `uv run pallas` / `uv run pallas run unified` |
 | `python -m pallas.core.platform.work_jobs.entrypoint` | work aux 后台任务消费者 | `pallas/core/platform/work_jobs/entrypoint.py` | `uv run pallas` 自动维护；可手动多启 |
-| `python -m pallas.product.llm.knowledge.embed_aux` | 本机 Embedding 辅进程（消费 Redis 队列） | `pallas/product/llm/knowledge/embed_aux.py` | `uv run pallas` 自动维护（local Embedding + Redis 时） |
+| `python -m pallas.product.llm.knowledge.embed_aux` | 本机 Embedding 辅进程（本机通信） | `pallas/product/llm/knowledge/embed_aux.py` | `uv run pallas` 自动维护（local Embedding 时） |
 
 work aux 是后台任务消费者，与承载消息处理的 Bot 进程分工不同。
 

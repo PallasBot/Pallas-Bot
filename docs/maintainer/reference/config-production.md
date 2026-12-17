@@ -142,9 +142,9 @@ uv run python -c 'from pallas.core.foundation.config.repo_settings import apply_
 REDIS_URL = "redis://127.0.0.1:6379/0"
 ```
 
-Bot 消息主路径与 `work aux` 默认使用 PostgreSQL / MongoDB outbox，**不要求 Redis**。跨部署联邦、本机 Embedding 与 Pallas-Bot-AI 的 Celery 按需使用 Redis；共用同一服务时通过键前缀或逻辑 DB 隔离。
+Bot 消息主路径与 `work aux` 默认使用 PostgreSQL / MongoDB outbox，**不要求 Redis**。跨部署联邦与 Pallas-Bot-AI 的 Celery 按需使用 Redis；共用同一服务时通过键前缀或逻辑 DB 隔离。
 
-需要跨部署联邦或本机 Embedding 时配置该项。`redis` 客户端已在主依赖，无需额外安装依赖。本机没有 Redis 时可执行：
+需要跨部署联邦时配置该项。`redis` 客户端已在主依赖，无需额外安装依赖。本机没有 Redis 时可执行：
 
 ```bash
 uv run pallas redis start

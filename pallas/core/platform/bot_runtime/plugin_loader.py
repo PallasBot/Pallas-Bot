@@ -259,6 +259,20 @@ def load_apscheduler_plugin_first(*, role_label: str, loaded_short: set[str]) ->
             )
             return False
         register_apscheduler_startup_hook()
+    if role_label == "unified":
+        from nonebot_plugin_apscheduler import scheduler
+
+        from pallas.product.llm.memory.embedding_backfill import backfill_local_memories
+
+        scheduler.add_job(
+            backfill_local_memories,
+            trigger="interval",
+            minutes=2,
+            id="local_memory_embeddings",
+            replace_existing=True,
+            coalesce=True,
+            max_instances=1,
+        )
     try:
         from pallas.product.llm.runtime_retention_scheduler import bind_llm_observability_retention_lifecycle
 

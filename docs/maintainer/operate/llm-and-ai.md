@@ -150,10 +150,10 @@ flowchart TD
 控制台：**AI 配置 → 接话 → 记忆**。
 
 1. **群记忆检索**保持开；检索模式建议 `hybrid`（或 `embedding`）。
-2. **向量提供方**选「远程（OpenAI 兼容）」；本机选「本机（fastembed）」并安装依赖（见下）。
-3. 仅当向量提供方为「远程」时，在 **Embedding 线路**点 **添加网关** 选 Provider 或手填；本机 / 占位无需配线路。
-4. 保存后点上方 **探测**：应显示「语义可用」。DeepSeek 官方多数无 `/embeddings`，改用兼容网关。
-5. 换模型后旧记忆向量可能对不上，等后台回填或重新写入记忆。
+2. 在「检索方式」选「本地语义检索」，首次使用安装以下组件。默认使用 BGE 中文小模型。
+3. 保存后执行 `uv run pallas restart -d`，首次启动需联网下载模型。准备完成后点「测试检索」，查看示例问题匹配到了哪条示例记忆。
+4. 本地模式会自动分批补齐历史记忆。也可以选定 Bot 和群手动回填。
+5. 选择「远程语义检索」时，请确认线路支持 `/embeddings`。回填会将记忆内容发送给远程服务，可能计费。
 
 本机依赖（项目级安装；`--inexact` 保留额外/editable 插件）：
 
@@ -177,7 +177,7 @@ LLM_EMBEDDING_PROVIDER_ID=<名册里的 id>
 LLM_EMBEDDING_PROVIDER=local
 ```
 
-本机路径需要 **`REDIS_URL`** 与 **embed 辅进程**（`bot_embed`）：`uv run pallas run unified` / `restart` 在条件满足时会自动拉起；热路径经 Redis 队列，避免在 ingress 进程里加载 fastembed。无 Redis 时不会启辅进程，也不会在热路径做本机 embed。排障：`uv run pallas status`、`uv run pallas logs`（看 `data/pallas_embed/logs/embed.log`）。
+本地模式无需 Redis。启动器自动管理 embed 辅进程；切换模型后请重启 Bot。下载失败时检查网络和 `data/pallas_embed/logs/embed.log`，再点「重新测试」。
 
 | 变量 | 默认 | 说明 |
 |------|------|------|

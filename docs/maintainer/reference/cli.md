@@ -39,7 +39,7 @@ uv run pallas sync              # 包装 uv sync（redis 已在主依赖）
 
 ### 启停
 
-默认形态是 **unified**（单进程）。配置本机 Embedding（`local`）且 Redis 可用时，启停会自动带上 **embed 辅进程**，无需单独启动。
+默认形态是 **unified**（单进程）。配置本机 Embedding（`local`）且已安装 `embedding-local` 时，启停会自动带上 **embed 辅进程**，无需单独启动。
 
 ```bash
 uv run pallas status               # Bot + embed 辅进程折叠展示

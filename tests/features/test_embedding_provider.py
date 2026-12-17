@@ -11,7 +11,7 @@ from pallas.product.llm.knowledge.embedding_client import (
 )
 from pallas.product.llm.knowledge.embedding_provider import (
     OpenAICompatibleEmbeddingProvider,
-    RedisQueueEmbeddingProvider,
+    LocalWorkerEmbeddingProvider,
     StubEmbeddingProvider,
     clear_embedding_provider_cache,
     get_embedding_provider,
@@ -66,8 +66,7 @@ def test_resolve_provider_name_local() -> None:
     clear_embedding_provider_cache()
     cfg = LlmConfig(llm_embedding_model="stub", llm_embedding_provider="local")
     assert resolve_embedding_provider_name(cfg) == "local"
-    # 业务进程走 Redis 队列封装，不在进程内加载 fastembed
-    assert isinstance(get_embedding_provider(cfg), RedisQueueEmbeddingProvider)
+    assert isinstance(get_embedding_provider(cfg), LocalWorkerEmbeddingProvider)
 
 
 def test_build_embedding_status_stub(monkeypatch) -> None:
@@ -178,6 +177,41 @@ def test_resolve_embedding_http_endpoint_prefers_catalog(monkeypatch) -> None:
     assert source == "packy"
 
 
+@pytest.mark.asyncio
+async def test_automatic_backfill_never_calls_remote(monkeypatch):
+    from unittest.mock import AsyncMock
+    from pallas.product.llm.memory import embedding_backfill as bf
+
+    run = AsyncMock()
+    monkeypatch.setattr(bf, "backfill_memory_embeddings", run)
+    monkeypatch.setattr(bf, "get_llm_config", lambda: LlmConfig(llm_embedding_provider="openai"))
+    await bf.backfill_local_memories()
+    run.assert_not_awaited()
+
+
+def test_local_ipc_without_redis(tmp_path, monkeypatch):
+    from threading import Thread
+
+    from pallas.product.llm.knowledge import embed_ipc
+
+    monkeypatch.setattr(embed_ipc, "ENDPOINT", tmp_path / "endpoint")
+    cfg = LlmConfig(llm_embedding_model="stub", llm_embedding_provider="local")
+    provider = get_embedding_provider(cfg)
+    with embed_ipc.server(provider.model_name(), lambda texts: [[len(t)] for t in texts], warmed=False) as worker:
+        assert embed_ipc.ready_model() == ""
+        thread = Thread(target=worker.handle_request)
+        thread.start()
+        assert provider.embed_sync(["你好", "世界！"], timeout_sec=2) == [[2], [3]]
+        thread.join(2)
+        assert embed_ipc.ready_model() == provider.model_name()
+        thread = Thread(target=worker.handle_request)
+        thread.start()
+        with pytest.raises(RuntimeError, match="模型已变更"):
+            embed_ipc.request_embeddings(["你好"], model="other", timeout_sec=2)
+        thread.join(2)
+    assert not embed_ipc.ENDPOINT.exists()
+
+
 def test_local_dependency_hint_uses_project_sync(monkeypatch) -> None:
     import pallas.product.llm.knowledge.embedding_provider as ep
     from pallas.product.llm.knowledge import embedding_client
@@ -201,7 +235,6 @@ def test_build_embedding_status_dependency_hint_uses_project_sync(monkeypatch) -
         lambda _cfg=None: {"embedding_error": None},
     )
     monkeypatch.setattr("pallas.product.llm.config.get_llm_config", lambda: cfg)
-    monkeypatch.setattr("pallas.product.llm.knowledge.embed_redis.redis_embed_available", lambda: True)
 
     status = ep.build_embedding_status(probe=False)
 

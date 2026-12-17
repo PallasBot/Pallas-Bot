@@ -25,11 +25,10 @@ LOG_FILE = LOG_DIR / "embed.log"
 
 
 def embed_aux_should_run() -> bool:
-    """local Embedding + Redis 可用时才启辅进程。"""
+    """启用本机模型且已安装推理组件时启动。"""
     try:
         from pallas.core.foundation.config.repo_settings import apply_repo_settings_to_environ
         from pallas.product.llm.config import clear_llm_config_cache, get_llm_config
-        from pallas.product.llm.knowledge.embed_redis import redis_embed_available
         from pallas.product.llm.knowledge.embedding_provider import (
             clear_embedding_provider_cache,
             local_embedding_dependency_available,
@@ -42,9 +41,7 @@ def embed_aux_should_run() -> bool:
         cfg = get_llm_config()
         if resolve_embedding_provider_name(cfg) != "local":
             return False
-        if not local_embedding_dependency_available():
-            return False
-        return redis_embed_available()
+        return local_embedding_dependency_available()
     except Exception:
         return False
 
@@ -56,7 +53,7 @@ def embed_aux_running() -> bool:
 
 def start_embed_aux(*, dry_run: bool = False) -> int:
     if not embed_aux_should_run():
-        print("  · embed 辅进程：跳过（非 local、无 Redis 或未装 fastembed）")
+        print("  · embed 辅进程：跳过（未选择本地语义检索或未安装 fastembed）")
         return 0
     if embed_aux_running():
         print("  · embed 辅进程：已在运行")
@@ -108,4 +105,4 @@ def print_embed_aux_status() -> None:
     elif embed_aux_should_run():
         print("  · embed 辅进程：未运行（配置需要但进程不在）")
     else:
-        print("  · embed 辅进程：不需要（非 local 或无 Redis / fastembed）")
+        print("  · embed 辅进程：不需要（未选择本地语义检索或未安装 fastembed）")

@@ -53,6 +53,22 @@ async def _embed_texts(texts: list[str], *, cfg: LlmConfig) -> list[list[float]]
     )
 
 
+async def backfill_local_memories() -> None:
+    from pallas.product.llm.knowledge.embed_ipc import ready_model
+    from pallas.product.llm.knowledge.embedding_provider import resolve_embedding_provider_name
+
+    cfg = get_llm_config()
+    if not cfg.llm_memory_rag_enabled or resolve_embedding_provider_name(cfg) != "local":
+        return
+    if cfg.llm_vector_retrieve == "keyword" or ready_model() != resolved_embedding_model_name(cfg):
+        return
+    # 首次下载期间的超时会暂时禁用语义检索；模型就绪后再试一次。
+    if vector_retrieve_mode(cfg) == "keyword":
+        if not await _embed_texts(["ping"], cfg=cfg):
+            return
+    await backfill_memory_embeddings(cfg=cfg, limit=16, batch_size=8)
+
+
 async def backfill_memory_embeddings(
     *,
     bot_id: int | None = None,

@@ -206,11 +206,7 @@ def test_find_semantic_matched_replies_uses_embeddings(monkeypatch, tmp_path) ->
         return [[1.0, 0.0] for _ in texts]
 
     monkeypatch.setattr(
-        "pallas.product.llm.knowledge.embed_redis.get_cached_vec",
-        lambda _model, _text: None,
-    )
-    monkeypatch.setattr(
-        "pallas.product.llm.knowledge.embed_redis.request_embeddings",
+        "pallas.product.llm.feedback_embedding_cache.fetch_embeddings_sync",
         fake_remote,
     )
     monkeypatch.setattr(

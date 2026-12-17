@@ -7,7 +7,7 @@
 | 项 | 说明 |
 | --- | --- |
 | 架构 | 单 ingress 进程 + 一个数据库 outbox 消费者；本进程可接入多个 Bot 账号 |
-| 依赖 | work aux 不强制 Redis；本机 Embedding 需要 Redis + embed 辅进程 |
+| 依赖 | work aux 和本机 Embedding 均无需 Redis |
 | 排障 | 主日志、`data/pallas_work/logs/work.log` 与可选 `data/pallas_embed/logs/` |
 
 ## 部署检查
@@ -33,7 +33,7 @@ uv run pallas logs            # Bot + 可选 embed 辅进程
 | 协议端 | 控制台显示账号在线 |
 | 群内命令 | **牛牛帮助** 有响应 |
 | 后台任务 | `status` 中 work 辅进程为运行中 |
-| 本机 Embedding | `status` 中 embed 辅进程为运行中（需 Redis + `local`） |
+| 本机 Embedding | `status` 中 embed 辅进程为运行中（需 `embedding-local` 组件和 `local` 配置） |
 
 ## 失败分支
 

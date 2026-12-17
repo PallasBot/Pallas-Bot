@@ -231,8 +231,8 @@ class LocalFastEmbedProvider:
 
 
 @dataclass(frozen=True)
-class RedisQueueEmbeddingProvider:
-    """业务进程侧：经 Redis 队列请求 embed 辅进程，本进程不加载模型。"""
+class LocalWorkerEmbeddingProvider:
+    """业务进程通过本机连接请求独立的推理进程。"""
 
     cfg: LlmConfig | None = None
 
@@ -248,19 +248,9 @@ class RedisQueueEmbeddingProvider:
         return resolve_local_embedding_model(self.cfg)
 
     def embed_sync(self, texts: list[str], *, timeout_sec: float = 8.0) -> list[list[float]]:
-        from pallas.product.llm.knowledge.embed_redis import redis_embed_available, request_embeddings
+        from pallas.product.llm.knowledge.embed_ipc import request_embeddings
 
-        if not redis_embed_available():
-            raise RuntimeError("local Embedding 需要 Redis（REDIS_URL）与 embed 辅进程")
-        vectors = request_embeddings(
-            list(texts),
-            model=self.model_name(),
-            timeout_sec=timeout_sec,
-            kind="query",
-        )
-        if vectors is None or len(vectors) != len(texts):
-            raise TimeoutError("embed queue timeout or incomplete reply")
-        return vectors
+        return request_embeddings(texts, model=self.model_name(), timeout_sec=timeout_sec)
 
 
 def normalize_embedding_provider_name(raw: str) -> str:
@@ -309,7 +299,7 @@ def get_embedding_provider(cfg: LlmConfig | None = None) -> EmbeddingProvider:
     else:
         model = embedding_model_name(cfg)
     role = str(os.environ.get("PALLAS_BOT_ROLE") or "").strip().lower()
-    # 仅 embed 辅进程在进程内加载 fastembed；业务进程走 Redis 队列
+    # 仅 embed 辅进程在进程内加载 fastembed
     local_in_process = name == "local" and role == "embed"
     cache_key = f"{name}|{model}|{'native' if local_in_process or name != 'local' else 'queue'}"
     hit = _provider_cache.get(cache_key)
@@ -320,7 +310,7 @@ def get_embedding_provider(cfg: LlmConfig | None = None) -> EmbeddingProvider:
     elif name == "local" and local_in_process:
         provider = LocalFastEmbedProvider(cfg=cfg)
     elif name == "local":
-        provider = RedisQueueEmbeddingProvider(cfg=cfg)
+        provider = LocalWorkerEmbeddingProvider(cfg=cfg)
     else:
         provider = OpenAICompatibleEmbeddingProvider(cfg=cfg)
     _provider_cache[cache_key] = provider
@@ -329,6 +319,21 @@ def get_embedding_provider(cfg: LlmConfig | None = None) -> EmbeddingProvider:
 
 def list_embedding_provider_names() -> list[str]:
     return ["stub", "openai", "local"]
+
+
+def local_model_stage(model: str, installed: bool, running: bool) -> str:
+    from pallas.product.llm.knowledge.embed_ipc import ready_model
+
+    if not installed:
+        return "missing"
+    if not running:
+        return "stopped"
+    loaded = ready_model()
+    if loaded is None:
+        return "preparing"
+    if not loaded:
+        return "failed"
+    return "ready" if loaded == model else "restart"
 
 
 def build_embedding_status(*, probe: bool = False, probe_text: str = "ping") -> dict[str, Any]:
@@ -366,16 +371,26 @@ def build_embedding_status(*, probe: bool = False, probe_text: str = "ping") -> 
     probe_ok: bool | None = None
     probe_dims: int | None = None
     probe_ms: float | None = None
+    example = None
     if probe:
         import time
 
         text = str(probe_text or "ping").strip() or "ping"
         started = time.perf_counter()
-        vectors = fetch_embeddings_sync([text], cfg=cfg, timeout_sec=8.0)
+        inputs = [text]
+        if provider.name == "local":
+            inputs.extend(["小明爱吃苹果", "周末去爬山"])
+        vectors = fetch_embeddings_sync(inputs, cfg=cfg, timeout_sec=8.0, fallback_stub=False)
         probe_ms = round((time.perf_counter() - started) * 1000.0, 1)
         probe_ok = bool(vectors and vectors[0])
         if vectors and vectors[0]:
             probe_dims = len(vectors[0])
+            if len(vectors) == 3:
+                from pallas.product.llm.knowledge.embedding_score import cosine_similarity
+
+                example = max(
+                    zip(inputs[1:], vectors[1:], strict=True), key=lambda pair: cosine_similarity(vectors[0], pair[1])
+                )[0]
         # 重新读 trace：fetch 可能写入 fallback 错误
         trace = embedding_capability_trace(cfg)
 
@@ -384,27 +399,16 @@ def build_embedding_status(*, probe: bool = False, probe_text: str = "ping") -> 
     if provider.name == "openai":
         _base, _key, endpoint_source = resolve_embedding_http_endpoint(cfg)
 
-    redis_ok = False
     embed_running = False
-    try:
-        from pallas.product.llm.knowledge.embed_redis import redis_embed_available
-
-        redis_ok = redis_embed_available()
-    except Exception:
-        pass
     try:
         from pallas.console.cli.embedding_aux import embed_aux_running
 
         embed_running = embed_aux_running()
     except Exception:
         pass
-    if provider.name == "local" and not redis_ok:
-        trace = {
-            **trace,
-            "semantic_available": False,
-            "embedding_fallback": True,
-            "embedding_error": trace.get("embedding_error") or "本机 Embedding 需要 Redis（REDIS_URL）与 embed 辅进程",
-        }
+    stage = local_model_stage(provider.model_name(), local_ready, embed_running) if provider.name == "local" else None
+    if stage and stage != "ready" and not probe_ok:
+        trace.update(semantic_available=False, embedding_fallback=True)
 
     return {
         **trace,
@@ -419,7 +423,9 @@ def build_embedding_status(*, probe: bool = False, probe_text: str = "ping") -> 
         "endpoint_configured": embedding_remote_endpoint_configured(cfg),
         "trigger_cache_count": trigger_cached,
         "trigger_cache_model": trigger_model or None,
-        "redis_embed_available": redis_ok,
+        "embedding_model": provider.model_name(),
+        "local_stage": stage,
+        "probe_match": example,
         "embed_aux_running": embed_running,
         "probe_ok": probe_ok,
         "probe_dims": probe_dims,
