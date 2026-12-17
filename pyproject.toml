@@ -125,3 +125,8 @@ python_functions = ["test_*"]
 # 目录树无 __init__.py，同名测试文件（test_direct/test_service/test_runtime 等）在 prepend 模式下
 # 模块名冲突导致全量收集报 import file mismatch；importlib 模式按文件路径唯一导入。
 addopts = ["--import-mode=importlib"]
+
+# 测试总量预算（CI 由 tools/check_test_budget.py 检查）；超限需在同一 PR 调整并说明原因。
+[tool.test_budget]
+max_files = 140
+max_collected = 2400
