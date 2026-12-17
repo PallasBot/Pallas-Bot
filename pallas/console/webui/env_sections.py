@@ -766,6 +766,13 @@ def apply_webui_env_section_patch(section_id: str, patch: dict[str, Any]) -> dic
             from pallas.product.llm.config import clear_llm_config_cache
 
             clear_llm_config_cache()
+            if any(
+                key in patch and current.get(key) != validated[key]
+                for key in ("llm_embedding_provider", "llm_embedding_model")
+            ):
+                from .embedding_setup import schedule_setup
+
+                schedule_setup(changed=True)
         except Exception as e:
             runtime_status = "reload_failed"
             logger.warning("配置保存后 llm 缓存刷新失败: {}", e)

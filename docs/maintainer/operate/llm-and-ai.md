@@ -150,12 +150,12 @@ flowchart TD
 控制台：**AI 配置 → 接话 → 记忆**。
 
 1. **群记忆检索**保持开；检索模式建议 `hybrid`（或 `embedding`）。
-2. 在「检索方式」选「本地语义检索」，首次使用安装以下组件。默认使用 BGE 中文小模型。
-3. 保存后执行 `uv run pallas restart -d`，首次启动需联网下载模型。准备完成后点「测试检索」，查看示例问题匹配到了哪条示例记忆。
+2. 在「检索方式」选「本地语义检索」并保存。默认使用 BGE 中文小模型。
+3. 控制台自动安装组件并联网下载模型，无需重启 Bot。准备期间可离开页面。完成后点「测试检索」，查看示例问题匹配到了哪条示例记忆。
 4. 本地模式会自动分批补齐历史记忆。也可以选定 Bot 和群手动回填。
 5. 选择「远程语义检索」时，请确认线路支持 `/embeddings`。回填会将记忆内容发送给远程服务，可能计费。
 
-本机依赖（项目级安装；`--inexact` 保留额外/editable 插件）：
+自动安装需要可写的项目环境、`uv` 和 `pyproject.toml`。只读镜像请在构建阶段预装（`--inexact` 保留额外/editable 插件）：
 
 ```bash
 uv sync --inexact --extra embedding-local
@@ -177,7 +177,7 @@ LLM_EMBEDDING_PROVIDER_ID=<名册里的 id>
 LLM_EMBEDDING_PROVIDER=local
 ```
 
-本地模式无需 Redis。启动器自动管理 embed 辅进程；切换模型后请重启 Bot。下载失败时检查网络和 `data/pallas_embed/logs/embed.log`，再点「重新测试」。
+本地模式无需 Redis。切换模型只重启检索服务。下载失败时检查网络和 `data/pallas_embed/logs/embed.log`，再点「重新启动检索服务」。
 
 | 变量 | 默认 | 说明 |
 |------|------|------|

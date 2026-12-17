@@ -89,6 +89,12 @@ if plugin_config.pallas_webui_enabled and plugin_config.pallas_webui_cors:
 
 @driver.on_startup
 async def pb_webui_startup() -> None:
+    from pallas.console.webui.embedding_setup import schedule_setup
+    from pallas.product.llm.config import get_llm_config
+    from pallas.product.llm.knowledge.embedding_provider import resolve_embedding_provider_name
+
+    if resolve_embedding_provider_name(get_llm_config()) == "local":
+        schedule_setup()
     if not plugin_config.pallas_webui_enabled:
         return
     prime_shared_console_login()

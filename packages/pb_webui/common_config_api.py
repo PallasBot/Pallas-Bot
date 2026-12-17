@@ -172,6 +172,18 @@ class _LlmChatBudgetUsageData(BaseModel):
 
 
 class _LlmEmbeddingStatusData(BaseModel):
+    local_stage: (
+        Literal[
+            "missing", "installing", "starting", "setup_failed", "stopped", "preparing", "failed", "restart", "ready"
+        ]
+        | None
+    ) = None
+    retrieval_blocker: Literal["chat", "plugin", "memory", "keyword"] | None = None
+    setup_error: str | None = None
+    probe_match: str | None = None
+    embed_aux_running: bool = False
+    endpoint_provider_id: str | None = None
+    embedding_provider_id: str | None = None
     embedding_provider: str = ""
     embedding_kind: str = ""
     embedding_model: str = ""
@@ -726,13 +738,32 @@ def register_common_config_router(
         response_model=_ApiOkResponse[_LlmEmbeddingStatusData],
     )
     async def _llm_embedding_status_get() -> dict[str, Any]:
+        from pallas.console.webui.embedding_setup import setup_status
         from pallas.product.llm.knowledge.embedding_provider import build_embedding_status
 
         try:
-            data = await asyncio.to_thread(build_embedding_status, probe=False)
+            data = setup_status(await asyncio.to_thread(build_embedding_status, probe=False))
         except Exception as e:  # noqa: BLE001
             raise HTTPException(status_code=500, detail=str(e)) from e
         return {"ok": True, "data": data}
+
+    @router.post(
+        f"{x}/common-config/llm/embedding-status/setup",
+        response_model=_ApiOkResponse[_LlmEmbeddingStatusData],
+    )
+    async def _llm_embedding_setup(
+        token: str | None = Query(default=None),
+        x_pallas_token: str | None = Header(default=None, alias="X-Pallas-Token"),
+    ) -> dict[str, Any]:
+        check_pallas_write_token(plugin_config, x_pallas_token=x_pallas_token, token=token)
+        from pallas.console.webui.embedding_setup import schedule_setup
+        from pallas.product.llm.config import get_llm_config
+        from pallas.product.llm.knowledge.embedding_provider import resolve_embedding_provider_name
+
+        if resolve_embedding_provider_name(get_llm_config()) != "local":
+            raise HTTPException(status_code=409, detail="请先保存「本地语义检索」配置。")
+        schedule_setup()
+        return await _llm_embedding_status_get()
 
     @router.post(
         f"{x}/common-config/llm/embedding-status/probe",
@@ -745,11 +776,12 @@ def register_common_config_router(
         x_pallas_token: str | None = Header(default=None, alias="X-Pallas-Token"),
     ) -> dict[str, Any]:
         check_pallas_write_token(plugin_config, x_pallas_token=x_pallas_token, token=token)
+        from pallas.console.webui.embedding_setup import setup_status
         from pallas.product.llm.knowledge.embedding_provider import build_embedding_status
 
         probe_text = str(getattr(body, "text", None) or "ping")
         try:
-            data = await asyncio.to_thread(build_embedding_status, probe=True, probe_text=probe_text)
+            data = setup_status(await asyncio.to_thread(build_embedding_status, probe=True, probe_text=probe_text))
         except Exception as e:  # noqa: BLE001
             raise HTTPException(status_code=500, detail=str(e)) from e
         return {"ok": True, "data": data}

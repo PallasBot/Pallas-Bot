@@ -71,6 +71,8 @@ Redis 不参与默认 work aux 的可靠性：PostgreSQL / MongoDB outbox 是任
 
 本地语义检索使用独立的 embed 辅进程。启动器在选择 `local` 且已安装推理组件时启动它。进程预热模型后通过 `data/pallas_embed/run/endpoint.json` 发布回环端口、进程号、模型名和临时密钥。业务进程与辅进程相互验证后交换 JSON，模型不一致时拒绝请求。记忆、知识和反馈共用此通道，反馈仍保留进程内和磁盘缓存。
 
+控制台启动及保存检索提供方或模型时，`embedding_setup` 在后台按最新配置串行管理辅进程。缺少依赖时通过 `uv sync --inexact --no-dev --no-install-project --extra embedding-local` 安装项目声明的组件，保留额外插件。更换模型只重启 embed，切出本地模式会停止它。状态读取无安装副作用；重试使用受写权限保护的 `POST /common-config/llm/embedding-status/setup`，仅使用已保存的本地配置。
+
 统一运行时每两分钟检查一次本地模型就绪状态。开启记忆和语义检索时，每次最多为各群合计补写 16 条缺失或模型过期的向量。远程服务只允许手动发起批量回填。
 
 本机希望由项目创建 Redis 时执行：

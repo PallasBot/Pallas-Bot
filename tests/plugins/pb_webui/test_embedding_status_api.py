@@ -67,6 +67,9 @@ def test_embedding_status_probe(monkeypatch) -> None:
             "probe_ok": True,
             "probe_dims": 2,
             "probe_ms": 12.5,
+            "local_stage": "ready",
+            "probe_match": "小明爱吃苹果",
+            "embed_aux_running": True,
         }
 
     monkeypatch.setattr(
@@ -80,8 +83,19 @@ def test_embedding_status_probe(monkeypatch) -> None:
     )
     assert response.status_code == 200
     assert response.json()["data"]["probe_ok"] is True
+    assert response.json()["data"]["local_stage"] == "ready"
+    assert response.json()["data"]["probe_match"] == "小明爱吃苹果"
+    assert response.json()["data"]["embed_aux_running"] is True
     assert calls
     assert calls[0].get("probe") is True
+
+
+def test_setup_rejects_nonlocal_provider(monkeypatch):
+    from pallas.product.llm.config import LlmConfig
+
+    monkeypatch.setattr("pallas.product.llm.config.get_llm_config", lambda: LlmConfig(llm_embedding_provider="stub"))
+    response = _build_client(monkeypatch).post("/pallas/api/common-config/llm/embedding-status/setup")
+    assert response.status_code == 409
 
 
 def test_embedding_backfill_route(monkeypatch) -> None:

@@ -336,6 +336,20 @@ def local_model_stage(model: str, installed: bool, running: bool) -> str:
     return "ready" if loaded == model else "restart"
 
 
+def retrieval_blocker(cfg: LlmConfig) -> str | None:
+    from pallas.product.llm.availability import llm_calls_enabled
+
+    if not cfg.llm_chat_enabled:
+        return "chat"
+    if not llm_calls_enabled(cfg):
+        return "plugin"
+    if not cfg.llm_memory_rag_enabled:
+        return "memory"
+    if cfg.llm_vector_retrieve == "keyword":
+        return "keyword"
+    return None
+
+
 def build_embedding_status(*, probe: bool = False, probe_text: str = "ping") -> dict[str, Any]:
     """控制台诊断：当前提供方、是否语义可用、是否回落 stub。"""
     from pallas.product.llm.config import get_llm_config
@@ -425,6 +439,7 @@ def build_embedding_status(*, probe: bool = False, probe_text: str = "ping") -> 
         "trigger_cache_model": trigger_model or None,
         "embedding_model": provider.model_name(),
         "local_stage": stage,
+        "retrieval_blocker": retrieval_blocker(cfg) if provider.name != "stub" else None,
         "probe_match": example,
         "embed_aux_running": embed_running,
         "probe_ok": probe_ok,
