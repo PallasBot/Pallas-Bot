@@ -43,7 +43,7 @@ my_plugin/
 | 最低版本 | 依赖 Pallas-Bot 内核时在 README 注明（如 **4.0.0**） |
 | 命令权限与帮助 | 命令型插件按 [cmd_perm](/common/cmd_perm) 声明 `command_permissions` 与帮助菜单；无命令插件无需伪造命令声明 |
 
-## 步骤 2：维护版本与更新日志
+## 步骤 2：维护更新日志
 
 1. **版本号**：遵循[语义化版本](https://semver.org/lang/zh-CN/)（如 `0.1.0`）。官方索引仓启用版本快照后，可自动发现已收录仓库符合条件的 annotated tag（签名可选），并静态核对对应 commit 的版本声明与 CHANGELOG；`index.json` 的 `version` 是快照不可用时的回退值。
 2. **git tag**：发布时打 `vX.Y.Z`（如 `v0.1.0`），便于按 ref 安装。

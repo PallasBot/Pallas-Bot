@@ -37,13 +37,13 @@ docker compose --env-file ./pallas-bot/config/compose.env ps
 
 这是 Docker 的持久更新方式。重建后运行版本与新镜像一致；挂载的 `config/`、`data/` 与 `local/plugins/` 会保留。完整编排与日志命令见 [Docker 部署](/maintainer/deploy/docker)。
 
-Docker 用户也可在控制台“版本与更新”选择正式 Release。Bot 会下载官方 `pallas-bot-<tag>.tar.gz` 并覆盖当前容器内代码：`docker compose restart` 后仍保留，但 `docker compose up -d` 重建容器后会恢复为镜像版本。控制台会同时显示运行版和镜像版。需要长期保留时仍应拉取对应新镜像并重建。
+Docker 用户也可在控制台“更新”选择正式 Release。Bot 会下载官方 `pallas-bot-<tag>.tar.gz` 并覆盖当前容器内代码：`docker compose restart` 后仍保留，但 `docker compose up -d` 重建容器后会恢复为镜像版本。控制台会同时显示运行版和镜像版。需要长期保留时仍应拉取对应新镜像并重建。
 
 ## 控制台或命令更新
 
 此方式适用于带 `.git` 的源码部署、官方部署包，以及 Docker 的 Release 覆盖更新。Docker 下不会显示 Commit、分支或 force/reset 操作。
 
-1. 在控制台打开**版本与更新**，先检查当前版本和部署模式。
+1. 在控制台打开**更新**，先检查当前版本和部署模式。
 2. 选择**应用 Bot 更新**，并按需更新 WebUI。Bot 会在更新后安排重启；若页面提示无法安排重启，按你的 systemd 或启动脚本手动重启。
 3. 不方便打开控制台时，在仓库根目录运行：
 
@@ -78,7 +78,7 @@ uv run pallas update webui
 
 自动更新由已运行的 Bot 按控制台设置的时间表检查更新并应用。Docker 下它更新当前容器内容，不会拉取或重建镜像。
 
-在控制台**版本与更新**中开启 Bot 自动更新，并选择更新轨道：
+在控制台**更新**中开启 Bot 自动更新，并选择更新轨道：
 
 | 更新轨道 | 可自动应用的部署 |
 | --- | --- |

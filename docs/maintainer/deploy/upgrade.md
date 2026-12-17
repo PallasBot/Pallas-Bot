@@ -101,7 +101,7 @@ extra_plugin_dirs = ["local/plugins"]
 
 ### 部署形态与更新方式
 
-控制台「版本与更新 → Bot 本体」检测 `deployment_mode`：
+控制台「更新 → Bot 本体」检测 `deployment_mode`：
 
 | 模式 | 含义 | 推荐更新 |
 | --- | --- | --- |
