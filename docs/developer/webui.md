@@ -98,7 +98,7 @@ npm run check:console-openapi-types
 | `multiline` | 多行 textarea |
 | `ui_widget` / `ui_gateway` | 非默认控件；`provider_gateway` 渲染主备 Provider 线路面板（用 `ui_provider_gateway()` 生成） |
 
-未在 schema 声明但写入 `webui.json` 的键会在面板底部「未声明的环境键」列出；需改 Raw TOML 模式编辑。主备线路细节见 [DynamicConfigPanel](plugin-development/dynamic-config-panel.md#provider-主备线路provider_gateway)。
+未在 schema 声明但写入 `webui.json` 的键会在面板底部「未声明的环境键」列出；需改 Raw TOML 模式编辑。主备线路细节见 [DynamicConfigPanel](plugin-development/dynamic-config-panel.md#provider-主备线路-provider-gateway)。
 
 ## 代码约定
 
@@ -140,7 +140,7 @@ PR 仍建议**单一主题**：前后端分拆为两个 PR 时，在描述中互
 
 ## 插件包内视觉资源
 
-插件列表、商店本地插件与帮助图共用后端 `resolve_catalog_visuals()`。在 `local/plugins/<id>/` 或 `packages/<id>/` 放置 `assets/cover.png`、`assets/icon.png` 等（完整候选见 [Golden Plugin · 包内视觉资源](/developer/plugin-development/golden-plugin#包内视觉资源assets)）后：
+插件列表、商店本地插件与帮助图共用后端 `resolve_catalog_visuals()`。在 `local/plugins/<id>/` 或 `packages/<id>/` 放置 `assets/cover.png`、`assets/icon.png` 等（完整候选见 [Golden Plugin · 包内视觉资源](/developer/plugin-development/golden-plugin#包内视觉资源-assets)）后：
 
 - API 字段 `cover` / `icon` / `avatar` 按 **包内 → 商店缓存 → 远程** 合并后返回 `/pallas/plugin-assets/…` 或 `/pallas/store-assets/…`
 - 前端 `resolvePluginIconForRow()` **优先**使用上述 API 字段，再回退商店远程 URL 或品牌 mascot

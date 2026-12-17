@@ -45,7 +45,7 @@ Copy-Item config\pallas.example.toml config\pallas.toml
 
 :::
 
-编辑 `config/pallas.toml`，填写 `[bootstrap] superusers` 与 `[bootstrap.postgres]`。数据库连接示例和建库方式见 [源码安装](../../guide/install-source.md#3-准备可连接的-postgresql-数据库)。
+编辑 `config/pallas.toml`，填写 `[bootstrap] superusers` 与 `[bootstrap.postgres]`。数据库连接示例和建库方式见 [源码安装](../../guide/install-source.md#_3-准备可连接的-postgresql-数据库)。
 
 ## 3. 启动并验证
 

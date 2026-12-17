@@ -84,7 +84,7 @@ pallas status
 | 停止 | `uv run pallas stop` |
 | 重启 | `uv run pallas restart` |
 
-现有分片部署不会由升级自动转换。升级前须在旧版本手动停止旧进程、禁用自动拉起并完整备份，再按[手动迁移说明](/maintainer/deploy/single-process#从旧分片部署迁移手动)升级。
+现有分片部署不会由升级自动转换。升级前须在旧版本手动停止旧进程、禁用自动拉起并完整备份，再按[手动迁移说明](/maintainer/deploy/single-process#从旧分片部署迁移-手动)升级。
 
 ### 其它常用子命令
 
@@ -170,7 +170,7 @@ uv run pallas stop --mode unified
 
 ### 既有分片部署迁移
 
-若当前仍运行旧版分片部署，升级前先按[手动迁移说明](/maintainer/deploy/single-process#从旧分片部署迁移手动)在旧版停止进程、禁用自动拉起并完整备份。升级不会自动停止旧进程、转换配置或改写协议端地址。
+若当前仍运行旧版分片部署，升级前先按[手动迁移说明](/maintainer/deploy/single-process#从旧分片部署迁移-手动)在旧版停止进程、禁用自动拉起并完整备份。升级不会自动停止旧进程、转换配置或改写协议端地址。
 
 ### 站点自有插件
 

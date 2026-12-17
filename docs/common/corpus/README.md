@@ -115,7 +115,7 @@
 
 内置里默认会当被动听的包括：复读、智能对话、欢迎、喝酒、轮盘、申请管理等（也可在插件 `extra` 里显式写 `"passive": true`）。社区/自写插件若用 `on_message` 听闲聊却没标 passive，升级后可能表现为「命令还行、平时不接话」——这是预筛预期行为，不是权限坏了。
 
-插件作者写法见 [插件元数据 · ingress_route](/developer/plugin-development/metadata#ingress_route)。运维可用 `PALLAS_CHAT_MATCHER_STRICT=false` 恢复「闲聊跑遍所有非纯命令 matcher」（热群不推荐）。
+插件作者写法见 [插件元数据 · ingress_route](/developer/plugin-development/metadata#ingress-route)。运维可用 `PALLAS_CHAT_MATCHER_STRICT=false` 恢复「闲聊跑遍所有非纯命令 matcher」（热群不推荐）。
 
 过载时还有另一层：即使是被动插件，也可能整段闲聊 matcher 被暂缓（见下节），命令优先。
 
@@ -154,5 +154,5 @@ WebUI 保存后写入 `data/pallas_config/webui.json`，会覆盖同名项。使
 ## 相关说明
 
 - [在线统计与社区主站](/common/community_stats)（主站、上报、投稿墙）
-- [热闹群与入站设计](/common/corpus/#热闹群与入站设计行为说明)
+- [热闹群与入站设计](/common/corpus/#热闹群与入站设计-行为说明)
 - 控制台接口见 [WebUI API · 仪表盘与统计](/common/webui/api/04-stats-dashboard)

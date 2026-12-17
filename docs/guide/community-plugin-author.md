@@ -86,7 +86,7 @@ L1/L2 是主仓作者工具用于自检的 metadata 画像，也可供维护者�
 
 **推荐**：仓库放 `assets/icon.png`（可选 `cover.webp`、`avatar.png`），索引只写 `repository`；装到 `local/plugins` 后控制台直接读包内文件。
 
-包内路径规则：[Golden Plugin · 包内视觉资源](/developer/plugin-development/golden-plugin#包内视觉资源assets)。
+包内路径规则：[Golden Plugin · 包内视觉资源](/developer/plugin-development/golden-plugin#包内视觉资源-assets)。
 
 索引单条示例（追加到 `index.json` 的 `plugins`）：
 

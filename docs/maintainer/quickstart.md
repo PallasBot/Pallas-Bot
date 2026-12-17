@@ -17,4 +17,4 @@
 - **查询配置键**：见 [配置参考](/maintainer/reference/config)。
 - **处理运行问题**：见 [排障](/maintainer/operate/troubleshooting)；LLM 对话或记忆异常见 [LLM 与 AI](/maintainer/operate/llm-and-ai)。
 
-多个 Bot 账号可由统一运行时接入；本机 Embedding 等能力按需使用辅进程。旧版分片部署升级前须按[手动迁移说明](/maintainer/deploy/single-process#从旧分片部署迁移手动)停服、禁用自动拉起并完整备份；升级后手动核对配置与协议端 WS 地址。
+多个 Bot 账号可由统一运行时接入；本机 Embedding 等能力按需使用辅进程。旧版分片部署升级前须按[手动迁移说明](/maintainer/deploy/single-process#从旧分片部署迁移-手动)停服、禁用自动拉起并完整备份；升级后手动核对配置与协议端 WS 地址。

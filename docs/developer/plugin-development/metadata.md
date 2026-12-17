@@ -87,7 +87,7 @@ extra={
 - **`always_run: true`**：极少用；几乎每条群消息都激活，热群代价高。
 - **`lane`**：调度档位（与是否 passive 正交），如 `storage` / `remote`。
 
-用户向说明（含对照表）见 [语料联邦 · 热闹群与入站设计](/common/corpus/#热闹群与入站设计行为说明)。
+用户向说明（含对照表）见 [语料联邦 · 热闹群与入站设计](/common/corpus/#热闹群与入站设计-行为说明)。
 
 ## `reload_policy`
 

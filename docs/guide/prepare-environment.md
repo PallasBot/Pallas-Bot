@@ -38,7 +38,7 @@ UV_DEFAULT_INDEX=https://<你的 Python 包索引>/simple uv sync
 
 Release 与源码路径需要一个可连接的 PostgreSQL。可选择以下任一方式：
 
-- **本机 Docker 数据库**：已安装 Docker 时，按 [源码安装：Docker 起库](install-source.md#3-准备可连接的-postgresql-数据库) 执行命令。
+- **本机 Docker 数据库**：已安装 Docker 时，按 [源码安装：Docker 起库](install-source.md#_3-准备可连接的-postgresql-数据库) 执行命令。
 - **本机 PostgreSQL**：使用 [Windows 安装包](https://www.postgresql.org/download/windows/)、[macOS 安装包](https://www.postgresql.org/download/macosx/) 或 [Linux 发行版说明](https://www.postgresql.org/download/linux/) 安装后，新建空数据库 `PallasBot`。
 - **托管 PostgreSQL**：使用服务商提供的主机、端口、用户、密码和数据库名。
 
