@@ -211,6 +211,48 @@ def load_daily_active_counts(
     return rows
 
 
+def load_aggregate_daily_active_counts(
+    *,
+    start_day: str,
+    end_day: str,
+    today: str,
+    live_today: dict[str, set[str]] | None = None,
+) -> list[dict[str, Any]]:
+    """跨账号按日去重；仅返回有落盘记录或有实时群活动的日期。"""
+    start = _parse_iso_day(start_day)
+    end = _parse_iso_day(end_day)
+    if start is None or end is None:
+        return []
+    if start > end:
+        start, end = end, start
+
+    with _LOCK:
+        days = _read_raw().get("by_day")
+    groups_by_day: dict[str, set[str]] = {}
+    if isinstance(days, dict):
+        for day, bots in days.items():
+            date_value = _parse_iso_day(day)
+            if date_value is None or not start <= date_value <= end or not isinstance(bots, dict):
+                continue
+            for sid, raw in bots.items():
+                if str(sid).strip() and isinstance(raw, (set, list, tuple, dict)):
+                    groups_by_day.setdefault(date_value.isoformat(), set()).update(_normalize_group_ids(raw))
+
+    date_today = _parse_iso_day(today)
+    if date_today is not None and start <= date_today <= end:
+        live_ids: set[str] = set()
+        for sid, ids in (live_today or {}).items():
+            if str(sid).strip():
+                live_ids.update(_normalize_group_ids(ids))
+        if live_ids:
+            groups_by_day.setdefault(date_today.isoformat(), set()).update(live_ids)
+
+    return [
+        {"date": day, "active_groups": len(ids)}
+        for day, ids in sorted(groups_by_day.items())
+    ]
+
+
 def compute_group_metrics(
     *,
     self_id: str | None,

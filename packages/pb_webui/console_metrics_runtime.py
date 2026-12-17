@@ -2292,7 +2292,7 @@ def _console_daily_stats_payload(
             row.setdefault("active_groups", 0)
         group_metrics = {"dag": 0, "mag": 0, "dag_mag_ratio": None, "mag_days": 30}
 
-    return {
+    payload = {
         "start": s1,
         "end": s2,
         "query_start": start_d.isoformat(),
@@ -2302,6 +2302,19 @@ def _console_daily_stats_payload(
         "server_date": clock_today,
         "group_metrics": group_metrics,
     }
+    if sid_f is None:
+        try:
+            from packages.pb_webui import active_groups_store
+
+            payload["active_groups_by_day"] = active_groups_store.load_aggregate_daily_active_counts(
+                start_day=start_d.isoformat(),
+                end_day=end_d.isoformat(),
+                today=clock_today,
+                live_today=live_active,
+            )
+        except Exception:  # noqa: BLE001
+            logger.exception("[WebUI] 无法读取按日汇总活跃群")
+    return payload
 
 
 async def _scheduled_refresh_plugin_update_snapshot() -> None:
