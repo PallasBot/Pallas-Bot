@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import Awaitable, Callable, Mapping
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
@@ -224,6 +225,25 @@ class WorkJobWorker:
         return await asyncio.wait_for(handler(payload), timeout=self.handler_timeout_sec)
 
     async def _run_job(self, job) -> str | None:
+        stats = self.metrics.by_kind.setdefault(job.kind, {"running": 0, "succeeded": 0, "failed": 0, "cancelled": 0})
+        stats["running"] += 1
+        stats["last_age_at_start_ms"] = max(0, int((time.time() - job.created_at) * 1000))
+        start = time.monotonic()
+        outcome = "failed"
+        try:
+            result = await self.execute_job(job)
+            if result is not None:
+                outcome = "succeeded"
+            return result
+        except asyncio.CancelledError:
+            outcome = "cancelled"
+            raise
+        finally:
+            stats["running"] -= 1
+            stats[outcome] += 1
+            stats["last_duration_ms"] = int((time.monotonic() - start) * 1000)
+
+    async def execute_job(self, job) -> str | None:
         handler = self.handlers.get(job.kind)
         if handler is None:
             logger.error("Work auxiliary service received unknown job kind [{}] with ID [{}].", job.kind, job.id)

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from pallas.core.foundation.paths import DATA_ROOT
@@ -18,6 +18,7 @@ class WorkAuxRuntimeMetrics:
     failed_since_start: int = 0
     retried_since_start: int = 0
     dead_lettered_since_start: int = 0
+    by_kind: dict[str, dict[str, int]] = field(default_factory=dict)
 
     def record_completed(self, count: int = 1) -> None:
         self.completed_since_start += max(0, int(count))
@@ -44,7 +45,7 @@ def write_work_aux_status(
     *,
     consumers: int,
     stats: dict[str, float | int | None],
-    runtime_metrics: dict[str, int] | None = None,
+    runtime_metrics: dict[str, Any] | None = None,
 ) -> None:
     payload = {
         "updated_at": time.time(),
@@ -68,6 +69,7 @@ def work_aux_status() -> dict[str, Any]:
     age = max(0.0, time.time() - updated_at)
     return {
         "available": True,
+        **({"by_kind": raw["by_kind"]} if "by_kind" in raw else {}),
         "heartbeat_age_sec": round(age, 2),
         "consumers": int(raw.get("consumers") or 0),
         "pending": int(raw.get("pending") or 0),
