@@ -9,12 +9,13 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Query, Request
-from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from nonebot import logger
 from starlette import status
 
 from packages.pb_webui.data_dir import pb_webui_data_dir
+from packages.pb_webui.static_encoding import dist_file_response, is_sidecar
 from pallas.console.webui.console_login import (
     SESSION_COOKIE_NAME,
     SESSION_TTL_SEC,
@@ -40,14 +41,14 @@ class _CachedStaticFiles(StaticFiles):
         return response
 
 
-def _static_file_response(path: Path, *, request_path: str) -> FileResponse:
-    response = FileResponse(path)
+def _static_file_response(request: Request, path: Path, *, request_path: str) -> Response:
+    headers: dict[str, str] = {}
     normalized = request_path.lstrip("/")
     if normalized.startswith("assets/") and _HASHED_ASSET_RE.search(path.name):
-        response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        headers["Cache-Control"] = "public, max-age=31536000, immutable"
     elif normalized.startswith(("assets/", "_pallas_ui/")):
-        response.headers["Cache-Control"] = "public, max-age=3600"
-    return response
+        headers["Cache-Control"] = "public, max-age=3600"
+    return dist_file_response(request, path, headers=headers)
 
 
 _PLACEHOLDER_HTML = """\
@@ -97,7 +98,7 @@ def register_routes(
             return c
         return (query_token or request.cookies.get(legacy_page_cookie) or "").strip()
 
-    def _refresh_page_cookie(response: FileResponse | RedirectResponse, request: Request, token: str) -> None:
+    def _refresh_page_cookie(response: Response, request: Request, token: str) -> None:
         if not verify_session_token(token):
             return
         response.set_cookie(
@@ -148,17 +149,18 @@ def register_routes(
     plugin_store_assets_dir.mkdir(parents=True, exist_ok=True)
     use_priest_avatar = shared_pallas_ui_dir.is_dir()
 
-    def _spa_file_response(path: Path) -> FileResponse:
-        response = FileResponse(path)
-        # SPA 入口勿被中间层/浏览器长期缓存，否则会继续引用旧 hash 的 JS。
-        response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
-        response.headers["Pragma"] = "no-cache"
-        return response
+    def _spa_file_response(request: Request, path: Path) -> Response:
+        return dist_file_response(
+            request,
+            path,
+            headers={"Cache-Control": "no-cache, no-store, must-revalidate", "Pragma": "no-cache"},
+            allow_not_modified=False,
+        )
 
-    def _spa_index_response() -> FileResponse | HTMLResponse:
+    def _spa_index_response(request: Request) -> Response:
         idx = public_dir / "index.html"
         if idx.is_file():
-            return _spa_file_response(idx)
+            return _spa_file_response(request, idx)
         logger.warning(
             "[WebUI] 未找到 {}，可设置 pallas_webui_dist_zip_url 或手动放置构建产物。",
             public_dir / "index.html",
@@ -169,9 +171,9 @@ def register_routes(
         )
 
     @router.get(f"{base}/login", include_in_schema=False, response_model=None)
-    async def _login() -> FileResponse | HTMLResponse:
+    async def _login(request: Request) -> Response:
         """鉴权豁免：出 SPA（React LoginPage）；登录走 POST /api/auth/login。"""
-        return _spa_index_response()
+        return _spa_index_response(request)
 
     @router.post(f"{base}/logout", include_in_schema=False, response_model=None)
     async def _logout() -> RedirectResponse:
@@ -200,7 +202,7 @@ def register_routes(
         return RedirectResponse(url=f"{base}/", status_code=307)
 
     @router.get(f"{base}/", include_in_schema=False, response_model=None)
-    async def _index(request: Request, token: str | None = Query(default=None)) -> FileResponse | HTMLResponse:
+    async def _index(request: Request, token: str | None = Query(default=None)) -> Response:
         got = ""
         if not dev_mode_active():
             got = _request_token(request, token)
@@ -213,7 +215,7 @@ def register_routes(
                 )
         idx = public_dir / "index.html"
         if idx.is_file():
-            response = _spa_file_response(idx)
+            response = _spa_file_response(request, idx)
             if got and _is_token_valid(got):
                 _refresh_page_cookie(response, request, got)
             return response
@@ -258,31 +260,35 @@ def register_routes(
         request: Request,
         path: str,
         token: str | None = Query(default=None),
-    ) -> FileResponse | HTMLResponse:
+    ) -> Response:
         if path == "api" or path.startswith("api/"):
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"JSON 接口请使用 {base}/api/，勿走静态 catch-all",
             )
+        if is_sidecar(Path(path)):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="asset not found")
         target = _pick_static_target(path)
         if target is not None:
+            if is_sidecar(target):
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="asset not found")
             if target.suffix.lower() == ".html":
                 if dev_mode_active():
-                    return _spa_file_response(target)
+                    return _spa_file_response(request, target)
                 got = _request_token(request, token)
                 if _is_token_valid(got):
-                    response = _spa_file_response(target)
+                    response = _spa_file_response(request, target)
                     _refresh_page_cookie(response, request, got)
                     return response
                 return _login_redirect(f"{base}/{path}", reason="请先登录后再访问页面")
-            return _static_file_response(target, request_path=path)
+            return _static_file_response(request, target, request_path=path)
         fallback = _pick_index_fallback()
         if fallback is not None:
             if dev_mode_active():
-                return _spa_file_response(fallback)
+                return _spa_file_response(request, fallback)
             got = _request_token(request, token)
             if _is_token_valid(got):
-                response = _spa_file_response(fallback)
+                response = _spa_file_response(request, fallback)
                 _refresh_page_cookie(response, request, got)
                 return response
             return _login_redirect(f"{base}/{path}", reason="请先登录后再访问页面")
