@@ -1,4 +1,5 @@
 import asyncio
+import json
 
 import pytest
 
@@ -95,7 +96,9 @@ def test_planned_delegate_preserves_progress(delegate, monkeypatch, fallback):
     job = result["result"]
     assert [step["status"] for step in job["checkpoints"]] == ["completed", "completed" if fallback else "timeout"]
     assert "有效依据" not in str(job["checkpoints"])
-    assert ("部分结果" in job["artifacts"][0]["content"]) == (not fallback)
+    content = job["artifacts"][0]["content"]
+    assert "部分结果" in content and "综合结论" in content
+    assert ("网页原文无法核验" if fallback else "第 2 步超时") in content
     assert len(seen) == 4
 
 
@@ -197,6 +200,55 @@ def test_empty_search_cannot_be_reported_as_evidence(delegate, monkeypatch, payl
     assert result["error"] == "no_evidence"
     assert not result["result"]["artifacts"]
     assert [step["status"] for step in result["result"]["checkpoints"]] == ["empty", "empty"]
+
+
+@pytest.mark.parametrize("mode", ["agree", "same_host", "conflict", "invented", "plain", "missing_url"])
+def test_web_evidence(delegate, monkeypatch, mode):
+    from pallas.product.llm.tools.delegate import handle_delegate
+
+    host = "www.a.example" if mode == "same_host" else "b.example"
+    sources = [
+        {"url": "https://a.example/1", "snippet": "报名截止日期为十月一日"},
+        {"url": f"https://{host}/2", "snippet": "十月二日截止报名" if mode == "conflict" else "十月一日截止报名"},
+    ]
+    if mode == "missing_url":
+        for source in sources:
+            source["url"] = ""
+    pending = iter(sources)
+
+    async def execute(*args, **kwargs):
+        return {"ok": True, "result": {"results": [next(pending)]}}
+
+    async def complete(messages, **kwargs):
+        if kwargs["tools"]:
+            response = call("web__search")
+            response["tool_calls"][0]["function"]["arguments"] = '{"query":"报名"}'
+            return response
+        if mode == "plain":
+            return {"content": "确定是十月一日"}
+        citations = [{"url": s["url"], "quote": s["snippet"]} for s in sources]
+        if mode == "invented":
+            citations[1]["quote"] = "完全虚构的引用"
+        return {
+            "content": json.dumps({"answer": "确定是十月一日", "conflict": mode == "conflict", "citations": citations})
+        }
+
+    monkeypatch.setattr(provider_client, "complete_chat_message", complete)
+    monkeypatch.setattr(registry, "execute_tool_async", execute)
+    args = {"goal": "核对报名时间", "steps": ["查公告", "查报道"]}
+    result = asyncio.run(handle_delegate(args, ToolInvokeContext(1, 2, 3)))
+    if mode in {"plain", "invented", "missing_url"}:
+        assert result["error"] == "no_evidence"
+        assert not result["result"]["artifacts"]
+        return
+    text = result["result"]["artifacts"][0]["content"]
+    if mode == "conflict":
+        assert "冲突" in text and "确定是" not in text
+    elif mode == "same_host":
+        assert "单站" in text and "确定是" not in text
+    else:
+        assert "确定是十月一日" in text
+    assert "a.example" in text
 
 
 def test_delegate_model_tool_model(delegate, monkeypatch):
