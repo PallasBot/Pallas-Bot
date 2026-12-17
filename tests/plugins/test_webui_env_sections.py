@@ -565,3 +565,27 @@ def test_runtime_snapshot_webui_opt_in_roundtrip(isolated_webui_settings) -> Non
     assert stored["LLM_RUNTIME_SNAPSHOT_ENABLED"] == "true"
     fields = {field["name"]: field for field in payload["fields"]}
     assert fields["llm_runtime_snapshot_enabled"]["current"] is True
+
+
+def test_llm_section_payload_exposes_ui_metadata() -> None:
+    from pallas.console.webui.env_sections import webui_env_section_payload
+
+    data = webui_env_section_payload("llm")
+    ui = data["llm_ui"]
+    assert ui["strategy_areas"]
+    assert ui["strategy_groups"]
+    assert {panel["id"] for panel in ui["panels"]} == {"session", "memory", "budget", "search"}
+    assert set(ui["hidden_fields"]) | {name for group in ui["strategy_groups"] for name in group["field_names"]} == {
+        field["name"] for field in data["fields"]
+    }
+    assert data["field_groups"][0]["description"]
+    assert data["field_groups"][0]["area"]
+
+    by_name = {field["name"]: field for field in data["fields"]}
+    assert by_name["llm_chat_char_budget"]["ui_surface"] == "budget"
+    assert by_name["llm_chat_enabled"]["ui_surface"] == "strategy"
+    assert by_name["llm_chat_enabled"]["ui_group"] == "service"
+    assert by_name["llm_reply_typo_rate"]["ui_depends_on"] == {
+        "llm_reply_postprocess_enabled": "true",
+        "llm_reply_typo_enabled": "true",
+    }

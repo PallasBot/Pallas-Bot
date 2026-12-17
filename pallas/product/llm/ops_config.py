@@ -7,61 +7,18 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from pallas.product.llm.webui_config import LlmWebuiConfig, VectorRetrieveMode, get_llm_webui_config
+from pallas.product.llm.webui_ui import MEMORY_FIELD_NAMES as MEMORY_UI_FIELDS
+from pallas.product.llm.webui_ui import SESSION_FIELD_NAMES as SESSION_UI_FIELDS
 
 SESSION_FIELD_NAMES = (
     "llm_session_enabled",
-    "llm_session_user_window",
-    "llm_session_user_storage_window",
-    "llm_session_group_window",
-    "llm_session_group_ambient_enabled",
-    "llm_session_user_ttl_sec",
-    "llm_session_private_ttl_sec",
-    "llm_session_max_content_len",
-    "llm_session_strip_vision_enabled",
-    "llm_session_summary_enabled",
-    "llm_session_summary_threshold",
-    "llm_session_summary_keep_messages",
-    "llm_session_summary_cooldown_sec",
+    *SESSION_UI_FIELDS,
 )
 
 MEMORY_FIELD_NAMES = (
     "llm_memory_rag_enabled",
-    "llm_vector_retrieve",
-    "llm_embedding_model",
-    "llm_embedding_provider",
-    "llm_embedding_provider_id",
-    "llm_embedding_base_url",
-    "llm_embedding_api_key",
-    "llm_embedding_api_backends",
-    "llm_memory_rag_top_k",
-    "llm_memory_max_per_group",
-    "llm_memory_content_max_len",
-    "llm_memory_auto_episode_enabled",
-    "llm_memory_auto_episode_summary_enabled",
-    "llm_memory_auto_episode_cooldown_sec",
-    "llm_memory_auto_episode_daily_budget",
-    "llm_memory_auto_ip_enabled",
-    "llm_memory_auto_ip_daily_budget",
-    "llm_memory_auto_ip_cooldown_sec",
-    "llm_memory_graph_extract_enabled",
-    "llm_memory_graph_extract_on_write",
-    "llm_memory_graph_extract_on_write_group_ids",
-    "llm_memory_graph_extract_daily_budget",
-    "llm_memory_graph_retrieve_enabled",
-    "llm_memory_hiergraph_max_layers",
-    "llm_memory_decay_half_life_days",
-    "llm_memory_decay_min_importance",
-    "llm_memory_hit_boost_enabled",
-    "llm_memory_hit_boost_sec",
-    "llm_relationship_notes_enabled",
-    "llm_relationship_affinity_enabled",
-    "llm_relationship_affinity_ambient_enabled",
-    "llm_relationship_affinity_delta_max",
-    "llm_relationship_affinity_llm_cooldown_s",
+    *MEMORY_UI_FIELDS,
     "llm_relationship_affinity_llm_daily_limit",
-    "llm_relationship_affinity_daily_decay_step",
-    "llm_relationship_affinity_silence_threshold",
-    "llm_relationship_affinity_silence_max_penalty",
 )
 
 
@@ -79,6 +36,7 @@ class LlmSessionOpsConfig(BaseModel):
     llm_session_summary_threshold: int = Field(default=24, ge=8, le=200)
     llm_session_summary_keep_messages: int = Field(default=16, ge=4, le=120)
     llm_session_summary_cooldown_sec: int = Field(default=600, ge=0, le=86400)
+    llm_session_summary_daily_budget: int = Field(default=5000, ge=0, le=100000)
 
 
 class LlmMemoryOpsConfig(BaseModel):
@@ -100,6 +58,9 @@ class LlmMemoryOpsConfig(BaseModel):
     llm_memory_auto_ip_enabled: bool = False
     llm_memory_auto_ip_daily_budget: int = Field(default=100, ge=0, le=100000)
     llm_memory_auto_ip_cooldown_sec: int = Field(default=1800, ge=0, le=86400)
+    llm_memory_auto_person_facts_enabled: bool = True
+    llm_memory_auto_person_facts_cooldown_sec: int = Field(default=43200, ge=0, le=86400)
+    llm_memory_auto_person_facts_daily_budget: int = Field(default=200, ge=0, le=100000)
     llm_memory_graph_extract_enabled: bool = True
     llm_memory_graph_extract_on_write: bool = False
     llm_memory_graph_extract_on_write_group_ids: list[int] = Field(default_factory=list)

@@ -141,7 +141,7 @@ def field_meta_for_model_field(
             row["secret"] = True
         if is_multiline_field(field):
             row["multiline"] = True
-    for ui_key in ("ui_group", "ui_order", "ui_hidden"):
+    for ui_key in ("ui_group", "ui_order", "ui_hidden", "ui_tier", "ui_surface", "ui_depends_on"):
         if ui_key in extra:
             row[ui_key] = extra[ui_key]
     if "ui_widget" in extra:

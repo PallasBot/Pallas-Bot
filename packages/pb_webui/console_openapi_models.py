@@ -455,6 +455,9 @@ class PluginConfigFieldData(BaseModel):
     ui_group: Any = None
     ui_order: Any = None
     ui_hidden: Any = None
+    ui_tier: Any = None
+    ui_surface: Any = None
+    ui_depends_on: dict[str, str] | None = None
     ui_widget: Any = None
     ui_gateway: dict[str, Any] | None = None
     value_source: str | None = None
@@ -467,6 +470,48 @@ class PluginConfigFieldGroupData(BaseModel):
     id: str
     title: str
     field_names: list[str]
+    description: str = ""
+    area: str = ""
+    tier: str = ""
+    anchor_id: str = ""
+
+
+class LlmUiPanelData(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    id: str
+    title: str
+    lead: str = ""
+    master_field: str = ""
+    master_label: str = ""
+    disabled_hint: str = ""
+    save_only_changed: bool = False
+    show_application_feedback: bool = False
+    show_fields_when_master_off: bool = False
+    gateway_group_id: str = ""
+    field_names: list[str] = Field(default_factory=list)
+    groups: list[PluginConfigFieldGroupData] = Field(default_factory=list)
+
+
+class LlmUiDependencyData(BaseModel):
+    field: str
+    depends_on: dict[str, str] = Field(default_factory=dict)
+    effect: Literal["disable", "hide"] = "disable"
+
+
+class LlmUiStrategyAreaData(BaseModel):
+    id: str
+    label: str
+
+
+class LlmUiData(BaseModel):
+    strategy_areas: list[LlmUiStrategyAreaData] = Field(default_factory=list)
+    strategy_groups: list[PluginConfigFieldGroupData] = Field(default_factory=list)
+    panels: list[LlmUiPanelData] = Field(default_factory=list)
+    media_fields: list[str] = Field(default_factory=list)
+    tools_fields: list[str] = Field(default_factory=list)
+    hidden_fields: list[str] = Field(default_factory=list)
+    field_dependencies: list[LlmUiDependencyData] = Field(default_factory=list)
 
 
 class PluginConfigUnexpectedKeyData(BaseModel):
@@ -484,6 +529,7 @@ class PluginConfigData(BaseModel):
     fields: list[PluginConfigFieldData]
     unexpected_keys: list[PluginConfigUnexpectedKeyData] = Field(default_factory=list)
     field_groups: list[PluginConfigFieldGroupData] = Field(default_factory=list)
+    llm_ui: LlmUiData | None = None
     hot_reload: bool | None = None
     gateway_editor: bool | None = None
     supports_connectivity_check: bool | None = None
@@ -561,6 +607,7 @@ def plugin_config_response(value: dict[str, Any]) -> dict[str, Any]:
             "fields": [],
             "unexpected_keys": [],
             "field_groups": [],
+            "llm_ui": None,
             "hot_reload": None,
             "gateway_editor": None,
             "supports_connectivity_check": None,

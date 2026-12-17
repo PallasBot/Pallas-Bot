@@ -589,7 +589,26 @@ def webui_env_section_payload(
         "fields": fields,
     }
     if section_id == "llm":
-        base.update({"llm_model_admin": True})
+        from pallas.product.llm.webui_ui import attach_llm_ui_field_meta, llm_ui_payload
+
+        attach_llm_ui_field_meta(fields)
+        ui = llm_ui_payload()
+        base.update({
+            "llm_model_admin": True,
+            "llm_ui": ui,
+            "field_groups": [
+                {
+                    "id": group["id"],
+                    "title": group["title"],
+                    "field_names": group["field_names"],
+                    "description": group["description"],
+                    "area": group["area"],
+                    "tier": group["tier"],
+                    "anchor_id": group["anchor_id"],
+                }
+                for group in ui["strategy_groups"]
+            ],
+        })
     elif section_id == "ingress_dispatch":
         base.update(_ingress_dispatch_payload_extras())
     return base

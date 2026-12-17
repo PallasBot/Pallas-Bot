@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Pallas-Bot 控制台 API",
-    "version": "v4.5.0-36-g1d99b9e5-dirty",
+    "version": "v4.5.0-39-g96642630-dirty",
     "description": "仅包含控制台 API 前缀下的接口。"
   },
   "paths": {
@@ -34803,6 +34803,16 @@
             "type": "array",
             "title": "Field Groups"
           },
+          "llm_ui": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LlmUiData"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "hot_reload": {
             "anyOf": [
               {
@@ -36414,6 +36424,181 @@
         "type": "object",
         "title": "LlmReplayRunBody"
       },
+      "LlmUiData": {
+        "properties": {
+          "strategy_areas": {
+            "items": {
+              "$ref": "#/components/schemas/LlmUiStrategyAreaData"
+            },
+            "type": "array",
+            "title": "Strategy Areas"
+          },
+          "strategy_groups": {
+            "items": {
+              "$ref": "#/components/schemas/PluginConfigFieldGroupData"
+            },
+            "type": "array",
+            "title": "Strategy Groups"
+          },
+          "panels": {
+            "items": {
+              "$ref": "#/components/schemas/LlmUiPanelData"
+            },
+            "type": "array",
+            "title": "Panels"
+          },
+          "media_fields": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Media Fields"
+          },
+          "tools_fields": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Tools Fields"
+          },
+          "hidden_fields": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Hidden Fields"
+          },
+          "field_dependencies": {
+            "items": {
+              "$ref": "#/components/schemas/LlmUiDependencyData"
+            },
+            "type": "array",
+            "title": "Field Dependencies"
+          }
+        },
+        "type": "object",
+        "title": "LlmUiData"
+      },
+      "LlmUiDependencyData": {
+        "properties": {
+          "field": {
+            "type": "string",
+            "title": "Field"
+          },
+          "depends_on": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Depends On"
+          },
+          "effect": {
+            "type": "string",
+            "enum": [
+              "disable",
+              "hide"
+            ],
+            "title": "Effect",
+            "default": "disable"
+          }
+        },
+        "type": "object",
+        "required": [
+          "field"
+        ],
+        "title": "LlmUiDependencyData"
+      },
+      "LlmUiPanelData": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "lead": {
+            "type": "string",
+            "title": "Lead",
+            "default": ""
+          },
+          "master_field": {
+            "type": "string",
+            "title": "Master Field",
+            "default": ""
+          },
+          "master_label": {
+            "type": "string",
+            "title": "Master Label",
+            "default": ""
+          },
+          "disabled_hint": {
+            "type": "string",
+            "title": "Disabled Hint",
+            "default": ""
+          },
+          "save_only_changed": {
+            "type": "boolean",
+            "title": "Save Only Changed",
+            "default": false
+          },
+          "show_application_feedback": {
+            "type": "boolean",
+            "title": "Show Application Feedback",
+            "default": false
+          },
+          "show_fields_when_master_off": {
+            "type": "boolean",
+            "title": "Show Fields When Master Off",
+            "default": false
+          },
+          "gateway_group_id": {
+            "type": "string",
+            "title": "Gateway Group Id",
+            "default": ""
+          },
+          "field_names": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Field Names"
+          },
+          "groups": {
+            "items": {
+              "$ref": "#/components/schemas/PluginConfigFieldGroupData"
+            },
+            "type": "array",
+            "title": "Groups"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "id",
+          "title"
+        ],
+        "title": "LlmUiPanelData"
+      },
+      "LlmUiStrategyAreaData": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "label"
+        ],
+        "title": "LlmUiStrategyAreaData"
+      },
       "LogEntryData": {
         "properties": {
           "id": {
@@ -37106,6 +37291,16 @@
             "type": "array",
             "title": "Field Groups"
           },
+          "llm_ui": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LlmUiData"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "hot_reload": {
             "anyOf": [
               {
@@ -37328,6 +37523,16 @@
             "type": "array",
             "title": "Field Groups"
           },
+          "llm_ui": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LlmUiData"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "hot_reload": {
             "anyOf": [
               {
@@ -37450,6 +37655,26 @@
           "ui_hidden": {
             "title": "Ui Hidden"
           },
+          "ui_tier": {
+            "title": "Ui Tier"
+          },
+          "ui_surface": {
+            "title": "Ui Surface"
+          },
+          "ui_depends_on": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ui Depends On"
+          },
           "ui_widget": {
             "title": "Ui Widget"
           },
@@ -37517,6 +37742,26 @@
             },
             "type": "array",
             "title": "Field Names"
+          },
+          "description": {
+            "type": "string",
+            "title": "Description",
+            "default": ""
+          },
+          "area": {
+            "type": "string",
+            "title": "Area",
+            "default": ""
+          },
+          "tier": {
+            "type": "string",
+            "title": "Tier",
+            "default": ""
+          },
+          "anchor_id": {
+            "type": "string",
+            "title": "Anchor Id",
+            "default": ""
           }
         },
         "additionalProperties": true,

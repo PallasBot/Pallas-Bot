@@ -47,6 +47,7 @@ WebUI「通用配置」各段通过统一 REST 暴露；段定义在 `pallas/con
 - 已观察到热载步骤抛错时返回 `reload_failed`，不会把失败折叠为保存成功；未能确认完整结果时返回 `unknown`。
 - 校验或落盘失败仍返回非 2xx，不包含 `application`。
 - GET 响应不含 `application`。旧客户端可忽略新增字段。
+- `llm` 段的 GET 额外返回 `llm_ui`（策略分组、子面板、隐藏字段与字段依赖）与 `field_groups`；字段行可带 `ui_surface`、`ui_group`、`ui_tier`、`ui_order`、`ui_depends_on`。分组/依赖由后端单一下发，前端按 `field_dependencies` 禁用未满足依赖的字段。
 
 ### Section 保存映射与生效覆盖
 

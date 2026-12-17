@@ -71,6 +71,8 @@ pallas.toml  →  .env / .env.{ENVIRONMENT}  →  webui.json
 
 LLM 的 session / memory 运维 API（`pallas/product/llm/ops_config.py`）以 `LlmWebuiConfig` 为准：DTO 字段与默认值须和模型一致，避免把完整 dump 交给通用段时出现未映射键。对应测试在 `tests/plugins/pb_webui/test_llm_ops_api.py`。
 
+LLM 字段在控制台的分组、子面板、隐藏表面与字段依赖由 `pallas/product/llm/webui_ui.py` 统一定义：`GET /common-config/llm` 在 `llm_ui` 与 `field_groups` 中下发，字段行附带 `ui_surface` / `ui_group` / `ui_tier` / `ui_order` / `ui_depends_on`。WebUI 只按元数据渲染，不再维护手写分组/隐藏/详情键清单；字段覆盖与唯一归属由 `tests/features/test_llm_webui_ui.py` 守护。新增或迁移 LLM 配置字段时必须同步该注册表。
+
 ## 热载与运行态
 
 - 插件在 `config.py` 末尾调用 `install_hot_reload_config`；业务通过 `get_*_config()` 读取。
