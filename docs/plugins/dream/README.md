@@ -4,6 +4,22 @@
 
 **类型**：官方插件（需安装）
 
+## 看看牛牛怎么做梦
+
+<ChatPanel title="群聊示意">
+
+<ChatMessage nickname="群友">牛牛做梦</ChatMessage>
+
+<ChatMessage nickname="牛牛">（喝过酒的牛牛开始说起梦话……）</ChatMessage>
+
+<ChatMessage nickname="群友">牛牛醒梦</ChatMessage>
+
+<ChatMessage nickname="牛牛">梦醒了。</ChatMessage>
+
+</ChatPanel>
+
+梦话内容随机，也可能被其他牛的梦话串门。
+
 ## 安装
 
 控制台插件商店，或：

@@ -4,6 +4,24 @@
 
 **类型**：官方插件（需安装）
 
+## 看看牛牛怎么报数
+
+<ChatPanel title="群聊示意">
+
+<ChatMessage nickname="群友">牛牛在吗</ChatMessage>
+
+<ChatMessage nickname="牛牛">在的，当前有 2 只牛在线。</ChatMessage>
+
+<ChatMessage nickname="群友">牛牛报数</ChatMessage>
+
+<ChatMessage nickname="牛牛">1 号牛报到！</ChatMessage>
+
+<ChatMessage nickname="牛牛">2 号牛报到！</ChatMessage>
+
+</ChatPanel>
+
+名册范围和在线状态以当前配置为准。
+
 ## 安装
 
 控制台插件商店，或：

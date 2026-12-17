@@ -4,6 +4,18 @@
 
 **类型**：本体 core（默认加载）
 
+## 看看牛牛怎么迎新
+
+<ChatPanel title="群聊示意">
+
+<ChatMessage nickname="群友">欢迎新朋友加入本群！</ChatMessage>
+
+<ChatMessage nickname="牛牛">欢迎新朋友，进群先看看群公告吧。</ChatMessage>
+
+</ChatPanel>
+
+默认欢迎语和自定义欢迎内容以当前配置为准。
+
 ## 安装
 
 默认加载，无需单独安装。
