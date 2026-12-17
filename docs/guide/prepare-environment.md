@@ -1,9 +1,8 @@
 # 准备 Python、uv 与 PostgreSQL
 
-> **目标**：为 Release 部署包或源码安装准备运行环境  
-> **完成之后**：`uv` 可用、Python 3.12 已安装，且已准备 PostgreSQL 连接信息
+想走 Release 部署包或源码安装，需要先在这台机器上备好 `uv`、Python 3.12 和 PostgreSQL。用 [Docker 部署](/maintainer/deploy/docker) 的话，Compose 会把 Bot 和数据库一起管起来，直接照 Docker 文档做就行。
 
-本页适用于 [Release 部署包](/maintainer/install/bot) 和 [源码安装](install-source.md)。使用 [Docker 部署](/maintainer/deploy/docker) 时，Compose 会管理 Bot 与 PostgreSQL，可直接按 Docker 文档操作。
+照着下面做完，你会得到可用的 `uv`、Python 3.12，以及一份能填进 `pallas.toml` 的 PostgreSQL 连接信息。
 
 ## 1. 安装 uv 与 Python 3.12
 

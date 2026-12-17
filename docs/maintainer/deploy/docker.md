@@ -89,7 +89,7 @@ db = "PallasBot"
 docker compose --env-file ./pallas-bot/config/compose.env up -d
 ```
 
-首次启动会拉取镜像并初始化数据库，控制台初始密码会出现在 Bot 日志中。接着检查状态：
+首次启动会拉取镜像并初始化数据库，控制台初始密钥会出现在 Bot 日志中。接着检查状态：
 
 ```bash
 docker compose --env-file ./pallas-bot/config/compose.env ps
@@ -97,7 +97,7 @@ curl -s http://127.0.0.1:8088/pallas/api/health
 docker compose --env-file ./pallas-bot/config/compose.env logs pallasbot | head -80
 ```
 
-`docker compose ps` 显示服务运行，健康检查可访问且日志没有启动错误时，说明服务已启动。浏览器打开 `http://127.0.0.1:8088/pallas/`，使用日志里的控制台密码登录。
+`docker compose ps` 显示服务运行，健康检查可访问且日志没有启动错误时，说明服务已启动。本机打开 `http://127.0.0.1:8088/pallas/`，使用日志里的控制台密钥登录。部署在服务器上时，先看[远程管理](../../guide/quickstart.md#远程管理)。
 
 ## 接下来：登录控制台并连接 QQ
 
@@ -402,9 +402,9 @@ docker compose --env-file ./pallas-bot/config/compose.env --profile mongo up -d
 根目录 compose 默认只起 PostgreSQL；Mongo 需显式加 `--profile mongo`。
 :::
 
-::: details 备份与防火墙
-- 备份：`./pallas-bot/data/`、`pallas.toml`、`./postgres/data`（或 `./mongo/data`）
-- 防火墙：仅对可信 IP 开放 **8088**；公网加 HTTPS
+::: warning 备份与防火墙
+- `./pallas-bot/data/` 是应用数据；`./postgres/data`（或 `./mongo/data`）是数据库持久化目录。不要把运行中的库目录直接复制当成可恢复备份；按[更新前的业务库检查](../../guide/update.md#更新前确认备份覆盖业务库)导出并验证恢复。
+- 不要向公网直接开放 **8088**。见[控制台安全访问](../../guide/quickstart.md#安全访问与登录)。
 :::
 
 ::: details 自建镜像与 extras

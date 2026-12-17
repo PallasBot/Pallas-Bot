@@ -145,6 +145,8 @@ async def handle_hello(matcher: Matcher, event: GroupMessageEvent) -> None:
 
 | 目标 | 文档 |
 | --- | --- |
+| 给命令加参数与校验 | [Cookbook](pallas-api-cookbook.md) |
+| 限制权限并接入帮助 | [权限与帮助约定](/common/cmd_perm) · [核心插件骨架](golden-plugin.md) |
 | 配置页与热载 | [配置与 WebUI](config-and-webui.md) |
 | 正式目录骨架 | [Golden Plugin](golden-plugin.md) |
 | 权限细则 | [cmd_perm](/common/cmd_perm) |
