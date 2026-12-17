@@ -8,6 +8,23 @@ from pallas.api.runtime import DirectBotAction, DirectWorkResult
 
 
 @pytest.mark.asyncio
+async def test_multiple_replies_survive_replay() -> None:
+    from pallas.core.platform.work_jobs.result_committer import WorkResultCommitter
+    from pallas.core.platform.work_jobs.store import MemoryWorkJobStore
+
+    store = MemoryWorkJobStore()
+    result = DirectWorkResult(
+        tuple(
+            DirectBotAction("send_group_msg", 1, {"group_id": 2, "message_text": text}) for text in ("first", "second")
+        )
+    )
+    for _ in range(2):
+        await WorkResultCommitter(store=store).commit(result, job_kind="demo", job_id="1")
+    jobs = await store.claim_many(owner="bot", lease_sec=1, limit=5)
+    assert sorted(job.payload["payload"]["message_text"] for job in jobs) == ["first", "second"]
+
+
+@pytest.mark.asyncio
 async def test_worker_completes_a_claimed_job() -> None:
     from pallas.core.platform.work_jobs.models import WorkJob
     from pallas.core.platform.work_jobs.observability import WorkAuxRuntimeMetrics

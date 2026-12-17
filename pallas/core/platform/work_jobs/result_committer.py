@@ -39,6 +39,7 @@ class WorkResultCommitter:
         if not result.actions:
             return False
         jobs: list[WorkJob] = []
+        occurrences: dict[str, int] = {}
         for action in result.actions:
             try:
                 action.validate()
@@ -52,6 +53,9 @@ class WorkResultCommitter:
                     exc,
                 )
                 raise WorkResultCommitError(str(exc)) from exc
+            key = f"send:{job_kind}:{job_id}:{action.action}:{action.target_bot_id}"
+            index = occurrences.get(key, 0)
+            occurrences[key] = index + 1
             jobs.append(
                 WorkJob.create(
                     kind=SEND_JOB_KIND,
@@ -61,7 +65,7 @@ class WorkResultCommitter:
                         "payload": dict(action.payload),
                         "timeout_sec": action.timeout_sec,
                     },
-                    idempotency_key=f"send:{job_kind}:{job_id}:{action.action}:{action.target_bot_id}",
+                    idempotency_key=f"{key}:{index}" if index else key,
                 )
             )
         await self._store.enqueue_many(jobs)
