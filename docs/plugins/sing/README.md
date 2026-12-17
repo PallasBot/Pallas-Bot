@@ -57,7 +57,7 @@ uv run pallas ext install pallas-plugin-ai-media
 
 ## 配置
 
-推荐在控制台 **AI 配置 → 媒体**：
+推荐在控制台 **数据 → 媒体**：
 
 | 面板 | 配置什么 |
 | --- | --- |
@@ -93,7 +93,7 @@ resource/sing/models/<音色名>/
 | 现象 | 处理 |
 | --- | --- |
 | 没有返回语音 | 确认 AI Runtime 在线，再发 `牛牛连通` 测唱歌服务；音色放在 `resource/sing/models/<音色名>/` |
-| 点歌失败 | 检查网易云是否已登录（**AI 配置 → 媒体 → 网易云**） |
+| 点歌失败 | 检查网易云是否已登录（**数据 → 媒体 → 网易云**） |
 | 插件配置加载失败 | 先在插件商店安装 `pallas-plugin-ai-media` |
 
 ## 源码

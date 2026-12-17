@@ -196,12 +196,12 @@ docker compose -f docker-compose.llm.yml up -d
 
 ---
 
-## GA 发布前维护者附加项
+## 发布前维护者附加项
 
-- [ ] 三仓 `dev-v2` CI 全绿
+- [ ] 相关仓库 CI 全绿
 - [ ] 本清单路径 **A + B** 至少在一种环境完整走通并记录
-- [ ] CHANGELOG / V4 迁移指南与 compose 默认一致
-- [x] `pallas-core` wheel 构建与 PyPI 发布（`.github/workflows/publish-pypi-core.yml`，随 `v*` tag）
+- [ ] CHANGELOG / 迁移指南与 compose 默认配置一致
+- [ ] `pallas-core` wheel 构建与 PyPI 发布正常（`.github/workflows/publish-pypi-core.yml`，随 `v*` tag）
 - [ ] 镜像 tag 与 compose 中 `latest` 是否改为固定版本（发布策略）
 
 ---

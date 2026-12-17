@@ -55,7 +55,7 @@ API Key: <你的提供方密钥>
 
 ### 媒体与旧版 RWKV
 
-先按 [AI Runtime 安装](https://PallasBot.github.io/Pallas-Bot-Docs/maintainer/install/ai-runtime) 部署 Pallas-Bot-AI。然后在控制台 **AI 配置** 的媒体服务区填写运行时地址，安装对应能力包和插件。在测试群试用已安装媒体插件的命令，确认实际收到媒体结果。仅配置 Bot Provider 不会开启唱歌或 TTS。
+先按 [AI Runtime 安装](https://PallasBot.github.io/Pallas-Bot-Docs/maintainer/install/ai-runtime) 部署 Pallas-Bot-AI。然后在控制台 **数据 → 媒体 → 媒体服务** 填写运行时地址，安装对应能力包和插件。在测试群试用已安装媒体插件的命令，确认实际收到媒体结果。仅配置 Bot Provider 不会开启唱歌或 TTS。
 
 </section>
 

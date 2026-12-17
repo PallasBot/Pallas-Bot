@@ -8,6 +8,14 @@
 可选。不接 AI Runtime 也能跑复读、官方插件与普通 LLM 对话。
 :::
 
+## 先确认需要哪一部分
+
+| 你要用的能力 | 怎么配置 |
+| --- | --- |
+| 普通 `@牛牛` 聊天、记忆与工具 | 不需要本 Runtime，在 Bot WebUI 的 **AI 配置 → 模型与提供方** 配置 Provider 即可，见 [AI 扩展](/guide/ai) |
+| 唱歌、TTS 等媒体功能 | 按本页安装并启动 AI Runtime，再到控制台 **数据 → 媒体 → 媒体服务** 连接 |
+| 遗留 RWKV 酒后对话 | 安装本页 Runtime，并额外配置 `CHAT_ENABLE` 与 `AI_SERVER_*` |
+
 ## 两层职责
 
 | 组件 | 职责 |
@@ -80,7 +88,7 @@ winget install --id Gyan.FFmpeg -e
 uv run pallas ai setup
 ```
 
-也可在控制台 **AI 配置 · 媒体服务** 使用安装：未安装时「下载并安装」；托管目录（`data/runtimes/pallas-bot-ai`）打开/刷新会 `git fetch` 对比远端，有更新才显示「更新 Runtime」（`git pull --ff-only` 后再 bootstrap），已是最新则只留「仅重装依赖」；成功且连接配置为空时会写入默认 `http://127.0.0.1:9099`。Docker 宿主机上自行执行（控制台不代跑）。
+也可在控制台 **数据 → 媒体 → 媒体服务** 使用安装：未安装时「下载并安装」；托管目录（`data/runtimes/pallas-bot-ai`）打开/刷新会 `git fetch` 对比远端，有更新才显示「更新 Runtime」（`git pull --ff-only` 后再 bootstrap），已是最新则只留「仅重装依赖」；成功且连接配置为空时会写入默认 `http://127.0.0.1:9099`。Docker 宿主机上自行执行（控制台不代跑）。
 
 用户向手把手与 **能力包**（对话模型拉取、媒体权重 / Docker 换 `latest`）见 [AI 扩展](/guide/ai)。
 
@@ -108,7 +116,7 @@ docker compose -f docker-compose.llm.yml up -d
 
 使用文档站 [Docker 部署 · 全栈](/maintainer/deploy/docker) 中的示例 YAML（PostgreSQL + Bot + Redis + Ollama + AI），本地另存后启动。
 
-AI 镜像仅用于媒体 / RWKV。Ollama 模型默认不预拉（`--profile pull-models` 可选）。在 WebUI「AI 配置 → 媒体服务」保存连接时，会同步 Bot 侧 `AI_SERVER_HOST` / `AI_SERVER_PORT`，以及 Bearer → `TTS_API_TOKEN`（供 TTS `/v1` 鉴权）；策略页与唱歌/TTS 插件页不再单独填服务地址。
+AI 镜像仅用于媒体 / RWKV。Ollama 模型默认不预拉（`--profile pull-models` 可选）。在 WebUI「数据 → 媒体 → 媒体服务」保存连接时，会同步 Bot 侧 `AI_SERVER_HOST` / `AI_SERVER_PORT`，以及 Bearer → `TTS_API_TOKEN`（供 TTS `/v1` 鉴权）；策略页与唱歌/TTS 插件页不再单独填服务地址。
 
 ### Bot 侧最小配置
 
@@ -171,12 +179,12 @@ git clone --depth 1 --branch 6.3 https://github.com/PallasBot/DDSP-SVC.git app/w
 ::: tip
 每份约 1.6G。6.2+ 与旧 checkpoint **不兼容**——权重按哪个版本训的，就优先用哪个后端；不要指望同一份 `.pt` 跨 6.1/6.2/6.3 通吃。装完后在控制台重启媒体服务。
 
-控制台「AI 配置 → 媒体」可为**每个音色**单独指定优先推理（`speaker_backends`）。官方 `pallas`（`config.yaml` 里 `RectifiedFlow`）对应 **6.2**，建议选 `ddsp_6.2`；**6.1** 只给旧扩散权重用，不是现网官方音色。
+控制台 **数据 → 媒体** 可为**每个音色**单独指定优先推理（`speaker_backends`）。官方 `pallas`（`config.yaml` 里 `RectifiedFlow`）对应 **6.2**，建议选 `ddsp_6.2`；**6.1** 只给旧扩散权重用，不是现网官方音色。
 :::
 
 #### DDSP 权重与音色
 
-优先在控制台 **AI 配置 → 媒体 → 媒体资产** 下载官方 `sing_pallas` 和 `sing_pretrain`：前者提供官方 `pallas` 音色，后者提供 DDSP 预训练资产。自备 DDSP 音色必须将 `*.pt` 与同目录 `config.yaml` 一起放入 `resource/sing/models/<音色 id>/`；缺少 `config.yaml` 时推理会失败。
+优先在控制台 **数据 → 媒体 → 媒体资产** 下载官方 `sing_pallas` 和 `sing_pretrain`：前者提供官方 `pallas` 音色，后者提供 DDSP 预训练资产。自备 DDSP 音色必须将 `*.pt` 与同目录 `config.yaml` 一起放入 `resource/sing/models/<音色 id>/`；缺少 `config.yaml` 时推理会失败。
 
 | 后端 | 音色 | 必需共享权重 |
 | --- | --- | --- |

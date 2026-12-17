@@ -61,7 +61,7 @@ uv run pallas ext install pallas-plugin-ai-media
 
 ## 配置
 
-推荐在控制台 **AI 配置 → 媒体**：
+推荐在控制台 **数据 → 媒体**：
 
 | 面板 | 配置什么 |
 | --- | --- |
