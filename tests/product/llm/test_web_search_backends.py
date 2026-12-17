@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from typing import Any
 
@@ -18,6 +19,9 @@ _KEYS = (
     "KEENABLE_API_KEY",
     "WEB_SEARCH_API_URL",
     "TAVILY_API_KEY",
+    "WEB_SEARCH_PROVIDER",
+    "WEB_SEARCH_STRATEGY",
+    "WEB_SEARCH_FALLBACK_ORDER",
 )
 _TAVILY_URL = "https://api.tavily.com/search"
 _DEEPSEEK_URL = "https://api.deepseek.com/v1/tools/search"
@@ -317,3 +321,54 @@ def test_web_search_deadline_covers_fallback(monkeypatch) -> None:
     web.register_web_tools()
     spec = next(s for s in specs if s.name == "web.search")
     assert spec.max_execution_ms >= 24000
+
+
+def test_primary_provider_and_fallback_order_are_respected(settings) -> None:
+    settings.update({
+        "KEENABLE_API_KEY": "k-test",
+        "DEEPSEEK_SEARCH_API_KEY": "ds-test",
+        "WEB_SEARCH_API_URL": _TAVILY_URL,
+        "TAVILY_API_KEY": "tvly-test",
+        "WEB_SEARCH_PROVIDER": "tavily",
+        "WEB_SEARCH_FALLBACK_ORDER": json.dumps(["deepseek", "keenable"]),
+    })
+
+    endpoints = [item[0] for item in web.resolve_web_search_backends()]
+    assert endpoints == [_TAVILY_URL, _DEEPSEEK_URL, web.KEENABLE_SEARCH_URL]
+
+
+def test_primary_only_skips_fallback_providers(settings) -> None:
+    settings.update({
+        "KEENABLE_API_KEY": "k-test",
+        "DEEPSEEK_SEARCH_API_KEY": "ds-test",
+        "WEB_SEARCH_PROVIDER": "deepseek",
+        "WEB_SEARCH_STRATEGY": "primary_only",
+        "WEB_SEARCH_FALLBACK_ORDER": json.dumps(["keenable"]),
+    })
+
+    assert web.resolve_web_search_backends() == [
+        (_DEEPSEEK_URL, "ds-test", {"count": 5, "need_content": False}),
+    ]
+
+
+def test_unknown_primary_provider_falls_back_to_default_order(settings) -> None:
+    settings.update({
+        "KEENABLE_API_KEY": "k-test",
+        "DEEPSEEK_SEARCH_API_KEY": "ds-test",
+        "WEB_SEARCH_PROVIDER": "unknown",
+        "WEB_SEARCH_FALLBACK_ORDER": json.dumps(["tavily", "deepseek"]),
+    })
+
+    endpoints = [item[0] for item in web.resolve_web_search_backends()]
+    assert endpoints == [web.KEENABLE_SEARCH_URL, _DEEPSEEK_URL]
+
+
+def test_unconfigured_primary_is_skipped_in_fallback_order(settings) -> None:
+    settings.update({
+        "WEB_SEARCH_API_URL": _TAVILY_URL,
+        "TAVILY_API_KEY": "tvly-test",
+        "WEB_SEARCH_PROVIDER": "deepseek",
+        "WEB_SEARCH_FALLBACK_ORDER": json.dumps(["tavily"]),
+    })
+
+    assert web.resolve_web_search_backends() == [(_TAVILY_URL, "tvly-test", {})]

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -12,6 +13,39 @@ from pallas.product.llm.config import LlmMcpServerConfig, get_llm_config
 
 VectorRetrieveMode = Literal["keyword", "embedding", "hybrid", "vector"]
 EmbeddingProviderChoice = Literal["", "stub", "openai", "local"]
+WebSearchProvider = Literal["keenable", "deepseek", "tavily"]
+WebSearchStrategy = Literal["error_switch", "primary_only"]
+WEB_SEARCH_PROVIDERS: tuple[str, ...] = ("keenable", "deepseek", "tavily")
+WEB_SEARCH_STRATEGIES: tuple[str, ...] = ("error_switch", "primary_only")
+
+
+def default_web_search_fallback_order() -> list[str]:
+    return ["deepseek", "tavily"]
+
+
+def _repo_choice(key: str, allowed: tuple[str, ...], default: str) -> str:
+    from pallas.core.foundation.config.repo_settings import repo_env_raw_value
+
+    value = str(repo_env_raw_value(key) or "").strip().lower()
+    return value if value in allowed else default
+
+
+def _repo_str_list(key: str, default: list[str]) -> list[str]:
+    from pallas.core.foundation.config.repo_settings import repo_env_raw_value
+
+    raw = repo_env_raw_value(key)
+    if raw is None or not str(raw).strip():
+        return list(default)
+    text = str(raw).strip()
+    if text.startswith("["):
+        try:
+            data = json.loads(text)
+        except json.JSONDecodeError:
+            return list(default)
+        if isinstance(data, list):
+            return [str(item).strip() for item in data if str(item).strip()]
+        return list(default)
+    return [part.strip() for part in text.replace(";", ",").split(",") if part.strip()]
 
 
 def _embedding_provider_choice(raw: object) -> EmbeddingProviderChoice:
@@ -533,6 +567,30 @@ class LlmWebuiConfig(BaseModel):
             "须与服务器 url 前缀匹配；未列入名单的地址不会连接",
         ),
     )
+    web_search_provider: WebSearchProvider = Field(
+        default="keenable",
+        description=field_help(
+            "联网搜索优先使用哪个服务",
+            "默认 Keenable；也可改为 DeepSeek 搜索或 Tavily / 兼容接口。未配置密钥的服务会被跳过",
+            "多源搜索会先尝试主用服务，再按备用顺序切换；与下方各服务密钥配合生效",
+        ),
+    )
+    web_search_strategy: WebSearchStrategy = Field(
+        default="error_switch",
+        description=field_help(
+            "主用搜索失败时怎么处理",
+            "失败时回退=依次尝试备用服务（默认，推荐）；仅使用主用=主用失败就直接报错，不切换备用",
+            "使用回退时还可单独调整下方备用顺序；空结果仍视为成功，不会继续回退",
+        ),
+    )
+    web_search_fallback_order: list[str] = Field(
+        default_factory=default_web_search_fallback_order,
+        description=field_help(
+            "主用失败时依次尝试哪些备用搜索服务",
+            "按列表顺序回退，默认 DeepSeek → Tavily / 兼容接口；不包含当前主用服务",
+            "只有填入密钥（Tavily 还需接口地址）的服务才会实际参与搜索",
+        ),
+    )
     keenable_api_key: str = Field(
         default="",
         description=field_help(
@@ -562,7 +620,7 @@ class LlmWebuiConfig(BaseModel):
             "填写服务商的搜索接口 URL；搜索词会发送给该服务，请先查看其隐私政策并避免包含个人或敏感信息",
             (
                 '须与下方密钥一起填，接口需兼容 POST JSON {"query": "…"}。'
-                "同时配置 Keenable 时，Keenable 优先，失败后使用此接口"
+                "默认排在 Keenable、DeepSeek 之后作为兼容搜索服务"
             ),
         ),
     )
@@ -1389,6 +1447,9 @@ def get_llm_webui_config() -> LlmWebuiConfig:
         llm_tools_history_daily_budget=cfg.llm_tools_history_daily_budget,
         mcp_servers=list(cfg.mcp_servers or []),
         llm_mcp_http_allowlist=str(repo_env_raw_value("LLM_MCP_HTTP_ALLOWLIST") or "").strip(),
+        web_search_provider=_repo_choice("WEB_SEARCH_PROVIDER", WEB_SEARCH_PROVIDERS, "keenable"),
+        web_search_strategy=_repo_choice("WEB_SEARCH_STRATEGY", WEB_SEARCH_STRATEGIES, "error_switch"),
+        web_search_fallback_order=_repo_str_list("WEB_SEARCH_FALLBACK_ORDER", default_web_search_fallback_order()),
         keenable_api_key=str(repo_env_raw_value("KEENABLE_API_KEY") or "").strip(),
         deepseek_search_api_key=str(repo_env_raw_value("DEEPSEEK_SEARCH_API_KEY") or "").strip(),
         web_search_api_url=str(repo_env_raw_value("WEB_SEARCH_API_URL") or "").strip(),

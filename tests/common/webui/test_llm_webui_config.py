@@ -66,3 +66,21 @@ def test_get_llm_webui_config_reads_deepseek_search_api_key(monkeypatch) -> None
     )
 
     assert get_llm_webui_config().deepseek_search_api_key == "ds-test"
+
+
+def test_get_llm_webui_config_reads_web_search_primary_and_fallback(monkeypatch) -> None:
+    values = {
+        "WEB_SEARCH_PROVIDER": "deepseek",
+        "WEB_SEARCH_STRATEGY": "primary_only",
+        "WEB_SEARCH_FALLBACK_ORDER": '["keenable", "tavily"]',
+    }
+    monkeypatch.setattr(
+        "pallas.core.foundation.config.repo_settings.repo_env_raw_value",
+        lambda key: values.get(key),
+    )
+
+    config = get_llm_webui_config()
+
+    assert config.web_search_provider == "deepseek"
+    assert config.web_search_strategy == "primary_only"
+    assert config.web_search_fallback_order == ["keenable", "tavily"]

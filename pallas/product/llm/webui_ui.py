@@ -26,6 +26,10 @@ def _group(
     }
 
 
+def _flatten_groups(groups: list[dict[str, Any]]) -> list[str]:
+    return [name for group in groups for name in group["field_names"]]
+
+
 STRATEGY_AREAS: list[dict[str, str]] = [
     {"id": "timing", "label": "发言时机"},
     {"id": "reply", "label": "回复表现"},
@@ -34,14 +38,6 @@ STRATEGY_AREAS: list[dict[str, str]] = [
 ]
 
 STRATEGY_GROUPS: list[dict[str, Any]] = [
-    _group(
-        "service",
-        "对话服务",
-        "service",
-        "essential",
-        ("llm_chat_enabled",),
-        description="智能对话负责生成回复；工具调用开关与规则在「工具与 MCP」页配置。",
-    ),
     _group(
         "speak-perception",
         "发言触发",
@@ -58,9 +54,54 @@ STRATEGY_GROUPS: list[dict[str, Any]] = [
         anchor_id="llm-speak-perception",
     ),
     _group(
+        "output-filter",
+        "回复过滤",
+        "reply",
+        "essential",
+        (
+            "llm_output_filter_enabled",
+            "llm_output_filter_chat_hard_phrases",
+            "llm_output_filter_chat_soft_phrases",
+        ),
+        description="发送前检查客服套话、不合适的邀约等；命中的回复会被拦截或重新生成。",
+    ),
+    _group(
+        "persona-firewall",
+        "人设输出防火墙",
+        "reply",
+        "essential",
+        ("llm_persona_output_firewall",),
+        description="拦截泄漏提示词、舞台旁白、自称模型、重复垫词等人设崩坏回复；默认关闭。",
+    ),
+    _group(
+        "queue",
+        "对话排队",
+        "queue",
+        "advanced",
+        (
+            "llm_chat_queue_enabled",
+            "llm_chat_queue_merge",
+            "llm_chat_queue_max",
+            "llm_chat_queue_wait_sec",
+        ),
+        description="同时处理不过来时，决定 @ 消息是否排队、等多久，以及是否合并同一人的连发消息。",
+    ),
+    _group(
+        "concurrency",
+        "并发与决策",
+        "queue",
+        "advanced",
+        (
+            "llm_governance_enabled",
+            "llm_current_turn_decision_enabled",
+            "llm_chat_max_concurrency",
+        ),
+        description="限制同时处理的智能对话数量，启用排队与背压保护，并可开启本轮动作决策。",
+    ),
+    _group(
         "speak-tuning",
         "主动发言与续聊",
-        "timing",
+        "advanced",
         "advanced",
         (
             "llm_speak_ambient_rate",
@@ -71,61 +112,26 @@ STRATEGY_GROUPS: list[dict[str, Any]] = [
             "llm_speak_min_alias_len",
             "llm_speak_followup_window_sec",
             "llm_speak_followup_max_total_sec",
-            "llm_current_turn_decision_enabled",
         ),
-        description="主动接话可以限制频率；点名后可以设置多长时间内不用再 @。动作决策会额外请求一次模型。",
+        description="调整主动接话频率与续聊时长，可使用快速预设；开启对应触发开关后生效。",
         anchor_id="llm-speak-perception-tuning",
     ),
     _group(
         "shut-up-silence",
         "闭嘴静默",
-        "timing",
+        "advanced",
         "advanced",
         (
             "llm_shut_up_silence_enabled",
             "llm_shut_up_silence_min_sec",
             "llm_shut_up_silence_max_sec",
         ),
-        description="群里让牛牛「闭嘴」时随机静默一段时间；说「说话 / 回话」可提前解除，静默期内仍执行命令。",
-    ),
-    _group(
-        "output-filter",
-        "输出过滤",
-        "reply",
-        "advanced",
-        (
-            "llm_output_filter_enabled",
-            "llm_output_filter_chat_hard_phrases",
-            "llm_output_filter_chat_soft_phrases",
-            "llm_persona_output_firewall",
-        ),
-        description="发送前检查客服套话、不合适的邀约等。人设检查是另一道规则，用来拦截自称模型、泄露提示词等回复。",
-    ),
-    _group(
-        "queue",
-        "对话排队",
-        "queue",
-        "advanced",
-        (
-            "llm_chat_queue_enabled",
-            "llm_chat_queue_max",
-            "llm_chat_queue_wait_sec",
-            "llm_chat_queue_merge",
-        ),
-        description="同时处理不过来时，决定 @ 消息要不要排队、等多久，以及是否合并同一个人的连发消息。",
-    ),
-    _group(
-        "concurrency",
-        "并发与保护",
-        "queue",
-        "advanced",
-        ("llm_chat_max_concurrency", "llm_governance_enabled"),
-        description="限制同一时间能处理的智能对话数量，并启用排队、冷却与背压保护；不控制单次回复字数。",
+        description="群里让牛牛「闭嘴」时随机静默一段时间；说「说话 / 回话」可提前解除。",
     ),
     _group(
         "reply-format",
         "回复格式",
-        "reply",
+        "advanced",
         "advanced",
         (
             "llm_reply_postprocess_enabled",
@@ -134,12 +140,12 @@ STRATEGY_GROUPS: list[dict[str, Any]] = [
             "llm_reply_trim_terminal_period_enabled",
             "llm_reply_trim_terminal_period_rate",
         ),
-        description="调整发出的文字：错别字与省略句号。各选项的生效条件见说明。",
+        description="调整发出的文字：错别字与省略句号；各选项的生效条件见字段说明。",
     ),
     _group(
         "bubble-mention",
         "气泡与提及",
-        "reply",
+        "advanced",
         "advanced",
         (
             "llm_bubble_delay_base_sec",
@@ -167,6 +173,37 @@ SESSION_FIELD_NAMES: tuple[str, ...] = (
     "llm_session_summary_daily_budget",
 )
 
+SESSION_GROUPS: list[dict[str, Any]] = [
+    _group(
+        "session-window",
+        "保留范围",
+        "session",
+        "essential",
+        (
+            "llm_session_user_window",
+            "llm_session_group_window",
+            "llm_session_group_ambient_enabled",
+            "llm_session_strip_vision_enabled",
+            "llm_session_max_content_len",
+            "llm_session_user_ttl_sec",
+            "llm_session_private_ttl_sec",
+        ),
+        description="设置每个用户与群聊保留多少条消息、多久过期，以及是否过滤旧图片消息。",
+    ),
+    _group(
+        "session-summary",
+        "会话摘要",
+        "session",
+        "essential",
+        (
+            "llm_session_summary_enabled",
+            "llm_session_summary_threshold",
+            "llm_session_summary_keep_messages",
+        ),
+        description="长对话自动压缩成摘要并保留最近消息，减少上下文占用。",
+    ),
+]
+
 MEMORY_GROUPS: list[dict[str, Any]] = [
     _group(
         "vector",
@@ -180,30 +217,31 @@ MEMORY_GROUPS: list[dict[str, Any]] = [
             "llm_embedding_base_url",
             "llm_embedding_api_key",
         ),
-        description="同时用于记忆和知识库。语义服务不可用时，仍可按关键词查找。",
+        description="同时用于记忆和知识库；语义服务不可用时仍可按关键词查找。",
     ),
     _group(
         "retrieve",
-        "检索细节",
+        "检索范围",
         "memory",
         "essential",
-        ("llm_vector_retrieve", "llm_memory_rag_top_k"),
-        description="使用语义检索时，建议保留关键词匹配。",
+        (
+            "llm_vector_retrieve",
+            "llm_memory_rag_top_k",
+        ),
+        description="选择混合或关键词检索，并设置每次参考多少条记忆。",
     ),
     _group(
         "retain",
-        "记忆怎么存",
+        "记忆保存",
         "memory",
         "essential",
         (
             "llm_memory_max_per_group",
             "llm_memory_content_max_len",
-            "llm_memory_auto_episode_enabled",
             "llm_memory_auto_episode_summary_enabled",
-            "llm_memory_auto_episode_cooldown_sec",
             "llm_memory_auto_episode_daily_budget",
         ),
-        description="控制每群保留多少记忆、单条长度，以及自动沉淀与群事件摘要。",
+        description="控制每群保留多少记忆、单条长度，以及群事件摘要与每日预算。",
     ),
     _group(
         "auto",
@@ -212,59 +250,37 @@ MEMORY_GROUPS: list[dict[str, Any]] = [
         "advanced",
         (
             "llm_memory_auto_ip_enabled",
-            "llm_memory_auto_ip_cooldown_sec",
             "llm_memory_auto_ip_daily_budget",
             "llm_memory_auto_person_facts_enabled",
-            "llm_memory_auto_person_facts_cooldown_sec",
             "llm_memory_auto_person_facts_daily_budget",
         ),
-        description="自动提炼 IP 知识与群友长期偏好。会额外调用模型，预算项用于控制每日费用。",
+        description="自动提炼 IP 知识与群友长期偏好；会额外调用模型，可分别控制每日预算。",
     ),
     _group(
         "graph",
-        "人物与关系",
+        "图谱抽取与检索",
         "memory",
         "advanced",
         (
             "llm_memory_graph_extract_enabled",
             "llm_memory_graph_extract_on_write",
-            "llm_memory_graph_extract_on_write_group_ids",
             "llm_memory_graph_extract_daily_budget",
-            "llm_memory_graph_retrieve_enabled",
             "llm_memory_hiergraph_max_layers",
+            "llm_memory_graph_retrieve_enabled",
+        ),
+        description="控制记忆图谱的自动抽取、每日预算与检索层数；自动抽取可能额外调用模型。",
+    ),
+    _group(
+        "relationship",
+        "关系与好感度",
+        "memory",
+        "advanced",
+        (
             "llm_relationship_notes_enabled",
             "llm_relationship_affinity_enabled",
             "llm_relationship_affinity_ambient_enabled",
         ),
-        description="控制图谱抽取与检索、关系备注与好感度。自动抽取可能额外调用模型。",
-    ),
-    _group(
-        "affinity",
-        "好感度细节",
-        "memory",
-        "advanced",
-        (
-            "llm_relationship_affinity_delta_max",
-            "llm_relationship_affinity_llm_cooldown_s",
-            "llm_relationship_affinity_llm_daily_limit",
-            "llm_relationship_affinity_daily_decay_step",
-            "llm_relationship_affinity_silence_threshold",
-            "llm_relationship_affinity_silence_max_penalty",
-        ),
-        description="好感度单次变动上限、模型判定冷却与每日上限、每日回落，以及低好感静默阈值与最大扣分。",
-    ),
-    _group(
-        "lifecycle",
-        "淡出与命中",
-        "memory",
-        "advanced",
-        (
-            "llm_memory_decay_half_life_days",
-            "llm_memory_decay_min_importance",
-            "llm_memory_hit_boost_enabled",
-            "llm_memory_hit_boost_sec",
-        ),
-        description="低重要性记忆按半衰期慢慢淡出；近期被用到的记忆临时加权。",
+        description="记录人物关系备注与好感度；可在普通群聊中观察好感度变化。",
     ),
 ]
 
@@ -312,102 +328,140 @@ MEMORY_FIELD_NAMES: tuple[str, ...] = (
 
 BUDGET_GROUPS: list[dict[str, Any]] = [
     _group(
+        "chat",
+        "智能对话",
+        "budget",
+        "essential",
+        (
+            "llm_chat_daily_calls_limit",
+            "llm_chat_daily_tokens_limit",
+            "llm_chat_char_budget",
+        ),
+        description="限制每天对话模型调用次数、总 Token 与单次上下文字符数；填 0 不限。",
+    ),
+    _group(
+        "features",
+        "功能任务",
+        "budget",
+        "essential",
+        (
+            "llm_semantic_style_realtime_daily_limit",
+            "llm_relationship_affinity_llm_daily_limit",
+            "llm_sticker_label_realtime_daily_limit",
+            "llm_sticker_label_backfill_daily_limit",
+        ),
+        description="表达学习、关系判定与表情标注的每日次数上限；填 0 不限。",
+    ),
+    _group(
         "followup",
         "Agent 主动跟进",
         "budget",
         "essential",
         ("llm_agent_followup_daily_limit",),
-        description="每群每天默认 3 次，填 0 关闭。重启后重新计数。此限额不影响复读主动发言和普通接话。",
-    ),
-    _group(
-        "chat",
-        "智能对话",
-        "budget",
-        "essential",
-        ("llm_chat_daily_calls_limit", "llm_chat_daily_tokens_limit"),
-        description=(
-            "分别限制每天的对话模型调用次数和总 Token（输入 + 输出）。"
-            "任一项达到上限后，当天不再开启新的智能对话。填 0 不限。"
-        ),
-    ),
-    _group(
-        "context",
-        "单次输入长度",
-        "budget",
-        "essential",
-        ("llm_chat_char_budget",),
-        description=(
-            "限制一次对话附带的记忆、群聊记录等上下文字符数。填 0 不限。"
-            "它不是每日 Token 上限，也不改变模型本身的上下文容量。"
-        ),
+        description="每群每天主动跟进次数，填 0 关闭；重启后重新计数，不影响普通接话。",
     ),
 ]
 
 BUDGET_FIELD_NAMES: tuple[str, ...] = (
-    "llm_agent_followup_daily_limit",
     "llm_chat_daily_calls_limit",
     "llm_chat_daily_tokens_limit",
     "llm_chat_char_budget",
+    "llm_semantic_style_realtime_daily_limit",
+    "llm_relationship_affinity_llm_daily_limit",
+    "llm_sticker_label_realtime_daily_limit",
+    "llm_sticker_label_backfill_daily_limit",
+    "llm_agent_followup_daily_limit",
 )
-
-SEARCH_FIELD_NAMES: tuple[str, ...] = (
-    "keenable_api_key",
-    "deepseek_search_api_key",
-    "web_search_api_url",
-    "tavily_api_key",
-)
-
 SEARCH_GROUPS: list[dict[str, Any]] = [
     _group(
-        "keenable",
-        "1. Keenable",
+        "search-policy",
+        "主用与回退",
+        "search",
+        "essential",
+        (
+            "web_search_provider",
+            "web_search_strategy",
+            "web_search_fallback_order",
+        ),
+        description="选择主用搜索服务、失败时是否切换备用，以及备用服务的尝试顺序。",
+    ),
+    _group(
+        "search-keenable",
+        "Keenable",
         "search",
         "essential",
         ("keenable_api_key",),
-        description="填入搜索密钥后优先尝试。",
+        description="优先尝试；填入搜索密钥后生效。",
     ),
     _group(
-        "deepseek",
-        "2. DeepSeek Search API",
+        "search-deepseek",
+        "DeepSeek 搜索",
         "search",
         "essential",
         ("deepseek_search_api_key",),
         description="使用独立的搜索密钥，不是对话模型的密钥。",
     ),
     _group(
-        "tavily",
-        "3. Tavily 或兼容接口",
+        "search-tavily",
+        "Tavily / 兼容接口",
         "search",
         "essential",
-        ("web_search_api_url", "tavily_api_key"),
+        (
+            "web_search_api_url",
+            "tavily_api_key",
+        ),
         description="地址和密钥都填了才会参与回退。",
     ),
 ]
+
+SEARCH_FIELD_NAMES: tuple[str, ...] = (
+    "web_search_provider",
+    "web_search_strategy",
+    "web_search_fallback_order",
+    "keenable_api_key",
+    "deepseek_search_api_key",
+    "web_search_api_url",
+    "tavily_api_key",
+)
 
 MEDIA_FIELD_NAMES: tuple[str, ...] = ("ai_server_host", "ai_server_port")
 TOOLS_PANEL_FIELD_NAMES: tuple[str, ...] = ("mcp_servers", "llm_mcp_http_allowlist")
 
 TOOLS_GROUPS: list[dict[str, Any]] = [
     _group(
-        "tool-policy",
-        "调用规则",
+        "tool-toggle",
+        "调用开关",
         "tools",
         "essential",
         (
             "llm_tools_enabled",
             "llm_tools_selective",
-            "llm_tools_soft_recall_enabled",
-            "llm_tools_soft_recall_min_score",
-            "llm_tools_soft_recall_max_candidates",
             "llm_tools_max_rounds",
-            "llm_tools_blacklist",
-            "llm_tools_desc_max_len",
-            "llm_tools_history_daily_budget",
         ),
-        description="控制对话是否可调用工具、如何筛选与召回工具，以及黑名单与调用预算。MCP 服务器由下方卡片维护。",
+        description="是否允许模型调用工具、是否按需筛选候选工具，以及单轮最多调用几轮。",
+    ),
+    _group(
+        "tool-policy",
+        "筛选与预算",
+        "tools",
+        "essential",
+        (
+            "llm_tools_soft_recall_enabled",
+            "llm_tools_history_daily_budget",
+            "llm_tools_blacklist",
+        ),
+        description="设置工具黑名单与每日调用预算；召回评分等细项在「高级设置」。",
     ),
 ]
-TOOLS_FIELD_NAMES: tuple[str, ...] = tuple(name for group in TOOLS_GROUPS for name in group["field_names"])
+
+TOOLS_FIELD_NAMES: tuple[str, ...] = (
+    "llm_tools_enabled",
+    "llm_tools_selective",
+    "llm_tools_max_rounds",
+    "llm_tools_soft_recall_enabled",
+    "llm_tools_history_daily_budget",
+    "llm_tools_blacklist",
+)
 
 STICKER_GROUPS: list[dict[str, Any]] = [
     _group(
@@ -417,112 +471,211 @@ STICKER_GROUPS: list[dict[str, Any]] = [
         "essential",
         (
             "llm_chat_sticker_enabled",
+            "llm_sticker_fit_enabled",
+            "llm_sticker_vision_enabled",
+        ),
+        description="文字回复后按需附带 Repeater 表情图；视觉模型可从候选图中挑选更贴的图。",
+    ),
+    _group(
+        "sticker-extra",
+        "标签、习惯与表情库",
+        "sticker",
+        "essential",
+        (
+            "llm_sticker_label_backfill_enabled",
+            "llm_sticker_habit_enabled",
+            "llm_sticker_library_enabled",
+            "llm_sticker_library_auto_collect",
+        ),
+        description="配置标签回填、表情包习惯沉淀与独立表情库；预算与细项在「调用限额」「高级设置」。",
+    ),
+]
+
+STICKER_FIELD_NAMES: tuple[str, ...] = (
+    "llm_chat_sticker_enabled",
+    "llm_sticker_fit_enabled",
+    "llm_sticker_vision_enabled",
+    "llm_sticker_label_backfill_enabled",
+    "llm_sticker_habit_enabled",
+    "llm_sticker_library_enabled",
+    "llm_sticker_library_auto_collect",
+)
+
+ADVANCED_GROUPS: list[dict[str, Any]] = [
+    _group(
+        "adv-session",
+        "会话摘要调优",
+        "advanced",
+        "advanced",
+        (
+            "llm_session_user_storage_window",
+            "llm_session_summary_cooldown_sec",
+            "llm_session_summary_daily_budget",
+        ),
+        description="用户历史存储条数与会话摘要冷却、每日预算。",
+    ),
+    _group(
+        "adv-memory-sediment",
+        "记忆沉淀与冷却",
+        "advanced",
+        "advanced",
+        (
+            "llm_memory_auto_episode_enabled",
+            "llm_memory_auto_episode_cooldown_sec",
+            "llm_memory_auto_ip_cooldown_sec",
+            "llm_memory_auto_person_facts_cooldown_sec",
+            "llm_memory_graph_extract_on_write_group_ids",
+        ),
+        description="旧版逐条沉淀、各类冷却与灰度群号。",
+    ),
+    _group(
+        "adv-memory-decay",
+        "记忆衰减与命中加权",
+        "advanced",
+        "advanced",
+        (
+            "llm_memory_decay_half_life_days",
+            "llm_memory_decay_min_importance",
+            "llm_memory_hit_boost_enabled",
+            "llm_memory_hit_boost_sec",
+        ),
+        description="低重要性记忆按半衰期淡出；近期被用到的记忆临时加权。",
+    ),
+    _group(
+        "adv-affinity",
+        "好感度细节",
+        "advanced",
+        "advanced",
+        (
+            "llm_relationship_affinity_delta_max",
+            "llm_relationship_affinity_llm_cooldown_s",
+            "llm_relationship_affinity_daily_decay_step",
+            "llm_relationship_affinity_silence_threshold",
+            "llm_relationship_affinity_silence_max_penalty",
+        ),
+        description="好感度单次变动上限、模型判定冷却、每日回落与低好感静默阈值。",
+    ),
+    _group(
+        "adv-tools",
+        "工具召回调优",
+        "advanced",
+        "advanced",
+        (
+            "llm_tools_soft_recall_min_score",
+            "llm_tools_soft_recall_max_candidates",
+            "llm_tools_desc_max_len",
+        ),
+        description="工具软召回阈值、候选数与描述截断长度。",
+    ),
+    _group(
+        "adv-sticker-reply",
+        "表情图与视觉调优",
+        "advanced",
+        "advanced",
+        (
             "llm_chat_sticker_cooldown_sec",
             "llm_chat_sticker_max_per_hour",
-            "llm_sticker_vision_enabled",
             "llm_sticker_vision_candidate_count",
             "llm_sticker_vision_timeout_sec",
             "llm_sticker_vision_max_per_hour",
-            "llm_sticker_fit_enabled",
         ),
-        description="文字回复后按需附带 Repeater 表情图；视觉模型可从候选中挑选更贴的图，也复用于聊天看图。",
+        description="表情图冷却与每小时上限、视觉选图候选与超时。",
     ),
     _group(
-        "sticker-label",
-        "标签标注与回填",
-        "sticker",
+        "adv-sticker-meta",
+        "标签、习惯与表情库调优",
+        "advanced",
         "advanced",
         (
-            "llm_sticker_label_realtime_daily_limit",
-            "llm_sticker_label_backfill_enabled",
-            "llm_sticker_label_backfill_daily_limit",
             "llm_sticker_label_timeout_sec",
-        ),
-        description="新图实时标注与历史图补标分开计数；填 0 会关闭对应标注，不是不限制。",
-    ),
-    _group(
-        "sticker-habit",
-        "表情包习惯",
-        "sticker",
-        "advanced",
-        (
-            "llm_sticker_habit_enabled",
             "llm_sticker_habit_min_count",
             "llm_sticker_habit_top_k",
             "llm_sticker_habit_backfill_days",
-        ),
-        description="统计群友常用表情包并写进人物事实；只统计图片消息，商城表情暂不计入。",
-    ),
-    _group(
-        "sticker-library",
-        "表情库",
-        "sticker",
-        "advanced",
-        (
-            "llm_sticker_library_enabled",
-            "llm_sticker_library_auto_collect",
             "llm_sticker_library_max_items",
         ),
-        description="独立持久表情库：标签识别为表情包时自动收集；满额优先淘汰最少使用的自动条目。",
-    ),
-]
-STICKER_FIELD_NAMES: tuple[str, ...] = tuple(name for group in STICKER_GROUPS for name in group["field_names"])
-
-LEARNING_GROUPS: list[dict[str, Any]] = [
-    _group(
-        "learning-budget",
-        "学习标注预算",
-        "learning",
-        "essential",
-        ("llm_semantic_style_realtime_daily_limit",),
-        description="群洞察处理器从 message 表重建成对样本后调用 LLM 标注语料的每日次数上限；0 表示不限制。",
-    ),
-]
-LEARNING_FIELD_NAMES: tuple[str, ...] = ("llm_semantic_style_realtime_daily_limit",)
-
-DIAGNOSTICS_GROUPS: list[dict[str, Any]] = [
-    _group(
-        "diagnostic-debug",
-        "调试快照与评分",
-        "diagnostics",
-        "essential",
-        ("llm_runtime_snapshot_enabled", "llm_reply_effect_eval_enabled"),
-        description="请求快照会保存提示词与正文（最多 7 天，默认关）；回复效果评分异步记录到数据目录。",
+        description="标签超时、表情包习惯阈值与表情库容量。",
     ),
     _group(
-        "diagnostic-request",
-        "请求稳定性",
-        "diagnostics",
+        "adv-request",
+        "调试与请求稳定性",
         "advanced",
-        ("llm_chat_turn_timeout_sec", "llm_chat_turn_max_http_attempts"),
-        description="单轮模型请求的超时与最大尝试次数；日常无需调整。",
+        "advanced",
+        (
+            "llm_runtime_snapshot_enabled",
+            "llm_reply_effect_eval_enabled",
+            "llm_chat_turn_timeout_sec",
+            "llm_chat_turn_max_http_attempts",
+        ),
+        description="保存请求快照（含提示词与正文，最多 7 天，默认关）、回复效果评分，以及超时与重试。",
     ),
-]
-DIAGNOSTICS_FIELD_NAMES: tuple[str, ...] = tuple(name for group in DIAGNOSTICS_GROUPS for name in group["field_names"])
-
-DRINK_GROUPS: list[dict[str, Any]] = [
     _group(
-        "drink-dialogue",
-        "酒后对话与附带语音",
-        "drink",
-        "essential",
+        "adv-drink",
+        "酒后对话与语音",
+        "advanced",
+        "advanced",
         (
             "chat_enable",
             "chat_tts_enable",
             "drunk_tts_min_drunkenness",
             "drunk_tts_min_chars",
         ),
-        description="酒后 RWKV 通道与酒后回复附带 TTS 语音；与日常智能对话总闸独立。",
+        description="酒后 RWKV 通道与酒后回复附带语音；与日常智能对话总闸独立。",
     ),
 ]
-DRINK_FIELD_NAMES: tuple[str, ...] = tuple(name for group in DRINK_GROUPS for name in group["field_names"])
 
-INTERNAL_FIELD_NAMES: tuple[str, ...] = ("conversation_feature_level",)
+ADVANCED_FIELD_NAMES: tuple[str, ...] = (
+    "llm_session_user_storage_window",
+    "llm_session_summary_cooldown_sec",
+    "llm_session_summary_daily_budget",
+    "llm_memory_auto_episode_enabled",
+    "llm_memory_auto_episode_cooldown_sec",
+    "llm_memory_auto_ip_cooldown_sec",
+    "llm_memory_auto_person_facts_cooldown_sec",
+    "llm_memory_graph_extract_on_write_group_ids",
+    "llm_memory_decay_half_life_days",
+    "llm_memory_decay_min_importance",
+    "llm_memory_hit_boost_enabled",
+    "llm_memory_hit_boost_sec",
+    "llm_relationship_affinity_delta_max",
+    "llm_relationship_affinity_llm_cooldown_s",
+    "llm_relationship_affinity_daily_decay_step",
+    "llm_relationship_affinity_silence_threshold",
+    "llm_relationship_affinity_silence_max_penalty",
+    "llm_tools_soft_recall_min_score",
+    "llm_tools_soft_recall_max_candidates",
+    "llm_tools_desc_max_len",
+    "llm_chat_sticker_cooldown_sec",
+    "llm_chat_sticker_max_per_hour",
+    "llm_sticker_vision_candidate_count",
+    "llm_sticker_vision_timeout_sec",
+    "llm_sticker_vision_max_per_hour",
+    "llm_sticker_label_timeout_sec",
+    "llm_sticker_habit_min_count",
+    "llm_sticker_habit_top_k",
+    "llm_sticker_habit_backfill_days",
+    "llm_sticker_library_max_items",
+    "llm_runtime_snapshot_enabled",
+    "llm_reply_effect_eval_enabled",
+    "llm_chat_turn_timeout_sec",
+    "llm_chat_turn_max_http_attempts",
+    "chat_enable",
+    "chat_tts_enable",
+    "drunk_tts_min_drunkenness",
+    "drunk_tts_min_chars",
+)
+
+INTERNAL_FIELD_NAMES: tuple[str, ...] = (
+    "llm_chat_enabled",
+    "conversation_feature_level",
+)
+
+SESSION_PANEL_FIELDS = _flatten_groups(SESSION_GROUPS)
+MEMORY_PANEL_FIELDS = [*_flatten_groups(MEMORY_GROUPS), "llm_embedding_api_backends"]
 
 PANELS: list[dict[str, Any]] = [
     {
         "id": "session",
-        "title": "会话",
+        "title": "会话与上下文",
         "lead": "设置连续对话保留多少消息、何时过期，以及是否生成摘要。",
         "master_field": "llm_session_enabled",
         "master_label": "启用会话",
@@ -531,13 +684,13 @@ PANELS: list[dict[str, Any]] = [
         "show_application_feedback": True,
         "show_fields_when_master_off": False,
         "gateway_group_id": "",
-        "field_names": list(SESSION_FIELD_NAMES),
-        "groups": [],
+        "field_names": list(SESSION_PANEL_FIELDS),
+        "groups": SESSION_GROUPS,
     },
     {
         "id": "memory",
-        "title": "记忆检索与维护",
-        "lead": "向量检索可按意思找回记忆。自动记录和人物关系可分别开启。",
+        "title": "记忆与向量",
+        "lead": "向量检索可按意思找回记忆。自动记录和人物关系可分别开启；冷却、衰减等细项在「高级设置」。",
         "master_field": "llm_memory_rag_enabled",
         "master_label": "回复时参考记忆",
         "disabled_hint": "回复时不会通过这项设置检索记忆；已保存的记忆不会删除。",
@@ -545,13 +698,13 @@ PANELS: list[dict[str, Any]] = [
         "show_application_feedback": True,
         "show_fields_when_master_off": True,
         "gateway_group_id": "vector",
-        "field_names": list(MEMORY_FIELD_NAMES),
+        "field_names": list(MEMORY_PANEL_FIELDS),
         "groups": MEMORY_GROUPS,
     },
     {
         "id": "budget",
-        "title": "限额规则",
-        "lead": "按任务设置每日用量上限，另设单次上下文长度。这里不设金额上限。",
+        "title": "调用限额",
+        "lead": "设置每日调用次数、Token、单次上下文长度与各功能任务预算；这里不设金额上限。",
         "master_field": "",
         "master_label": "",
         "disabled_hint": "",
@@ -564,8 +717,8 @@ PANELS: list[dict[str, Any]] = [
     },
     {
         "id": "search",
-        "title": "搜索服务",
-        "lead": "填写要使用的服务配置。未配置的服务会被跳过。",
+        "title": "联网搜索",
+        "lead": "选择主用搜索服务与失败回退顺序，并按服务填写密钥；未配置的服务会被跳过。",
         "master_field": "",
         "master_label": "",
         "disabled_hint": "",
@@ -574,12 +727,14 @@ PANELS: list[dict[str, Any]] = [
         "show_fields_when_master_off": False,
         "gateway_group_id": "",
         "field_names": list(SEARCH_FIELD_NAMES),
-        "groups": SEARCH_GROUPS,
+        "groups": [
+            *SEARCH_GROUPS,
+        ],
     },
     {
         "id": "tools",
         "title": "对话工具策略",
-        "lead": "配置工具开关、筛选、软召回、最大轮数与限额。MCP 服务器在「MCP 服务器」分区维护。",
+        "lead": "配置工具开关、筛选、最大轮数、黑名单与调用预算；MCP 服务器在「MCP 服务器」页签维护。",
         "master_field": "",
         "master_label": "",
         "disabled_hint": "",
@@ -593,7 +748,7 @@ PANELS: list[dict[str, Any]] = [
     {
         "id": "sticker",
         "title": "表情与标注",
-        "lead": "表情图跟随、视觉选图、标签标注与回填、表情包习惯与独立表情库。",
+        "lead": "表情图跟随、视觉选图、标签回填、表情包习惯与独立表情库；细项调优在「高级设置」。",
         "master_field": "",
         "master_label": "",
         "disabled_hint": "",
@@ -605,9 +760,9 @@ PANELS: list[dict[str, Any]] = [
         "groups": STICKER_GROUPS,
     },
     {
-        "id": "learning",
-        "title": "学习与标注预算",
-        "lead": "表达样本标注的每日调用预算；各群的采集与注入开关在下方学习设置维护。",
+        "id": "advanced",
+        "title": "高级设置",
+        "lead": "以下为运维、调试与专家调优选项，日常无需修改；也可直接编辑原始 TOML。",
         "master_field": "",
         "master_label": "",
         "disabled_hint": "",
@@ -615,38 +770,11 @@ PANELS: list[dict[str, Any]] = [
         "show_application_feedback": True,
         "show_fields_when_master_off": False,
         "gateway_group_id": "",
-        "field_names": list(LEARNING_FIELD_NAMES),
-        "groups": LEARNING_GROUPS,
-    },
-    {
-        "id": "diagnostics",
-        "title": "调试与运行维护",
-        "lead": "保存请求快照（含提示词与正文，最多 7 天，默认关）、回复效果评分，以及请求超时与重试。",
-        "master_field": "",
-        "master_label": "",
-        "disabled_hint": "",
-        "save_only_changed": True,
-        "show_application_feedback": True,
-        "show_fields_when_master_off": False,
-        "gateway_group_id": "",
-        "field_names": list(DIAGNOSTICS_FIELD_NAMES),
-        "groups": DIAGNOSTICS_GROUPS,
-    },
-    {
-        "id": "drink",
-        "title": "酒后对话与附带语音",
-        "lead": "酒后 RWKV 通道与酒后回复附带语音；与日常智能对话总闸独立。",
-        "master_field": "",
-        "master_label": "",
-        "disabled_hint": "",
-        "save_only_changed": True,
-        "show_application_feedback": True,
-        "show_fields_when_master_off": False,
-        "gateway_group_id": "",
-        "field_names": list(DRINK_FIELD_NAMES),
-        "groups": DRINK_GROUPS,
+        "field_names": list(ADVANCED_FIELD_NAMES),
+        "groups": ADVANCED_GROUPS,
     },
 ]
+
 
 PRESETS: list[dict[str, Any]] = [
     {

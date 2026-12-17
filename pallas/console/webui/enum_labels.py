@@ -60,6 +60,15 @@ FIELD_CHOICE_LABELS: dict[str, dict[str, str]] = {
         "global": "全局共享",
         "sharing_groups": "互通组共享",
     },
+    "web_search_provider": {
+        "keenable": "Keenable",
+        "deepseek": "DeepSeek 搜索",
+        "tavily": "Tavily / 兼容接口",
+    },
+    "web_search_strategy": {
+        "error_switch": "失败时切换备用",
+        "primary_only": "仅使用主用",
+    },
 }
 
 

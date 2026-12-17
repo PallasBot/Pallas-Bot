@@ -556,6 +556,25 @@ def test_llm_memory_ops_patch_roundtrip(isolated_webui_settings) -> None:
     assert fields["llm_relationship_affinity_silence_max_penalty"]["current"] == 12
 
 
+def test_llm_search_policy_patch_roundtrip(isolated_webui_settings) -> None:
+    from pallas.console.webui import apply_webui_env_section_patch
+
+    payload = apply_webui_env_section_patch("llm", {
+        "web_search_provider": "deepseek",
+        "web_search_strategy": "primary_only",
+        "web_search_fallback_order": ["tavily", "keenable"],
+    })
+
+    stored = json.loads(isolated_webui_settings.read_text(encoding="utf-8"))["env"]
+    assert stored["WEB_SEARCH_PROVIDER"] == "deepseek"
+    assert stored["WEB_SEARCH_STRATEGY"] == "primary_only"
+    assert json.loads(stored["WEB_SEARCH_FALLBACK_ORDER"]) == ["tavily", "keenable"]
+    fields = {field["name"]: field for field in payload["fields"]}
+    assert fields["web_search_provider"]["current"] == "deepseek"
+    assert fields["web_search_strategy"]["current"] == "primary_only"
+    assert fields["web_search_fallback_order"]["current"] == ["tavily", "keenable"]
+
+
 def test_runtime_snapshot_webui_opt_in_roundtrip(isolated_webui_settings) -> None:
     from pallas.console.webui import apply_webui_env_section_patch
 
@@ -581,9 +600,7 @@ def test_llm_section_payload_exposes_ui_metadata() -> None:
         "search",
         "tools",
         "sticker",
-        "learning",
-        "diagnostics",
-        "drink",
+        "advanced",
     }
     assert set(ui["hidden_fields"]) | {name for group in ui["strategy_groups"] for name in group["field_names"]} == {
         field["name"] for field in data["fields"]
@@ -593,8 +610,13 @@ def test_llm_section_payload_exposes_ui_metadata() -> None:
 
     by_name = {field["name"]: field for field in data["fields"]}
     assert by_name["llm_chat_char_budget"]["ui_surface"] == "budget"
-    assert by_name["llm_chat_enabled"]["ui_surface"] == "strategy"
-    assert by_name["llm_chat_enabled"]["ui_group"] == "service"
+    assert by_name["llm_chat_enabled"]["ui_surface"] == "internal"
+    assert by_name["llm_chat_enabled"]["ui_group"] == ""
+    assert by_name["llm_memory_decay_half_life_days"]["ui_surface"] == "advanced"
+    assert by_name["web_search_provider"]["kind"] == "enum"
+    assert by_name["web_search_strategy"]["kind"] == "enum"
+    assert by_name["web_search_fallback_order"]["kind"] == "json"
+    assert by_name["web_search_provider"]["ui_surface"] == "search"
     assert by_name["llm_reply_typo_rate"]["ui_depends_on"] == {
         "llm_reply_postprocess_enabled": "true",
         "llm_reply_typo_enabled": "true",

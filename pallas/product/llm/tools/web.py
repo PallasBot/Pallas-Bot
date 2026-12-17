@@ -127,24 +127,63 @@ def _setting(key: str) -> str:
     return str(os.environ.get(key) or "").strip()
 
 
-def resolve_web_search_backends() -> list[tuple[str, str, dict[str, Any]]]:
-    """按顺序返回可用的搜索后端 (endpoint, api_key, 额外请求字段)。
+def _setting_list(key: str, default: tuple[str, ...]) -> list[str]:
+    from pallas.core.foundation.config.repo_settings import repo_env_raw_value
 
-    Keenable 优先，DeepSeek Search API 其次，WEB_SEARCH_API_URL + TAVILY_API_KEY
-    （Tavily 或其它兼容接口）最后使用。旧配置保持兼容。
+    stored = repo_env_raw_value(key)
+    raw = str(stored).strip() if stored is not None else str(os.environ.get(key) or "").strip()
+    if not raw:
+        return list(default)
+    if raw.startswith("["):
+        try:
+            data = json.loads(raw)
+        except json.JSONDecodeError:
+            return list(default)
+        if isinstance(data, list):
+            return [str(item).strip() for item in data if str(item).strip()]
+        return list(default)
+    return [part.strip() for part in raw.replace(";", ",").split(",") if part.strip()]
+
+
+WEB_SEARCH_PROVIDER_ORDER = ("keenable", "deepseek", "tavily")
+WEB_SEARCH_DEFAULT_FALLBACK = ("deepseek", "tavily")
+
+
+def resolve_web_search_order() -> list[str]:
+    provider = _setting("WEB_SEARCH_PROVIDER").lower()
+    if provider not in WEB_SEARCH_PROVIDER_ORDER:
+        provider = WEB_SEARCH_PROVIDER_ORDER[0]
+    strategy = _setting("WEB_SEARCH_STRATEGY").lower()
+    if strategy not in {"error_switch", "primary_only"}:
+        strategy = "error_switch"
+    if strategy == "primary_only":
+        return [provider]
+    fallback = _setting_list("WEB_SEARCH_FALLBACK_ORDER", WEB_SEARCH_DEFAULT_FALLBACK)
+    order: list[str] = []
+    for name in (provider, *fallback):
+        if name in WEB_SEARCH_PROVIDER_ORDER and name not in order:
+            order.append(name)
+    return order
+
+
+def resolve_web_search_backends() -> list[tuple[str, str, dict[str, Any]]]:
+    """按配置的主用 / 备用顺序返回可用搜索后端 (endpoint, api_key, 额外请求字段)。
+
+    默认主用 Keenable，备用 DeepSeek Search API、WEB_SEARCH_API_URL + TAVILY_API_KEY
+    （Tavily 或其它兼容接口），保持旧配置兼容。未填写密钥的服务会被跳过。
     """
-    backends: list[tuple[str, str, dict[str, Any]]] = []
+    available: dict[str, tuple[str, str, dict[str, Any]]] = {}
     keenable_key = _setting("KEENABLE_API_KEY")
     if keenable_key:
-        backends.append((KEENABLE_SEARCH_URL, keenable_key, {"mode": "realtime"}))
+        available["keenable"] = (KEENABLE_SEARCH_URL, keenable_key, {"mode": "realtime"})
     deepseek_key = _setting("DEEPSEEK_SEARCH_API_KEY")
     if deepseek_key:
-        backends.append((DEEPSEEK_SEARCH_URL, deepseek_key, {"count": 5, "need_content": False}))
+        available["deepseek"] = (DEEPSEEK_SEARCH_URL, deepseek_key, {"count": 5, "need_content": False})
     endpoint = _setting("WEB_SEARCH_API_URL")
     api_key = _setting("TAVILY_API_KEY")
     if endpoint and api_key:
-        backends.append((endpoint, api_key, {}))
-    return backends
+        available["tavily"] = (endpoint, api_key, {})
+    return [available[name] for name in resolve_web_search_order() if name in available]
 
 
 def _clean_web_text(value: object, *, max_len: int) -> str:
