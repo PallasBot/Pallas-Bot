@@ -46,6 +46,30 @@ def test_parse_plugin_dependencies_no_dependencies_field_returns_empty(tmp_path)
     assert parse_plugin_dependencies(tmp_path) == []
 
 
+@pytest.mark.asyncio
+async def test_repair_only_confirmed_dependencies(monkeypatch, tmp_path):
+    from pallas.console.webui import community_plugin_deps as deps, community_plugin_install as plugins
+    from pallas.console.webui.extension_install import ExtensionInstallError
+
+    monkeypatch.setattr(plugins, "community_plugins_root", lambda: tmp_path)
+    dest = tmp_path / "demo"
+    _make_root_package_with_deps(dest, ["samplepkg>=2", "ignored; python_version < '2'"])
+    original = (dest / "pyproject.toml").read_bytes()
+    calls = []
+
+    async def install(timeout, *args):
+        calls.append(args)
+        return 0, "", ""
+
+    monkeypatch.setattr(deps, "run_uv_command", install)
+    monkeypatch.setattr(importlib.metadata, "version", lambda name: "2" if calls else "1")
+    with pytest.raises(ExtensionInstallError):
+        await deps.repair_dependencies("demo", ["unconfirmed"])
+    await deps.repair_dependencies("demo", ["samplepkg>=2"])
+    assert calls == [("pip", "install", "samplepkg>=2")]
+    assert original == (dest / "pyproject.toml").read_bytes()
+
+
 def test_missing_dependencies_filters_satisfied_and_invalid(monkeypatch) -> None:
     from pallas.console.webui.community_plugin_deps import missing_dependencies
 

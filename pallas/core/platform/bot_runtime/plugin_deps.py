@@ -32,6 +32,8 @@ def missing_dependencies(requirements: list[str]) -> list[str]:
     for raw in requirements:
         try:
             req = Requirement(raw)
+            if req.marker and not req.marker.evaluate():
+                continue
         except InvalidRequirement:
             logger.warning("插件依赖解析失败，跳过：{}", raw)
             continue

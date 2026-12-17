@@ -160,6 +160,12 @@ class _CommunityPluginActionBody(BaseModel):
     restart: bool = False
 
 
+class _RepairDependenciesBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    plugin_id: str = Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")
+    confirmed: list[str] = Field(min_length=1, max_length=200)
+
+
 class _LocalPluginActionBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -1074,6 +1080,24 @@ def register_plugins_console_router(
 
         asyncio.create_task(run_plugin_store_job(job, runner))
         return JSONResponse({"ok": True, "data": {"job_id": job.job_id, "package": plugin_id}})
+
+    @router.post(f"{x}/plugins/community-plugins/repair-dependencies")
+    async def repair_plugin_dependencies(
+        body: _RepairDependenciesBody,
+        token: str | None = Query(default=None),
+        x_pallas_token: str | None = Header(default=None, alias="X-Pallas-Token"),
+    ) -> JSONResponse:
+        check_pallas_write_token(plugin_config, x_pallas_token=x_pallas_token, token=token)
+        from pallas.console.webui.community_plugin_deps import repair_dependencies
+        from pallas.console.webui.extension_install import ExtensionInstallError
+
+        try:
+            await repair_dependencies(body.plugin_id, body.confirmed)
+        except ExtensionInstallError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+        finally:
+            drop_read_cache(("plugins", "plugins-capabilities", "home-overview"))
+        return JSONResponse({"ok": True, "data": {"plugin_id": body.plugin_id}})
 
     @router.post(f"{x}/plugins/community-plugins/update-async", include_in_schema=True)
     async def _plugins_community_plugins_update_async(
