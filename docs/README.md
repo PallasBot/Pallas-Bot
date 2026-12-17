@@ -18,7 +18,7 @@
 
 ## 第一次使用的顺序
 
-1. [快速开始](guide/quickstart.md)：优先 Docker；不用 Docker 选 Release 部署包；只有要改代码才选源码安装。随后安全登录控制台。
+1. [快速开始](guide/quickstart.md)：优先 Docker；不用 Docker 选 Release 部署包；要改代码选源码安装。随后安全登录控制台。
 2. [连接 QQ](guide/connect-qq.md)：让机器人账号上线并验证群消息。
 3. [号主](guide/bot-owner.md)：为每只机器人配置日常管理人。
 4. 按需 [安装插件](guide/install-plugins.md) 或配置 [聊天、媒体与 AI Runtime](guide/ai-runtime-choice.md)。

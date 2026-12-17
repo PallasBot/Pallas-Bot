@@ -1,11 +1,9 @@
 # 使用 Docker 部署
 
-> **目标**：用 Docker Compose 启动 Bot、PostgreSQL 和网页控制台  
-> **准备**：安装 Docker；镜像内已有代码，本机只需 compose 文件与配置  
-> **完成之后**：服务已启动，浏览器可打开控制台；适合没有源码开发需求的部署
+本页用 Docker Compose 一起启动 Bot、PostgreSQL 和网页控制台。镜像里已经带了代码，本机只要准备 compose 文件和配置，适合不改代码、想省去 Python 环境配置的部署。
 
-::: warning 注意：无需 clone 整仓
-镜像内已包含代码，**不要** `git clone` Pallas-Bot 仓库，本机只需要 compose 文件与配置文件。
+::: warning 无需 clone 整仓
+镜像内已包含代码，**不要** `git clone` Pallas-Bot 仓库；本机只需要 compose 文件和配置。
 :::
 
 先确认 Docker 可用：

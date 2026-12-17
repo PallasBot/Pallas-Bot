@@ -1,9 +1,6 @@
 # 更新 Pallas-Bot
 
-> **目标**：把已经能正常运行的 Pallas-Bot 更新到新版本  
-> **完成之后**：版本更新到目标，Bot 重新运行
-
-Docker 容器只支持正式 Release，不支持 Git 分支或 Commit 更新。
+已经跑起来的牛牛，按当前部署方式更新到新版本。Docker 容器只支持正式 Release，不支持 Git 分支或 Commit 更新。
 
 ## 更新前确认备份覆盖业务库
 

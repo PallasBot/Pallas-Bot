@@ -56,7 +56,7 @@ curl -s http://127.0.0.1:8088/pallas/api/health | python3 -m json.tool
 
 ### A4. 控制台与配置
 
-- [ ] 首次登录完成 Setup Wizard（改密、协议端可稍后）
+- [ ] 首次登录完成 Setup Wizard（设置新的控制台密钥，协议端可稍后）
 - [ ] WebUI「AI 配置 → 接入」配置 Provider、模型与密钥，并通过连通性测试
 - [ ] `data/pallas_config/webui.json` 已生成（卷持久化）
 

@@ -1,8 +1,6 @@
 # 配置要点（生产）
 
-> **目标**：确认生产环境最少配置、合并优先级，以及需要备份的文件  
-> **准备**：可编辑 `config/pallas.toml`，启动前能核对 `data/` 目录可写  
-> **完成之后**：能按本页检查清单验收生产配置
+本页列出生产环境最少要改的配置、配置合并顺序，以及需要备份的文件。首次部署先照这里把 `config/pallas.toml` 配好，其余插件开关和业务参数再到控制台按需调整。
 
 相关：[配置存储](/developer/architecture/config-storage) · [标准生产部署](/maintainer/deploy/deployment) · [Docker](/maintainer/deploy/docker) · [FAQ](/FAQ)
 
@@ -25,7 +23,7 @@ password = "pallas"
 db = "PallasBot"
 ```
 
-启动后打开 `/pallas/`，使用日志中的默认密钥登录。
+启动后打开 `/pallas/`，使用日志里的控制台初始密钥登录。
 
 ## 配置合并顺序（优先级从低到高）
 

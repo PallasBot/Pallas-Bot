@@ -1,9 +1,6 @@
 # 标准生产部署
 
-> **目标**：让已完成首次安装的 Pallas-Bot 长期稳定运行  
-> **完成之后**：进程由守护服务管理，备份、安全与扩展路径明确
-
-本页面向 Release 部署包或源码目录的生产环境。Docker 用户直接使用 [Docker 部署](/maintainer/deploy/docker)，其中已包含 Compose 运行与数据库管理。
+首次安装跑通后，接下来要让牛牛长期稳定运行：交给守护服务管理，并把备份、安全和扩展路径定下来。本页面向 Release 部署包或源码目录的生产环境；Docker 用户直接看 [Docker 部署](/maintainer/deploy/docker)，其中已包含 Compose 运行与数据库管理。
 
 ## 1. 先完成首次安装
 
@@ -19,7 +16,7 @@
 
 - **系统**：长期运行优先 Linux；Windows、macOS 也可运行 Bot 与 CLI 守护。
 - **资源**：建议 2 核 CPU、4 GB 内存起；多 Bot 账号或 AI 媒体需要更高资源。
-- **网络**：Bot 需要访问数据库；外网访问控制台时开放应用端口（默认 `8088`）。
+- **网络**：Bot 需要访问数据库；远程管理控制台优先用 VPN 或 SSH 隧道，不要把默认端口 `8088` 直接开放到公网。确需公网入口时，按[安全访问与登录](/guide/quickstart#安全访问与登录)配好 HTTPS、鉴权和来源限制。
 - **账号**：协议端使用机器人小号，不使用日常主账号。
 
 Python、`uv` 与 PostgreSQL 的跨平台准备见 [环境准备](/guide/prepare-environment)。生产配置检查见 [配置要点](/maintainer/reference/config-production)。
