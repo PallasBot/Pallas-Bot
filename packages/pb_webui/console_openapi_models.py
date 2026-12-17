@@ -504,6 +504,15 @@ class LlmUiStrategyAreaData(BaseModel):
     label: str
 
 
+class LlmUiPresetData(BaseModel):
+    id: str
+    panel: str = ""
+    group: str = ""
+    label: str
+    description: str = ""
+    values: dict[str, str] = Field(default_factory=dict)
+
+
 class LlmUiData(BaseModel):
     strategy_areas: list[LlmUiStrategyAreaData] = Field(default_factory=list)
     strategy_groups: list[PluginConfigFieldGroupData] = Field(default_factory=list)
@@ -512,6 +521,7 @@ class LlmUiData(BaseModel):
     tools_fields: list[str] = Field(default_factory=list)
     hidden_fields: list[str] = Field(default_factory=list)
     field_dependencies: list[LlmUiDependencyData] = Field(default_factory=list)
+    presets: list[LlmUiPresetData] = Field(default_factory=list)
 
 
 class PluginConfigUnexpectedKeyData(BaseModel):

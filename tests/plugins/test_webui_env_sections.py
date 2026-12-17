@@ -574,7 +574,17 @@ def test_llm_section_payload_exposes_ui_metadata() -> None:
     ui = data["llm_ui"]
     assert ui["strategy_areas"]
     assert ui["strategy_groups"]
-    assert {panel["id"] for panel in ui["panels"]} == {"session", "memory", "budget", "search"}
+    assert {panel["id"] for panel in ui["panels"]} == {
+        "session",
+        "memory",
+        "budget",
+        "search",
+        "tools",
+        "sticker",
+        "learning",
+        "diagnostics",
+        "drink",
+    }
     assert set(ui["hidden_fields"]) | {name for group in ui["strategy_groups"] for name in group["field_names"]} == {
         field["name"] for field in data["fields"]
     }

@@ -18,7 +18,6 @@ SESSION_FIELD_NAMES = (
 MEMORY_FIELD_NAMES = (
     "llm_memory_rag_enabled",
     *MEMORY_UI_FIELDS,
-    "llm_relationship_affinity_llm_daily_limit",
 )
 
 

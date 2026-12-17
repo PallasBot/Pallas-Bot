@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Pallas-Bot 控制台 API",
-    "version": "v4.5.0-39-g96642630-dirty",
+    "version": "v4.5.0-41-g8a3a9184-dirty",
     "description": "仅包含控制台 API 前缀下的接口。"
   },
   "paths": {
@@ -36474,6 +36474,13 @@
             },
             "type": "array",
             "title": "Field Dependencies"
+          },
+          "presets": {
+            "items": {
+              "$ref": "#/components/schemas/LlmUiPresetData"
+            },
+            "type": "array",
+            "title": "Presets"
           }
         },
         "type": "object",
@@ -36580,6 +36587,46 @@
           "title"
         ],
         "title": "LlmUiPanelData"
+      },
+      "LlmUiPresetData": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "panel": {
+            "type": "string",
+            "title": "Panel",
+            "default": ""
+          },
+          "group": {
+            "type": "string",
+            "title": "Group",
+            "default": ""
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "description": {
+            "type": "string",
+            "title": "Description",
+            "default": ""
+          },
+          "values": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Values"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "label"
+        ],
+        "title": "LlmUiPresetData"
       },
       "LlmUiStrategyAreaData": {
         "properties": {
