@@ -13,10 +13,11 @@ from nonebot import logger
 ProactiveHandler = Callable[[dict[str, Any]], Awaitable[None]]
 
 _handlers: list[tuple[str, ProactiveHandler]] = []
-_last_emit_at: dict[str, float] = {}
+_last_emit_at: dict[tuple[str, int | None], float] = {}
 _cooldown_sec = 30.0
-_daily_counts: dict[tuple[int, str], int] = {}
-_daily_limit = 3
+_daily_counts: dict[int, int] = {}
+_day = date.today()
+_sending: set[int] = set()
 
 
 @dataclass(slots=True)
@@ -35,18 +36,20 @@ def register_proactive_handler(name: str, handler: ProactiveHandler) -> None:
     _handlers.append((key, handler))
 
 
-def proactive_cooldown_remaining(source: str) -> float:
-    last = _last_emit_at.get(source, 0.0)
+def proactive_cooldown_remaining(source: str, group_id: int | None = None) -> float:
+    last = _last_emit_at.get((source, group_id))
+    if last is None:
+        return 0
     remain = _cooldown_sec - (time.monotonic() - last)
     return max(0.0, remain)
 
 
 async def emit_proactive(ctx: ProactiveEmitContext) -> bool:
-    """单出口：与 governance 冷却共用限流键（按 source）。无消费者时不消耗冷却或预算。"""
+    """按来源和群冷却，至少一个消费者成功后才计入。"""
     if not _handlers:
         logger.debug("Proactive emission skipped with no registered handler for source [{}]", ctx.source)
         return False
-    if proactive_cooldown_remaining(ctx.source) > 0:
+    if proactive_cooldown_remaining(ctx.source, ctx.group_id) > 0:
         logger.debug("Proactive emission was skipped due to cooldown for source [{}]", ctx.source)
         return False
     payload = {
@@ -55,17 +58,42 @@ async def emit_proactive(ctx: ProactiveEmitContext) -> bool:
         "user_id": ctx.user_id,
         "metadata": dict(ctx.metadata),
     }
+    delivered = False
     for name, handler in _handlers:
         try:
             await handler(payload)
+            delivered = True
         except Exception:
             logger.exception("Proactive handler failed for name [{}]", name)
-    _last_emit_at[ctx.source] = time.monotonic()
-    return True
+    if delivered:
+        _last_emit_at[ctx.source, ctx.group_id] = time.monotonic()
+    return delivered
 
 
 def proactive_daily_count(group_id: int) -> int:
-    return _daily_counts.get((int(group_id), date.today().isoformat()), 0)
+    global _day
+    today = date.today()
+    if today != _day:
+        _daily_counts.clear()
+        _day = today
+    return _daily_counts.get(int(group_id), 0)
+
+
+async def run_group_proactive(group_id: int, send: Callable[[], Awaitable[bool]]) -> bool:
+    from pallas.product.llm.config import get_llm_config
+
+    if group_id <= 0 or group_id in _sending:
+        return False
+    if proactive_daily_count(group_id) >= get_llm_config().llm_agent_followup_daily_limit:
+        return False
+    _sending.add(group_id)
+    try:
+        if not await send():
+            return False
+        _daily_counts[group_id] = proactive_daily_count(group_id) + 1
+        return True
+    finally:
+        _sending.remove(group_id)
 
 
 def reset_proactive_budget_for_tests() -> None:
@@ -73,12 +101,4 @@ def reset_proactive_budget_for_tests() -> None:
 
 
 async def emit_group_proactive(ctx: ProactiveEmitContext) -> bool:
-    if ctx.group_id is None or int(ctx.group_id) <= 0:
-        return False
-    key = (int(ctx.group_id), date.today().isoformat())
-    if _daily_counts.get(key, 0) >= _daily_limit:
-        return False
-    emitted = await emit_proactive(ctx)
-    if emitted:
-        _daily_counts[key] = _daily_counts.get(key, 0) + 1
-    return emitted
+    return await run_group_proactive(int(ctx.group_id or 0), lambda: emit_proactive(ctx))

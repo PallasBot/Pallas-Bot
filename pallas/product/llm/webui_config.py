@@ -375,6 +375,16 @@ class LlmWebuiConfig(BaseModel):
             "建议按所用模型窗口留余量；过大浪费费用，过小会丢记忆",
         ),
     )
+    llm_agent_followup_daily_limit: int = Field(
+        default=3,
+        ge=0,
+        le=1000,
+        description=field_help(
+            "限制 Agent 在每个群每天主动跟进的次数",
+            "默认 3 次，填 0 关闭主动跟进",
+            "不影响复读主动发言和普通接话。进程重启后重新计数",
+        ),
+    )
     llm_chat_daily_calls_limit: int = Field(
         default=0,
         ge=0,
@@ -1355,6 +1365,7 @@ def get_llm_webui_config() -> LlmWebuiConfig:
         llm_speak_followup_window_sec=cfg.llm_speak_followup_window_sec,
         llm_speak_followup_max_total_sec=cfg.llm_speak_followup_max_total_sec,
         llm_chat_char_budget=cfg.llm_chat_char_budget,
+        llm_agent_followup_daily_limit=cfg.llm_agent_followup_daily_limit,
         llm_chat_daily_calls_limit=cfg.llm_chat_daily_calls_limit,
         llm_chat_daily_tokens_limit=cfg.llm_chat_daily_tokens_limit,
         llm_tools_enabled=cfg.llm_tools_enabled,

@@ -312,6 +312,7 @@ def _llm_section() -> WebuiEnvSection:
             "llm_speak_followup_window_sec": "LLM_SPEAK_FOLLOWUP_WINDOW_SEC",
             "llm_speak_followup_max_total_sec": "LLM_SPEAK_FOLLOWUP_MAX_TOTAL_SEC",
             "llm_chat_char_budget": "LLM_CHAT_CHAR_BUDGET",
+            "llm_agent_followup_daily_limit": "LLM_AGENT_FOLLOWUP_DAILY_LIMIT",
             "llm_chat_daily_calls_limit": "LLM_CHAT_DAILY_CALLS_LIMIT",
             "llm_chat_daily_tokens_limit": "LLM_CHAT_DAILY_TOKENS_LIMIT",
             "llm_tools_enabled": "LLM_TOOLS_ENABLED",
