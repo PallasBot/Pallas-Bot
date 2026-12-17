@@ -816,6 +816,18 @@ def apply_webui_env_section_patch(section_id: str, patch: dict[str, Any]) -> dic
             except Exception as e:
                 runtime_status = "reload_failed"
                 logger.warning("配置保存后插件配置重载失败 plugin [{}]: {}", plugin_module, e)
+        if section_id == "arknights_kb" and validated["arknights_kb_enabled"] and validated["arknights_kb_auto_sync"]:
+            resource_keys = {
+                "arknights_kb_enabled",
+                "arknights_kb_auto_sync",
+                "prts_corpus_enabled",
+                "prts_corpus_packs",
+                "prts_corpus_include_endfield",
+            }
+            if any(current.get(key) != validated[key] for key in resource_keys & patch.keys()):
+                from pallas.product.arknights_kb.prepare import schedule
+
+                schedule()
         if (
             section_id == "arknights_kb"
             and {

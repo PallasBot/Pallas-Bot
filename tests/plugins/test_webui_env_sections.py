@@ -395,6 +395,20 @@ def test_command_start_common_config_reports_restart_requirement(isolated_webui_
     }
 
 
+def test_arknights_prepare_only_on_enabled_resource_change(isolated_webui_settings, monkeypatch):
+    from pallas.console.webui import apply_webui_env_section_patch
+    from pallas.product.arknights_kb import prepare
+
+    calls = []
+    monkeypatch.setattr(prepare, "schedule", lambda: calls.append(True))
+    for patch in ({"arknights_kb_auto_sync": False}, {"prts_corpus_packs": "entities"}):
+        apply_webui_env_section_patch("arknights_kb", patch)
+    assert not calls
+    apply_webui_env_section_patch("arknights_kb", {"arknights_kb_enabled": True, "arknights_kb_auto_sync": True})
+    apply_webui_env_section_patch("arknights_kb", {"prts_corpus_packs": "entities"})
+    assert calls == [True]
+
+
 def test_arknights_resource_budget_common_config_reports_restart_requirement(isolated_webui_settings):
     from pallas.console.webui import apply_webui_env_section_patch
 

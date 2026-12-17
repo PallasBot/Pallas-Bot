@@ -129,3 +129,7 @@ uv run python tools/migrate_env_to_pallas.py
 - [配置与 WebUI](/developer/plugin-development/config-and-webui)
 - [配置参考](/maintainer/reference/config)
 - [站点定制与升级](/maintainer/deploy/upgrade)
+
+## 方舟知识库资源准备
+
+启用知识库和自动同步后，控制台保存启用状态或语料范围变更时，`env_sections` 调度 `arknights_kb.prepare`。同一进程复用运行中的任务，依次补齐结构化资料、更新已启用的 PRTS 语料并检查检索索引。控制台可读取本地统计，写权限用户可手动准备或重试。启动和查询不触发 PRTS 下载。

@@ -732,6 +732,24 @@ def register_common_config_router(
             },
         }
 
+    @router.get(f"{x}/common-config/arknights_kb/resources")
+    async def knowledge_resources() -> JSONResponse:
+        from pallas.product.arknights_kb.prepare import status
+
+        return JSONResponse({"ok": True, "data": await asyncio.to_thread(status)})
+
+    @router.post(f"{x}/common-config/arknights_kb/resources")
+    async def prepare_knowledge_resources(
+        token: str | None = Query(default=None),
+        x_pallas_token: str | None = Header(default=None, alias="X-Pallas-Token"),
+    ) -> JSONResponse:
+        check_pallas_write_token(plugin_config, x_pallas_token=x_pallas_token, token=token)
+        from pallas.product.arknights_kb.prepare import schedule
+
+        if schedule() is None:
+            raise HTTPException(status_code=400, detail="请先启用方舟知识库并保存")
+        return await knowledge_resources()
+
     @router.get(
         f"{x}/common-config/llm/embedding-status",
         include_in_schema=True,
