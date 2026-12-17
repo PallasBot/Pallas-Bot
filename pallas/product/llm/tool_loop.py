@@ -230,7 +230,11 @@ def is_retryable_tool_failure(spec: Any, result: Any) -> bool:
 
 def _query_result_stats(result: dict[str, Any]) -> tuple[bool, bool]:
     payload = result.get("result") if isinstance(result.get("result"), dict) else result
-    if not isinstance(payload, dict) or "count" not in payload:
+    if "count" not in payload:
+        for key in ("matches", "items", "results"):
+            rows = payload.get(key)
+            if isinstance(rows, list):
+                return bool(rows), not rows
         return False, False
     try:
         count = int(payload.get("count") or 0)

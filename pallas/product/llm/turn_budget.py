@@ -46,6 +46,9 @@ class LlmTurnBudget:
     def http_attempts_exhausted(self) -> bool:
         return self.max_http_attempts is not None and self.used_http_attempts >= self.max_http_attempts
 
+    def has_fallback_attempt(self) -> bool:
+        return self.max_http_attempts is None or self.used_http_attempts + 1 < self.max_http_attempts
+
     def claim_http_attempt(self) -> None:
         """真正发起 client.post 前原子领取一次；过期或次数用尽即拒绝。"""
         if self.expired():

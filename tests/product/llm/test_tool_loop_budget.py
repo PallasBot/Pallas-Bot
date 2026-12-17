@@ -9,6 +9,15 @@ from pallas.product.llm.tools.contracts import ToolCapability
 from pallas.product.llm.tools.registry import LlmToolSource, LlmToolSpec, clear_tool_registry, register_tool
 
 
+def test_query_stats_without_explicit_count():
+    from pallas.product.llm.tool_loop import _query_result_stats
+
+    assert _query_result_stats({"result": {"matches": [{"name": "hit"}]}}) == (True, False)
+    assert _query_result_stats({"matches": []}) == (False, True)
+    assert _query_result_stats({"result": {"count": 2, "items": []}}) == (True, False)
+    assert _query_result_stats({"summary": "unknown"}) == (False, False)
+
+
 @pytest.fixture(autouse=True)
 def reset_tools() -> None:
     reset_llm_tools_bootstrap_for_tests()

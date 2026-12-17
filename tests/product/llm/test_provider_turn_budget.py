@@ -415,6 +415,38 @@ async def test_required_to_auto_retry_consumes_shared_cap(monkeypatch: pytest.Mo
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("task", "attempts", "configured_sec", "expected"),
+    [
+        ("llm_chat", 2, 30, [15, 30]),
+        ("llm_chat", 1, 30, [30]),
+        ("llm_chat", 2, 8, [8, 8]),
+        ("vision", 2, 30, [30, 30]),
+    ],
+)
+async def test_primary_timeout_with_fallback(monkeypatch, task, attempts, configured_sec, expected):
+    from pallas.product.llm.providers_store import ResolvedLlmEndpoint
+
+    _allow_llm(monkeypatch)
+    endpoints = [ResolvedLlmEndpoint(provider_id=p, base_url=f"https://{p}/v1", api_key="k", model="m") for p in "ab"]
+    monkeypatch.setattr("pallas.product.llm.providers_store.resolve_endpoint_candidates_for_task", lambda _: endpoints)
+    seen = []
+
+    async def post(messages, **kwargs):
+        seen.append(kwargs["timeout_sec"])
+        if len(seen) == 1 and attempts > 1:
+            raise LlmProviderError("unavailable")
+        return {"content": "ok"}
+
+    monkeypatch.setattr("pallas.product.llm.provider_client._post_provider_chat", post)
+    cfg = _cfg()
+    cfg.chat_timeout_sec = configured_sec
+    budget = LlmTurnBudget(deadline_monotonic=time.monotonic() + 60, max_http_attempts=attempts)
+    await complete_chat_message([], model="m", task=task, cfg=cfg, turn_budget=budget)
+    assert seen == expected
+
+
+@pytest.mark.asyncio
 async def test_cross_provider_failover_consumes_shared_cap(monkeypatch: pytest.MonkeyPatch) -> None:
     from pallas.product.llm.providers_store import ResolvedLlmEndpoint
 

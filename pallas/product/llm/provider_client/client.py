@@ -418,6 +418,15 @@ async def complete_chat_message(
                     turn_budget,
                 )
             for key_index, use_key in enumerate(keys):
+                timeout_sec = float(c.chat_timeout_sec)
+                if (
+                    task == "llm_chat"
+                    and index == 0
+                    and len(candidates) > 1
+                    and turn_budget is not None
+                    and turn_budget.has_fallback_attempt()
+                ):
+                    timeout_sec = min(timeout_sec, 15.0)
                 try:
                     return await post_provider_chat(
                         candidate_messages,
@@ -426,7 +435,7 @@ async def complete_chat_message(
                         model=use_model,
                         options=opts,
                         tools=tools,
-                        timeout_sec=float(c.chat_timeout_sec),
+                        timeout_sec=timeout_sec,
                         request_method=use_method,
                         task=task,
                         provider_id=str(getattr(endpoint, "provider_id", "") or ""),
