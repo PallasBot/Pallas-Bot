@@ -79,12 +79,23 @@ def proactive_daily_count(group_id: int) -> int:
     return _daily_counts.get(int(group_id), 0)
 
 
-async def run_group_proactive(group_id: int, send: Callable[[], Awaitable[bool]]) -> bool:
+def followup_block_reason(group_id: int) -> str:
     from pallas.product.llm.config import get_llm_config
 
-    if group_id <= 0 or group_id in _sending:
-        return False
-    if proactive_daily_count(group_id) >= get_llm_config().llm_agent_followup_daily_limit:
+    limit = int(getattr(get_llm_config(), "llm_agent_followup_daily_limit", 0) or 0)
+    if limit <= 0:
+        return "followup_disabled"
+    if group_id <= 0:
+        return "followup_group_required"
+    if group_id in _sending:
+        return "followup_busy"
+    if proactive_daily_count(group_id) >= limit:
+        return "followup_daily_limit"
+    return ""
+
+
+async def run_group_proactive(group_id: int, send: Callable[[], Awaitable[bool]]) -> bool:
+    if followup_block_reason(group_id):
         return False
     _sending.add(group_id)
     try:

@@ -67,7 +67,7 @@ def test_task_scope_counts_before_paging_and_separates_private_and_legacy(task_a
     assert client.get(TASKS, params={"state": "invalid"}).status_code == 422
 
 
-@pytest.mark.parametrize("name", ["reminder", "task.wait", "task.schedule"])
+@pytest.mark.parametrize("name", ["reminder", "task.wait", "task.schedule", "followup"])
 def test_pause_freezes_remaining_time_and_resumes_once(task_api, name, monkeypatch):
     from pallas.product.llm.orchestration import task_store
 

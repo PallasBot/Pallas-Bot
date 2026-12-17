@@ -105,6 +105,12 @@ async def generate_wake_reply(task: TaskRecord) -> str:
             )
             if part
         )
+    elif task.name == "followup":
+        topic = str(payload.get("text") or "").strip()
+        fallback = f"之前提到的「{topic}」，现在有进展了吗？" if topic else ""
+        system_prompt = (
+            "现在到了约定的主动跟进时间。结合原会话，自然简短地询问对方之前事项的进展，不要编造细节，不要再次安排任务。"
+        )
     else:
         topic = str(payload.get("text") or "").strip()
         fallback = topic
@@ -161,6 +167,13 @@ async def deliver_wake(task: TaskRecord) -> str | None:
         return "bot_unavailable"
     is_group = bool(task.group_id and int(task.group_id) > 0)
     group_id = int(task.group_id) if is_group else None
+    if task.name == "followup" and group_id is None:
+        return "followup_group_required"
+    if task.name == "followup":
+        from pallas.product.llm.proactive_emitter import followup_block_reason
+
+        if reason := followup_block_reason(group_id or 0):
+            return reason
     if reason := await llm_chat_exit_gate_reason(task.bot_id, group_id):
         return reason
     text = await generate_wake_reply(task)
@@ -169,6 +182,36 @@ async def deliver_wake(task: TaskRecord) -> str | None:
     if get_bot(bot_id) is not bot:
         return "bot_changed"
     if is_group:
+        if task.name == "followup":
+            from pallas.product.llm.proactive_emitter import followup_block_reason, run_group_proactive
+
+            outcome_status = "blocked"
+
+            async def send_followup() -> bool:
+                nonlocal outcome_status
+                outcome = await deliver_llm_callback_success(
+                    task.task_id,
+                    {
+                        "task_type": "llm_chat",
+                        "bot_id": task.bot_id,
+                        "group_id": task.group_id,
+                        "user_id": task.user_id,
+                    },
+                    bot=bot,
+                    bot_id=task.bot_id,
+                    bot_id_str=bot_id,
+                    group_id=task.group_id,
+                    text=text,
+                    parsed_agent_trace=None,
+                    history_summary=None,
+                    history_keep_messages=None,
+                )
+                outcome_status = outcome.status
+                return outcome.text_delivered
+
+            if not await run_group_proactive(group_id or 0, send_followup):
+                return followup_block_reason(group_id or 0) or f"delivery_{outcome_status}"
+            return None
         outcome = await deliver_llm_callback_success(
             task.task_id,
             {"task_type": "llm_chat", "bot_id": task.bot_id, "group_id": task.group_id, "user_id": task.user_id},
@@ -211,7 +254,19 @@ async def run_due_wakes(*, now: int | None = None) -> None:
             error = f"wake_{type(exc).__name__}"
             logger.warning("Session wake [{}] failed with [{}]", task.task_id, error)
         finally:
-            await asyncio.to_thread(finish_wake, task, error)
+            next_run_at = None
+            if error is None and task.name == "followup":
+                repeat_sec = (task.payload or {}).get("repeat_sec", 0)
+                if (
+                    type(repeat_sec) is int
+                    and repeat_sec > 0
+                    and task.run_at is not None
+                    and task.expires_at is not None
+                ):
+                    candidate = task.run_at + repeat_sec
+                    if candidate < task.expires_at:
+                        next_run_at = candidate
+            await asyncio.to_thread(finish_wake, task, error, next_run_at=next_run_at)
             if error is None and task.name == "background_result":
                 try:
                     task_id = str((task.payload or {}).get("source_task_id") or "")
