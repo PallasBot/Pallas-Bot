@@ -70,7 +70,7 @@ sudo journalctl -u pallas-bot -f
 ## 5. 按需接入能力
 
 - **多 Bot**：统一运行时可同时接入多个账号；部署间协作见 [多机协同](/common/corpus)。
-- **AI 媒体**：普通 LLM 聊天在 **AI 配置 → 接入** 配 Provider；唱歌、TTS 和遗留 RWKV 见 [AI Runtime](/maintainer/install/ai-runtime)。
+- **AI 媒体**：普通 LLM 聊天在 **AI 配置 → 模型与提供方** 配 Provider；唱歌、TTS 和遗留 RWKV 见 [AI Runtime](/maintainer/install/ai-runtime)。
 - **官方插件**：用户安装见 [安装插件](/guide/install-plugins)；精简镜像与回滚见 [官方插件运维](/maintainer/install/official-extensions)。
 
 ## 常用地址

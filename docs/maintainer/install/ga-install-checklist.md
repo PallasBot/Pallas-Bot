@@ -57,7 +57,7 @@ curl -s http://127.0.0.1:8088/pallas/api/health | python3 -m json.tool
 ### A4. 控制台与配置
 
 - [ ] 首次登录完成 Setup Wizard（设置新的控制台密钥，协议端可稍后）
-- [ ] WebUI「AI 配置 → 接入」配置 Provider、模型与密钥，并通过连通性测试
+- [ ] WebUI「AI 配置 → 模型与提供方」配置 Provider、模型与密钥，并通过连通性测试
 - [ ] `data/pallas_config/webui.json` 已生成（卷持久化）
 
 ### A5. 协议端与群（可选）
@@ -108,7 +108,7 @@ uv run pallas
 ### B2. LLM Provider
 
 ```bash
-# 启动 Bot 后，在 http://127.0.0.1:8088/pallas/ 打开 AI 配置 → 接入
+# 启动 Bot 后，在 http://127.0.0.1:8088/pallas/ 打开 AI 配置 → 模型与提供方
 ```
 
 - [ ] Provider、模型与密钥已保存并测试成功
@@ -187,7 +187,7 @@ docker compose -f docker-compose.llm.yml up -d
 | compose 项目名为空 | 部署目录名含特殊字符；compose 已设 `name:` |
 | `pallas.toml` not a directory | 挂载路径误建成文件夹 |
 | PG `pg_isready` 失败 | `compose.env` 的 `PG_*` 与 TOML 不一致；或旧 `postgres/data` 库名冲突 |
-| Provider 测试失败 / 群无 LLM 回复 | WebUI「AI 配置 → 接入」的 Base URL、密钥、模型；确认 `LLM_CHAT_ENABLED` |
+| Provider 测试失败 / 群无 LLM 回复 | WebUI「AI 配置 → 模型与提供方」的 Base URL、密钥、模型；确认 `LLM_CHAT_ENABLED` |
 | 媒体 Runtime health 失败 | `docker compose logs pallasbot-ai`；Redis/Ollama 是否 healthy |
 | 媒体任务无结果 | `AI_SERVER_*`、callback 地址、AI 与 Bot 网络 |
 | 帮助图样式异常 | 不要将整个 `resource` 挂到 `/app/resource`（见 [Docker 部署](/maintainer/deploy/docker)） |

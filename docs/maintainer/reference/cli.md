@@ -80,7 +80,7 @@ uv run pallas ai setup --with-media    # 唱歌/TTS（装 torch CPU）
 uv run pallas ai setup --with-media --gpu
 ```
 
-详见 [AI Runtime 安装](/maintainer/install/ai-runtime)。普通 LLM 聊天在 WebUI「AI 配置 → 接入」配置 Provider，不依赖本命令。
+详见 [AI Runtime 安装](/maintainer/install/ai-runtime)。普通 LLM 聊天在 WebUI「AI 工作区 → AI 配置 → 模型与提供方」配置 Provider，不依赖本命令。
 
 ## 体检
 

@@ -9,7 +9,7 @@
 ## 优先确认
 
 1. **`LLM_CHAT_ENABLED`** 是否为开（总闸关闭时不会聊天）
-2. **Provider**（AI 配置 → 接入）是否可达；默认聊天不依赖 `:9099`
+2. **Provider**（AI 工作区 → AI 配置 → 模型与提供方）是否可达；默认聊天不依赖 `:9099`
 3. 媒体任务：**AI Runtime**（`AI_SERVER_*`）与 **callback** 是否回到 Bot
 
 再查任务与会话状态是否可观察。
@@ -43,7 +43,7 @@ flowchart TD
 ## 相关配置
 
 - `LLM_CHAT_ENABLED`
-- Provider（WebUI「AI 配置 → 接入」）
+- Provider（WebUI「AI 工作区 → AI 配置 → 模型与提供方」）
 - `AI_SERVER_HOST` / `AI_SERVER_PORT`（仅媒体 / RWKV）
 
 ::: warning
@@ -96,7 +96,7 @@ flowchart TD
 ### `@` LLM 对话无响应
 
 - `LLM_CHAT_ENABLED` 是否开启
-- WebUI「AI 配置 → 接入」中 Provider、模型、密钥与 Base URL 是否测试成功
+- WebUI「AI 工作区 → AI 配置 → 模型与提供方」中 Provider、模型、密钥与 Base URL 是否测试成功
 - Bot 日志是否出现 Provider 调用、工具循环或投递失败
 - 不要先查 `:9099`、AI Runtime 或 callback；它们不在普通聊天路径上
 
@@ -203,7 +203,7 @@ LLM_EMBEDDING_PROVIDER=local
 
 群里「搜一下…」却说搜不了，或日志出现 `web_search_unconfigured`：
 
-1. **AI 配置 → 工具与联网 → 联网搜索**：是否已填 `KEENABLE_API_KEY`、`DEEPSEEK_SEARCH_API_KEY`，或 `WEB_SEARCH_API_URL` 与 `TAVILY_API_KEY` 两项都已填
+1. **AI 配置 → 对话策略 → 联网搜索**：是否已填 `KEENABLE_API_KEY`、`DEEPSEEK_SEARCH_API_KEY`，或 `WEB_SEARCH_API_URL` 与 `TAVILY_API_KEY` 两项都已填
 2. 用后备接口时地址是否为完整 URL（Tavily 为 `https://api.tavily.com/search`，须含 `/search`）  
 3. 搜索词会发送到配置的第三方服务，请勿提交个人或敏感内容；使用 Keenable 前请阅读其[数据隐私说明](https://docs.keenable.ai/data-privacy)
 4. 同页 **允许调用工具**（`LLM_TOOLS_ENABLED`）是否开启
@@ -223,7 +223,7 @@ LLM_EMBEDDING_PROVIDER=local
 
 ## 纯远端 API
 
-未部署本地模型、仅用第三方 OpenAI 兼容 API 时，在 Bot WebUI「AI 配置 → 接入」配置 Provider、模型与密钥即可；不需要部署 Pallas-Bot-AI。
+未部署本地模型、仅用第三方 OpenAI 兼容 API 时，在 Bot WebUI「AI 工作区 → AI 配置 → 模型与提供方」配置 Provider、模型与密钥即可；不需要部署 Pallas-Bot-AI。
 
 ## 相关阅读
 

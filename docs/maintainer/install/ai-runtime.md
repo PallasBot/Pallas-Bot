@@ -1,6 +1,6 @@
 # AI Runtime
 
-本页说明如何接入 AI Runtime，它提供唱歌 / TTS 等媒体能力与遗留 RWKV 对话。普通 LLM 聊天在 Bot WebUI「AI 配置 → 接入」配置 Provider。
+本页说明如何接入 AI Runtime，它提供唱歌 / TTS 等媒体能力与遗留 RWKV 对话。普通 LLM 聊天在 Bot WebUI「AI 工作区 → AI 配置 → 模型与提供方」配置 Provider。
 
 独立仓是 `Pallas-Bot-AI`；Bot 通过任务与 callback 协作，不是主仓内普通插件。
 
@@ -96,7 +96,7 @@ uv run pallas ai setup
 
 ### 无 GPU / 纯第三方 API
 
-普通聊天在 Bot WebUI「AI 配置 → 接入」配置 Provider、模型和密钥即可，不需要运行本 Runtime。
+普通聊天在 Bot WebUI「AI 工作区 → AI 配置 → 模型与提供方」配置 Provider、模型和密钥即可，不需要运行本 Runtime。
 
 ### Docker（仅 AI 栈）
 
@@ -114,7 +114,7 @@ AI 镜像仅用于媒体 / RWKV。Ollama 模型默认不预拉（`--profile pull
 
 `config/pallas.toml` 的 `[env]` 或 WebUI：
 
-- 普通聊天：在 **AI 配置 → 接入** 配置 Provider，并打开 `LLM_CHAT_ENABLED`
+- 普通聊天：在 **AI 配置 → 模型与提供方** 配置 Provider，并打开 **AI 配置** 右上角的 **AI 服务** 开关（`LLM_CHAT_ENABLED`）
 - 媒体或遗留 RWKV：再配 `AI_SERVER_HOST` / `AI_SERVER_PORT`（默认 `127.0.0.1:9099`；也可由扩展基址同步）
 
 详细变量见 [Pallas-Bot-AI README](https://github.com/PallasBot/Pallas-Bot-AI/blob/main/README.md) 与 [LLM 与 AI 运维](/maintainer/operate/llm-and-ai)。
