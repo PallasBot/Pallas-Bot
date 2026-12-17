@@ -20,6 +20,17 @@ class DirectCommandContext:
     message_id: int
     command_text: str
 
+    def group_work(self, kind: str, data: dict[str, Any]) -> DirectCommandResult:
+        """每条群消息每种任务提交一次，配合 group_work_handler 使用。"""
+        if self.bot_id <= 0 or self.group_id <= 0 or not self.message_id:
+            raise ValueError("group work requires bot, group and message IDs")
+        job = DirectWorkJob(
+            kind=kind,
+            payload={"bot_id": self.bot_id, "group_id": self.group_id, "data": data},
+            idempotency_key=f"group:{self.bot_id}:{self.group_id}:{self.message_id}:{kind.strip()}",
+        )
+        return DirectCommandResult(work_jobs=(job,))
+
 
 @dataclass(frozen=True, slots=True)
 class DirectReply:
@@ -88,6 +99,25 @@ class DirectWorkResult:
         if any(not isinstance(action, DirectBotAction) for action in actions):
             raise ValueError("actions must contain DirectBotAction values")
         object.__setattr__(self, "actions", actions)
+
+
+def group_work_handler(
+    handler: Callable[[dict[str, Any]], Awaitable[str | None]],
+) -> Callable[[dict[str, Any]], Awaitable[DirectWorkResult | None]]:
+    """将后台业务返回的文本交给原 Bot 回群；None 表示无需回复。"""
+
+    async def run(payload: dict[str, Any]) -> DirectWorkResult | None:
+        text = await handler(payload["data"])
+        if text is None:
+            return None
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError("group work reply must be non-empty text or None")
+        action = DirectBotAction(
+            "send_group_msg", payload["bot_id"], {"group_id": payload["group_id"], "message_text": text}
+        )
+        return DirectWorkResult(actions=(action,))
+
+    return run
 
 
 @dataclass(frozen=True, slots=True)
@@ -267,6 +297,7 @@ __all__ = [
     "PrefixCommandDeclaration",
     "command_declarations",
     "completion_effect",
+    "group_work_handler",
     "matcher_fallback",
     "prefix_command_declarations",
     "register_exact_command_handler",

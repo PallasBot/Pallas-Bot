@@ -8,6 +8,32 @@ from pallas.api.runtime import DirectBotAction, DirectWorkResult
 
 
 @pytest.mark.asyncio
+async def test_group_work_round_trip_and_replay() -> None:
+    from pallas.api.runtime import DirectCommandContext, group_work_handler
+    from pallas.core.platform.work_jobs.models import WorkJob
+    from pallas.core.platform.work_jobs.store import MemoryWorkJobStore
+    from pallas.core.platform.work_jobs.worker import WorkJobWorker
+
+    ctx = DirectCommandContext(None, None, 123, 42, -7, "test")
+    store = MemoryWorkJobStore()
+    for _ in range(2):
+        (job,) = ctx.group_work("demo.echo", {"group_id": 999}).work_jobs
+        await store.enqueue(WorkJob.create(kind=job.kind, payload=job.payload, idempotency_key=job.idempotency_key))
+
+    @group_work_handler
+    async def echo(data):
+        return str(data["group_id"])
+
+    worker = WorkJobWorker(store=store, owner="worker", handlers={"demo.echo": echo})
+    assert await worker.run_once()
+    assert not await worker.run_once()
+    reply = await store.claim(owner="bot", lease_sec=1)
+    assert reply.payload["bot_qq"] == 123
+    assert reply.payload["payload"] == {"group_id": 42, "message_text": "999"}
+    assert worker.metrics.by_kind["demo.echo"]["succeeded"] == 1
+
+
+@pytest.mark.asyncio
 async def test_multiple_replies_survive_replay() -> None:
     from pallas.core.platform.work_jobs.result_committer import WorkResultCommitter
     from pallas.core.platform.work_jobs.store import MemoryWorkJobStore

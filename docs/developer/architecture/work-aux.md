@@ -22,6 +22,27 @@ PostgreSQL work-job 的单条入队、批量入队与终态重入队共用 JSONB
 
 领取（`claim_many`）共用一条总预算（默认 4s，可用 `PALLAS_WORK_CLAIM_STATEMENT_TIMEOUT_MS` 调整）：查询前按剩余预算重设 `SET LOCAL statement_timeout`，异步总 deadline 同时覆盖查询、ORM flush 与 commit；预算耗尽后不再发后续查询或提交，慢查询按失败退避重试。
 
+## 插件后台群回复
+
+直达群命令可返回 `ctx.group_work("demo.echo", {"text": ctx.command_text})`。内核按 Bot、群、非零消息 ID 和任务类型生成去重键，业务数据需可用 JSON 表示。消费者仍通过 `pallas.work_handlers` 入口点提供映射，例如：
+
+```python
+from pallas.api.runtime import group_work_handler
+
+
+@group_work_handler
+async def echo(data):
+    return data["text"]
+
+
+def work_handlers():
+    return {"demo.echo": echo}
+```
+
+返回非空文本由原 Bot 回群，返回 `None` 静默完成。处理可能重试，外部写操作仍需业务幂等。多动作结果按同 Bot 同动作的出现顺序去重，重试时应保持顺序稳定。
+
+`data/pallas_work/run/status.json` 的 `by_kind` 记录本进程各类任务的在途数、成功、失败、取消次数，以及最近开始时的任务年龄（含重试等待）和最近结束的执行耗时，单位毫秒。成功指处理与结果提交成功，不含原任务 ACK 或消息送达。未被领取的任务不产生该统计。
+
 ## 运行与扩展
 
 `uv run pallas`、`uv run pallas run unified` 会同时维护消息实例与一个 `work aux`；`uv run pallas status` 显示它的 pid 和日志。
