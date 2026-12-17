@@ -183,11 +183,13 @@ def corpus_federation_payload(*, current_values: dict[str, Any] | None = None) -
             {
                 "id": "merge",
                 "title": "接话时查哪些语料",
+                "description": "决定优先查本机还是社区语料，以及重复句如何合并。",
                 "field_names": ["merge_order", "merge_strategy"],
             },
             {
                 "id": "community",
                 "title": "社区共享语料",
+                "description": "是否使用社区共享接话库、访问地址与口令。",
                 "field_names": [
                     "community_enabled",
                     "auto_enroll",
@@ -200,11 +202,14 @@ def corpus_federation_payload(*, current_values: dict[str, Any] | None = None) -
             {
                 "id": "backfill",
                 "title": "历史语料同步",
+                "description": "把历史语料按批次同步到社区语料库。",
                 "field_names": list(_BACKFILL_FIELD_NAMES),
             },
             {
                 "id": "reply_perf",
                 "title": "接话性能（一般无需改）",
+                "description": "接话历史、查询缓存与快照的容量和超时。",
+                "advanced": True,
                 "field_names": list(_REPLY_PERF_FIELD_NAMES),
             },
         ],

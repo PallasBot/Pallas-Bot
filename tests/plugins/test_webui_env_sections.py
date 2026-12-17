@@ -277,6 +277,10 @@ def test_message_scrub_payload_shape(monkeypatch: pytest.MonkeyPatch):
     for f in data["fields"]:
         assert f["env_key"]
         assert f["kind"] in ("bool", "int", "float", "json", "string")
+    groups = data.get("field_groups") or []
+    grouped = [name for group in groups for name in group["field_names"]]
+    assert set(grouped) == names
+    assert next(group for group in groups if group["id"] == "baidu").get("advanced") is True
     clear_webui_env_sections_cache()
 
 

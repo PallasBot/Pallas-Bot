@@ -122,16 +122,20 @@ def plugin_config_field_groups(plugin_name: str, fields: list[dict[str, Any]]) -
         {
             "id": "reporting",
             "title": "在线统计",
+            "description": "定时向社区统计服务上报本机运行概况。",
             "field_names": [name for name in ("enabled", "interval_sec") if name in visible],
         },
         {
             "id": "advanced",
             "title": "自建中心（一般无需改）",
+            "description": "使用自建统计中心时填写上报地址与口令。",
+            "advanced": True,
             "field_names": [name for name in ("endpoint", "token") if name in visible],
         },
         {
             "id": "roster",
             "title": "社区主站展示",
+            "description": "是否在社区主站公开展示牛牛 QQ 与头像昵称。",
             "field_names": [name for name in ("roster_public_qq", "roster_public_profile") if name in visible],
         },
     ]

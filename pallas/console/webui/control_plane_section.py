@@ -185,11 +185,13 @@ def control_plane_payload(*, current_values: dict[str, Any] | None = None) -> di
             {
                 "id": "join",
                 "title": "入池与中心配置",
+                "description": "启用多机协同并填写中心地址与实例密钥。",
                 "field_names": ["enabled", "instance_secret", "bootstrap_url"],
             },
             {
                 "id": "pool",
                 "title": "协同池与消息去重",
+                "description": "协同池标识、群归属与跨实例消息去重。",
                 "field_names": [
                     "federate_id",
                     "deployment_name",
@@ -201,6 +203,8 @@ def control_plane_payload(*, current_values: dict[str, Any] | None = None) -> di
             {
                 "id": "redis",
                 "title": "去重服务器（进阶）",
+                "description": "多进程共享去重时的 Redis 地址、键前缀与保留时间。",
+                "advanced": True,
                 "field_names": ["coord_redis_url", "federate_redis_prefix", "claim_ttl_sec"],
             },
         ],

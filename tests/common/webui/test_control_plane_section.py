@@ -43,6 +43,7 @@ def test_control_plane_payload_exposes_low_risk_fields(monkeypatch):
     assert "prefer_local_owner" in pool_group["field_names"]
     assert "deployment_name" in pool_group["field_names"]
     assert "claim_ttl_sec" in redis_group["field_names"]
+    assert redis_group.get("advanced") is True
 
 
 def test_apply_control_plane_patch_writes_low_risk_fields(monkeypatch, tmp_path):

@@ -614,6 +614,8 @@ def webui_env_section_payload(
         })
     elif section_id == "ingress_dispatch":
         base.update(_ingress_dispatch_payload_extras())
+    elif section_id == "message_scrub":
+        base.update(_message_scrub_payload_extras())
     return base
 
 
@@ -623,6 +625,7 @@ def _ingress_dispatch_payload_extras() -> dict[str, Any]:
             {
                 "id": "matcher",
                 "title": "无关消息预筛",
+                "description": "先用轻量规则跳过与牛牛无关的消息，减少后续排队和模型开销。",
                 "field_names": [
                     "matcher_dispatch_enabled",
                     "matcher_dispatch_overload_threshold",
@@ -632,11 +635,14 @@ def _ingress_dispatch_payload_extras() -> dict[str, Any]:
             {
                 "id": "route_index",
                 "title": "命令快速定位",
+                "description": "命令消息走快速定位，减少遍历全部命令。",
                 "field_names": ["route_index_enabled", "route_index_strict"],
             },
             {
                 "id": "conversation_scheduler",
                 "title": "群消息公平调度",
+                "description": "群消息很多时按群公平排队并限制并发。",
+                "advanced": True,
                 "field_names": [
                     "conversation_scheduler_enabled",
                     "conversation_scheduler_concurrency",
@@ -649,6 +655,8 @@ def _ingress_dispatch_payload_extras() -> dict[str, Any]:
             {
                 "id": "lanes",
                 "title": "同时处理上限",
+                "description": "统一限制同时处理的消息数量，避免过载。",
+                "advanced": True,
                 "field_names": [
                     "dispatch_lanes_enabled",
                     "lane_acquire_timeout_sec",
@@ -664,6 +672,8 @@ def _ingress_dispatch_payload_extras() -> dict[str, Any]:
             {
                 "id": "send_queue",
                 "title": "发送排队",
+                "description": "发送消息排队，防止刷屏或触发平台限流。",
+                "advanced": True,
                 "field_names": [
                     "send_queue_enabled",
                     "send_queue_workers",
@@ -675,7 +685,48 @@ def _ingress_dispatch_payload_extras() -> dict[str, Any]:
             {
                 "id": "gate_queue",
                 "title": "门控线程池诊断",
+                "description": "门控线程池排队告警阈值。",
+                "advanced": True,
                 "field_names": ["gate_queue_warn_ms"],
+            },
+        ],
+    }
+
+
+def _message_scrub_payload_extras() -> dict[str, Any]:
+    return {
+        "field_groups": [
+            {
+                "id": "keywords",
+                "title": "关键词与本地词表",
+                "description": "入站文本先按本地关键词与词表过滤。",
+                "field_names": ["inbound_filter_substrings", "scrub_lexicon_path", "scrub_lexicon_extra"],
+            },
+            {
+                "id": "review",
+                "title": "在线审查",
+                "description": "按顺序调用在线审查服务；未配置的服务会被跳过。",
+                "field_names": [
+                    "scrub_review_providers",
+                    "scrub_api_url",
+                    "inbound_filter_api_url",
+                    "inbound_filter_api_key",
+                    "inbound_filter_api_timeout_sec",
+                    "inbound_filter_api_fail_open",
+                ],
+            },
+            {
+                "id": "baidu",
+                "title": "百度内容审查（进阶）",
+                "description": "接入百度内容审核时的密钥、策略与疑似违规处理；一般无需修改。",
+                "advanced": True,
+                "field_names": [
+                    "scrub_baidu_api_key",
+                    "scrub_baidu_secret_key",
+                    "scrub_baidu_censor_url",
+                    "scrub_baidu_strategy_id",
+                    "scrub_baidu_block_suspected",
+                ],
             },
         ],
     }

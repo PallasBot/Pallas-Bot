@@ -29,6 +29,7 @@ def test_corpus_federation_payload_phase1(monkeypatch):
     assert backfill_group["title"] == "历史语料同步"
     reply_perf_group = next(g for g in data["field_groups"] if g["id"] == "reply_perf")
     assert reply_perf_group["title"] == "接话性能（一般无需改）"
+    assert reply_perf_group.get("advanced") is True
     community = next(f for f in data["fields"] if f["name"] == "community_enabled")
     assert community["kind"] == "bool"
     assert isinstance(community["current"], bool)
