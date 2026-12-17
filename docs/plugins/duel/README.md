@@ -4,6 +4,22 @@
 
 **类型**：官方插件（需安装）
 
+## 看看牛牛怎么打
+
+<ChatPanel title="群聊示意">
+
+<ChatMessage nickname="群友">牛牛决斗 @群友</ChatMessage>
+
+<ChatMessage nickname="牛牛">决斗开始！先看看这一幕会遇到谁。</ChatMessage>
+
+<ChatMessage nickname="群友">投降</ChatMessage>
+
+<ChatMessage nickname="牛牛">本局结束。</ChatMessage>
+
+</ChatPanel>
+
+对局内容随机，实际回复以当前配置为准。
+
 ## 安装
 
 控制台插件商店，或：

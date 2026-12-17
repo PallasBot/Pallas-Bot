@@ -4,6 +4,20 @@
 
 **类型**：本体 core（默认加载）
 
+## 看看牛牛怎么提供帮助
+
+<ChatPanel title="群聊示意">
+
+<ChatMessage nickname="群友">牛牛帮助</ChatMessage>
+
+<ChatMessage nickname="牛牛">（发来一张帮助图，列出插件和「何人可用」）</ChatMessage>
+
+<ChatMessage nickname="群友">牛牛帮助 轮盘</ChatMessage>
+
+<ChatMessage nickname="牛牛">（发来牛牛轮盘的命令列表）</ChatMessage>
+
+</ChatPanel>
+
 ## 安装
 
 默认加载，无需单独安装。

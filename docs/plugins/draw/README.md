@@ -4,6 +4,20 @@
 
 **类型**：官方插件（需安装）
 
+## 看看牛牛怎么画
+
+<ChatPanel title="群聊示意">
+
+<ChatMessage nickname="群友">牛牛画画 一只戴斗篷的小羊</ChatMessage>
+
+<ChatMessage nickname="牛牛">（发来一张画好的小羊图片）</ChatMessage>
+
+<ChatMessage nickname="群友">牛牛画画 改成水彩风格</ChatMessage>
+
+<ChatMessage nickname="牛牛">（按参考图发来水彩风格版本）</ChatMessage>
+
+</ChatPanel>
+
 ## 安装
 
 控制台插件商店，或：

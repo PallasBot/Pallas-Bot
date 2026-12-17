@@ -4,6 +4,22 @@
 
 **类型**：官方插件（需安装）
 
+## 看看一局怎么开
+
+<ChatPanel title="群聊示意">
+
+<ChatMessage nickname="群友">牛牛卧底</ChatMessage>
+
+<ChatMessage nickname="牛牛">卧底房间已创建，发送「牛牛加入」报名。</ChatMessage>
+
+<ChatMessage nickname="群友">牛牛加入</ChatMessage>
+
+<ChatMessage nickname="群友">牛牛开始</ChatMessage>
+
+<ChatMessage nickname="牛牛">（私聊发送身份与描述顺序）</ChatMessage>
+
+</ChatPanel>
+
 ## 安装
 
 控制台插件商店，或：

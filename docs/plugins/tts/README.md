@@ -4,6 +4,18 @@
 
 **类型**：官方插件（需安装）
 
+## 听听牛牛说一句
+
+<ChatPanel title="群聊示意">
+
+<ChatMessage nickname="群友">牛牛说 欢迎来到群里</ChatMessage>
+
+<ChatMessage nickname="牛牛">（发来一条念好的语音）</ChatMessage>
+
+</ChatPanel>
+
+手动念字时「牛牛说」后面要加空格，避免和普通聊天混淆。
+
 ## 安装
 
 控制台插件商店，或：

@@ -4,6 +4,20 @@
 
 **类型**：官方插件（需安装）
 
+## 听听牛牛唱歌
+
+<ChatPanel title="群聊示意">
+
+<ChatMessage nickname="群友">牛牛唱歌 夜空中最亮的星</ChatMessage>
+
+<ChatMessage nickname="牛牛">（发来翻唱语音）</ChatMessage>
+
+<ChatMessage nickname="群友">牛牛点歌 晴天</ChatMessage>
+
+<ChatMessage nickname="牛牛">（发来点播的歌曲卡片）</ChatMessage>
+
+</ChatPanel>
+
 ## 安装
 
 控制台插件商店，或：

@@ -4,6 +4,22 @@
 
 **类型**：本体 core（默认加载）
 
+## 看看牛牛怎么转轮盘
+
+<ChatPanel title="群聊示意">
+
+<ChatMessage nickname="群友">牛牛轮盘</ChatMessage>
+
+<ChatMessage nickname="牛牛">轮盘开局了，发「牛牛开枪」参与。</ChatMessage>
+
+<ChatMessage nickname="群友">牛牛开枪</ChatMessage>
+
+<ChatMessage nickname="牛牛">砰！这一枪轮到……</ChatMessage>
+
+</ChatPanel>
+
+示意内容，实际结果随对局和醉酒状态变化。
+
 ## 安装
 
 默认加载，无需单独安装。
