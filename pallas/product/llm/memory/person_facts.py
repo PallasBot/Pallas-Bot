@@ -266,6 +266,18 @@ def _save_person_fact(
             return None
         facts.append(fact)
         _write_facts_unlocked(facts, path, correction_guards=correction_guards)
+    if fact.source == "manual":
+        from pallas.product.llm.memory.timeline import record_memory_event
+
+        record_memory_event(
+            bot_id=fact.bot_id,
+            group_id=fact.group_id,
+            category="person",
+            action="created",
+            title=fact.content[:160],
+            summary=fact.content,
+            metadata={"fact_id": fact.fact_id, "user_id": fact.user_id, "source": fact.source},
+        )
     return fact
 
 
@@ -723,6 +735,22 @@ def correct_person_fact(
                 }
             )
         _write_facts_unlocked(facts, path, correction_guards=correction_guards)
+        from pallas.product.llm.memory.timeline import record_memory_event
+
+        record_memory_event(
+            bot_id=fact.bot_id,
+            group_id=fact.group_id,
+            category="person",
+            action="corrected",
+            title=str(normalized)[:160],
+            summary=str(normalized),
+            metadata={
+                "fact_id": fact.fact_id,
+                "user_id": fact.user_id,
+                "old_content": fact.content,
+                "source": fact.source,
+            },
+        )
         return facts[index]
 
 
@@ -743,6 +771,17 @@ def update_person_fact_status(fact_id: str, status: PersonFactStatus) -> PersonF
 
                     redact((fact.bot_id, fact.group_id), fact.user_id, fact.content)
                 _write_facts_unlocked(facts, path, correction_guards=correction_guards)
+                from pallas.product.llm.memory.timeline import record_memory_event
+
+                record_memory_event(
+                    bot_id=fact.bot_id,
+                    group_id=fact.group_id,
+                    category="person",
+                    action={"forgotten": "forgotten", "frozen": "frozen", "active": "restored"}.get(status, status),
+                    title=fact.content[:160],
+                    summary=fact.content,
+                    metadata={"fact_id": fact.fact_id, "user_id": fact.user_id, "status": status},
+                )
                 return updated
     return None
 

@@ -379,6 +379,17 @@ async def set_relationship_note_content(
         row.source = "manual"
         row.updated_at = now
         await session.commit()
+    from pallas.product.llm.memory.timeline import record_memory_event
+
+    record_memory_event(
+        bot_id=int(bot_id),
+        group_id=int(scope_gid or 0),
+        category="relationship",
+        action="corrected",
+        title=incoming[:160],
+        summary=incoming,
+        metadata={"user_id": int(user_id), "source": "manual"},
+    )
     return True
 
 
@@ -702,6 +713,24 @@ async def delete_relationship_note(note_id: int, *, bot_id: int | None = None) -
             return False
         if bot_id is not None and int(row.bot_id or 0) != int(bot_id):
             return False
+        snapshot = {
+            "bot_id": int(row.bot_id),
+            "group_id": int(row.group_id),
+            "user_id": int(row.user_id),
+            "content": str(row.content or ""),
+        }
         await session.delete(row)
         await session.commit()
+    if snapshot["content"].strip():
+        from pallas.product.llm.memory.timeline import record_memory_event
+
+        record_memory_event(
+            bot_id=snapshot["bot_id"],
+            group_id=snapshot["group_id"],
+            category="relationship",
+            action="deleted",
+            title=snapshot["content"][:160],
+            summary=snapshot["content"],
+            metadata={"user_id": snapshot["user_id"]},
+        )
     return True

@@ -550,6 +550,89 @@ def register_llm_ops_router(
             raise HTTPException(status_code=500, detail=str(e)) from e
         return JSONResponse({"ok": True, "data": data})
 
+    @router.get(f"{x}/llm/conversation-kernel/memory/timeline", include_in_schema=True)
+    async def _llm_memory_timeline_get(
+        bot_id: int = Query(..., ge=1),
+        group_id: int | None = Query(default=None, ge=0),
+        category: str = Query(default="", max_length=32),
+        query: str = Query(default="", max_length=160),
+        limit: int = Query(default=100, ge=1, le=300),
+    ) -> JSONResponse:
+        from pallas.product.llm.memory.timeline import build_memory_timeline
+
+        try:
+            data = await build_memory_timeline(
+                bot_id=bot_id,
+                group_id=group_id,
+                category=category.strip(),
+                query=query.strip(),
+                limit=limit,
+            )
+        except Exception as e:  # noqa: BLE001
+            raise HTTPException(status_code=500, detail=str(e)) from e
+        return JSONResponse({"ok": True, "data": data})
+
+    @router.get(f"{x}/llm/conversation-kernel/memory/trash", include_in_schema=True)
+    async def _llm_memory_trash_get(
+        bot_id: int = Query(..., ge=1),
+        group_id: int | None = Query(default=None, ge=0),
+    ) -> JSONResponse:
+        from pallas.product.llm.memory.trash import list_memory_trash
+
+        try:
+            items = await asyncio.to_thread(list_memory_trash, bot_id, group_id)
+        except Exception as e:  # noqa: BLE001
+            raise HTTPException(status_code=500, detail=str(e)) from e
+        return JSONResponse({"ok": True, "data": {"items": items, "count": len(items)}})
+
+    @router.post(f"{x}/llm/conversation-kernel/memory/trash/restore", include_in_schema=True)
+    async def _llm_memory_trash_restore(
+        body: dict[str, Any],
+        token: str | None = Query(default=None),
+        x_pallas_token: str | None = Header(default=None, alias="X-Pallas-Token"),
+    ) -> JSONResponse:
+        check_write_token(plugin_config, x_pallas_token=x_pallas_token, token=token)
+        from pallas.product.llm.memory.timeline import record_memory_event
+        from pallas.product.llm.memory.trash import restore_memory_trash
+
+        trash_id = str(body.get("trash_id") or "").strip()
+        bot_id = int(body.get("bot_id") or 0)
+        if not trash_id or bot_id <= 0:
+            raise HTTPException(status_code=400, detail="trash_id and bot_id required")
+        data = await restore_memory_trash(trash_id, bot_id=bot_id)
+        if data is None:
+            raise HTTPException(status_code=404, detail="未找到可恢复的记忆条目或恢复失败")
+        entry = data.get("entry") or {}
+        group_id = int(body.get("group_id") or entry.get("group_id") or 0)
+        record_memory_event(
+            bot_id=bot_id,
+            group_id=group_id,
+            category="memory",
+            action="restored",
+            title=str(entry.get("content") or "")[:160],
+            summary=str(entry.get("content") or ""),
+            metadata={"trash_id": trash_id, "source": str(entry.get("source") or "")},
+        )
+        return JSONResponse({"ok": True, "data": data})
+
+    @router.post(f"{x}/llm/conversation-kernel/memory/trash/purge", include_in_schema=True)
+    async def _llm_memory_trash_purge(
+        body: dict[str, Any],
+        token: str | None = Query(default=None),
+        x_pallas_token: str | None = Header(default=None, alias="X-Pallas-Token"),
+    ) -> JSONResponse:
+        check_write_token(plugin_config, x_pallas_token=x_pallas_token, token=token)
+        from pallas.product.llm.memory.trash import purge_memory_trash
+
+        trash_id = str(body.get("trash_id") or "").strip()
+        bot_id = int(body.get("bot_id") or 0)
+        if not trash_id or bot_id <= 0:
+            raise HTTPException(status_code=400, detail="trash_id and bot_id required")
+        ok = await asyncio.to_thread(purge_memory_trash, trash_id, bot_id=bot_id)
+        if not ok:
+            raise HTTPException(status_code=404, detail="未找到回收站条目")
+        return JSONResponse({"ok": True, "data": {"purged": True}})
+
     @router.post(f"{x}/llm/conversation-kernel/memory/retrieve", include_in_schema=True)
     async def _llm_memory_retrieve_post(body: dict[str, Any]) -> JSONResponse:
         from pallas.product.llm.ops_api import preview_memory_retrieve

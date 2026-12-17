@@ -175,13 +175,26 @@ async def forget_memory_entry(
     if dry_run:
         return await preview_memory_forget(entry_id, bot_id=bot_id)
     target_bot = int(bot_id) if bot_id is not None else int(entry.get("bot_id") or 0)
+    from pallas.product.llm.memory.trash import archive_memory_entries
+
+    await asyncio.to_thread(archive_memory_entries, [entry], reason="delete")
     if not await delete_memory_entry(entry_id, bot_id=target_bot):
         return None
     clear_memory_lifecycle_overlay(entry_id)
     from pallas.product.llm.memory.observation import redact
+    from pallas.product.llm.memory.timeline import record_memory_event
 
     await asyncio.to_thread(redact, (target_bot, int(entry.get("group_id") or 0)), 0, str(entry["content"]))
     graph = await _episode_graph_impact(entry, apply=True)
+    record_memory_event(
+        bot_id=target_bot,
+        group_id=int(entry.get("group_id") or 0),
+        category="memory",
+        action="forgotten",
+        title=str(entry.get("content") or "")[:160],
+        summary=str(entry.get("content") or ""),
+        metadata={"entry_id": int(entry_id), "source": str(entry.get("source") or ""), "graph": graph},
+    )
     return {
         "id": int(entry_id),
         "bot_id": int(entry.get("bot_id") or 0),
@@ -218,11 +231,26 @@ async def correct_memory_entry(
     if updated is None:
         return None
     from pallas.product.llm.memory.observation import redact
+    from pallas.product.llm.memory.timeline import record_memory_event
 
     await asyncio.to_thread(
         redact, (int(entry.get("bot_id") or 0), int(entry.get("group_id") or 0)), 0, str(entry["content"])
     )
     graph = await _episode_graph_impact(entry, apply=True)
+    record_memory_event(
+        bot_id=int(entry.get("bot_id") or 0),
+        group_id=int(entry.get("group_id") or 0),
+        category="memory",
+        action="corrected",
+        title=str(updated.get("content") or content)[:160],
+        summary=str(updated.get("content") or content),
+        metadata={
+            "entry_id": int(entry_id),
+            "old_content": str(entry.get("content") or ""),
+            "source": str(entry.get("source") or ""),
+            "graph": graph,
+        },
+    )
     return {
         "entry": updated,
         "corrected": True,
@@ -304,14 +332,31 @@ async def clear_memory_entries(
 
     if not is_llm_memory_store_available():
         return {"deleted": 0, "dry_run": dry_run, "available": False}
-    from pallas.product.llm.memory.store import _use_mongodb_backend, _use_sqlalchemy_backend
+    from pallas.product.llm.memory.store import (
+        _use_mongodb_backend,
+        _use_sqlalchemy_backend,
+        memory_entry_dict_from_row,
+    )
+    from pallas.product.llm.memory.timeline import record_memory_event
+    from pallas.product.llm.memory.trash import archive_memory_entries
 
     if _use_mongodb_backend():
         from pallas.product.llm.memory.store_mongo import clear_memory_entries_mongo
 
+        before = await list_memory_entries(bot_id, group_id, limit=200)
         result = await clear_memory_entries_mongo(bot_id=bot_id, group_id=group_id, dry_run=dry_run)
         if not dry_run:
+            await asyncio.to_thread(archive_memory_entries, before, reason="clear")
             await asyncio.to_thread(clear_group_observations, bot_id, group_id)
+            record_memory_event(
+                bot_id=int(bot_id),
+                group_id=int(group_id or 0),
+                category="memory",
+                action="cleared",
+                title=f"清空记忆 {result.get('deleted', 0)} 条",
+                summary=f"清空范围 {group_id if group_id is not None else '全部'} 的记忆条目，可在回收站恢复最近归档。",
+                metadata={"deleted": result.get("deleted", 0), "group_id": group_id},
+            )
         return result
     if not _use_sqlalchemy_backend():
         return {"deleted": 0, "dry_run": dry_run, "available": False}
@@ -320,18 +365,30 @@ async def clear_memory_entries(
 
     gid = normalize_group_scope(group_id) if group_id is not None else None
     async with get_llm_sql_session() as session:
-        stmt = select(func.count()).select_from(LlmMemoryEntryRow).where(LlmMemoryEntryRow.bot_id == int(bot_id))
+        scope_stmt = select(LlmMemoryEntryRow).where(LlmMemoryEntryRow.bot_id == int(bot_id))
         if gid is not None:
-            stmt = stmt.where(LlmMemoryEntryRow.group_id == gid)
-        count = int((await session.execute(stmt)).scalar_one() or 0)
+            scope_stmt = scope_stmt.where(LlmMemoryEntryRow.group_id == gid)
+        rows = (await session.execute(scope_stmt)).scalars().all()
+        count = len(rows)
         if dry_run:
             return {"deleted": count, "dry_run": True, "bot_id": int(bot_id), "group_id": gid}
+        entries = [memory_entry_dict_from_row(row) for row in rows]
+        await asyncio.to_thread(archive_memory_entries, entries, reason="clear")
         del_stmt = delete(LlmMemoryEntryRow).where(LlmMemoryEntryRow.bot_id == int(bot_id))
         if gid is not None:
             del_stmt = del_stmt.where(LlmMemoryEntryRow.group_id == gid)
         await session.execute(del_stmt)
         await session.commit()
     await asyncio.to_thread(clear_group_observations, bot_id, gid)
+    record_memory_event(
+        bot_id=int(bot_id),
+        group_id=int(gid or 0),
+        category="memory",
+        action="cleared",
+        title=f"清空记忆 {count} 条",
+        summary=f"清空范围 {gid if gid is not None else '全部'} 的记忆条目，可在回收站恢复。",
+        metadata={"deleted": count, "group_id": gid},
+    )
     return {"deleted": count, "dry_run": False, "bot_id": int(bot_id), "group_id": gid}
 
 

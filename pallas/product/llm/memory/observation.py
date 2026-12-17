@@ -246,7 +246,21 @@ async def review(scope: Scope, request: Row):
     from pallas.product.llm.memory.store import save_memory_entry
 
     item = await asyncio.to_thread(change, scope, request)
+    from pallas.product.llm.memory.timeline import record_memory_event
+
+    action = str(request.get("action") or "")
     if item["status"] != "publishing":
+        event_action = {"forget": "forgotten", "merge": "merged"}.get(action)
+        if event_action:
+            record_memory_event(
+                bot_id=scope[0],
+                group_id=scope[1],
+                category="observation",
+                action=event_action,
+                title=str(item.get("content") or "")[:160],
+                summary=f"{item.get('kind', '')} · 用户 {item.get('user', 0)} · 证据 {item.get('count', 0)} 条",
+                metadata={"observation_id": item.get("id"), "target": request.get("target") or ""},
+            )
         return
     content = request.get("content", "").strip() or item["content"]
     ok = False
@@ -276,3 +290,12 @@ async def review(scope: Scope, request: Row):
             raise ValueError("写入失败或内容已被纠正")
     finally:
         await asyncio.to_thread(finish, scope, item, content, ok)
+        record_memory_event(
+            bot_id=scope[0],
+            group_id=scope[1],
+            category="observation",
+            action="accepted" if ok else "write_failed",
+            title=content[:160],
+            summary=f"用户 {item.get('user', 0)} · 证据 {item.get('count', 0)} 条",
+            metadata={"observation_id": item.get("id"), "kind": item.get("kind")},
+        )

@@ -321,6 +321,23 @@ def register_agent_platform_router(
                 pass
         return JSONResponse({"ok": True, "data": item.model_dump()})
 
+    @router.post(f"{x}/llm/agent-platform/person-facts/forget", include_in_schema=True)
+    async def person_facts_forget(
+        body: dict[str, Any],
+        token: str | None = Query(default=None),
+        x_pallas_token: str | None = Header(default=None, alias="X-Pallas-Token"),
+    ) -> JSONResponse:
+        check_write_token(plugin_config, x_pallas_token=x_pallas_token, token=token)
+        from pallas.product.llm.memory.person_facts import forget_person_fact
+
+        fact_id = str(body.get("fact_id") or "").strip()
+        if not fact_id:
+            raise HTTPException(status_code=400, detail="fact_id required")
+        item = await asyncio.to_thread(forget_person_fact, fact_id)
+        if item is None:
+            raise HTTPException(status_code=404, detail="fact not found")
+        return JSONResponse({"ok": True, "data": item.model_dump()})
+
     @router.get(f"{x}/llm/agent-platform/consent", include_in_schema=True)
     async def consent_get(user_id: int = Query(..., ge=1), platform: str = Query(default="qq")) -> JSONResponse:
         from pallas.product.llm.memory.consent import get_consent
