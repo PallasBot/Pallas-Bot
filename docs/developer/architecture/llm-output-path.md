@@ -104,6 +104,8 @@ at-chat 系统提示词 `pallas/product/persona/at_chat_system_prompt.txt` 只�
 
 ## 任务路由与模型选择
 
+控制台打开已启用的提供方时，按已保存的连接读取模型目录。`provider_client.models` 仅提取响应中声明的输入能力，供界面展示，不发起推理、不自动改写路由。
+
 所有 LLM 任务经 `resolve_endpoint_candidates_for_task(task)`（`pallas/product/llm/providers_store.py`）取提供方候选：
 
 ```text

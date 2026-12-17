@@ -95,6 +95,18 @@ async def test_tool_loop_normalizes_nonleading_system_message_before_tool_contex
     assert "【工具上下文】" in seen[0][0]["content"]
 
 
+def test_model_discovery_keeps_declared_modalities_only():
+    from pallas.product.llm.provider_client.models import parse_openai_models_payload
+
+    models = parse_openai_models_payload({"data": [
+        {"id": "multimodal", "architecture": {"input_modalities": ["text", "image", "unknown"]}},
+        {"id": "plain"},
+        {"id": "example", "capabilities": {"vision": True, "audio": False}},
+    ]})
+    assert models == ["multimodal", "plain", "example"]
+    assert models.capabilities == {"multimodal": ["text", "image"], "example": ["image"]}
+
+
 @pytest.mark.asyncio
 async def test_list_openai_compatible_models(monkeypatch: pytest.MonkeyPatch) -> None:
     from pallas.product.llm.provider_client import list_openai_compatible_models, parse_openai_models_payload

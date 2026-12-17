@@ -9,28 +9,50 @@ import httpx
 from pallas.product.llm import provider_client as _repo
 
 
-def parse_openai_models_payload(payload: Any) -> list[str]:
-    data = payload.get("data") if isinstance(payload, dict) else None
-    if not isinstance(data, list):
+class DiscoveredModels(list[str]):  # noqa: FURB189 - preserve list API and native JSON serialization
+    """保留模型列表接口，同时携带上游明确声明的输入能力。"""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.capabilities: dict[str, list[str]] = {}
+
+
+def declared_inputs(item: dict) -> list[str]:
+    architecture = item.get("architecture")
+    raw = item.get("input_modalities")
+    if raw is None and isinstance(architecture, dict):
+        raw = architecture.get("input_modalities")
+    if raw is None:
+        raw = item.get("capabilities")
+    if isinstance(raw, dict):
+        raw = [key for key, enabled in raw.items() if enabled is True]
+    if not isinstance(raw, list):
         return []
-    out: list[str] = []
-    for item in data:
-        mid = item.get("id") if isinstance(item, dict) else None
-        if isinstance(mid, str) and mid.strip():
-            out.append(mid.strip())
+    values = {value.lower() for value in raw if isinstance(value, str)}
+    if "vision" in values:
+        values.add("image")
+    return [key for key in ("text", "image", "audio", "video") if key in values]
+
+
+def parse_models(payload: Any, collection: str, key: str) -> DiscoveredModels:
+    out = DiscoveredModels()
+    rows = payload.get(collection) if isinstance(payload, dict) else None
+    if isinstance(rows, list):
+        for item in rows:
+            name = item.get(key) if isinstance(item, dict) else None
+            if isinstance(name, str) and name.strip():
+                out.append(name.strip())
+                if inputs := declared_inputs(item):
+                    out.capabilities[name.strip()] = inputs
     return out
 
 
-def parse_ollama_tags_payload(payload: Any) -> list[str]:
-    models = payload.get("models") if isinstance(payload, dict) else None
-    if not isinstance(models, list):
-        return []
-    out: list[str] = []
-    for item in models:
-        name = item.get("name") if isinstance(item, dict) else None
-        if isinstance(name, str) and name.strip():
-            out.append(name.strip())
-    return out
+def parse_openai_models_payload(payload: Any) -> DiscoveredModels:
+    return parse_models(payload, "data", "id")
+
+
+def parse_ollama_tags_payload(payload: Any) -> DiscoveredModels:
+    return parse_models(payload, "models", "name")
 
 
 async def list_openai_compatible_models(
