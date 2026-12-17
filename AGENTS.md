@@ -87,6 +87,14 @@ uv run ruff format --check pallas/ packages/
 - **新增函数**：非必要**不要**以下划线 `_` 作为前缀。
 - **注释**：保持精简；obvious 逻辑不必长段 docstring。
 
+### 测试约束（防膨胀）
+
+- 默认在现有测试文件追加或使用 `pytest.mark.parametrize`；只有新模块或独立生命周期才新建测试文件，不为单个断言新建文件。
+- 新测试只保护用户可见行为、数据安全、协议/边界或明确 bug 回归；不要新增纯静态 metadata/default/文案断言、精确 prompt 文案断言、过度 mock 的实现细节测试或重复参数组合。
+- Bug 修复补最小复现测试；纯内部重构不无差别补实现细节测试。
+- 保留的测试必须进入 CI 默认运行，不保留 CI 之外的孤儿测试；需要真实数据库或外部环境的用例使用显式 skip/marker 隔离。
+- 测试总量受 `pyproject.toml` 的 `[tool.test_budget]` 硬上限约束（`max_files` / `max_collected`，CI 由 `tools/check_test_budget.py` 检查）；超限须在同一 PR 明确提高预算并说明原因，优先删除或合并旧测试。
+
 ### 日志（NoneBot / loguru）
 
 - 项目常用 **loguru 风格**的 `logger`（如 NoneBot 提供的 logger）。

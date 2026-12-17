@@ -66,6 +66,10 @@ jobs:
           ./scripts/build_core.sh
           test -f build/pallas-core/dist/pallas_core-*.whl
 
+      - name: Check test budget
+        run: |
+          uv run python tools/check_test_budget.py
+
       - name: Run plugin loader tests
         run: |
           # loader 会实际执行 nonebot.load_plugin，独立进程避免插件槽与 lifespan 冲突
@@ -73,90 +77,10 @@ jobs:
 
       - name: Run regression tests
         run: |
-          env -u PG_TEST_DSN uv run pytest \
-            tests/common/test_plugin_matrix.py \
-            tests/common/test_plugin_registry.py \
-            tests/common/test_plugin_coord.py \
-            tests/common/test_shard_coord_duel_group.py \
-            tests/common/test_shard_coord_spy_group.py \
-            tests/common/test_community_plugin_releases.py \
-            tests/common/test_config_repository.py \
-            tests/common/test_repo_settings.py \
-            tests/common/test_plugin_config_patch.py \
-            tests/plugins/test_webui_env_sections.py \
-            tests/plugins/pb_webui/test_llm_ops_api.py \
-            tests/common/test_media_cache_async.py \
-            tests/platform/work_jobs/test_entrypoint.py \
-            tests/platform/work_jobs/test_service.py \
-            tests/platform/work_jobs/test_pg_store.py \
-            tests/platform/message_runtime/test_committer.py \
-            tests/platform/ingress/test_send_queue.py \
-            tests/platform/ingress/test_send_queue_retry.py \
-            tests/platform/ingress/test_dispatch_lanes.py \
-            tests/platform/ingress/test_dispatch_runtime_config.py \
-            tests/platform/ingress/test_dispatch_metrics.py \
-            tests/plugins/pb_webui/test_console_read_cache_snapshot.py \
-            tests/plugins/repeater/test_work_enqueue.py \
-            tests/plugins/repeater/test_payload_replay.py \
-            tests/plugins/repeater/test_fanout_reply.py \
-            tests/plugins/repeater/test_message_runtime_handler.py \
-            tests/plugins/repeater/test_responder.py \
-            tests/plugins/repeater/test_speaker.py \
-            tests/plugins/repeater/test_work_payload.py \
-            tests/product/llm/test_group_insight_processor.py \
-            tests/product/llm/test_repeater_semantic_style.py \
-            tests/product/llm/test_offline_quality_eval.py \
-            tests/platform/ingress/test_ingress_redis_nonblocking.py \
-            tests/common/test_federate_ingress_cache.py \
-            tests/common/federate/test_peer_bots.py \
-            tests/common/federate/test_peer_bots_sync.py \
-            tests/platform/test_connected_roster.py \
-            tests/plugins/blacklist/test_ban_gate_snapshot_sync.py \
-            tests/product/llm/test_tool_result_recall.py \
-            tests/platform/test_async_callback_idempotency.py \
-            tests/product/llm/test_context_assembler.py \
-            tests/product/llm/test_kernel_llm.py \
-            tests/product/llm/test_llm_chain_regression.py \
-            tests/product/llm/test_tool_discovery_loop.py \
-            tests/product/llm/test_tool_loop_budget.py \
-            tests/product/llm/test_persona_output_firewall.py \
-            tests/product/llm/test_reply_delivery_segments.py \
-            tests/product/llm/test_emotion_followup.py \
-            tests/product/llm/test_sticker_vision.py \
-            tests/product/llm/test_turn_telemetry.py \
-            tests/product/llm/test_provider_telemetry.py \
-            tests/product/llm/test_provider_empty_output_attribution.py \
-            tests/product/llm/test_provider_api_key_failover.py \
-            tests/product/llm/test_telemetry_task_metadata.py \
-            tests/platform/test_ai_callback_delivery.py \
-            tests/platform/test_ai_callback_telemetry.py \
-            tests/platform/test_llm_emotion_followup_delivery.py \
-            tests/platform/test_ai_callback_runner.py \
-            tests/product/llm/test_tool_result_store_limits.py \
-            tests/product/llm/test_tool_experience_eval.py \
-            tests/features/test_llm_behavior.py \
-            tests/features/test_llm_runtime_debug.py \
-            tests/features/test_llm_client.py \
-            tests/product/llm/test_semantic_style_experiment.py \
-            tests/product/llm/test_tool_registry.py \
-            tests/product/llm/test_runtime_debug_failure_isolation.py \
-            tests/product/llm/test_tool_pending_arguments.py \
-            tests/product/llm/test_tool_chain_recovery.py \
-            tests/product/llm/test_turn_budget.py \
-            tests/product/llm/test_provider_turn_budget.py \
-            tests/product/llm/test_tool_loop_turn_budget.py \
-            tests/product/llm/test_vision_messages.py \
-            tests/product/llm/test_history_tool.py \
-            tests/features/test_invite_knowledge_carry.py \
-            tests/features/test_persona_knowledge_eval_context.py \
-            tests/product/arknights_kb \
-            tests/product/arknights_mcp \
-            tests/features/test_arknights_query_parity.py \
-            tests/product/llm/test_tool_prts_select.py \
-            tests/common/test_plugin_loader_local_load.py \
-            tests/plugins/test_arknights_kb_env_section.py \
-            tests/product/llm/test_mcp_session.py \
-            tests/product/llm/test_mcp_http_allowlist.py
+          # 默认运行 tests/ 下全部测试；loader 与依赖审计分别在独立进程执行
+          env -u PG_TEST_DSN uv run pytest tests \
+            --ignore=tests/common/test_plugin_loader_unified.py \
+            --ignore=tests/common/test_dependency_audit.py
 
       - name: Check console OpenAPI spec drift
         run: |
