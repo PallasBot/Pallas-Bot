@@ -91,6 +91,7 @@ SQLite 可通过 `DB_BACKEND=sqlite` 启用为单机后端，Bot 与 work 进程
 | 插件治理 | [plugin-governance.md](plugin-governance.md) |
 | 插件业务事件日志 | [plugin-event-logging.md](plugin-event-logging.md) |
 | Bot 内置 Agent 生命周期 | [agent-lifecycle.md](agent-lifecycle.md) |
+| 记忆系统：从群聊到回复 | [memory-system.md](memory-system.md) |
 | LLM 上下文注入全景 | [llm-context-injection.md](llm-context-injection.md) |
 | LLM 输出路径（@ / 接话 / 群语义风格） | [llm-output-path.md](llm-output-path.md) |
 | 群洞察与语义风格指导器 | [group-insight-semantic-style.md](group-insight-semantic-style.md) |

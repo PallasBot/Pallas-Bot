@@ -59,6 +59,7 @@ FILE_MAP: dict[str, str] = {
     "developer/architecture/plugin-governance.md": "developer/architecture/plugin-governance.md",
     "developer/architecture/llm-output-path.md": "developer/architecture/llm-output-path.md",
     "developer/architecture/agent-lifecycle.md": "developer/architecture/agent-lifecycle.md",
+    "developer/architecture/memory-system.md": "developer/architecture/memory-system.md",
     "developer/architecture/plugin-event-logging.md": (
         "developer/architecture/plugin-event-logging.md"
     ),
