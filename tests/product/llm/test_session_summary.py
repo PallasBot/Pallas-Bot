@@ -16,6 +16,7 @@ from pallas.product.llm.session_summary import (
     _summary_messages,
     clear_session_summary_state_for_tests,
     maybe_compact_session_history,
+    sanitize_session_summary,
     session_summary_status_snapshot,
 )
 
@@ -115,6 +116,16 @@ def install_snapshot_backend(
 
 def test_config_has_session_summary_daily_budget() -> None:
     assert LlmConfig.model_fields["llm_session_summary_daily_budget"].default == 5000
+
+
+def test_sanitize_session_summary_limits_and_blocks_noise() -> None:
+    assert sanitize_session_summary("   约好周五晚上开黑。 ") == "约好周五晚上开黑。"
+    assert sanitize_session_summary("x" * 300) == "x" * 120
+    assert sanitize_session_summary("对方提到妻子出轨并准备离婚分财产") == ""
+    assert sanitize_session_summary("浏览器 https://example.com 很慢") == ""
+    assert sanitize_session_summary("【此前对话摘要】重复摘要") == ""
+    long_text = "讨论周末计划。" + "详细安排" * 40
+    assert len(sanitize_session_summary(long_text)) <= 120
 
 
 @pytest.mark.asyncio

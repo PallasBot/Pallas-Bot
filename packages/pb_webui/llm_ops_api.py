@@ -719,6 +719,31 @@ def register_llm_ops_router(
             raise HTTPException(status_code=500, detail=str(e)) from e
         return JSONResponse({"ok": True, "data": {"items": items, "count": len(items)}})
 
+    @router.post(f"{x}/llm/conversation-kernel/mid-term/delete", include_in_schema=True)
+    async def _llm_mid_term_delete(
+        body: dict[str, Any],
+        token: str | None = Query(default=None),
+        x_pallas_token: str | None = Header(default=None, alias="X-Pallas-Token"),
+    ) -> JSONResponse:
+        check_write_token(plugin_config, x_pallas_token=x_pallas_token, token=token)
+        try:
+            bot_id = int(body.get("bot_id") or 0)
+            group_id = int(body.get("group_id") or 0)
+            user_id = int(body.get("user_id") or 0)
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="invalid numeric fields") from None
+        message_id = str(body.get("message_id") or "").strip()
+        if bot_id <= 0 or user_id <= 0 or not message_id:
+            raise HTTPException(status_code=400, detail="bot_id, user_id and message_id required")
+        from pallas.product.llm.ops_api import delete_mid_term_summary
+
+        ok = await delete_mid_term_summary(
+            bot_id=bot_id, group_id=group_id or None, user_id=user_id, message_id=message_id
+        )
+        if not ok:
+            raise HTTPException(status_code=404, detail="未找到该会话摘要")
+        return JSONResponse({"ok": True, "data": {"deleted": True}})
+
     @router.get(f"{x}/common-config/llm/persona/export", include_in_schema=True)
     async def _llm_persona_export_get(
         bot_id: int = Query(..., ge=1),

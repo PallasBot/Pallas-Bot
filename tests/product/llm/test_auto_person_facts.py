@@ -3,6 +3,7 @@ import pytest
 from pallas.product.llm.memory.auto_person_facts import (
     _parse_facts,
     _user_turns,
+    person_fact_is_admissible,
 )
 from pallas.product.llm.memory.person_facts import save_person_fact
 from pallas.product.llm.session_models import LlmChatTurn
@@ -46,6 +47,17 @@ def test_parse_facts_strips_trailing_punct_and_trims_length() -> None:
     out = _parse_facts(payload)
     assert out[0] == "爱发表情包"
     assert len(out[1]) <= 64
+
+
+def test_person_fact_admission_excludes_style_and_relationship_overlap() -> None:
+    assert person_fact_is_admissible("喜欢玩《明日方舟》")
+    assert person_fact_is_admissible("雷点：剧透")
+    assert not person_fact_is_admissible("喜欢用'牛牛'称呼群友")
+    assert not person_fact_is_admissible("习惯使用粗口表达情绪")
+    assert not person_fact_is_admissible("喜欢使用表情符号")
+    assert not person_fact_is_admissible("习惯在群里连续发送长截图")
+    assert not person_fact_is_admissible("群友称呼对方为牛牛")
+    assert not person_fact_is_admissible("喜欢逗牛牛并追问回复")
 
 
 def test_save_person_fact_then_list(monkeypatch, tmp_path) -> None:

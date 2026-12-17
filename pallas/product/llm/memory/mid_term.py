@@ -56,12 +56,19 @@ async def list_mid_term_summaries(
                 "group_id": sid_group,
                 "user_id": sid_user,
                 "created_at": int(turn.created_at or 0),
+                "message_id": str(getattr(turn, "message_id", "") or ""),
                 "summary": body or content,
                 "raw": content,
             })
             if len(out) >= max_items:
                 return out
     return out
+
+
+async def delete_mid_term_summary(*, bot_id: int, group_id: int | None, user_id: int, message_id: str) -> bool:
+    from pallas.product.llm.session_store import delete_mid_term_summary_message
+
+    return await delete_mid_term_summary_message(bot_id, group_id, user_id, message_id)
 
 
 async def recall_related_mid_term_summaries(

@@ -123,6 +123,7 @@ class SqlAlchemyLlmSessionMessageBackend:
                 content=row.content,
                 user_id=int(row.user_id),
                 created_at=int(row.created_at),
+                message_id=str(row.id),
             )
             for row in reversed(rows)
         ]
@@ -196,6 +197,7 @@ class SqlAlchemyLlmSessionMessageBackend:
                 content=row.content,
                 user_id=int(row.user_id),
                 created_at=int(row.created_at),
+                message_id=str(row.id),
             )
             for row in reversed(rows)
         ]
@@ -266,6 +268,26 @@ class SqlAlchemyLlmSessionMessageBackend:
                     )
                 )
         return out
+
+    async def delete_summary_message(self, bot_id: int, group_id: int, user_id: int, message_id: str) -> bool:
+        from pallas.product.llm.session_models import is_session_summary_turn
+
+        ids = _parse_sql_message_ids([message_id])
+        if ids is None:
+            return False
+        async with self._get_session() as session:
+            row = await session.get(LlmChatMessageRow, ids[0])
+            if (
+                row is None
+                or int(row.bot_id) != int(bot_id)
+                or int(row.group_id) != int(group_id)
+                or int(row.user_id) != int(user_id)
+                or not is_session_summary_turn(row)
+            ):
+                return False
+            await session.delete(row)
+            await session.commit()
+        return True
 
     async def clear_group(self, bot_id: int, group_id: int) -> int:
         async with self._get_session() as session:

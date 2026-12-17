@@ -1,8 +1,7 @@
-"""自动从单用户近期消息提炼稳定的个人偏好，写入 person_facts。
+"""自动从单用户近期消息提炼稳定的个人兴趣与偏好，写入 person_facts。
 
-与 auto_ip_knowledge 不同：这里按 (user, group) 归纳「个人稳定特点」
-（如爱发表情包、喜欢某话题、偏好寒暄方式），观察侧重宽容，只记录
-「明显、稳定、可复用」的偏好，避免把一时闲聊当特点。
+称呼、沟通要求归关系备注，说话风格与表情习惯分别由既有系统维护。
+这里只记录稳定的兴趣、作品、饮食、经历和雷点。
 """
 
 from __future__ import annotations
@@ -33,9 +32,10 @@ _MAX_FACT_LEN = 64
 _SYSTEM_PROMPT = """你是群聊人格观察助手。根据「某个群友」最近的发言，归纳 ta 明显、稳定、可复用的个人特点或偏好。
 
 只记录满足全部条件的：
-- 明显且多次体现的习惯/兴趣/偏好。排除表情使用统计、群黑话、签到数字、自报称呼和对机器人的沟通要求。
-- 是稳定的个人特点，不是一次性事件、临时情绪或某句玩笑。
-- 观察要宽容：不确定的、推测的不要记，宁缺毋滥。
+- 兴趣爱好、喜欢的作品/角色/食物、稳定生活经历、长期计划或雷点。
+- 明显且多次体现，不是一次性事件、临时情绪或某句玩笑；不确定的、推测的不要记。
+- 不要记录称呼、昵称、自称、说话风格、语气、口癖、句式、粗口、表情符号或发图习惯；
+  不要把对机器人的互动要求、群黑话、表情使用统计和签到数字当作个人偏好。
 
 每条输出一句流畅的中文陈述（≤50字），不用敬称，不要出现「tag/标签」等字样。
 明确的雷点统一写成「雷点：…」；值得之后自然追问的事项写成「待跟进：…（YYYY-MM-DD 提起）」。
@@ -44,6 +44,31 @@ _SYSTEM_PROMPT = """你是群聊人格观察助手。根据「某个群友」最
 evidence 只列直接支持这条观察的发言编号。
 
 没有任何值得记的个人特点时，只输出空数组 {"facts": []}。不要解释，不要 Markdown，只输出 JSON。"""
+
+
+_STYLE_RE = re.compile(
+    r"称呼|自称|昵称|外号|被称|被称为|被叫作|叫作|名字|语气|口吻|句式|粗口|脏话|口癖|口头禅|"
+    r"拟声|颜文字|叠词|省略号|感叹号|标点|反问|短句|长句|用词|措辞|说话|发言|回复方式|"
+    r"表达方式|表达情绪|打字|表情符号|emoji|艾特|@"
+)
+_MEDIA_HABIT_RE = re.compile(r"表情包|配图|发图|图片|截图|贴图|自拍")
+_BOT_INTERACTION_RE = re.compile(
+    r"(?:牛牛|机器人|bot).{0,4}(?:交互|互动|语气|说话|回复)|(?:逗|调戏|欺负|撩).{0,4}(?:牛牛|机器人|bot)"
+)
+_PERSON_FACT_NOISE_RE = re.compile(r"https?://|\[CQ:|\n|可能|似乎|大概")
+
+
+def person_fact_is_admissible(content: str) -> bool:
+    text = (content or "").strip()
+    if len(text) < 2 or len(text) > _MAX_FACT_LEN or _PERSON_FACT_NOISE_RE.search(text):
+        return False
+    if text.startswith(("雷点：", "禁忌：", "待跟进：")):
+        return True
+    if text.startswith("群友"):
+        return False
+    if _STYLE_RE.search(text) or _MEDIA_HABIT_RE.search(text) or _BOT_INTERACTION_RE.search(text):
+        return False
+    return not re.search(r"累计.{0,8}\d+|签到\d+|重复.{0,4}(?:词|句|发)", text)
 
 
 def _user_turns(turns: list[Any]) -> str:
@@ -174,7 +199,7 @@ async def maybe_auto_save_person_facts(
             and not has_transient_signal(item)
             and not memory_guidance_block_reason(item)
             and not relationship_fact_slot(item)
-            and not re.search(r"表情包|累计.{0,8}\d+|签到\d+", item)
+            and person_fact_is_admissible(item)
         ][:5]
         if not facts:
             return 0

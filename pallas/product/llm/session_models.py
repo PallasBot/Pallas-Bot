@@ -26,6 +26,7 @@ class LlmChatTurn(BaseModel):
     content: str
     user_id: int
     created_at: int
+    message_id: str = ""
 
 
 class LlmSessionSnapshotTurn(LlmChatTurn):

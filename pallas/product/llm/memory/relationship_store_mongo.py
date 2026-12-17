@@ -109,7 +109,10 @@ async def upsert_relationship_profile_mongo(
                 )
             else:
                 existing.content = incoming
-        existing.source = prefer_relationship_source(str(existing.source or ""), safe_source)
+        existing.source = prefer_relationship_source(
+            str(existing.source or ""),
+            safe_source if has_fact else "",
+        )
         existing.warmth_delta = clamp_user_relationship_delta(
             float(getattr(existing, "warmth_delta", 0.0) or 0.0) + float(warmth_delta_add),
             limit=limit,
@@ -296,6 +299,7 @@ async def set_relationship_note_content_mongo(
     if row is None:
         return False
     row.content = incoming
+    row.source = "manual"
     row.updated_at = now
     await row.save()
     return True

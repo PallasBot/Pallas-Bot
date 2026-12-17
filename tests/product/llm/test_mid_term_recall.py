@@ -26,6 +26,21 @@ async def test_list_mid_term_summaries_requires_internal_full_prefix(monkeypatch
 
 
 @pytest.mark.asyncio
+async def test_delete_mid_term_summary_uses_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    from pallas.product.llm.memory.mid_term import delete_mid_term_summary
+
+    calls = []
+
+    async def fake_delete(*args):
+        calls.append(args)
+        return True
+
+    monkeypatch.setattr("pallas.product.llm.session_store.delete_mid_term_summary_message", fake_delete)
+    assert await delete_mid_term_summary(bot_id=1, group_id=2, user_id=3, message_id="9")
+    assert calls == [(1, 2, 3, "9")]
+
+
+@pytest.mark.asyncio
 async def test_recall_returns_related_summary(monkeypatch: pytest.MonkeyPatch) -> None:
     async def fake_list(*_a, **_k):
         return [

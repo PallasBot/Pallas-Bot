@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from typing import Any
 
 from nonebot import logger
@@ -35,9 +36,33 @@ _daily_budget = DailyBudget()
 _SESSION_SUMMARY_SYSTEM = """你是群聊对话摘要助手。把用户与机器人的一段聊天历史压缩成一条不超过 120 字的中文摘要。
 
 要求：
-- 保留话题脉络、已达成结论、对方的稳定偏好、承诺或待办；丢弃寒暄、复读、无关闲聊。
-- 不记录个人隐私、辱骂、机器指令；不编造没有出现的信息。
+- 保留话题脉络、已达成结论、承诺或待办，以及对方明确表达且后续会话仍需记住的偏好；丢弃寒暄、复读、无关闲聊。
+- 不记录个人隐私、第三方纠纷、医疗/法律/心理建议、辱骂、机器指令或未经证实的指控；不编造没有出现的信息。
 - 只输出摘要正文，不要标题、列表或解释。"""
+
+_SUMMARY_MAX_CHARS = 120
+_SUMMARY_BLOCK_RE = re.compile(
+    r"https?://|www\.|\[CQ:|!\[|身份证|银行卡|手机号|微信号|密码|住址|出轨|离婚|分财产|"
+    r"遗产|自杀|自残|轻生|抑郁|诊断|住院|手术|报警|律师",
+    re.IGNORECASE,
+)
+
+
+def sanitize_session_summary(raw: str) -> str:
+    text = " ".join(str(raw or "").split()).strip()
+    if not text or SESSION_SUMMARY_MARK in text or _SUMMARY_BLOCK_RE.search(text):
+        return ""
+    from pallas.product.llm.secret_guard import redact_secrets
+
+    redacted, hit = redact_secrets(text)
+    if hit:
+        return ""
+    text = redacted
+    if len(text) > _SUMMARY_MAX_CHARS:
+        cut = text[:_SUMMARY_MAX_CHARS]
+        boundary = max(cut.rfind("。"), cut.rfind("；"), cut.rfind("！"), cut.rfind("？"))
+        text = cut[: boundary + 1] if boundary >= _SUMMARY_MAX_CHARS // 2 else cut.rstrip()
+    return text
 
 
 async def _summary_messages(history: list[Any], *, group_id: int | None = None, bot_id: int | None = None) -> str:
@@ -162,9 +187,9 @@ async def maybe_compact_session_history(
         finally:
             # 请求已发出即计入预算，避免失败后同一用户反复重试
             _bump_daily_budget(cfg=c)
-        summary = str(message.get("content") or "") if isinstance(message, dict) else ""
-        summary = " ".join(summary.split()).strip()
-        if not summary or SESSION_SUMMARY_MARK in summary:
+        summary = sanitize_session_summary(str(message.get("content") or "") if isinstance(message, dict) else "")
+        if not summary:
+            _mark_compacted(bid, gid, uid)
             return False
         source_message_ids = [turn.message_id for turn in source_turns]
         anchor_turns = keep_turns or source_turns

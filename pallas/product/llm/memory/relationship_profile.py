@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from pallas.product.llm.memory.relationship import split_relationship_facts
+from pallas.product.llm.memory.relationship import relationship_fact_key, split_relationship_facts
 from pallas.product.persona.prompt_guard import sanitize_prompt_literal
 
 _CALL_AS_RE = re.compile(r"^希望被叫作(?P<name>.+)$")
@@ -39,7 +39,7 @@ def relationship_fact_slot(fact: str) -> str | None:
 def apply_relationship_fact_slots(parts: list[str], incoming: list[str]) -> list[str]:
     """合并事实列表：单槽覆盖、同避称覆盖、其余按原文去重追加。"""
     kept = list(parts)
-    seen = {item.casefold() for item in kept}
+    seen = {relationship_fact_key(item) for item in kept}
     for item in incoming:
         text = (item or "").strip()
         if not text:
@@ -47,8 +47,8 @@ def apply_relationship_fact_slots(parts: list[str], incoming: list[str]) -> list
         slot = relationship_fact_slot(text)
         if slot in _SINGLETON_SLOTS or (slot is not None and slot.startswith("avoid_call:")):
             kept = [prev for prev in kept if relationship_fact_slot(prev) != slot]
-            seen = {prev.casefold() for prev in kept}
-        key = text.casefold()
+            seen = {relationship_fact_key(prev) for prev in kept}
+        key = relationship_fact_key(text)
         if key in seen:
             continue
         seen.add(key)

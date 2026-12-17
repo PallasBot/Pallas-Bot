@@ -469,6 +469,17 @@ async def build_llm_chat_messages(
     return messages
 
 
+async def delete_mid_term_summary_message(bot_id: int, group_id: int | None, user_id: int, message_id: str) -> bool:
+    if not is_llm_session_store_available():
+        return False
+    return await resolve_session_backend().delete_summary_message(
+        int(bot_id),
+        normalize_group_scope(group_id),
+        int(user_id),
+        str(message_id),
+    )
+
+
 async def clear_llm_messages(bot_id: int, group_id: int | None) -> int:
     if not is_llm_session_store_available():
         return 0

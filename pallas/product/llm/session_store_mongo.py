@@ -110,6 +110,7 @@ class MongoLlmSessionMessageBackend:
                 content=row.content,
                 user_id=int(row.user_id),
                 created_at=int(row.created_at),
+                message_id=str(row.id),
             )
             for row in reversed(rows)
         ]
@@ -182,6 +183,7 @@ class MongoLlmSessionMessageBackend:
                 content=row.content,
                 user_id=int(row.user_id),
                 created_at=int(row.created_at),
+                message_id=str(row.id),
             )
             for row in reversed(rows)
         ]
@@ -261,6 +263,23 @@ class MongoLlmSessionMessageBackend:
                 )
             )
         return out
+
+    async def delete_summary_message(self, bot_id: int, group_id: int, user_id: int, message_id: str) -> bool:
+        from pallas.product.llm.session_models import is_session_summary_turn
+
+        ids = _parse_mongo_message_ids([message_id])
+        if ids is None:
+            return False
+        doc = await LlmChatMessage.find_one({
+            "_id": ids[0],
+            "bot_id": int(bot_id),
+            "group_id": int(group_id),
+            "user_id": int(user_id),
+        })
+        if doc is None or not is_session_summary_turn(doc):
+            return False
+        await doc.delete()
+        return True
 
     async def clear_group(self, bot_id: int, group_id: int) -> int:
         query = {"bot_id": int(bot_id), "group_id": int(group_id)}

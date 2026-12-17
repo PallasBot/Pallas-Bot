@@ -71,7 +71,7 @@ from pallas.product.llm.memory.graph.store import (
     upsert_edge,
     upsert_entity,
 )
-from pallas.product.llm.memory.mid_term import list_mid_term_summaries
+from pallas.product.llm.memory.mid_term import delete_mid_term_summary, list_mid_term_summaries
 from pallas.product.llm.memory.ops import (
     apply_memory_lifecycle,
     build_memory_stats,
@@ -240,6 +240,7 @@ __all__ = [
     "list_memory_entries",
     "list_memory_entity_summaries_async",
     "list_memory_preferences",
+    "delete_mid_term_summary",
     "list_mid_term_summaries",
     "list_recent_conversation_traces",
     "list_relationship_notes",

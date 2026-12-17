@@ -131,7 +131,7 @@ async def test_cleanup_keeps_all_admissible_parts_beyond_merge_cap(cleanup_env) 
     """清理只删违规分段：合格段超过 merge 上限时也不得被截断。"""
     from pallas.product.llm.memory.relationship_store import cleanup_observed_relationship_facts
 
-    good = [f"事实编号{chr(97 + i)}" for i in range(8)]
+    good = [f"该用户名叫测试{chr(97 + i)}" for i in range(8)]
     await _seed_note(1, "；".join(good) + "；可能依赖牛牛回复", "observe")
     stats = await cleanup_observed_relationship_facts(bot_id=1, group_id=100, dry_run=False, cfg=cleanup_env)
     assert stats["removed_parts"] == 1

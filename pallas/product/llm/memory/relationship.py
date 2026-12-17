@@ -15,6 +15,14 @@ import time
 from pallas.product.persona.prompt_guard import sanitize_prompt_block
 
 _MIN_VALUE_LEN = 4
+_MAX_TEACH_LEN = 120
+_MAX_AUTO_FACT_LEN = 80
+_NOISE_RE = re.compile(r"https?://|www\.|\[CQ:|\n|广告|优惠|领券|热销|按摩仪")
+_GENERIC_RELATION_RE = re.compile(r"^群友(?:称呼|称|用).*对方")
+_RELATION_TOPIC_RE = re.compile(
+    r"称呼|被叫|叫|称|昵称|外号|希望|不喜欢|雷点|禁忌|待跟进|群主|群管|管理员|老板|朋友|"
+    r"恋人|家人|粉丝|推|沟通|交流|语气|态度|催|客套|边界|尊重|身份"
+)
 _REJECT_SUBSTRINGS = ("今天烦", "好烦", "烦死", "不开心", "难受", "emo", "心情")
 _AUTO_FACT_REJECT_SUBSTRINGS = (
     "可能",
@@ -31,6 +39,8 @@ _AUTO_FACT_REJECT_SUBSTRINGS = (
     "边界感",
     "寻求陪伴",
     "随口",
+    "称呼对方",
+    "对方为牛牛",
 )
 
 _RELATION_PREFIXES = (
@@ -79,7 +89,7 @@ _STABLE_RELATION_HINTS = (
 
 # 「对 <名> …」「<名> 是我推/老板/群主…」一类稳定关系陈述
 _RELATION_PATTERNS = (
-    re.compile(r"^对(?P<who>[^，,。\s]{1,16})[，,：:]?\s*(?P<rest>.+)$"),
+    re.compile(r"^对(?P<who>[^，,。！!？?：:\s]{1,12})[，,：:]\s*(?P<rest>.+)$"),
     re.compile(r"^(?P<who>[^，,。\s]{1,16})是我(?P<rest>.+)$"),
 )
 
@@ -109,7 +119,13 @@ def relationship_note_has_value(text: str) -> bool:
 def relationship_auto_fact_is_admissible(text: str) -> bool:
     """判断自动事实是否为可长期复用的直接陈述。"""
     body = " ".join((text or "").split())
-    if not relationship_note_has_value(body):
+    if not relationship_note_has_value(body) or len(body) > _MAX_AUTO_FACT_LEN:
+        return False
+    if _NOISE_RE.search(body) or _GENERIC_RELATION_RE.search(body):
+        return False
+    if "?" in body or "？" in body or not _RELATION_TOPIC_RE.search(body):
+        return False
+    if len(re.findall(r"[。！？!?]", body)) > 2:
         return False
     return not any(token in body for token in _AUTO_FACT_REJECT_SUBSTRINGS)
 
@@ -121,9 +137,7 @@ def relationship_teach_likely(plain_text: str) -> bool:
         return False
     if any(body.startswith(prefix) for prefix in _RELATION_PREFIXES):
         return True
-    if body.startswith("对") and len(body) >= 6:
-        return True
-    return "是我" in body and len(body) >= 6
+    return len(body) >= 6 and _matches_relation_pattern(body)
 
 
 def _has_stable_relation_hint(text: str) -> bool:
@@ -172,7 +186,9 @@ def resolve_relationship_teach_target_id(
 def parse_relationship_teach(plain_text: str) -> str | None:
     """从「记住关系：…」「对 X 来说…」话术解析稳定关系陈述，返回归一化正文。"""
     body = (plain_text or "").strip()
-    if not body or not relationship_teach_likely(body):
+    if not body or not relationship_teach_likely(body) or len(body) > _MAX_TEACH_LEN:
+        return None
+    if _NOISE_RE.search(body):
         return None
     for prefix in _RELATION_PREFIXES:
         if body.startswith(prefix):
@@ -192,7 +208,22 @@ def normalize_relationship_note(text: str, *, max_len: int) -> str:
 
 _FACT_SPLIT_RE = re.compile(r"[；;、\n]+")
 _USER_REL_DELTA_MAX = 0.15
-_SOURCE_RANK = {"teach": 3, "observe": 2, "auto": 1}
+
+
+def relationship_fact_key(item: str) -> str:
+    """把同一称呼的常见句式归并到同一去重键。"""
+    text = re.sub(r"[\s。‘’“”'\"「」『』]", "", (item or "").casefold()).replace("使用", "用")
+    if "称呼" in text or re.search(r"称.*为", text):
+        quoted = re.findall(r"[「『“\"']([^」』”\"']{1,16})[」』”\"']", item or "")
+        if quoted:
+            return f"称呼:{quoted[-1].strip().casefold()}"
+        matched = re.search(r"(?:为|作)([^，,。；;\s]{1,16})$", text)
+        if matched:
+            return f"称呼:{matched.group(1)}"
+        matched = re.search(r"用(.{1,16})称呼", text)
+        if matched:
+            return f"称呼:{matched.group(1)}"
+    return text
 
 
 def split_relationship_facts(text: str) -> list[str]:
@@ -202,7 +233,7 @@ def split_relationship_facts(text: str) -> list[str]:
         item = raw.strip(" ，,。.")
         if not item:
             continue
-        key = item.casefold()
+        key = relationship_fact_key(item)
         if key in seen:
             continue
         seen.add(key)
@@ -263,8 +294,5 @@ def decay_affinity_toward_neutral(
 
 
 def prefer_relationship_source(existing: str | None, incoming: str) -> str:
-    left = str(existing or "").strip() or "auto"
-    right = str(incoming or "").strip() or "auto"
-    if _SOURCE_RANK.get(right, 0) >= _SOURCE_RANK.get(left, 0):
-        return right[:16]
-    return left[:16]
+    right = str(incoming or "").strip()
+    return right[:16] if right else (str(existing or "").strip() or "auto")[:16]

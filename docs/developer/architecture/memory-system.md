@@ -56,12 +56,19 @@ flowchart TD
 | IP 知识 | 最近最多 16 条环境消息，清洗后至少 3 条用户发言、2 名参与者；人工确认后入库 | 记忆沉淀 → 记忆条目 → IP 知识 | `memory/auto_ip_knowledge.py` |
 | 人物偏好 | 从同一用户最近最多 8 条消息提炼，限定当前 Bot 和群 | `data/pb_webui/pallas_llm/person_facts.json` → 人物档案 → 对话观察 | `memory/auto_person_facts.py`、`memory/person_facts.py` |
 | 表情习惯 | 表情使用次数达到配置门槛后，按来源更新人物资料 | 同一人物资料文件 → 人物档案 → 表情习惯 | `sticker_habit.py` |
-| 称呼、禁称、沟通要求 | 关系观察或明确教导；按人物维护，注入时处理同类称呼冲突 | `llm_relationship_note` → 人物档案 → 关系备注 | `memory/relationship_auto.py`、`memory/relationship_profile.py` |
+| 称呼、禁称、沟通要求 | 关系观察或明确教导；按人物维护，注入时处理同类称呼冲突 | `llm_relationship_note` → 人物档案 → 关系备注；`source` 记录最近一次正文写入方 | `memory/relationship_auto.py`、`memory/relationship_profile.py` |
 | 黑话 | 群洞察提取群内特定说法，核对原消息编号；词条有独立的生效、待审和拒绝状态 | `data/pallas_config/jargon.json` → 群黑话词条 | `group_insight_processor.py`、`pallas/product/jargon.py` |
 | 教导 | 明确要求记住或在控制台写入 | `llm_memory_entry` → 记忆条目 → 教导 | `memory/teach.py`、`memory/store.py` |
 | 图谱 | 从已有记忆提取实体与关系，自动抽取默认关闭，也能手动抽取 | `llm_memory_entity`、`llm_memory_edge` → 知识图谱 | `memory/graph/` |
 
 **旧话题和群聊摘要有不同的来源。** 用户问「我上次聊到哪了」时可检索该用户会话中的压缩摘要；问「大家上次约了几点」时，优先查群记忆中的共同事件。压缩一次会话不会自动新增一条群聊事件。
+
+### 人物、关系与表达风格的边界
+
+- 人物资料只放兴趣、喜欢的作品/角色/食物、稳定生活经历、长期计划和明确雷点。称呼、语气、句式、口癖、粗口、表情符号和发图习惯在自动写入前过滤。
+- 关系备注只放称呼/禁称、沟通约定、明确关系和禁忌。不再自动保留「对…」开头的整段闲聊；称呼类分句按语义键去重，重复句式不再占满分句额度。好感度和愤怒值可以单独存在，不要求凑出一条备注。
+- 群内说话风格、复读和黑话分别由表达学习与黑话库维护；表情包使用习惯由独立统计维护。偏好规则页改名为「对话约束与回顾」：左侧规则只约束回复，不当作人物偏好；右侧是单用户会话回顾。
+- 会话回顾自动清理空白、截断到 120 字，并跳过网址、联系方式、密码、第三方纠纷及医疗/法律/心理建议等不应压缩保存的内容。控制台可查看时间并删除单条回顾，删除后下一次长会话重新生成。
 
 ## 证据、去重与纠错
 

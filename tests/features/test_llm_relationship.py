@@ -45,8 +45,15 @@ def test_parse_relationship_teach_rejects_conversational_dui() -> None:
 
 def test_relationship_teach_likely_skips_casual_chat() -> None:
     assert relationship_teach_likely("你好") is False
-    assert relationship_teach_likely("对你开枪怎么了") is True
+    assert relationship_teach_likely("对你开枪怎么了") is False
+    assert relationship_teach_likely("对咯！想象一下，这是广告") is False
     assert relationship_teach_likely("记住关系：阿米娅是领袖") is True
+
+
+def test_parse_relationship_teach_rejects_raw_chat_starting_with_dui() -> None:
+    assert parse_relationship_teach("对咯！想象一下，情人节晚上是广告" + "啊" * 80) is None
+    assert parse_relationship_teach("对某个群友来说是老板") is None
+    assert parse_relationship_teach("记住关系：" + "很长" * 80) is None
 
 
 def test_resolve_relationship_teach_target_id_ignores_at_bot() -> None:
@@ -78,7 +85,9 @@ def test_relationship_auto_fact_admissible_direct_statements() -> None:
     assert relationship_auto_fact_is_admissible("该用户名叫小明") is True
     assert relationship_auto_fact_is_admissible("是本群群主") is True
     assert relationship_auto_fact_is_admissible("希望被叫作队长") is True
-    assert relationship_auto_fact_is_admissible("该用户喜欢发猫图") is True
+    assert relationship_auto_fact_is_admissible("该用户偏好直接沟通") is True
+    assert relationship_auto_fact_is_admissible("该用户喜欢发猫图") is False
+    assert relationship_auto_fact_is_admissible("偏好红烧牛肉") is False
 
 
 def test_relationship_auto_fact_rejects_inference_and_traits() -> None:
@@ -135,6 +144,16 @@ def test_merge_relationship_facts_replaces_call_as_slot() -> None:
     assert "是本群群主" in merged
 
 
+def test_merge_relationship_facts_collapses_nickname_variants() -> None:
+    merged = merge_relationship_facts(
+        "群友称呼对方为牛牛；群友称对方为「牛牛」；群友用「牛牛」称呼对方",
+        "群友称呼对方为“牛牛”；是本群群主",
+        max_len=200,
+    )
+    assert merged.count("牛牛") == 1
+    assert "是本群群主" in merged
+
+
 def test_parse_relationship_fact_view_and_guidance() -> None:
     from pallas.product.llm.memory.relationship_profile import (
         build_relationship_guidance_lines,
@@ -158,10 +177,10 @@ def test_clamp_user_relationship_delta() -> None:
     assert clamp_user_relationship_delta(0.05) == 0.05
 
 
-def test_prefer_relationship_source_keeps_teach() -> None:
-    assert prefer_relationship_source("teach", "auto") == "teach"
-    assert prefer_relationship_source("auto", "observe") == "observe"
-    assert prefer_relationship_source("observe", "teach") == "teach"
+def test_prefer_relationship_source_uses_latest_writer() -> None:
+    assert prefer_relationship_source("teach", "observe") == "observe"
+    assert prefer_relationship_source("auto", "teach") == "teach"
+    assert prefer_relationship_source("teach", "") == "teach"
 
 
 def test_parse_relationship_observe_self_role() -> None:
