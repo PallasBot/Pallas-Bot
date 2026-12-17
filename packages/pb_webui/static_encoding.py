@@ -21,8 +21,19 @@ if TYPE_CHECKING:
     from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 _COMPRESSIBLE = frozenset({
-    ".js", ".mjs", ".cjs", ".css", ".html", ".htm", ".json", ".svg",
-    ".txt", ".xml", ".wasm", ".map", ".webmanifest",
+    ".js",
+    ".mjs",
+    ".cjs",
+    ".css",
+    ".html",
+    ".htm",
+    ".json",
+    ".svg",
+    ".txt",
+    ".xml",
+    ".wasm",
+    ".map",
+    ".webmanifest",
 })
 _ENCODINGS = (("br", ".br"), ("gzip", ".gz"))
 _Q_VALUE = re.compile(r"(?:0(?:\.\d{0,3})?|1(?:\.0{0,3})?)\Z")
