@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import math
 import os
@@ -220,6 +221,7 @@ def _normalize_record(raw: dict[str, Any]) -> dict[str, Any] | None:
         "updated_at": float(raw.get("updated_at") or submitted_at),
         "failure_class": str(raw["failure_class"]) if raw.get("failure_class") else None,
         "error": str(raw["error"])[:500] if raw.get("error") else None,
+        "hard_timeout": raw.get("hard_timeout") is True,
         "details": details if isinstance(details, dict) else {},
         "stages": stages,
     }
@@ -231,7 +233,7 @@ def _append_stage(
     at: float,
     detail: str | None = None,
     status: str | None = None,
-) -> None:
+) -> bool:
     stages = record.setdefault("stages", [])
     if not isinstance(stages, list):
         stages = []
@@ -243,7 +245,7 @@ def _append_stage(
         and stages[-1].get("detail") == detail
         and stages[-1].get("status") == status
     ):
-        return
+        return False
     if (
         event == "stage"
         and sum(row.get("event") == "stage" for row in stages if isinstance(row, dict)) >= _MAX_PROGRESS_STAGES
@@ -253,6 +255,7 @@ def _append_stage(
     if status is not None:
         entry["status"] = status
     stages.append(entry)
+    return True
 
 
 def _new_record(task_id: str, task_status: dict[str, Any], now: float) -> dict[str, Any] | None:
@@ -279,6 +282,7 @@ def _new_record(task_id: str, task_status: dict[str, Any], now: float) -> dict[s
         "updated_at": now,
         "failure_class": None,
         "error": None,
+        "hard_timeout": False,
         "details": _safe_details(task_status),
         "stages": [{"event": "submitted", "at": submitted_at, "detail": None}],
     }
@@ -333,9 +337,11 @@ def _mutate(mutator, *, now: float | None = None) -> Any:
     with _locked_store() as path:
         records = [_normalize_record(item) for item in _load_records(path)]
         normalized = [item for item in records if item is not None]
+        before = copy.deepcopy(normalized)
         result = mutator(normalized, current)
         normalized = _prune(normalized, current)
-        _save_records(path, normalized)
+        if normalized != before:
+            _save_records(path, normalized)
         return result
 
 
@@ -409,10 +415,14 @@ def _record_timed_out(task_ids: list[str], now: float) -> None:
         for record in records:
             if (
                 record.get("request_id") not in wanted
-                or record.get("state") not in _ACTIVE_STATES
+                or record.get("state") not in _ACTIVE_STATES | {"timeout"}
                 or record.get("callback_received_at") is not None
             ):
                 continue
+            if record.get("state") == "timeout":
+                record["hard_timeout"] = True
+                continue
+            record["hard_timeout"] = True
             record["state"] = "timeout"
             record["finished_at"] = current
             record["updated_at"] = current
@@ -436,7 +446,7 @@ def _record_callback_received(task_id: str, task_status: dict[str, Any] | None, 
 
     def mutate(records: list[dict[str, Any]], current: float) -> None:
         record = _ensure_record(records, task_id, task_status, current)
-        if record is None:
+        if record is None or record.get("hard_timeout"):
             return
         record["callback_received_at"] = record.get("callback_received_at") or current
         record["updated_at"] = current
@@ -495,7 +505,7 @@ def _record_outcome(
         record = _ensure_record(records, task_id, task_status, current)
         if record is None:
             return
-        if record.get("state") == "cancelled":
+        if record.get("state") == "cancelled" or record.get("hard_timeout"):
             return
         if record.get("state") in {"succeeded", "failed"}:
             return
@@ -555,8 +565,8 @@ def _record_progress(
         # Only the authoritative callback may reconcile a timeout; progress cannot resurrect a task.
         if record_state in _TERMINAL_STATES or record.get("callback_received_at") is not None:
             return False
-        record["updated_at"] = current
-        _append_stage(record, "stage", current, detail=clean_stage, status=clean_status)
+        if _append_stage(record, "stage", current, detail=clean_stage, status=clean_status):
+            record["updated_at"] = current
         return True
 
     return bool(_mutate(mutate, now=now))
@@ -584,6 +594,7 @@ def _public_record(record: dict[str, Any]) -> dict[str, Any]:
     task_runtime_ms = elapsed(started_at, callback_at)
     duration_ms = elapsed(submitted_at, finished_at)
     public = dict(record)
+    public.pop("hard_timeout", None)
     public["queue_wait_ms"] = queue_wait_ms
     public["task_runtime_ms"] = task_runtime_ms
     public["duration_ms"] = duration_ms

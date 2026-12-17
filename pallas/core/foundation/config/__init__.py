@@ -602,7 +602,11 @@ class TaskManager:
                     expired_media_ids.append(task_id)
             cls._tasks = kept_tasks
             cls._terminal = {task_id: expiry for task_id, expiry in cls._terminal.items() if expiry >= current_time}
-        if expired_media_ids:
+        # The local registry expiry is authoritative only when Redis is not coordinating claims.
+        # Redis may still accept a callback; the observation can reconcile only on a successful claim.
+        from pallas.core.platform.coord.redis_settings import coord_redis_task_required
+
+        if expired_media_ids and not coord_redis_task_required():
             from pallas.core.platform.ai_callback.media_task_ledger import record_media_task_timed_out
 
             await asyncio.to_thread(record_media_task_timed_out, expired_media_ids)

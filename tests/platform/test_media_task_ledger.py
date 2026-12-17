@@ -325,3 +325,30 @@ def test_media_task_query_search_time_and_progress_boundaries(monkeypatch: pytes
     clock["now"] = 1_100.0
     assert ledger.get_media_task("sing-b")["state"] == "timeout"
     assert not ledger.record_media_task_progress("sing-b", stage="mix", status="started")
+
+
+def test_ignored_progress_does_not_write_and_hard_timeout_cannot_recover(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = {"now": 1_000.0}
+    monkeypatch.setattr(ledger.time, "time", lambda: clock["now"])
+    monkeypatch.setenv("PALLAS_MEDIA_TASK_TIMEOUT_SEC", "60")
+    ledger.record_media_task_submitted("hard", make_task("hard"))
+    writes = []
+    original_save = ledger._save_records
+
+    def capture(path, rows):
+        writes.append(len(rows))
+        original_save(path, rows)
+
+    monkeypatch.setattr(ledger, "_save_records", capture)
+    assert not ledger.record_media_task_progress("missing", stage="download", status="started")
+    assert ledger.record_media_task_progress("hard", stage="download", status="started")
+    clock["now"] = 1_001.0
+    assert ledger.record_media_task_progress("hard", stage="download", status="started")
+    assert len(writes) == 1
+    clock["now"] = 1_100.0
+    ledger.record_media_task_timed_out(["hard"])
+    assert not ledger.record_media_task_progress("hard", stage="svc", status="started")
+    ledger.record_media_task_callback_received("hard", make_task("hard"))
+    ledger.record_media_task_outcome("hard", succeeded=True, task_status=make_task("hard"))
+    assert ledger.get_media_task("hard")["state"] == "timeout"
+    assert len(writes) == 2
