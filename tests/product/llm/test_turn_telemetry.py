@@ -277,6 +277,7 @@ def test_writer_failure_is_contained(tmp_path, monkeypatch) -> None:
     writer = TurnTelemetryWriter(tmp_path, instance_id="test")
     monkeypatch.setattr(writer, "_event_path", lambda: tmp_path / "missing" / "events.jsonl")
     writer.emit({"schema_version": 1, "turn_id": "turn-1", "stage": "ingress"})
+    assert not (tmp_path / "missing").exists()
 
 
 @pytest.mark.parametrize("missing_nofollow", [False, True])

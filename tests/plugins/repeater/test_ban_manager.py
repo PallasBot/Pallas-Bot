@@ -304,3 +304,41 @@ async def test_select_blacklist():
         # Cleanup
         BanManager._blacklist_answer.clear()
         BanManager._blacklist_answer_reserve.clear()
+
+
+@pytest.mark.asyncio
+async def test_ban_searches_other_bot_reply_cache():
+    from packages.repeater.ban_manager import BanManager
+
+    group_id = 90002
+    primary_bot = 80002
+    other_bot = 80003
+    reply_dict = defaultdict(lambda: defaultdict(list))
+    reply_dict[group_id][other_bot] = [
+        {
+            "time": 100,
+            "pre_raw_message": "trigger",
+            "pre_keywords": "trigger_kw",
+            "reply": "bad line",
+            "reply_keywords": "bad_kw",
+        }
+    ]
+
+    BanManager._blacklist_answer.clear()
+    BanManager._blacklist_answer_reserve.clear()
+
+    try:
+        with patch(
+            "packages.repeater.ban_manager.context_repo.append_ban",
+            new_callable=AsyncMock,
+        ) as mock_append:
+            result = await BanManager.ban(group_id, primary_bot, "bad line", "test", reply_dict)
+
+        assert result is True
+        assert mock_append.call_count == 1
+        pre_kw, ban_obj = mock_append.call_args.args
+        assert pre_kw == "trigger_kw"
+        assert ban_obj.keywords == "bad_kw"
+    finally:
+        BanManager._blacklist_answer.clear()
+        BanManager._blacklist_answer_reserve.clear()

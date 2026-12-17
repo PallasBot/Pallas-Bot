@@ -45,15 +45,30 @@ def test_prune_tolerates_deleted_claim_file(claim_plugin_data: Path, monkeypatch
     kept.write_text("111", encoding="utf-8")
     vanished.write_text("222", encoding="utf-8")
 
-    real_stat = Path.stat
+    class _Entry:
+        def __init__(self, path: Path, *, missing: bool = False) -> None:
+            self.name = path.name
+            self.path = str(path)
+            self._missing = missing
 
-    def stat(self: Path, *args, **kwargs):
-        if self == vanished:
-            raise FileNotFoundError(2, "No such file or directory", str(self))
-        return real_stat(self, *args, **kwargs)
+        def is_file(self) -> bool:
+            return True
 
-    monkeypatch.setattr(Path, "stat", stat)
-    claim_mod._prune_old_claims("draw", max_files=500)
+        def stat(self):
+            if self._missing:
+                raise FileNotFoundError(2, "No such file or directory", self.path)
+            return Path(self.path).stat()
+
+    class _Scan:
+        def __enter__(self):
+            return iter((_Entry(kept), _Entry(vanished, missing=True)))
+
+        def __exit__(self, *_args) -> bool:
+            return False
+
+    monkeypatch.setattr(claim_mod.os, "scandir", lambda _root: _Scan())
+    assert claim_mod._prune_old_claims("draw", max_files=500) == 1
+    assert kept.exists()
 
 
 def test_maybe_prune_old_claims_throttled(claim_plugin_data: Path) -> None:

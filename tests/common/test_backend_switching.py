@@ -136,12 +136,18 @@ def test_unknown_backend_raises(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_init_db_dispatches_to_registered_backend(fake_backend):
+async def test_init_db_dispatches_to_registered_backend(fake_backend, monkeypatch):
     """init_db 应根据 backend 参数分发到对应后端的 init 函数。"""
-    from pallas.core.foundation.db import init_db
+    from pallas.core.foundation.db import INIT_DB_REGISTRY, init_db
 
-    # fake backend 的 init 直接返回 None 不抛异常
+    calls: list[str] = []
+
+    async def fake_init() -> None:
+        calls.append(str(fake_backend))
+
+    monkeypatch.setitem(INIT_DB_REGISTRY, fake_backend, fake_init)
     await init_db(backend=fake_backend)
+    assert calls == [fake_backend]
 
 
 @pytest.mark.asyncio

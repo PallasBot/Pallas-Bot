@@ -558,6 +558,7 @@ async def test_block_group_only_does_not_block_friend_request(beanie_fixture):
     bot = SimpleNamespace(self_id="11")
     with patch.object(UserConfig, "is_banned", new_callable=AsyncMock, return_value=False):
         await block_globally_banned_users(bot, ev)
+    assert await UserConfig(22).is_banned() is False
 
 
 @pytest.mark.asyncio

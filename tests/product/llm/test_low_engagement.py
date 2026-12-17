@@ -247,15 +247,6 @@ async def test_dispatch_low_engagement_neutral_turn_uses_gentle_pool(monkeypatch
         "难绷",
         "那没事了",
         "这也行",
-    ],
-)
-def test_can_bubble_on_necessity_skip_true_for_low_value_social(text: str) -> None:
-    assert can_bubble_low_engagement_on_necessity_skip(text=text, bot_id=123)
-
-
-@pytest.mark.parametrize(
-    "text",
-    [
         "6",  # 高频短反应，放行进冒泡
         "666",
         "？",
@@ -264,7 +255,7 @@ def test_can_bubble_on_necessity_skip_true_for_low_value_social(text: str) -> No
         "草",
     ],
 )
-def test_can_bubble_on_necessity_skip_true_for_high_frequency_short_reaction(text: str) -> None:
+def test_can_bubble_on_necessity_skip_true_for_social_reaction(text: str) -> None:
     assert can_bubble_low_engagement_on_necessity_skip(text=text, bot_id=123)
 
 
