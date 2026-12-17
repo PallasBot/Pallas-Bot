@@ -16,16 +16,16 @@ from pallas.core.platform.ai_callback.task_types import DEFAULT_FAIL_REPLY
 
 @pytest.fixture(autouse=True)
 def reset_callback_tasks(monkeypatch: pytest.MonkeyPatch) -> None:
-    from pallas.core.platform.ai_callback.media_task_hooks import clear_media_task_hooks_for_tests
+    from pallas.core.platform.ai_callback import media_task_hooks
 
-    clear_media_task_hooks_for_tests()
+    monkeypatch.setattr(media_task_hooks, "_hooks", dict(media_task_hooks._hooks))
+    media_task_hooks.clear_media_task_hooks_for_tests()
     monkeypatch.setattr("pallas.core.platform.coord.redis_settings.coord_redis_task_required", lambda: False)
     monkeypatch.setattr("pallas.core.platform.coord.redis_settings.coord_redis_enabled", lambda: False)
     monkeypatch.setattr(TaskManager, "_tasks", {})
     monkeypatch.setattr(TaskManager, "_terminal", {})
     monkeypatch.setattr(TaskManager, "_lock", asyncio.Lock())
-    yield
-    clear_media_task_hooks_for_tests()
+    return
 
 
 async def add_task(task_id: str, task_type: str) -> None:
