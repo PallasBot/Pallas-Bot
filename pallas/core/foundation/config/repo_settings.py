@@ -405,6 +405,25 @@ def merged_repo_dotenv_upper() -> dict[str, str]:
     return merged_repo_settings_upper()
 
 
+def repo_env_setting_sources_upper() -> dict[str, str]:
+    """Return the effective source of each disk/environment setting key."""
+    sources: dict[str, str] = {}
+    for name, loader in (
+        ("pallas_toml", _load_pallas_toml_upper),
+        ("legacy_env", _load_legacy_dotenv_upper),
+        ("webui", _load_webui_json_upper),
+    ):
+        try:
+            values = loader()
+        except (OSError, ValueError):
+            continue
+        for key in values:
+            sources[str(key).upper()] = name
+    for key in os.environ:
+        sources.setdefault(str(key).upper(), "process_env")
+    return sources
+
+
 def repo_env_raw_value(key_upper: str) -> str | None:
     key = (key_upper or "").strip().upper()
     if not key:

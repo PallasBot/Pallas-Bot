@@ -374,6 +374,9 @@ class LlmWebuiConfig(BaseModel):
             "默认 12000。模型上下文小就调低；上下文很大可略增。0=不限制（易超模型上限报错）",
             "建议按所用模型窗口留余量；过大浪费费用，过小会丢记忆",
         ),
+        json_schema_extra={
+            "ui_impact": "只影响单次请求附带的上下文字符数，不改变模型上下文容量或每日 Token 上限；保存后立即生效。"
+        },
     )
     llm_agent_followup_daily_limit: int = Field(
         default=3,
@@ -384,6 +387,9 @@ class LlmWebuiConfig(BaseModel):
             "默认 3 次，填 0 关闭主动跟进",
             "不影响复读主动发言和普通接话。进程重启后重新计数",
         ),
+        json_schema_extra={
+            "ui_impact": "只影响 Agent 主动跟进，不影响复读主动发言和普通接话；保存后立即生效，重启后当日计数清零。"
+        },
     )
     llm_chat_daily_calls_limit: int = Field(
         default=0,
@@ -394,6 +400,7 @@ class LlmWebuiConfig(BaseModel):
             "默认 0=不限制。达到上限后当天不再发起新的智能对话，次日自动恢复",
             "用于控制每日 LLM 调用成本；0 表示不限制",
         ),
+        json_schema_extra={"ui_impact": "影响新的智能对话请求，不中断已开始的对话；达到上限后当天关闭新对话。"},
     )
     llm_chat_daily_tokens_limit: int = Field(
         default=0,
@@ -404,6 +411,9 @@ class LlmWebuiConfig(BaseModel):
             "默认 0=不限制。达到上限后当天不再发起新的智能对话，次日自动恢复",
             "按已计入的输入与输出 Token 合计；0 表示不限制",
         ),
+        json_schema_extra={
+            "ui_impact": "按当日已计入的输入和输出 Token 合计限制新的智能对话；达到上限后当天关闭新对话。"
+        },
     )
     llm_tools_enabled: bool = Field(
         default=True,
@@ -868,6 +878,7 @@ class LlmWebuiConfig(BaseModel):
         ge=0,
         le=2000,
         description=field_help("标签回填每日预算（张）", "每天最多为多少张图调用视觉模型打标签；0 表示关闭。"),
+        json_schema_extra={"ui_impact": "只影响后台历史表情补标，不影响新收到表情的实时标注；填 0 关闭回填。"},
     )
     llm_sticker_label_realtime_daily_limit: int = Field(
         default=300,
@@ -878,6 +889,7 @@ class LlmWebuiConfig(BaseModel):
             "默认 300。新收到的表情立即识别语义、存入缓存；0=关闭实时标注",
             "超限后当天不再实时标注，只保留回填路径",
         ),
+        json_schema_extra={"ui_impact": "影响新收到表情的实时语义标注，超限后当天回退到回填路径；填 0 关闭实时标注。"},
     )
     llm_sticker_label_timeout_sec: float = Field(
         default=60.0,
@@ -897,6 +909,7 @@ class LlmWebuiConfig(BaseModel):
             "默认 600。群洞察处理器从 message 表重建成对样本后调用 LLM 标注语料的每日调用次数上限；0 表示不限制",
             "到达上限后当天不再消费新的语义标注任务，游标保留，次日恢复",
         ),
+        json_schema_extra={"ui_impact": "只影响群洞察的语义风格标注任务；达到上限后暂停消费新任务，游标保留到次日。"},
     )
     llm_sticker_habit_enabled: bool = Field(
         default=True,
@@ -1290,6 +1303,7 @@ class LlmWebuiConfig(BaseModel):
             "默认 1000。防止规则判不出时无上限调用大模型产生费用；0=不限制",
             "与冷却间隔共同约束；超出后当天不再用大模型判定",
         ),
+        json_schema_extra={"ui_impact": "只影响规则无法判断时的大模型好感判定；不改变已有关系数值。"},
     )
     llm_relationship_affinity_daily_decay_step: float = Field(
         default=0.005,

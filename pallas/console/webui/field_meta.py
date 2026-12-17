@@ -86,7 +86,15 @@ def _jsonable_value(v: Any) -> Any:
     return v
 
 
-def field_meta_for_model_field(*, key: str, field: Any, env_key: str, cur: Any, default_value: Any) -> dict[str, Any]:
+def field_meta_for_model_field(
+    *,
+    key: str,
+    field: Any,
+    env_key: str,
+    cur: Any,
+    default_value: Any,
+    value_source: str | None = None,
+) -> dict[str, Any]:
     from pydantic_core import PydanticUndefined
 
     from pallas.console.webui.field_help import normalize_field_description
@@ -107,6 +115,11 @@ def field_meta_for_model_field(*, key: str, field: Any, env_key: str, cur: Any, 
         "default": _jsonable_value(default),
         "current": _jsonable_value(cur),
     }
+    if value_source:
+        row["value_source"] = value_source
+    impact = extra.get("ui_impact")
+    if isinstance(impact, str) and impact.strip():
+        row["impact"] = impact.strip()
     extra_label = extra.get("label")
     if isinstance(extra_label, str) and extra_label.strip():
         row["label"] = extra_label.strip()

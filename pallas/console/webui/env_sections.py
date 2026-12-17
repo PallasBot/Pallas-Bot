@@ -11,7 +11,11 @@ from nonebot.log import logger
 from pydantic import BaseModel, ValidationError
 from pydantic_core import PydanticUndefined
 
-from pallas.core.foundation.config.repo_settings import env_value_to_str, upsert_repo_settings_items
+from pallas.core.foundation.config.repo_settings import (
+    env_value_to_str,
+    repo_env_setting_sources_upper,
+    upsert_repo_settings_items,
+)
 from pallas.core.foundation.paths import PACKAGE_ROOT
 
 
@@ -555,6 +559,7 @@ def webui_env_section_payload(
         purge_misplaced_ai_env_keys_from_webui()
     s = _resolve_webui_env_section(section_id)
     cfg_obj = s.read_current()
+    value_sources = repo_env_setting_sources_upper()
     fields: list[dict[str, Any]] = []
     for key, f in s.model_cls.model_fields.items():
         if key in s.skip_fields:
@@ -576,6 +581,7 @@ def webui_env_section_payload(
                 env_key=env_key,
                 cur=cur,
                 default_value=default_value,
+                value_source=value_sources.get(str(env_key).upper(), "default"),
             )
         )
     base: dict[str, Any] = {

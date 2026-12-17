@@ -75,6 +75,43 @@ def test_list_webui_env_sections_is_empty():
     assert "LLM_OUTPUT_FILTER_CHAT_HARD_PHRASES" in env_keys
 
 
+def test_repo_env_setting_sources_follow_file_precedence(tmp_path, monkeypatch):
+    from pallas.core.foundation.config import repo_settings
+
+    toml = tmp_path / "pallas.toml"
+    toml.write_text(
+        '[env]\nLLM_CHAT_ENABLED = "true"\nLLM_SPEAK_FOLLOWUP_ENABLED = "false"\n',
+        encoding="utf-8",
+    )
+    env_file = tmp_path / ".env"
+    env_file.write_text("LLM_SPEAK_FOLLOWUP_ENABLED=false\n", encoding="utf-8")
+    webui = tmp_path / "webui.json"
+    webui.write_text('{"env": {"LLM_AGENT_FOLLOWUP_DAILY_LIMIT": "5"}}', encoding="utf-8")
+    monkeypatch.setattr(repo_settings, "repo_config_path", lambda: toml)
+    monkeypatch.setattr(repo_settings, "repo_env_path", lambda: env_file)
+    monkeypatch.setattr(repo_settings, "repo_webui_settings_path", lambda: webui)
+    monkeypatch.setattr(repo_settings, "nonebot_repo_dotenv_environment", lambda: "prod")
+
+    sources = repo_settings.repo_env_setting_sources_upper()
+    assert sources["LLM_CHAT_ENABLED"] == "pallas_toml"
+    assert sources["LLM_SPEAK_FOLLOWUP_ENABLED"] == "legacy_env"
+    assert sources["LLM_AGENT_FOLLOWUP_DAILY_LIMIT"] == "webui"
+
+
+def test_llm_payload_marks_followup_limit_source_and_impact(monkeypatch):
+    from pallas.console.webui import env_sections, webui_env_section_payload
+
+    monkeypatch.setattr(
+        env_sections,
+        "repo_env_setting_sources_upper",
+        lambda: {"LLM_AGENT_FOLLOWUP_DAILY_LIMIT": "webui"},
+    )
+    data = webui_env_section_payload("llm")
+    field = next(item for item in data["fields"] if item["name"] == "llm_agent_followup_daily_limit")
+    assert field["value_source"] == "webui"
+    assert "Agent 主动跟进" in field["impact"]
+
+
 def test_ingress_dispatch_section_payload_has_field_groups():
     from pallas.console.webui import webui_env_section_payload
     from pallas.console.webui.env_sections import clear_webui_env_sections_cache

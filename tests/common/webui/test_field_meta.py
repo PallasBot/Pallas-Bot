@@ -55,6 +55,22 @@ def test_field_meta_normalizes_legacy_description():
     assert "填写：" in row["description"]
 
 
+def test_field_meta_includes_value_source_and_impact():
+    class _Impact(BaseModel):
+        limit: int = Field(default=3, description="test", json_schema_extra={"ui_impact": "只影响主动跟进"})
+
+    row = field_meta_for_model_field(
+        key="limit",
+        field=_Impact.model_fields["limit"],
+        env_key="LIMIT",
+        cur=3,
+        default_value=3,
+        value_source="webui",
+    )
+    assert row["value_source"] == "webui"
+    assert row["impact"] == "只影响主动跟进"
+
+
 def test_field_meta_keeps_field_help_description():
     from pallas.console.webui.field_help import field_help
 

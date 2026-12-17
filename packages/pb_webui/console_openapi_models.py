@@ -457,6 +457,8 @@ class PluginConfigFieldData(BaseModel):
     ui_hidden: Any = None
     ui_widget: Any = None
     ui_gateway: dict[str, Any] | None = None
+    value_source: str | None = None
+    impact: str | None = None
 
 
 class PluginConfigFieldGroupData(BaseModel):
