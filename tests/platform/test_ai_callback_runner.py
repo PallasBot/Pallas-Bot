@@ -930,7 +930,7 @@ async def test_resolve_callback_task_uses_redis_claim_authority(monkeypatch) -> 
 
     monkeypatch.setattr("pallas.core.platform.coord.redis_settings.coord_redis_enabled", lambda: True)
     monkeypatch.setattr(ai_task_registry, "claim_ai_task_record", lambda task_id: records.pop(task_id, None))
-    ai_callback_runner.TaskManager._tasks = {}
+    monkeypatch.setattr(ai_callback_runner.TaskManager, "_tasks", {})
 
     result = await ai_callback_runner.resolve_callback_task("sing-task-unified-restart")
 
@@ -968,9 +968,9 @@ async def test_resolve_callback_task_local_claim_is_one_shot(monkeypatch) -> Non
         lambda _task_id: None,
     )
     monkeypatch.setattr("pallas.core.foundation.config.asyncio.to_thread", deferred_to_thread)
-    ai_callback_runner.TaskManager._tasks = {"sing-task-race": dict(task)}
-    ai_callback_runner.TaskManager._terminal = {}
-    ai_callback_runner.TaskManager._lock = asyncio.Lock()
+    monkeypatch.setattr(ai_callback_runner.TaskManager, "_tasks", {"sing-task-race": dict(task)})
+    monkeypatch.setattr(ai_callback_runner.TaskManager, "_terminal", {})
+    monkeypatch.setattr(ai_callback_runner.TaskManager, "_lock", asyncio.Lock())
 
     first = asyncio.create_task(ai_callback_runner.resolve_callback_task("sing-task-race"))
     await asyncio.wait_for(remove_started.wait(), timeout=1)
