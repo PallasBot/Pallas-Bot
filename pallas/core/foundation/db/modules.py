@@ -378,6 +378,33 @@ class StickerLabel(Document):
         ]
 
 
+class StickerLibraryItem(Document):
+    """持久表情库元数据；图片二进制落本地文件，使用次数与标签快照入库。"""
+
+    content_hash: str = Field(...)
+    source: str = Field(default="auto")
+    created_at: int = Field(default=0)
+    updated_at: int = Field(default=0)
+    use_count: int = Field(default=0)
+    last_used_at: int = Field(default=0)
+    last_group_id: int = Field(default=0)
+    source_group_id: int = Field(default=0)
+    source_user_id: int = Field(default=0)
+    enabled: bool = Field(default=True)
+    label_json: dict | None = Field(default=None)
+
+    class Settings:
+        name = "sticker_library"
+        collection = "sticker_library"
+        indexes = [
+            IndexModel([("content_hash", pymongo.ASCENDING)], name="content_hash_unique", unique=True),
+            IndexModel(
+                [("created_at", pymongo.DESCENDING), ("content_hash", pymongo.ASCENDING)],
+                name="created_at_index",
+            ),
+        ]
+
+
 class UserStickerStat(Document):
     """群成员发送图片的次数统计，按内容哈希聚合，不带 bot 维度。"""
 

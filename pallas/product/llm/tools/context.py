@@ -15,6 +15,8 @@ class ToolInvokeContext:
     group_id: int | None
     user_id: int
     request_id: str = ""
+    message_id: int | None = None
+    reply_to_message_id: int | None = None
     source_segments: tuple[dict[str, Any], ...] = ()
     approved_tools: frozenset[str] = frozenset()
     # 纯运行期对象：只在本轮内联工具执行时注入，不入 payload / 序列化 / compare / repr。
@@ -44,6 +46,8 @@ class ToolInvokeContext:
             group_id=group_id,
             user_id=user_id,
             request_id=request_id,
+            message_id=_parse_optional_int(payload.get("message_id")),
+            reply_to_message_id=_parse_optional_int(payload.get("reply_to_message_id")),
             source_segments=source_segments,
             approved_tools=approved_tools,
             turn_budget=turn_budget,
@@ -51,6 +55,15 @@ class ToolInvokeContext:
 
     def is_tool_approved(self, name: str) -> bool:
         return str(name or "").strip() in self.approved_tools
+
+
+def _parse_optional_int(raw: Any) -> int | None:
+    if raw is None or isinstance(raw, bool):
+        return None
+    try:
+        return int(str(raw).strip())
+    except (TypeError, ValueError):
+        return None
 
 
 def _parse_source_segments(raw: Any) -> tuple[dict[str, Any], ...]:

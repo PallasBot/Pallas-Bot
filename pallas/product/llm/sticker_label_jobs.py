@@ -324,6 +324,38 @@ def _is_content_rejection(exc: Exception) -> bool:
     return "data_inspection_failed" in text or "inappropriate content" in text
 
 
+async def sync_sticker_library_label(
+    label: StickerSemanticLabel,
+    content: bytes,
+    source: object = "",
+) -> None:
+    try:
+        from pallas.product.llm.config import get_llm_config
+
+        cfg = get_llm_config()
+        if not bool(getattr(cfg, "llm_sticker_library_enabled", True)):
+            return
+    except Exception:
+        return
+    try:
+        from pallas.product.llm.sticker_library import add_sticker, update_sticker_label
+
+        if await update_sticker_label(label.content_hash, label):
+            return
+        if not label.is_sticker:
+            return
+        source_name = str(source or "").strip()
+        if source_name == "manual_sticker":
+            normalized_source = "manual"
+        else:
+            normalized_source = source_name or "auto"
+        if normalized_source != "manual" and not bool(getattr(cfg, "llm_sticker_library_auto_collect", True)):
+            return
+        await add_sticker(content, source=normalized_source, label=label)
+    except Exception as exc:
+        logger.debug("sticker library sync skipped: [{}]", type(exc).__name__)
+
+
 async def handle_sticker_label_visual(payload: dict[str, Any]) -> None:
     from pallas.core.shared.utils.media_cache import get_image_by_content_hash
 
@@ -339,6 +371,10 @@ async def handle_sticker_label_visual(payload: dict[str, Any]) -> None:
         await save_sticker_label_observation(job_id, dict(payload), observation)
         return
     content = await get_image_by_content_hash(expected_hash)
+    if not content:
+        from pallas.product.llm.sticker_library import read_sticker_bytes
+
+        content = await read_sticker_bytes(expected_hash)
     if not content or content_hash_for_bytes(content) != expected_hash:
         observation.update({"state": "cache_changed", "finished_at": time.time(), "error": "cache content changed"})
         await save_sticker_label_observation(job_id, dict(payload), observation)
@@ -362,6 +398,7 @@ async def handle_sticker_label_visual(payload: dict[str, Any]) -> None:
         except Exception:
             pass
         await sticker_label_repository().upsert(label)
+        await sync_sticker_library_label(label, content, payload.get("source"))
         sticker_label_circuit_record(True)
         from pallas.product.llm.task_metrics import record_bot_llm_task
 
@@ -386,6 +423,7 @@ async def handle_sticker_label_visual(payload: dict[str, Any]) -> None:
                 prompt_version=STICKER_LABEL_PROMPT_VERSION,
             )
             await sticker_label_repository().upsert(negative)
+            await sync_sticker_library_label(negative, content, payload.get("source"))
             observation.update({
                 "state": "rejected",
                 "finished_at": time.time(),

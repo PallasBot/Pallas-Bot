@@ -304,6 +304,25 @@ class StickerLabelRow(Base):
     label_json: Mapped[Any] = mapped_column(_JsonB, nullable=False)
 
 
+class StickerLibraryRow(Base):
+    """持久表情库元数据；图片二进制仍落本地文件。"""
+
+    __tablename__ = "sticker_library"
+    __table_args__ = (Index("ix_sticker_library_created_at", "created_at"),)
+
+    content_hash: Mapped[str] = mapped_column(Text, primary_key=True)
+    source: Mapped[str] = mapped_column(Text, nullable=False, default="auto")
+    created_at: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    updated_at: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    use_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    last_used_at: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    last_group_id: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    source_group_id: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    source_user_id: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    label_json: Mapped[Any | None] = mapped_column(_JsonB, nullable=True)
+
+
 class UserStickerStatRow(Base):
     """群成员发送图片的次数统计，按内容哈希聚合，不带 bot 维度。"""
 

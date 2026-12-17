@@ -227,6 +227,30 @@ class ConfigRepository(Protocol):
 
 
 @runtime_checkable
+class StickerLibraryRepository(Protocol):
+    async def get(self, content_hash: str) -> dict[str, Any] | None: ...
+
+    async def list_all(self) -> list[dict[str, Any]]: ...
+
+    async def upsert(self, record: dict[str, Any]) -> dict[str, Any]: ...
+
+    async def update_label(self, content_hash: str, label_json: dict[str, Any] | None) -> bool: ...
+
+    async def mark_used(
+        self,
+        content_hash: str,
+        *,
+        group_id: int = 0,
+        user_id: int = 0,
+        now: int = 0,
+    ) -> bool: ...
+
+    async def remove(self, content_hash: str) -> bool: ...
+
+    async def count(self) -> int: ...
+
+
+@runtime_checkable
 class ImageCacheRepository(Protocol):
     async def find_by_cq_code(self, cq_code: str) -> ImageCache | None:
         """根据 CQ code 查找图片缓存"""

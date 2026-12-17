@@ -54,6 +54,23 @@ DATASETS = {
             supports_max_bytes=False,
         ),
         LifecycleDatasetDefinition(
+            dataset_id="sticker_library",
+            label="表情库",
+            objects=("sticker_library",),
+            risk="low",
+            default_policy=LifecyclePolicy(True, 180, None),
+            supports_max_bytes=False,
+        ),
+        LifecycleDatasetDefinition(
+            dataset_id="sticker_library_files",
+            label="表情库文件",
+            objects=("sticker_library_blobs",),
+            risk="low",
+            default_policy=LifecyclePolicy(True, None, None),
+            supports_retention=False,
+            supports_max_bytes=False,
+        ),
+        LifecycleDatasetDefinition(
             dataset_id="llm_chat",
             label="LLM 对话",
             objects=("llm_chat_message",),

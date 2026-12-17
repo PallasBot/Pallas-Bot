@@ -105,7 +105,7 @@ def rank_sticker_candidates(
                     score += 6.0
                     reasons.append(f"tone:{tone}")
             for usage in normalized.usage:
-                if usage in label.usage:
+                if usage in label.usage or (label.caption and usage in label.caption):
                     score += 12.0
                     reasons.append(f"usage:{usage}")
                 if usage in label.avoid:

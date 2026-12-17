@@ -931,6 +931,32 @@ class LlmWebuiConfig(BaseModel):
             "仅影响新群的初始游标，改大不会重扫已有游标的群",
         ),
     )
+    llm_sticker_library_enabled: bool = Field(
+        default=True,
+        description=field_help(
+            "启用独立表情库",
+            "把已识别的表情图片持久保存，供模型主动发表情和搜索；关闭后只保留旧缓存跟随链路",
+            "表情文件保存在 data/sticker_library；关闭不会删除已有文件",
+        ),
+    )
+    llm_sticker_library_auto_collect: bool = Field(
+        default=True,
+        description=field_help(
+            "自动收集群表情入库",
+            "标签识别为表情包时自动复制进持久表情库；关闭后仅手动收藏或用当前消息图片时会入库",
+            "受上面的表情库容量上限约束，满额会淘汰最少使用的自动条目",
+        ),
+    )
+    llm_sticker_library_max_items: int = Field(
+        default=300,
+        ge=20,
+        le=5000,
+        description=field_help(
+            "表情库容量上限（张）",
+            "默认 300。超出后优先淘汰使用次数少的自动收集条目，手动收藏不自动淘汰",
+            "调小不会立刻删除已有文件，下次入库时按新上限收敛",
+        ),
+    )
     llm_reply_effect_eval_enabled: bool = Field(
         default=False,
         description=field_help(
@@ -1426,6 +1452,9 @@ def get_llm_webui_config() -> LlmWebuiConfig:
         llm_sticker_habit_min_count=cfg.llm_sticker_habit_min_count,
         llm_sticker_habit_top_k=cfg.llm_sticker_habit_top_k,
         llm_sticker_habit_backfill_days=cfg.llm_sticker_habit_backfill_days,
+        llm_sticker_library_enabled=cfg.llm_sticker_library_enabled,
+        llm_sticker_library_auto_collect=cfg.llm_sticker_library_auto_collect,
+        llm_sticker_library_max_items=cfg.llm_sticker_library_max_items,
         llm_reply_effect_eval_enabled=cfg.llm_reply_effect_eval_enabled,
         llm_memory_rag_enabled=cfg.llm_memory_rag_enabled,
         llm_vector_retrieve=cfg.llm_vector_retrieve,

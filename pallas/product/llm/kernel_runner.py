@@ -92,6 +92,7 @@ async def run_kernel_chat_job(
     execution_slot: LlmExecutionSlot | None = None,
 ) -> None:
     started = time.monotonic()
+    metadata.setdefault("request_id", request_id)
     task = str(metadata.get("task") or "llm_chat").strip() or "llm_chat"
     turn_budget = None
     if task == "llm_chat":

@@ -28,6 +28,7 @@ from pallas.core.foundation.db.modules import (
     PallasACL,
     SchemaMigration,
     StickerLabel,
+    StickerLibraryItem,
     UserStickerStat,
 )
 from pallas.core.shared.utils.invalidate_cache import clear_model_cache
@@ -703,6 +704,77 @@ class MongoStickerLabelRepository:
     async def delete(self, content_hash: str) -> bool:
         result = await StickerLabel.get_pymongo_collection().delete_one({"content_hash": content_hash})
         return bool(result.deleted_count)
+
+
+class MongoStickerLibraryRepository:
+    """MongoDB 版持久表情库元数据仓储。"""
+
+    @staticmethod
+    def _collection():
+        return StickerLibraryItem.get_pymongo_collection()
+
+    async def get(self, content_hash: str) -> dict[str, Any] | None:
+        from pallas.core.foundation.db.sticker_library_repository import sticker_library_record
+
+        row = await self._collection().find_one({"content_hash": str(content_hash or "")}, {"_id": 0})
+        return sticker_library_record(row) if isinstance(row, dict) else None
+
+    async def list_all(self) -> list[dict[str, Any]]:
+        from pallas.core.foundation.db.sticker_library_repository import sticker_library_record
+
+        rows = (
+            await self._collection().find({}, {"_id": 0}).sort([("created_at", -1), ("content_hash", 1)]).to_list(None)
+        )
+        return [sticker_library_record(row) for row in rows if isinstance(row, dict)]
+
+    async def upsert(self, record: dict[str, Any]) -> dict[str, Any]:
+        from pallas.core.foundation.db.sticker_library_repository import sticker_library_record
+
+        values = sticker_library_record(record)
+        await self._collection().replace_one(
+            {"content_hash": values["content_hash"]},
+            values,
+            upsert=True,
+        )
+        return values
+
+    async def update_label(self, content_hash: str, label_json: dict[str, Any] | None) -> bool:
+        result = await self._collection().update_one(
+            {"content_hash": str(content_hash or "")},
+            {"$set": {"label_json": label_json}},
+        )
+        return bool(result.matched_count)
+
+    async def mark_used(
+        self,
+        content_hash: str,
+        *,
+        group_id: int = 0,
+        user_id: int = 0,
+        now: int = 0,
+    ) -> bool:
+        del user_id
+        update_doc: dict[str, Any] = {"$inc": {"use_count": 1}}
+        set_values: dict[str, Any] = {}
+        if now:
+            set_values["updated_at"] = int(now)
+            set_values["last_used_at"] = int(now)
+        if group_id:
+            set_values["last_group_id"] = int(group_id)
+        if set_values:
+            update_doc["$set"] = set_values
+        result = await self._collection().update_one(
+            {"content_hash": str(content_hash or "")},
+            update_doc,
+        )
+        return bool(result.matched_count)
+
+    async def remove(self, content_hash: str) -> bool:
+        result = await self._collection().delete_one({"content_hash": str(content_hash or "")})
+        return bool(result.deleted_count)
+
+    async def count(self) -> int:
+        return int(await self._collection().count_documents({}))
 
 
 class MongoUserStickerStatRepository:

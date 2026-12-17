@@ -84,6 +84,7 @@ async def beanie_fixture(monkeypatch: pytest.MonkeyPatch):
         PallasACL,
         SchemaMigration,
         StickerLabel,
+        StickerLibraryItem,
         UserConfigModule,
         UserStickerStat,
     )
@@ -117,6 +118,7 @@ async def beanie_fixture(monkeypatch: pytest.MonkeyPatch):
             PallasACL,
             SchemaMigration,
             StickerLabel,
+            StickerLibraryItem,
             UserConfigModule,
             UserStickerStat,
         ],
@@ -137,6 +139,7 @@ async def beanie_fixture(monkeypatch: pytest.MonkeyPatch):
     await motor_db.drop_collection("llm_memory_entry")
     await motor_db.drop_collection("llm_relationship_note")
     await motor_db.drop_collection("sticker_label")
+    await motor_db.drop_collection("sticker_library")
     await motor_db.drop_collection("user_sticker_stat")
     await motor_db.drop_collection("acl_rules")
     await motor_db.drop_collection("admin_members")

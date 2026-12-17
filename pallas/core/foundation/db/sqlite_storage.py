@@ -16,7 +16,8 @@ from pallas.core.foundation.fs_lock import interprocess_file_lock, try_interproc
 from pallas.core.foundation.paths import PROJECT_ROOT
 
 _APPLICATION_ID = 0x50414C4C
-_SCHEMA_VERSION = 2
+_SCHEMA_VERSION = 3
+_SQLITE_MIGRATIONS = frozenset({2})
 _SQLITE_RUNTIME_ROLES = ("bot", "work")
 _engine: AsyncEngine | None = None
 _session_factory: async_sessionmaker[AsyncSession] | None = None
@@ -118,11 +119,23 @@ def _validate_sqlite_identity(connection) -> str:
         return "bootstrap"
     if version > _SCHEMA_VERSION:
         raise RuntimeError(f"SQLite schema version [{version}] is newer than supported [{_SCHEMA_VERSION}]")
-    if version != _SCHEMA_VERSION:
-        raise RuntimeError(f"SQLite schema version [{version}] has no migration to [{_SCHEMA_VERSION}]")
     if not has_objects:
         raise RuntimeError("Pallas SQLite database has an incomplete schema")
+    if version != _SCHEMA_VERSION:
+        if version in _SQLITE_MIGRATIONS:
+            return "migrate"
+        raise RuntimeError(f"SQLite schema version [{version}] has no migration to [{_SCHEMA_VERSION}]")
     return "current"
+
+
+def _migrate_sqlite_schema(connection) -> None:
+    version = int(connection.exec_driver_sql("PRAGMA user_version").fetchone()[0])
+    if version != 2:
+        raise RuntimeError(f"unsupported SQLite migration from [{version}] to [{_SCHEMA_VERSION}]")
+    from pallas.core.foundation.db.repository_pg.schema import StickerLibraryRow
+
+    StickerLibraryRow.__table__.create(connection, checkfirst=True)
+    connection.exec_driver_sql(f"PRAGMA user_version = {_SCHEMA_VERSION}")
 
 
 def _sqlite_foreign_key_signature(local_columns, referred_schema, referred_table, referred_columns, options):
@@ -343,6 +356,9 @@ async def _init_sqlite_storage(path: str | Path | None, role: str) -> None:
                 if state == "bootstrap":
                     await connection.run_sync(Base.metadata.create_all)
                     await connection.exec_driver_sql(f"PRAGMA user_version = {_SCHEMA_VERSION}")
+                elif state == "migrate":
+                    await connection.run_sync(_migrate_sqlite_schema)
+                    await connection.run_sync(_validate_current_schema)
                 elif state == "current":
                     await connection.run_sync(_validate_current_schema)
                 else:

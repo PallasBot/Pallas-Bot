@@ -12,6 +12,8 @@ def test_registry_contains_the_initial_datasets_with_unique_membership() -> None
         "image_cache",
         "image_cache_files",
         "sticker_label",
+        "sticker_library",
+        "sticker_library_files",
         "llm_chat",
         "llm_memory",
         "background_jobs",

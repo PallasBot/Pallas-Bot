@@ -592,7 +592,30 @@ async def test_sqlite_interrupted_bootstrap_rolls_back_and_can_retry(tmp_path, m
     await init_sqlite_storage(path)
     try:
         with sqlite3.connect(path) as connection:
-            assert connection.execute("PRAGMA user_version").fetchone()[0] == 2
+            assert connection.execute("PRAGMA user_version").fetchone()[0] == 3
+    finally:
+        await dispose_sqlite_storage()
+
+
+@pytest.mark.asyncio
+async def test_sqlite_migrates_v2_database_to_sticker_library_schema(tmp_path) -> None:
+    path = tmp_path / "migrate-v2.sqlite3"
+    await init_sqlite_storage(path)
+    await dispose_sqlite_storage()
+    with sqlite3.connect(path) as connection:
+        connection.execute("DROP TABLE sticker_library")
+        connection.execute("PRAGMA user_version = 2")
+
+    await init_sqlite_storage(path)
+    try:
+        with sqlite3.connect(path) as connection:
+            assert connection.execute("PRAGMA user_version").fetchone()[0] == 3
+            assert (
+                connection.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sticker_library'"
+                ).fetchone()
+                is not None
+            )
     finally:
         await dispose_sqlite_storage()
 
@@ -604,13 +627,13 @@ async def test_sqlite_rejects_schema_version_without_migration(tmp_path) -> None
     await dispose_sqlite_storage()
 
     with sqlite3.connect(path) as connection:
-        connection.execute("PRAGMA user_version = 3")
+        connection.execute("PRAGMA user_version = 4")
 
     with pytest.raises(RuntimeError, match="newer than supported"):
         await init_sqlite_storage(path)
 
     with sqlite3.connect(path) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 4
         assert (
             connection.execute(
                 "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' LIMIT 1"
@@ -1100,7 +1123,7 @@ asyncio.run(main())
     assert second.returncode != 0, second_output
     assert "active [bot] runtime" in second_output[1]
     with sqlite3.connect(database) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 3
 
 
 def test_sqlite_bot_and_work_runtimes_coexist_across_processes(tmp_path) -> None:

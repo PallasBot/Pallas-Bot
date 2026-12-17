@@ -740,6 +740,20 @@ async def deliver_llm_callback_success(
     sticker_intent = str(structured_reply.sticker_intent or "")
     if marker_intent and sticker_intent in ("", "none"):
         sticker_intent = marker_to_sticker_tokens(marker_intent)
+    from pallas.product.llm.sticker_pending import pop_pending_sticker
+
+    def _safe_int(value: object) -> int:
+        try:
+            return int(str(value).strip())
+        except (TypeError, ValueError):
+            return 0
+
+    pending_sticker = pop_pending_sticker(
+        task_id,
+        bot_id=_safe_int(task.get("bot_id") or bot_id),
+        group_id=_safe_int(group_id) or None,
+        user_id=_safe_int(task.get("user_id")),
+    )
     structured_sticker_requested = bool(
         delivery_segments
         and sticker_intent not in ("", "none")
@@ -747,6 +761,7 @@ async def deliver_llm_callback_success(
         and bot is not None
         and bool(getattr(cfg, "llm_chat_sticker_enabled", False))
     )
+    sticker_followup_owned = structured_sticker_requested or bool(pending_sticker)
     sent_indexes: list[int] = []
     sent_message_ids: list[object] = []
     first_reply_latency_ms: int | None = None
@@ -782,7 +797,7 @@ async def deliver_llm_callback_success(
             from pallas.core.platform.ai_callback.delivery import send_group_message_with_receipt
             from pallas.product.llm.sticker_followup import llm_sticker_followup_origin
 
-            ownership = suppress_outgoing_sticker_followup() if structured_sticker_requested else nullcontext()
+            ownership = suppress_outgoing_sticker_followup() if sticker_followup_owned else nullcontext()
             llm_origin = task_type in LEGACY_LLM_CHAT_TASK_TYPES
             origin = llm_sticker_followup_origin() if llm_origin else nullcontext()
             queue_wait_observation = nullcontext()
@@ -915,7 +930,43 @@ async def deliver_llm_callback_success(
             bot_message_id=bot_message_id,
             semantic_source_bound=semantic_source_bound,
         )
-    if text_delivered and structured_sticker_requested:
+    if pending_sticker and group_id and bot is not None:
+        pending_hash = str(pending_sticker.get("content_hash") or "").strip()
+        if pending_hash:
+            from pallas.product.llm.sticker_followup import (
+                llm_sticker_followup_gate_reason,
+                should_schedule_outgoing_sticker,
+            )
+            from pallas.product.llm.sticker_library import send_library_sticker_image
+
+            pending_cfg = get_llm_config()
+            pending_llm_origin = task_type in LEGACY_LLM_CHAT_TASK_TYPES
+            pending_bot_id = int(task.get("bot_id") or bot_id or 0)
+            pending_group_id = int(group_id)
+            pending_cooldown = int(getattr(pending_cfg, "llm_chat_sticker_cooldown_sec", 90))
+            pending_max_per_hour = int(getattr(pending_cfg, "llm_chat_sticker_max_per_hour", 8))
+            pending_gate = (
+                await llm_sticker_followup_gate_reason(pending_bot_id, pending_group_id) if pending_llm_origin else ""
+            )
+            if (
+                not pending_gate
+                and bool(getattr(pending_cfg, "llm_chat_sticker_enabled", True))
+                and should_schedule_outgoing_sticker(
+                    pending_group_id,
+                    learned_reply_text or "sticker",
+                    cooldown_sec=pending_cooldown,
+                    max_per_hour=pending_max_per_hour,
+                )
+            ):
+                await send_library_sticker_image(
+                    bot,
+                    pending_group_id,
+                    pending_bot_id,
+                    pending_hash,
+                    llm_origin=pending_llm_origin,
+                    cooldown_sec=pending_cooldown,
+                )
+    if text_delivered and structured_sticker_requested and not pending_sticker:
         from pallas.product.llm.sticker_followup import (
             llm_sticker_followup_gate_reason,
             should_schedule_outgoing_sticker,

@@ -59,6 +59,15 @@ async def _load_pending_task(task_id: str) -> dict | None:
     return await TaskManager.get_task(task_id)
 
 
+def _optional_message_id(raw: object) -> int | None:
+    if raw is None or isinstance(raw, bool):
+        return None
+    try:
+        return int(str(raw).strip())
+    except (TypeError, ValueError):
+        return None
+
+
 def build_tool_context(body: LlmToolExecuteRequest, task: dict) -> ToolInvokeContext:
     """按任务登记构造工具上下文；校验 request_id/任务类型/身份断言/social 阻挡。"""
     from pallas.product.llm.tools.registry import from_provider_tool_name
@@ -85,6 +94,8 @@ def build_tool_context(body: LlmToolExecuteRequest, task: dict) -> ToolInvokeCon
         group_id=int(task["group_id"]) if task.get("group_id") is not None else None,
         user_id=int(task.get("user_id") or 0),
         request_id=request_id,
+        message_id=_optional_message_id(task.get("message_id")),
+        reply_to_message_id=_optional_message_id(task.get("reply_to_message_id")),
         source_segments=tuple(
             item for item in (task.get("command_source_segments") or []) if isinstance(item, dict) and item.get("type")
         ),

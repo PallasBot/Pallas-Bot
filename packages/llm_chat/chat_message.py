@@ -1865,6 +1865,8 @@ async def prepare_and_submit_llm_chat_turn(
                     "protocol_nickname_target": protocol_nickname_target,
                     "turn_id": turn_id,
                     "speak_trigger": speak_trigger or "to_me",
+                    "message_id": message_id or None,
+                    "reply_to_message_id": replied_message_id,
                 },
                 tool_metadata=tool_meta,
             ),

@@ -31,6 +31,8 @@ _STRUCTURE_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     # 表情：句末带表情/meme；或点名后「做个/来个…」（模板名多变，不写死）
     (re.compile(r"(做|来)\s*一?\s*(个|张)?\s*.{0,12}?(表情|meme|表情包)"), "memes"),
     (re.compile(r"牛牛\s*.{0,8}?(做|来)\s*一?\s*(个|张)"), "memes"),
+    # 发表情：发/贴/甩/丢一张现成表情包，走表情库而不是制作
+    (re.compile(r"(发|贴|甩|丢|扔)\s*一?\s*(张|个)?\s*.{0,8}?(表情|表情包|meme)"), "sticker"),
     # 记忆（builtin）
     (re.compile(r"(记|记住|忘掉|回忆)\s*.{0,12}?(事|说过|以前)"), "memory"),
     # 找工具

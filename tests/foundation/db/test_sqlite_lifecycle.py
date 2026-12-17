@@ -22,11 +22,13 @@ from pallas.core.foundation.db.repository_pg.schema import (
     LlmMemoryEntryRow,
     MessageRow,
     StickerLabelRow,
+    StickerLibraryRow,
 )
 
 
 @pytest.fixture
-async def sqlite_lifecycle_db(tmp_path):
+async def sqlite_lifecycle_db(tmp_path, monkeypatch):
+    monkeypatch.setenv("PALLAS_STICKER_LIBRARY_DIR", str(tmp_path / "sticker_library"))
     database = tmp_path / "lifecycle.sqlite3"
     await sqlite_storage.init_sqlite_storage(database)
     try:
@@ -255,6 +257,73 @@ async def test_sqlite_lifecycle_service_runs_enabled_policy(sqlite_lifecycle_db,
     async with sqlite_storage.get_sqlite_session() as session:
         remaining = int((await session.execute(select(func.count()).select_from(MessageRow))).scalar_one())
     assert remaining == 1
+
+
+@pytest.mark.asyncio
+async def test_sqlite_sticker_library_lifecycle_prunes_expired_auto_and_orphan_files(
+    sqlite_lifecycle_db,
+    tmp_path,
+    monkeypatch,
+) -> None:
+    from pallas.core.foundation.db.sticker_library_blob_store import write_sticker_library_blob
+
+    monkeypatch.setattr("pallas.core.foundation.db.get_db_backend", lambda: "sqlite")
+    now = int(time.time())
+    old = now - 100 * 86400
+    old_auto = "a" * 64
+    old_manual = "b" * 64
+    recent_auto = "c" * 64
+    orphan = "d" * 64
+    for content_hash, size in ((old_auto, 42), (old_manual, 11), (recent_auto, 7), (orphan, 5)):
+        write_sticker_library_blob(content_hash, b"x" * size)
+    async with sqlite_storage.get_sqlite_session() as session:
+        session.add_all([
+            StickerLibraryRow(
+                content_hash=old_auto,
+                source="auto",
+                created_at=old,
+                updated_at=old,
+                enabled=True,
+                label_json={"is_sticker": True},
+            ),
+            StickerLibraryRow(
+                content_hash=old_manual,
+                source="manual",
+                created_at=old,
+                updated_at=old,
+                enabled=True,
+                label_json={"is_sticker": True},
+            ),
+            StickerLibraryRow(
+                content_hash=recent_auto,
+                source="auto",
+                created_at=now,
+                updated_at=now,
+                enabled=True,
+                label_json={"is_sticker": True},
+            ),
+        ])
+        await session.commit()
+
+    adapter = make_lifecycle_adapter("sqlite")
+    objects = await adapter.discover_objects()
+    assert "sticker_library" in {item.name for item in objects}
+    sticker_blobs = next(item for item in objects if item.name == "sticker_library_blobs")
+    assert sticker_blobs.dataset_id == "sticker_library_files"
+    assert sticker_blobs.row_count == 4
+
+    policy = LifecyclePolicy(True, 30, None)
+    assert await adapter.preview_dataset("sticker_library", policy) == (1, 42)
+    deleted, freed = await adapter.prune_dataset("sticker_library", policy)
+    assert (deleted, freed) == (1, 42)
+
+    assert await adapter.preview_dataset("sticker_library_files", policy) == (1, 5)
+    deleted, freed = await adapter.prune_dataset("sticker_library_files", policy)
+    assert (deleted, freed) == (1, 5)
+
+    async with sqlite_storage.get_sqlite_session() as session:
+        remaining = list((await session.execute(select(StickerLibraryRow.content_hash))).scalars().all())
+    assert set(remaining) == {old_manual, recent_auto}
 
 
 @pytest.mark.asyncio

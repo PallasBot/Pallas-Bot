@@ -128,6 +128,7 @@ from pallas.core.foundation.db.repository_pg.schema import (
     PallasACLRow,
     SchemaMigrationRow,
     StickerLabelRow,
+    StickerLibraryRow,
     UserConfigRow,
     UserStickerStatRow,
     _JsonB,

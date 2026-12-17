@@ -49,6 +49,10 @@ async def test_postgres_discovers_registered_and_unknown_tables(monkeypatch: pyt
         "pallas.core.foundation.db.lifecycle_adapters.iter_image_blob_files",
         lambda: [],
     )
+    monkeypatch.setattr(
+        "pallas.core.foundation.db.lifecycle_adapters.iter_sticker_library_blob_files",
+        lambda: [],
+    )
     objects = await PostgresLifecycleAdapter(session_factory=fake_session_factory).discover_objects()
 
     assert [(item.name, item.row_count, item.size_bytes) for item in objects] == [
@@ -66,6 +70,10 @@ async def test_discover_appends_image_cache_blobs_files(monkeypatch: pytest.Monk
     monkeypatch.setattr(
         "pallas.core.foundation.db.lifecycle_adapters.iter_image_blob_files",
         lambda: [("a" * 64, 100), ("b" * 64, 200)],
+    )
+    monkeypatch.setattr(
+        "pallas.core.foundation.db.lifecycle_adapters.iter_sticker_library_blob_files",
+        lambda: [],
     )
     objects = await PostgresLifecycleAdapter(session_factory=fake_session_factory).discover_objects()
 
@@ -90,6 +98,10 @@ class FakeMongoDatabase:
 async def test_mongo_keeps_collection_when_stats_fail(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         "pallas.core.foundation.db.lifecycle_adapters.iter_image_blob_files",
+        lambda: [],
+    )
+    monkeypatch.setattr(
+        "pallas.core.foundation.db.lifecycle_adapters.iter_sticker_library_blob_files",
         lambda: [],
     )
     objects = await MongoLifecycleAdapter(database=FakeMongoDatabase()).discover_objects()

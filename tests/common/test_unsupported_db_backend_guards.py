@@ -70,6 +70,7 @@ def test_sqlite_core_repository_factories_are_registered_when_configured(monkeyp
         db.make_admin_repository,
         db.make_acl_repository,
         db.make_sticker_label_repository,
+        db.make_sticker_library_repository,
         db.make_user_sticker_stat_repository,
     ):
         assert factory() is not None

@@ -418,6 +418,12 @@ def bind_sticker_label_backfill_lifecycle() -> None:
     @driver.on_startup
     async def _start_backfill_worker() -> None:
         async def _run() -> None:
+            try:
+                from pallas.product.llm.sticker_library import bootstrap_sticker_library_from_existing
+
+                await bootstrap_sticker_library_from_existing()
+            except Exception as exc:
+                logger.warning("sticker library bootstrap failed: {}", exc)
             while True:
                 try:
                     from pallas.core.platform.ingress.message_load import is_overloaded

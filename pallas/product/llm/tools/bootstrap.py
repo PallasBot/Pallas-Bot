@@ -15,6 +15,7 @@ from pallas.product.llm.tools.prts import register_prts_tools
 from pallas.product.llm.tools.reply import register_reply_tools
 from pallas.product.llm.tools.result_recall import register_result_tools
 from pallas.product.llm.tools.social import register_social_tools
+from pallas.product.llm.tools.sticker import register_sticker_tools
 from pallas.product.llm.tools.tasks import register_task_tools
 from pallas.product.llm.tools.time_now import register_time_tools
 from pallas.product.llm.tools.web import register_web_tools
@@ -42,6 +43,7 @@ def ensure_llm_tools_bootstrapped(*, force: bool = False) -> None:
     register_history_tools()
     register_person_tools()
     register_social_tools()
+    register_sticker_tools()
     register_task_tools()
     register_delegate_tool()
     register_time_tools()

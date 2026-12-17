@@ -10,6 +10,12 @@ from typing import Any, Protocol
 from sqlalchemy import delete, text
 
 from pallas.core.foundation.db.blob_store import delete_image_blob, iter_image_blob_files
+from pallas.core.foundation.db.sticker_library_blob_store import (
+    STICKER_LIBRARY_BLOBS_OBJECT,
+    delete_sticker_library_blob,
+    iter_sticker_library_blob_files,
+    sticker_library_blob_path,
+)
 
 from .lifecycle_models import LifecycleObjectStat, LifecyclePolicy
 from .lifecycle_registry import classify_object
@@ -39,6 +45,92 @@ class LifecycleAdapter(Protocol):
 def orphan_image_cache_files(referenced: set[str]) -> list[tuple[str, int]]:
     """找出 data/image_cache_blobs 中 DB 无引用（content_hash 不在集合）的孤儿文件。"""
     return [(content_hash, size) for content_hash, size in iter_image_blob_files() if content_hash not in referenced]
+
+
+async def sticker_library_records() -> list[dict[str, Any]]:
+    from pallas.core.foundation.db import make_sticker_library_repository
+
+    return await make_sticker_library_repository().list_all()
+
+
+def sticker_library_candidates(records: list[dict[str, Any]], policy: LifecyclePolicy) -> list[dict[str, Any]]:
+    cutoff = retention_cutoff(policy)
+    candidates: list[dict[str, Any]] = []
+    for record in records:
+        content_hash = str(record.get("content_hash") or "")
+        if not content_hash:
+            continue
+        blob_exists = sticker_library_blob_path(content_hash).is_file()
+        last_active = max(int(record.get("last_used_at") or 0), int(record.get("created_at") or 0))
+        expired = (
+            cutoff is not None
+            and str(record.get("source") or "") != "manual"
+            and last_active > 0
+            and last_active < cutoff
+        )
+        if not blob_exists or expired:
+            candidates.append(record)
+    return candidates
+
+
+def sticker_library_blob_bytes(record: dict[str, Any]) -> int:
+    path = sticker_library_blob_path(str(record.get("content_hash") or ""))
+    try:
+        return path.stat().st_size if path.is_file() else 0
+    except OSError:
+        return 0
+
+
+async def preview_sticker_library_dataset(policy: LifecyclePolicy) -> tuple[int, int]:
+    records = sticker_library_candidates(await sticker_library_records(), policy)
+    return len(records), sum(sticker_library_blob_bytes(record) for record in records)
+
+
+async def prune_sticker_library_dataset(policy: LifecyclePolicy) -> tuple[int, int]:
+    from pallas.core.foundation.db import make_sticker_library_repository
+
+    repository = make_sticker_library_repository()
+    candidates = sticker_library_candidates(await repository.list_all(), policy)
+    deleted = 0
+    freed = 0
+    for record in candidates:
+        content_hash = str(record.get("content_hash") or "")
+        if not content_hash:
+            continue
+        freed += sticker_library_blob_bytes(record)
+        delete_sticker_library_blob(content_hash)
+        if await repository.remove(content_hash):
+            deleted += 1
+    return deleted, freed
+
+
+async def orphan_sticker_library_files() -> list[tuple[str, int]]:
+    records = await sticker_library_records()
+    referenced = {str(record.get("content_hash") or "") for record in records}
+    return [
+        (content_hash, size)
+        for content_hash, size in iter_sticker_library_blob_files()
+        if content_hash not in referenced
+    ]
+
+
+async def preview_sticker_library_files() -> tuple[int, int]:
+    orphans = await orphan_sticker_library_files()
+    return len(orphans), sum(size for _hash, size in orphans)
+
+
+async def prune_sticker_library_files() -> tuple[int, int]:
+    orphans = await orphan_sticker_library_files()
+    for content_hash, _size in orphans:
+        delete_sticker_library_blob(content_hash)
+    return len(orphans), sum(size for _hash, size in orphans)
+
+
+def sticker_library_blob_object_stat() -> LifecycleObjectStat | None:
+    blob_files = list(iter_sticker_library_blob_files())
+    if not blob_files:
+        return None
+    return object_stat(STICKER_LIBRARY_BLOBS_OBJECT, len(blob_files), sum(size for _hash, size in blob_files))
 
 
 SQL_DATASET_RULES = {
@@ -72,6 +164,9 @@ class PostgresLifecycleAdapter:
         blob_files = list(iter_image_blob_files())
         if blob_files:
             objects.append(object_stat("image_cache_blobs", len(blob_files), sum(size for _, size in blob_files)))
+        sticker_blob = sticker_library_blob_object_stat()
+        if sticker_blob is not None:
+            objects.append(sticker_blob)
         return objects
 
     async def preview_dataset(self, dataset_id: str, policy: LifecyclePolicy) -> tuple[int, int]:
@@ -81,6 +176,10 @@ class PostgresLifecycleAdapter:
             return await self.preview_image_cache_files()
         if dataset_id == "sticker_label":
             return await self.preview_sticker_label()
+        if dataset_id == "sticker_library":
+            return await preview_sticker_library_dataset(policy)
+        if dataset_id == "sticker_library_files":
+            return await preview_sticker_library_files()
         if dataset_id == "llm_memory":
             return await self.preview_llm_memory()
         rule = SQL_DATASET_RULES.get(dataset_id)
@@ -100,6 +199,10 @@ class PostgresLifecycleAdapter:
             return await self.prune_image_cache_files()
         if dataset_id == "sticker_label":
             return await self.prune_sticker_label()
+        if dataset_id == "sticker_library":
+            return await prune_sticker_library_dataset(policy)
+        if dataset_id == "sticker_library_files":
+            return await prune_sticker_library_files()
         if dataset_id == "llm_memory":
             return await self.prune_llm_memory()
         candidate_rows, candidate_bytes = await self.preview_dataset(dataset_id, policy)
@@ -263,6 +366,9 @@ class SqliteLifecycleAdapter:
         blob_files = list(iter_image_blob_files())
         if blob_files:
             objects.append(object_stat("image_cache_blobs", len(blob_files), sum(size for _, size in blob_files)))
+        sticker_blob = sticker_library_blob_object_stat()
+        if sticker_blob is not None:
+            objects.append(sticker_blob)
         return objects
 
     async def preview_dataset(self, dataset_id: str, policy: LifecyclePolicy) -> tuple[int, int]:
@@ -272,6 +378,10 @@ class SqliteLifecycleAdapter:
             return await self.preview_image_cache_files()
         if dataset_id == "sticker_label":
             return await self.preview_sticker_label()
+        if dataset_id == "sticker_library":
+            return await preview_sticker_library_dataset(policy)
+        if dataset_id == "sticker_library_files":
+            return await preview_sticker_library_files()
         if dataset_id == "llm_memory":
             return await self.preview_llm_memory()
         rule = SQL_DATASET_RULES.get(dataset_id)
@@ -291,6 +401,10 @@ class SqliteLifecycleAdapter:
             return await self.prune_image_cache_files()
         if dataset_id == "sticker_label":
             return await self.prune_sticker_label()
+        if dataset_id == "sticker_library":
+            return await prune_sticker_library_dataset(policy)
+        if dataset_id == "sticker_library_files":
+            return await prune_sticker_library_files()
         if dataset_id == "llm_memory":
             return await self.prune_llm_memory()
         candidate_rows, candidate_bytes = await self.preview_dataset(dataset_id, policy)
@@ -443,6 +557,9 @@ class MongoLifecycleAdapter:
         blob_files = list(iter_image_blob_files())
         if blob_files:
             objects.append(object_stat("image_cache_blobs", len(blob_files), sum(size for _, size in blob_files)))
+        sticker_blob = sticker_library_blob_object_stat()
+        if sticker_blob is not None:
+            objects.append(sticker_blob)
         return objects
 
     async def preview_dataset(self, dataset_id: str, policy: LifecyclePolicy) -> tuple[int, int]:
@@ -453,6 +570,10 @@ class MongoLifecycleAdapter:
             return await self.preview_image_cache_files()
         if dataset_id == "sticker_label":
             return await self.preview_sticker_label()
+        if dataset_id == "sticker_library":
+            return await preview_sticker_library_dataset(policy)
+        if dataset_id == "sticker_library_files":
+            return await preview_sticker_library_files()
         collection_name, time_column, extra_filter = mongo_rule(dataset_id)
         query = dict(extra_filter)
         if dataset_id == "llm_memory":
@@ -482,6 +603,10 @@ class MongoLifecycleAdapter:
             return await self.prune_image_cache_files()
         if dataset_id == "sticker_label":
             return await self.prune_sticker_label()
+        if dataset_id == "sticker_library":
+            return await prune_sticker_library_dataset(policy)
+        if dataset_id == "sticker_library_files":
+            return await prune_sticker_library_files()
         if dataset_id == "llm_memory":
             now = int(time.time())
             result = await database["llm_memory_entry"].delete_many({"expires_at": {"$gt": 0, "$lt": now}})
