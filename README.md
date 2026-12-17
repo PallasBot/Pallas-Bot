@@ -64,30 +64,11 @@
 
 ## 🚀 快速开始
 
-> [!NOTE]
-> 前置：Python 3.12、PostgreSQL、OneBot v11 协议端（如 [NapCat](https://github.com/NapNeko/NapCatQQ)）。
->
-> 不想装 Python 时，可用 [Docker 部署](https://PallasBot.github.io/Pallas-Bot-Docs/deploy/docker)。
+- **推荐：[Docker 部署](https://PallasBot.github.io/Pallas-Bot-Docs/maintainer/deploy/docker)**，Compose 一起启动 Bot 和 PostgreSQL。
+- **不用 Docker：[Release 部署包](https://PallasBot.github.io/Pallas-Bot-Docs/maintainer/install/bot)**，适合不改代码的部署。
+- **要改代码：[源码安装](docs/guide/install-source.md)**，先准备 Git、Python 3.12、`uv` 和 PostgreSQL。
 
-```bash
-# 获取代码
-git clone https://github.com/PallasBot/Pallas-Bot.git
-cd Pallas-Bot
-
-# 安装依赖（推荐 uv）
-pip install uv
-uv sync
-
-# 主配置（首次部署）
-cp config/pallas.example.toml config/pallas.toml
-# 编辑 [bootstrap]：监听、superusers、[bootstrap.postgres]
-
-# 开始运行（单进程）
-uv run pallas
-```
-
-浏览器打开 `http://<主机>:8088/pallas/`，使用启动日志中的密钥登录。  
-更完整的上手说明见文档站 [快速开始](https://PallasBot.github.io/Pallas-Bot-Docs/guide/quickstart)。
+启动后按[快速开始](docs/guide/quickstart.md)安全登录控制台、连接协议端，并在测试群发送 `牛牛帮助`。不要将 `8088` 直接开放到公网。
 
 ## 📚 明日方舟检索与 MCP
 

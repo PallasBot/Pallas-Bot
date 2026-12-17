@@ -23,22 +23,41 @@ flowchart LR
     R -->|"部署 AI Runtime"| Done
 ```
 
-## 配置普通聊天
+## 配置所需能力
 
-1. 登录网页控制台，进入 **AI 配置** 的 Provider 接入区。
-2. 填写服务地址、密钥和模型，完成测通并保存。
-3. 在 **AI 配置 → 接话** 打开 `LLM_CHAT_ENABLED`。
-4. 在群里 `@牛牛` 发送一句消息，或使用 `牛牛连通` 验证连接。
+先按[安全访问方式](quickstart.md#安全访问与登录)登录控制台。下面两条路径可以独立配置；同时需要两种能力时分别完成。只想验证 Bot 是否上线，不需要先配置 AI，发送 `牛牛帮助` 即可。
 
-保存后的配置由控制台写入 `data/pallas_config/webui.json`。这个文件是运行结果，日常不需要手动修改。
+<DocTabs>
 
-Provider 的字段说明和接话设置见 [AI 扩展](ai.md) 与 [@牛牛与复读](llm-and-repeater.md)。
+<section data-tab-label="普通聊天">
 
-## 按需增加媒体能力
+### 普通聊天
 
-唱歌、TTS 或遗留 RWKV 需要额外部署 Pallas-Bot-AI。部署完成后，在控制台的媒体服务区域配置连接，再安装相应能力包和插件。
+进入 **AI 工作区 → AI 配置 → 模型 → 模型与提供方**，点提供方列表的 **+**。已有的[界面示意与字段说明](ai.md)可对照操作，不包含真实凭据。
 
-媒体安装步骤见 [AI Runtime 安装](/maintainer/install/ai-runtime)。Docker 部署见 [Docker 部署](/maintainer/deploy/docker)。
+![AI 配置页面：在模型与提供方列表中使用添加入口](https://PallasBot.github.io/Pallas-Bot-Docs/assets/webui-ai-config.png)
+
+将下面字段逐项填入控制台，不要整块粘贴到配置文件。把示例地址换成供应商给出的 Base URL，把模型 ID 和密钥换成自己的值；不要在截图或求助日志里分享密钥。
+
+```text
+Base URL: https://provider.example/v1
+模型 ID: your-model-id
+API Key: <你的提供方密钥>
+```
+
+点击 **测试提供方** 并保存，然后开启 **AI 配置 → AI 服务**（`LLM_CHAT_ENABLED`）。到测试群明确 `@牛牛` 发一句话；收到对话回复才算验证成功。保存结果由控制台写入 `data/pallas_config/webui.json`，不必手动改文件。
+
+</section>
+
+<section data-tab-label="媒体与旧版 RWKV">
+
+### 媒体与旧版 RWKV
+
+先按 [AI Runtime 安装](https://PallasBot.github.io/Pallas-Bot-Docs/maintainer/install/ai-runtime) 部署 Pallas-Bot-AI。然后在控制台 **AI 配置** 的媒体服务区填写运行时地址，安装对应能力包和插件。在测试群试用已安装媒体插件的命令，确认实际收到媒体结果。仅配置 Bot Provider 不会开启唱歌或 TTS。
+
+</section>
+
+</DocTabs>
 
 ## 排查入口
 

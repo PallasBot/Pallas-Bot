@@ -123,3 +123,16 @@ flowchart TD
 | 环境问题 | [FAQ](/FAQ) |
 | AI / LLM 对话 | [LLM 与 AI](llm-and-ai.md) |
 | 日志落盘与导出 | [日志](logs.md) |
+
+
+## 求助时提供什么
+
+先删去密钥、令牌、完整配置、真实 IP、QQ 号和群消息。下面是可复制的模板与一行脱敏示例：
+
+```text
+Pallas-Bot 版本：
+部署方式（Docker / Release / 源码）：
+故障时间和时区：
+做了什么，预期和实际结果：
+脱敏日志示例：[时间] PostgreSQL 连接失败，目标=[已隐藏]
+```

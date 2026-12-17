@@ -402,9 +402,9 @@ docker compose --env-file ./pallas-bot/config/compose.env --profile mongo up -d
 根目录 compose 默认只起 PostgreSQL；Mongo 需显式加 `--profile mongo`。
 :::
 
-::: details 备份与防火墙
-- 备份：`./pallas-bot/data/`、`pallas.toml`、`./postgres/data`（或 `./mongo/data`）
-- 防火墙：仅对可信 IP 开放 **8088**；公网加 HTTPS
+::: warning 备份与防火墙
+- `./pallas-bot/data/` 是应用数据；`./postgres/data`（或 `./mongo/data`）是数据库持久化目录。不要把运行中的库目录直接复制当成可恢复备份；按[更新前的业务库检查](../../guide/update.md#更新前确认备份覆盖业务库)导出并验证恢复。
+- 不要向公网直接开放 **8088**。见[控制台安全访问](../../guide/quickstart.md#安全访问与登录)。
 :::
 
 ::: details 自建镜像与 extras
