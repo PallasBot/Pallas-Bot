@@ -247,3 +247,23 @@ def test_followup_question_without_punctuation_keeps_reply_priority(text, recent
     assert gate(text, False).decision == "skip"
     assert gate("他说然后呢就走了", True).decision == "skip"
     assert gate("哈哈", True).decision == "skip"
+
+
+def test_affinity_silence_defaults_match_config() -> None:
+    from pallas.product.llm.config import LlmConfig
+
+    cfg = LlmConfig()
+    default_gate = evaluate_reply_necessity_gate(
+        text="今天天气不错",
+        bot_id=1,
+        user_affinity=-0.8,
+    )
+    configured_gate = evaluate_reply_necessity_gate(
+        text="今天天气不错",
+        bot_id=1,
+        user_affinity=-0.8,
+        affinity_silence_threshold=cfg.llm_relationship_affinity_silence_threshold,
+        affinity_silence_max_penalty=cfg.llm_relationship_affinity_silence_max_penalty,
+    )
+    assert default_gate == configured_gate
+    assert "affinity-" in default_gate.detail

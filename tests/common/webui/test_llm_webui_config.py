@@ -23,6 +23,15 @@ def test_llm_webui_config_defaults_current_turn_model_decision_off() -> None:
     assert config.llm_current_turn_decision_enabled is False
 
 
+def test_dead_reply_split_randomize_fields_are_removed() -> None:
+    for key in (
+        "llm_reply_split_randomize_enabled",
+        "llm_reply_split_randomize_keep_rate",
+    ):
+        assert key not in LlmWebuiConfig.model_fields
+        assert not hasattr(LlmConfig(), key)
+
+
 def test_runtime_snapshot_opt_in_defaults_off_and_reads_llm_config(monkeypatch) -> None:
     assert LlmConfig().llm_runtime_snapshot_enabled is False
     assert LlmWebuiConfig().llm_runtime_snapshot_enabled is False

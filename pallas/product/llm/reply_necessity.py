@@ -148,8 +148,8 @@ def score_reply_necessity(
     is_followup: bool = False,
     recent_bot_reply_count: int = 0,
     user_affinity: float | None = None,
-    affinity_silence_threshold: float = -0.3,
-    affinity_silence_max_penalty: int = 30,
+    affinity_silence_threshold: float = -0.45,
+    affinity_silence_max_penalty: int = 40,
     replied_recent_message: bool = False,
 ) -> ReplyNecessityScore:
     plain = str(text or "").strip()
@@ -240,8 +240,8 @@ def evaluate_reply_necessity_gate(
     recent_bot_reply_count: int = 0,
     threshold: int = REPLY_NECESSITY_TRIGGER_SCORE,
     user_affinity: float | None = None,
-    affinity_silence_threshold: float = -0.3,
-    affinity_silence_max_penalty: int = 30,
+    affinity_silence_threshold: float = -0.45,
+    affinity_silence_max_penalty: int = 40,
     replied_recent_message: bool = False,
 ) -> ReplyNecessityGateResult:
     scored = score_reply_necessity(

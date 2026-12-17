@@ -116,9 +116,9 @@ class LlmWebuiConfig(BaseModel):
     llm_governance_enabled: bool = Field(
         default=True,
         description=field_help(
-            "是否限制智能对话别刷太勤、单次别写太长",
-            "开=限制频率与字数（推荐，活跃群尤其要开）；关=几乎不限，容易刷屏、费额度",
-            "关了后群很热闹时可能连发很长回复；一般保持开启",
+            "是否启用并发、排队、冷却与背压保护，避免群很热闹时把模型额度刷爆",
+            "开=限制并发与排队，并启用冷却/背压（推荐，活跃群尤其要开）；关=几乎不限，容易刷屏、费额度",
+            "这里不控制单次回复字数；字数由回复门控和单次输入长度限制管理",
         ),
     )
     llm_session_enabled: bool = Field(
@@ -597,9 +597,9 @@ class LlmWebuiConfig(BaseModel):
     llm_reply_gate_enabled: bool = Field(
         default=True,
         description=field_help(
-            "纯表情包等没实质内容的 @，要不要直接忽略、别浪费一次对话",
-            "开=过滤无意义 @（推荐）；关=表情包 @ 也会进智能对话、花钱",
-            "开启后这类 @ 不会提交模型；想逗着玩可临时关掉",
+            "纯表情包、噪声片段、没说完的话等不需要回复的消息，要不要在生成前跳过",
+            "开=过滤不需要回复的消息（推荐），覆盖 @ 与主动接话等入口；关=这些消息也可能触发智能对话",
+            "开启后这类消息不会提交模型；想逗着玩可临时关掉",
         ),
     )
     llm_current_turn_decision_enabled: bool = Field(
@@ -734,22 +734,6 @@ class LlmWebuiConfig(BaseModel):
             "短句省略句号的概率（0～1）",
             "默认 0.9；只在上述短单句条件满足时抽样",
             "设为 0 可保留句号；设为 1 则符合条件时总是省略",
-        ),
-    )
-    llm_reply_split_randomize_enabled: bool = Field(
-        default=True,
-        description=field_help(
-            "短回复要不要偶尔整条一句发出（不打散成多气泡）",
-            "开=约按下方概率随机保留整条；关=一律按现有规则拆分",
-            "用于缓解「X？ Y」式两气泡模板感；默认开",
-        ),
-    )
-    llm_reply_split_randomize_keep_rate: float = Field(
-        default=0.4,
-        description=field_help(
-            "保留整条不发多气泡的概率（0～1）",
-            "默认 0.4；开启随机化时生效",
-            "设 0=总是拆分；设 1=短回复基本不拆",
         ),
     )
     llm_bubble_delay_base_sec: float = Field(
@@ -1099,8 +1083,8 @@ class LlmWebuiConfig(BaseModel):
         ge=0,
         le=3600,
         description=field_help(
-            "同一会话两次自动沉淀记忆至少隔多少秒",
-            "默认 600（10 分钟）。想少记一点调大；0=不冷却（可能记太勤）。须开启自动沉淀",
+            "同一会话两次自动摘要或自动沉淀记忆至少隔多少秒",
+            "默认 600（10 分钟）。想少记一点调大；0=不冷却（可能记太勤）。须开启自动沉淀或共同事件摘要",
             "过密写入会产生大量相似记忆，检索变吵",
         ),
     )
@@ -1118,8 +1102,8 @@ class LlmWebuiConfig(BaseModel):
         default=False,
         description=field_help(
             "要不要自动从群聊提炼 IP 知识（游戏/番剧设定等）",
-            "开=群聊讨论到任何作品时，由模型自动判定并提炼稳定设定写入记忆（推荐）",
-            "会额外调用模型；每群 30 分钟冷却 + 每日预算上限",
+            "开=群聊讨论到任何作品时，由模型自动判定并提炼稳定设定写入记忆；默认关，需要时再开",
+            "会额外调用模型；每群冷却 + 每日预算上限",
         ),
     )
     llm_memory_auto_ip_daily_budget: int = Field(
@@ -1427,8 +1411,6 @@ def get_llm_webui_config() -> LlmWebuiConfig:
         llm_reply_postprocess_enabled=cfg.llm_reply_postprocess_enabled,
         llm_reply_trim_terminal_period_enabled=cfg.llm_reply_trim_terminal_period_enabled,
         llm_reply_trim_terminal_period_rate=cfg.llm_reply_trim_terminal_period_rate,
-        llm_reply_split_randomize_enabled=cfg.llm_reply_split_randomize_enabled,
-        llm_reply_split_randomize_keep_rate=cfg.llm_reply_split_randomize_keep_rate,
         llm_bubble_delay_base_sec=cfg.llm_bubble_delay_base_sec,
         llm_bubble_delay_per_char=cfg.llm_bubble_delay_per_char,
         llm_bubble_delay_jitter=cfg.llm_bubble_delay_jitter,

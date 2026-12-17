@@ -172,7 +172,6 @@ async def test_drunk_reply_splits_into_bubbles_and_extracts_sticker(monkeypatch:
         lambda: LlmConfig(
             llm_reply_trim_terminal_period_enabled=False,
             llm_chat_sticker_enabled=False,
-            llm_reply_split_randomize_enabled=False,
         ),
     )
 
@@ -212,7 +211,6 @@ async def test_delivery_keeps_complete_reply_as_one_bubble(monkeypatch: pytest.M
         "get_llm_config",
         lambda: LlmConfig(
             llm_reply_trim_terminal_period_enabled=False,
-            llm_reply_split_randomize_enabled=False,
         ),
     )
 
@@ -303,7 +301,6 @@ async def test_delivery_splits_complete_multiline_reply_into_bubbles(monkeypatch
         "get_llm_config",
         lambda: LlmConfig(
             llm_reply_trim_terminal_period_enabled=False,
-            llm_reply_split_randomize_enabled=False,
         ),
     )
 
@@ -390,7 +387,6 @@ async def test_delivery_splits_complete_cjk_space_reply_into_bubbles(monkeypatch
         "get_llm_config",
         lambda: LlmConfig(
             llm_reply_trim_terminal_period_enabled=False,
-            llm_reply_split_randomize_enabled=False,
         ),
     )
 
@@ -437,7 +433,6 @@ async def test_delivery_splits_cjk_space_without_band(monkeypatch: pytest.Monkey
         "get_llm_config",
         lambda: LlmConfig(
             llm_reply_trim_terminal_period_enabled=False,
-            llm_reply_split_randomize_enabled=False,
         ),
     )
 

@@ -1246,6 +1246,8 @@ async def prepare_and_submit_llm_chat_turn(
             is_followup=speak_trigger == "followup",
             recent_bot_reply_count=recent_bot_reply_count,
             user_affinity=affinity_value,
+            affinity_silence_threshold=float(getattr(llm_cfg, "llm_relationship_affinity_silence_threshold", -0.45)),
+            affinity_silence_max_penalty=int(getattr(llm_cfg, "llm_relationship_affinity_silence_max_penalty", 40)),
             replied_recent_message=replied_recent_message,
         )
         if group_id is not None:

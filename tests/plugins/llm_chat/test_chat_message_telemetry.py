@@ -567,7 +567,10 @@ async def test_prepare_uses_reply_context_for_reply_decisions(
         "is_to_me": False,
         "speak_trigger": "ambient",
         "turn_id": "turn-reply-context",
-        "llm_cfg": _llm_config(),
+        "llm_cfg": _llm_config(
+            llm_relationship_affinity_silence_threshold=-0.5,
+            llm_relationship_affinity_silence_max_penalty=25,
+        ),
         "chat_cfg": SimpleNamespace(llm_chat_system_prompt_path=""),
         "force_quote_message_id": 700 if reply_event is None else None,
     }
@@ -581,6 +584,8 @@ async def test_prepare_uses_reply_context_for_reply_decisions(
     assert len(turn_inputs) == 1
     assert turn_inputs[0].reply_to_message_id == expected_reply_id
     assert necessity_calls[0]["replied_recent_message"] is expected_replied_recent
+    assert necessity_calls[0]["affinity_silence_threshold"] == -0.5
+    assert necessity_calls[0]["affinity_silence_max_penalty"] == 25
 
 
 @pytest.mark.parametrize(

@@ -356,8 +356,6 @@ def _llm_section() -> WebuiEnvSection:
             "llm_reply_trim_terminal_period_rate": "LLM_REPLY_TRIM_TERMINAL_PERIOD_RATE",
             "llm_reply_typo_enabled": "LLM_REPLY_TYPO_ENABLED",
             "llm_reply_typo_rate": "LLM_REPLY_TYPO_RATE",
-            "llm_reply_split_randomize_enabled": "LLM_REPLY_SPLIT_RANDOMIZE_ENABLED",
-            "llm_reply_split_randomize_keep_rate": "LLM_REPLY_SPLIT_RANDOMIZE_KEEP_RATE",
             "llm_bubble_delay_base_sec": "LLM_BUBBLE_DELAY_BASE_SEC",
             "llm_bubble_delay_per_char": "LLM_BUBBLE_DELAY_PER_CHAR",
             "llm_bubble_delay_jitter": "LLM_BUBBLE_DELAY_JITTER",

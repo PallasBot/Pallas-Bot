@@ -46,7 +46,10 @@ def test_list_webui_env_sections_is_empty():
     assert "LLM_CHAT_ENABLED" in env_keys
     assert "CHAT_ENABLE" in env_keys
     assert "LLM_REPEATER_MODE" not in env_keys
-    assert "LLM_REPEATER_FEEDBACK_ENABLED" in env_keys
+    assert "LLM_REPEATER_FEEDBACK_ENABLED" not in env_keys
+    assert "LLM_REPEATER_BIAS_ENABLED" not in env_keys
+    assert "LLM_REPLY_SPLIT_RANDOMIZE_ENABLED" not in env_keys
+    assert "LLM_REPLY_SPLIT_RANDOMIZE_KEEP_RATE" not in env_keys
     assert "LLM_REPEATER_GROUP_COOLDOWN_SEC" not in env_keys
     assert "LLM_REPEATER_STRONG_COOLDOWN_SEC" not in env_keys
     assert "LLM_REPEATER_STRONG_ATTEMPT_RATE" not in env_keys
@@ -67,7 +70,7 @@ def test_list_webui_env_sections_is_empty():
     assert "LLM_BASE_URL" not in env_keys
     assert "LLM_API_KEY" not in env_keys
     assert "LLM_MODEL" not in env_keys
-    assert "LLM_REPEATER_BIAS_ENABLED" in env_keys
+    assert "LLM_REPEATER_BIAS_ENABLED" not in env_keys
     assert "CONVERSATION_FEATURE_LEVEL" in env_keys
     assert "LLM_VECTOR_RETRIEVE" in env_keys
     assert "LLM_EMBEDDING_MODEL" in env_keys
