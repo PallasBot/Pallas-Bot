@@ -373,3 +373,10 @@ def test_memory_ops_dto_covers_and_matches_llm_model_defaults() -> None:
         if dto_default != model_default:
             drift.append((name, dto_default, model_default))
     assert not drift, f"memory DTO 默认值与 LlmWebuiConfig 不一致: {drift}"
+
+
+def test_memory_ops_covers_all_memory_panel_fields() -> None:
+    from pallas.product.llm.ops_config import MEMORY_FIELD_NAMES
+    from pallas.product.llm.webui_ui import MEMORY_FIELD_NAMES as UI_FIELDS
+
+    assert set(UI_FIELDS) <= set(MEMORY_FIELD_NAMES)
