@@ -28,15 +28,10 @@ def _reset_common_runtime_state():
 
     from pallas.core.platform.multi_bot import dedup
     from pallas.core.platform.shard import ingress_metrics
-    from pallas.core.platform.shard.coord import repeater_buffer, repeater_reply_buffer
     from pallas.core.platform.shard.registry import config as shard_config
     from pallas.core.platform.shard.registry import store as shard_store
 
     original_matchers = {priority: list(items) for priority, items in nb_matcher.matchers.items()}
-    repeater_buffer._seen_event_ids.clear()
-    repeater_buffer._seen_set.clear()
-    repeater_reply_buffer._seen_event_ids.clear()
-    repeater_reply_buffer._seen_set.clear()
     nb_matcher.matchers.clear()
     dedup._cross_bot_claim_owners.clear()
     dedup._group_message_once_keys.clear()
@@ -50,10 +45,6 @@ def _reset_common_runtime_state():
     for key in set(os.environ) - set(original_env):
         del os.environ[key]
     os.environ.update(original_env)
-    repeater_buffer._seen_event_ids.clear()
-    repeater_buffer._seen_set.clear()
-    repeater_reply_buffer._seen_event_ids.clear()
-    repeater_reply_buffer._seen_set.clear()
     nb_matcher.matchers.clear()
     nb_matcher.matchers.update({priority: list(items) for priority, items in original_matchers.items()})
     dedup._cross_bot_claim_owners.clear()

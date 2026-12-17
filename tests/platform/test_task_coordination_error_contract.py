@@ -308,33 +308,6 @@ async def test_song_peek_missing_task_is_404(monkeypatch) -> None:
     assert client.writes == []
 
 
-async def test_hub_forward_lookup_failure_is_503(monkeypatch) -> None:
-    from pallas.core.platform.shard.coord import ai_callback_forward
-
-    client = RecordingRedis()
-    client.raise_on_get = OSError("socket reset")
-    bind_required(monkeypatch, client)
-
-    def no_http(*_args, **_kwargs):  # noqa: ANN002, ANN003
-        raise AssertionError("lookup failure must not attempt forwarding")
-
-    monkeypatch.setattr(ai_callback_forward.httpx, "AsyncClient", no_http)
-    with pytest.raises(HTTPException) as exc:
-        await ai_callback_forward.forward_ai_callback_to_worker("hub", status="failed")
-    assert exc.value.status_code == 503
-    assert client.writes == []
-
-
-async def test_hub_forward_missing_task_is_404(monkeypatch) -> None:
-    from pallas.core.platform.shard.coord import ai_callback_forward
-
-    client = RecordingRedis()
-    bind_required(monkeypatch, client)
-    with pytest.raises(HTTPException) as exc:
-        await ai_callback_forward.forward_ai_callback_to_worker("hub-missing", status="failed")
-    assert exc.value.status_code == 404
-
-
 def test_tools_route_lookup_failure_is_503(tmp_path, monkeypatch) -> None:
     from fastapi import FastAPI
     from starlette.testclient import TestClient
