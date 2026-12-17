@@ -15,9 +15,14 @@ from pallas.core.platform.ai_callback.media_task_hooks import (
     invoke_media_task_failure,
     invoke_media_task_success,
 )
+from pallas.core.platform.ai_callback.media_task_ledger import (
+    record_media_task_callback_received,
+    record_media_task_outcome,
+)
 from pallas.core.platform.ai_callback.task_types import (
     CHAT_DRUNK_TASK_TYPE,
     DRAW_IMAGE_TASK_TYPE,
+    MEDIA_TASK_TYPES,
     VOICE_TASK_TYPES,
 )
 from pallas.product.llm.delivery import (
@@ -142,6 +147,9 @@ async def run_ai_callback(
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
     _verify_song_binding(task, song_id)
+    is_media_task = str(task.get("task_type") or "").strip() in MEDIA_TASK_TYPES
+    if is_media_task:
+        record_media_task_callback_received(task_id, task)
     parsed_agent_trace: dict | None = None
     if agent_trace:
         try:
@@ -219,6 +227,13 @@ async def run_ai_callback(
                 logger.debug("LLM callback failure telemetry skipped for task [{}]", task_id)
         track_llm_callback(task, "callback_fail")
         invoke_media_task_failure(task)
+        if is_media_task:
+            record_media_task_outcome(
+                task_id,
+                succeeded=False,
+                task_status=task,
+                failure_class="task_failed",
+            )
         if bot is not None and group_id:
             fail_msg = failure_reply_for_task(task)
             if fail_msg:
@@ -250,8 +265,10 @@ async def run_ai_callback(
         delivered = delivery_outcome.delivered
         task_type = str(task.get("task_type") or "").strip()
         media_delivered: bool | None = None
+        file_bytes_len: int | None = None
         if file and group_id and bot is not None:
             file_bytes = await file.read()
+            file_bytes_len = len(file_bytes)
             logger.debug(
                 "AI callback read file for task [{}] from bot [{}] in group [{}]; type [{}], "
                 "bytes [{}], song [{}], chunk [{}], key [{}].",
@@ -307,6 +324,26 @@ async def run_ai_callback(
                 delivery_status=final_status,
                 sent_bubble_count=delivery_outcome.sent_bubble_count,
                 total_bubble_count=delivery_outcome.total_bubble_count,
+            )
+
+        if is_media_task:
+            media_succeeded = bool(media_delivered) if file is not None else bool(delivered)
+            result: dict[str, object] = {}
+            if file_bytes_len is not None:
+                result["file_size"] = file_bytes_len
+            if song_id is not None:
+                result["song_id"] = song_id
+            if chunk_index is not None:
+                result["chunk_index"] = chunk_index
+            if key is not None:
+                result["key"] = key
+            record_media_task_outcome(
+                task_id,
+                succeeded=media_succeeded,
+                task_status=task,
+                failure_class=None if media_succeeded else "delivery_failed",
+                error=None if media_succeeded else "delivery_failed",
+                result=result or None,
             )
 
         if (

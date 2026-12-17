@@ -587,17 +587,25 @@ class TaskManager:
 
     @classmethod
     async def refresh(cls):
+        from pallas.core.platform.ai_callback.task_types import MEDIA_TASK_TYPES
         from pallas.core.platform.shard.coord.ai_task_registry import ai_task_ttl_sec
 
         ttl = ai_task_ttl_sec()
+        expired_media_ids: list[str] = []
         async with cls._lock:
             current_time = time.time()
-            cls._tasks = {
-                task_id: task_status
-                for task_id, task_status in cls._tasks.items()
-                if task_status.get("start_time", 0) + ttl >= current_time
-            }
+            kept_tasks: dict[str, dict] = {}
+            for task_id, task_status in cls._tasks.items():
+                if task_status.get("start_time", 0) + ttl >= current_time:
+                    kept_tasks[task_id] = task_status
+                elif task_status.get("task_type") in MEDIA_TASK_TYPES:
+                    expired_media_ids.append(task_id)
+            cls._tasks = kept_tasks
             cls._terminal = {task_id: expiry for task_id, expiry in cls._terminal.items() if expiry >= current_time}
+        if expired_media_ids:
+            from pallas.core.platform.ai_callback.media_task_ledger import record_media_task_timed_out
+
+            record_media_task_timed_out(expired_media_ids)
 
     @classmethod
     def _binding(cls, task_status: dict) -> tuple[str, str, str, str, str]:
@@ -647,6 +655,9 @@ class TaskManager:
             from pallas.core.platform.ai_callback.task_registration import register_ai_task_in_bot_process
 
             await register_ai_task_in_bot_process(task_id, normalized)
+        from pallas.core.platform.ai_callback.media_task_ledger import record_media_task_submitted
+
+        record_media_task_submitted(task_id, normalized)
         return "ok"
 
     @classmethod
@@ -687,14 +698,19 @@ class TaskManager:
     @classmethod
     async def remove_task(cls, task_id: str):
         """取消任务；共享终态提交成功后才落本地终态，失败抛 AiTaskRedisError 不宣称成功。"""
+        from pallas.core.platform.ai_callback.task_types import MEDIA_TASK_TYPES
         from pallas.core.platform.shard.coord.ai_task_registry import ai_task_ttl_sec, remove_ai_task
 
         await cls.refresh()
         await asyncio.to_thread(remove_ai_task, task_id)
         async with cls._lock:
-            cls._tasks.pop(task_id, None)
+            removed = cls._tasks.pop(task_id, None)
             cls._terminal[task_id] = time.time() + ai_task_ttl_sec()
         if os.environ.get("PALLAS_BOT_ROLE", "").strip().lower() == "work":
             from pallas.core.platform.ai_callback.task_registration import unregister_ai_task_in_bot_process
 
             await unregister_ai_task_in_bot_process(task_id)
+        if removed is None or removed.get("task_type") in MEDIA_TASK_TYPES:
+            from pallas.core.platform.ai_callback.media_task_ledger import record_media_task_cancelled
+
+            record_media_task_cancelled(task_id)

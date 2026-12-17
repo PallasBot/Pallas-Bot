@@ -7,7 +7,7 @@
 实现源码：
 
 - 编排入口：`packages/pb_webui/extended_api.py`（`register_extended_api`，挂载各域 `register_*_router`）
-- 域路由模块：`auth_security_api`、`system_home_api`、`plugins_console_api`、`common_config_api`、`llm_product_api`、`stats_dashboard_api`、`social_api`、`db_api`、`instances_configs_api`、`update_api`、`ai_extension_api`、`logs_api`，以及 `acl_api`、`llm_ops_api`、`memory_graph_api`、`agent_platform_api`、`sharing_groups_api`、`jargon_api`、`console_metrics_runtime`、`extended_common`
+- 域路由模块：`auth_security_api`、`system_home_api`、`plugins_console_api`、`common_config_api`、`llm_product_api`、`stats_dashboard_api`、`social_api`、`db_api`、`instances_configs_api`、`update_api`、`ai_extension_api`、`logs_api`，以及 `acl_api`、`llm_ops_api`、`memory_graph_api`、`agent_platform_api`、`media_tasks_api`、`sharing_groups_api`、`jargon_api`、`console_metrics_runtime`、`extended_common`
 - 轻量健康检查：`packages/pb_webui/api.py`
 - 登录与静态页：`packages/pb_webui/public.py`
 - 配置段 / 插件页：`pallas/console/webui/`
@@ -52,6 +52,7 @@
 | [Agent Platform](09-agent-platform.md) | 人物事实、同意、任务、工具目录 |
 | [互通组](10-sharing-groups.md) | 按能力划分的跨群共享组管理与范围解析 |
 | [黑话词条](11-jargon.md) | 群内黑话词条学习结果、释义与审核管理 |
+| [媒体任务](12-media-tasks.md) | 唱歌、牛牛说、点歌、播放与画画异步任务观测 |
 
 ## 写操作与热重载
 

@@ -1,0 +1,605 @@
+"""媒体任务观测账本：记录提交、回调与投递结果，供控制台查询。"""
+
+from __future__ import annotations
+
+import json
+import os
+import time
+from contextlib import contextmanager
+from pathlib import Path
+from threading import Lock
+from typing import TYPE_CHECKING, Any
+
+from pallas.core.foundation.fs_lock import atomic_write_text, interprocess_file_lock
+from pallas.core.foundation.paths import plugin_data_dir
+from pallas.core.platform.ai_callback.task_types import MEDIA_TASK_TYPES
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+_DEFAULT_RETENTION_SEC = 7 * 86_400
+_DEFAULT_MAX_RECORDS = 500
+_DEFAULT_ACTIVE_TIMEOUT_SEC = 3_600
+_DETAIL_KEYS = (
+    "song_id",
+    "song_name",
+    "speaker",
+    "chunk_index",
+    "key",
+    "text_chars",
+    "prompt_chars",
+    "voice_only",
+    "parent_task_type",
+    "message_id",
+)
+_RESULT_KEYS = ("file_size", "song_id", "chunk_index", "key")
+_ACTIVE_STATES = frozenset({"submitted"})
+_TERMINAL_STATES = frozenset({"succeeded", "failed", "cancelled", "timeout"})
+
+_STORE_LOCK = Lock()
+
+
+class MediaTaskLedgerError(RuntimeError):
+    """媒体任务账本读写失败。"""
+
+
+def media_task_store_path() -> Path:
+    env_dir = str(os.environ.get("PALLAS_DATA_DIR") or "").strip()
+    if env_dir:
+        path = Path(env_dir) / "pallas_llm" / "media_tasks.json"
+    else:
+        path = plugin_data_dir("pb_webui", create=True) / "pallas_llm" / "media_tasks.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def media_task_retention_sec() -> float:
+    raw = str(os.environ.get("PALLAS_MEDIA_TASK_RETENTION_SEC") or "").strip()
+    try:
+        value = float(raw) if raw else float(_DEFAULT_RETENTION_SEC)
+    except ValueError:
+        value = float(_DEFAULT_RETENTION_SEC)
+    return max(300.0, value)
+
+
+def media_task_active_timeout_sec() -> float:
+    raw = str(os.environ.get("PALLAS_MEDIA_TASK_TIMEOUT_SEC") or "").strip()
+    try:
+        value = float(raw) if raw else float(_DEFAULT_ACTIVE_TIMEOUT_SEC)
+    except ValueError:
+        value = float(_DEFAULT_ACTIVE_TIMEOUT_SEC)
+    return max(60.0, value)
+
+
+def media_task_max_records() -> int:
+    raw = str(os.environ.get("PALLAS_MEDIA_TASK_MAX_RECORDS") or "").strip()
+    try:
+        value = int(raw) if raw else _DEFAULT_MAX_RECORDS
+    except ValueError:
+        value = _DEFAULT_MAX_RECORDS
+    return max(50, min(value, 5000))
+
+
+def _is_work_process() -> bool:
+    return str(os.environ.get("PALLAS_BOT_ROLE") or "").strip().lower() == "work"
+
+
+@contextmanager
+def _locked_store() -> Iterator[Path]:
+    path = media_task_store_path()
+    try:
+        with _STORE_LOCK, interprocess_file_lock(path.with_suffix(".lock")):
+            yield path
+    except MediaTaskLedgerError:
+        raise
+    except OSError as exc:
+        raise MediaTaskLedgerError("媒体任务存储不可用") from exc
+
+
+def _load_records(path: Path) -> list[dict[str, Any]]:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return []
+    except UnicodeDecodeError as exc:
+        raise MediaTaskLedgerError("媒体任务存储编码无效") from exc
+    except OSError as exc:
+        raise MediaTaskLedgerError("媒体任务存储读取失败") from exc
+    try:
+        raw = json.loads(text)
+    except ValueError as exc:
+        raise MediaTaskLedgerError("媒体任务存储内容无效") from exc
+    if not isinstance(raw, list):
+        raise MediaTaskLedgerError("媒体任务存储内容无效")
+    return [item for item in raw if isinstance(item, dict) and str(item.get("request_id") or "").strip()]
+
+
+def _save_records(path: Path, records: list[dict[str, Any]]) -> None:
+    try:
+        atomic_write_text(path, json.dumps(records, ensure_ascii=False, indent=2) + "\n")
+    except (OSError, TypeError, ValueError) as exc:
+        raise MediaTaskLedgerError("媒体任务存储写入失败") from exc
+
+
+def _int_or_none(raw: Any, *, minimum: int = 0) -> int | None:
+    if raw is None or isinstance(raw, bool):
+        return None
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return None
+    return value if value >= minimum else None
+
+
+def _safe_scalar(raw: Any) -> Any:
+    if raw is None or isinstance(raw, (bool, int, float)):
+        return raw
+    text = str(raw).strip()
+    if not text:
+        return None
+    return text[:160]
+
+
+def _safe_details(source: dict[str, Any], keys: tuple[str, ...] = _DETAIL_KEYS) -> dict[str, Any]:
+    details: dict[str, Any] = {}
+    for key in keys:
+        if key not in source:
+            continue
+        value = _safe_scalar(source.get(key))
+        if value is not None:
+            details[key] = value
+    return details
+
+
+def _normalize_record(raw: dict[str, Any]) -> dict[str, Any] | None:
+    request_id = str(raw.get("request_id") or "").strip()
+    capability = str(raw.get("capability") or "").strip()
+    bot_id = _int_or_none(raw.get("bot_id"), minimum=1)
+    if not request_id or capability not in MEDIA_TASK_TYPES or bot_id is None:
+        return None
+    now = time.time()
+    submitted_at = float(raw.get("submitted_at") or now)
+    state = str(raw.get("state") or "submitted").strip()
+    if state not in _ACTIVE_STATES | _TERMINAL_STATES:
+        state = "submitted"
+    group_id = _int_or_none(raw.get("group_id"), minimum=0)
+    user_id = _int_or_none(raw.get("user_id"), minimum=1)
+    stages_raw = raw.get("stages")
+    stages: list[dict[str, Any]] = []
+    if isinstance(stages_raw, list):
+        for stage in stages_raw:
+            if not isinstance(stage, dict):
+                continue
+            event = str(stage.get("event") or "").strip()
+            if not event:
+                continue
+            stages.append({
+                "event": event,
+                "at": float(stage.get("at") or submitted_at),
+                "detail": _safe_scalar(stage.get("detail")),
+            })
+    if not stages:
+        stages.append({"event": "submitted", "at": submitted_at, "detail": None})
+    details = raw.get("details")
+    return {
+        "request_id": request_id,
+        "capability": capability,
+        "state": state,
+        "bot_id": bot_id,
+        "group_id": group_id if group_id is not None else 0,
+        "user_id": user_id,
+        "submitted_at": submitted_at,
+        "callback_received_at": float(raw["callback_received_at"])
+        if raw.get("callback_received_at") is not None
+        else None,
+        "finished_at": float(raw["finished_at"]) if raw.get("finished_at") is not None else None,
+        "updated_at": float(raw.get("updated_at") or submitted_at),
+        "failure_class": str(raw["failure_class"]) if raw.get("failure_class") else None,
+        "error": str(raw["error"])[:500] if raw.get("error") else None,
+        "details": details if isinstance(details, dict) else {},
+        "stages": stages,
+    }
+
+
+def _append_stage(record: dict[str, Any], event: str, at: float, detail: str | None = None) -> None:
+    stages = record.setdefault("stages", [])
+    if not isinstance(stages, list):
+        stages = []
+        record["stages"] = stages
+    if stages and isinstance(stages[-1], dict) and stages[-1].get("event") == event:
+        stages[-1]["at"] = at
+        if detail is not None:
+            stages[-1]["detail"] = detail
+        return
+    stages.append({"event": event, "at": at, "detail": detail})
+
+
+def _new_record(task_id: str, task_status: dict[str, Any], now: float) -> dict[str, Any] | None:
+    capability = str(task_status.get("task_type") or "").strip()
+    if capability not in MEDIA_TASK_TYPES:
+        return None
+    bot_id = _int_or_none(task_status.get("bot_id"), minimum=1)
+    if bot_id is None:
+        return None
+    raw_start = task_status.get("start_time")
+    submitted_at = float(raw_start) if isinstance(raw_start, (int, float)) and not isinstance(raw_start, bool) else now
+    group_id = _int_or_none(task_status.get("group_id"), minimum=0)
+    user_id = _int_or_none(task_status.get("user_id"), minimum=1)
+    return {
+        "request_id": task_id,
+        "capability": capability,
+        "state": "submitted",
+        "bot_id": bot_id,
+        "group_id": group_id if group_id is not None else 0,
+        "user_id": user_id,
+        "submitted_at": submitted_at,
+        "callback_received_at": None,
+        "finished_at": None,
+        "updated_at": now,
+        "failure_class": None,
+        "error": None,
+        "details": _safe_details(task_status),
+        "stages": [{"event": "submitted", "at": submitted_at, "detail": None}],
+    }
+
+
+def _find_record(records: list[dict[str, Any]], task_id: str) -> dict[str, Any] | None:
+    for record in records:
+        if record.get("request_id") == task_id:
+            return record
+    return None
+
+
+def _ensure_record(
+    records: list[dict[str, Any]],
+    task_id: str,
+    task_status: dict[str, Any] | None,
+    now: float,
+) -> dict[str, Any] | None:
+    record = _find_record(records, task_id)
+    if record is not None:
+        return record
+    if not isinstance(task_status, dict):
+        return None
+    record = _new_record(task_id, task_status, now)
+    if record is None:
+        return None
+    records.append(record)
+    return record
+
+
+def _prune(records: list[dict[str, Any]], now: float) -> list[dict[str, Any]]:
+    cutoff = now - media_task_retention_sec()
+    kept = [
+        record
+        for record in records
+        if record.get("state") in _ACTIVE_STATES or float(record.get("updated_at") or 0) >= cutoff
+    ]
+    max_records = media_task_max_records()
+    if len(kept) > max_records:
+        older = sorted(
+            (item for item in kept if item.get("state") not in _ACTIVE_STATES),
+            key=lambda item: float(item.get("submitted_at") or 0),
+        )
+        overflow = len(kept) - max_records
+        drop_ids = {item.get("request_id") for item in older[:overflow]}
+        kept = [item for item in kept if item.get("request_id") not in drop_ids]
+    return kept
+
+
+def _mutate(mutator, *, now: float | None = None) -> Any:
+    current = time.time() if now is None else now
+    with _locked_store() as path:
+        records = [_normalize_record(item) for item in _load_records(path)]
+        normalized = [item for item in records if item is not None]
+        result = mutator(normalized, current)
+        normalized = _prune(normalized, current)
+        _save_records(path, normalized)
+        return result
+
+
+def _record_submitted(task_id: str, task_status: dict[str, Any], now: float) -> None:
+    if _is_work_process():
+        return
+    if str(task_status.get("task_type") or "").strip() not in MEDIA_TASK_TYPES:
+        return
+    if _int_or_none(task_status.get("bot_id"), minimum=1) is None:
+        return
+
+    def mutate(records: list[dict[str, Any]], current: float) -> None:
+        record = _find_record(records, task_id)
+        if record is not None:
+            return
+        created = _new_record(task_id, task_status, current)
+        if created is not None:
+            records.append(created)
+
+    _mutate(mutate, now=now)
+
+
+def record_media_task_submitted(task_id: str, task_status: dict[str, Any]) -> None:
+    try:
+        _record_submitted(task_id, task_status, time.time())
+    except Exception as exc:  # noqa: BLE001
+        _log_ledger_failure("submit", task_id, exc)
+
+
+def record_media_task_cancelled(task_id: str) -> None:
+    try:
+        _record_cancelled(task_id, time.time())
+    except Exception as exc:  # noqa: BLE001
+        _log_ledger_failure("cancel", task_id, exc)
+
+
+def _record_cancelled(task_id: str, now: float) -> None:
+    def mutate(records: list[dict[str, Any]], current: float) -> None:
+        record = _find_record(records, task_id)
+        if record is None or record.get("state") not in _ACTIVE_STATES:
+            return
+        record["state"] = "cancelled"
+        record["finished_at"] = current
+        record["updated_at"] = current
+        record["failure_class"] = "cancelled"
+        record["error"] = "cancelled"
+        _append_stage(record, "cancelled", current)
+
+    _mutate(mutate, now=now)
+
+
+def record_media_task_timed_out(task_ids: list[str]) -> None:
+    if not task_ids:
+        return
+    try:
+        _record_timed_out(task_ids, time.time())
+    except Exception as exc:  # noqa: BLE001
+        _log_ledger_failure("timeout", ",".join(task_ids[:3]), exc)
+
+
+def _record_timed_out(task_ids: list[str], now: float) -> None:
+    wanted = set(task_ids)
+
+    def mutate(records: list[dict[str, Any]], current: float) -> None:
+        for record in records:
+            if record.get("request_id") not in wanted or record.get("state") not in _ACTIVE_STATES:
+                continue
+            record["state"] = "timeout"
+            record["finished_at"] = current
+            record["updated_at"] = current
+            record["failure_class"] = "timeout"
+            record["error"] = "timeout"
+            _append_stage(record, "timeout", current)
+
+    _mutate(mutate, now=now)
+
+
+def record_media_task_callback_received(task_id: str, task_status: dict[str, Any] | None = None) -> None:
+    try:
+        _record_callback_received(task_id, task_status, time.time())
+    except Exception as exc:  # noqa: BLE001
+        _log_ledger_failure("callback", task_id, exc)
+
+
+def _record_callback_received(task_id: str, task_status: dict[str, Any] | None, now: float) -> None:
+    if isinstance(task_status, dict) and str(task_status.get("task_type") or "").strip() not in MEDIA_TASK_TYPES:
+        return
+
+    def mutate(records: list[dict[str, Any]], current: float) -> None:
+        record = _ensure_record(records, task_id, task_status, current)
+        if record is None:
+            return
+        record["callback_received_at"] = record.get("callback_received_at") or current
+        record["updated_at"] = current
+        if record.get("state") in _TERMINAL_STATES and record.get("state") != "timeout":
+            return
+        if record.get("state") == "timeout":
+            record["state"] = "submitted"
+            record["finished_at"] = None
+            record["failure_class"] = None
+            record["error"] = None
+        _append_stage(record, "callback_received", current)
+
+    _mutate(mutate, now=now)
+
+
+def record_media_task_outcome(
+    task_id: str,
+    *,
+    succeeded: bool,
+    task_status: dict[str, Any] | None = None,
+    failure_class: str | None = None,
+    error: str | None = None,
+    result: dict[str, Any] | None = None,
+    detail: str | None = None,
+) -> None:
+    try:
+        _record_outcome(
+            task_id,
+            succeeded=succeeded,
+            task_status=task_status,
+            failure_class=failure_class,
+            error=error,
+            result=result,
+            detail=detail,
+            now=time.time(),
+        )
+    except Exception as exc:  # noqa: BLE001
+        _log_ledger_failure("outcome", task_id, exc)
+
+
+def _record_outcome(
+    task_id: str,
+    *,
+    succeeded: bool,
+    task_status: dict[str, Any] | None,
+    failure_class: str | None,
+    error: str | None,
+    result: dict[str, Any] | None,
+    detail: str | None,
+    now: float,
+) -> None:
+    if isinstance(task_status, dict) and str(task_status.get("task_type") or "").strip() not in MEDIA_TASK_TYPES:
+        return
+
+    def mutate(records: list[dict[str, Any]], current: float) -> None:
+        record = _ensure_record(records, task_id, task_status, current)
+        if record is None:
+            return
+        if record.get("state") == "cancelled":
+            return
+        if record.get("state") in {"succeeded", "failed"}:
+            return
+        if result:
+            details = record.setdefault("details", {})
+            if isinstance(details, dict):
+                details.update(_safe_details(result, _RESULT_KEYS))
+        record["updated_at"] = current
+        record["finished_at"] = current
+        if succeeded:
+            record["state"] = "succeeded"
+            record["failure_class"] = None
+            record["error"] = None
+            _append_stage(record, "succeeded", current, detail)
+            return
+        record["state"] = "failed"
+        record["failure_class"] = failure_class or "task_failed"
+        record["error"] = (error or failure_class or "task_failed")[:500]
+        _append_stage(record, "failed", current, detail or record["failure_class"])
+
+    _mutate(mutate, now=now)
+
+
+def _public_record(record: dict[str, Any]) -> dict[str, Any]:
+    submitted_at = float(record.get("submitted_at") or 0)
+    callback_at = record.get("callback_received_at")
+    finished_at = record.get("finished_at")
+    queue_wait_ms = int((float(callback_at) - submitted_at) * 1000) if callback_at is not None else None
+    task_runtime_ms = (
+        int((float(finished_at) - float(callback_at)) * 1000)
+        if callback_at is not None and finished_at is not None
+        else None
+    )
+    duration_ms = int((float(finished_at) - submitted_at) * 1000) if finished_at is not None else None
+    public = dict(record)
+    public["queue_wait_ms"] = queue_wait_ms
+    public["task_runtime_ms"] = task_runtime_ms
+    public["duration_ms"] = duration_ms
+    return public
+
+
+def _expire_unlocked(records: list[dict[str, Any]], now: float) -> bool:
+    cutoff = now - media_task_active_timeout_sec()
+    changed = False
+    for record in records:
+        if record.get("state") not in _ACTIVE_STATES:
+            continue
+        updated = float(record.get("updated_at") or record.get("submitted_at") or 0)
+        if updated > cutoff:
+            continue
+        record["state"] = "timeout"
+        record["finished_at"] = now
+        record["updated_at"] = now
+        record["failure_class"] = "timeout"
+        record["error"] = "timeout"
+        _append_stage(record, "timeout", now)
+        changed = True
+    return changed
+
+
+def expire_stale_media_tasks(*, now: float | None = None) -> int:
+    current = time.time() if now is None else now
+    with _locked_store() as path:
+        raw = _load_records(path)
+        records = [item for item in (_normalize_record(row) for row in raw) if item is not None]
+        if not _expire_unlocked(records, current):
+            return 0
+        records = _prune(records, current)
+        _save_records(path, records)
+        return 1
+
+
+def _read_normalized(now: float) -> list[dict[str, Any]]:
+    with _locked_store() as path:
+        raw = _load_records(path)
+        records = [item for item in (_normalize_record(row) for row in raw) if item is not None]
+    if _expire_unlocked(records, now):
+        expire_stale_media_tasks(now=now)
+        with _locked_store() as path:
+            raw = _load_records(path)
+            records = [item for item in (_normalize_record(row) for row in raw) if item is not None]
+    return records
+
+
+def list_media_tasks(
+    *,
+    bot_id: int | None = None,
+    group_id: int | None = None,
+    capability: str | None = None,
+    state: str = "all",
+    offset: int = 0,
+    limit: int = 50,
+    now: float | None = None,
+) -> dict[str, Any]:
+    current = time.time() if now is None else now
+    records = _read_normalized(current)
+    scoped: list[dict[str, Any]] = []
+    for record in records:
+        if bot_id is not None and record.get("bot_id") != bot_id:
+            continue
+        if group_id is not None and record.get("group_id") != group_id:
+            continue
+        if capability and record.get("capability") != capability:
+            continue
+        scoped.append(record)
+    counts = {"all": len(scoped), "active": 0, "succeeded": 0, "failed": 0, "cancelled": 0, "timeout": 0}
+    for record in scoped:
+        record_state = str(record.get("state") or "")
+        if record_state in counts:
+            counts[record_state] += 1
+        if record_state in _ACTIVE_STATES:
+            counts["active"] += 1
+    if state != "all":
+        wanted = "submitted" if state == "active" else state
+        filtered = [record for record in scoped if record.get("state") == wanted]
+    else:
+        filtered = scoped
+    filtered.sort(key=lambda item: float(item.get("submitted_at") or 0), reverse=True)
+    page = filtered[offset : offset + limit]
+    return {
+        "scope": {"bot_id": bot_id, "group_id": group_id},
+        "capability": capability,
+        "state": state,
+        "counts": counts,
+        "total": len(filtered),
+        "count": len(page),
+        "offset": offset,
+        "limit": limit,
+        "items": [_public_record(item) for item in page],
+    }
+
+
+def get_media_task(
+    request_id: str,
+    *,
+    bot_id: int | None = None,
+    group_id: int | None = None,
+    now: float | None = None,
+) -> dict[str, Any] | None:
+    current = time.time() if now is None else now
+    records = _read_normalized(current)
+    record = _find_record(records, request_id)
+    if record is None:
+        return None
+    if bot_id is not None and record.get("bot_id") != bot_id:
+        return None
+    if group_id is not None and record.get("group_id") != group_id:
+        return None
+    return _public_record(record)
+
+
+def _log_ledger_failure(action: str, task_id: str, exc: Exception) -> None:
+    try:
+        from nonebot import logger
+
+        logger.debug("Media task ledger {} failed for task [{}]: {}", action, task_id, exc)
+    except Exception:  # noqa: BLE001
+        pass

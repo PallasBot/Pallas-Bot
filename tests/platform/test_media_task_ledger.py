@@ -1,0 +1,246 @@
+from __future__ import annotations
+
+import asyncio
+import time
+from io import BytesIO
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+from fastapi import APIRouter, FastAPI, UploadFile
+from fastapi.testclient import TestClient
+
+from packages.pb_webui.media_tasks_api import register_media_tasks_router
+from pallas.core.foundation.config import TaskManager
+from pallas.core.platform.ai_callback import media_task_ledger as ledger
+from pallas.core.platform.ai_callback import runner as ai_callback_runner
+
+
+@pytest.fixture(autouse=True)
+def isolate_media_task_ledger(monkeypatch: pytest.MonkeyPatch, tmp_path):
+    path = tmp_path / "media_tasks.json"
+    monkeypatch.setattr(ledger, "media_task_store_path", lambda: path)
+    monkeypatch.delenv("PALLAS_BOT_ROLE", raising=False)
+    monkeypatch.setattr("pallas.core.platform.coord.redis_settings.coord_redis_task_required", lambda: False)
+    monkeypatch.setattr("pallas.core.platform.coord.redis_settings.coord_redis_enabled", lambda: False)
+    monkeypatch.setattr(TaskManager, "_tasks", {})
+    monkeypatch.setattr(TaskManager, "_terminal", {})
+    monkeypatch.setattr(TaskManager, "_lock", asyncio.Lock())
+    return path
+
+
+def make_task(task_id: str, task_type: str = "sing", *, group_id: int = 2, bot_id: str = "1", **extra):
+    return {
+        "bot_id": bot_id,
+        "group_id": group_id,
+        "user_id": 3,
+        "task_type": task_type,
+        "start_time": 1_000.0,
+        **extra,
+        "request_id": task_id,
+    }
+
+
+def test_ledger_records_lifecycle_filters_and_derived_timings(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = {"now": 1_000.0}
+    monkeypatch.setattr(ledger.time, "time", lambda: clock["now"])
+
+    ledger.record_media_task_submitted(
+        "sing-1",
+        make_task(
+            "sing-1",
+            "sing",
+            start_time=1_000.0,
+            song_id="42",
+            speaker="pallas",
+            chunk_index=0,
+            key=0,
+        ),
+    )
+    clock["now"] = 1_005.0
+    ledger.record_media_task_submitted(
+        "tts-1",
+        make_task("tts-1", "tts", start_time=1_005.0, group_id=0, text_chars=12),
+    )
+    clock["now"] = 1_010.0
+    ledger.record_media_task_submitted(
+        "draw-1",
+        make_task("draw-1", "draw", start_time=1_010.0, group_id=0, prompt_chars=20),
+    )
+    ledger.record_media_task_submitted("chat-1", make_task("chat-1", "llm_chat", user_text="secret"))
+
+    clock["now"] = 1_012.0
+    ledger.record_media_task_callback_received("sing-1", make_task("sing-1", "sing"))
+    clock["now"] = 1_015.0
+    ledger.record_media_task_outcome(
+        "sing-1",
+        succeeded=True,
+        task_status=make_task("sing-1", "sing"),
+        result={"file_size": 1234, "song_id": "42", "chunk_index": 0, "key": 0},
+    )
+    clock["now"] = 1_020.0
+    ledger.record_media_task_outcome(
+        "tts-1",
+        succeeded=False,
+        task_status=make_task("tts-1", "tts"),
+        failure_class="task_failed",
+    )
+
+    result = ledger.list_media_tasks(now=1_025.0)
+    assert result["counts"] == {"all": 3, "active": 1, "succeeded": 1, "failed": 1, "cancelled": 0, "timeout": 0}
+    assert [item["request_id"] for item in result["items"]] == ["draw-1", "tts-1", "sing-1"]
+    sing = ledger.get_media_task("sing-1", now=1_025.0)
+    assert sing is not None
+    assert sing["state"] == "succeeded"
+    assert sing["queue_wait_ms"] == 12_000
+    assert sing["task_runtime_ms"] == 3_000
+    assert sing["duration_ms"] == 15_000
+    assert [stage["event"] for stage in sing["stages"]] == ["submitted", "callback_received", "succeeded"]
+    assert sing["details"]["file_size"] == 1234
+    assert "secret" not in str(result)
+
+    assert ledger.list_media_tasks(capability="tts", now=1_025.0)["total"] == 1
+    assert ledger.list_media_tasks(bot_id=1, group_id=0, now=1_025.0)["total"] == 2
+    assert ledger.list_media_tasks(state="failed", now=1_025.0)["items"][0]["request_id"] == "tts-1"
+    assert ledger.list_media_tasks(state="active", now=1_025.0)["items"][0]["request_id"] == "draw-1"
+    assert ledger.list_media_tasks(capability="draw", offset=1, limit=5, now=1_025.0)["count"] == 0
+    assert ledger.get_media_task("sing-1", group_id=0, now=1_025.0) is None
+
+
+def test_ledger_marks_stale_active_tasks_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PALLAS_MEDIA_TASK_TIMEOUT_SEC", "60")
+    clock = {"now": 1_000.0}
+    monkeypatch.setattr(ledger.time, "time", lambda: clock["now"])
+    ledger.record_media_task_submitted("stale", make_task("stale", "tts"))
+
+    clock["now"] = 1_061.0
+    result = ledger.list_media_tasks(now=clock["now"])
+    assert result["items"][0]["state"] == "timeout"
+    assert result["items"][0]["failure_class"] == "timeout"
+    assert [stage["event"] for stage in result["items"][0]["stages"]] == ["submitted", "timeout"]
+
+
+def test_ledger_callback_after_timeout_can_complete(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PALLAS_MEDIA_TASK_TIMEOUT_SEC", "60")
+    clock = {"now": 1_000.0}
+    monkeypatch.setattr(ledger.time, "time", lambda: clock["now"])
+    ledger.record_media_task_submitted("late", make_task("late", "sing"))
+    clock["now"] = 1_100.0
+    assert ledger.get_media_task("late", now=clock["now"])["state"] == "timeout"
+
+    clock["now"] = 1_101.0
+    ledger.record_media_task_callback_received("late", make_task("late", "sing"))
+    ledger.record_media_task_outcome("late", succeeded=True, task_status=make_task("late", "sing"))
+    item = ledger.get_media_task("late", now=1_102.0)
+    assert item["state"] == "succeeded"
+    assert [stage["event"] for stage in item["stages"]] == ["submitted", "timeout", "callback_received", "succeeded"]
+
+
+@pytest.mark.asyncio
+async def test_task_manager_hooks_record_media_only_and_handle_cancel_and_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "pallas.core.platform.shard.coord.ai_task_registry.ai_task_ttl_sec",
+        lambda: 10.0,
+    )
+    await TaskManager.add_task("m-cancel", {**make_task("m-cancel", "sing"), "start_time": time.time()})
+    await TaskManager.add_task("l-chat", {**make_task("l-chat", "llm_chat"), "start_time": time.time()})
+    assert [item["request_id"] for item in ledger.list_media_tasks()["items"]] == ["m-cancel"]
+
+    await TaskManager.remove_task("m-cancel")
+    cancelled = ledger.get_media_task("m-cancel")
+    assert cancelled is not None
+    assert cancelled["state"] == "cancelled"
+    assert [stage["event"] for stage in cancelled["stages"]] == ["submitted", "cancelled"]
+
+    await TaskManager.add_task("m-timeout", {**make_task("m-timeout", "tts"), "start_time": time.time() - 20})
+    await TaskManager.refresh()
+    timed_out = ledger.get_media_task("m-timeout")
+    assert timed_out is not None
+    assert timed_out["state"] == "timeout"
+
+
+@pytest.mark.asyncio
+async def test_runner_records_callback_outcomes_for_media_tasks(monkeypatch: pytest.MonkeyPatch) -> None:
+    from pallas.product.llm.delivery import DeliveryOutcome
+
+    bot = SimpleNamespace(self_id="1")
+    monkeypatch.setattr(ai_callback_runner, "get_bot", lambda _bot_id: bot)
+    monkeypatch.setattr(ai_callback_runner, "send_group_message", AsyncMock(return_value=True))
+    monkeypatch.setattr(ai_callback_runner, "send_group_voice", AsyncMock(return_value=True))
+    monkeypatch.setattr(ai_callback_runner, "track_llm_callback", lambda *_args: None)
+    monkeypatch.setattr(ai_callback_runner, "invoke_media_task_success", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(ai_callback_runner, "invoke_media_task_failure", lambda *_args: True)
+    monkeypatch.setattr(ai_callback_runner, "emit_turn_delivery_telemetry", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(
+        ai_callback_runner,
+        "deliver_llm_callback_success",
+        AsyncMock(
+            return_value=DeliveryOutcome(
+                status="silent",
+                reply_text="",
+                text_delivered=False,
+                delivered=False,
+                sent_bubble_count=0,
+                total_bubble_count=0,
+            )
+        ),
+    )
+
+    await TaskManager.add_task("sing-ok", {**make_task("sing-ok", "sing"), "start_time": time.time()})
+    upload = UploadFile(filename="sing.mp3", file=BytesIO(b"ID3" + b"x" * 64))
+    assert await ai_callback_runner.run_ai_callback("sing-ok", status="success", file=upload) == {"message": "ok"}
+    ok = ledger.get_media_task("sing-ok")
+    assert ok is not None
+    assert ok["state"] == "succeeded"
+    assert ok["details"]["file_size"] == 67
+    assert [stage["event"] for stage in ok["stages"]] == ["submitted", "callback_received", "succeeded"]
+
+    await TaskManager.add_task("tts-fail", {**make_task("tts-fail", "tts"), "start_time": time.time()})
+    assert await ai_callback_runner.run_ai_callback("tts-fail", status="failed") == {"message": "ok"}
+    failed = ledger.get_media_task("tts-fail")
+    assert failed is not None
+    assert failed["state"] == "failed"
+    assert failed["failure_class"] == "task_failed"
+    assert [stage["event"] for stage in failed["stages"]] == ["submitted", "callback_received", "failed"]
+
+    await TaskManager.add_task("draw-fail", {**make_task("draw-fail", "draw"), "start_time": time.time()})
+    monkeypatch.setattr(ai_callback_runner, "send_group_image", AsyncMock(return_value=False))
+    upload = UploadFile(filename="draw.png", file=BytesIO(b"\x89PNG"))
+    assert await ai_callback_runner.run_ai_callback("draw-fail", status="success", file=upload) == {"message": "failed"}
+    delivery_failed = ledger.get_media_task("draw-fail")
+    assert delivery_failed is not None
+    assert delivery_failed["state"] == "failed"
+    assert delivery_failed["failure_class"] == "delivery_failed"
+
+
+def test_media_tasks_api_lists_detail_and_reports_unavailable_store() -> None:
+    app = FastAPI()
+    router = APIRouter()
+    register_media_tasks_router(router, x="/pallas/api", plugin_config=object())
+    app.include_router(router)
+    client = TestClient(app)
+
+    ledger.record_media_task_submitted("api-1", make_task("api-1", "sing", group_id=2))
+    ledger.record_media_task_submitted("api-2", make_task("api-2", "tts", group_id=0))
+    listed = client.get(
+        "/pallas/api/llm/media-tasks",
+        params={"bot_id": 1, "group_id": 2, "state": "active"},
+    )
+    assert listed.status_code == 200
+    data = listed.json()["data"]
+    assert data["total"] == 1
+    assert data["items"][0]["request_id"] == "api-1"
+    assert data["scope"] == {"bot_id": 1, "group_id": 2}
+    assert data["counts"]["active"] == 1
+
+    detail = client.get("/pallas/api/llm/media-tasks/api-1", params={"bot_id": 1, "group_id": 2})
+    assert detail.status_code == 200
+    assert detail.json()["data"]["capability"] == "sing"
+    assert client.get("/pallas/api/llm/media-tasks/api-1", params={"group_id": 0}).status_code == 404
+    assert client.get("/pallas/api/llm/media-tasks", params={"state": "invalid"}).status_code == 422
+
+    (ledger.media_task_store_path()).write_text("[broken", encoding="utf-8")
+    assert client.get("/pallas/api/llm/media-tasks").status_code == 503
+    assert client.get("/pallas/api/llm/media-tasks/api-1").status_code == 503

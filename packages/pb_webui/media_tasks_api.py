@@ -1,0 +1,121 @@
+"""控制台媒体任务观测 API：查询唱歌、TTS、点歌与画画任务。"""
+
+from __future__ import annotations
+
+import asyncio
+from typing import TYPE_CHECKING, Annotated, Any, Literal
+
+from fastapi import APIRouter, HTTPException, Query
+from pydantic import BaseModel, ConfigDict, Field
+
+from packages.pb_webui.console_openapi_models import _ApiOkResponse
+
+if TYPE_CHECKING:
+    from packages.pb_webui.config import Config
+
+MediaTaskCapability = Literal["sing", "tts", "play", "request", "draw"]
+MediaTaskStateFilter = Literal["all", "active", "succeeded", "failed", "cancelled", "timeout"]
+
+
+class MediaTaskStage(BaseModel):
+    event: str
+    at: float
+    detail: str | None = None
+
+
+class MediaTaskRow(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    request_id: str
+    capability: str
+    state: str
+    bot_id: int
+    group_id: int
+    user_id: int | None = None
+    submitted_at: float
+    callback_received_at: float | None = None
+    finished_at: float | None = None
+    updated_at: float
+    failure_class: str | None = None
+    error: str | None = None
+    details: dict[str, Any] = Field(default_factory=dict)
+    stages: list[MediaTaskStage] = Field(default_factory=list)
+    queue_wait_ms: int | None = None
+    task_runtime_ms: int | None = None
+    duration_ms: int | None = None
+
+
+class MediaTaskListData(BaseModel):
+    scope: dict[str, int | None]
+    capability: str | None = None
+    state: str
+    counts: dict[str, int]
+    total: int
+    count: int
+    offset: int
+    limit: int
+    items: list[MediaTaskRow]
+
+
+def register_media_tasks_router(router: APIRouter, *, x: str, plugin_config: Config) -> None:
+    _ = plugin_config
+
+    @router.get(
+        f"{x}/llm/media-tasks",
+        include_in_schema=True,
+        response_model=_ApiOkResponse[MediaTaskListData],
+    )
+    async def media_tasks_list(
+        bot_id: Annotated[int | None, Query(ge=1)] = None,
+        group_id: Annotated[int | None, Query(ge=0)] = None,
+        capability: Annotated[MediaTaskCapability | None, Query()] = None,
+        state: Annotated[MediaTaskStateFilter, Query()] = "all",
+        offset: Annotated[int, Query(ge=0)] = 0,
+        limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    ) -> dict[str, Any]:
+        from pallas.core.platform.ai_callback.media_task_ledger import (
+            MediaTaskLedgerError,
+            list_media_tasks,
+        )
+
+        try:
+            data = await asyncio.to_thread(
+                list_media_tasks,
+                bot_id=bot_id,
+                group_id=group_id,
+                capability=capability,
+                state=state,
+                offset=offset,
+                limit=limit,
+            )
+        except MediaTaskLedgerError as exc:
+            raise HTTPException(status_code=503, detail="媒体任务存储暂不可用") from exc
+        return {"ok": True, "data": data}
+
+    @router.get(
+        f"{x}/llm/media-tasks/{{request_id}}",
+        include_in_schema=True,
+        response_model=_ApiOkResponse[MediaTaskRow],
+    )
+    async def media_task_detail(
+        request_id: str,
+        bot_id: Annotated[int | None, Query(ge=1)] = None,
+        group_id: Annotated[int | None, Query(ge=0)] = None,
+    ) -> dict[str, Any]:
+        from pallas.core.platform.ai_callback.media_task_ledger import (
+            MediaTaskLedgerError,
+            get_media_task,
+        )
+
+        try:
+            item = await asyncio.to_thread(
+                get_media_task,
+                request_id,
+                bot_id=bot_id,
+                group_id=group_id,
+            )
+        except MediaTaskLedgerError as exc:
+            raise HTTPException(status_code=503, detail="媒体任务存储暂不可用") from exc
+        if item is None:
+            raise HTTPException(status_code=404, detail="任务不存在")
+        return {"ok": True, "data": item}

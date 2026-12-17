@@ -167,6 +167,14 @@ Agent 主动跟进出口 `emit_group_proactive` 按群独立计数，`LLM_AGENT_
 
 群聊主动跟进任务名为 `followup`，只能通过 `task.followup` 且经当前用户明确确认后创建：仅限有群的会话，首次跟进在未来七天内；可选 `repeat_sec`（1 小时至 7 天）在原任务有效期内重复，每次发送成功才消耗一次当日额度。跟进由调度器生成自然询问并使用群回投发送，发送前再次检查并发和当日额度。用户可在任务页或通过 `task.cancel` 暂停、继续或取消；重复任务的每次成功发送不累计产物，失败或额度用尽后停止执行。该机制不验证外部条件是否满足，也不会绕过工具授权或群黑名单。
 
+## 媒体任务观测
+
+唱歌、牛牛说（TTS）、点歌、播放与画画异步任务由 Bot 侧账本统一记录，供控制台「AI 观测 → 任务 → 媒体任务」查询。任务在 `TaskManager.add_task` 成功后登记，回调领取后记录收到结果，投递结果、取消和超时更新终态；回调失败记为 `failed`（`task_failed`），媒体文件投递失败记为 `failed`（`delivery_failed`）。工作辅进程提交的任务通过内部 AI 任务登记接口落到 Bot 主进程后入账，不在辅进程重复写入。
+
+账本位于 `data/pb_webui/pallas_llm/media_tasks.json`，读写使用跨进程文件锁与原子替换；终态记录默认保留 7 天、最多 500 条，活动任务超 1 小时无更新按超时处理，可用 `PALLAS_MEDIA_TASK_RETENTION_SEC`、`PALLAS_MEDIA_TASK_MAX_RECORDS`、`PALLAS_MEDIA_TASK_TIMEOUT_SEC` 覆盖。记录只保存白名单参数（歌曲 ID、音色、片段、音调、字数、结果大小等）与阶段事件，不保存 TTS 正文、Prompt 原文、鉴权信息或音频二进制。媒体服务内部执行阶段（下载、切片、分离、合成等）尚未上报，后续由 AI 侧统一任务记录补充。
+
+控制台接口为 `GET /pallas/api/llm/media-tasks` 与 `GET /pallas/api/llm/media-tasks/{request_id}`，按 Bot、群、能力和状态筛选并返回状态计数；读接口沿用控制台鉴权。实现见 `pallas/core/platform/ai_callback/media_task_ledger.py` 与 `packages/pb_webui/media_tasks_api.py`，HTTP 契约见 [媒体任务 API](/common/webui/api/12-media-tasks)。
+
 ## 修改后的验证
 
 | 改动 | 优先验证 |
@@ -177,5 +185,6 @@ Agent 主动跟进出口 `emit_group_proactive` 按群独立计数，`LLM_AGENT_
 | 检索或 embedding | `tests/features/test_embedding_client.py`、`test_vector_retrieve_backend.py` |
 | 投递、会话或接话 | `tests/features/test_llm_client.py`、`test_conversation_kernel.py`、`tests/plugins/repeater/` |
 | 任务存储与到期提醒 | `tests/product/llm/test_agent_platform_foundations.py`、`test_session_wake.py`、`test_tools_startup.py` |
+| 媒体任务观测 | `tests/platform/test_media_task_ledger.py` |
 
 完成局部验证后，执行仓库约定的 Ruff 检查。完整的入口与投递接线见 [LLM 输出路径](llm-output-path.md)。

@@ -110,6 +110,7 @@ def register_extended_api(
     from .llm_ops_api import register_llm_ops_router
     from .llm_product_api import register_llm_product_router
     from .logs_api import register_logs_router
+    from .media_tasks_api import register_media_tasks_router
     from .memory_graph_api import register_memory_graph_router
     from .message_runtime_candidate_api import register_message_runtime_candidate_router
     from .plugins_console_api import register_plugins_console_router
@@ -172,6 +173,7 @@ def register_extended_api(
     register_plugins_console_router(router, x=x, plugin_config=plugin_config)
     register_common_config_router(router, x=x, plugin_config=plugin_config)
     register_llm_product_router(router, x=x, plugin_config=plugin_config)
+    register_media_tasks_router(router, x=x, plugin_config=plugin_config)
     register_logs_router(router, x=x, plugin_config=plugin_config)
     register_db_router(router, x=x, plugin_config=plugin_config)
     register_file_manager_router(router, x=x, plugin_config=plugin_config)
