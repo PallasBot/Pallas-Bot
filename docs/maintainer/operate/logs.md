@@ -26,12 +26,14 @@ uv run pallas status
 ## 控制台查看与导出
 
 1. 打开 **`/pallas/` → 运行日志**。
-2. 按范围（全部 / WebUI / 协议）、级别与关键词筛选。
+2. 输入关键词，点击 **筛选** 选择范围、来源及级别。「运行级别」修改日志输出级别，与查看已有日志的筛选不同。
 3. 点 **导出**：下载当前视图（结构化或原始行），文件名形如 `pallas-logs_{scope}_{source}_{YYYYMMDD-HHMM}.txt`。
 
 浏览器导出在 Docker 下同样落到你本机；不依赖容器内另开 shell。
 
-![网页控制台运行日志：按结构化级别、范围和关键词筛选后导出](/assets/webui-logs.png)
+下图为模拟日志。
+
+![网页控制台运行日志：结构化视图、搜索、筛选与导出](/assets/webui-logs.png)
 
 ## API / curl（含 Docker）
 

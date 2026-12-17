@@ -35,23 +35,24 @@
 
 ### 1. 打开控制台
 
-浏览器进入 `http://<主机>:8088/pallas/`，登录后在 **AI 配置** 中打开 Provider 接入区域。先确认 Provider 测通结果。
+浏览器进入 `http://<主机>:8088/pallas/`，登录后切换到 **AI 工作区 → AI 配置 → 模型 → 模型与提供方**。下图使用模拟数据，不代表已连接真实模型服务。
 
-![网页控制台 AI 配置：Provider 接入区与添加提供方入口](/assets/webui-ai-config.png)
+![网页控制台 AI 配置：模型与提供方列表、模型配置和添加入口](/assets/webui-ai-config.png)
 
-### 2. 配置 Provider（接入）
+### 2. 配置模型与提供方
 
-在 **AI 配置 → 接入**：
+在 **AI 配置 → 模型 → 模型与提供方**：
 
-1. 选择云端服务商或本地 Ollama  
-2. 填写密钥 / Base URL 与模型  
-3. **测通 Provider 并保存**
+1. 点击提供方列表的 **+** 添加云端服务商或本地 Ollama
+2. 在 **连接与密钥** 填写 Base URL、密钥，在 **模型列表** 添加模型
+3. 点击 **测试提供方** 并 **保存提供方**
+4. 在 **任务编排** 按需要指定任务使用的模型
 
-`LLM_RUNTIME` 已兼容为 Bot 内核运行时；聊天在 **AI 配置 → 接入** 测通即可，媒体服务状态另见下方媒体章节。
+`LLM_RUNTIME` 已兼容为 Bot 内核运行时；聊天在 **模型与提供方** 测通即可，媒体服务状态另见下方媒体章节。
 
 ### 3. 打开对话总闸
 
-**AI 配置 → 接话**（或环境变量）：
+打开 **AI 配置** 右上角的 **AI 服务** 开关。其它对话策略在 **对话** 页，遗留酒后与语音设置在 **高级** 页。对应环境变量：
 
 | 键 | 说明 |
 | --- | --- |
@@ -61,7 +62,7 @@
 | **`DRUNK_TTS_MIN_DRUNKENNESS`** | 附带语音的最低醉酒度，默认 `1` |
 | **`DRUNK_TTS_MIN_CHARS`** | 酒后回文最短字数，默认 `6` |
 
-WebUI 在同一页「功能开关」里：启用智能对话 / 启用遗留酒后 RWKV / 酒后对话附带语音。二者（智能对话与 RWKV）都开时醉酒优先 LLM。醉酒度与语音阈值详见 [drink](../plugins/drink/README.md)、[tts](../plugins/tts/README.md)。
+二者（智能对话与 RWKV）都开时醉酒优先 LLM。醉酒度与语音阈值详见 [drink](../plugins/drink/README.md)、[tts](../plugins/tts/README.md)。
 
 ### 4. 验收
 
@@ -71,33 +72,34 @@ WebUI 在同一页「功能开关」里：启用智能对话 / 启用遗留酒�
 牛牛连通
 ```
 
-或 `@牛牛` 试一句。失败时优先查 **接入** 的 Provider；聊天问题不要被媒体服务红灯误导。
+或 `@牛牛` 试一句。失败时优先检查 **模型与提供方** 的连接与模型；聊天问题不要被媒体服务红灯误导。
 
 ---
 
 ## 聊得起来之后：AI 观测与对话策略
 
-侧栏 **AI** 分两块：**AI 配置**（接入 / 接话 / 媒体）与 **AI 观测**（运行态查看与维护）。多数观测页需顶栏选定 Bot QQ，部分还需群号。
+在侧栏切换 **AI 工作区**，按基础配置、学习与记忆、AI 观测分区使用。需限定账号或群聊的页面可在对应选择器中切换范围。
 
-### AI 观测分段
+### AI 工作区分段
 
 | 分段 | 做什么 |
 | --- | --- |
-| 统计 | Token、画画、RAG 与任务成功情况 |
-| 会话 | 查看对话、标注回复、试聊或清空上下文 |
-| 记忆 | 群内长期记忆：图谱、条目与偏好 |
-| 人物 | 人物事实、关系便签与同意 |
-| 任务 | 提醒、周期与异步调研；可取消未完成任务 |
-| 牛格 | 牛格状态、群风格画像，以及发给模型的人设 |
-| 日志 | 媒体服务等扩展运行日志 |
+| AI 配置 | 模型与提供方、对话、人格、会话、记忆、工具、知识库、表情、限额、高级配置 |
+| 学习 | 表达样本、群黑话、回复画像与学习设置 |
+| 记忆 | 群内长期记忆、人物与关系、知识图谱及维护 |
+| 表情标注 | 图库识别及标注进度 |
+| 运行概览 | 模型请求、Token、费用与成功率；页内可切换 AI 提醒及运行日志 |
+| 用量统计 | Token、图片、检索与任务调用的用量分组 |
+| 会话记录 | 查看对话、标注回复、试聊或清空上下文 |
+| 回复诊断 | 检查回复依据、Prompt 组装及流水线 |
 
 人物事实默认只在本群生效；跨群复用需用户同意。任务结果只投递到对应群。
 
-工具清单、口语预览与覆盖在 **AI 配置 → 工具与联网**（观测里不再单独开一页）。
+工具清单、口语预览与覆盖在 **AI 配置 → 工具**（观测里不再单独开一页）。
 
 ### 联网搜索
 
-群里「搜一下…」「帮我搜…」会走工具 `web.search`。在 **AI 配置 → 工具与联网 → 联网搜索** 配置；都留空时 Bot 会如实说搜不了。
+群里「搜一下…」「帮我搜…」会走工具 `web.search`。在 **AI 配置 → 工具 → 联网搜索** 配置；都留空时 Bot 会如实说搜不了。
 
 在「联网搜索」里先选择**主用搜索服务**，再选择多源策略：
 
@@ -120,11 +122,11 @@ WebUI 在同一页「功能开关」里：启用智能对话 / 启用遗留酒�
 
 DeepSeek 使用独立 Search API：`POST https://api.deepseek.com/v1/tools/search`，只发送搜索词，默认取 5 条且不抓取网页正文。官方要求 query 为 1–128 个 Unicode 字符；更长时会跳过 DeepSeek、原样尝试后续后端，不会截断搜索词；没有可用后备时返回 `web_search_failed`。当前官方价格为每 1,000 次成功且有结果的请求 5 元；空结果不计费。搜索专用密钥 `DEEPSEEK_SEARCH_API_KEY` 与模型用途的 `DEEPSEEK_API_KEY` 分开，后者不会启用搜索。不要把 DeepSeek 密钥填入 `TAVILY_API_KEY`。这与由 DeepSeek 模型服务端执行的[联网工具](https://api-docs.deepseek.com/zh-cn/guides/web_tools/)不同：服务端工具不另收搜索费，仅计模型 Token；当前 `web.search` 采用独立 Search API，不会自动启用模型服务端工具。详见 DeepSeek 的[搜索 API 文档](https://api-docs.deepseek.com/zh-cn/guides/search/)。
 
-并确认同页 **允许调用工具** 已开。环境变量键为 `KEENABLE_API_KEY`、`DEEPSEEK_SEARCH_API_KEY`、`WEB_SEARCH_API_URL`、`TAVILY_API_KEY`；主用与回退顺序可用 `WEB_SEARCH_PROVIDER`、`WEB_SEARCH_STRATEGY`、`WEB_SEARCH_FALLBACK_ORDER` 调整。搜索词会发送给对应服务，可能包含消息中的内容；不要搜索个人信息或其它敏感内容。使用 Keenable 前请查看其[数据隐私说明](https://docs.keenable.ai/data-privacy)；使用 DeepSeek、Tavily 或其它服务时请查看对应服务商的隐私政策。
+并确认 **AI 配置 → 对话** 中允许对话调用工具。环境变量键为 `KEENABLE_API_KEY`、`DEEPSEEK_SEARCH_API_KEY`、`WEB_SEARCH_API_URL`、`TAVILY_API_KEY`；主用与回退顺序可用 `WEB_SEARCH_PROVIDER`、`WEB_SEARCH_STRATEGY`、`WEB_SEARCH_FALLBACK_ORDER` 调整。搜索词会发送给对应服务，可能包含消息中的内容；不要搜索个人信息或其它敏感内容。使用 Keenable 前请查看其[数据隐私说明](https://docs.keenable.ai/data-privacy)；使用 DeepSeek、Tavily 或其它服务时请查看对应服务商的隐私政策。
 
 ### 工具：何时交给模型
 
-在 **AI 配置 → 工具与联网** 可覆盖触发说法，以及「何时交给模型」：
+在 **AI 配置 → 工具** 可覆盖触发说法，以及「何时交给模型」：
 
 | 界面文案 | 含义 |
 | --- | --- |
@@ -147,7 +149,7 @@ DeepSeek 使用独立 Search API：`POST https://api.deepseek.com/v1/tools/searc
 
 ### 连接 AI Runtime
 
-在 **AI 配置 → 媒体服务**：
+切回常规工作区，在 **数据 → 媒体 → 媒体服务**：
 
 | 方式 | 做法 |
 | --- | --- |
@@ -158,8 +160,8 @@ DeepSeek 使用独立 Search API：`POST https://api.deepseek.com/v1/tools/searc
 
 然后：
 
-1. **AI 配置 → 媒体 → 媒体资产**：官方权重可**分项下载 / 删除**（`sing_pallas` / `sing_pretrain` / `tts` 等）
-2. **AI 配置 → 媒体 → 唱歌 / TTS**：
+1. **媒体 → 媒体资产**：官方权重可**分项下载 / 删除**（`sing_pallas` / `sing_pretrain` / `tts` 等）
+2. **媒体 → 唱歌 / 牛牛说**：
    - 选择侧车**默认说话人**、**优先 SVC backend**（失败仍按 registry 回退）与 **TTS 参考音色**
    - TTS 页可配置 **中翻日**（开关、百度/有道与密钥；单独保存；落盘 AI `media_models.json`，未保存过回退 AI `.env`）
    - 同页嵌入插件配置（启停、音色映射、合成时长等）；服务地址不再在插件页填写
