@@ -26,6 +26,7 @@ from pallas.product.persona.prompt_guard import sanitize_prompt_literal
 async def list_episodes(
     *,
     bot_id: int,
+    source: str = "",
     group_id: int | None = None,
     query: str = "",
     limit: int = 50,
@@ -33,7 +34,9 @@ async def list_episodes(
 ) -> list[dict[str, Any]]:
     if not is_llm_memory_store_available():
         return []
-    entries = await list_memory_entries(bot_id, group_id, query=query, limit=limit, offset=offset)
+    from pallas.product.llm.memory.retrieve import canonical_memory_source
+
+    entries = await list_memory_entries(bot_id, group_id, query=query, limit=limit, offset=offset, source=source)
     out: list[dict[str, Any]] = []
     for entry in entries:
         gid = int(entry.get("group_id") or 0)
@@ -44,7 +47,7 @@ async def list_episodes(
             "group_id": gid,
             "content": str(entry.get("content") or ""),
             "keywords": str(entry.get("keywords") or ""),
-            "source": str(entry.get("source") or "teach"),
+            "source": canonical_memory_source(entry.get("source") or "teach"),
             "speaker_ids": [],
             "expires_at": int(entry.get("expires_at") or 0),
             "created_at": int(entry.get("created_at") or 0),

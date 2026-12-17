@@ -554,6 +554,7 @@ async def list_memory_entries(
     bot_id: int,
     group_id: int | None,
     *,
+    source: str = "",
     query: str = "",
     limit: int = 50,
     offset: int = 0,
@@ -563,7 +564,7 @@ async def list_memory_entries(
     if _use_mongodb_backend():
         from pallas.product.llm.memory.store_mongo import list_memory_entries_mongo
 
-        return await list_memory_entries_mongo(bot_id, group_id, query=query, limit=limit, offset=offset)
+        return await list_memory_entries_mongo(bot_id, group_id, query=query, limit=limit, offset=offset, source=source)
     if not _use_sqlalchemy_backend():
         return []
     max_limit = max(1, min(int(limit), 200))
@@ -571,6 +572,10 @@ async def list_memory_entries(
     async with get_session(read_only=True) as session:
         stmt = select(LlmMemoryEntryRow).where(LlmMemoryEntryRow.bot_id == int(bot_id))
         # group_id 未传：按 Bot 全量（与控制台「全部范围」一致）；传入则限定该群
+        if source:
+            from pallas.product.llm.memory.retrieve import source_names
+
+            stmt = stmt.where(LlmMemoryEntryRow.source.in_(source_names(source)))
         if group_id is not None:
             stmt = stmt.where(LlmMemoryEntryRow.group_id == normalize_group_scope(group_id))
         needle = str(query or "").strip()

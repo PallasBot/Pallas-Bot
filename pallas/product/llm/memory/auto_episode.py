@@ -13,6 +13,7 @@ from pallas.product.llm.config import LlmConfig, get_llm_config
 from pallas.product.llm.inference_params import task_token_budget
 from pallas.product.llm.kernel.memory_governance import can_read_persistent_memory
 from pallas.product.llm.memory import auto_state
+from pallas.product.llm.memory.observation import NOISE, classify, key
 from pallas.product.llm.memory.policy import (
     classify_memory_candidate,
     has_event_signal,
@@ -113,9 +114,12 @@ async def maybe_auto_save_episode(
     if group_id is None:
         return False
     raw = (user_text or "").strip()
-    if not raw or classify_memory_candidate(raw) != "episode_note":
+    if not raw or NOISE.search(raw) or classify_memory_candidate(raw) != "episode_note":
         return False
-    if not has_event_signal(raw):
+    if not has_event_signal(raw) or await asyncio.to_thread(classify, int(group_id), 0, raw, event=True) in (
+        "jargon",
+        "joke",
+    ):
         return False
     if not _cooldown_ok(
         int(bot_id), int(group_id), cooldown_sec=c.llm_memory_auto_episode_cooldown_sec, scope="episode"
@@ -131,6 +135,7 @@ def _group_episode_transcript(messages: list[Any], *, bot_id: int) -> str:
 
     rows: list[tuple[int, str, str]] = []
     participants: set[int] = set()
+    seen = set()
     total_chars = 0
     for message in messages[-_group_episode_message_limit:]:
         user_id = int(getattr(message, "user_id", 0) or 0)
@@ -139,8 +144,9 @@ def _group_episode_transcript(messages: list[Any], *, bot_id: int) -> str:
         if is_peer_bot(user_id):
             continue
         text = str(getattr(message, "plain_text", "") or getattr(message, "content", "") or "").strip()
-        if not text:
+        if not text or NOISE.search(text) or key(text) in seen:
             continue
+        seen.add(key(text))
         text = text[:180]
         if total_chars + len(text) > _group_episode_max_chars:
             break
@@ -204,7 +210,11 @@ async def maybe_auto_save_group_episode(*, bot_id: int, group_id: int | None, cf
         summary = str(message.get("content") or "").strip() if isinstance(message, dict) else ""
         if summary in {"", "无", "无。"} or classify_memory_candidate(summary) != "episode_note":
             return False
-        if has_transient_signal(summary):
+        if (
+            has_transient_signal(summary)
+            or NOISE.search(summary)
+            or await asyncio.to_thread(classify, gid, 0, summary, event=True) in ("jargon", "joke")
+        ):
             return False
         ok = await _save_auto_episode(bot_id=bid, group_id=gid, content=summary, source="auto_episode_summary", cfg=c)
         if ok:

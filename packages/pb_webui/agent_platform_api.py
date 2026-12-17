@@ -13,6 +13,16 @@ if TYPE_CHECKING:
     from packages.pb_webui.config import Config
 
 
+class ObservationAction(BaseModel):
+    bot_id: int = Field(gt=0)
+    group_id: int = Field(gt=0)
+    id: str
+    version: int
+    action: Literal["confirm", "forget", "merge"]
+    target: str = ""
+    content: str = Field(default="", max_length=500)
+
+
 class AgentTaskOwner(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -140,6 +150,28 @@ def register_agent_platform_router(
                 **summary,
             },
         })
+
+    @router.get(f"{x}/llm/agent-platform/observations")
+    async def observations(bot_id: int = Query(..., ge=1), group_id: int = Query(..., ge=1)) -> JSONResponse:
+        from pallas.product.llm.memory.observation import records
+
+        items = await asyncio.to_thread(records, (bot_id, group_id))
+        return JSONResponse({"ok": True, "data": items})
+
+    @router.post(f"{x}/llm/agent-platform/observations")
+    async def review_observation(
+        body: ObservationAction,
+        token: str | None = Query(default=None),
+        x_pallas_token: str | None = Header(default=None, alias="X-Pallas-Token"),
+    ) -> JSONResponse:
+        check_write_token(plugin_config, x_pallas_token=x_pallas_token, token=token)
+        from pallas.product.llm.memory.observation import review
+
+        try:
+            await review((body.bot_id, body.group_id), body.model_dump())
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return JSONResponse({"ok": True})
 
     @router.get(f"{x}/llm/agent-platform/person-facts", include_in_schema=True)
     async def person_facts_list(

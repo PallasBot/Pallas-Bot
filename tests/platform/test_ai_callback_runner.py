@@ -274,7 +274,7 @@ def _session_history_task(**overrides) -> dict:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure_point", ["compact", "user", "assistant", "auto_episode"])
+@pytest.mark.parametrize("failure_point", ["compact", "user", "assistant"])
 async def test_run_ai_callback_degrades_when_session_history_write_fails(
     monkeypatch: pytest.MonkeyPatch,
     failure_point: str,
@@ -302,12 +302,6 @@ async def test_run_ai_callback_degrades_when_session_history_write_fails(
         return True
 
     monkeypatch.setattr(llm_delivery, "compact_user_llm_history_with_summary", track_compact)
-
-    def track_episode(**_kwargs) -> None:
-        if failure_point == "auto_episode":
-            raise RuntimeError("episode store failed")
-
-    monkeypatch.setattr("pallas.product.llm.memory.auto_episode.schedule_auto_save_group_episode", track_episode)
 
     logged: list[tuple] = []
     monkeypatch.setattr(llm_delivery, "log_rate_limited", lambda *args, **_kwargs: logged.append(args))

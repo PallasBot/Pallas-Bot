@@ -926,9 +926,6 @@ async def deliver_llm_callback_success(
                 if user_text:
                     await append_llm_message(int(bot_id), scope_group, speaker_id, "user", user_text)
                 await append_llm_message(int(bot_id), scope_group, speaker_id, "assistant", learned_reply_text)
-                from pallas.product.llm.memory.auto_episode import schedule_auto_save_group_episode
-
-                schedule_auto_save_group_episode(bot_id=int(bot_id), group_id=scope_group)
         except Exception as exc:
             log_rate_limited(
                 logger,

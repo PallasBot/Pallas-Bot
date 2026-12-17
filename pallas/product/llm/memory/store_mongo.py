@@ -358,6 +358,7 @@ async def list_memory_entries_mongo(
     bot_id: int,
     group_id: int | None,
     *,
+    source: str = "",
     query: str = "",
     limit: int = 50,
     offset: int = 0,
@@ -365,6 +366,10 @@ async def list_memory_entries_mongo(
     max_limit = max(1, min(int(limit), 200))
     start = max(0, int(offset))
     filt: dict[str, Any] = {"bot_id": int(bot_id)}
+    if source:
+        from pallas.product.llm.memory.retrieve import source_names
+
+        filt["source"] = {"$in": source_names(source)}
     needle = str(query or "").strip()
     if needle:
         match = {"$regex": re.escape(needle), "$options": "i"}

@@ -17,7 +17,8 @@ from nonebot import logger
 from pallas.product.llm.config import LlmConfig, get_llm_config
 from pallas.product.llm.inference_params import task_token_budget
 from pallas.product.llm.kernel.memory_governance import can_read_persistent_memory
-from pallas.product.llm.memory.person_facts import list_person_facts, save_person_fact_unless_corrected
+from pallas.product.llm.memory import observation
+from pallas.product.llm.memory.person_facts import list_person_facts
 from pallas.product.llm.memory.rate_limit import DailyBudget, WriteCooldown, memory_llm_sem
 from pallas.product.llm.provider_client import complete_chat_message
 from pallas.product.llm.session_store import list_user_llm_messages
@@ -32,35 +33,21 @@ _MAX_FACT_LEN = 64
 _SYSTEM_PROMPT = """你是群聊人格观察助手。根据「某个群友」最近的发言，归纳 ta 明显、稳定、可复用的个人特点或偏好。
 
 只记录满足全部条件的：
-- 明显且多次体现的习惯/兴趣/偏好（如「爱发表情包」「喜欢某游戏」「称某群友为老哥」「讨厌剧透」）。
+- 明显且多次体现的习惯/兴趣/偏好。排除表情使用统计、群黑话、签到数字、自报称呼和对机器人的沟通要求。
 - 是稳定的个人特点，不是一次性事件、临时情绪或某句玩笑。
 - 观察要宽容：不确定的、推测的不要记，宁缺毋滥。
 
 每条输出一句流畅的中文陈述（≤50字），不用敬称，不要出现「tag/标签」等字样。
 明确的雷点统一写成「雷点：…」；值得之后自然追问的事项写成「待跟进：…（YYYY-MM-DD 提起）」。
 格式：
-{"facts": ["…", "…"]}
+{"facts": [{"content":"喜欢某游戏","evidence":[1,3]}]}
+evidence 只列直接支持这条观察的发言编号。
 
 没有任何值得记的个人特点时，只输出空数组 {"facts": []}。不要解释，不要 Markdown，只输出 JSON。"""
 
 
 def _user_turns(turns: list[Any]) -> str:
-    lines: list[str] = []
-    seen: set[int] = set()
-    for turn in turns:
-        if str(getattr(turn, "role", "")) != "user":
-            continue
-        user_id = int(getattr(turn, "user_id", 0) or 0)
-        text = str(getattr(turn, "content", "") or "").strip()
-        if not text or not user_id:
-            continue
-        if len(lines) >= _USER_TURNS_LIMIT:
-            break
-        seen.add(user_id)
-        lines.append(text[:240])
-    if not lines or len(seen) < 1:
-        return ""
-    return "\n".join(lines)
+    return observation.numbered(observation.clean(turns)[:_USER_TURNS_LIMIT])
 
 
 def _cooldown_ok(bot_id: int, group_id: int, user_id: int, *, cooldown_sec: int) -> bool:
@@ -79,7 +66,7 @@ def _bump_daily_budget(*, cfg: LlmConfig) -> None:
     _daily_budget.bump(int(cfg.llm_memory_auto_person_facts_daily_budget))
 
 
-def _parse_facts(raw: str) -> list[str]:
+def _parse_facts(raw: str, *, evidence: dict | None = None, turns=()) -> list[str]:
     text = str(raw or "").strip()
     if not text:
         return []
@@ -95,9 +82,17 @@ def _parse_facts(raw: str) -> list[str]:
             continue
         candidates = item.get("facts") if isinstance(item.get("facts"), list) else []
         for fact in candidates:
-            content = str(fact or "").strip().rstrip("。").strip()
+            value = fact.get("content") if isinstance(fact, dict) else fact
+            if not isinstance(value, str):
+                continue
+            content = value.strip().rstrip("。").strip()[:_MAX_FACT_LEN]
+            if evidence is not None:
+                refs = observation.citations(turns, fact.get("evidence")) if isinstance(fact, dict) else []
+                if not refs:
+                    continue
+                evidence[content] = refs
             if content:
-                out.append(content[:_MAX_FACT_LEN])
+                out.append(content)
     return out
 
 
@@ -141,6 +136,7 @@ async def maybe_auto_save_person_facts(
         except Exception as exc:
             logger.warning("Auto person facts history read failed for bot [{}] and group [{}]: [{}]", bid, gid, exc)
             return 0
+        turns = observation.clean([t for t in turns if t.user_id == uid])[:_USER_TURNS_LIMIT]
         transcript = _user_turns(turns)
         if not transcript:
             return 0
@@ -163,14 +159,22 @@ async def maybe_auto_save_person_facts(
         finally:
             # 请求已发出即计入预算，避免失败后同一用户反复重试
             _bump_daily_budget(cfg=c)
-        facts = _parse_facts(str(message.get("content") or "") if isinstance(message, dict) else "")
+        _mark_written(bid, gid, uid)
+        evidence_by_fact = {}
+        raw = str(message.get("content") or "") if isinstance(message, dict) else ""
+        facts = _parse_facts(raw, evidence=evidence_by_fact, turns=turns)
         from pallas.product.llm.memory.policy import has_transient_signal
+        from pallas.product.llm.memory.relationship_profile import relationship_fact_slot
         from pallas.product.message_scrub.vulgar_lexicon import memory_guidance_block_reason
 
         facts = [
             item
             for item in facts
-            if len(item) >= 2 and not has_transient_signal(item) and not memory_guidance_block_reason(item)
+            if len(item) >= 2
+            and not has_transient_signal(item)
+            and not memory_guidance_block_reason(item)
+            and not relationship_fact_slot(item)
+            and not re.search(r"表情包|累计.{0,8}\d+|签到\d+", item)
         ][:5]
         if not facts:
             return 0
@@ -178,29 +182,26 @@ async def maybe_auto_save_person_facts(
         saved = 0
         saved_contents: list[str] = []
         for content in facts:
-            if content.casefold() in existing:
+            if not evidence_by_fact[content] or observation.key(content) in {observation.key(s) for s in existing}:
                 continue
             try:
-                saved_fact = await asyncio.to_thread(
-                    save_person_fact_unless_corrected,
-                    bot_id=bid,
-                    group_id=gid,
-                    user_id=uid,
-                    content=content,
-                    source="conversation",
-                    confidence=0.7,
-                    scope="group",
+                candidate = await asyncio.to_thread(
+                    observation.observe, (bid, gid), uid, content, evidence_by_fact[content], existing=existing
                 )
-                if saved_fact is None:
-                    _mark_written(bid, gid, uid)
+                if (
+                    not candidate
+                    or candidate["kind"] != "person"
+                    or candidate["status"] != "pending"
+                    or candidate["count"] < 2
+                ):
                     continue
+                await observation.review((bid, gid), {**candidate, "action": "confirm"})
                 saved += 1
                 saved_contents.append(content)
                 existing.add(content.casefold())
             except Exception as exc:
                 logger.warning("Auto person fact save failed for bot [{}] and group [{}]: [{}]", bid, gid, exc)
         if saved:
-            _mark_written(bid, gid, uid)
             try:
                 from pallas.product.llm.memory.graph.extract import schedule_extract_after_episode_write
 

@@ -248,6 +248,13 @@ def _save_person_fact(
     # ponytail: a single lock covers the shared JSON file; partition only if writer contention warrants it.
     with interprocess_file_lock(path.with_suffix(".lock")):
         facts, correction_guards = _read_person_fact_store_unlocked(path)
+        if reject_corrected_content and fact.source == "conversation":
+            from pallas.product.llm.memory.observation import key
+
+            if any(
+                _correction_scope_matches(fact, other) and key(other.content) == key(fact.content) for other in facts
+            ):
+                return None
         if reject_corrected_content and _has_correction_guard(
             correction_guards,
             bot_id=fact.bot_id,
@@ -671,6 +678,9 @@ def correct_person_fact(
 
         now = int(time.time())
         if content_changed:
+            from pallas.product.llm.memory.observation import redact
+
+            redact((fact.bot_id, fact.group_id), fact.user_id, fact.content)
             guard = PersonFactCorrectionGuard(
                 bot_id=fact.bot_id,
                 group_id=fact.group_id,
@@ -728,6 +738,10 @@ def update_person_fact_status(fact_id: str, status: PersonFactStatus) -> PersonF
                     update={"status": status, "updated_at": int(time.time()), "version": fact.version + 1}
                 )
                 facts[index] = updated
+                if status == "forgotten":
+                    from pallas.product.llm.memory.observation import redact
+
+                    redact((fact.bot_id, fact.group_id), fact.user_id, fact.content)
                 _write_facts_unlocked(facts, path, correction_guards=correction_guards)
                 return updated
     return None

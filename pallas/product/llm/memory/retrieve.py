@@ -32,6 +32,11 @@ def canonical_memory_source(source: object) -> str:
     return LEGACY_MEMORY_SOURCE_ALIASES.get(name, name)
 
 
+def source_names(source: str) -> list[str]:
+    name = canonical_memory_source(source)
+    return [name, *(alias for alias, value in LEGACY_MEMORY_SOURCE_ALIASES.items() if value == name)]
+
+
 _CQ_MEDIA_RE = re.compile(r"\[CQ:(?:image|record|video|file|audio|mface|flash)[^\]]*(?:\]|$)", re.IGNORECASE)
 _MARKDOWN_IMAGE_RE = re.compile(r"!\[[^\]]*\]\([^)]*(?:\)|$)")
 _INCOMPLETE_MARKDOWN_IMAGE_RE = re.compile(r"!\[[^\]]*$")

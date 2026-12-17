@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 from pathlib import Path
@@ -177,6 +178,9 @@ async def forget_memory_entry(
     if not await delete_memory_entry(entry_id, bot_id=target_bot):
         return None
     clear_memory_lifecycle_overlay(entry_id)
+    from pallas.product.llm.memory.observation import redact
+
+    await asyncio.to_thread(redact, (target_bot, int(entry.get("group_id") or 0)), 0, str(entry["content"]))
     graph = await _episode_graph_impact(entry, apply=True)
     return {
         "id": int(entry_id),
@@ -213,6 +217,11 @@ async def correct_memory_entry(
     updated = await update_memory_entry_content(entry_id, content, bot_id=bot_id)
     if updated is None:
         return None
+    from pallas.product.llm.memory.observation import redact
+
+    await asyncio.to_thread(
+        redact, (int(entry.get("bot_id") or 0), int(entry.get("group_id") or 0)), 0, str(entry["content"])
+    )
     graph = await _episode_graph_impact(entry, apply=True)
     return {
         "entry": updated,
@@ -291,6 +300,8 @@ async def clear_memory_entries(
     group_id: int | None = None,
     dry_run: bool = False,
 ) -> dict[str, Any]:
+    from pallas.product.llm.memory.observation import clear_group_observations
+
     if not is_llm_memory_store_available():
         return {"deleted": 0, "dry_run": dry_run, "available": False}
     from pallas.product.llm.memory.store import _use_mongodb_backend, _use_sqlalchemy_backend
@@ -298,7 +309,10 @@ async def clear_memory_entries(
     if _use_mongodb_backend():
         from pallas.product.llm.memory.store_mongo import clear_memory_entries_mongo
 
-        return await clear_memory_entries_mongo(bot_id=bot_id, group_id=group_id, dry_run=dry_run)
+        result = await clear_memory_entries_mongo(bot_id=bot_id, group_id=group_id, dry_run=dry_run)
+        if not dry_run:
+            await asyncio.to_thread(clear_group_observations, bot_id, group_id)
+        return result
     if not _use_sqlalchemy_backend():
         return {"deleted": 0, "dry_run": dry_run, "available": False}
     from pallas.core.foundation.db.repository_pg import LlmMemoryEntryRow
@@ -317,6 +331,7 @@ async def clear_memory_entries(
             del_stmt = del_stmt.where(LlmMemoryEntryRow.group_id == gid)
         await session.execute(del_stmt)
         await session.commit()
+    await asyncio.to_thread(clear_group_observations, bot_id, gid)
     return {"deleted": count, "dry_run": False, "bot_id": int(bot_id), "group_id": gid}
 
 

@@ -366,6 +366,18 @@ def save_jargon_observation(
     return changed
 
 
+def contains_jargon(group_id: int, text: str) -> bool:
+    """本群已审核或待处理的词条，以及互通群已生效的词条。"""
+    groups = resolve_shared_group_ids(group_id, "jargon")
+    normalized = normalize_jargon_term(text)
+    return any(
+        (entry.group_id == group_id or (entry.group_id in groups and entry.status == "active"))
+        and len(term := normalize_jargon_term(entry.term)) >= 2
+        and term in normalized
+        for entry in _load_cached_entries()
+    )
+
+
 def resolve_jargon_prompt_block(
     group_id: int,
     texts: list[str],

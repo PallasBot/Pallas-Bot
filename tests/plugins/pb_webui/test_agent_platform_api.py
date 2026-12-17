@@ -20,6 +20,25 @@ def _client(check_write_token=lambda *_args, **_kwargs: None) -> TestClient:
     return TestClient(app)
 
 
+def test_observation_review_is_scoped_and_versioned(monkeypatch, tmp_path):
+    from pallas.product.llm.memory import observation, person_facts
+
+    monkeypatch.setattr(observation, "_data_dir", lambda: tmp_path)
+    monkeypatch.setattr(observation, "contains_jargon", lambda *_: False)
+    monkeypatch.setattr(person_facts, "_store_path", lambda: tmp_path / "facts.json")
+    row = observation.observe((1, 2), 3, "喜欢猫", [{"user": 3, "text": "我喜欢猫", "time": 1}])
+    client = _client()
+    url = "/pallas/api/llm/agent-platform/observations"
+    assert client.get(url + "?bot_id=1&group_id=4").json()["data"] == []
+    body = {"bot_id": 1, "group_id": 2, "id": row["id"], "version": row["version"], "action": "confirm"}
+    assert client.post(url, json={**body, "group_id": 4}).status_code == 409
+    assert client.post(url, json=body).status_code == 200
+    assert client.post(url, json=body).status_code == 409
+    (fact,) = person_facts.list_person_facts(bot_id=1, group_id=2, user_id=3)
+    person_facts.correct_person_fact(fact.fact_id, "喜欢狗")
+    assert client.get(url + "?bot_id=1&group_id=2").json()["data"] == []
+
+
 def test_person_facts_api_lists_saves_and_corrects(monkeypatch, tmp_path) -> None:
     monkeypatch.setattr(
         "pallas.product.llm.memory.person_facts._store_path",

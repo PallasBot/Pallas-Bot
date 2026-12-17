@@ -83,13 +83,20 @@ def register_memory_graph_router(
     async def _memory_graph_episodes(
         bot_id: int = Query(..., ge=1),
         group_id: int | None = Query(default=None, ge=0),
+        source: str = Query(default="", max_length=64),
         query: str | None = Query(default=None),
         limit: int = Query(default=50, ge=1, le=200),
     ) -> JSONResponse:
         from pallas.product.llm.ops_api import list_episodes
 
         try:
-            items = await list_episodes(bot_id=bot_id, group_id=group_id, query=str(query or ""), limit=limit)
+            items = await list_episodes(
+                bot_id=bot_id,
+                group_id=group_id,
+                query=str(query or ""),
+                limit=limit,
+                **({"source": source} if source else {}),
+            )
         except Exception as e:  # noqa: BLE001
             raise HTTPException(status_code=500, detail=str(e)) from e
         return JSONResponse({"ok": True, "data": {"items": items, "total": len(items), "page": 1, "page_size": limit}})

@@ -69,6 +69,7 @@ async def test_stale_auto_extraction_cannot_restore_corrected_fact(monkeypatch, 
     from pallas.product.llm.session_models import LlmChatTurn
 
     store_path = tmp_path / "person_facts.json"
+    monkeypatch.setattr(auto_person_facts.observation, "_data_dir", lambda: tmp_path)
     monkeypatch.setattr(person_facts, "_store_path", lambda: store_path)
     original = person_facts.save_person_fact(
         bot_id=1,
@@ -97,7 +98,7 @@ async def test_stale_auto_extraction_cannot_restore_corrected_fact(monkeypatch, 
     async def stale_extract(*_args, **_kwargs):
         started.set()
         await release.wait()
-        return {"content": json.dumps({"facts": ["likes cats"]})}
+        return {"content": json.dumps({"facts": [{"content": "likes cats", "evidence": [1]}]})}
 
     monkeypatch.setattr(availability, "llm_plugin_disabled_for_scope", enabled_for_scope)
     monkeypatch.setattr(auto_person_facts, "list_user_llm_messages", recent_turns)
@@ -118,13 +119,15 @@ async def test_stale_auto_extraction_cannot_restore_corrected_fact(monkeypatch, 
     release.set()
 
     assert await task == 0
-    assert await auto_person_facts.maybe_auto_save_person_facts(
-        bot_id=1,
-        group_id=2,
-        user_id=3,
-        cfg=LlmConfig(llm_memory_auto_person_facts_enabled=True),
-    ) == 0
-    assert [fact.content for fact in person_facts.list_person_facts(bot_id=1, group_id=2, user_id=3)] == [
-        "likes dogs"
-    ]
+    assert (
+        await auto_person_facts.maybe_auto_save_person_facts(
+            bot_id=1,
+            group_id=2,
+            user_id=3,
+            cfg=LlmConfig(llm_memory_auto_person_facts_enabled=True),
+        )
+        == 0
+    )
+    assert [fact.content for fact in person_facts.list_person_facts(bot_id=1, group_id=2, user_id=3)] == ["likes dogs"]
     assert "likes cats" not in store_path.read_text(encoding="utf-8")
+    assert not auto_person_facts.observation.records((1, 2))
