@@ -161,14 +161,9 @@ def test_resolve_conversation_feature_level_explicit_override(monkeypatch) -> No
     assert level == ConversationFeatureLevel.FULL_CONVERSATION_KERNEL
 
 
-def test_memory_read_policy_disables_behavioral_learning_by_default() -> None:
-    policy = resolve_memory_read_policy(
-        LlmConfig(
-            llm_chat_enabled=True,
-            llm_repeater_bias_enabled=False,
-        )
-    )
-    assert policy.allow_behavioral_learning is False
+def test_memory_read_policy_enables_behavioral_learning_for_full_kernel() -> None:
+    policy = resolve_memory_read_policy(LlmConfig(llm_chat_enabled=True))
+    assert policy.allow_behavioral_learning is True
 
 
 def test_persona_affect_contract_ignores_legacy_account_length() -> None:

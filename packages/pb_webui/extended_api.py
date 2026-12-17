@@ -274,11 +274,6 @@ from pallas.product.llm.behavior_store import (  # noqa: F401
 )
 from pallas.product.llm.kernel.observability import build_conversation_kernel_status  # noqa: F401
 from pallas.product.llm.memory.store import list_memory_entries  # noqa: F401
-from pallas.product.llm.repeater_feedback import (  # noqa: F401
-    find_feedback_entry,
-    set_feedback_entry_correction,
-    set_feedback_entry_eligibility,
-)
 
 from .ai_extension_api import _load_ai_extension_config, ai_extension_http_json  # noqa: F401
 from .console_read_cache import drop_read_cache  # noqa: F401

@@ -196,8 +196,6 @@ class _LlmEmbeddingStatusData(BaseModel):
     local_default_model: str | None = None
     remote_default_model: str | None = None
     endpoint_configured: bool = False
-    trigger_cache_count: int = 0
-    trigger_cache_model: str | None = None
     probe_ok: bool | None = None
     probe_dims: int | None = None
     probe_ms: float | None = None

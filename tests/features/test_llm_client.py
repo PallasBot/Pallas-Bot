@@ -755,10 +755,6 @@ def test_resolve_llm_chat_enabled_priority(monkeypatch: pytest.MonkeyPatch) -> N
         resolve_llm_chat_enabled,
     )
 
-    monkeypatch.setattr(
-        "pallas.product.llm.feedback_embedding_cache.schedule_feedback_trigger_backfill",
-        lambda: None,
-    )
 
     def set_env(values: dict[str, str | None]) -> None:
         def fake_raw(key: str) -> str | None:

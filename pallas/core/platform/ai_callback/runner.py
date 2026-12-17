@@ -42,10 +42,6 @@ def __getattr__(name: str):
         from pallas.product.llm.delivery import deliver_llm_chat_result
 
         return deliver_llm_chat_result
-    if name == "maybe_append_llm_repeater_feedback":
-        from pallas.product.llm.delivery import maybe_append_llm_repeater_feedback
-
-        return maybe_append_llm_repeater_feedback
     raise AttributeError(name)
 
 

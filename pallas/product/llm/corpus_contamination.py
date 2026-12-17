@@ -11,7 +11,6 @@ from sqlalchemy import and_, bindparam, delete, func, or_, select, text
 
 CorpusContaminationGate = Literal[
     "learn",
-    "feedback_meta",
     "output_chat_hard",
     "output_chat_soft",
     "output_polish_hard",
@@ -58,14 +57,6 @@ def is_llm_learning_safe(text: str) -> bool:
     """不受可配置语料清理开关影响的基础安全准入。"""
     return match_unsafe_learn_text(text) is None
 
-
-FEEDBACK_META_BLOCK_PHRASES: tuple[str, ...] = (
-    "因为",
-    "通常",
-    "一般来说",
-    "总结一下",
-    "首先",
-)
 
 CHAT_HARD_BLOCK_PHRASES: tuple[str, ...] = (
     "有什么想",
@@ -184,16 +175,6 @@ def match_corpus_learn_block(text: str) -> CorpusContaminationHit | None:
     return None
 
 
-def match_feedback_meta_block(text: str) -> CorpusContaminationHit | None:
-    plain = str(text or "").strip()
-    if not plain:
-        return None
-    for phrase in FEEDBACK_META_BLOCK_PHRASES:
-        if phrase in plain:
-            return CorpusContaminationHit(phrase=phrase, gate="feedback_meta")
-    return None
-
-
 def is_corpus_learn_safe(text: str) -> bool:
     if not is_llm_learning_safe(text):
         return False
@@ -231,15 +212,6 @@ def is_profiler_answer_safe(answer: object) -> bool:
     if keywords and not is_profiler_sample_safe(keywords):
         return False
     return bool(samples or keywords)
-
-
-def is_feedback_reply_collectable(text: str) -> bool:
-    plain = str(text or "").strip()
-    if not is_llm_learning_safe(plain):
-        return False
-    if match_feedback_meta_block(plain) is not None:
-        return False
-    return match_corpus_learn_block(plain) is None
 
 
 def reject_corpus_learn_message(message: str, *, source: str = "") -> bool:

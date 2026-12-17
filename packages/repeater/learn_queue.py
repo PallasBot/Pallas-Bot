@@ -288,7 +288,7 @@ def observe_quoted_semantic_style_feedback(event: GroupMessageEvent) -> object |
             break
     if replied_message_id <= 0:
         return
-    from pallas.product.llm.repeater_feedback import record_quoted_semantic_style_feedback
+    from pallas.product.llm.reply_snapshot import record_quoted_semantic_style_feedback
 
     return record_quoted_semantic_style_feedback(
         bot_id=int(event.self_id),

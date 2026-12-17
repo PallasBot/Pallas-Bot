@@ -246,8 +246,6 @@ class LlmConfig(BaseModel):
     llm_chat_daily_calls_limit: int = Field(default=0, ge=0, le=1000000)
     llm_chat_daily_tokens_limit: int = Field(default=0, ge=0, le=1000000000)
     llm_chat_disabled_group_ids: list[int] = Field(default_factory=list)
-    llm_repeater_feedback_enabled: bool = Field(default=True)
-    llm_repeater_bias_enabled: bool = Field(default=True)
     conversation_feature_level: str = Field(default="")
     llm_reply_gate_enabled: bool = Field(default=True)
     llm_current_turn_decision_enabled: bool = Field(default=False)
@@ -291,9 +289,6 @@ class LlmConfig(BaseModel):
     llm_corpus_cleanup_interval_sec: int = Field(default=86400, ge=3600, le=604800)
     llm_corpus_cleanup_message_history_enabled: bool = Field(default=True)
     llm_corpus_cleanup_max_delete_per_round: int = Field(default=20000, ge=100, le=500000)
-    llm_feedback_retention_scheduled_enabled: bool = Field(default=True)
-    llm_feedback_retention_days: int = Field(default=7, ge=1, le=90)
-    llm_feedback_retention_interval_sec: int = Field(default=86400, ge=3600, le=604800)
     llm_runtime_snapshot_enabled: bool = Field(default=False)
     llm_tools_blacklist: list[str] = Field(default_factory=list)
     llm_tools_desc_max_len: int = Field(default=120, ge=32, le=512)
@@ -506,8 +501,6 @@ def get_llm_config() -> LlmConfig:
             llm_chat_daily_calls_limit=_env_int("LLM_CHAT_DAILY_CALLS_LIMIT", 0),
             llm_chat_daily_tokens_limit=_env_int("LLM_CHAT_DAILY_TOKENS_LIMIT", 0),
             llm_chat_disabled_group_ids=_env_group_id_list("LLM_CHAT_DISABLED_GROUP_IDS"),
-            llm_repeater_feedback_enabled=_env_bool("LLM_REPEATER_FEEDBACK_ENABLED", True),
-            llm_repeater_bias_enabled=_env_bool("LLM_REPEATER_BIAS_ENABLED", True),
             conversation_feature_level=resolve_conversation_feature_level_raw(),
             llm_reply_gate_enabled=_env_bool("LLM_REPLY_GATE_ENABLED", True),
             llm_current_turn_decision_enabled=_env_bool("LLM_CURRENT_TURN_DECISION_ENABLED", False),
@@ -559,9 +552,6 @@ def get_llm_config() -> LlmConfig:
                 "LLM_CORPUS_CLEANUP_MAX_DELETE_PER_ROUND",
                 20000,
             ),
-            llm_feedback_retention_scheduled_enabled=_env_bool("LLM_FEEDBACK_RETENTION_SCHEDULED", True),
-            llm_feedback_retention_days=_env_int("LLM_FEEDBACK_RETENTION_DAYS", 7),
-            llm_feedback_retention_interval_sec=_env_int("LLM_FEEDBACK_RETENTION_INTERVAL_SEC", 86400),
             llm_runtime_snapshot_enabled=_env_bool("LLM_RUNTIME_SNAPSHOT_ENABLED", False),
             llm_tools_blacklist=_env_str_list("LLM_TOOLS_BLACKLIST"),
             llm_tools_desc_max_len=_env_int("LLM_TOOLS_DESC_MAX_LEN", 120),
@@ -660,12 +650,6 @@ def clear_llm_config_cache() -> None:
         from pallas.product.llm.knowledge.embedding_provider import clear_embedding_provider_cache
 
         clear_embedding_provider_cache()
-    except Exception:
-        pass
-    try:
-        from pallas.product.llm.feedback_embedding_cache import invalidate_feedback_embedding_caches
-
-        invalidate_feedback_embedding_caches()
     except Exception:
         pass
     try:

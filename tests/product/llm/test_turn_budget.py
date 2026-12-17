@@ -87,10 +87,6 @@ def test_turn_budget_config_bounds() -> None:
 def test_turn_budget_env_read(monkeypatch: pytest.MonkeyPatch) -> None:
     from pallas.product.llm.config import clear_llm_config_cache, get_llm_config
 
-    monkeypatch.setattr(
-        "pallas.product.llm.feedback_embedding_cache.schedule_feedback_trigger_backfill",
-        lambda: None,
-    )
     values = {"LLM_CHAT_TURN_TIMEOUT_SEC": "12.5", "LLM_CHAT_TURN_MAX_HTTP_ATTEMPTS": "3"}
     monkeypatch.setattr("pallas.product.llm.config.repo_env_raw_value", lambda key: values.get(key))
     clear_llm_config_cache()

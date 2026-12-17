@@ -585,22 +585,6 @@ class LlmWebuiConfig(BaseModel):
             "每个分片 worker 各自计数；@ 对话与接话限流分开算",
         ),
     )
-    llm_repeater_feedback_enabled: bool = Field(
-        default=True,
-        description=field_help(
-            "智能对话成功发出的短回复，要不要记下来反哺以后的接话",
-            "开=回复真正发出后才记录（推荐）；关=不收集这类反馈",
-            "只记成功发出的内容；坏回复可在会话页排除，避免污染",
-        ),
-    )
-    llm_repeater_bias_enabled: bool = Field(
-        default=True,
-        description=field_help(
-            "Repeater 选择语料时，要不要略微偏向「以前智能对话验证过」的短句",
-            "开=有足够样本时轻微偏向（保守）；关=本地语料排序完全不看这些反馈",
-            "样本太少时不会强行生效；依赖上方「收集反哺」",
-        ),
-    )
     conversation_feature_level: ConversationFeatureLevel = Field(
         default="",
         description=field_help(
@@ -1400,8 +1384,6 @@ def get_llm_webui_config() -> LlmWebuiConfig:
         web_search_api_url=str(repo_env_raw_value("WEB_SEARCH_API_URL") or "").strip(),
         tavily_api_key=str(repo_env_raw_value("TAVILY_API_KEY") or "").strip(),
         llm_chat_max_concurrency=cfg.llm_chat_max_concurrency,
-        llm_repeater_feedback_enabled=cfg.llm_repeater_feedback_enabled,
-        llm_repeater_bias_enabled=cfg.llm_repeater_bias_enabled,
         conversation_feature_level=cfg.conversation_feature_level or "",  # type: ignore[arg-type]
         llm_reply_gate_enabled=cfg.llm_reply_gate_enabled,
         llm_current_turn_decision_enabled=cfg.llm_current_turn_decision_enabled,

@@ -480,7 +480,7 @@ def note_llm_reply_mention_sent(group_id: object, *, now: float | None = None) -
         _MENTION_LAST_SENT_AT[int(group_id)] = time.monotonic() if now is None else now
 
 
-def maybe_append_llm_repeater_feedback(
+def record_llm_reply_snapshot(
     task_id: str,
     task: dict,
     reply_text: str,
@@ -488,67 +488,35 @@ def maybe_append_llm_repeater_feedback(
     bot_message_id: int | None = None,
     semantic_source_bound: bool = False,
 ) -> None:
-    from pallas.product.llm.repeater_feedback import (
-        append_feedback_entry,
-        build_feedback_entry,
-        feedback_reply_max_len,
-        normalize_feedback_llm_route,
-        should_collect_llm_repeater_feedback,
-    )
+    from pallas.product.llm.reply_snapshot import append_reply_snapshot, build_reply_snapshot
 
-    cfg = get_llm_config()
-    if not cfg.llm_repeater_feedback_enabled:
-        return
-    user_text = str(task.get("user_text") or "").strip()
-    source_tags = [str(item).strip() for item in list(task.get("source_tags") or []) if str(item).strip()]
-    group_id = int(task.get("group_id") or 0)
-    direct_candidate = str(task.get("semantic_style_direct_candidate") or "").strip()
-    semantic_source_example_id = str(task.get("semantic_style_source_example_id") or "").strip()
-    if not semantic_source_bound or not direct_candidate or str(reply_text or "").strip() != direct_candidate:
-        semantic_source_example_id = ""
     task_type = str(task.get("task_type") or "").strip()
-    collect_for_learning = should_collect_llm_repeater_feedback(
-        task_type=task_type,
-        group_id=group_id,
-        user_text=user_text,
-        reply_text=reply_text,
-        source_tags=source_tags,
-    )
-    retain_for_message_lookup = bool(
-        task_type == LLM_CHAT_TASK_TYPE
-        and group_id > 0
-        and int(bot_message_id or 0) > 0
-        and str(reply_text or "").strip()
-    )
-    if not collect_for_learning and not retain_for_message_lookup:
+    group_id = int(task.get("group_id") or 0)
+    text = str(reply_text or "").strip()
+    message_id = int(bot_message_id or 0)
+    if task_type != LLM_CHAT_TASK_TYPE or group_id <= 0 or message_id <= 0 or not text:
         return
-    reply_preview = str(reply_text or "").strip()[: feedback_reply_max_len(task_type=task_type)].rstrip()
-    if not collect_for_learning:
-        semantic_source_example_id = ""
+    direct_candidate = str(task.get("semantic_style_direct_candidate") or "").strip()
+    semantic_source_example_id = ""
+    if semantic_source_bound and direct_candidate and text == direct_candidate:
+        semantic_source_example_id = str(task.get("semantic_style_source_example_id") or "").strip()
     try:
-        append_feedback_entry(
-            build_feedback_entry(
+        append_reply_snapshot(
+            build_reply_snapshot(
                 entry_id=task_id,
                 request_id=task_id,
                 bot_id=int(task.get("bot_id") or 0),
                 group_id=group_id,
                 user_id=int(task.get("user_id") or 0),
-                user_text=user_text,
-                reply_text=reply_preview,
-                behavior_scene=str(task.get("behavior_scene") or "").strip(),
-                scene_tier=str(task.get("scene_tier") or "").strip(),
-                behavior_actions=list(task.get("behavior_actions") or []),
-                llm_route=normalize_feedback_llm_route(task.get("llm_route")),
-                source_tags=source_tags,
-                eligible_for_bias=collect_for_learning,
-                bot_message_id=int(bot_message_id or 0),
+                reply_text=text,
+                bot_message_id=message_id,
                 semantic_source_example_id=semantic_source_example_id,
-                semantic_scene="group_chat",
+                semantic_scene="group_chat" if semantic_source_example_id else "",
                 injection_snapshot=task.get("injection_snapshot"),
             )
         )
     except Exception as e:
-        logger.warning("AI callback append llm_repeater feedback failed for task [{}], error [{}]", task_id, e)
+        logger.warning("AI callback record llm reply snapshot failed for task [{}], error [{}]", task_id, e)
 
 
 def semantic_source_matches_delivery(
@@ -566,9 +534,7 @@ def semantic_source_matches_delivery(
 
 def resolve_llm_reply_route(task: dict) -> str:
     """把 llm_chat 任务映射到回复路径桶：@直出 / 别名感知 / 主动发言 / 续聊。"""
-    from pallas.product.llm.repeater_feedback import normalize_feedback_llm_route
-
-    llm_route = normalize_feedback_llm_route(task.get("llm_route"))
+    llm_route = str(task.get("llm_route") or "").strip()
     if llm_route and llm_route != "plain_llm_chat":
         return llm_route
     trigger = str(task.get("speak_trigger") or "").strip().lower()
@@ -935,16 +901,14 @@ async def deliver_llm_callback_success(
                 task_id,
                 type(exc).__name__,
             )
-    from pallas.product.llm.repeater_feedback import is_feedback_task_type
-
-    if is_feedback_task_type(task_type) and learned_reply_text and text_delivered:
+    if learned_reply_text and text_delivered:
         semantic_source_bound = semantic_source_matches_delivery(
             task,
             reply_segments=delivery_segments,
             bot_message_id=bot_message_id,
             text_delivered=text_delivered,
         )
-        maybe_append_llm_repeater_feedback(
+        record_llm_reply_snapshot(
             task_id,
             task,
             learned_reply_text,

@@ -62,8 +62,9 @@ def test_runtime_state_summary_metadata_includes_thresholds() -> None:
     assert meta == {"enabled": True, "threshold": 32, "keep_messages": 8}
 
 
-def test_behavioral_learning_disabled_without_bias() -> None:
+def test_behavioral_learning_follows_feature_level() -> None:
     clear_llm_config_cache()
-    policy = resolve_memory_read_policy(LlmConfig(llm_chat_enabled=True, llm_repeater_bias_enabled=False))
-    assert policy.allow_behavioral_learning is False
-    assert can_read_behavioral_learning(LlmConfig(llm_chat_enabled=True, llm_repeater_bias_enabled=False)) is False
+    assert can_read_behavioral_learning(LlmConfig(llm_chat_enabled=True)) is True
+    legacy = LlmConfig(llm_chat_enabled=True, conversation_feature_level="legacy_repeater")
+    assert resolve_memory_read_policy(legacy).allow_behavioral_learning is False
+    assert can_read_behavioral_learning(legacy) is False

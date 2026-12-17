@@ -5,14 +5,12 @@ import threading
 from types import SimpleNamespace
 
 
-def test_llm_tools_startup_schedules_feedback_backfill_once(monkeypatch) -> None:
-    from pallas.product.llm import feedback_embedding_cache, repeater_feedback
+def test_llm_tools_startup_runs_worker_once(monkeypatch) -> None:
     from pallas.product.llm.orchestration import scheduler
     from pallas.product.llm.tools import background, bootstrap, startup
 
     startup_hooks = []
     shutdown_hooks = []
-    backfills = []
     worker_thread_ids = []
 
     def on_startup(callback):
@@ -32,8 +30,6 @@ def test_llm_tools_startup_schedules_feedback_backfill_once(monkeypatch) -> None
     )
     monkeypatch.setattr(scheduler, "run_due_tasks", lambda: worker_thread_ids.append(threading.get_ident()) or 0)
     monkeypatch.setattr("pallas.product.llm.availability.llm_calls_enabled", lambda: True)
-    monkeypatch.setattr(feedback_embedding_cache, "schedule_feedback_trigger_backfill", lambda: backfills.append(True))
-    monkeypatch.setattr(repeater_feedback, "schedule_feedback_index_prewarm", lambda: None)
     monkeypatch.setattr(bootstrap, "ensure_llm_tools_bootstrapped", lambda **_kwargs: None)
 
     async def resume_background_tool_tasks() -> None:
@@ -54,7 +50,6 @@ def test_llm_tools_startup_schedules_feedback_backfill_once(monkeypatch) -> None
         await shutdown_hooks[0]()
 
     asyncio.run(run_startup_and_shutdown())
-    assert backfills == [True]
     assert worker_thread_ids
     assert all(thread_id != threading.get_ident() for thread_id in worker_thread_ids)
     assert startup._TASK_WORKER is None

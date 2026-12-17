@@ -23,7 +23,7 @@ from pallas.core.shared.reply_command_rule import (
     extract_reply_id_from_raw_message,
 )
 from pallas.core.shared.utils.array2cqcode import try_convert_to_cqcode
-from pallas.product.llm.repeater_feedback import apply_llm_negative_feedback_for_bot_message
+from pallas.product.llm.reply_snapshot import apply_llm_negative_feedback_for_bot_message
 
 from ..ban_state import REPEATER_BAN_ACK_SENT_STATE_KEY
 from ..model import Chat

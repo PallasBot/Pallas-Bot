@@ -593,7 +593,7 @@ async def test_failed_bubble_does_not_write_incomplete_logical_turn(monkeypatch:
     )
     append = AsyncMock(return_value=True)
     behavior = AsyncMock()
-    feedback = AsyncMock()
+    snapshot = AsyncMock()
     telemetry: list[dict] = []
     monkeypatch.setattr(
         "pallas.core.platform.ai_callback.delivery.send_group_message_with_receipt",
@@ -602,8 +602,7 @@ async def test_failed_bubble_does_not_write_incomplete_logical_turn(monkeypatch:
     monkeypatch.setattr(llm_delivery, "append_llm_message", append)
     monkeypatch.setattr(llm_delivery, "append_behavior_run", behavior)
     monkeypatch.setattr(llm_delivery, "should_append_llm_session", lambda _task: True)
-    monkeypatch.setattr(llm_delivery, "get_llm_config", lambda: LlmConfig(llm_repeater_feedback_enabled=True))
-    monkeypatch.setattr("pallas.product.llm.repeater_feedback.append_feedback_entry", feedback)
+    monkeypatch.setattr("pallas.product.llm.reply_snapshot.append_reply_snapshot", snapshot)
     monkeypatch.setattr(llm_delivery, "record_turn_event", lambda **fields: telemetry.append(fields))
 
     outcome = await llm_delivery.deliver_llm_callback_success(
@@ -636,7 +635,7 @@ async def test_failed_bubble_does_not_write_incomplete_logical_turn(monkeypatch:
     assert sender.await_count == 2
     append.assert_not_awaited()
     behavior.assert_not_called()
-    feedback.assert_not_called()
+    snapshot.assert_not_called()
     delivery_event = next(event for event in telemetry if event["stage"] == "delivery")
     assert delivery_event["delivery_status"] == "partial"
     assert delivery_event["sent_bubble_count"] == 1

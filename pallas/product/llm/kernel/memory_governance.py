@@ -8,7 +8,6 @@ from pydantic import BaseModel, ConfigDict
 
 from pallas.product.llm.config import LlmConfig, get_llm_config
 
-from .feedback_models import FeedbackBiasSnapshot
 from .models import ConversationFeatureLevel
 
 
@@ -41,15 +40,13 @@ def resolve_conversation_feature_level(cfg: LlmConfig | None = None) -> Conversa
         return ConversationFeatureLevel.FULL_CONVERSATION_KERNEL
     if not c.llm_chat_enabled:
         return ConversationFeatureLevel.LEGACY_REPEATER
-    if c.llm_repeater_feedback_enabled or c.llm_repeater_bias_enabled:
-        return ConversationFeatureLevel.FULL_CONVERSATION_KERNEL
-    return ConversationFeatureLevel.LEGACY_REPEATER
+    return ConversationFeatureLevel.FULL_CONVERSATION_KERNEL
 
 
 def resolve_memory_read_policy(cfg: LlmConfig | None = None) -> MemoryReadPolicy:
     c = cfg or get_llm_config()
     feature_level = resolve_conversation_feature_level(c)
-    allow_behavioral = bool(c.llm_repeater_bias_enabled) and feature_level != ConversationFeatureLevel.LEGACY_REPEATER
+    allow_behavioral = feature_level != ConversationFeatureLevel.LEGACY_REPEATER
     return MemoryReadPolicy(
         allow_runtime_state=bool(c.llm_chat_enabled and c.llm_session_enabled),
         allow_persistent_memory=bool(
@@ -93,18 +90,3 @@ def runtime_state_summary_metadata(cfg: LlmConfig | None = None) -> dict[str, ob
         "threshold": c.llm_session_summary_threshold,
         "keep_messages": c.llm_session_summary_keep_messages,
     }
-
-
-def can_collect_feedback(cfg: LlmConfig | None = None) -> bool:
-    c = cfg or get_llm_config()
-    return bool(c.llm_chat_enabled and c.llm_repeater_feedback_enabled)
-
-
-def can_apply_feedback_bias(cfg: LlmConfig | None = None) -> bool:
-    c = cfg or get_llm_config()
-    policy = resolve_memory_read_policy(c)
-    return bool(c.llm_chat_enabled and c.llm_repeater_bias_enabled and policy.allow_behavioral_learning)
-
-
-def empty_bias_snapshot() -> FeedbackBiasSnapshot:
-    return FeedbackBiasSnapshot()

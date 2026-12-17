@@ -371,17 +371,6 @@ def build_embedding_status(*, probe: bool = False, probe_text: str = "ping") -> 
             or "未安装 fastembed；请执行 uv sync --inexact --extra embedding-local",
         }
 
-    trigger_cached = 0
-    trigger_model = ""
-    try:
-        from pallas.product.llm.feedback_embedding_cache import feedback_trigger_cache_stats
-
-        stats = feedback_trigger_cache_stats()
-        trigger_cached = int(stats.get("cached") or 0)
-        trigger_model = str(stats.get("model") or "")
-    except Exception:
-        pass
-
     probe_ok: bool | None = None
     probe_dims: int | None = None
     probe_ms: float | None = None
@@ -435,8 +424,6 @@ def build_embedding_status(*, probe: bool = False, probe_text: str = "ping") -> 
         "local_default_model": _DEFAULT_LOCAL_MODEL,
         "remote_default_model": _DEFAULT_REMOTE_MODEL,
         "endpoint_configured": embedding_remote_endpoint_configured(cfg),
-        "trigger_cache_count": trigger_cached,
-        "trigger_cache_model": trigger_model or None,
         "embedding_model": provider.model_name(),
         "local_stage": stage,
         "retrieval_blocker": retrieval_blocker(cfg) if provider.name != "stub" else None,

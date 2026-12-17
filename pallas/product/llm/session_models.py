@@ -57,7 +57,6 @@ class LlmHistorySessionDetail(BaseModel):
     session: LlmHistorySessionSummary
     turns: list[LlmChatTurn]
     behavior_runs: list[dict[str, Any]] = Field(default_factory=list)
-    feedback_entries: list[dict[str, Any]] = Field(default_factory=list)
 
 
 def normalize_group_scope(group_id: int | None) -> int:

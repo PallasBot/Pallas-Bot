@@ -173,7 +173,6 @@ jobs:
           # 反馈窗口/行为归因、工具开放边界与诊断失败隔离：独立进程，避免与
           # pb_webui 同进程收集触发 lifespan 未初始化数据库的组合错误
           env -u PG_TEST_DSN uv run pytest \
-            tests/features/test_llm_repeater_feedback.py \
             tests/features/test_llm_behavior.py \
             tests/features/test_llm_runtime_debug.py \
             tests/features/test_llm_client.py \

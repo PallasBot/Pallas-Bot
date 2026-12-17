@@ -11,7 +11,6 @@ from pallas.core.platform.ai_callback import task_types
 from pallas.core.platform.ai_callback.delivery import build_group_text_message
 from pallas.product.llm import delivery as llm_delivery
 from pallas.product.llm.config import LlmConfig
-from pallas.product.llm.repeater_feedback import is_feedback_task_type
 
 
 @pytest.fixture(autouse=True)
@@ -59,13 +58,8 @@ def test_retired_repeater_callback_task_types_are_not_public() -> None:
         assert not hasattr(task_types, name)
 
 
-def test_delivery_tracks_and_collects_feedback_for_llm_chat_only() -> None:
+def test_delivery_tracks_llm_chat_task_only() -> None:
     assert llm_delivery._TRACKED_LLM_TASKS == frozenset({"llm_chat"})
-    assert is_feedback_task_type("llm_chat") is True
-    assert is_feedback_task_type("repeater_fallback") is False
-    assert is_feedback_task_type("repeater_polish") is False
-    assert is_feedback_task_type("repeater_polish_lite") is False
-    assert is_feedback_task_type("repeater_select") is False
 
 
 @pytest.mark.parametrize(

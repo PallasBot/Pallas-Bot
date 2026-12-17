@@ -24,7 +24,7 @@ Provider 输出 / direct_candidate 直投
   │  ⑩ apply_reply_postprocess（错别字/句尾句号，llm_reply_postprocess_enabled 默认 off）
   │  ⑪ replace_mention_tokens（未授权提及 token → 静默）
    ▼ 多气泡逐条投递（气泡间 0.5~3.5s 随机抖动；空回复静默不投递）
-  落群成功后：会话回写 / auto_episode / repeater_feedback / reply_effect 评分
+  落群成功后：会话回写 / auto_episode / reply_snapshot / reply_effect 评分
 ```
 
 > 两层护栏里只有 ① 有重生成回路。输出过滤（⑥）命中后**只降级不重试**——换兜底文案，实在没有就静默。

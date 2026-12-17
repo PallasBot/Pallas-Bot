@@ -46,7 +46,7 @@ def test_wake_once(owner, monkeypatch, kind, delivered):
     append = AsyncMock()
     monkeypatch.setattr("pallas.product.llm.delivery.append_llm_message", append)
     monkeypatch.setattr("pallas.product.llm.memory.auto_episode.schedule_auto_save_group_episode", lambda **kw: None)
-    monkeypatch.setattr("pallas.product.llm.delivery.maybe_append_llm_repeater_feedback", lambda *a, **kw: None)
+    monkeypatch.setattr("pallas.product.llm.delivery.record_llm_reply_snapshot", lambda *a, **kw: None)
 
     async def race():
         await scheduler.run_due_wakes(now=now)
@@ -131,7 +131,7 @@ def _patch_wake_delivery(monkeypatch, *, text: str = "该喝水啦"):
     monkeypatch.setattr(
         "pallas.product.llm.memory.auto_episode.schedule_auto_save_group_episode", lambda **_kwargs: None
     )
-    monkeypatch.setattr(llm_delivery, "maybe_append_llm_repeater_feedback", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(llm_delivery, "record_llm_reply_snapshot", lambda *_args, **_kwargs: None)
     return bot, model, append
 
 

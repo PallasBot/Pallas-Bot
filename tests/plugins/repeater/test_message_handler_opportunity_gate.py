@@ -81,7 +81,6 @@ async def test_repeater_dispatches_locally_without_llm_select(monkeypatch: pytes
     monkeypatch.setattr("pallas.product.persona.resolve_persona_for_message", AsyncMock(return_value=persona))
     monkeypatch.setattr("pallas.product.persona.loader.load_affect_triggers", AsyncMock(return_value=[]))
     monkeypatch.setattr("packages.repeater.activity_gate.group_has_hosted_activity", lambda _group_id: False)
-    monkeypatch.setattr("packages.repeater.responder.load_feedback_snapshot", AsyncMock(return_value=None))
     monkeypatch.setattr(
         "packages.repeater.responder.random.choices",
         lambda population, *_args, **_kwargs: [population[-1]],

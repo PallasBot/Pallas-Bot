@@ -1,4 +1,3 @@
-import asyncio
 import hashlib
 import random
 import time
@@ -16,8 +15,6 @@ from pallas.core.foundation.db.context_repo_access import context_repo
 from pallas.core.foundation.db.pool_budget import is_pg_pool_timeout_error, pg_pool_under_pressure
 from pallas.core.platform.ingress.hotpath_metrics import record_bundle_stages
 from pallas.core.platform.shard.repeater_ingress_metrics import record_repeater_reply_selection
-from pallas.product.llm.kernel.memory_governance import can_apply_feedback_bias
-from pallas.product.llm.repeater_feedback import group_feedback_bias_snapshot
 from pallas.product.persona.group_expression_profile import GroupReplyShapeHint
 from pallas.product.persona.model import ResolvedPersona
 from pallas.product.persona.scorer import freshness_multiplier, message_weight_multiplier
@@ -33,30 +30,6 @@ if TYPE_CHECKING:
 
 
 plugin_config = get_repeater_config()
-
-
-async def load_feedback_snapshot(
-    *,
-    bot_id: int,
-    group_id: int,
-    user_text: str,
-    behavior_scene: str,
-) -> dict | None:
-    if not can_apply_feedback_bias():
-        return None
-    try:
-        return await asyncio.to_thread(
-            group_feedback_bias_snapshot,
-            bot_id=bot_id,
-            group_id=group_id,
-            limit=Responder.FEEDBACK_BIAS_LIMIT,
-            user_text=user_text,
-            behavior_scene=behavior_scene,
-            hotpath=True,
-        )
-    except Exception as exc:
-        logger.warning("Repeater LLM feedback bias snapshot failed for group [{}]: [{}]", group_id, exc)
-        return None
 
 
 @dataclass(frozen=True)
@@ -104,12 +77,6 @@ class Responder:
     )
     BLACKLIST_FLAG = 114514
     REPLY_FLAG = "[PallasBot: Reply]"
-    FEEDBACK_BIAS_LIMIT = 40
-    FEEDBACK_BIAS_MAX_MULTIPLIER = 1.08
-    FEEDBACK_BIAS_MATCHED_MULTIPLIER = 1.18
-    FEEDBACK_BIAS_PARTIAL_MULTIPLIER = 1.05
-    FEEDBACK_BIAS_MIN_COUNT = 2
-    FEEDBACK_BIAS_MATCHED_MIN_COUNT = 1
 
     @staticmethod
     def _repeat_ignore_user_ids() -> set[int]:
@@ -233,7 +200,6 @@ class Responder:
         affect_triggers,
         mode: str,
         reply_shape=None,
-        feedback_snapshot: dict | None = None,
     ) -> float:
         from pallas.product.persona.scorer import (
             answer_popularity_multiplier,
@@ -263,10 +229,6 @@ class Responder:
                     recent_message=recent_message,
                     persona=persona,
                 )
-                * Responder._feedback_bias_multiplier(
-                    text,
-                    feedback_snapshot=feedback_snapshot,
-                )
             )
             mults.append(sample_weight)
         factor = max(mults) if mults else 1.0
@@ -278,27 +240,6 @@ class Responder:
         elif mode == "ghost":
             factor *= 1.12
         return max(0.05, base * factor)
-
-    @staticmethod
-    def _feedback_bias_multiplier(
-        text: str,
-        *,
-        feedback_snapshot: dict | None,
-    ) -> float:
-        from pallas.product.llm.feedback_learning import feedback_bias_multiplier_for_text
-
-        return feedback_bias_multiplier_for_text(
-            text,
-            feedback_snapshot=feedback_snapshot,
-            max_multiplier=Responder.FEEDBACK_BIAS_MATCHED_MULTIPLIER,
-            matched_multiplier=Responder.FEEDBACK_BIAS_MATCHED_MULTIPLIER,
-            semantic_multiplier=1.12,
-            top_multiplier=Responder.FEEDBACK_BIAS_MAX_MULTIPLIER,
-            partial_multiplier=Responder.FEEDBACK_BIAS_PARTIAL_MULTIPLIER,
-            penalty_multiplier=0.45,
-            min_count=Responder.FEEDBACK_BIAS_MIN_COUNT,
-            matched_min_count=Responder.FEEDBACK_BIAS_MATCHED_MIN_COUNT,
-        )
 
     @staticmethod
     def _pick_answer_text(
@@ -717,14 +658,7 @@ class Responder:
             )
         except Exception as exc:
             logger.warning("Repeater behavior scene classification failed for group [{}]: [{}]", group_id, exc)
-        t_feedback = time.perf_counter()
-        feedback_snapshot = await load_feedback_snapshot(
-            bot_id=int(getattr(chat_data, "bot_id", 0) or 0),
-            group_id=group_id,
-            user_text=trigger_text,
-            behavior_scene=behavior_scene,
-        )
-        feedback_ms = (time.perf_counter() - t_feedback) * 1000.0
+        feedback_ms = 0.0
 
         t_select = time.perf_counter()
 
@@ -822,7 +756,6 @@ class Responder:
                 affect_triggers=affect_triggers,
                 mode=reply_mode,
                 reply_shape=reply_shape,
-                feedback_snapshot=feedback_snapshot,
             )
             for answer in candidate_answers.values()
         ]
@@ -889,9 +822,6 @@ class Responder:
             "keywords": str(answer_keywords or "")[:120],
             "answer_preview": str(answer_str or "")[:80],
             "behavior_scene": behavior_scene,
-            "feedback_bias_multiplier": float(
-                Responder._feedback_bias_multiplier(answer_str, feedback_snapshot=feedback_snapshot)
-            ),
         })
         select_ms = (time.perf_counter() - t_select) * 1000.0
         record_bundle_stages(

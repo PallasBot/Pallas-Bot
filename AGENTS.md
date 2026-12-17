@@ -61,7 +61,7 @@ uv run ruff format --check pallas/ packages/
 | WebUI 前端产物 | `data/pb_webui/public-react/`（挂载基址 `/pallas/`） |
 | 知识源 | `data/pallas_knowledge/` |
 | 表达/口头禅库 | `data/pb_webui/expression_bank/`（历史遗留数据，系统已退役） |
-| LLM 反馈/行为 | `data/pb_webui/llm_repeater_feedback/`、`llm_behavior/` |
+| LLM 回复快照/负反馈治理/行为 | `data/pb_webui/llm_reply_snapshot/`、`llm_negative_feedback/`、`llm_behavior/` |
 | 数据库 | PostgreSQL 容器（db `PallasBot`，user `togetsudo`） |
 
 速查命令：`uv run pallas logs`（默认 Bot+embed）、`uv run pallas logs -f`、`uv run pallas status`。排障顺序与关键路径详见 [docs/maintainer/operate/logs.md](docs/maintainer/operate/logs.md) 与 [docs/maintainer/operate/troubleshooting.md](docs/maintainer/operate/troubleshooting.md)。

@@ -344,7 +344,7 @@ def test_missing_or_corrupt_ledger_fails_open(monkeypatch, tmp_path):
 
 def test_empty_ledger_governance_read_and_missing_undo_do_not_create_storage(monkeypatch, tmp_path):
     monkeypatch.setenv("PALLAS_DATA_DIR", str(tmp_path))
-    ledger = tmp_path / "llm_repeater_feedback" / "injection_governance" / "outcomes.jsonl"
+    ledger = tmp_path / "llm_negative_feedback" / "injection_governance" / "outcomes.jsonl"
 
     assert list_injection_governance(bot_id=10001, group_id=20001)["outcomes"] == []
     assert undo_negative_outcome_status(outcome_id="missing", bot_id=10001, group_id=20001) == "missing"

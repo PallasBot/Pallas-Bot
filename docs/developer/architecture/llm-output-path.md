@@ -49,9 +49,7 @@ Repeater 回放入站消息时优先将 OneBot `original_message`（入站结构
 | 短气泡兜底拆分 | `reply_postprocess.py` `split_short_reply_segments` | short 取向但只有单段时，按句末标点 / 换行拆成多气泡 |
 | 轻量后处理 | `apply_reply_postprocess` | 错别字、句尾句号 |
 | 多气泡投递 | `delivery.py` `deliver_llm_callback_success` | 每个气泡发送前复核 live 开关；返回 `DeliveryOutcome`，`sent` / `partial` / `failed` / `silent` 由真实回执推导。部分发送保留已发事实且不写完整会话历史；气泡间按上句长度叠加随机抖动（0.5~3.5s） |
-| 学习回写 | 会话 / `behavior_store` / `repeater_feedback` / `auto_episode` | 投递成功后写历史、行为与表达 |
-
-反馈 trigger embedding 缓存的配置刷新只失效进程内缓存，不扫描 feedback entries 或发起回填请求。回填仅由 `tools/startup.py` 的 Bot 启动钩子调度并受 `llm_calls_enabled()` 门控；显式调用 `backfill_feedback_trigger_embeddings()` 的运维行为不变。
+| 学习回写 | 会话 / `behavior_store` / `reply_snapshot` / `auto_episode` | 投递成功后写历史、行为与表达；回复注入快照供负反馈治理与引语风格效果回查 |
 
 发送队列的 `errors` 与 `errors_by_operation` 统计每次失败的适配器调用；重试后最终成功仍会保留先前失败次数。`message`、`interaction`、`other` 分桶用于区分正文投递、表情 / 戳一戳等互动和未分类 API，不等价于最终投递结果；`DeliveryOutcome` 仍按真实回执判断。
 

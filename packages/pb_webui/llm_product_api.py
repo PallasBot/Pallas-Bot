@@ -13,22 +13,15 @@ from pallas.product.llm.injection_feedback import list_injection_governance_stat
 from pallas.product.llm.memory.relationship import clamp_affinity
 from pallas.product.llm.ops_api import (
     build_conversation_kernel_status,
-    clear_feedback_entry_correction,
     clear_rage_state,
     correct_memory_entry,
-    delete_feedback_entry,
     delete_relationship_note,
-    find_feedback_entry,
     forget_memory_entry,
-    group_feedback_bias_snapshot,
     list_active_knowledge_sources,
-    list_group_feedback_entries,
     list_memory_entries,
     list_recent_conversation_traces,
     list_relationship_notes,
     set_affinity,
-    set_feedback_entry_correction,
-    set_feedback_entry_eligibility,
     set_relationship_note_content,
 )
 
@@ -348,35 +341,6 @@ def register_llm_product_router(
             "data": response_data,
         })
 
-    @router.get(f"{x}/llm/repeater-feedback", include_in_schema=True)
-    async def _llm_repeater_feedback_get(
-        bot_id: int = Query(..., ge=1, description="Bot QQ"),
-        group_id: int = Query(..., ge=1, description="群号"),
-        limit: int = Query(default=20, ge=1, le=200),
-    ) -> JSONResponse:
-        try:
-            rows = list_group_feedback_entries(group_id=group_id, bot_id=bot_id, limit=limit)
-        except Exception as e:  # noqa: BLE001
-            raise HTTPException(status_code=500, detail=str(e)) from e
-        return JSONResponse({
-            "ok": True,
-            "data": {
-                "items": [row.model_dump(mode="json") if hasattr(row, "model_dump") else row for row in rows],
-                "limit": limit,
-            },
-        })
-
-    @router.get(f"{x}/llm/repeater-feedback/summary", include_in_schema=True)
-    async def _llm_repeater_feedback_summary_get(
-        group_id: int = Query(..., ge=1, description="群号"),
-        limit: int = Query(default=40, ge=1, le=200),
-    ) -> JSONResponse:
-        try:
-            data = group_feedback_bias_snapshot(group_id=group_id, limit=limit)
-        except Exception as e:  # noqa: BLE001
-            raise HTTPException(status_code=500, detail=str(e)) from e
-        return JSONResponse({"ok": True, "data": data})
-
     @router.get(f"{x}/llm/repeater-feedback/governance", include_in_schema=True)
     async def _llm_repeater_feedback_governance_get(
         bot_id: str | None = Query(default=None, description="Bot QQ"),
@@ -449,112 +413,6 @@ def register_llm_product_router(
         if action == "restore_semantic":
             data["semantic_restored"] = True
         return JSONResponse({"ok": True, "data": data})
-
-    @router.post(f"{x}/llm/repeater-feedback/manage", include_in_schema=True)
-    async def _llm_repeater_feedback_manage(
-        body: dict[str, Any],
-        token: str | None = Query(default=None),
-        x_pallas_token: str | None = Header(default=None, alias="X-Pallas-Token"),
-    ) -> JSONResponse:
-        check_pallas_write_token(plugin_config, x_pallas_token=x_pallas_token, token=token)
-        entry_id = str(body.get("entry_id") or "").strip()
-        request_id = str(body.get("request_id") or "").strip()
-        action = str(body.get("action") or "").strip().lower()
-        if not entry_id and not request_id:
-            raise HTTPException(status_code=400, detail="entry_id 或 request_id 至少填一项")
-        allowed_actions = {"invalidate", "restore", "delete", "correct", "clear_correction"}
-        if action not in allowed_actions:
-            raise HTTPException(
-                status_code=400,
-                detail="action 必须为 invalidate / restore / delete / correct / clear_correction",
-            )
-        raw_bot_id = body.get("bot_id")
-        raw_group_id = body.get("group_id")
-        if raw_bot_id is None or raw_group_id is None:
-            raise HTTPException(status_code=400, detail="feedback manage 必须提供 bot_id 和 group_id")
-        if (raw_bot_id is None) != (raw_group_id is None):
-            raise HTTPException(status_code=400, detail="bot_id 和 group_id 必须同时提供")
-        bot_id, group_id = _injection_governance_scope(
-            bot_id=str(raw_bot_id),
-            group_id=str(raw_group_id),
-        )
-        try:
-            if action == "delete":
-                ok = delete_feedback_entry(
-                    entry_id=entry_id,
-                    request_id=request_id,
-                    bot_id=bot_id,
-                    group_id=group_id,
-                )
-                if not ok:
-                    raise HTTPException(status_code=404, detail="未找到该反哺记录")
-                return JSONResponse({"ok": True, "data": {"deleted": True, "entry_id": entry_id or request_id}})
-            if action == "correct":
-                corrected_reply_text = str(body.get("corrected_reply_text") or "").strip()
-                if not corrected_reply_text:
-                    raise HTTPException(status_code=400, detail="corrected_reply_text 必填")
-                create_fields: dict[str, Any] | None = None
-                if (
-                    find_feedback_entry(
-                        entry_id=entry_id,
-                        request_id=request_id,
-                        bot_id=bot_id,
-                        group_id=group_id,
-                    )
-                    is None
-                ):
-                    raw_user_id = body.get("user_id")
-                    if raw_user_id is None:
-                        raise HTTPException(
-                            status_code=400,
-                            detail="未找到反哺记录时需提供 bot_id / group_id / user_id",
-                        )
-                    try:
-                        user_id = int(raw_user_id)
-                    except (TypeError, ValueError) as e:
-                        raise HTTPException(status_code=400, detail="user_id 必须为正整数") from e
-                    if user_id <= 0:
-                        raise HTTPException(status_code=400, detail="user_id 必须为正整数")
-                    create_fields = {
-                        "bot_id": bot_id,
-                        "group_id": group_id,
-                        "user_id": user_id,
-                        "user_text": str(body.get("user_text") or "").strip(),
-                        "reply_text": str(body.get("reply_text") or "").strip(),
-                        "llm_route": str(body.get("llm_route") or "").strip(),
-                        "behavior_scene": str(body.get("behavior_scene") or "").strip(),
-                        "request_id": request_id,
-                    }
-                updated = set_feedback_entry_correction(
-                    entry_id=entry_id,
-                    request_id=request_id,
-                    bot_id=bot_id,
-                    group_id=group_id,
-                    corrected_reply_text=corrected_reply_text,
-                    create_fields=create_fields,
-                )
-            elif action == "clear_correction":
-                updated = clear_feedback_entry_correction(
-                    entry_id=entry_id,
-                    request_id=request_id,
-                    bot_id=bot_id,
-                    group_id=group_id,
-                )
-            else:
-                updated = set_feedback_entry_eligibility(
-                    entry_id=entry_id,
-                    request_id=request_id,
-                    bot_id=bot_id,
-                    group_id=group_id,
-                    eligible_for_bias=action == "restore",
-                )
-        except HTTPException:
-            raise
-        except Exception as e:  # noqa: BLE001
-            raise HTTPException(status_code=500, detail=str(e)) from e
-        if updated is None:
-            raise HTTPException(status_code=404, detail="未找到该反哺记录")
-        return JSONResponse({"ok": True, "data": updated.model_dump(mode="json")})
 
     @router.get(f"{x}/llm/conversation-kernel/status", include_in_schema=True)
     async def _llm_conversation_kernel_status_get() -> JSONResponse:

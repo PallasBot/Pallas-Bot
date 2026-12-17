@@ -89,7 +89,7 @@ def _patch_delivery(monkeypatch):
     append = AsyncMock()
     monkeypatch.setattr(llm_delivery, "append_llm_message", append)
     monkeypatch.setattr("pallas.product.llm.memory.auto_episode.schedule_auto_save_group_episode", lambda **_: None)
-    monkeypatch.setattr(llm_delivery, "maybe_append_llm_repeater_feedback", lambda *_a, **_k: None)
+    monkeypatch.setattr(llm_delivery, "record_llm_reply_snapshot", lambda *_a, **_k: None)
     return send, model
 
 

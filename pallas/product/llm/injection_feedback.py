@@ -6,16 +6,14 @@ import json
 import os
 import time
 import uuid
-from typing import TYPE_CHECKING, Any, Literal
+from pathlib import Path
+from typing import Any, Literal
 
 from nonebot import logger
 from pydantic import BaseModel, ConfigDict, Field
 
 from pallas.core.foundation.fs_lock import atomic_write_text, interprocess_file_lock
 from pallas.core.foundation.logging import log_rate_limited
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 _HALF_LIFE_SEC = 30 * 86400
 _EFFECT_LEASE_SEC = 300
@@ -155,9 +153,19 @@ class NegativeOutcomeApplyResult(BaseModel):
 
 
 def injection_governance_dir(*, create: bool = True) -> Path:
-    from pallas.product.llm.repeater_feedback import feedback_base_dir
+    from pallas.core.foundation.paths import plugin_data_dir
 
-    return feedback_base_dir(create=create) / "injection_governance"
+    env_dir = str(os.environ.get("PALLAS_DATA_DIR") or "").strip()
+    if env_dir:
+        root = Path(env_dir)
+        if create:
+            root.mkdir(parents=True, exist_ok=True)
+    else:
+        root = plugin_data_dir("pb_webui", create=create)
+    path = root / "llm_negative_feedback" / "injection_governance"
+    if create:
+        path.mkdir(parents=True, exist_ok=True)
+    return path
 
 
 def outcomes_path(*, create: bool = True) -> Path:

@@ -27,16 +27,6 @@ from pallas.product.llm.session_store import (
 )
 
 
-@pytest.fixture(scope="module", autouse=True)
-def disable_feedback_trigger_backfill() -> None:
-    with pytest.MonkeyPatch.context() as monkeypatch:
-        monkeypatch.setattr(
-            "pallas.product.llm.feedback_embedding_cache.schedule_feedback_trigger_backfill",
-            lambda: None,
-        )
-        yield
-
-
 def test_sanitize_stored_content_strips_control_chars() -> None:
     raw = "hello\x00world"
     assert sanitize_stored_content("user", raw, max_len=200) == "helloworld"

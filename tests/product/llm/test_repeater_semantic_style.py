@@ -1685,16 +1685,12 @@ async def test_delivery_receipt_feedback_reply_promotes_exact_semantic_source(tm
     from packages.repeater.learn_queue import observe_quoted_semantic_style_feedback
     from pallas.core.platform.ai_callback.delivery import send_group_message_with_receipt
     from pallas.product.llm import repeater_semantic_style as mod
-    from pallas.product.llm.delivery import maybe_append_llm_repeater_feedback
+    from pallas.product.llm.delivery import record_llm_reply_snapshot
 
     monkeypatch.setenv("PALLAS_DATA_DIR", str(tmp_path))
-    monkeypatch.setattr(
-        "pallas.product.llm.delivery.get_llm_config",
-        lambda: SimpleNamespace(llm_repeater_feedback_enabled=True),
-    )
     now = 200 * 24 * 60 * 60
     sent_at = 2_000_000_000
-    monkeypatch.setattr("pallas.product.llm.repeater_feedback.time.time", lambda: sent_at)
+    monkeypatch.setattr("pallas.product.llm.reply_snapshot.time.time", lambda: sent_at)
     profile = None
     for index in range(20):
         source_id = f"source:{index}"
@@ -1721,7 +1717,7 @@ async def test_delivery_receipt_feedback_reply_promotes_exact_semantic_source(tm
         )
         receipt = await send_group_message_with_receipt(bot, 42, f"接话{index}")
         assert receipt.message_id == bot_message_id
-        maybe_append_llm_repeater_feedback(
+        record_llm_reply_snapshot(
             f"request:{index}",
             {
                 "task_type": "llm_chat",
@@ -1756,7 +1752,7 @@ async def test_delivery_receipt_feedback_reply_promotes_exact_semantic_source(tm
     assert duplicate is not None
     assert duplicate.bot_style_sample_count == 20
 
-    maybe_append_llm_repeater_feedback(
+    record_llm_reply_snapshot(
         "no-source",
         {
             "task_type": "llm_chat",

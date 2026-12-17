@@ -95,11 +95,6 @@ async def _run_context_find(
             new_callable=AsyncMock,
             return_value=[],
         ),
-        patch(
-            "packages.repeater.responder.load_feedback_snapshot",
-            new_callable=AsyncMock,
-            return_value=None,
-        ),
         patch("packages.repeater.activity_gate.group_has_hosted_activity", return_value=False),
         patch("packages.repeater.responder.random.choices", side_effect=_pick_first),
         patch("packages.repeater.responder.random.choice", side_effect=itemgetter(0)),

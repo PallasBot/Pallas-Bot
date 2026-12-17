@@ -8,13 +8,10 @@ import pytest
 from pallas.product.llm.corpus_contamination import (
     CORPUS_LEARN_BLOCK_PHRASES,
     CORPUS_LEARN_EXCLUDE_SUBSTR,
-    FEEDBACK_META_BLOCK_PHRASES,
     build_mongo_substr_query,
     is_corpus_learn_safe,
     is_expression_reference_safe,
-    is_feedback_reply_collectable,
     match_corpus_learn_block,
-    match_feedback_meta_block,
     prune_polluted_context_answers,
     reject_corpus_learn_message,
     run_mongo_corpus_contamination_cleanup,
@@ -30,18 +27,6 @@ def test_match_corpus_learn_block_celebration_template() -> None:
 def test_match_corpus_learn_block_respects_exclude() -> None:
     text = "流媒体解析bot为您服务，链接已生成"
     assert match_corpus_learn_block(text) is None
-
-
-def test_match_feedback_meta_block() -> None:
-    hit = match_feedback_meta_block("因为今天天气不错")
-    assert hit is not None
-    assert hit.phrase == "因为"
-
-
-def test_is_feedback_reply_collectable_blocks_meta_and_contamination() -> None:
-    assert is_feedback_reply_collectable("通常我会这么说") is False
-    assert is_feedback_reply_collectable("庆典感满满") is False
-    assert is_feedback_reply_collectable("行，懂了") is True
 
 
 def test_is_expression_reference_safe_blocks_contaminated_hint(monkeypatch) -> None:
@@ -79,7 +64,6 @@ def test_is_corpus_learn_safe_honors_guard_flag(monkeypatch) -> None:
 def test_phrase_lists_not_empty() -> None:
     assert CORPUS_LEARN_BLOCK_PHRASES
     assert CORPUS_LEARN_EXCLUDE_SUBSTR
-    assert FEEDBACK_META_BLOCK_PHRASES
 
 
 def test_build_mongo_substr_query() -> None:
