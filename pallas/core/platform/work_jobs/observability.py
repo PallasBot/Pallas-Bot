@@ -12,6 +12,44 @@ from pallas.core.foundation.paths import DATA_ROOT
 WORK_AUX_STATUS_PATH = DATA_ROOT / "pallas_work" / "run" / "status.json"
 
 
+def queue_stats(rows) -> dict[str, Any]:
+    now = time.time()
+    by_kind = {}
+    for row in rows:
+        oldest = row["oldest_pending"]
+        by_kind[row["_id"]] = {
+            "pending": int(row["pending"]),
+            "leased": int(row["leased"]),
+            "dead_lettered": int(row["dead_lettered"]),
+            "max_attempts": int(row["max_attempts"] or 0),
+            "oldest_pending_age_sec": round(max(0.0, now - oldest), 3) if oldest is not None else None,
+        }
+    values = by_kind.values()
+    return {
+        **{key: sum(item[key] for item in values) for key in ("pending", "leased", "dead_lettered")},
+        "max_attempts": max((item["max_attempts"] for item in values), default=0),
+        "oldest_pending_age_sec": max(
+            (item["oldest_pending_age_sec"] for item in values if item["pending"]), default=None
+        ),
+        "queue_by_kind": by_kind,
+    }
+
+
+async def sql_queue_stats(session, job) -> dict[str, Any]:
+    from sqlalchemy import func, select
+
+    pending = (job.status == "pending") & job.finished_at.is_(None)
+    stmt = select(
+        job.kind.label("_id"),
+        func.count().filter(pending).label("pending"),
+        func.count().filter(job.status == "leased", job.finished_at.is_(None)).label("leased"),
+        func.min(job.created_at).filter(pending).label("oldest_pending"),
+        func.max(job.attempts).label("max_attempts"),
+        func.count().filter(job.status == "dead_letter").label("dead_lettered"),
+    ).group_by(job.kind)
+    return queue_stats((await session.execute(stmt)).mappings())
+
+
 @dataclass(slots=True)
 class WorkAuxRuntimeMetrics:
     completed_since_start: int = 0
@@ -44,7 +82,7 @@ class WorkAuxRuntimeMetrics:
 def write_work_aux_status(
     *,
     consumers: int,
-    stats: dict[str, float | int | None],
+    stats: dict[str, Any],
     runtime_metrics: dict[str, Any] | None = None,
 ) -> None:
     payload = {
@@ -70,6 +108,7 @@ def work_aux_status() -> dict[str, Any]:
     return {
         "available": True,
         **({"by_kind": raw["by_kind"]} if "by_kind" in raw else {}),
+        **({"queue_by_kind": raw["queue_by_kind"]} if "queue_by_kind" in raw else {}),
         "heartbeat_age_sec": round(age, 2),
         "consumers": int(raw.get("consumers") or 0),
         "pending": int(raw.get("pending") or 0),

@@ -86,7 +86,18 @@ def stop_work_aux(*, force: bool = False, dry_run: bool = False) -> None:
 
 def print_work_aux_status() -> None:
     if work_aux_running():
+        from pallas.core.platform.work_jobs.observability import work_aux_status
+
         print(f"  · work 辅进程：运行中 pid={read_pid_file(PID_FILE)} 日志 {LOG_FILE}")
+        status = work_aux_status()
+        if not status["available"]:
+            print("    暂无队列心跳，请稍后再查")
+        elif status["heartbeat_age_sec"] > 30:
+            print(f"    队列状态已超过 {int(status['heartbeat_age_sec'])} 秒未更新，请检查日志")
+        else:
+            for kind, queue in status.get("queue_by_kind", {}).items():
+                if queue["pending"]:
+                    print(f"    {kind}：等待 {queue['pending']}，最早入队于 {queue['oldest_pending_age_sec']} 秒前")
     elif work_aux_should_run():
         print("  · work 辅进程：未运行（配置可用但进程不在）")
     else:

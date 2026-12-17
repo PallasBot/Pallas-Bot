@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import time
 import uuid
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import case, delete, func, or_, select, update
+from sqlalchemy import delete, or_, select, update
 from sqlalchemy.dialects.sqlite import insert
 
 from pallas.core.foundation.db.repository_pg.schema import BackgroundJobRow
@@ -380,33 +380,8 @@ class SqliteWorkJobStore:
             await session.commit()
             return bool(result.rowcount)
 
-    async def stats(self) -> dict[str, float | int | None]:
-        now = time.time()
-        pending = BackgroundJobRow.status == "pending"
-        stmt = select(
-            func.sum(case((pending & BackgroundJobRow.finished_at.is_(None), 1), else_=0)).label("pending"),
-            func.sum(
-                case(
-                    ((BackgroundJobRow.status == "leased") & BackgroundJobRow.finished_at.is_(None), 1),
-                    else_=0,
-                )
-            ).label("leased"),
-            func.min(
-                case(
-                    (pending & BackgroundJobRow.finished_at.is_(None), BackgroundJobRow.created_at),
-                    else_=None,
-                )
-            ).label("oldest_pending"),
-            func.max(BackgroundJobRow.attempts).label("max_attempts"),
-            func.sum(case((BackgroundJobRow.status == "dead_letter", 1), else_=0)).label("dead_lettered"),
-        )
+    async def stats(self) -> dict[str, Any]:
+        from .observability import sql_queue_stats
+
         async with get_sqlite_session() as session:
-            row = (await session.execute(stmt)).one()
-        oldest = float(row.oldest_pending) if row.oldest_pending is not None else None
-        return {
-            "pending": int(row.pending or 0),
-            "leased": int(row.leased or 0),
-            "oldest_pending_age_sec": round(max(0.0, now - oldest), 3) if oldest is not None else None,
-            "max_attempts": int(row.max_attempts or 0),
-            "dead_lettered": int(row.dead_lettered or 0),
-        }
+            return await sql_queue_stats(session, BackgroundJobRow)

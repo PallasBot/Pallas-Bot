@@ -17,6 +17,25 @@ from pallas.core.platform.work_jobs.sqlite_store import SqliteWorkJobStore
 
 
 @pytest.mark.asyncio
+async def test_pending_includes_unregistered_kinds(tmp_path) -> None:
+    await init_sqlite_storage(tmp_path / "queue.sqlite3")
+    try:
+        store = SqliteWorkJobStore()
+        await store.enqueue_many([
+            WorkJob.create(kind=kind, payload={}, idempotency_key=str(i))
+            for i, kind in enumerate(("unknown", "unknown", "live"))
+        ])
+        await store.claim(owner="worker", lease_sec=60, kinds=frozenset({"live"}))
+        stats = await store.stats()
+        assert stats["pending"] == 2 and stats["leased"] == 1
+        assert stats["queue_by_kind"]["unknown"]["pending"] == 2
+        assert stats["queue_by_kind"]["unknown"]["oldest_pending_age_sec"] >= 0
+        assert stats["queue_by_kind"]["live"]["oldest_pending_age_sec"] is None
+    finally:
+        await dispose_sqlite_storage()
+
+
+@pytest.mark.asyncio
 async def test_sqlite_enqueue_many_preserves_duplicate_inputs_and_order(tmp_path) -> None:
     database = tmp_path / "enqueue-many.sqlite3"
     first = WorkJob.create(kind="test", payload={"value": 1}, idempotency_key="duplicate")

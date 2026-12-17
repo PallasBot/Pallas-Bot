@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 import uuid
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from pymongo import ReturnDocument
 
@@ -316,15 +316,16 @@ class MongoWorkJobStore:
         )
         return bool(result.modified_count)
 
-    async def stats(self) -> dict[str, float | int | None]:
+    async def stats(self) -> dict[str, Any]:
         from pallas.core.foundation.db.modules import BackgroundJob
 
-        now = time.time()
+        from .observability import queue_stats
+
         pipeline = [
             {"$match": {"finished_at": None}},
             {
                 "$group": {
-                    "_id": None,
+                    "_id": "$kind",
                     "pending": {"$sum": {"$cond": [{"$eq": ["$status", "pending"]}, 1, 0]}},
                     "leased": {"$sum": {"$cond": [{"$eq": ["$status", "leased"]}, 1, 0]}},
                     "oldest_pending": {"$min": {"$cond": [{"$eq": ["$status", "pending"]}, "$created_at", None]}},
@@ -333,13 +334,5 @@ class MongoWorkJobStore:
                 }
             },
         ]
-        rows = await BackgroundJob.get_pymongo_collection().aggregate(pipeline).to_list(length=1)
-        row = rows[0] if rows else {}
-        oldest = row.get("oldest_pending")
-        return {
-            "pending": int(row.get("pending") or 0),
-            "leased": int(row.get("leased") or 0),
-            "oldest_pending_age_sec": round(max(0.0, now - float(oldest)), 3) if oldest is not None else None,
-            "max_attempts": int(row.get("max_attempts") or 0),
-            "dead_lettered": int(row.get("dead_lettered") or 0),
-        }
+        rows = await BackgroundJob.get_pymongo_collection().aggregate(pipeline).to_list(length=None)
+        return queue_stats(rows)

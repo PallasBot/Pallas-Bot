@@ -6,9 +6,9 @@ import asyncio
 import math
 import time
 import uuid
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import and_, delete, func, literal_column, or_, select, text, tuple_, update
+from sqlalchemy import and_, delete, literal_column, or_, select, text, tuple_, update
 
 from pallas.core.foundation.config.repo_settings import repo_env_raw_value
 
@@ -536,32 +536,10 @@ class PostgresWorkJobStore:
             await session.commit()
         return bool(result.rowcount)
 
-    async def stats(self) -> dict[str, float | int | None]:
+    async def stats(self) -> dict[str, Any]:
         from pallas.core.foundation.db.repository_pg import BackgroundJobRow, get_session
 
-        now = time.time()
-        active_lease = BackgroundJobRow.status == "leased"
-        pending = BackgroundJobRow.status == "pending"
+        from .observability import sql_queue_stats
+
         async with get_session() as session:
-            row = (
-                await session.execute(
-                    select(
-                        func.count().filter(pending, BackgroundJobRow.finished_at.is_(None)).label("pending"),
-                        func.count().filter(active_lease, BackgroundJobRow.finished_at.is_(None)).label("leased"),
-                        func
-                        .min(BackgroundJobRow.created_at)
-                        .filter(pending, BackgroundJobRow.finished_at.is_(None))
-                        .label("oldest_pending"),
-                        func.max(BackgroundJobRow.attempts).label("max_attempts"),
-                        func.count().filter(BackgroundJobRow.status == "dead_letter").label("dead_lettered"),
-                    )
-                )
-            ).one()
-        oldest = float(row.oldest_pending) if row.oldest_pending is not None else None
-        return {
-            "pending": int(row.pending or 0),
-            "leased": int(row.leased or 0),
-            "oldest_pending_age_sec": round(max(0.0, now - oldest), 3) if oldest is not None else None,
-            "max_attempts": int(row.max_attempts or 0),
-            "dead_lettered": int(row.dead_lettered or 0),
-        }
+            return await sql_queue_stats(session, BackgroundJobRow)

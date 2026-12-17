@@ -307,9 +307,11 @@ async def run_work_status_publisher(store, *, consumers: int, metrics) -> None:
 
             runtime_metrics = metrics.snapshot()
             runtime_metrics.update(await asyncio.to_thread(federate_ingress_audit_summary_sync))
+            async with asyncio.timeout(10):
+                stats = await store.stats()
             write_work_aux_status(
                 consumers=consumers,
-                stats=await store.stats(),
+                stats=stats,
                 runtime_metrics={**runtime_metrics, "by_kind": metrics.by_kind},
             )
         except Exception as exc:

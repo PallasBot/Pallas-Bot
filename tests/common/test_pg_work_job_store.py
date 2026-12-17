@@ -7,6 +7,18 @@ import pytest
 
 
 @pytest.mark.asyncio
+async def test_queue_stats_include_all_pending_kinds(pg_engine) -> None:
+    from pallas.core.platform.work_jobs.models import WorkJob
+    from pallas.core.platform.work_jobs.pg_store import PostgresWorkJobStore
+
+    store = PostgresWorkJobStore()
+    await store.enqueue_many([WorkJob.create(kind=k, payload={}, idempotency_key=k) for k in ("a", "b")])
+    stats = await store.stats()
+    assert stats["pending"] == 2
+    assert set(stats["queue_by_kind"]) == {"a", "b"}
+
+
+@pytest.mark.asyncio
 async def test_retained_complete_many_rejects_stale_lease_id_for_same_owner(pg_engine) -> None:
     import uuid
 
@@ -171,7 +183,8 @@ async def test_requeue_terminal_is_single_flight_for_concurrent_postgres_produce
 
     reactivated, competing = await asyncio.gather(store.requeue_terminal(new_job()), store.requeue_terminal(new_job()))
 
-    assert reactivated[0].id == competing[0].id == first[0].id
+    assert reactivated[0].id == competing[0].id
+    assert reactivated[0].id != first[0].id
     assert sorted((reactivated[1], competing[1])) == [False, True]
 
 

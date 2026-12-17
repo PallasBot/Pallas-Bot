@@ -6,7 +6,7 @@ import asyncio
 import time
 import uuid
 from dataclasses import replace
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -76,7 +76,7 @@ class WorkJobStore(Protocol):
 
     async def dead_letter(self, *, job_id: str, owner: str, lease_id: str, reason: str) -> bool: ...
 
-    async def stats(self) -> dict[str, float | int | None]: ...
+    async def stats(self) -> dict[str, Any]: ...
 
 
 class MemoryWorkJobStore:
@@ -269,7 +269,10 @@ class MemoryWorkJobStore:
             pending = [
                 job
                 for job_id, job in self._jobs.items()
-                if job_id not in self._completed and job_id not in self._retained and job_id not in self._leases
+                if job_id not in self._completed
+                and job_id not in self._retained
+                and job_id not in self._leases
+                and job_id not in self._dead_lettered
             ]
             leased = [
                 job
