@@ -31,11 +31,7 @@ def test_should_not_skip_context_lookup_for_non_plain_with_text() -> None:
     assert Responder.should_skip_context_lookup(chat_data, "诡异") is False
 
 
-def test_should_skip_short_plain_text_in_unified_mode(monkeypatch) -> None:
-    monkeypatch.setattr(
-        "packages.repeater.responder.shard_ctx.sharding_active",
-        lambda: False,
-    )
+def test_should_skip_short_plain_text_in_unified_mode() -> None:
     chat_data = SimpleNamespace(
         is_plain_text=True,
         plain_text="草",
@@ -44,36 +40,6 @@ def test_should_skip_short_plain_text_in_unified_mode(monkeypatch) -> None:
     )
 
     assert Responder.should_skip_context_lookup(chat_data, "草") is True
-
-
-def test_should_not_skip_short_plain_text_in_sharded_mode(monkeypatch) -> None:
-    monkeypatch.setattr(
-        "packages.repeater.responder.shard_ctx.sharding_active",
-        lambda: True,
-    )
-    chat_data = SimpleNamespace(
-        is_plain_text=True,
-        plain_text="草",
-        to_me=False,
-        keywords_len=1,
-    )
-
-    assert Responder.should_skip_context_lookup(chat_data, "草") is False
-
-
-def test_should_not_skip_empty_keyword_plain_text_in_sharded_mode(monkeypatch) -> None:
-    monkeypatch.setattr(
-        "packages.repeater.responder.shard_ctx.sharding_active",
-        lambda: True,
-    )
-    chat_data = SimpleNamespace(
-        is_plain_text=True,
-        plain_text="啊？",
-        to_me=False,
-        keywords_len=0,
-    )
-
-    assert Responder.should_skip_context_lookup(chat_data, "啊？") is False
 
 
 @pytest.mark.asyncio
@@ -114,13 +80,8 @@ async def test_context_find_pure_cq_skips_before_keywords(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_answer_still_skips_one_char_plain_text_in_unified_mode(monkeypatch) -> None:
+async def test_answer_still_skips_one_char_plain_text_in_unified_mode() -> None:
     from collections import defaultdict, deque
-
-    monkeypatch.setattr(
-        "packages.repeater.responder.shard_ctx.sharding_active",
-        lambda: False,
-    )
 
     chat_data = SimpleNamespace(
         is_plain_text=True,
@@ -139,45 +100,6 @@ async def test_answer_still_skips_one_char_plain_text_in_unified_mode(monkeypatc
     )
 
     assert result is None
-
-
-@pytest.mark.asyncio
-async def test_answer_allows_one_char_plain_text_in_sharded_mode(monkeypatch) -> None:
-    from collections import defaultdict, deque
-
-    monkeypatch.setattr(
-        "packages.repeater.responder.shard_ctx.sharding_active",
-        lambda: True,
-    )
-
-    bundle = object()
-
-    async def fake_find_reply_bundle(*args, **kwargs):
-        return bundle
-
-    async def fake_answer_from_bundle(*args, **kwargs):
-        return "sentinel"
-
-    monkeypatch.setattr(Responder, "find_reply_bundle", fake_find_reply_bundle)
-    monkeypatch.setattr(Responder, "answer_from_bundle", fake_answer_from_bundle)
-
-    chat_data = SimpleNamespace(
-        is_plain_text=True,
-        plain_text="草",
-        group_id=1,
-        bot_id=2,
-    )
-
-    result = await Responder.answer(
-        chat_data,
-        SimpleNamespace(),
-        defaultdict(lambda: defaultdict(list)),
-        asyncio.Lock(),
-        defaultdict(lambda: deque(maxlen=16)),
-        asyncio.Lock(),
-    )
-
-    assert result == "sentinel"
 
 
 @pytest.mark.asyncio
