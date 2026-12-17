@@ -5,6 +5,7 @@
 | 模板 | uv 依赖 | 应用配置 | 说明 |
 | --- | --- | --- | --- |
 | `default` | `uv sync` | — | 单进程 |
+| [媒体 Compose](../docker-compose.media.yml) | 镜像预装 | [部署说明](../docs/maintainer/deploy/docker.md#媒体全栈nvidia-gpu可选独立模板) | Linux amd64 NVIDIA GPU，独立 Bot 与媒体 worker |
 
 ## 快速开始
 

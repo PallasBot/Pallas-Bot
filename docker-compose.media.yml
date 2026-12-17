@@ -1,0 +1,282 @@
+# 独立媒体编排（Linux/amd64 + NVIDIA GPU），无需叠加根目录 docker-compose.yml。
+# 使用前请阅读 docs/maintainer/deploy/docker.md 的「媒体全栈」并准备对应配置、素材和 NVIDIA Container Toolkit。
+# docker compose -f docker-compose.media.yml --env-file ./pallas-bot/config/compose.media.env config --quiet
+# docker compose -f docker-compose.media.yml --env-file ./pallas-bot/config/compose.media.env --profile prepare-media run --rm --no-deps media-prepare
+# docker compose -f docker-compose.media.yml --env-file ./pallas-bot/config/compose.media.env up -d
+name: pallas-media
+
+x-ai-environment: &ai-environment
+  TZ: Asia/Shanghai
+  REDIS_URL: redis://redis:6379/0
+  CALLBACK_HOST: pallasbot
+  CALLBACK_PORT: "8088"
+  PALLAS_AI_API_TOKEN: ${PALLAS_AI_API_TOKEN:?set a shared AI Bearer token}
+  PALLAS_AI_IN_DOCKER: "1"
+  LOG_LEVEL: INFO
+  LOG_FILE_ENABLED: "true"
+
+x-ai-runtime: &ai-runtime
+  image: ${PALLAS_AI_IMAGE:?set a compatible pinned CUDA AI image}
+  platform: linux/amd64
+  restart: unless-stopped
+  init: true
+  working_dir: /server
+  volumes:
+    - ./pallas-bot-ai/resource:/server/resource
+    - ./pallas-bot-ai/data:/server/data
+    - ./pallas-bot-ai/logs:/server/logs
+  depends_on:
+    redis:
+      condition: service_healthy
+
+services:
+  pallasbot:
+    image: ${PALLAS_BOT_IMAGE:?set a compatible pinned Bot image}
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 60s
+    ports:
+      - "${BOT_BIND_HOST:-127.0.0.1}:${BOT_PORT:-8088}:8088"
+    environment:
+      TZ: Asia/Shanghai
+      ENVIRONMENT: prod
+      MAX_WORKERS: "1"
+      HOST: 0.0.0.0
+      PORT: "8088"
+      DB_BACKEND: postgresql
+      PG_HOST: postgres
+      PG_PORT: "5432"
+      PG_USER: ${PG_USER:-pallas}
+      PG_PASSWORD: ${PG_PASSWORD:?set a database password}
+      PG_DB: ${PG_DB:-PallasBot}
+      UV_DEFAULT_INDEX: ${UV_DEFAULT_INDEX:-https://pypi.org/simple}
+      AI_SERVER_HOST: pallasbot-ai
+      AI_SERVER_PORT: "9099"
+      PALLAS_AI_API_TOKEN: ${PALLAS_AI_API_TOKEN:?set a shared AI Bearer token}
+      TTS_API_TOKEN: ${PALLAS_AI_API_TOKEN:?set a shared AI Bearer token}
+      LLM_CHAT_ENABLED: "false"
+    volumes:
+      - ./pallas-bot/resource/voices:/app/resource/voices
+      - type: bind
+        source: ./pallas-bot/config/pallas.toml
+        target: /app/config/pallas.toml
+        bind:
+          create_host_path: false
+      - ./pallas-bot/data:/app/data
+      - ./pallas-bot/local/plugins:/app/local/plugins
+      - ./pallas-bot-ai/logs:/ai-logs:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    # Bot 与 work 辅进程必须共享 Python 环境和 loopback：
+    # 官方插件运行时安装在当前容器内，work 的内部任务登记固定访问 127.0.0.1:8088。
+    # 不另起无法访问主进程 loopback 的 work 容器，也不自动安装插件或启用 LLM。
+    command:
+      - python
+      - -u
+      - -c
+      - |
+        import json, os, re, signal, subprocess, time, urllib.request
+        from pathlib import Path
+
+        token = os.environ["PALLAS_AI_API_TOKEN"]
+        if not re.fullmatch(r"[A-Za-z0-9_-]{32,}", token):
+            raise SystemExit("Set a random URL-safe AI Bearer token of at least 32 characters.")
+        if len(os.environ["PG_PASSWORD"]) < 16:
+            raise SystemExit("Set a database password of at least 16 characters.")
+        config = Path("/app/data/pb_webui/ai_extension.json")
+        config.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            fd = os.open(config, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            print("Preserving existing AI connection settings; check address and token if they differ.")
+        else:
+            with os.fdopen(fd, "w", encoding="utf-8") as file:
+                json.dump({
+                    "base_url": "http://pallasbot-ai:9099",
+                    "api_prefix": "/api",
+                    "token": token,
+                    "health_paths": ["/health"],
+                    "uvicorn_log_file": "/ai-logs/api/app.log",
+                    "celery_log_file": "/ai-logs/fast/app.log",
+                    "celery_media_log_file": "/ai-logs/media/app.log",
+                    "timeout_sec": 8,
+                }, file, ensure_ascii=False, indent=2)
+
+        children = []
+        stopping = False
+        def stop_signals(*_):
+            global stopping
+            stopping = True
+
+        signal.signal(signal.SIGTERM, stop_signals)
+        signal.signal(signal.SIGINT, stop_signals)
+        try:
+            bot = subprocess.Popen(["python", "bot.py"], env={**os.environ, "PALLAS_BOT_ROLE": "unified"})
+            children.append(bot)
+            deadline = time.monotonic() + 180
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            while not stopping and bot.poll() is None and time.monotonic() < deadline:
+                try:
+                    with opener.open("http://127.0.0.1:8088/pallas/api/health", timeout=2) as response:
+                        if response.status == 200:
+                            break
+                except Exception:
+                    time.sleep(2)
+            else:
+                raise SystemExit(0 if stopping else 1)
+            if stopping:
+                raise SystemExit(0)
+            work = subprocess.Popen(
+                ["python", "-m", "pallas.core.platform.work_jobs.entrypoint"],
+                env={**os.environ, "PALLAS_BOT_ROLE": "work"},
+            )
+            children.append(work)
+            while not stopping and all(child.poll() is None for child in children):
+                time.sleep(1)
+            raise SystemExit(0 if stopping else 1)
+        finally:
+            for child in reversed(children):
+                if child.poll() is None:
+                    child.terminate()
+            for child in reversed(children):
+                try:
+                    child.wait(timeout=25)
+                except subprocess.TimeoutExpired:
+                    child.kill()
+                    child.wait()
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.build_opener(urllib.request.ProxyHandler({})).open('http://127.0.0.1:8088/pallas/api/health', timeout=5).close()"]
+      interval: 30s
+      timeout: 7s
+      retries: 5
+      start_period: 180s
+
+  postgres:
+    image: ${POSTGRES_IMAGE:-postgres:16-alpine}
+    restart: unless-stopped
+    command: ["postgres", "-c", "shared_preload_libraries=pg_stat_statements", "-c", "track_io_timing=on", "-c", "idle_in_transaction_session_timeout=15s"]
+    environment:
+      TZ: Asia/Shanghai
+      POSTGRES_USER: ${PG_USER:-pallas}
+      POSTGRES_PASSWORD: ${PG_PASSWORD:?set a database password}
+      POSTGRES_DB: ${PG_DB:-PallasBot}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  redis:
+    image: ${REDIS_IMAGE:-redis:7-alpine}
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  pallasbot-ai:
+    <<: *ai-runtime
+    environment:
+      <<: *ai-environment
+      CELERY_TASK_PACKAGES: sing,tts
+      LOG_PATH: /server/logs/api
+    # 覆盖镜像的 startup.sh：该脚本会预下载遗留 chat 权重，且只启动 media 队列。
+    command: ["/server/.venv/bin/python", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "9099", "--log-level", "warning"]
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://127.0.0.1:9099/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 120s
+
+  media-worker:
+    <<: *ai-runtime
+    stop_grace_period: 60s
+    environment:
+      <<: *ai-environment
+      CELERY_TASK_PACKAGES: sing,tts
+      CELERY_WORKER_CONCURRENCY: "1"
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility
+      CUDA_VISIBLE_DEVICES: "0"
+      SING_CUDA_DEVICE: "0"
+      MEDIA_DEVICE: auto
+      LOG_PATH: /server/logs/media
+    command: ["/server/.venv/bin/python", "-m", "celery", "-A", "app.core.celery", "worker", "--loglevel=warning", "-Q", "media", "-n", "media@media-worker"]
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD", "env", "LOG_FILE_ENABLED=false", "/server/.venv/bin/python", "-m", "celery", "-A", "app.core.celery", "inspect", "ping", "-d", "media@media-worker", "--timeout=10"]
+      interval: 60s
+      timeout: 20s
+      retries: 3
+      start_period: 120s
+
+  fast-worker:
+    <<: *ai-runtime
+    stop_grace_period: 60s
+    environment:
+      <<: *ai-environment
+      CELERY_TASK_PACKAGES: fast
+      CELERY_WORKER_CONCURRENCY: "2"
+      LOG_PATH: /server/logs/fast
+    command: ["/server/.venv/bin/python", "-m", "celery", "-A", "app.core.celery", "worker", "--loglevel=warning", "-Q", "fast", "-n", "fast@fast-worker"]
+    healthcheck:
+      test: ["CMD", "env", "LOG_FILE_ENABLED=false", "/server/.venv/bin/python", "-m", "celery", "-A", "app.core.celery", "inspect", "ping", "-d", "fast@fast-worker", "--timeout=10"]
+      interval: 60s
+      timeout: 20s
+      retries: 3
+      start_period: 120s
+
+  # 运维显式执行的素材准备，不随 up 启动，不注入 Bot Bearer，不下载遗留 chat 模型。
+  media-prepare:
+    profiles: ["prepare-media"]
+    image: ${PALLAS_AI_IMAGE:?set a compatible pinned CUDA AI image}
+    platform: linux/amd64
+    restart: "no"
+    working_dir: /server
+    environment:
+      TZ: Asia/Shanghai
+      LOG_FILE_ENABLED: "false"
+      MEDIA_ASSETS: ${MEDIA_ASSETS:-sing_pallas,sing_pretrain,tts}
+    volumes:
+      - ./pallas-bot-ai/resource:/server/resource
+    command:
+      - /server/.venv/bin/python
+      - -u
+      - -c
+      - |
+        import os
+        from pathlib import Path
+        from app.media.assets import asset_content_ready, download_and_extract_missing
+
+        root = Path("/server")
+        wanted = list(dict.fromkeys(part.strip() for part in os.environ["MEDIA_ASSETS"].split(",") if part.strip()))
+        if not wanted or not set(wanted) <= {"sing_pallas", "sing_pretrain", "tts"}:
+            raise SystemExit("MEDIA_ASSETS must contain sing_pallas, sing_pretrain or tts; chat is not supported.")
+        if set(wanted) & {"sing_pallas", "sing_pretrain"}:
+            from app.media.sing.registry import load_registry
+            registry = load_registry(root / "resource/sing/registry.yaml")
+            if not any(backend.enabled and backend.script.is_file() for backend in registry.backends.values()):
+                raise SystemExit("No configured singing backend exists in this image.")
+        download_and_extract_missing(root=root, asset_ids=wanted, on_progress=lambda line, percent, message: print(percent, line or message, flush=True))
+        missing = [asset for asset in wanted if not asset_content_ready(asset, root)]
+        if missing:
+            raise SystemExit("Missing actual asset files: " + ", ".join(missing))
+        print("Selected media assets are present. Verify workers and actual media delivery before enabling commands.")
+
+volumes:
+  postgres_data:
+  redis_data:
