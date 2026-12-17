@@ -15,6 +15,6 @@
 
 任务由 Bot 在任务登记、回调领取、结果投递、取消与超时时写入 `data/pb_webui/pallas_llm/media_tasks.json`（受跨进程文件锁保护，只保留 7 天内的终态记录与最近 500 条；可用 `PALLAS_MEDIA_TASK_RETENTION_SEC`、`PALLAS_MEDIA_TASK_MAX_RECORDS`、`PALLAS_MEDIA_TASK_TIMEOUT_SEC` 覆盖）。不保存 TTS 正文、Prompt 原文、鉴权信息或音频二进制。
 
-当前阶段事件来自 Bot 侧生命周期：提交、收到媒体服务结果、投递成功 / 失败、取消、超时；媒体服务内部执行阶段（下载、切片、人声分离、合成等）尚未上报。
+阶段事件来自两侧：Bot 侧生命周期记录 `submitted`、`callback_received`、`succeeded` / `failed` / `cancelled` / `timeout`；媒体服务侧通过 `POST /pallas/api/internal/media-tasks/{request_id}/progress`（AI Bearer 鉴权）推送 `event=stage`，`detail` 为阶段 ID（如 `queued`、`download`、`slice`、`separate`、`svc`、`mix`、`splice`、`synthesize`、`select_song`、`load_song`、`cache_hit`），`status` 为 `started` / `completed` / `failed`。内部进度接口只接受受控阶段与状态，任务不存在或已终态时返回 `ignored`。
 
 离线 Schema：`openspec/pallas-console-v1.json`（`bash tools/run_console_openapi.sh sync`）。

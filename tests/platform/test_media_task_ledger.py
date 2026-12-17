@@ -120,6 +120,51 @@ def test_ledger_marks_stale_active_tasks_timeout(monkeypatch: pytest.MonkeyPatch
     assert [stage["event"] for stage in result["items"][0]["stages"]] == ["submitted", "timeout"]
 
 
+def test_ledger_records_progress_stages_and_ignores_terminal_updates(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = {"now": 1_000.0}
+    monkeypatch.setattr(ledger.time, "time", lambda: clock["now"])
+    ledger.record_media_task_submitted("progress-1", make_task("progress-1", "sing", start_time=1_000.0))
+
+    clock["now"] = 1_002.0
+    assert ledger.record_media_task_progress("progress-1", stage="queued", status="completed", detail="accepted")
+    clock["now"] = 1_003.0
+    assert ledger.record_media_task_progress("progress-1", stage="separate", status="started")
+    clock["now"] = 1_004.0
+    assert ledger.record_media_task_progress("progress-1", stage="separate", status="completed")
+    assert not ledger.record_media_task_progress("progress-1", stage="separate", status="invalid")
+    assert not ledger.record_media_task_progress("missing", stage="separate", status="started")
+
+    item = ledger.get_media_task("progress-1", now=1_005.0)
+    assert item is not None
+    assert [stage["event"] for stage in item["stages"]] == ["submitted", "stage", "stage", "stage"]
+    progress_stages = item["stages"][1:]
+    assert [(stage["detail"], stage["status"]) for stage in progress_stages] == [
+        ("queued", "completed"),
+        ("separate", "started"),
+        ("separate", "completed"),
+    ]
+
+    ledger.record_media_task_outcome("progress-1", succeeded=True, task_status=make_task("progress-1", "sing"))
+    assert not ledger.record_media_task_progress("progress-1", stage="mix", status="started")
+    final = ledger.get_media_task("progress-1", now=1_006.0)
+    assert final is not None
+    assert final["state"] == "succeeded"
+    assert [stage["event"] for stage in final["stages"]][-1] == "succeeded"
+
+
+def test_media_task_progress_guard_uses_ai_bearer(monkeypatch: pytest.MonkeyPatch) -> None:
+    from pallas.core.platform.ai_callback import boundary_guard
+
+    rule = boundary_guard.match_rule("/pallas/api/internal/media-tasks/req-1/progress")
+    assert rule is not None
+    auth, max_bytes = rule
+    monkeypatch.setattr(boundary_guard.ai_bearer, "resolve_ai_bearer_token", lambda: "tok")
+    monkeypatch.setattr(boundary_guard.ai_bearer, "verify_ai_bearer", lambda value: value == "Bearer tok")
+    assert auth({"authorization": "Bearer tok"}) == (True, 0)
+    assert auth({"authorization": "Bearer other"}) == (False, 401)
+    assert max_bytes() > 0
+
+
 def test_ledger_callback_after_timeout_can_complete(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PALLAS_MEDIA_TASK_TIMEOUT_SEC", "60")
     clock = {"now": 1_000.0}

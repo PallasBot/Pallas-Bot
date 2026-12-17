@@ -21,6 +21,7 @@ class MediaTaskStage(BaseModel):
     event: str
     at: float
     detail: str | None = None
+    status: str | None = None
 
 
 class MediaTaskRow(BaseModel):

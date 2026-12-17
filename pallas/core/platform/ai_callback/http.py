@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 from fastapi import File, Form, Header, HTTPException, Request, UploadFile
 from nonebot import get_app
+from pydantic import BaseModel, Field
 
 from pallas.core.platform.ai_callback import ai_bearer
 from pallas.core.platform.ai_callback.boundary_guard import install_ai_boundary_guard
 from pallas.core.platform.ai_callback.internal_auth import (
     INTERNAL_TOKEN_HEADER,
 )
+from pallas.core.platform.ai_callback.media_task_ledger import record_media_task_progress
 from pallas.core.platform.ai_callback.runner import run_ai_callback, validate_callback_payload
 from pallas.core.platform.ai_callback.task_registration import (
     AiTaskRegistrationRequest,
@@ -18,6 +22,12 @@ from pallas.core.platform.ai_callback.task_registration import (
 )
 
 _http_registered = False
+
+
+class MediaTaskProgressBody(BaseModel):
+    stage: str = Field(min_length=1, max_length=64)
+    status: Literal["started", "completed", "failed"] = "completed"
+    detail: str | None = Field(default=None, max_length=200)
 
 
 def _require_ai_bearer(authorization: str | None) -> None:
@@ -64,6 +74,21 @@ def register_ai_callback_http() -> None:
             client_host=client_host,
             internal_token=x_pallas_internal_token,
         )
+
+    @app.post("/pallas/api/internal/media-tasks/{request_id}/progress")
+    async def media_task_progress_route(
+        request_id: str,
+        body: MediaTaskProgressBody,
+        authorization: str | None = Header(default=None),
+    ):
+        _require_ai_bearer(authorization)
+        recorded = record_media_task_progress(
+            request_id,
+            stage=body.stage,
+            status=body.status,
+            detail=body.detail,
+        )
+        return {"message": "ok" if recorded else "ignored"}
 
     @app.post("/callback/{task_id}")
     async def ai_callback_route(

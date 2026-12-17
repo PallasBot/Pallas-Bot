@@ -1,7 +1,8 @@
 """AI 边界 ASGI 窄守卫：先 header 鉴权，再按实际接收字节有界，超限 413。
 
-覆盖三条入口：AI 回调 `/callback/*`、内部任务登记 `/pallas/api/internal/ai/tasks*`、
-受信工具执行 `/pallas/api/internal/llm/tools/execute`。仅做鉴权与字节边界，不建策略框架。
+覆盖 AI 回调 `/callback/*`、媒体任务进度 `/pallas/api/internal/media-tasks*`、
+内部任务登记 `/pallas/api/internal/ai/tasks*`、受信工具执行 `/pallas/api/internal/llm/tools/execute`。
+仅做鉴权与字节边界，不建策略框架。
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ from pallas.core.platform.ai_callback.boundary_limits import internal_json_max_b
 _log = logging.getLogger(__name__)
 
 _CALLBACK_PREFIX = "/callback/"
+_MEDIA_PROGRESS_PREFIX = "/pallas/api/internal/media-tasks"
 _INTERNAL_TASKS_PREFIX = "/pallas/api/internal/ai/tasks"
 _TOOLS_PATH = "/pallas/api/internal/llm/tools/execute"
 _API_KEY_HEADER = "x-pallas-api-key"
@@ -68,6 +70,8 @@ def _callback_max_bytes() -> int:
 def match_rule(path: str) -> tuple[Callable[[dict[str, str]], tuple[bool, int]], Callable[[], int]] | None:
     if path.startswith(_CALLBACK_PREFIX):
         return _bearer_auth, _callback_max_bytes
+    if path.startswith(_MEDIA_PROGRESS_PREFIX):
+        return _bearer_auth, internal_json_max_bytes
     if path.startswith(_INTERNAL_TASKS_PREFIX):
         return _internal_auth, internal_json_max_bytes
     if path == _TOOLS_PATH:

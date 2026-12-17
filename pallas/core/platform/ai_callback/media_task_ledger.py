@@ -173,11 +173,15 @@ def _normalize_record(raw: dict[str, Any]) -> dict[str, Any] | None:
             event = str(stage.get("event") or "").strip()
             if not event:
                 continue
-            stages.append({
+            stage_row: dict[str, Any] = {
                 "event": event,
                 "at": float(stage.get("at") or submitted_at),
                 "detail": _safe_scalar(stage.get("detail")),
-            })
+            }
+            status = str(stage.get("status") or "").strip()
+            if status:
+                stage_row["status"] = status[:32]
+            stages.append(stage_row)
     if not stages:
         stages.append({"event": "submitted", "at": submitted_at, "detail": None})
     details = raw.get("details")
@@ -201,17 +205,30 @@ def _normalize_record(raw: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
-def _append_stage(record: dict[str, Any], event: str, at: float, detail: str | None = None) -> None:
+def _append_stage(
+    record: dict[str, Any],
+    event: str,
+    at: float,
+    detail: str | None = None,
+    status: str | None = None,
+) -> None:
     stages = record.setdefault("stages", [])
     if not isinstance(stages, list):
         stages = []
         record["stages"] = stages
-    if stages and isinstance(stages[-1], dict) and stages[-1].get("event") == event:
+    if (
+        stages
+        and isinstance(stages[-1], dict)
+        and stages[-1].get("event") == event
+        and stages[-1].get("detail") == detail
+        and stages[-1].get("status") == status
+    ):
         stages[-1]["at"] = at
-        if detail is not None:
-            stages[-1]["detail"] = detail
         return
-    stages.append({"event": event, "at": at, "detail": detail})
+    entry: dict[str, Any] = {"event": event, "at": at, "detail": detail}
+    if status is not None:
+        entry["status"] = status
+    stages.append(entry)
 
 
 def _new_record(task_id: str, task_status: dict[str, Any], now: float) -> dict[str, Any] | None:
@@ -466,6 +483,53 @@ def _record_outcome(
         _append_stage(record, "failed", current, detail or record["failure_class"])
 
     _mutate(mutate, now=now)
+
+
+def record_media_task_progress(
+    request_id: str,
+    *,
+    stage: str,
+    status: str = "completed",
+    detail: str | None = None,
+) -> bool:
+    try:
+        return _record_progress(request_id, stage=stage, status=status, detail=detail, now=time.time())
+    except Exception as exc:  # noqa: BLE001
+        _log_ledger_failure("progress", request_id, exc)
+        return False
+
+
+def _record_progress(
+    request_id: str,
+    *,
+    stage: str,
+    status: str,
+    detail: str | None,
+    now: float,
+) -> bool:
+    clean_stage = str(stage or "").strip()[:64]
+    clean_status = str(status or "").strip()[:32]
+    if not clean_stage or clean_status not in {"started", "completed", "failed"}:
+        return False
+    _ = detail
+
+    def mutate(records: list[dict[str, Any]], current: float) -> bool:
+        record = _find_record(records, request_id)
+        if record is None:
+            return False
+        record_state = str(record.get("state") or "")
+        if record_state in {"succeeded", "failed", "cancelled"}:
+            return False
+        if record_state == "timeout":
+            record["state"] = "submitted"
+            record["finished_at"] = None
+            record["failure_class"] = None
+            record["error"] = None
+        record["updated_at"] = current
+        _append_stage(record, "stage", current, detail=clean_stage, status=clean_status)
+        return True
+
+    return bool(_mutate(mutate, now=now))
 
 
 def _public_record(record: dict[str, Any]) -> dict[str, Any]:
