@@ -94,7 +94,7 @@ Provider 输出 / direct_candidate 直投
 三条补充：
 
 - 防火墙 `severity=soft` 且仅命中 `roleplay_stage_direction` 时会放行。
-- 空回复不再有可见兜底：查询工具命中但模型无正文时同样静默；`chat_empty_fallback.py` 仅保留硬触发常量供进度提示使用。
+- 空回复不再有可见兜底：查询工具命中但模型无正文时同样静默。
 - 防火墙命中后 agent trace 会脱敏再落盘（`redact_agent_trace_for_firewall`）。
 
 ## 可观测契约

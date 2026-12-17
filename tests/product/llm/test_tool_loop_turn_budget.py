@@ -107,7 +107,6 @@ async def _run_loop(
     *,
     tool_names: tuple[str, ...] = ("demo__echo",),
     exit_gate=None,
-    tool_call_started=None,
     metadata_extra: dict | None = None,
 ):
     metadata = {
@@ -122,8 +121,6 @@ async def _run_loop(
     kwargs = {}
     if exit_gate is not None:
         kwargs["exit_gate"] = exit_gate
-    if tool_call_started is not None:
-        kwargs["tool_call_started"] = tool_call_started
     return await complete_with_tool_loop(
         system_prompt="sys",
         messages=[{"role": "user", "content": "做事"}],
@@ -691,7 +688,7 @@ def _register_search(calls: list[str]) -> None:
 
 
 @pytest.mark.asyncio
-async def test_gate_await_expiry_stops_tool_and_progress(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_gate_await_expiry_stops_tool(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[str] = []
     _register_search(calls)
     budget = LlmTurnBudget(deadline_monotonic=time.monotonic() + 60, max_http_attempts=6)
@@ -707,7 +704,6 @@ async def test_gate_await_expiry_stops_tool_and_progress(monkeypatch: pytest.Mon
             budget.deadline_monotonic = time.monotonic() - 1
 
     posts = _patch_http(monkeypatch, responder)
-    started = asyncio.Event()
     content, assistant = await _run_loop(
         monkeypatch,
         budget,
@@ -715,12 +711,10 @@ async def test_gate_await_expiry_stops_tool_and_progress(monkeypatch: pytest.Mon
         LlmConfig(llm_tools_enabled=True, llm_model="m"),
         tool_names=("demo__search",),
         exit_gate=gate,
-        tool_call_started=started,
     )
 
     assert calls == []
     assert posts == [1]
-    assert started.is_set() is False
     trace = assistant["_agent_trace"]
     assert trace["tool_call_count"] == 0
     assert trace["budget_exhausted"] is True

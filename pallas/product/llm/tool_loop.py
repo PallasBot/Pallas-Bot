@@ -183,10 +183,6 @@ def _is_query_tool(name: str) -> bool:
     return bool(spec is not None and is_query_tool(spec))
 
 
-def has_query_tool_schemas(schemas: list[Any] | None) -> bool:
-    return any(_is_query_tool(name) for name in tool_names_from_schemas(list(schemas or [])))
-
-
 def _tool_call_signature(name: str, args: dict[str, Any]) -> str:
     return json.dumps(
         {"name": str(name or "").strip(), "args": args},
@@ -357,7 +353,6 @@ async def complete_with_tool_loop(
     messages: list[dict[str, Any]],
     metadata: dict[str, Any] | None = None,
     cfg: LlmConfig | None = None,
-    tool_call_started: Any | None = None,
     exit_gate: Callable[..., Awaitable[None]] | None = None,
     turn_budget: LlmTurnBudget | None = None,
 ) -> tuple[str, dict[str, Any]]:
@@ -906,8 +901,6 @@ async def complete_with_tool_loop(
                     agent_trace["tool_call_count"] = int(agent_trace.get("tool_call_count") or 0) + 1
                     if is_query:
                         query_call_counts[resolved_name] = query_count + 1
-                        if tool_call_started is not None:
-                            tool_call_started.set()
                     if is_side_effect:
                         side_effect_started = True
                     while True:

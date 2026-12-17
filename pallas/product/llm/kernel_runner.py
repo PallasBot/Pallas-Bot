@@ -35,53 +35,6 @@ async def _mark_delivery_source(request_id: str, source: str) -> None:
         task["delivery_source"] = source
 
 
-async def send_query_progress_after_delay(
-    query_started: asyncio.Event,
-    finished: asyncio.Event,
-    metadata: dict[str, Any],
-    *,
-    delay: float = 3.0,
-    request_started_at: float | None = None,
-) -> None:
-    await query_started.wait()
-    elapsed = time.monotonic() - float(request_started_at or time.monotonic())
-    remaining = max(0.0, float(delay) - elapsed)
-    try:
-        await asyncio.wait_for(finished.wait(), timeout=remaining)
-        return
-    except TimeoutError:
-        pass
-    if finished.is_set():
-        return
-    trigger = str(metadata.get("speak_trigger") or "").strip().lower()
-    from pallas.product.llm.chat_empty_fallback import HARD_SPEAK_TRIGGERS
-
-    if trigger not in HARD_SPEAK_TRIGGERS:
-        return
-    group_id = int(metadata.get("group_id") or 0)
-    bot_id = str(metadata.get("bot_id") or "").strip()
-    if group_id <= 0 or not bot_id:
-        return
-    try:
-        from nonebot import get_bot
-
-        from pallas.core.platform.ai_callback.delivery import send_group_message
-        from pallas.product.llm.availability import llm_chat_exit_gate_reason
-        from pallas.product.llm.tool_loop import has_query_tool_schemas
-
-        if not has_query_tool_schemas(metadata.get("tool_schemas")):
-            return
-        if await llm_chat_exit_gate_reason(bot_id, group_id):
-            return
-        sent = await send_group_message(get_bot(bot_id), group_id, "我查一下。")
-        from pallas.product.llm.task_metrics import record_bot_llm_task
-
-        if sent:
-            record_bot_llm_task("llm_chat", "tool_progress_sent")
-    except Exception:
-        logger.debug("LLM query progress message skipped for task [{}]", metadata.get("request_id"))
-
-
 async def run_kernel_chat_job(
     request_id: str,
     *,
@@ -99,9 +52,6 @@ async def run_kernel_chat_job(
         from pallas.product.llm.turn_budget import new_llm_chat_turn_budget
 
         turn_budget = new_llm_chat_turn_budget(cfg, started_at=started)
-    progress_started = asyncio.Event()
-    progress_finished = asyncio.Event()
-    progress_task: asyncio.Task[None] | None = None
 
     async def exit_gate_reason() -> str:
         return await llm_chat_exit_gate_reason(
@@ -218,30 +168,13 @@ async def run_kernel_chat_job(
                 record_runtime_trace=False,
             )
             return
-        from pallas.product.llm.tool_loop import has_query_tool_schemas
-
-        if task == "llm_chat" and has_query_tool_schemas(metadata.get("tool_schemas")):
-            progress_task = asyncio.create_task(
-                send_query_progress_after_delay(
-                    progress_started,
-                    progress_finished,
-                    {**metadata, "request_id": request_id},
-                    request_started_at=started,
-                ),
-                name=f"llm_query_progress:{request_id}",
-            )
-        complete_kwargs: dict[str, Any] = {}
-        if progress_task is not None:
-            complete_kwargs["tool_call_started"] = progress_started
-        if turn_budget is not None:
-            complete_kwargs["turn_budget"] = turn_budget
         content, assistant_message = await complete_with_tool_loop(
             system_prompt=system_prompt,
             messages=messages,
             metadata=metadata,
             cfg=cfg,
             exit_gate=ensure_exit_gate,
-            **complete_kwargs,
+            turn_budget=turn_budget,
         )
         if gate_reason := await exit_gate_reason():
             await record_exit_gate_skip(gate_reason)
@@ -321,7 +254,7 @@ async def run_kernel_chat_job(
                 metadata={**metadata, "persona_output_retry": 1},
                 cfg=cfg,
                 exit_gate=ensure_exit_gate,
-                **complete_kwargs,
+                turn_budget=turn_budget,
             )
             if gate_reason := await exit_gate_reason():
                 await record_exit_gate_skip(gate_reason)
@@ -444,13 +377,6 @@ async def run_kernel_chat_job(
         except Exception:
             logger.exception("LLM kernel delivery failed for request [{}]", request_id)
     finally:
-        progress_finished.set()
-        if progress_task is not None:
-            progress_task.cancel()
-            try:
-                await progress_task
-            except asyncio.CancelledError:
-                pass
         release_llm_execution_slot(execution_slot, cfg=cfg)
 
 
