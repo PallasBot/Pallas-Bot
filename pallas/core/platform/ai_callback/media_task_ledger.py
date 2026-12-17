@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import time
 from contextlib import contextmanager
@@ -15,7 +16,7 @@ from pallas.core.foundation.paths import plugin_data_dir
 from pallas.core.platform.ai_callback.task_types import MEDIA_TASK_TYPES
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Generator
 
 _DEFAULT_RETENTION_SEC = 7 * 86_400
 _DEFAULT_MAX_RECORDS = 500
@@ -35,6 +36,21 @@ _DETAIL_KEYS = (
 _RESULT_KEYS = ("file_size", "song_id", "chunk_index", "key")
 _ACTIVE_STATES = frozenset({"submitted"})
 _TERMINAL_STATES = frozenset({"succeeded", "failed", "cancelled", "timeout"})
+MEDIA_PROGRESS_STAGES = frozenset({
+    "queued",
+    "download",
+    "slice",
+    "separate",
+    "svc",
+    "mix",
+    "splice",
+    "synthesize",
+    "select_song",
+    "load_song",
+    "cache_hit",
+    "load_model",
+})
+_MAX_PROGRESS_STAGES = 100
 
 _STORE_LOCK = Lock()
 
@@ -85,9 +101,9 @@ def _is_work_process() -> bool:
 
 
 @contextmanager
-def _locked_store() -> Iterator[Path]:
-    path = media_task_store_path()
+def _locked_store() -> Generator[Path, None, None]:
     try:
+        path = media_task_store_path()
         with _STORE_LOCK, interprocess_file_lock(path.with_suffix(".lock")):
             yield path
     except MediaTaskLedgerError:
@@ -132,9 +148,13 @@ def _int_or_none(raw: Any, *, minimum: int = 0) -> int | None:
 
 
 def _safe_scalar(raw: Any) -> Any:
-    if raw is None or isinstance(raw, (bool, int, float)):
+    if raw is None or isinstance(raw, (bool, int)):
         return raw
-    text = str(raw).strip()
+    if isinstance(raw, float):
+        return raw if math.isfinite(raw) else None
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip()
     if not text:
         return None
     return text[:160]
@@ -223,7 +243,11 @@ def _append_stage(
         and stages[-1].get("detail") == detail
         and stages[-1].get("status") == status
     ):
-        stages[-1]["at"] = at
+        return
+    if (
+        event == "stage"
+        and sum(row.get("event") == "stage" for row in stages if isinstance(row, dict)) >= _MAX_PROGRESS_STAGES
+    ):
         return
     entry: dict[str, Any] = {"event": event, "at": at, "detail": detail}
     if status is not None:
@@ -342,6 +366,8 @@ def record_media_task_submitted(task_id: str, task_status: dict[str, Any]) -> No
 
 
 def record_media_task_cancelled(task_id: str) -> None:
+    if _is_work_process():
+        return
     try:
         _record_cancelled(task_id, time.time())
     except Exception as exc:  # noqa: BLE001
@@ -351,7 +377,11 @@ def record_media_task_cancelled(task_id: str) -> None:
 def _record_cancelled(task_id: str, now: float) -> None:
     def mutate(records: list[dict[str, Any]], current: float) -> None:
         record = _find_record(records, task_id)
-        if record is None or record.get("state") not in _ACTIVE_STATES:
+        if (
+            record is None
+            or record.get("state") not in _ACTIVE_STATES
+            or record.get("callback_received_at") is not None
+        ):
             return
         record["state"] = "cancelled"
         record["finished_at"] = current
@@ -364,7 +394,7 @@ def _record_cancelled(task_id: str, now: float) -> None:
 
 
 def record_media_task_timed_out(task_ids: list[str]) -> None:
-    if not task_ids:
+    if not task_ids or _is_work_process():
         return
     try:
         _record_timed_out(task_ids, time.time())
@@ -377,7 +407,11 @@ def _record_timed_out(task_ids: list[str], now: float) -> None:
 
     def mutate(records: list[dict[str, Any]], current: float) -> None:
         for record in records:
-            if record.get("request_id") not in wanted or record.get("state") not in _ACTIVE_STATES:
+            if (
+                record.get("request_id") not in wanted
+                or record.get("state") not in _ACTIVE_STATES
+                or record.get("callback_received_at") is not None
+            ):
                 continue
             record["state"] = "timeout"
             record["finished_at"] = current
@@ -509,7 +543,7 @@ def _record_progress(
 ) -> bool:
     clean_stage = str(stage or "").strip()[:64]
     clean_status = str(status or "").strip()[:32]
-    if not clean_stage or clean_status not in {"started", "completed", "failed"}:
+    if clean_stage not in MEDIA_PROGRESS_STAGES or clean_status not in {"started", "completed", "failed"}:
         return False
     _ = detail
 
@@ -518,13 +552,9 @@ def _record_progress(
         if record is None:
             return False
         record_state = str(record.get("state") or "")
-        if record_state in {"succeeded", "failed", "cancelled"}:
+        # Only the authoritative callback may reconcile a timeout; progress cannot resurrect a task.
+        if record_state in _TERMINAL_STATES or record.get("callback_received_at") is not None:
             return False
-        if record_state == "timeout":
-            record["state"] = "submitted"
-            record["finished_at"] = None
-            record["failure_class"] = None
-            record["error"] = None
         record["updated_at"] = current
         _append_stage(record, "stage", current, detail=clean_stage, status=clean_status)
         return True
@@ -536,17 +566,29 @@ def _public_record(record: dict[str, Any]) -> dict[str, Any]:
     submitted_at = float(record.get("submitted_at") or 0)
     callback_at = record.get("callback_received_at")
     finished_at = record.get("finished_at")
-    queue_wait_ms = int((float(callback_at) - submitted_at) * 1000) if callback_at is not None else None
-    task_runtime_ms = (
-        int((float(finished_at) - float(callback_at)) * 1000)
-        if callback_at is not None and finished_at is not None
-        else None
+    started_at = next(
+        (
+            float(stage["at"])
+            for stage in record.get("stages", [])
+            if stage.get("event") == "stage" and stage.get("status") == "started" and stage.get("detail") != "queued"
+        ),
+        None,
     )
-    duration_ms = int((float(finished_at) - submitted_at) * 1000) if finished_at is not None else None
+
+    def elapsed(start: float | None, end: float | None) -> int | None:
+        if start is None or end is None or end < start:
+            return None
+        return int((end - start) * 1000)
+
+    queue_wait_ms = elapsed(submitted_at, started_at)
+    task_runtime_ms = elapsed(started_at, callback_at)
+    duration_ms = elapsed(submitted_at, finished_at)
     public = dict(record)
     public["queue_wait_ms"] = queue_wait_ms
     public["task_runtime_ms"] = task_runtime_ms
     public["duration_ms"] = duration_ms
+    public["callback_wait_ms"] = elapsed(submitted_at, callback_at)
+    public["delivery_ms"] = elapsed(callback_at, finished_at)
     return public
 
 
@@ -583,14 +625,15 @@ def expire_stale_media_tasks(*, now: float | None = None) -> int:
 
 def _read_normalized(now: float) -> list[dict[str, Any]]:
     with _locked_store() as path:
-        raw = _load_records(path)
-        records = [item for item in (_normalize_record(row) for row in raw) if item is not None]
-    if _expire_unlocked(records, now):
-        expire_stale_media_tasks(now=now)
-        with _locked_store() as path:
-            raw = _load_records(path)
-            records = [item for item in (_normalize_record(row) for row in raw) if item is not None]
-    return records
+        try:
+            records = [item for item in (_normalize_record(row) for row in _load_records(path)) if item is not None]
+        except (ValueError, TypeError, OverflowError) as exc:
+            raise MediaTaskLedgerError("媒体任务存储内容无效") from exc
+        changed = _expire_unlocked(records, now)
+        retained = _prune(records, now)
+        if changed or len(retained) != len(records):
+            _save_records(path, retained)
+        return retained
 
 
 def list_media_tasks(
@@ -599,6 +642,9 @@ def list_media_tasks(
     group_id: int | None = None,
     capability: str | None = None,
     state: str = "all",
+    submitted_from: float | None = None,
+    submitted_to: float | None = None,
+    q: str | None = None,
     offset: int = 0,
     limit: int = 50,
     now: float | None = None,
@@ -613,6 +659,17 @@ def list_media_tasks(
             continue
         if capability and record.get("capability") != capability:
             continue
+        submitted_at = float(record.get("submitted_at") or 0)
+        if submitted_from is not None and submitted_at < submitted_from:
+            continue
+        if submitted_to is not None and submitted_at >= submitted_to:
+            continue
+        if q and q.strip():
+            details = record.get("details") or {}
+            searchable = [record.get(key) for key in ("request_id", "bot_id", "group_id", "user_id", "capability")]
+            searchable.extend(details.get(key) for key in ("song_id", "song_name", "speaker", "message_id"))
+            if not any(q.strip().casefold() in str(value).casefold() for value in searchable if value is not None):
+                continue
         scoped.append(record)
     counts = {"all": len(scoped), "active": 0, "succeeded": 0, "failed": 0, "cancelled": 0, "timeout": 0}
     for record in scoped:
@@ -626,12 +683,17 @@ def list_media_tasks(
         filtered = [record for record in scoped if record.get("state") == wanted]
     else:
         filtered = scoped
-    filtered.sort(key=lambda item: float(item.get("submitted_at") or 0), reverse=True)
+    filtered.sort(
+        key=lambda item: (float(item.get("submitted_at") or 0), str(item.get("request_id") or "")), reverse=True
+    )
     page = filtered[offset : offset + limit]
     return {
         "scope": {"bot_id": bot_id, "group_id": group_id},
         "capability": capability,
         "state": state,
+        "submitted_from": submitted_from,
+        "submitted_to": submitted_to,
+        "q": q,
         "counts": counts,
         "total": len(filtered),
         "count": len(page),

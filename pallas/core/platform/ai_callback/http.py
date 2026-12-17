@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Literal
 
 from fastapi import File, Form, Header, HTTPException, Request, UploadFile
@@ -82,7 +83,8 @@ def register_ai_callback_http() -> None:
         authorization: str | None = Header(default=None),
     ):
         _require_ai_bearer(authorization)
-        recorded = record_media_task_progress(
+        recorded = await asyncio.to_thread(
+            record_media_task_progress,
             request_id,
             stage=body.stage,
             status=body.status,

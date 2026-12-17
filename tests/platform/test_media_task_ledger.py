@@ -92,8 +92,10 @@ def test_ledger_records_lifecycle_filters_and_derived_timings(monkeypatch: pytes
     sing = ledger.get_media_task("sing-1", now=1_025.0)
     assert sing is not None
     assert sing["state"] == "succeeded"
-    assert sing["queue_wait_ms"] == 12_000
-    assert sing["task_runtime_ms"] == 3_000
+    assert sing["queue_wait_ms"] is None
+    assert sing["task_runtime_ms"] is None
+    assert sing["callback_wait_ms"] == 12_000
+    assert sing["delivery_ms"] == 3_000
     assert sing["duration_ms"] == 15_000
     assert [stage["event"] for stage in sing["stages"]] == ["submitted", "callback_received", "succeeded"]
     assert sing["details"]["file_size"] == 1234
@@ -289,3 +291,37 @@ def test_media_tasks_api_lists_detail_and_reports_unavailable_store() -> None:
     (ledger.media_task_store_path()).write_text("[broken", encoding="utf-8")
     assert client.get("/pallas/api/llm/media-tasks").status_code == 503
     assert client.get("/pallas/api/llm/media-tasks/api-1").status_code == 503
+
+
+def test_media_task_query_search_time_and_progress_boundaries(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = {"now": 1_000.0}
+    monkeypatch.setattr(ledger.time, "time", lambda: clock["now"])
+    monkeypatch.setenv("PALLAS_MEDIA_TASK_TIMEOUT_SEC", "60")
+    ledger.record_media_task_submitted(
+        "sing-a", make_task("sing-a", song_name="Test Song", speaker={"token": "secret"})
+    )
+    ledger.record_media_task_submitted("sing-b", make_task("sing-b", bot_id="9", song_name="Test Song"))
+    clock["now"] = 1_005.0
+    assert not ledger.record_media_task_progress("sing-a", stage="arbitrary_secret", status="started")
+    assert ledger.record_media_task_progress("sing-a", stage="download", status="started")
+    clock["now"] = 1_006.0
+    assert ledger.record_media_task_progress("sing-a", stage="download", status="started")
+    clock["now"] = 1_015.0
+    ledger.record_media_task_callback_received("sing-a", make_task("sing-a"))
+    assert not ledger.record_media_task_progress("sing-a", stage="mix", status="started")
+    ledger.record_media_task_cancelled("sing-a")
+    clock["now"] = 1_018.0
+    ledger.record_media_task_outcome("sing-a", succeeded=True, task_status=make_task("sing-a"))
+    result = ledger.list_media_tasks(bot_id=1, q="test song", submitted_from=999, submitted_to=1001, now=1018)
+    assert result["total"] == 1
+    item = result["items"][0]
+    assert item["state"] == "succeeded"
+    assert item["queue_wait_ms"] == 5_000
+    assert item["task_runtime_ms"] == 10_000
+    assert item["callback_wait_ms"] == 15_000
+    assert item["delivery_ms"] == 3_000
+    assert "secret" not in str(item)
+    assert ledger.list_media_tasks(bot_id=1, q="test song", submitted_from=1001, now=1018)["total"] == 0
+    clock["now"] = 1_100.0
+    assert ledger.get_media_task("sing-b")["state"] == "timeout"
+    assert not ledger.record_media_task_progress("sing-b", stage="mix", status="started")

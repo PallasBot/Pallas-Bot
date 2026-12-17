@@ -44,12 +44,17 @@ class MediaTaskRow(BaseModel):
     queue_wait_ms: int | None = None
     task_runtime_ms: int | None = None
     duration_ms: int | None = None
+    callback_wait_ms: int | None = None
+    delivery_ms: int | None = None
 
 
 class MediaTaskListData(BaseModel):
     scope: dict[str, int | None]
     capability: str | None = None
     state: str
+    submitted_from: float | None = None
+    submitted_to: float | None = None
+    q: str | None = None
     counts: dict[str, int]
     total: int
     count: int
@@ -71,6 +76,9 @@ def register_media_tasks_router(router: APIRouter, *, x: str, plugin_config: Con
         group_id: Annotated[int | None, Query(ge=0)] = None,
         capability: Annotated[MediaTaskCapability | None, Query()] = None,
         state: Annotated[MediaTaskStateFilter, Query()] = "all",
+        submitted_from: Annotated[float | None, Query(ge=0, allow_inf_nan=False)] = None,
+        submitted_to: Annotated[float | None, Query(ge=0, allow_inf_nan=False)] = None,
+        q: Annotated[str | None, Query(max_length=128)] = None,
         offset: Annotated[int, Query(ge=0)] = 0,
         limit: Annotated[int, Query(ge=1, le=200)] = 50,
     ) -> dict[str, Any]:
@@ -79,6 +87,8 @@ def register_media_tasks_router(router: APIRouter, *, x: str, plugin_config: Con
             list_media_tasks,
         )
 
+        if submitted_from is not None and submitted_to is not None and submitted_from >= submitted_to:
+            raise HTTPException(status_code=422, detail="开始时间须早于结束时间")
         try:
             data = await asyncio.to_thread(
                 list_media_tasks,
@@ -86,6 +96,9 @@ def register_media_tasks_router(router: APIRouter, *, x: str, plugin_config: Con
                 group_id=group_id,
                 capability=capability,
                 state=state,
+                submitted_from=submitted_from,
+                submitted_to=submitted_to,
+                q=q,
                 offset=offset,
                 limit=limit,
             )

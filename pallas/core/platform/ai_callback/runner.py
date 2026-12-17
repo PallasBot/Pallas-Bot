@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 
 from fastapi import HTTPException, UploadFile
@@ -149,7 +150,7 @@ async def run_ai_callback(
     _verify_song_binding(task, song_id)
     is_media_task = str(task.get("task_type") or "").strip() in MEDIA_TASK_TYPES
     if is_media_task:
-        record_media_task_callback_received(task_id, task)
+        await asyncio.to_thread(record_media_task_callback_received, task_id, task)
     parsed_agent_trace: dict | None = None
     if agent_trace:
         try:
@@ -228,7 +229,8 @@ async def run_ai_callback(
         track_llm_callback(task, "callback_fail")
         invoke_media_task_failure(task)
         if is_media_task:
-            record_media_task_outcome(
+            await asyncio.to_thread(
+                record_media_task_outcome,
                 task_id,
                 succeeded=False,
                 task_status=task,
@@ -337,7 +339,8 @@ async def run_ai_callback(
                 result["chunk_index"] = chunk_index
             if key is not None:
                 result["key"] = key
-            record_media_task_outcome(
+            await asyncio.to_thread(
+                record_media_task_outcome,
                 task_id,
                 succeeded=media_succeeded,
                 task_status=task,

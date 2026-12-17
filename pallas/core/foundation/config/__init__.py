@@ -605,7 +605,7 @@ class TaskManager:
         if expired_media_ids:
             from pallas.core.platform.ai_callback.media_task_ledger import record_media_task_timed_out
 
-            record_media_task_timed_out(expired_media_ids)
+            await asyncio.to_thread(record_media_task_timed_out, expired_media_ids)
 
     @classmethod
     def _binding(cls, task_status: dict) -> tuple[str, str, str, str, str]:
@@ -655,9 +655,12 @@ class TaskManager:
             from pallas.core.platform.ai_callback.task_registration import register_ai_task_in_bot_process
 
             await register_ai_task_in_bot_process(task_id, normalized)
-        from pallas.core.platform.ai_callback.media_task_ledger import record_media_task_submitted
+        from pallas.core.platform.ai_callback.task_types import MEDIA_TASK_TYPES
 
-        record_media_task_submitted(task_id, normalized)
+        if normalized.get("task_type") in MEDIA_TASK_TYPES:
+            from pallas.core.platform.ai_callback.media_task_ledger import record_media_task_submitted
+
+            await asyncio.to_thread(record_media_task_submitted, task_id, normalized)
         return "ok"
 
     @classmethod
@@ -704,13 +707,14 @@ class TaskManager:
         await cls.refresh()
         await asyncio.to_thread(remove_ai_task, task_id)
         async with cls._lock:
+            already_terminal = task_id in cls._terminal
             removed = cls._tasks.pop(task_id, None)
             cls._terminal[task_id] = time.time() + ai_task_ttl_sec()
         if os.environ.get("PALLAS_BOT_ROLE", "").strip().lower() == "work":
             from pallas.core.platform.ai_callback.task_registration import unregister_ai_task_in_bot_process
 
             await unregister_ai_task_in_bot_process(task_id)
-        if removed is None or removed.get("task_type") in MEDIA_TASK_TYPES:
+        if not already_terminal and (removed is None or removed.get("task_type") in MEDIA_TASK_TYPES):
             from pallas.core.platform.ai_callback.media_task_ledger import record_media_task_cancelled
 
-            record_media_task_cancelled(task_id)
+            await asyncio.to_thread(record_media_task_cancelled, task_id)

@@ -190,3 +190,5 @@ Agent 主动跟进出口 `emit_group_proactive` 按群独立计数，`LLM_AGENT_
 | 媒体任务观测 | `tests/platform/test_media_task_ledger.py` |
 
 完成局部验证后，执行仓库约定的 Ruff 检查。完整的入口与投递接线见 [LLM 输出路径](llm-output-path.md)。
+
+媒体任务观测文件读写经工作线程执行，不阻塞 Bot 消息和回调事件循环。执行阶段采用有界白名单，收到回调后忽略迟到进度；真实回调可纠正观测超时。无真实执行阶段时不推算排队或运行耗时。
