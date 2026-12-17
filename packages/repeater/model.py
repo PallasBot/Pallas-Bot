@@ -7,8 +7,6 @@ from dataclasses import dataclass
 from functools import cached_property, lru_cache
 from typing import cast
 
-import pypinyin
-from nonebot import logger
 from nonebot.adapters.onebot.v11 import GroupMessageEvent, Message
 
 from pallas.core.foundation.config import BotConfig
@@ -24,19 +22,19 @@ from .message_store import MessageStore
 from .responder import Responder
 from .topic_utils import filtered_recent_topics
 
-try:
-    import jieba_next.analyse as jieba_analyse
-
-    logger.info("[复读] 分词引擎 jieba_next")
-except ImportError:
-    import jieba
-    import jieba.analyse as jieba_analyse
-
-    jieba.disable_parallel()
-    logger.info("[复读] 分词引擎 jieba")
-
-
 plugin_config = get_repeater_config()
+
+
+@lru_cache(maxsize=1)
+def keyword_engine():
+    try:
+        import jieba_next.analyse as analyse
+    except ImportError:
+        import jieba
+        import jieba.analyse as analyse
+
+        jieba.disable_parallel()
+    return analyse
 
 
 @lru_cache(maxsize=4096)
@@ -50,14 +48,14 @@ def extract_keyword_tags(plain_text: str, top_k: int = 2) -> tuple[str, ...]:
     if not text:
         return ()
     started = time.perf_counter()
-    result = jieba_analyse.extract_tags(text, topK=top_k)
+    result = keyword_engine().extract_tags(text, topK=top_k)
     record_keywords_extract_ms((time.perf_counter() - started) * 1000.0)
     return tuple(cast("list[str]", result))
 
 
 def warmup_keyword_extraction() -> None:
     """预载 jieba 词典与前缀表，避免首条消息在入口路径触发加载。"""
-    jieba_analyse.extract_tags("预热", topK=1)
+    keyword_engine().extract_tags("预热", topK=1)
 
 
 @dataclass
@@ -106,6 +104,8 @@ class ChatData:
 
     @cached_property
     def keywords_pinyin(self) -> str:
+        import pypinyin
+
         return "".join([
             item[0] for item in pypinyin.pinyin(self.keywords, style=pypinyin.NORMAL, errors="default")
         ]).lower()
