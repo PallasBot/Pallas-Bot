@@ -57,7 +57,7 @@ def test_build_official_extension_rows_include_visuals():
     assert "duel" in duel["icon"].lower() or "brand-avatar" in duel["icon"]
     assert duel["cover"]
     assert "duel" in duel["cover"].lower() or "brand-avatar" in duel["cover"]
-    assert duel["description"] == "泰拉风味多幕决斗，含剧情事件、抢答与八角笼。"
+    assert duel["description"] == "想在群里看牛牛打一场泰拉风味的决斗？@ 对手就能开打，也能把两只牛牛放进八角笼。"
     assert duel["display_name"] == "牛牛决斗"
     assert duel["avatar"] is None
 

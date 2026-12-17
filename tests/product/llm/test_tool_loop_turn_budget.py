@@ -178,7 +178,7 @@ def _stub_history_repo(monkeypatch: pytest.MonkeyPatch, *, count: int = 8) -> No
     ]
 
     class Repo:
-        async def find_recent_in_group(self, _group_id, *, limit):
+        async def find_recent_distinct_in_group(self, _group_id, *, limit, since_time):
             return rows
 
     monkeypatch.setattr("pallas.core.foundation.db.make_message_repository", lambda: Repo())

@@ -247,10 +247,7 @@ def load_aggregate_daily_active_counts(
         if live_ids:
             groups_by_day.setdefault(date_today.isoformat(), set()).update(live_ids)
 
-    return [
-        {"date": day, "active_groups": len(ids)}
-        for day, ids in sorted(groups_by_day.items())
-    ]
+    return [{"date": day, "active_groups": len(ids)} for day, ids in sorted(groups_by_day.items())]
 
 
 def compute_group_metrics(

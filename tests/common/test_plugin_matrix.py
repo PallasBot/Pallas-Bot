@@ -202,7 +202,9 @@ def test_community_stats_canonical_alias():
 
 
 def test_official_extension_description_prefers_readme_summary():
-    assert official_extension_description("pallas-plugin-draw") == "按文字描述生图，或带参考图改图。"
+    assert official_extension_description("pallas-plugin-draw") == (
+        "跟牛牛说想画什么，它就会按你的描述画一张；带张参考图，还能让它照着改。"
+    )
 
 
 def test_retired_protocol_extension_falls_back_to_static_description():
