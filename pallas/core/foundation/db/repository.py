@@ -124,6 +124,19 @@ class MessageRepository(Protocol):
         """
         ...
 
+    async def find_recent_distinct_in_group(
+        self,
+        group_id: int,
+        *,
+        before_time: int | None = None,
+        before_message_id: int | None = None,
+        since_time: int | None = None,
+        user_id: int | None = None,
+        limit: int = 128,
+    ) -> list[Message]:
+        """按消息 ID 去重，返回时间升序的近期群消息。"""
+        ...
+
     async def find_by_message_ids(self, group_id: int, message_ids: list[int]) -> list[Message]:
         """按群内 message_id 集合查消息（用于解析被引用/回复的消息内容）。"""
         ...
