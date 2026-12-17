@@ -330,14 +330,3 @@ def claim_ai_task_record(task_id: str) -> dict[str, Any] | None:
     if _is_stale(rec):
         return None
     return rec
-
-
-def resolve_worker_port_for_task(task_id: str) -> int | None:
-    """hub 路由用；缺失返回 None，读取失败抛 AiTaskRedisError（边界映射 503）。"""
-    rec = get_ai_task_record(task_id)
-    if not rec:
-        return None
-    try:
-        return int(rec["worker_port"])
-    except (KeyError, TypeError, ValueError):
-        return None

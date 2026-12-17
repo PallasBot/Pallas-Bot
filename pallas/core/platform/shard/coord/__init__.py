@@ -13,7 +13,6 @@ from pallas.core.platform.shard.coord.duel_qte import (
     schedule_cross_shard_single_qte,
     single_qte_session_id,
 )
-from pallas.core.platform.shard.coord.worker_poll import start_duel_qte_coord_watcher
 
 __all__ = [
     "get_shard_bot_count_order",
@@ -25,5 +24,4 @@ __all__ = [
     "publish_single_qte_request",
     "schedule_cross_shard_single_qte",
     "single_qte_session_id",
-    "start_duel_qte_coord_watcher",
 ]

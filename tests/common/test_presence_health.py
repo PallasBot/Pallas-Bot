@@ -42,8 +42,6 @@ def test_bot_has_cluster_connection_false_when_quarantined(monkeypatch: pytest.M
     assert 100 in h.health_quarantine_qq_ids()
 
     monkeypatch.setattr(presence_mod, "bot_has_local_connection", lambda qq: qq == 100)
-    monkeypatch.setattr(presence_mod.shard_ctx, "sharding_active", lambda: True)
-    monkeypatch.setattr(presence_mod, "get_cluster_online_bot_ids", lambda: frozenset({100}))
     assert presence_mod.bot_has_cluster_connection(100) is False
 
 

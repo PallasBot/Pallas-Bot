@@ -361,64 +361,6 @@ def test_bff_opener_blocks_cross_origin_redirect() -> None:
     assert build_same_origin_opener("http://127.0.0.1:9099") is not None
 
 
-# ---------- hub → worker forward ----------
-
-
-async def test_forward_bounded_file_raises_413(monkeypatch) -> None:
-    from io import BytesIO
-
-    from fastapi import UploadFile
-
-    from pallas.core.platform.ai_callback import boundary_limits
-    from pallas.core.platform.shard.coord.ai_callback_forward import _read_bounded
-
-    monkeypatch.setattr(boundary_limits, "callback_max_file_bytes", lambda: 1024)
-    upload = UploadFile(filename="a.bin", file=BytesIO(b"x" * 4096))
-    with pytest.raises(HTTPException) as exc:
-        await _read_bounded(upload, boundary_limits.callback_max_file_bytes())
-    assert exc.value.status_code == 413
-
-
-async def test_forward_uses_bearer_and_no_redirect(monkeypatch) -> None:
-    from unittest.mock import AsyncMock, Mock
-
-    from pallas.core.platform.shard.coord import ai_callback_forward as fwd
-
-    monkeypatch.setattr(fwd, "resolve_worker_port_for_task", lambda _tid: 7971)
-    monkeypatch.setattr(fwd, "ai_bearer_headers", lambda: {"Authorization": "Bearer x"})
-    response = Mock(status_code=200)
-    response.json.return_value = {"message": "ok"}
-    client = AsyncMock()
-    client.__aenter__.return_value = client
-    client.post.return_value = response
-    captured: dict = {}
-    monkeypatch.setattr(fwd.httpx, "AsyncClient", lambda **kw: (captured.update(kw), client)[1])
-
-    result = await fwd.forward_ai_callback_to_worker("t1", status="success", text="hi")
-
-    assert result == {"message": "ok"}
-    assert captured["trust_env"] is False
-    assert captured["follow_redirects"] is False
-    assert client.post.await_args.kwargs["headers"] == {"Authorization": "Bearer x"}
-
-
-async def test_forward_preserves_worker_413(monkeypatch) -> None:
-    from unittest.mock import AsyncMock, Mock
-
-    from pallas.core.platform.shard.coord import ai_callback_forward as fwd
-
-    monkeypatch.setattr(fwd, "resolve_worker_port_for_task", lambda _tid: 7971)
-    response = Mock(status_code=413, text="too large")
-    client = AsyncMock()
-    client.__aenter__.return_value = client
-    client.post.return_value = response
-    monkeypatch.setattr(fwd.httpx, "AsyncClient", lambda **_kw: client)
-
-    with pytest.raises(HTTPException) as exc:
-        await fwd.forward_ai_callback_to_worker("t1", status="success")
-    assert exc.value.status_code == 413
-
-
 # ---------- Redis 登记/领取原子性（claim 与 register 交错） ----------
 
 

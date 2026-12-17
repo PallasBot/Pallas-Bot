@@ -11,9 +11,7 @@ from pallas.core.platform.shard.coord import (
     run_shard_coordinated_bot_count,
     schedule_cross_shard_single_qte,
     single_qte_session_id,
-    start_duel_qte_coord_watcher,
 )
-from pallas.core.platform.shard.logs.process import install_shard_process_logging
 from pallas.core.platform.shard.registry import (
     ShardRegistry,
     ShardRegistrySettings,
@@ -36,7 +34,6 @@ __all__ = [
     "is_local_representative",
     "local_representative_bot_id",
     "sharding_active",
-    "install_shard_process_logging",
     "is_shard_bot_count_command_plaintext",
     "publish_single_qte_request",
     "rebalance_hint",
@@ -44,6 +41,5 @@ __all__ = [
     "run_shard_coordinated_bot_count",
     "schedule_cross_shard_single_qte",
     "single_qte_session_id",
-    "start_duel_qte_coord_watcher",
     "worker_port_for_shard",
 ]
