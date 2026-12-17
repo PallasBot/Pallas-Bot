@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import math
 import time
 from unittest.mock import AsyncMock, Mock, call
@@ -741,75 +740,6 @@ async def test_invalid_or_reversed_task_clock_keeps_delivery_success_without_lat
     assert outcome.delivered is True
     delivery_event = next(event for event in telemetry if event["stage"] == "delivery")
     assert delivery_event["first_reply_latency_ms"] is None
-
-
-@pytest.mark.asyncio
-async def test_first_effective_reply_clock_excludes_progress_bubble_as_reply(monkeypatch: pytest.MonkeyPatch) -> None:
-    from types import SimpleNamespace
-
-    from pallas.product.llm.kernel_runner import send_query_progress_after_delay
-
-    cfg = LlmConfig(llm_chat_enabled=True, llm_reply_postprocess_enabled=False)
-    progress_messages: list[str] = []
-    answer_messages: list[str] = []
-    telemetry: list[dict] = []
-    started = asyncio.Event()
-    finished = asyncio.Event()
-    started.set()
-
-    async def progress_sender(_bot, _group, text):
-        progress_messages.append(text)
-        return True
-
-    async def answer_sender(_bot, _group, text, **_kwargs):
-        answer_messages.append(text)
-        return type("Receipt", (), {"delivered": True, "message_id": 10})()
-
-    async def scope_enabled(_bot_id, _group_id):
-        return False
-
-    monkeypatch.setattr("pallas.product.llm.availability.get_llm_config", lambda: cfg)
-    monkeypatch.setattr("pallas.product.llm.availability.is_llm_plugin_globally_disabled", lambda: False)
-    monkeypatch.setattr("pallas.product.llm.availability.llm_plugin_disabled_for_scope", scope_enabled)
-    monkeypatch.setattr("pallas.product.llm.tool_loop.has_query_tool_schemas", lambda _schemas: True)
-    monkeypatch.setattr("nonebot.get_bot", lambda _bot_id: SimpleNamespace(self_id="99"))
-    monkeypatch.setattr("pallas.core.platform.ai_callback.delivery.send_group_message", progress_sender)
-    monkeypatch.setattr("pallas.core.platform.ai_callback.delivery.send_group_message_with_receipt", answer_sender)
-    monkeypatch.setattr(llm_delivery, "get_llm_config", lambda: cfg)
-    monkeypatch.setattr(llm_delivery, "record_turn_event", lambda **fields: telemetry.append(fields))
-    monkeypatch.setattr(llm_delivery.time, "time", lambda: 112.5)
-
-    await send_query_progress_after_delay(
-        started,
-        finished,
-        {
-            "bot_id": 99,
-            "group_id": 42,
-            "speak_trigger": "to_me",
-            "tool_schemas": [{"function": {"name": "demo__search"}}],
-        },
-        delay=0,
-        request_started_at=time.monotonic() - 1,
-    )
-    await llm_delivery.deliver_llm_callback_success(
-        "clocked-first-reply",
-        {"task_type": "llm_chat", "bot_id": 99, "group_id": 42, "start_time": 100.0},
-        bot=object(),
-        group_id=42,
-        bot_id=99,
-        bot_id_str="99",
-        text="有效答复",
-        parsed_agent_trace=None,
-        history_summary=None,
-        history_keep_messages=None,
-        sleeper=lambda _delay: None,
-    )
-
-    assert progress_messages == ["我查一下。"]
-    assert answer_messages == ["有效答复"]
-    delivery_events = [event for event in telemetry if event["stage"] == "delivery"]
-    assert len(delivery_events) == 1
-    assert delivery_events[0]["first_reply_latency_ms"] == 12_500
 
 
 @pytest.mark.asyncio

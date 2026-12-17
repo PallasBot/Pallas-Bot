@@ -29,8 +29,6 @@ Repeater 回放入站消息时优先将 OneBot `original_message`（入站结构
 
 工具循环会在模型提出 tool call 后执行工具、将结果追加回上下文并继续补全。默认工具集会按场景选择；延迟公开的工具可由 `tools.find` 发现，并在同一用户轮次的下一次模型请求加入可调用集合（不接受其发现同批中尚未开放的工具调用）。缺参启发式提供追问提示；工具执行前还会按 schema 校验必填参数，缺参时不调用 handler，而是按会话主体记录 10 分钟有效的待补草稿，下一轮合并新参数（新值覆盖旧值）后执行，原用户明确取消即清理。需要审批的工具在参数完整后先记录待确认草稿，当前用户明确确认后仅在工具名与参数完全一致时授予本次执行权限。长工具结果和带图片引用的结果按会话主体保存 1 小时、每主体最多 20 条，上下文使用带 result_id 的压缩预览并通过 `tools.read_result` 回查原文；关联图片通过 `tools.send_result_image` 投递，明确区分发送中、已送达、明确失败和结果未确认；不自动重发未确认的投递。同一批多工具逐个保留各自成功/失败结果；只读工具的可恢复错误最多自动重试一次，副作用工具不自动重试。联网工具可通过 `background=true` 显式转后台，后台工具任务按会话主体且以 `idempotency_key` 幂等受理，终态结果不可被迟到回调改写或重复生成事件；完成时会生成后台结果唤醒任务并回投原会话，原会话工具轮询消费事件后取消重复回投。媒体 callback 非法状态在 claim 前拒绝，重复或乱序事件不重复投递。查询工具有单轮调用预算、重复参数去重和最终回答阶段；副作用工具成功后自由生成文本会静默丢弃，显式 `chat.reply` 仍可发可见文本，系统不对其自然语言语义做防重复判定。延迟完成的外部工具只派发任务；任务结果由其自身通道回传，不阻塞当前 LLM 回复。
 
-显式查询超过 3 秒且已经开始实际工具调用时，kernel 最多发送一次“我查一下。”进度气泡；发送前重新检查 live 开关。该气泡不写入会话历史、表达学习或最终答案上下文。
-
 普通 `llm_chat` 单轮生成共享一个预算对象（`pallas/product/llm/turn_budget.py`）：从 kernel 开始生成计时（deadline 锚在 job 起始，不在首次 provider 调用另起时钟），限制墙钟时长与真实 HTTP 尝试次数（`llm_chat_turn_timeout_sec`、`llm_chat_turn_max_http_attempts`）。候选准备、provider 补全、工具续轮、final、persona retry 与内联工具（如 `chat.recent_summary` 的工具内模型调用，经 `ToolInvokeContext` 运行期透传）都经同一对象计数，换密钥 / 换 provider / required→auto 不重置；provider 每个协议在真正 `client.post` 前领取一次并把 httpx 分阶段超时钳到剩余。预算耗尽时不再发起新请求：deadline 前已启动的工具允许正常收尾并保留结果，门禁或 provider 等待期间到期的工具不会被启动；只有当本 turn 动作全部成功完成且无截断时，才复用已取得的 `chat.reply`，否则诚实静默，persona firewall 不再触发重试。未开放 / 被拒 / 失败的动作，以及后台受理（queued、尚未真正执行）都不算完成，会保守地抑制既有完成话术；后台受理结果与既有 durable 续行机制保留，不被取消。该时限不是整轮硬墙钟上限，工具收尾与取消清理可以超过，不计入队列、前置上下文与投递；后台 durable 记忆等独立异步任务不继承该预算、也不被父轮停止取消。
 
 ## LLM 输出管线
@@ -65,7 +63,7 @@ LLM turn telemetry 从消息进入 `llm_chat` handler 后开始，以随机 `tur
 
 非合并队列取出的旧消息不沿用触发处理的新消息 `turn_id`；`PendingChat` 未保存原 ID，因此 prepare 会创建新的处理 ID，该 ID 可能没有对应的 ingress 事件。
 
-事件写入独立的 `data/pb_webui/llm_telemetry/v2/` JSONL 文件，并由按日 report 聚合；旧事件继续留在父目录并参与 report 读取。`hmac.key` 保留在父目录原路径。事件只保留固定 allowlist、文本形态与长度分桶，以及运行时 HMAC hash；不写入用户消息、Bot 回复、prompt、异常正文或原始 Bot/群/用户/消息 ID。`turn_id` 会随异步 TaskManager metadata 贯穿到 Provider 和 callback delivery。数值延迟分别表示上下文装配、每次 Provider 请求、任务登记至首条成功发送的文本气泡（不含进度泡）、投递入口至最后一次文本气泡发送尝试，以及首条文本气泡的队列等待。队列等待从 queue-call 入场计至首次 worker 开始处理，包含容量等待，不含限速等待、网络发送与重试退避；仅在 observer 实际收到首次 worker 回调时记录。直发、未测量、队列超时 / 丢弃、首个 worker 前取消和旧事件缺少该字段时均保持未知，按已存在的 delivery event 计为 unknown 并排除出 P50/P95；report 无法推断未写入 telemetry 的 delivery event，也无法区分混合的新旧进程、直发来源及非 LLM delivery。
+事件写入独立的 `data/pb_webui/llm_telemetry/v2/` JSONL 文件，并由按日 report 聚合；旧事件继续留在父目录并参与 report 读取。`hmac.key` 保留在父目录原路径。事件只保留固定 allowlist、文本形态与长度分桶，以及运行时 HMAC hash；不写入用户消息、Bot 回复、prompt、异常正文或原始 Bot/群/用户/消息 ID。`turn_id` 会随异步 TaskManager metadata 贯穿到 Provider 和 callback delivery。数值延迟分别表示上下文装配、每次 Provider 请求、任务登记至首条成功发送的文本气泡、投递入口至最后一次文本气泡发送尝试，以及首条文本气泡的队列等待。队列等待从 queue-call 入场计至首次 worker 开始处理，包含容量等待，不含限速等待、网络发送与重试退避；仅在 observer 实际收到首次 worker 回调时记录。直发、未测量、队列超时 / 丢弃、首个 worker 前取消和旧事件缺少该字段时均保持未知，按已存在的 delivery event 计为 unknown 并排除出 P50/P95；report 无法推断未写入 telemetry 的 delivery event，也无法区分混合的新旧进程、直发来源及非 LLM delivery。
 
 新事件写入 `llm_telemetry/v2/turn_events-<本地日期>-v2-*.jsonl` 分片，生成的日报写入同目录的 `turn_report-<本地日期>-v2.json`。Bot 进程启动后约 5 分钟开始每 6 小时检查一次，只扫描该 v2 子目录并自动删除超过 14 个本地日的事件分片和日报；保留当天及此前 13 个本地日（含当天共 14 日），父目录内任何旧命名文件都不会被自动清理。快照 / 事件追加以同一个 50ms 单调时钟 deadline 累计限制线程锁与进程锁等待；竞争时跳过本次旁路写入并限频记录，不阻塞聊天。该期限只约束锁等待，不保证目录或文件 I/O 的耗时；清理先在锁外枚举，删除前通过稳定锁复核文件状态，锁文件不会删除或重建。空闲的旧日期分片可回收，进程崩溃后操作系统会释放锁。旧版多进程部署共用数据卷时，仍须确认共享文件系统正确传播 `flock` / 文件锁；本地多进程测试不能证明任意网络文件系统的锁语义。
 
