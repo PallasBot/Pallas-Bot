@@ -56,7 +56,7 @@
 <details>
 <summary>看看控制台首页</summary>
 
-![Pallas-Bot 网页控制台首页仪表盘](https://raw.githubusercontent.com/PallasBot/Pallas-Bot-WebUI/main/docs/assets/console-dashboard.png)
+![Pallas-Bot 网页控制台首页仪表盘](https://raw.githubusercontent.com/PallasBot/Pallas-Bot-WebUI/dev/docs/assets/console-dashboard.png)
 
 </details>
 
@@ -65,18 +65,20 @@
 想自己养牛牛，可以参考下面的部署教程。<br>
 不想折腾部署，也可以加入 [QQ 群](#qq-群) 领养一只牛牛。
 
-- **第一次养牛牛**：推荐用 [Docker 部署](https://PallasBot.github.io/Pallas-Bot-Docs/maintainer/deploy/docker)，数据库也会一起启动。
+- **第一次养牛牛**：推荐 [Docker 部署](https://PallasBot.github.io/Pallas-Bot-Docs/maintainer/deploy/docker)，数据库也会一起启动。
 - **不用 Docker**：下载 [Release 部署包](https://PallasBot.github.io/Pallas-Bot-Docs/maintainer/install/bot)，准备好 Python 3.12、`uv` 和 PostgreSQL。
-- **想改代码**：再装上 Git，按[源码安装](docs/guide/install-source.md)操作。
+- **想折腾源码**：照[源码安装](docs/guide/install-source.md)配好环境。
 
-启动后，按[快速开始](docs/guide/quickstart.md)登录控制台，用 OneBot V11 协议端[连接 QQ](docs/guide/connect-qq.md)。在测试群里发一句 `牛牛帮助`，看看牛牛有没有回你一张帮助图。
+启动后，按[快速开始](docs/guide/quickstart.md)登录控制台，用 OneBot V11 协议端[连接 QQ](docs/guide/connect-qq.md)。
+
+连上后，在群里或私聊牛牛发一句 `牛牛帮助`，就能看到牛牛会的功能。
 
 > [!WARNING]
 > 不要为了登录控制台把 `8088` 端口直接开放到公网。
 
 ## 📚 明日方舟检索与 MCP
 
-> 牛牛把方舟资料接成了 MCP：可以查询干员、技能和敌人，也能检索 PRTS 剧情、干员档案与时间线。
+> 明日方舟的干员、技能、敌人、剧情和档案资料，都可以通过 MCP 查询。
 
 ### 使用托管 MCP
 
@@ -86,7 +88,7 @@
 https://mcp.pallasbot.top/mcp
 ```
 
-> 提供明日方舟官方剧情、干员档案与参考资料，不含终末地；资料非实时更新，服务设有请求限流。详情见[使用说明](https://pallasbot.github.io/Pallas-Bot-Docs/common/mcp/)。
+> 不含终末地；资料非实时更新，服务设有请求限流。详情见[使用说明](https://pallasbot.github.io/Pallas-Bot-Docs/common/mcp/)。
 
 ### 自行部署
 
