@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Pallas-Bot 控制台 API",
-    "version": "v4.4.6-182-g4a442092-dirty",
+    "version": "v4.4.6-184-gfdab9e9f-dirty",
     "description": "仅包含控制台 API 前缀下的接口。"
   },
   "paths": {
@@ -31405,6 +31405,87 @@
         }
       }
     },
+    "/pallas/api/ai-extension/readiness": {
+      "get": {
+        "tags": [
+          "Pallas-Bot 控制台"
+        ],
+        "summary": " Ai Extension Readiness",
+        "operationId": "_ai_extension_readiness_pallas_api_ai_extension_readiness_get",
+        "parameters": [
+          {
+            "name": "token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Token"
+            }
+          },
+          {
+            "name": "X-Pallas-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Pallas-Token"
+            }
+          },
+          {
+            "name": "X-Pallas-Api-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Pallas-Api-Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ApiOkResponse_MediaReadinessData_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/pallas/api/ai-extension/install/status": {
       "get": {
         "tags": [
@@ -31812,6 +31893,87 @@
             "content": {
               "application/json": {
                 "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/pallas/api/ai-extension/runtime/token/align": {
+      "post": {
+        "tags": [
+          "Pallas-Bot 控制台"
+        ],
+        "summary": " Ai Extension Token Align",
+        "operationId": "_ai_extension_token_align_pallas_api_ai_extension_runtime_token_align_post",
+        "parameters": [
+          {
+            "name": "token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Token"
+            }
+          },
+          {
+            "name": "X-Pallas-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Pallas-Token"
+            }
+          },
+          {
+            "name": "X-Pallas-Api-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Pallas-Api-Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ApiOkResponse_MediaTokenSyncResult_"
+                }
               }
             }
           },
@@ -37103,6 +37265,133 @@
         "type": "object",
         "title": "LogsData"
       },
+      "MediaCapabilityReadiness": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "enum": [
+              "sing",
+              "tts",
+              "request",
+              "play"
+            ],
+            "title": "Id"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "ready",
+              "missing",
+              "stopped",
+              "error",
+              "unknown"
+            ],
+            "title": "State"
+          },
+          "checks": {
+            "items": {
+              "$ref": "#/components/schemas/MediaReadinessCheck"
+            },
+            "type": "array",
+            "title": "Checks"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "label",
+          "state",
+          "checks"
+        ],
+        "title": "MediaCapabilityReadiness"
+      },
+      "MediaReadinessCheck": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "missing",
+              "failed",
+              "unknown"
+            ],
+            "title": "Status"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          },
+          "required": {
+            "type": "boolean",
+            "title": "Required",
+            "default": true
+          },
+          "action": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Action"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "label",
+          "status",
+          "reason"
+        ],
+        "title": "MediaReadinessCheck"
+      },
+      "MediaReadinessData": {
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "local",
+              "connect"
+            ],
+            "title": "Mode"
+          },
+          "capabilities": {
+            "items": {
+              "$ref": "#/components/schemas/MediaCapabilityReadiness"
+            },
+            "type": "array",
+            "title": "Capabilities"
+          },
+          "preflight": {
+            "items": {
+              "$ref": "#/components/schemas/MediaReadinessCheck"
+            },
+            "type": "array",
+            "title": "Preflight"
+          }
+        },
+        "type": "object",
+        "required": [
+          "mode",
+          "capabilities",
+          "preflight"
+        ],
+        "title": "MediaReadinessData"
+      },
       "MediaTaskListData": {
         "properties": {
           "scope": {
@@ -37416,6 +37705,29 @@
           "at"
         ],
         "title": "MediaTaskStage"
+      },
+      "MediaTokenSyncResult": {
+        "properties": {
+          "changed": {
+            "type": "boolean",
+            "title": "Changed"
+          },
+          "generated": {
+            "type": "boolean",
+            "title": "Generated"
+          },
+          "restart_required": {
+            "type": "boolean",
+            "title": "Restart Required"
+          }
+        },
+        "type": "object",
+        "required": [
+          "changed",
+          "generated",
+          "restart_required"
+        ],
+        "title": "MediaTokenSyncResult"
       },
       "MessageLengthDistribution": {
         "properties": {
@@ -39662,6 +39974,11 @@
             "type": "boolean",
             "title": "Use Gpu",
             "default": false
+          },
+          "prepare_media_token": {
+            "type": "boolean",
+            "title": "Prepare Media Token",
+            "default": false
           }
         },
         "additionalProperties": false,
@@ -39985,6 +40302,28 @@
         ],
         "title": "_ApiOkResponse[LogsData]"
       },
+      "_ApiOkResponse_MediaReadinessData_": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": true,
+            "title": "Ok",
+            "default": true
+          },
+          "data": {
+            "$ref": "#/components/schemas/MediaReadinessData"
+          },
+          "error": {
+            "type": "null",
+            "title": "Error"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "title": "_ApiOkResponse[MediaReadinessData]"
+      },
       "_ApiOkResponse_MediaTaskListData_": {
         "properties": {
           "ok": {
@@ -40028,6 +40367,28 @@
           "data"
         ],
         "title": "_ApiOkResponse[MediaTaskRow]"
+      },
+      "_ApiOkResponse_MediaTokenSyncResult_": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": true,
+            "title": "Ok",
+            "default": true
+          },
+          "data": {
+            "$ref": "#/components/schemas/MediaTokenSyncResult"
+          },
+          "error": {
+            "type": "null",
+            "title": "Error"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "title": "_ApiOkResponse[MediaTokenSyncResult]"
       },
       "_ApiOkResponse_PluginConfigApplyData_": {
         "properties": {

@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from typing import Any
 
-from pallas.core.shared.utils import HTTPXClient
+import httpx
+
+from pallas.core.platform.ai_callback.ai_bearer import ai_bearer_headers
 from pallas.product.llm.config import LlmConfig, get_llm_config, llm_server_base_url
 
 
@@ -12,14 +14,33 @@ def ai_media_assets_base(cfg: LlmConfig | None = None) -> str:
     return f"{llm_server_base_url(cfg or get_llm_config()).rstrip('/')}/api/media/assets"
 
 
+async def media_asset_request(
+    method: str,
+    url: str,
+    *,
+    timeout_sec: float,
+    body: dict[str, Any] | None = None,
+) -> httpx.Response:
+    """Use the same Bot/AI Bearer as callbacks. Do not replay writes or follow redirects."""
+    async with httpx.AsyncClient(follow_redirects=False, trust_env=False) as client:
+        return await client.request(
+            method,
+            url,
+            headers=ai_bearer_headers(),
+            json=body,
+            timeout=timeout_sec,
+        )
+
+
 async def fetch_media_assets_status(*, cfg: LlmConfig | None = None, timeout_sec: float = 12.0) -> dict[str, Any]:
     url = f"{ai_media_assets_base(cfg)}/status"
     try:
-        response = await HTTPXClient.get(url, timeout=timeout_sec)
-    except Exception as exc:
+        response = await media_asset_request("GET", url, timeout_sec=timeout_sec)
+    except Exception:
         return {
             "ok": False,
-            "error": str(exc),
+            "error": "媒体服务无法连接",
+            "status_code": None,
             "deploy_mode": "unknown",
             "assets": {},
             "media_packages_enabled": {},
@@ -33,6 +54,7 @@ async def fetch_media_assets_status(*, cfg: LlmConfig | None = None, timeout_sec
         return {
             "ok": False,
             "error": f"读取媒体权重状态失败 HTTP {code}",
+            "status_code": code,
             "deploy_mode": "unknown",
             "assets": {},
             "media_packages_enabled": {},
@@ -67,7 +89,7 @@ async def fetch_media_assets_status(*, cfg: LlmConfig | None = None, timeout_sec
             "delete_allowed": False,
             "hints": ["ai_status_invalid"],
         }
-    return {"ok": True, "error": "", **payload}
+    return {**payload, "ok": True, "error": "", "status_code": response.status_code}
 
 
 async def start_media_assets_download(
@@ -81,7 +103,7 @@ async def start_media_assets_download(
     if assets is not None:
         body["assets"] = assets
     try:
-        response = await HTTPXClient.post(url, json=body, timeout=timeout_sec)
+        response = await media_asset_request("POST", url, body=body, timeout_sec=timeout_sec)
     except Exception as exc:
         raise RuntimeError(str(exc)) from exc
     if response is None:
@@ -121,7 +143,7 @@ async def delete_media_assets(
 ) -> dict[str, Any]:
     url = f"{ai_media_assets_base(cfg)}/delete"
     try:
-        response = await HTTPXClient.post(url, json={"assets": assets}, timeout=timeout_sec)
+        response = await media_asset_request("POST", url, body={"assets": assets}, timeout_sec=timeout_sec)
     except Exception as exc:
         raise RuntimeError(str(exc)) from exc
     if response is None:
@@ -155,7 +177,7 @@ async def fetch_media_assets_download_job(
 ) -> dict[str, Any]:
     url = f"{ai_media_assets_base(cfg)}/download/jobs/{job_id.strip()}"
     try:
-        response = await HTTPXClient.get(url, timeout=timeout_sec)
+        response = await media_asset_request("GET", url, timeout_sec=timeout_sec)
     except Exception as exc:
         raise RuntimeError(str(exc)) from exc
     if response is None or response.status_code == 404:
@@ -173,7 +195,7 @@ async def fetch_media_assets_download_active(
 ) -> dict[str, Any] | None:
     url = f"{ai_media_assets_base(cfg)}/download/jobs/active"
     try:
-        response = await HTTPXClient.get(url, timeout=timeout_sec)
+        response = await media_asset_request("GET", url, timeout_sec=timeout_sec)
     except Exception as exc:
         raise RuntimeError(str(exc)) from exc
     if response is None or response.status_code != 200:

@@ -15,6 +15,15 @@ AI_REPO_DIR_NAME = "Pallas-Bot-AI"
 AI_RUNTIME_DIR_NAME = "pallas-bot-ai"
 
 
+def ai_runtime_process_env() -> dict[str, str]:
+    """Do not allow a blank inherited Bearer alias to mask the AI's .env."""
+    env = env_for_nested_project()
+    for key, value in list(env.items()):
+        if key.upper() in {"PALLAS_AI_API_TOKEN", "API_BEARER_TOKEN"} and not value.strip():
+            env.pop(key, None)
+    return env
+
+
 def managed_ai_root() -> Path:
     """Bot 托管安装默认路径：data/runtimes/pallas-bot-ai。"""
     return (DATA_ROOT / "runtimes" / AI_RUNTIME_DIR_NAME).resolve()
@@ -101,7 +110,7 @@ def run_ai_bootstrap(
     cmd.extend(["--bot-host", bot_host or default_bot_callback_host()])
     cmd.extend(["--bot-port", str(bot_port if bot_port is not None else default_bot_callback_port())])
 
-    env = env_for_nested_project()
+    env = ai_runtime_process_env()
     if use_gpu:
         env["PALLAS_GPU"] = "1"
 

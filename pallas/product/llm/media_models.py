@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
-from typing import Any
-
-import httpx
+from typing import TYPE_CHECKING, Any
 
 from pallas.product.llm.config import LlmConfig, get_llm_config, llm_server_base_url
+from pallas.product.llm.media_assets import media_asset_request
+
+if TYPE_CHECKING:
+    import httpx
 
 
 def ai_media_models_base(cfg: LlmConfig | None = None) -> str:
@@ -27,8 +29,7 @@ def _detail_from_response(response: httpx.Response, fallback: str) -> str:
 async def _proxy_get(path: str, *, cfg: LlmConfig | None = None, timeout_sec: float = 12.0) -> dict[str, Any]:
     url = f"{ai_media_models_base(cfg)}{path}"
     try:
-        async with httpx.AsyncClient(timeout=timeout_sec) as client:
-            response = await client.get(url)
+        response = await media_asset_request("GET", url, timeout_sec=timeout_sec)
     except Exception as exc:
         raise RuntimeError(f"AI Runtime 不可达：{exc}") from exc
     if response.status_code == 404:
@@ -53,8 +54,7 @@ async def _proxy_put(
 ) -> dict[str, Any]:
     url = f"{ai_media_models_base(cfg)}{path}"
     try:
-        async with httpx.AsyncClient(timeout=timeout_sec) as client:
-            response = await client.put(url, json=body)
+        response = await media_asset_request("PUT", url, body=body, timeout_sec=timeout_sec)
     except Exception as exc:
         raise RuntimeError(f"AI Runtime 不可达：{exc}") from exc
     if response.status_code == 404:

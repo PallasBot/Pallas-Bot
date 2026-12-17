@@ -10,13 +10,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from pallas.console.cli.ai_ops import (
+    ai_runtime_process_env,
     default_bot_callback_host,
     default_bot_callback_port,
     managed_ai_root,
     resolve_ai_repo_root,
     sibling_ai_root,
 )
-from pallas.console.cli.process_util import env_for_nested_project
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -450,7 +450,7 @@ def run_ai_bootstrap_captured(
     cmd.extend(["--bot-host", bot_host or default_bot_callback_host()])
     cmd.extend(["--bot-port", str(bot_port if bot_port is not None else default_bot_callback_port())])
 
-    env = env_for_nested_project()
+    env = ai_runtime_process_env()
     if use_gpu:
         env["PALLAS_GPU"] = "1"
 

@@ -18,6 +18,7 @@ if TYPE_CHECKING:
 
 JobPhase = Literal["queued", "running", "done", "failed"]
 InstallAction = Literal["clone", "bootstrap", "clone_and_bootstrap", "update"]
+InstallStep = Literal["preflight", "clone", "update", "token", "bootstrap", "writeback", "verify"]
 
 # clone_and_bootstrap / update 里程碑
 PCT_QUEUED = 0
@@ -40,6 +41,7 @@ class AiInstallJob:
     action: InstallAction
     phase: JobPhase = "queued"
     message: str = ""
+    step: InstallStep = "preflight"
     progress_percent: int = 0
     result: dict[str, Any] | None = None
     error: str = ""
@@ -54,11 +56,14 @@ class AiInstallJob:
         message: str = "",
         *,
         progress_percent: int | None = None,
+        step: InstallStep | None = None,
         result: dict[str, Any] | None = None,
         error: str = "",
         line: str | None = None,
     ) -> None:
         self.phase = phase
+        if step is not None:
+            self.step = step
         if message:
             self.message = message
         if progress_percent is not None:
@@ -75,6 +80,7 @@ class AiInstallJob:
         self.updated_at = time.time()
         event: dict[str, Any] = {
             "phase": phase,
+            "step": self.step,
             "message": message or self.message,
             "progress_percent": self.progress_percent,
             "error": error,
@@ -89,6 +95,7 @@ class AiInstallJob:
             "job_id": self.job_id,
             "action": self.action,
             "phase": self.phase,
+            "step": self.step,
             "message": self.message,
             "progress_percent": self.progress_percent,
             "result": self.result,
@@ -134,7 +141,7 @@ async def run_ai_install_job(job: AiInstallJob, runner: Callable[[AiInstallJob],
         if job.phase == "queued":
             job.push("running", "开始执行", progress_percent=max(job.progress_percent, PCT_START))
         await asyncio.to_thread(runner, job)
-        if job.phase != "failed":
+        if job.phase not in ("done", "failed"):
             job.push(
                 "done",
                 job.message or "完成",
@@ -142,7 +149,7 @@ async def run_ai_install_job(job: AiInstallJob, runner: Callable[[AiInstallJob],
                 result=job.result,
             )
     except Exception as e:  # noqa: BLE001
-        if job.phase != "failed":
+        if job.phase not in ("done", "failed"):
             job.push("failed", error=str(e), progress_percent=job.progress_percent)
 
 
@@ -162,6 +169,7 @@ async def iter_ai_install_job_sse(job_id: str) -> AsyncIterator[str]:
             final = {
                 "type": "complete",
                 "phase": job.phase,
+                "step": job.step,
                 "message": job.message,
                 "error": job.error,
                 "result": job.result,

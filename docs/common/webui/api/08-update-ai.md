@@ -26,8 +26,10 @@
 | GET | `/ai-extension/config` | | 扩展配置 |
 | PUT | `/ai-extension/config` | 是 | 保存配置 |
 | POST | `/ai-extension/test` | 是 | 探测 AI 服务 |
+| GET | `/ai-extension/readiness` | | 能力就绪清单与只读安装预检 |
 | GET | `/ai-extension/install/status` | | 源码安装状态（是否已检测到 AI 仓、可否 clone/bootstrap/update） |
 | POST | `/ai-extension/install` | 是 | 异步安装：`clone` / `bootstrap` / `clone_and_bootstrap` / `update`（托管目录 pull + bootstrap；SSE job） |
+| POST | `/ai-extension/runtime/token/align` | 是 | 显式补齐本机托管 AI/Bot/插件媒体服务凭据，不覆盖冲突、不重启服务 |
 | GET | `/ai-extension/install/jobs/{id}/stream` | | 安装进度 SSE；成功时可能写回默认 `ai_extension.json` / `AI_SERVER_*` |
 | GET | `/ai-extension/logs` | | 扩展日志 tail（kind: uvicorn / celery / celery-media） |
 | GET | `/ai-extension/logs/stream` | | 扩展日志 SSE 实时流 |
@@ -57,3 +59,17 @@ Bot 读日志顺序：本机落盘路径 → AI `GET /api/ops/logs` → 报错�
 实现：`update_api.py` + `ai_extension_api.py` + `pallas_webui/manager.py`（GitHub Release 拉取）。
 
 AI 仓库：[Pallas-Bot-AI](https://github.com/PallasBot/Pallas-Bot-AI)。
+
+### 媒体能力就绪
+
+`GET /ai-extension/readiness` 返回 `data.mode`（`local` 为本机源码安装，`connect` 为 Docker 或连接已有服务）、`data.capabilities`（唱歌、牛牛说、点歌、播放）以及 `data.preflight`；每项能力含 `state`（`ready/missing/stopped/error/unknown`）和 `checks`。
+
+检查项含稳定的 `id`、名称、`status`（`ok/missing/failed/unknown`）、原因、`required` 与可选的 `action`（现有界面的操作导航提示，不自动执行）。能力状态不能仅根据 HTTP 健康接口判断；检查插件加载/启用、模型、鉴权、回调、队列和执行进程。远端无法核验的进程或回调标记未知；网易云登录为可选。只返回判断结果，不返回 Bearer、Redis URL 或会话。预检不执行 bootstrap、下载或启动服务；没有发行包容量清单时磁盘/网络/显存匹配仍标记未知。
+
+本机源码安装任务先核对所需工具；同一进程拒绝并发安装，远端和 Docker 返回 409。现有 job、SSE 新增 `step`（`preflight/clone/update/token/bootstrap/writeback/verify`），使失败可定位到阶段；启动型安装脚本返回零但运行状态未通过检查时仍报告失败。脚本完成仅代表相应阶段完成，不代表能力全部可用；安装、素材和扩展仍分别走已有接口。媒体素材与模型代理的所有请求复用 Bot/AI 回调 Bearer，不跟随重定向，不自动重试写请求。
+
+### 显式本机媒体鉴权对齐
+
+仅 Bot 托管的本机默认运行时支持对齐；自管源码、远端和 Docker 应手动配置。首次安装请求需明确设置 `prepare_media_token: true`（仅 `bootstrap` / `clone_and_bootstrap` 接受），在启动 bootstrap 前执行；没有设置此选项时不自动生成凭据。已有运行时可使用 `POST /ai-extension/runtime/token/align`（沿用控制台写鉴权，无 body），返回 `changed`、`generated`、`restart_required` 三个布尔值，不返回密钥。安装 job 的 `result.token_alignment` 与此结构一致。
+
+三个存储位置为 AI `.env`（使用 `PALLAS_AI_API_TOKEN`，兼容已有别名）、Bot `ai_extension.json` 的 `token`、Bot WebUI 环境配置中的 `TTS_API_TOKEN`。所有值均空时才生成随机凭据；有唯一已有值时只填缺失，检测到别名、遗留配置或运行进程环境的不同既有值返回冲突并不写入。跨进程凭据锁与现有 WebUI 配置锁配合，文件采用私有临时文件原子替换；写入失败尽量恢复本次修改，不覆盖并发外部变更。如果异常中断留下相同的部分凭据，后续显式重试可继续补齐，不再生成新值。已有运行进程时，只有当前受保护媒体接口明确接受既有值才允许补齐；否则须先停止媒体服务。因此不会因生成新值而让运行中的服务立即出现鉴权不一致。对齐不自动启动、重启或安装插件；AI `.env` 发生变化时需在适当时机重启媒体服务（首次安装由后续 bootstrap 启动）。本次安装的输出日志与失败信息隐藏当前 Bearer。

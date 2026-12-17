@@ -116,6 +116,14 @@ def sync_extension_base_url_from_ai_server(
     path: Path | None = None,
 ) -> bool:
     """按 AI_SERVER_* 更新 extension base_url 的 host:port，保留 scheme / token / 日志等。"""
+    from pallas.console.webui.media_token_sync import media_token_config_lock
+
+    cfg_path = path or ai_extension_config_path()
+    with media_token_config_lock(cfg_path):
+        return sync_extension_base_url_locked(host, port, path=cfg_path)
+
+
+def sync_extension_base_url_locked(host: str, port: str | int, *, path: Path) -> bool:
     h = (host or "").strip()
     if not h:
         return False
@@ -183,7 +191,14 @@ def sync_extension_base_url_from_ai_server(
 
 def writeback_ai_extension_if_empty(*, path: Path | None = None) -> bool:
     """文件不存在或 base_url 为空时写入默认连接；已有非空 base_url 不覆盖。"""
+    from pallas.console.webui.media_token_sync import media_token_config_lock
+
     cfg_path = path or ai_extension_config_path()
+    with media_token_config_lock(cfg_path):
+        return writeback_ai_extension_if_empty_locked(cfg_path)
+
+
+def writeback_ai_extension_if_empty_locked(cfg_path: Path) -> bool:
     raw: dict[str, Any] = {}
     if cfg_path.is_file():
         try:

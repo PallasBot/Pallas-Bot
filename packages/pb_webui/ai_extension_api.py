@@ -12,6 +12,8 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from packages.pb_webui.console_openapi_models import _ApiOkResponse
+from pallas.console.webui.media_readiness import MediaReadinessData
+from pallas.console.webui.media_token_sync import MediaTokenSyncResult
 
 from .console_read_cache import cached_read, drop_read_cache
 from .data_dir import pb_webui_data_dir
@@ -214,6 +216,7 @@ class _AiInstallBody(BaseModel):
     remote_only: bool = False
     with_media: bool = True
     use_gpu: bool = False
+    prepare_media_token: bool = False
 
 
 class _AiRuntimeControlBody(BaseModel):
@@ -254,6 +257,8 @@ def register_ai_extension_router(
 ) -> None:
     """Register console routes."""
 
+    install_mutation_lock = asyncio.Lock()
+
     @router.get(f"{x}/ai-extension/config", include_in_schema=True)
     async def _ai_extension_get() -> JSONResponse:
         from packages.pb_webui import extended_api as ext
@@ -267,14 +272,17 @@ def register_ai_extension_router(
         x_pallas_token: str | None = Header(default=None, alias="X-Pallas-Token"),
     ) -> JSONResponse:
         check_pallas_write_token(plugin_config, x_pallas_token=x_pallas_token, token=token)
-        clean = _save_ai_extension_config(body.model_dump())
         from pallas.console.webui.ai_install_writeback import (
             sync_ai_server_from_extension_base_url,
             sync_tts_token_from_extension_token,
         )
+        from pallas.console.webui.media_token_sync import media_token_config_lock
 
-        synced = sync_ai_server_from_extension_base_url(str(clean.get("base_url") or ""))
-        synced_token = sync_tts_token_from_extension_token(str(clean.get("token") or ""))
+        with media_token_config_lock():
+            clean = _save_ai_extension_config(body.model_dump())
+            synced = sync_ai_server_from_extension_base_url(str(clean.get("base_url") or ""))
+            synced_token = sync_tts_token_from_extension_token(str(clean.get("token") or ""))
+        drop_read_cache(("ai_extension_readiness",))
         return JSONResponse({
             "ok": True,
             "data": clean,
@@ -580,6 +588,17 @@ def register_ai_extension_router(
             },
         )
 
+    @router.get(
+        f"{x}/ai-extension/readiness",
+        include_in_schema=True,
+        response_model=_ApiOkResponse[MediaReadinessData],
+    )
+    async def _ai_extension_readiness() -> dict[str, Any]:
+        from pallas.console.webui.media_readiness import media_readiness
+
+        data = await cached_read(key="ai_extension_readiness", loader=media_readiness, ttl_sec=5.0, stale_sec=0.0)
+        return {"ok": True, "data": data}
+
     @router.get(f"{x}/ai-extension/install/status", include_in_schema=True)
     async def _ai_extension_install_status() -> JSONResponse:
         from pallas.console.cli.ai_install import ai_install_status
@@ -594,7 +613,12 @@ def register_ai_extension_router(
         x_pallas_token: str | None = Header(default=None, alias="X-Pallas-Token"),
     ) -> JSONResponse:
         check_pallas_write_token(plugin_config, x_pallas_token=x_pallas_token, token=token)
-        from pallas.console.cli.ai_install import clone_ai_repo, run_ai_bootstrap_captured, update_ai_repo
+        from pallas.console.cli.ai_install import (
+            clone_ai_repo,
+            forbid_ai_clone,
+            run_ai_bootstrap_captured,
+            update_ai_repo,
+        )
         from pallas.console.cli.ai_ops import resolve_ai_repo_root
         from pallas.console.webui.ai_install_progress import (
             PCT_BOOTSTRAP,
@@ -605,17 +629,48 @@ def register_ai_extension_router(
             PCT_WRITEBACK,
             bootstrap_line_progress,
             create_ai_install_job,
+            get_active_ai_install_job,
             run_ai_install_job,
         )
 
-        job = create_ai_install_job(body.action)
+        # Managed source installation is never allowed in a remote/Docker deployment.
+        if body.prepare_media_token and body.action not in ("bootstrap", "clone_and_bootstrap"):
+            raise HTTPException(status_code=422, detail="仅初始化安装支持同时对齐媒体凭据；其它情况请使用显式修复")
+        async with install_mutation_lock:
+            if forbid_ai_clone():
+                raise HTTPException(status_code=409, detail="当前部署应连接已有媒体服务")
+            if get_active_ai_install_job() is not None:
+                raise HTTPException(status_code=409, detail="已有媒体服务安装任务正在执行")
+            job = create_ai_install_job(body.action)
 
         def _runner(j: Any) -> None:
+            sensitive_token = ""
+
+            def redact(text: str) -> str:
+                return text.replace(sensitive_token, "[凭据已隐藏]") if sensitive_token else text
+
+            def redact_result(value: Any) -> Any:
+                if isinstance(value, str):
+                    return redact(value)
+                if isinstance(value, dict):
+                    return {key: redact_result(item) for key, item in value.items()}
+                if isinstance(value, list):
+                    return [redact_result(item) for item in value]
+                return value
+
             try:
+                from pallas.console.webui.media_readiness import installation_prerequisites
+
+                j.push("running", "核对安装前置工具…", progress_percent=5, step="preflight")
+                checks = installation_prerequisites(body.action)
+                j.result = {"preflight": [item.model_dump() for item in checks]}
+                if any(item.status == "missing" for item in checks):
+                    j.push("failed", error="缺少安装工具；请根据预检清单补齐", result=j.result)
+                    return
                 ai_root = None
                 update_meta: dict[str, Any] = {}
                 if body.action == "update":
-                    j.push("running", "正在更新 AI Runtime（git pull）…", progress_percent=PCT_UPDATE)
+                    j.push("running", "正在更新 AI Runtime（git pull）…", progress_percent=PCT_UPDATE, step="update")
                     update_meta = update_ai_repo()
                     ai_root = Path(str(update_meta["ai_root"]))
                     changed = bool(update_meta.get("changed"))
@@ -625,11 +680,11 @@ def register_ai_extension_router(
                         warn = f"子模块更新失败: {update_meta.get('submodule_error') or 'unknown'}"
                         j.push("running", warn, progress_percent=PCT_UPDATE_DONE, line=warn)
                 if body.action in ("clone", "clone_and_bootstrap"):
-                    j.push("running", "正在克隆 Pallas-Bot-AI…", progress_percent=PCT_CLONE)
+                    j.push("running", "正在克隆 Pallas-Bot-AI…", progress_percent=PCT_CLONE, step="clone")
                     existing = resolve_ai_repo_root()
                     if existing is not None:
                         if body.action == "clone":
-                            j.result = {"ai_root": str(existing), "skipped_clone": True}
+                            j.result = {**j.result, "ai_root": str(existing), "skipped_clone": True}
                             j.push(
                                 "done",
                                 "已检测到 AI 仓，跳过克隆",
@@ -655,23 +710,44 @@ def register_ai_extension_router(
                     if ai_root is None:
                         j.push("failed", error="未找到 Pallas-Bot-AI，请先克隆")
                         return
+                    if body.prepare_media_token:
+                        from pallas.console.webui.media_token_sync import (
+                            MediaTokenSyncError,
+                            align_managed_media_token,
+                        )
+
+                        j.push("running", "核对媒体鉴权配置…", progress_percent=42, step="token")
+                        try:
+                            aligned = align_managed_media_token(ai_root=ai_root)
+                        except MediaTokenSyncError as exc:
+                            j.push("failed", error=str(exc), result=j.result)
+                            return
+                        j.result["token_alignment"] = aligned.model_dump()
+                    from pallas.core.platform.ai_callback.ai_bearer import resolve_ai_bearer_token
+
+                    sensitive_token = resolve_ai_bearer_token()
+                    if body.prepare_media_token and not sensitive_token:
+                        j.push("failed", error="无法核对已同步的媒体凭据；未启动服务", result=j.result)
+                        return
                     j.push(
                         "running",
                         "正在运行 ai_bootstrap.sh…",
                         progress_percent=PCT_BOOTSTRAP,
+                        step="bootstrap",
                     )
                     line_idx = 0
 
                     def _on_line(line: str) -> None:
                         nonlocal line_idx
                         line_idx += 1
-                        preview = (line or "").strip()
+                        clean_line = redact(line or "")
+                        preview = clean_line.strip()
                         msg = preview[:160] if preview else "bootstrap 进行中…"
                         j.push(
                             "running",
                             msg,
                             progress_percent=bootstrap_line_progress(line_idx),
-                            line=line,
+                            line=clean_line,
                         )
 
                     code, output = run_ai_bootstrap_captured(
@@ -683,9 +759,10 @@ def register_ai_extension_router(
                         on_output_line=_on_line,
                     )
                     j.result = {
+                        **j.result,
                         "ai_root": str(ai_root),
                         "exit_code": code,
-                        "output_tail": output[-8000:],
+                        "output_tail": redact(output)[-8000:],
                         **({"update": update_meta} if update_meta else {}),
                     }
                     if code != 0:
@@ -699,6 +776,7 @@ def register_ai_extension_router(
                         "running",
                         "写入默认连接配置…",
                         progress_percent=PCT_WRITEBACK,
+                        step="writeback",
                     )
                     from pallas.console.webui.ai_install_writeback import (
                         apply_ai_install_connection_writeback,
@@ -707,19 +785,38 @@ def register_ai_extension_router(
                     writeback = apply_ai_install_connection_writeback()
                     from pallas.console.cli.ai_supervisor import ai_runtime_status
 
+                    j.push("running", "核对运行状态…", progress_percent=96, step="verify")
+                    runtime = ai_runtime_status(ai_root=ai_root)
+                    runtime_ok = bool(runtime.get("running")) and bool((runtime.get("health") or {}).get("ok"))
                     j.result = {
                         **j.result,
                         **writeback,
-                        "runtime": ai_runtime_status(ai_root=ai_root),
+                        "runtime": redact_result(runtime),
+                        "runtime_verified": runtime_ok,
+                        # Capability readiness also needs weights, plugins, token and callback.
+                        "capability_verified": False,
                     }
-                    j.message = "更新完成" if body.action == "update" else "bootstrap 完成"
+                    if not body.no_start and not runtime_ok:
+                        j.push("failed", error="安装脚本已结束，但媒体服务未通过运行检查", result=j.result)
+                        return
+                    j.message = (
+                        "更新脚本已完成；请核对能力就绪清单"
+                        if body.action == "update"
+                        else "安装脚本已完成；请核对能力就绪清单"
+                    )
                 elif body.action == "clone":
-                    j.result = {"ai_root": str(ai_root)}
+                    j.result = {**j.result, "ai_root": str(ai_root)}
                     j.message = "克隆完成"
             except Exception as e:  # noqa: BLE001
-                j.push("failed", error=str(e))
+                j.push("failed", error=redact(str(e)))
 
-        asyncio.create_task(run_ai_install_job(job, _runner))
+        async def _run_and_refresh() -> None:
+            try:
+                await run_ai_install_job(job, _runner)
+            finally:
+                drop_read_cache(("ai_extension_readiness",))
+
+        asyncio.create_task(_run_and_refresh())
         return JSONResponse({"ok": True, "data": {"job_id": job.job_id, "action": job.action}})
 
     @router.get(f"{x}/ai-extension/install/jobs/active", include_in_schema=True)
@@ -751,6 +848,30 @@ def register_ai_extension_router(
                 "X-Accel-Buffering": "no",
             },
         )
+
+    @router.post(
+        f"{x}/ai-extension/runtime/token/align",
+        include_in_schema=True,
+        response_model=_ApiOkResponse[MediaTokenSyncResult],
+    )
+    async def _ai_extension_token_align(
+        token: str | None = Query(default=None),
+        x_pallas_token: str | None = Header(default=None, alias="X-Pallas-Token"),
+    ) -> dict[str, Any]:
+        check_pallas_write_token(plugin_config, x_pallas_token=x_pallas_token, token=token)
+        from pallas.console.webui.ai_install_progress import get_active_ai_install_job
+        from pallas.console.webui.media_token_sync import MediaTokenSyncError, align_managed_media_token
+
+        async with install_mutation_lock:
+            if get_active_ai_install_job() is not None:
+                raise HTTPException(status_code=409, detail="已有媒体服务安装任务正在执行")
+            try:
+                data = await asyncio.to_thread(align_managed_media_token)
+            except MediaTokenSyncError as exc:
+                raise HTTPException(status_code=exc.status_code, detail=str(exc)) from None
+            finally:
+                drop_read_cache(("ai_extension_readiness",))
+        return {"ok": True, "data": data}
 
     @router.get(f"{x}/ai-extension/runtime/status", include_in_schema=True)
     async def _ai_extension_runtime_status() -> JSONResponse:
