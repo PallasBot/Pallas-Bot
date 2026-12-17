@@ -8,10 +8,10 @@ from __future__ import annotations
 
 import asyncio
 import hmac
-import importlib
 import platform
 import shutil
 import socket
+import sys
 from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel
@@ -30,6 +30,7 @@ from pallas.console.cli.process_util import resolve_bash
 from pallas.console.webui.extension_install import pip_package_installed, webui_extension_install_enabled
 from pallas.console.webui.plugin_registry import loaded_extra_plugin_ids
 from pallas.core.platform.ai_callback.ai_bearer import resolve_ai_bearer_token
+from pallas.core.platform.plugin_runtime.plugin_identity import plugin_identity
 from pallas.product.llm.media_assets import ai_media_assets_base, fetch_media_assets_status, media_asset_request
 
 if TYPE_CHECKING:
@@ -54,6 +55,7 @@ class MediaCapabilityReadiness(BaseModel):
 
 class MediaReadinessData(BaseModel):
     mode: Literal["local", "connect"]
+    capability_preparation_supported: bool = True
     capabilities: list[MediaCapabilityReadiness]
     preflight: list[MediaReadinessCheck]
 
@@ -202,7 +204,10 @@ def plugin_snapshot() -> tuple[dict[str, MediaReadinessCheck], str | None]:
             )
             continue
         try:
-            module = importlib.import_module(f"pallas_plugin_{capability}.config")
+            prefix = plugin_identity(capability).pip_module_prefix
+            module = sys.modules.get(f"{prefix}.config") if prefix else None
+            if module is None:
+                raise RuntimeError("plugin config not loaded")
             cfg = getattr(module, f"get_{capability}_config")()
             enabled = getattr(cfg, f"{capability}_enable")
             checks[capability] = check(
@@ -212,11 +217,16 @@ def plugin_snapshot() -> tuple[dict[str, MediaReadinessCheck], str | None]:
                 "插件已加载并启用" if enabled else f"插件已加载；尚未启用{label}",
                 f"enable_{capability}",
             )
-            # Sing, play and request also share tts_auth_headers().
-            tts_module = importlib.import_module("pallas_plugin_tts.config")
-            plugin_token = str(tts_module.tts_auth_headers().get("Authorization", "")).removeprefix("Bearer ").strip()
-        except (ImportError, AttributeError, RuntimeError, ValueError):
+        except (KeyError, AttributeError, RuntimeError, ValueError):
             checks[capability] = check("extension", "Bot 插件", "unknown", "无法核验插件运行配置")
+    # Read the existing loaded configuration; never import a plugin as a side effect of a status request.
+    try:
+        tts_prefix = plugin_identity("tts").pip_module_prefix
+        tts_module = sys.modules.get(f"{tts_prefix}.config") if tts_prefix else None
+        if tts_module is not None:
+            plugin_token = str(tts_module.tts_auth_headers().get("Authorization", "")).removeprefix("Bearer ").strip()
+    except (KeyError, AttributeError, RuntimeError, ValueError):
+        pass
     return checks, plugin_token
 
 

@@ -12,6 +12,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from packages.pb_webui.console_openapi_models import _ApiOkResponse
+from pallas.console.webui.media_capability_prepare import MediaCapability  # noqa: TC001 - Pydantic resolves at runtime
 from pallas.console.webui.media_readiness import MediaReadinessData
 from pallas.console.webui.media_token_sync import MediaTokenSyncResult
 
@@ -217,6 +218,7 @@ class _AiInstallBody(BaseModel):
     with_media: bool = True
     use_gpu: bool = False
     prepare_media_token: bool = False
+    prepare_capabilities: list[MediaCapability] = Field(default_factory=list, max_length=4)
 
 
 class _AiRuntimeControlBody(BaseModel):
@@ -636,6 +638,10 @@ def register_ai_extension_router(
         # Managed source installation is never allowed in a remote/Docker deployment.
         if body.prepare_media_token and body.action not in ("bootstrap", "clone_and_bootstrap"):
             raise HTTPException(status_code=422, detail="仅初始化安装支持同时对齐媒体凭据；其它情况请使用显式修复")
+        if body.prepare_capabilities and (
+            body.action not in ("bootstrap", "clone_and_bootstrap") or body.no_start or not body.prepare_media_token
+        ):
+            raise HTTPException(status_code=422, detail="准备能力仅支持同时对齐凭据并启动受控本机服务")
         async with install_mutation_lock:
             if forbid_ai_clone():
                 raise HTTPException(status_code=409, detail="当前部署应连接已有媒体服务")
@@ -812,9 +818,20 @@ def register_ai_extension_router(
 
         async def _run_and_refresh() -> None:
             try:
-                await run_ai_install_job(job, _runner)
+                if body.prepare_capabilities:
+                    from pallas.console.webui.media_capability_prepare import prepare_media_capabilities
+
+                    async def _prepare(j: Any) -> None:
+                        try:
+                            await prepare_media_capabilities(j, body.prepare_capabilities)
+                        except Exception:
+                            j.push("failed", error="能力准备未完成；请核对能力清单后重试", result=j.result)
+
+                    await run_ai_install_job(job, _runner, after_runner=_prepare)
+                else:
+                    await run_ai_install_job(job, _runner)
             finally:
-                drop_read_cache(("ai_extension_readiness",))
+                drop_read_cache(("ai_extension_readiness", "plugins-official-extensions", "plugins"))
 
         asyncio.create_task(_run_and_refresh())
         return JSONResponse({"ok": True, "data": {"job_id": job.job_id, "action": job.action}})

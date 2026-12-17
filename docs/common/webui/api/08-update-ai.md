@@ -73,3 +73,15 @@ AI 仓库：[Pallas-Bot-AI](https://github.com/PallasBot/Pallas-Bot-AI)。
 仅 Bot 托管的本机默认运行时支持对齐；自管源码、远端和 Docker 应手动配置。首次安装请求需明确设置 `prepare_media_token: true`（仅 `bootstrap` / `clone_and_bootstrap` 接受），在启动 bootstrap 前执行；没有设置此选项时不自动生成凭据。已有运行时可使用 `POST /ai-extension/runtime/token/align`（沿用控制台写鉴权，无 body），返回 `changed`、`generated`、`restart_required` 三个布尔值，不返回密钥。安装 job 的 `result.token_alignment` 与此结构一致。
 
 三个存储位置为 AI `.env`（使用 `PALLAS_AI_API_TOKEN`，兼容已有别名）、Bot `ai_extension.json` 的 `token`、Bot WebUI 环境配置中的 `TTS_API_TOKEN`。所有值均空时才生成随机凭据；有唯一已有值时只填缺失，检测到别名、遗留配置或运行进程环境的不同既有值返回冲突并不写入。跨进程凭据锁与现有 WebUI 配置锁配合，文件采用私有临时文件原子替换；写入失败尽量恢复本次修改，不覆盖并发外部变更。如果异常中断留下相同的部分凭据，后续显式重试可继续补齐，不再生成新值。已有运行进程时，只有当前受保护媒体接口明确接受既有值才允许补齐；否则须先停止媒体服务。因此不会因生成新值而让运行中的服务立即出现鉴权不一致。对齐不自动启动、重启或安装插件；AI `.env` 发生变化时需在适当时机重启媒体服务（首次安装由后续 bootstrap 启动）。本次安装的输出日志与失败信息隐藏当前 Bearer。
+
+初始化安装可额外传入 `prepare_capabilities`（`sing`、`tts`、`request`、
+`play` 数组，默认空）。仅受控本机的 bootstrap / clone_and_bootstrap，
+且同意 `prepare_media_token=true`、启动服务时支持。运行状态核验成功后，
+按选择检查模型（唱歌：sing_pallas、sing_pretrain；牛牛说：tts；点歌/播放无额外模型），
+必要时准备共享官方插件，绝不自动重启、启用插件或下载权重。
+新增进度步骤 `capabilities`，结果 `capability_preparation` 包含
+selected、required_assets、missing_assets、unknown_assets、download_allowed、
+download_started（固定 false）、extension_state、restart_required、
+capability_verified（固定 false）、checks。
+扩展未准备成功时任务失败；即便任务结束仍需补齐模型、确认插件生效及就绪清单。
+任务仅保存在 Bot 当前进程，退出页面不取消；重启 Bot 不恢复此任务。

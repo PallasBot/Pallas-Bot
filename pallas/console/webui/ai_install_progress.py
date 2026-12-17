@@ -14,11 +14,11 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Callable
+    from collections.abc import AsyncIterator, Awaitable, Callable
 
 JobPhase = Literal["queued", "running", "done", "failed"]
 InstallAction = Literal["clone", "bootstrap", "clone_and_bootstrap", "update"]
-InstallStep = Literal["preflight", "clone", "update", "token", "bootstrap", "writeback", "verify"]
+InstallStep = Literal["preflight", "clone", "update", "token", "bootstrap", "writeback", "verify", "capabilities"]
 
 # clone_and_bootstrap / update 里程碑
 PCT_QUEUED = 0
@@ -136,11 +136,18 @@ def bootstrap_line_progress(line_index: int) -> int:
     return min(PCT_BOOTSTRAP_CAP, PCT_BOOTSTRAP + max(0, int(line_index)))
 
 
-async def run_ai_install_job(job: AiInstallJob, runner: Callable[[AiInstallJob], None]) -> None:
+async def run_ai_install_job(
+    job: AiInstallJob,
+    runner: Callable[[AiInstallJob], None],
+    *,
+    after_runner: Callable[[AiInstallJob], Awaitable[None]] | None = None,
+) -> None:
     try:
         if job.phase == "queued":
             job.push("running", "开始执行", progress_percent=max(job.progress_percent, PCT_START))
         await asyncio.to_thread(runner, job)
+        if after_runner is not None and job.phase not in ("done", "failed"):
+            await after_runner(job)
         if job.phase not in ("done", "failed"):
             job.push(
                 "done",

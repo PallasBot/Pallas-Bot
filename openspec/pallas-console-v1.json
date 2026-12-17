@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Pallas-Bot 控制台 API",
-    "version": "v4.4.6-184-gfdab9e9f-dirty",
+    "version": "v4.4.6-185-g1f73d50f-dirty",
     "description": "仅包含控制台 API 前缀下的接口。"
   },
   "paths": {
@@ -37369,6 +37369,11 @@
             ],
             "title": "Mode"
           },
+          "capability_preparation_supported": {
+            "type": "boolean",
+            "title": "Capability Preparation Supported",
+            "default": true
+          },
           "capabilities": {
             "items": {
               "$ref": "#/components/schemas/MediaCapabilityReadiness"
@@ -39979,6 +39984,20 @@
             "type": "boolean",
             "title": "Prepare Media Token",
             "default": false
+          },
+          "prepare_capabilities": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "sing",
+                "tts",
+                "request",
+                "play"
+              ]
+            },
+            "type": "array",
+            "maxItems": 4,
+            "title": "Prepare Capabilities"
           }
         },
         "additionalProperties": false,

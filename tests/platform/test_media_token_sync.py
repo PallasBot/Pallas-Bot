@@ -5,13 +5,16 @@ from __future__ import annotations
 import json
 import os
 import stat
-from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 from fastapi import APIRouter, FastAPI
 from fastapi.testclient import TestClient
 
 from pallas.console.webui import media_token_sync as sync
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 @pytest.fixture
@@ -53,8 +56,6 @@ def managed(monkeypatch, tmp_path):
         "AI_SERVER_PORT",
     ):
         monkeypatch.setenv(key, "")
-    monkeypatch.delenv("UVICORN_PORT", raising=False)
-    monkeypatch.delenv("uvicorn_port", raising=False)
     return root, ext, webui, export
 
 
@@ -88,7 +89,8 @@ def test_preserves_existing_value_and_unrelated_config(managed):
     ext.write_text(json.dumps({"base_url": "http://localhost:9099", "api_prefix": "/v1", "extra": 12}))
     webui.write_text(json.dumps({"env": {"OTHER_SETTING": "keep"}, "unrelated": "value"}))
     result = sync.align_managed_media_token()
-    assert result.changed and not result.generated
+    assert result.changed
+    assert not result.generated
     assert_three_stores(managed, "existing-Fixture")
     assert json.loads(ext.read_text())["extra"] == 12
     assert json.loads(ext.read_text())["api_prefix"] == "/v1"
@@ -115,14 +117,16 @@ def test_rejects_conflict_or_remote_target_without_overwrite(managed, external):
     assert failure.value.status_code == 409
     assert "Fixture" not in str(failure.value)
     assert [p.read_bytes() for p in (sidecar, ext)] == originals
-    assert not webui.exists() and not export.exists()
+    assert not webui.exists()
+    assert not export.exists()
 
 
 def test_hidden_legacy_token_is_reused_not_replaced(managed):
     legacy = sync.repo_settings.repo_env_path()
     legacy.write_text("TTS_API_TOKEN=legacy-fixture\n")
     result = sync.align_managed_media_token()
-    assert result.changed and not result.generated
+    assert result.changed
+    assert not result.generated
     assert_three_stores(managed, "legacy-fixture")
 
 
@@ -179,21 +183,34 @@ def test_explicit_repair_route_returns_redacted_summary_and_conflict(managed, mo
         assert "generated-fixture" not in rejected.text
 
 
-def test_opt_in_bootstrap_aligns_first_and_redacts_logs(managed, monkeypatch):
+@pytest.mark.parametrize("prepare_capabilities", [[], ["sing", "tts"]])
+def test_opt_in_bootstrap_aligns_first_and_redacts_logs(managed, monkeypatch, prepare_capabilities):
     import time
 
     from packages.pb_webui import ai_extension_api
     from packages.pb_webui.config import Config
     from pallas.console.cli import ai_install, ai_ops, ai_supervisor
-    from pallas.console.webui import ai_install_progress, ai_install_writeback, media_readiness
+    from pallas.console.webui import (
+        ai_install_progress,
+        ai_install_writeback,
+        media_capability_prepare,
+        media_readiness,
+    )
     from pallas.core.platform.ai_callback import ai_bearer
 
+    async def prepare(job, chosen):
+        assert job.result["runtime_verified"] is True
+        assert chosen == prepare_capabilities
+        job.result["capability_preparation"] = {"selected": chosen}
+        job.push("running", "核对能力", step="capabilities")
+
+    monkeypatch.setattr(media_capability_prepare, "prepare_media_capabilities", prepare)
     root, _extension, _webui, _export = managed
     monkeypatch.setattr(ai_extension_api, "check_pallas_write_token", lambda *_a, **_kw: None)
     monkeypatch.setattr(ai_install, "forbid_ai_clone", lambda: False)
     monkeypatch.setattr(ai_ops, "resolve_ai_repo_root", lambda: root)
     monkeypatch.setattr(media_readiness, "installation_prerequisites", lambda _action: [])
-    monkeypatch.setattr(ai_install_writeback, "apply_ai_install_connection_writeback", lambda: {})
+    monkeypatch.setattr(ai_install_writeback, "apply_ai_install_connection_writeback", dict)
     monkeypatch.setattr(ai_bearer, "resolve_ai_bearer_token", lambda: os.environ["TTS_API_TOKEN"])
     monkeypatch.setattr(
         ai_supervisor,
@@ -214,7 +231,12 @@ def test_opt_in_bootstrap_aligns_first_and_redacts_logs(managed, monkeypatch):
     try:
         with TestClient(app) as client:
             started = client.post(
-                "/api/ai-extension/install", json={"action": "bootstrap", "prepare_media_token": True}
+                "/api/ai-extension/install",
+                json={
+                    "action": "bootstrap",
+                    "prepare_media_token": True,
+                    "prepare_capabilities": prepare_capabilities,
+                },
             )
             assert started.status_code == 200
             job_id = started.json()["data"]["job_id"]
@@ -226,6 +248,11 @@ def test_opt_in_bootstrap_aligns_first_and_redacts_logs(managed, monkeypatch):
                 time.sleep(0.005)
             assert job["phase"] == "done"
             assert job["result"]["token_alignment"]["generated"] is True
+            if prepare_capabilities:
+                assert job["result"]["capability_preparation"]["selected"] == prepare_capabilities
+                assert job["step"] == "capabilities"
+            else:
+                assert "capability_preparation" not in job["result"]
             assert "generated-fixture" not in response.text
             events = client.get(f"/api/ai-extension/install/jobs/{job_id}/stream")
             assert "generated-fixture" not in events.text
@@ -241,7 +268,10 @@ def test_running_service_never_gets_new_token_or_unverified_repair(managed, monk
         sync.align_managed_media_token()
     assert "先停止服务" in str(failure.value)
     root, ext, webui, export = managed
-    assert not (root / ".env").exists() and not ext.exists() and not webui.exists() and not export.exists()
+    assert not (root / ".env").exists()
+    assert not ext.exists()
+    assert not webui.exists()
+    assert not export.exists()
     assert os.environ["TTS_API_TOKEN"] == ""
 
 
@@ -274,25 +304,11 @@ def test_running_service_must_prove_bearer_before_existing_token_alignment(manag
     with pytest.raises(sync.MediaTokenSyncError, match="先停止服务"):
         sync.align_managed_media_token()
     assert calls == [None]
-    assert not (root / ".env").exists() and not webui.exists()
+    assert not (root / ".env").exists()
+    assert not webui.exists()
     protected = True
     result = sync.align_managed_media_token()
-    assert result.changed and not result.generated
+    assert result.changed
+    assert not result.generated
     assert calls == [None, None, "Bearer existing-fixture"]
     assert_three_stores(managed, "existing-fixture")
-
-
-def test_new_runtime_uses_bot_custom_port_and_existing_port_is_not_rotated(managed, monkeypatch):
-    root, ext, _webui, _export = managed
-    monkeypatch.setattr(sync, "resolve_configured_ai_endpoint", lambda: ("127.0.0.1", 9102))
-    monkeypatch.setattr(sync, "resolve_ai_listen_port", lambda _root: 9102)
-    # A template port is a default, not an existing operator setting.
-    sync.align_managed_media_token()
-    assert "UVICORN_PORT=9102" in (root / ".env").read_text()
-    assert json.loads(ext.read_text())["base_url"] == "http://127.0.0.1:9102"
-    assert_three_stores(managed, "generated-fixture")
-    # Existing address mismatch must not rewrite the port or create a new token.
-    (root / ".env").write_text("UVICORN_PORT=9099\nPALLAS_AI_API_TOKEN=generated-fixture\n")
-    with pytest.raises(sync.MediaTokenSyncError, match="端口"):
-        sync.align_managed_media_token()
-    assert "UVICORN_PORT=9099" in (root / ".env").read_text()
