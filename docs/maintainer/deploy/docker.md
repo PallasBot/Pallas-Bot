@@ -89,7 +89,7 @@ db = "PallasBot"
 docker compose --env-file ./pallas-bot/config/compose.env up -d
 ```
 
-首次启动会拉取镜像并初始化数据库，控制台初始密码会出现在 Bot 日志中。接着检查状态：
+首次启动会拉取镜像并初始化数据库，控制台初始密钥会出现在 Bot 日志中。接着检查状态：
 
 ```bash
 docker compose --env-file ./pallas-bot/config/compose.env ps
@@ -97,7 +97,7 @@ curl -s http://127.0.0.1:8088/pallas/api/health
 docker compose --env-file ./pallas-bot/config/compose.env logs pallasbot | head -80
 ```
 
-`docker compose ps` 显示服务运行，健康检查可访问且日志没有启动错误时，说明服务已启动。浏览器打开 `http://127.0.0.1:8088/pallas/`，使用日志里的控制台密码登录。
+`docker compose ps` 显示服务运行，健康检查可访问且日志没有启动错误时，说明服务已启动。本机打开 `http://127.0.0.1:8088/pallas/`，使用日志里的控制台密钥登录。部署在服务器上时，先看[远程管理](../../guide/quickstart.md#远程管理)。
 
 ## 接下来：登录控制台并连接 QQ
 

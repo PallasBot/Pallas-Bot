@@ -1,10 +1,22 @@
 # 智能对话 `llm_chat`
 
-群里 `@牛牛` 可多轮聊天；醉酒时也可搭话，并可清空本轮记忆。需要「明确叫牛来聊」时用本插件；平时群内自然接话仍主要靠 [复读](../repeater/README.md)。
+在群里明确 `@牛牛`，就能和它多轮聊天。接上聊天模型以后，它会记得这轮刚聊过的话；喝了酒也会接你的话。平时群友聊天时牛牛自己接话，还是由 [复读](../repeater/README.md) 负责。
 
 **类型**：本体 core（默认加载）
 
-普通聊天由 Bot 内核直连 Provider，**不必**安装 Pallas-Bot-AI。唱歌 / TTS 等媒体能力才需要 AI Runtime，见 [LLM 对话、媒体与 AI Runtime](../../guide/ai-runtime-choice.md)。
+普通聊天由 Bot 直接连模型提供方，**不用**另装 Pallas-Bot-AI。唱歌、TTS 这些媒体能力才需要 AI Runtime，见 [LLM 对话、媒体与 AI Runtime](../../guide/ai-runtime-choice.md)。
+
+## 看看牛牛怎么聊
+
+没接模型时，牛牛也会自己学群友说话、跟着复读。下面是接好模型后的聊天示意，回复会随你选的模型和群聊内容变化。
+
+<ChatPanel title="群聊示意">
+
+<ChatMessage nickname="群友">@牛牛 今天群里怎么这么安静？</ChatMessage>
+
+<ChatMessage nickname="牛牛">可能都在偷偷潜水，等谁先开口吧。</ChatMessage>
+
+</ChatPanel>
 
 ## 安装
 

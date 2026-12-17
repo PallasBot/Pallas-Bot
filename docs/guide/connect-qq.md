@@ -1,12 +1,8 @@
 # 连接 QQ
 
-> **目标**：让 Bot 上线 QQ，群内能收到并回复消息
->
-> **准备**：Bot 已运行，能按[安全访问指引](quickstart.md#安全访问与登录)登录控制台；一个自备的 OneBot V11 协议端
->
-> **完成之后**：协议端账号在线，群里发 **牛牛帮助** 能出图
+能[登录控制台](quickstart.md#安全访问与登录)了？接下来给牛牛连上 QQ。你需要准备一个 OneBot V11 协议端，由它登录 QQ，帮牛牛收发消息。
 
-Pallas-Bot 通过 OneBot V11 反向 WebSocket 接收 QQ 消息。协议端由你自行准备与运维，Pallas 只负责接收连接、显示在线状态并使用该连接收发消息。端口以 `config/pallas.toml` 的 `[bootstrap] port` 为准。
+在协议端里设置**反向 WebSocket**，让它主动连接 Pallas-Bot。下面用默认端口 `8088` 举例。如果你改过 `config/pallas.toml` 里 `[bootstrap]` 的 `port`，记得一起换掉。
 
 ## 选择反向连接地址
 

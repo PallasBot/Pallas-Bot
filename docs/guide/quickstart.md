@@ -1,6 +1,6 @@
 # 快速开始
 
-第一次启动 Pallas-Bot、登录控制台，再在 QQ 测试群验证消息。先准备一台能长期运行的主机和一个 Bot 专用 QQ 账号。
+想自己养一只牛牛？先准备一台能长期运行的电脑或服务器，再给牛牛准备一个 QQ 账号。
 
 ## 1. 选择部署方式
 
@@ -8,7 +8,7 @@
 - **不用 Docker：[Release 部署包](https://PallasBot.github.io/Pallas-Bot-Docs/maintainer/install/bot)**。下载命令行用的 `.tar.gz`，不是图形安装器；需 Python 3.12、`uv` 和 PostgreSQL。
 - **要改代码：[源码安装](install-source.md)**。另需 Git；非 Docker 路径先看[环境准备](prepare-environment.md)。
 
-按所选指南配置 `superusers` 和数据库并启动。完成标志：进程持续运行，日志中没有反复出现数据库连接失败。
+按上面的教程填好 `superusers` 和数据库配置，启动牛牛。确认程序一直在运行，日志里没有反复报数据库连接失败，就可以登录控制台了。
 
 <details>
 <summary>下载慢或失败怎么办？</summary>
@@ -40,7 +40,9 @@ ssh -N -L 127.0.0.1:18088:127.0.0.1:8088 user@server
 
 保持隧道打开，在管理电脑访问 `http://127.0.0.1:18088/pallas/`。确需公网入口时，为控制台使用 HTTPS、登录鉴权及来源限制；另按[连接 QQ](connect-qq.md#协议端在另一台主机)保护协议端入口，不直接公开后端端口。
 
-使用启动日志中的**控制台初始密钥**登录。Docker 可用 `docker compose logs pallasbot` 查看日志；源码部署见 [Web 控制台](web-console.md)。完成标志：能打开已登录的控制台首页。
+## 2. 登录控制台
+
+第一次登录，用启动日志里的**控制台初始密钥**。用 Docker 部署的朋友可以运行 `docker compose logs pallasbot` 查看日志。看到[控制台首页](web-console.md)时，牛牛还没连上 QQ 也正常。
 
 <details>
 <summary>进阶：让 Bot 在关闭终端后仍保持运行</summary>
@@ -85,14 +87,14 @@ systemd 日志用于查看守护进程状态；Bot 业务日志仍按自身配�
 
 <DocSteps>
 
-1. 按[连接 QQ](connect-qq.md)配置 OneBot V11 反向 WebSocket。完成标志：控制台「实例与连接」显示外置账号在线。
-2. 把 Bot 拉进测试群，发送命令：
+1. 按[连接 QQ](connect-qq.md)配置协议端。打开控制台的「实例与连接」，看看牛牛的 QQ 账号有没有上线。
+2. 把牛牛拉进测试群，发一句：
 
    ```text
    牛牛帮助
    ```
 
-   完成标志：收到帮助图。这验证群消息收发，不等于所有数据库功能通过验证。
+   收到帮助图，就说明牛牛已经能在群里收发消息了。
 
 </DocSteps>
 

@@ -2,73 +2,77 @@
   <img alt="Pallas-Bot" src="docs/plugins/assets/brand-avatar.png" width="220" height="220" />
   <h1>Pallas-Bot</h1>
 
-  <pre><code>「我是来自米诺斯的祭司帕拉斯，会在罗德岛休息一段时间......虽然这么说，我渴望以美酒和戏剧被招待，更渴望走向战场。」</code></pre>
+  <p><em>「我是来自米诺斯的祭司帕拉斯，会在罗德岛休息一段时间......<br>虽然这么说，我渴望以美酒和戏剧被招待，更渴望走向战场。」</em></p>
 
   <p>
-    <a href="https://PallasBot.github.io/Pallas-Bot-Docs/guide/quickstart">安装文档</a> ·
-    <a href="https://github.com/PallasBot/Pallas-Bot/issues/new/choose">报告 Bug</a> ·
-    <a href="https://github.com/PallasBot/Pallas-Bot/issues/new/choose">提出新特性</a>
+    <b>每个群都能养出一只不一样的牛牛。</b><br>
+    一只靠群友带大的 QQ 机器人，好的坏的都学。
   </p>
-</div>
 
-<div align="center">
-
+[![最新版本](https://img.shields.io/github/v/release/PallasBot/Pallas-Bot)](https://github.com/PallasBot/Pallas-Bot/releases/latest)
 [![license](https://img.shields.io/badge/license-AGPL3.0-FE7D37)](./LICENSE)
 [![python](https://img.shields.io/badge/Python-3.12-blue)](https://www.python.org)
 [![nonebot2](https://img.shields.io/badge/nonebot2-%3E%3D2.4.4-EA5252)](https://nonebot.dev/)
+[![community-bots](https://img.shields.io/endpoint?url=https%3A%2F%2Fstats.pallasbot.top%2Fv1%2Fbadges%2Fbots-online)](https://stats.pallasbot.top/)
 [![stars](https://img.shields.io/github/stars/PallasBot/Pallas-Bot?style=social)](https://github.com/PallasBot/Pallas-Bot/stargazers)
 
-![learning-repeater](https://img.shields.io/badge/Core-%E5%AD%A6%E4%B9%A0%E5%9E%8B%E5%A4%8D%E8%AF%BB-8A2BE2)
-[![community-bots](https://img.shields.io/endpoint?url=https%3A%2F%2Fstats.pallasbot.top%2Fv1%2Fbadges%2Fbots-online)](https://stats.pallasbot.top/)
-[![tencent-qq](https://img.shields.io/badge/%E7%BE%A4-开发者群-red?style=flat&logo=tencent-qq)](https://qm.qq.com/q/yIiAajYwms)
-[![tencent-qq](https://img.shields.io/badge/%E7%BE%A4-拉牛牛-c73e7e?style=flat&logo=tencent-qq)](#qq-群)
+[文档站](https://PallasBot.github.io/Pallas-Bot-Docs/) · [快速开始](https://PallasBot.github.io/Pallas-Bot-Docs/guide/quickstart) · [领养牛牛](#qq-群) · [社区中心](https://stats.pallasbot.top/) · [反馈问题](https://github.com/PallasBot/Pallas-Bot/issues/new/choose)
 
 </div>
 
-<p align="center"><b>牛牛是会学习群聊习惯的复读机</b>：群友说什么牛牛就说什么，也能结合聊天上下文、记忆和工具与群友对话。</p>
-
-> 喜欢牛牛，就给牛牛点个 **⭐** 吧！
-
-## ✨ 特性
-
-🔁 **学习型复读**：学习群友说过的话，自动接话、跟复读和贴表情。
-
-💬 **群聊对话**：结合上下文、记忆和群聊风格与群友对话，也能查询资料、调用工具。
-
-🔎 **明日方舟检索与 MCP**：查询明日方舟 PRTS 资料，也可提供给外部 Agent。
-
-🧩 **控制台与插件**：通过 WebUI 管理牛牛，按需安装社区插件与 NoneBot 插件。
-
-🌐 **按需部署**：支持接入社区共享语料池与多账号协同。
-
 <details>
-<summary>笨笨牛牛</summary>
+<summary>偷看牛牛的聊天记录</summary>
 
 <p align="center">
-  <img alt="牛牛在群聊中发送消息" src="docs/plugins/assets/readme-fun-chat.jpeg" width="520" />
+  <img alt="群友问牛牛知不知道帕拉斯，牛牛回答「知道呀，就是我嘛」" src="docs/plugins/assets/readme-chat-pallas.jpg" width="300" />
+  <img alt="群友问牛牛开不开心，牛牛回答「开心呀，被你们这样围着说话就挺开心的」" src="docs/plugins/assets/readme-chat-happy.jpg" width="300" />
 </p>
 
 </details>
 
-## 🎮 牛牛还能做什么
+## 🐮 牛牛会什么？
 
-> 以下能力需要另行安装插件或配置服务。
+- **学习型复读**：牛牛会学习群友之间的对话，用学来的话参与群聊。即使没有接入大模型，牛牛也能自己接话。
+- **聊天**：接入大模型后，牛牛可以和群友聊天，也能记住以前聊过的事。
+- **喝酒**：可以请牛牛喝酒，喝醉了的牛牛会变得不太一样。
+- **查资料**：可以查询明日方舟的干员、剧情和游戏资料。
 
-🎵 **让牛牛唱歌**：点一首歌，让牛牛唱给群友听；也支持文字转语音。了解 [AI 媒体服务](https://github.com/PallasBot/Pallas-Bot-AI)。
+## 🧩 牛牛还能做什么？
 
-🏝️ **森空岛**：通过[森空岛插件](https://github.com/PallasBot/pallas-plugin-skland)查询明日方舟游戏数据。
+安装插件或配置相应服务后，还可以：
 
-🤖 **MAA 远控**：在群聊中远程操作 MAA。了解 [MAA 插件](https://PallasBot.github.io/Pallas-Bot-Docs/plugins/maa)。
+- **[唱歌](https://github.com/PallasBot/Pallas-Bot-AI)**：让牛牛用喜欢的音色唱歌。
+- **[森空岛](https://github.com/PallasBot/pallas-plugin-skland)**：让牛牛帮你查询明日方舟游戏数据。
+- **[MAA 远控](https://PallasBot.github.io/Pallas-Bot-Docs/plugins/maa)**：可以让牛牛帮你控制 MAA。
+- **更多插件**：在插件商店挑选需要的插件。
 
-🎲 **更多玩法**：在控制台的插件商店安装其他插件，也可以接入 NoneBot 插件。
+## 🛠️ 怎么养牛牛？
+
+- **网页控制台**：在浏览器里管理牛牛的账号、插件和命令权限。
+- **共享语料**：可以指定哪些群共享语料，也可以接入社区共享语料池。
+- **多账号协同**：可以同时养好几只牛牛，让它们在同一个群里一起接话。
+- **插件扩展**：除了社区插件，牛牛也支持安装 NoneBot 插件。
+
+<details>
+<summary>看看控制台首页</summary>
+
+![Pallas-Bot 网页控制台首页仪表盘](https://raw.githubusercontent.com/PallasBot/Pallas-Bot-WebUI/main/docs/assets/console-dashboard.png)
+
+</details>
 
 ## 🚀 快速开始
 
-- **推荐：[Docker 部署](https://PallasBot.github.io/Pallas-Bot-Docs/maintainer/deploy/docker)**，Compose 一起启动 Bot 和 PostgreSQL。
-- **不用 Docker：[Release 部署包](https://PallasBot.github.io/Pallas-Bot-Docs/maintainer/install/bot)**，适合不改代码的部署。
-- **要改代码：[源码安装](docs/guide/install-source.md)**，先准备 Git、Python 3.12、`uv` 和 PostgreSQL。
+想自己养牛牛，可以参考下面的部署教程。<br>
+不想折腾部署，也可以加入 [QQ 群](#qq-群) 领养一只牛牛。
 
-启动后按[快速开始](docs/guide/quickstart.md)安全登录控制台、连接协议端，并在测试群发送 `牛牛帮助`。不要将 `8088` 直接开放到公网。
+- **第一次养牛牛**：推荐用 [Docker 部署](https://PallasBot.github.io/Pallas-Bot-Docs/maintainer/deploy/docker)，数据库也会一起启动。
+- **不用 Docker**：下载 [Release 部署包](https://PallasBot.github.io/Pallas-Bot-Docs/maintainer/install/bot)，准备好 Python 3.12、`uv` 和 PostgreSQL。
+- **想改代码**：再装上 Git，按[源码安装](docs/guide/install-source.md)操作。
+
+启动后，按[快速开始](docs/guide/quickstart.md)登录控制台，用 OneBot V11 协议端[连接 QQ](docs/guide/connect-qq.md)。在测试群里发一句 `牛牛帮助`，看看牛牛有没有回你一张帮助图。
+
+> [!WARNING]
+> 不要为了登录控制台把 `8088` 端口直接开放到公网。
 
 ## 📚 明日方舟检索与 MCP
 
@@ -88,24 +92,11 @@ https://mcp.pallasbot.top/mcp
 
 资料按需准备，不随安装包分发。部署步骤、数据来源与使用条件见 [方舟查询与 HTTP MCP](docs/developer/architecture/arknights-mcp.md)。
 
-## 📖 文档与项目
+## 📖 文档与相关项目
 
-> 安装与使用看文档站；想知道牛牛最近在推进什么，可以看公开进展。
-
-<table>
-<tr>
-<td><strong>文档站</strong></td>
-<td><a href="https://PallasBot.github.io/Pallas-Bot-Docs/"><img src="https://img.shields.io/badge/docs-GitHub%20Pages-FE7D37" alt="docs on GitHub Pages"></a></td>
-</tr>
-<tr>
-<td><strong>快速开始</strong></td>
-<td><a href="https://PallasBot.github.io/Pallas-Bot-Docs/guide/quickstart"><img src="https://img.shields.io/badge/guide-quickstart-8A2BE2" alt="quickstart"></a></td>
-</tr>
-<tr>
-<td><strong>公开进展 / 里程碑</strong></td>
-<td><a href="https://pallasbot.notion.site/388943646d10813d9ff4dcb70d7c28e8?source=copy_link"><img src="https://img.shields.io/badge/Notion-%E7%94%A8%E6%88%B7%E5%85%AC%E5%BC%80%E8%BF%9B%E5%B1%95-000000?logo=notion" alt="用户公开进展"></a></td>
-</tr>
-</table>
+<a href="https://PallasBot.github.io/Pallas-Bot-Docs/"><img src="https://img.shields.io/badge/文档站-GitHub%20Pages-FE7D37" alt="docs on GitHub Pages"></a>
+<a href="https://PallasBot.github.io/Pallas-Bot-Docs/guide/quickstart"><img src="https://img.shields.io/badge/指南-快速开始-8A2BE2" alt="quickstart"></a>
+<a href="https://pallasbot.notion.site/388943646d10813d9ff4dcb70d7c28e8?source=copy_link"><img src="https://img.shields.io/badge/Notion-%E7%94%A8%E6%88%B7%E5%85%AC%E5%BC%80%E8%BF%9B%E5%B1%95-000000?logo=notion" alt="用户公开进展"></a>
 
 ### 相关仓库
 
@@ -120,69 +111,40 @@ https://mcp.pallasbot.top/mcp
 
 ## 💻 开发与贡献
 
-> [!Important]
-> 想为牛牛做贡献，请先阅读 [贡献指南](CONTRIBUTING.md) 与 [AGENTS.md](AGENTS.md)。也欢迎加入开发者群交流，或加入 Notion 协作区一起跟进任务。
+欢迎给牛牛添点新本事，也欢迎参与文档编写、问题反馈和插件开发。
 
-<table>
-<tr>
-<td><strong>贡献指南</strong></td>
-<td><a href="CONTRIBUTING.md"><img src="https://img.shields.io/badge/CONTRIBUTING-readme-00A3FF" alt="CONTRIBUTING"></a></td>
-</tr>
-<tr>
-<td><strong>Agent 约定</strong></td>
-<td><a href="AGENTS.md"><img src="https://img.shields.io/badge/AGENTS-md-4EA94B" alt="AGENTS.md"></a></td>
-</tr>
-<tr>
-<td><strong>开发者群</strong></td>
-<td><a href="https://qm.qq.com/q/yIiAajYwms"><img src="https://img.shields.io/badge/群-牛牛听话!-red?logo=tencent-qq" alt="开发者群"></a></td>
-</tr>
-<tr>
-<td><strong>协作区邀请</strong></td>
-<td><a href="https://app.notion.com/invite/620c7eed0a3087b751896407b8dc8cbf915f3a22"><img src="https://img.shields.io/badge/Notion-%E5%8A%A0%E5%85%A5%E5%8D%8F%E4%BD%9C%E5%8C%BA-000000?logo=notion" alt="加入 Notion 协作区"></a></td>
-</tr>
-</table>
+<a href="CONTRIBUTING.md"><img src="https://img.shields.io/badge/CONTRIBUTING-贡献指南-00A3FF" alt="CONTRIBUTING"></a>
+<a href="AGENTS.md"><img src="https://img.shields.io/badge/AGENTS-开发约定-4EA94B" alt="AGENTS.md"></a>
+<a href="https://qm.qq.com/q/yIiAajYwms"><img src="https://img.shields.io/badge/群-牛牛听话!-red?logo=tencent-qq" alt="开发者群"></a>
+<a href="https://app.notion.com/invite/620c7eed0a3087b751896407b8dc8cbf915f3a22"><img src="https://img.shields.io/badge/Notion-%E5%8A%A0%E5%85%A5%E5%8D%8F%E4%BD%9C%E5%8C%BA-000000?logo=notion" alt="加入 Notion 协作区"></a>
 
 ## 🤝 社区与支持
 
-### 🌐 社区中心
+### 🌐 牛牛社区
 
-[Pallas-Bot 社区中心](https://stats.pallasbot.top/) 是面向大家的公开主站：可看在线部署与牛牛数量，逛金句投稿墙；也可直接在主站 [投稿](https://stats.pallasbot.top/submit)。
+想看看大家都养出了什么样的牛牛？去社区中心逛逛，看看其他牛牛说过的金句，也欢迎投稿自家牛牛的聊天记录。
 
-> 自部署用户还可在本机接入**社区共享语料**，或投稿牛牛消息正文，说明见文档 [语料联邦](https://PallasBot.github.io/Pallas-Bot-Docs/common/corpus) 与 [在线统计与社区主站](https://pallasbot.github.io/Pallas-Bot-Docs/common/community_stats)。
+<a href="https://stats.pallasbot.top/"><img src="https://img.shields.io/badge/社区中心-stats.pallasbot.top-FE7D37" alt="社区中心"></a>
+<a href="https://stats.pallasbot.top/submit"><img src="https://img.shields.io/badge/投稿-牛牛金句-8A2BE2" alt="金句投稿"></a>
 
-<table>
-<tr>
-<td><strong>社区中心主站</strong></td>
-<td><a href="https://stats.pallasbot.top/"><img src="https://img.shields.io/badge/社区中心-stats.pallasbot.top-FE7D37" alt="社区中心"></a></td>
-</tr>
-<tr>
-<td><strong>金句投稿</strong></td>
-<td><a href="https://stats.pallasbot.top/submit"><img src="https://img.shields.io/badge/投稿-stats.pallasbot.top%2Fsubmit-8A2BE2" alt="金句投稿"></a></td>
-</tr>
-<tr>
-<td><strong>在线部署 / 牛牛</strong></td>
-<td>
 <img src="https://img.shields.io/endpoint?url=https%3A%2F%2Fstats.pallasbot.top%2Fv1%2Fbadges%2Fdeployments-online" alt="deployments online">
 <img src="https://img.shields.io/endpoint?url=https%3A%2F%2Fstats.pallasbot.top%2Fv1%2Fbadges%2Fbots-online" alt="bots online">
-</td>
-</tr>
-</table>
+
+自己部署的牛牛也可以接入[社区共享语料](https://PallasBot.github.io/Pallas-Bot-Docs/common/corpus)。[在线统计与投稿说明](https://pallasbot.github.io/Pallas-Bot-Docs/common/community_stats)
 
 <a id="qq-群"></a>
 
 ### 💬 QQ 群
 
-> 部署牛牛遇到问题也可以进开发者群询问哦!
-
 <table>
 <tr>
-<td><strong>开发者</strong></td>
+<td><strong>开发与部署交流</strong></td>
 <td>
 <a href="https://qm.qq.com/q/yIiAajYwms"><img src="https://img.shields.io/badge/群-牛牛听话!-red?logo=tencent-qq" alt="开发者群"></a>
 </td>
 </tr>
 <tr>
-<td><strong>拉牛牛</strong></td>
+<td><strong>领养牛牛</strong></td>
 <td>
 <a href="https://qm.qq.com/q/5GjZ2xHeb6"><img src="https://img.shields.io/badge/群-西海福牛养殖基地-c73e7e?logo=tencent-qq" alt="西海福牛养殖基地"></a>
 <a href="http://qm.qq.com/cgi-bin/qm/qr?_wv=1027&k=snSe5PkcmHZrD0OA5Wzl2RAnM-qoAMUc&authKey=T%2FQlcyy31oE7YyMDMd7Yys7utl5a9jP84VYgnknra8Knsq3BhEy5TrwiWK7rG8j6&noverify=0&group_code=1043301356"><img src="https://img.shields.io/badge/群-牛牛工坊-c73e7e?logo=tencent-qq" alt="牛牛工坊"></a>
@@ -199,7 +161,10 @@ https://mcp.pallasbot.top/mcp
 
 ### 💝 打赏
 
-请作者喝杯咖啡吧（请备注牛牛项目，感谢你的支持 ✿✿ヽ(°▽°)ノ✿）：
+> 唔……是要请我喝酒吗？<br>
+> 那我就不客气啦！
+
+（请备注牛牛项目，感谢你的支持 ✿✿ヽ(°▽°)ノ✿）
 
 <a href="https://afdian.com/a/misteo">
   <img width="200" src="https://pic1.afdiancdn.com/static/img/welcome/button-sponsorme.png" alt="爱发电">

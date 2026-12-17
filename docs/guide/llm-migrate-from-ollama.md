@@ -1,7 +1,6 @@
 # 从旧版 ollama 迁到 llm_chat
 
-3.x 用过 `plugins/ollama` 或 pip 包 `pallas-plugin-llm-chat`？  
-升级后改用 Bot 内置的 **`llm_chat`** 与 `pallas/product/llm`。普通聊天不再经 Pallas-Bot-AI。
+3.x 时用过 `plugins/ollama` 或 pip 包 `pallas-plugin-llm-chat`？升级后，普通 `@牛牛` 聊天改由本体内置的 **`llm_chat`** 负责，不再经过 Pallas-Bot-AI。下面帮你把旧配置迁过来。
 
 ## 变了什么
 

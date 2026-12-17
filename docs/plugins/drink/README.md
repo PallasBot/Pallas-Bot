@@ -1,8 +1,24 @@
 # 牛牛喝酒 `drink`
 
-让牛牛喝酒、醒酒，并影响后续表现（聊天、做梦、轮盘、夺舍等）。需要切换醉酒状态时用本插件。
+群里喊一声「牛牛喝酒」，牛牛会一杯接一杯地喝，说话也会慢慢带上酒意。喝多了可能睡着，做梦、轮盘这些玩法也会跟着变。叫它「醒一醒」，就能马上恢复清醒。
 
 **类型**：本体 core（默认加载）
+
+## 看看牛牛怎么喝
+
+示意对话，具体反应会随醉酒程度和当前状态变化：
+
+<ChatPanel title="群聊示意">
+
+<ChatMessage nickname="群友">牛牛喝酒</ChatMessage>
+
+<ChatMessage nickname="牛牛">唔……就喝一点点。</ChatMessage>
+
+<ChatMessage nickname="群友">牛牛醒一醒</ChatMessage>
+
+<ChatMessage nickname="牛牛">醒了醒了。</ChatMessage>
+
+</ChatPanel>
 
 ## 安装
 
