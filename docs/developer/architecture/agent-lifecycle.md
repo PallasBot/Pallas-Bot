@@ -169,11 +169,15 @@ Agent 主动跟进出口 `emit_group_proactive` 按群独立计数，`LLM_AGENT_
 
 ## 媒体任务观测
 
-唱歌、牛牛说（TTS）、点歌、播放与画画异步任务由 Bot 侧账本统一记录，供控制台「AI 观测 → 任务 → 媒体任务」查询。任务在 `TaskManager.add_task` 成功后登记，回调领取后记录收到结果，投递结果、取消和超时更新终态；回调失败记为 `failed`（`task_failed`），媒体文件投递失败记为 `failed`（`delivery_failed`）。工作辅进程提交的任务通过内部 AI 任务登记接口落到 Bot 主进程后入账，不在辅进程重复写入。
+唱歌、牛牛说（TTS）、点歌、播放与画画异步任务由 Bot 侧账本统一记录，供控制台「AI 观测 → 任务 → 媒体任务」查询。任务在 `TaskManager.add_task` 成功后登记，回调领取后记录收到结果，投递结果、取消和超时更新终态；回调失败记为 `failed`（`task_failed`），媒体文件明确投递失败记为 `failed`（`delivery_failed`）；已领取但无明确发送结果记为 `interrupted`（`delivery_unknown`），无第二次自动发送。工作辅进程提交的任务通过内部 AI 任务登记接口落到 Bot 主进程后入账，不在辅进程重复写入。
 
 账本位于 `data/pb_webui/pallas_llm/media_tasks.json`，读写使用跨进程文件锁与原子替换；终态记录默认保留 7 天、最多 500 条，活动任务超 1 小时无更新按超时处理，可用 `PALLAS_MEDIA_TASK_RETENTION_SEC`、`PALLAS_MEDIA_TASK_MAX_RECORDS`、`PALLAS_MEDIA_TASK_TIMEOUT_SEC` 覆盖。记录只保存白名单参数（歌曲 ID、音色、片段、音调、字数、结果大小等）与阶段事件，不保存 TTS 正文、Prompt 原文、鉴权信息或音频二进制。
 
 媒体服务内部阶段由 `Pallas-Bot-AI` 的 `app/media/execution.py` 统一跟踪（按 `request_id` 关联，阶段含排队、下载、切片、人声分离、音色转换、混音、拼接、语音合成、选歌 / 读歌、缓存命中），经 `POST /pallas/api/internal/media-tasks/{request_id}/progress` 带 AI Bearer 推送；Bot 账本追加 `event=stage` 的 `detail`（阶段 ID）与 `status`（`started` / `completed` / `failed`）。该入口受 `AiBoundaryGuard` 鉴权与 JSON 字节上限约束；任务已终态或不存在时忽略进度，不覆盖取消与终态结果。AI 侧自身也保留任务记录与阶段列表，供本机 `/v1/media/tasks/{task_id}` 查询（支持按 `task_id` 或 `request_id` 查询）。
+
+领取后的独立观测期限默认 300 秒；至少覆盖配置的 OneBot API 超时（默认 30 秒）和 120 秒处理宽限，`PALLAS_MEDIA_TASK_DELIVERY_TIMEOUT_SEC` 可调整。实际媒体发送不参与普通发送队列的自动重试，但保留限流、优先级及队列等待。发送起点在 adapter 调用之前记录，明确返回时才记录结束；网络错误和取消不会虚构投递耗时。跨进程文件锁内，同一领取标识可以纠正扫描产生的观测中断；既有明确终态、重复回调和晚到进度不能再次授权发送。
+
+远端核对必须有匹配实际提交服务的只读指纹、有效配置和证据。扫描每轮轮转实际尝试的候选，失效和失败同样推进，最多 16 条、20 秒；软超时保留 300 秒补查窗口。即使关闭远端核对，定期处理本地截止仍执行。远端 timeout/failed/cancelled 不触碰登记权限；可信后续回调仍由原登记与一次性领取决策。
 
 控制台接口为 `GET /pallas/api/llm/media-tasks` 与 `GET /pallas/api/llm/media-tasks/{request_id}`，按 Bot、群、能力和状态筛选并返回状态计数；读接口沿用控制台鉴权。实现见 `pallas/core/platform/ai_callback/media_task_ledger.py` 与 `packages/pb_webui/media_tasks_api.py`，HTTP 契约见 [媒体任务 API](/common/webui/api/12-media-tasks)。
 

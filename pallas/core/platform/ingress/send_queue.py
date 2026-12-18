@@ -4,7 +4,7 @@ import asyncio
 import contextvars
 import re
 import time
-from collections.abc import Callable, Generator
+from collections.abc import Awaitable, Callable, Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
@@ -19,6 +19,11 @@ from pallas.core.platform.ingress.dispatch_runtime_config import get_ingress_dis
 _ORIGINAL_CALL_API = None
 _PATCHED = False
 _BYPASS = contextvars.ContextVar("_ingress_send_queue_bypass", default=False)
+# Explicitly single-attempt media delivery keeps queue rate limiting but never retries.
+SingleSendBefore = Callable[[], Awaitable[None]]
+_SINGLE_SEND_BEFORE: contextvars.ContextVar[SingleSendBefore | None] = contextvars.ContextVar(
+    "_ingress_single_send_before", default=None
+)
 SendQueueWaitObserver = Callable[[int], None]
 _QUEUE_WAIT_OBSERVER: contextvars.ContextVar[SendQueueWaitObserver | None] = contextvars.ContextVar(
     "_ingress_send_queue_wait_observer",
@@ -88,6 +93,7 @@ class SendQueueItem:
     queue_wait_observer: SendQueueWaitObserver | None = None
     queue_call_started_at: float | None = None
     queue_wait_observed: bool = False
+    single_send_before: SingleSendBefore | None = None
 
 
 def send_queue_enabled() -> bool:
@@ -167,6 +173,15 @@ def capture_send_queue_wait(observer: SendQueueWaitObserver) -> Generator[None, 
         yield
     finally:
         _QUEUE_WAIT_OBSERVER.reset(token)
+
+
+@contextmanager
+def single_send_attempt(before: SingleSendBefore) -> Generator[None, None, None]:
+    token = _SINGLE_SEND_BEFORE.set(before)
+    try:
+        yield
+    finally:
+        _SINGLE_SEND_BEFORE.reset(token)
 
 
 def is_droppable_api(api: str) -> bool:
@@ -501,6 +516,11 @@ async def _execute_queue_item(item: SendQueueItem) -> None:
         if item.future.cancelled() or item.completed:
             _finish_queue_item(item)
             return
+        if item.single_send_before is not None:
+            await item.single_send_before()
+            if item.future.cancelled() or item.completed:
+                _finish_queue_item(item)
+                return
         result = await _ORIGINAL_CALL_API(item.adapter, item.bot, item.api, **item.data)
         if item.completed:
             return
@@ -513,6 +533,7 @@ async def _execute_queue_item(item: SendQueueItem) -> None:
         retryable = is_retryable_send_error(item.api, exc) or is_risk_limited_send_error(item.api, exc)
         if (
             retryable
+            and item.single_send_before is None
             and item.attempt < send_queue_retry_max()
             and not item.future.done()
             and item.generation == _GENERATION
@@ -551,7 +572,7 @@ async def _execute_queue_item(item: SendQueueItem) -> None:
                 "可能已投递" if ambiguous else "失败",
                 bot=bot_self_id,
                 api=item.api,
-                error=exc,
+                error=type(exc).__name__ if item.single_send_before is not None else exc,
             ),
         )
         _finish_queue_item(item, error=exc)
@@ -641,6 +662,7 @@ async def enqueue_call_api(adapter: Any, bot: Any, api: str, **data: Any) -> Any
         generation=generation,
         queue_wait_observer=queue_wait_observer,
         queue_call_started_at=queue_call_started_at,
+        single_send_before=_SINGLE_SEND_BEFORE.get(),
     )
     future.add_done_callback(lambda _future: _cancel_item_retry_if_cancelled(item))
     _SEQ += 1
@@ -658,6 +680,9 @@ async def enqueue_call_api(adapter: Any, bot: Any, api: str, **data: Any) -> Any
 async def patched_call_api(adapter: Any, bot: Any, api: str, **data: Any) -> Any:
     if _BYPASS.get() or not send_queue_enabled() or not should_queue_api(api):
         assert _ORIGINAL_CALL_API is not None
+        before = _SINGLE_SEND_BEFORE.get()
+        if before is not None:
+            await before()
         return await _ORIGINAL_CALL_API(adapter, bot, api, **data)
     return await enqueue_call_api(adapter, bot, api, **data)
 

@@ -6,6 +6,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import time
 from typing import Any
 
@@ -109,12 +110,18 @@ def normalize_ai_task_status(task_status: Any) -> dict[str, Any] | None:
     record["bot_id"] = bot_id
     record["task_type"] = str(record.get("task_type") or "").strip()
     record["start_time"] = start_time
+    origin = record.get("media_submit_origin")
+    if origin is not None and (not isinstance(origin, str) or not re.fullmatch(r"[0-9a-f]{64}", origin)):
+        return None
     return record
 
 
 def ai_task_protected_signature(rec: dict[str, Any]) -> str:
     """受保护内容（歌曲绑定/来源消息段）的稳定签名，用于同绑定重试的幂等与冲突判定。"""
     payload = {key: rec.get(key) for key in _PROTECTED_FIELDS}
+    # Keep the exact signature of old bindings when the additive field is absent.
+    if rec.get("media_submit_origin") is not None:
+        payload["media_submit_origin"] = rec["media_submit_origin"]
     canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 

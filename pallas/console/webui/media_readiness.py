@@ -256,7 +256,7 @@ def worker_check(root: Path | None, runtime: dict[str, Any], worker: str) -> Med
         return check(f"{worker}_worker", "执行进程", "unknown", "远端执行进程尚无独立探活结果")
     running = (runtime.get("services") or {}).get(worker, {}).get("running")
     if running is True:
-        return check(f"{worker}_worker", "执行进程", "ok", "本地托管进程运行中；未提交合成任务验证")
+        return check(f"{worker}_worker", "执行进程", "unknown", "本地托管进程存在；尚未确认执行队列可消费")
     return check(
         f"{worker}_worker",
         "执行进程",
@@ -274,7 +274,7 @@ def callback_check(root: Path | None, runtime: dict[str, Any]) -> MediaReadiness
         return check("callback", "结果回调", "failed", "本地回调地址与 Bot 监听配置不一致", "align_callback")
     probe = callback.get("probe") or {}
     if probe.get("ok") is True and callback.get("aligned") is True:
-        return check("callback", "结果回调", "ok", "本地回调地址已对齐且 Bot 健康接口可达")
+        return check("callback", "结果回调", "unknown", "本地回调地址已对齐且 Bot 健康接口可达；尚未确认回调鉴权")
     if probe.get("ok") is False:
         return check("callback", "结果回调", "failed", "Bot 健康接口未通过回调地址探测", "align_callback")
     return check("callback", "结果回调", "unknown", "回调地址未完成探测", "align_callback")

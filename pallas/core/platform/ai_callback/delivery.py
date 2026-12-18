@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass
 
@@ -17,6 +19,53 @@ _CALLBACK_SEND_ERRORS = (ActionFailed, NetworkError)
 class DeliveryReceipt:
     delivered: bool
     message_id: int | None = None
+
+
+@dataclass
+class MediaDeliveryEvidence:
+    request_id: str
+    processing_id: str
+    started_at: float | None = None
+    finished_at: float | None = None
+    confirmed: bool | None = None
+
+    async def begin(self) -> None:
+        from pallas.core.platform.ai_callback.media_task_ledger import record_media_task_delivery_started
+
+        if self.started_at is not None:
+            raise RuntimeError("media send already attempted")
+        self.started_at = time.time()
+        await asyncio.to_thread(
+            record_media_task_delivery_started,
+            self.request_id,
+            processing_id=self.processing_id,
+            at=self.started_at,
+        )
+
+    def finish(self, delivered: bool) -> None:
+        self.confirmed = delivered
+        if self.started_at is not None:
+            self.finished_at = time.time()
+
+
+async def _call_group_media_api(bot, group_id: int, message: Message, evidence: MediaDeliveryEvidence | None) -> None:
+    if evidence is None:
+        await bot.call_api("send_group_msg", message=message, group_id=group_id)
+        return
+    from pallas.core.platform.ingress.send_queue import send_queue_installed, single_send_attempt
+
+    # With queue installed, record start in the worker after waiting/rate limiting,
+    # or in the direct adapter bypass. Otherwise record immediately before call_api.
+    with single_send_attempt(evidence.begin):
+        if not send_queue_installed():
+            await evidence.begin()
+        try:
+            await bot.call_api("send_group_msg", message=message, group_id=group_id)
+        except ActionFailed:
+            if evidence.started_at is not None:
+                evidence.finish(False)
+            raise
+        evidence.finish(True)
 
 
 def parse_delivery_message_id(value: object) -> int | None:
@@ -154,7 +203,14 @@ async def send_group_image_url(
         return False
 
 
-async def send_group_image(bot, group_id: int, image_bytes: bytes, *, at_user_id: int | None = None) -> bool:
+async def send_group_image(
+    bot,
+    group_id: int,
+    image_bytes: bytes,
+    *,
+    at_user_id: int | None = None,
+    evidence: MediaDeliveryEvidence | None = None,
+) -> bool:
     from pallas.core.platform.plugin_runtime.resolve import import_plugin_submodule
 
     image_api = import_plugin_submodule("draw", "image_api")
@@ -176,13 +232,7 @@ async def send_group_image(bot, group_id: int, image_bytes: bytes, *, at_user_id
         at_user_id,
     )
     try:
-        await bot.call_api(
-            "send_group_msg",
-            **{
-                "message": message,
-                "group_id": group_id,
-            },
-        )
+        await _call_group_media_api(bot, group_id, message, evidence)
         logger.debug(
             "AI callback sent an image for unknown task from bot [{}] to group [{}], bytes [{}], at user [{}].",
             getattr(bot, "self_id", "<unknown>"),
@@ -192,11 +242,24 @@ async def send_group_image(bot, group_id: int, image_bytes: bytes, *, at_user_id
         )
         return True
     except _CALLBACK_SEND_ERRORS as e:
-        logger.warning("AI callback failed to send group image to group [{}]: [{}].", group_id, e)
+        if evidence is not None:
+            from pallas.core.foundation.logging.throttle import log_rate_limited
+
+            log_rate_limited(
+                logger, "warning", "media_delivery.image", "AI media image delivery error [{}]", type(e).__name__
+            )
+        else:
+            logger.warning("AI callback failed to send group image to group [{}]: [{}].", group_id, e)
         return False
 
 
-async def send_group_voice(bot, group_id: int, audio_bytes: bytes) -> bool:
+async def send_group_voice(
+    bot,
+    group_id: int,
+    audio_bytes: bytes,
+    *,
+    evidence: MediaDeliveryEvidence | None = None,
+) -> bool:
     if not audio_bytes:
         return False
     logger.debug(
@@ -206,13 +269,7 @@ async def send_group_voice(bot, group_id: int, audio_bytes: bytes) -> bool:
         len(audio_bytes),
     )
     try:
-        await bot.call_api(
-            "send_group_msg",
-            **{
-                "message": MessageSegment.record(file=audio_bytes),
-                "group_id": group_id,
-            },
-        )
+        await _call_group_media_api(bot, group_id, MessageSegment.record(file=audio_bytes), evidence)
         logger.debug(
             "AI callback sent voice for unknown task from bot [{}] to group [{}], bytes [{}].",
             getattr(bot, "self_id", "<unknown>"),
@@ -221,5 +278,12 @@ async def send_group_voice(bot, group_id: int, audio_bytes: bytes) -> bool:
         )
         return True
     except _CALLBACK_SEND_ERRORS as e:
-        logger.warning("AI callback failed to send voice to group [{}]: [{}].", group_id, e)
+        if evidence is not None:
+            from pallas.core.foundation.logging.throttle import log_rate_limited
+
+            log_rate_limited(
+                logger, "warning", "media_delivery.voice", "AI media voice delivery error [{}]", type(e).__name__
+            )
+        else:
+            logger.warning("AI callback failed to send voice to group [{}]: [{}].", group_id, e)
         return False

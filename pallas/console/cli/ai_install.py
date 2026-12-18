@@ -45,13 +45,13 @@ def docker_compose_hint() -> str:
     )
 
 
-def forbid_ai_clone(*, runtime: dict[str, Any] | None = None) -> bool:
+def forbid_ai_clone(*, runtime: dict[str, Any] | None = None, read_only: bool = False) -> bool:
     """Docker / 非本机 AI_SERVER 时禁止在 Bot 进程内 clone。"""
     from pallas.console.cli.ai_supervisor import is_loopback_host, resolve_configured_ai_endpoint, running_in_docker
 
     if running_in_docker():
         return True
-    host, _port = resolve_configured_ai_endpoint()
+    host, _port = resolve_configured_ai_endpoint(read_only=True) if read_only else resolve_configured_ai_endpoint()
     if not is_loopback_host(host):
         return True
     if runtime and runtime.get("layout") in {"docker", "remote"} and runtime.get("running"):

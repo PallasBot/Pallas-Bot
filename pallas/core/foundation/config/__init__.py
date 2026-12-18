@@ -703,10 +703,37 @@ class TaskManager:
         return task
 
     @classmethod
-    async def remove_task(cls, task_id: str):
+    async def remove_task(cls, task_id: str, *, failure_class: str | None = None):
         """取消任务；共享终态提交成功后才落本地终态，失败抛 AiTaskRedisError 不宣称成功。"""
         from pallas.core.platform.ai_callback.task_types import MEDIA_TASK_TYPES
         from pallas.core.platform.shard.coord.ai_task_registry import ai_task_ttl_sec, remove_ai_task
+
+        if failure_class is not None:
+            from pallas.core.platform.ai_callback.task_types import MEDIA_SUBMIT_FAILURES
+
+            if failure_class not in MEDIA_SUBMIT_FAILURES:
+                raise ValueError("invalid media submission failure")
+            if os.environ.get("PALLAS_BOT_ROLE", "").strip().lower() == "work":
+                from pallas.core.platform.ai_callback.task_registration import unregister_ai_task_in_bot_process
+
+                await unregister_ai_task_in_bot_process(task_id, failure_class=failure_class)
+                async with cls._lock:
+                    cls._tasks.pop(task_id, None)
+                    cls._terminal[task_id] = time.time() + ai_task_ttl_sec()
+                return
+            # A callback that has already claimed the task owns the outcome.
+            task = await cls.claim_task(task_id)
+            if task is not None and task.get("task_type") in MEDIA_TASK_TYPES:
+                from pallas.core.platform.ai_callback.media_task_ledger import record_media_task_outcome
+
+                await asyncio.to_thread(
+                    record_media_task_outcome,
+                    task_id,
+                    succeeded=False,
+                    task_status=task,
+                    failure_class=failure_class,
+                )
+            return
 
         await cls.refresh()
         await asyncio.to_thread(remove_ai_task, task_id)

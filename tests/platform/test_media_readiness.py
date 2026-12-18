@@ -74,9 +74,9 @@ async def test_healthy_http_missing_sing_model_does_not_mark_all_capabilities_re
     payload = await readiness.media_readiness()
     assert capability(payload, "sing").state == "missing"
     assert check_row(capability(payload, "sing"), "sing_pallas").action == "download_assets"
-    assert capability(payload, "tts").state == "ready"
-    assert capability(payload, "request").state == "ready"  # optional NCM login
-    assert capability(payload, "play").state == "ready"
+    assert capability(payload, "tts").state == "unknown"
+    assert capability(payload, "request").state == "unknown"  # optional NCM login
+    assert capability(payload, "play").state == "unknown"
     assert "fixture-token" not in payload.model_dump_json()
 
 
@@ -259,3 +259,66 @@ async def test_voice_and_model_defaults_proxy_reuses_authenticated_request(monke
     request.assert_awaited_once_with(
         "PUT", "http://fixture/api/media/models/sing/defaults", body={"speaker": "fixture"}, timeout_sec=12.0
     )
+
+
+def test_install_snapshot_after_restart_never_replays_and_never_copies_logs(monkeypatch, tmp_path):
+    snapshot = tmp_path / "install.json"
+    monkeypatch.setattr(ai_install_progress, "_install_snapshot_path", lambda: snapshot)
+    job = ai_install_progress.create_ai_install_job("bootstrap")
+    try:
+        job.push("running", "hidden input", step="bootstrap", line="hidden command line")
+        assert "hidden" not in snapshot.read_text()
+        ai_install_progress._JOBS.pop(job.job_id)
+        restored = ai_install_progress.get_ai_install_job(job.job_id)
+        assert restored is not None and restored.phase == "failed"
+        assert restored.step == "bootstrap" and not restored.log_lines
+        assert "重启" in restored.error
+    finally:
+        ai_install_progress._JOBS.pop(job.job_id, None)
+
+
+def test_install_plan_revalidates_and_reuses_active_job(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from packages.pb_webui import ai_extension_api
+    from packages.pb_webui.config import Config
+    from pallas.console.cli import ai_install
+
+    now = [100.0]
+    rev = [(1,)]
+    monkeypatch.setattr(ai_extension_api, "time", SimpleNamespace(monotonic=lambda: now[0], time=lambda: now[0]))
+    monkeypatch.setattr(ai_extension_api, "_install_config_revision", lambda: rev[0])
+    monkeypatch.setattr(ai_extension_api, "check_pallas_write_token", lambda *_a, **_kw: None)
+    monkeypatch.setattr(ai_install, "forbid_ai_clone", lambda **_kw: False)
+    monkeypatch.setattr(readiness, "installation_prerequisites", lambda _action: [])
+    monkeypatch.setattr(ai_install_progress, "_JOBS", {})
+    monkeypatch.setattr(ai_install_progress, "_install_snapshot_path", lambda: tmp_path / "install.json")
+    monkeypatch.setattr(ai_install_progress, "run_ai_install_job", AsyncMock())
+
+    app = FastAPI()
+    router = APIRouter()
+    register_ai_extension_router(router, x="/api", plugin_config=Config())
+    app.include_router(router)
+    base = "/api/ai-extension/install"
+    options = {"action": "bootstrap", "no_start": True}
+
+    with TestClient(app) as client:
+
+        def preview():
+            response = client.post(base + "/plan", json=options)
+            assert response.status_code == 200
+            return response.json()["data"]["plan_id"]
+
+        expired = preview()
+        assert not ai_install_progress._JOBS
+        now[0] += 301
+        assert client.post(base, json={**options, "plan_id": expired}).status_code == 409
+        changed = preview()
+        rev[0] = (2,)
+        assert client.post(base, json={**options, "plan_id": changed}).status_code == 409
+        valid = preview()
+        first = client.post(base, json={**options, "plan_id": valid})
+        again = client.post(base, json={**options, "plan_id": valid})
+        assert first.status_code == again.status_code == 200
+        assert first.json()["data"]["job_id"] == again.json()["data"]["job_id"]
+        assert client.post(base, json={**options, "use_gpu": True}).status_code == 409

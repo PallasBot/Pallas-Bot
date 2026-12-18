@@ -71,9 +71,12 @@ def test_ledger_records_lifecycle_filters_and_derived_timings(monkeypatch: pytes
 
     clock["now"] = 1_012.0
     ledger.record_media_task_callback_received("sing-1", make_task("sing-1", "sing"))
+    clock["now"] = 1_013.0
+    ledger.record_media_task_delivery_started("sing-1", processing_id=None, at=1_013.0)
     clock["now"] = 1_015.0
     ledger.record_media_task_outcome(
         "sing-1",
+        delivery_finished_at=1_014.0,
         succeeded=True,
         task_status=make_task("sing-1", "sing"),
         result={"file_size": 1234, "song_id": "42", "chunk_index": 0, "key": 0},
@@ -87,7 +90,15 @@ def test_ledger_records_lifecycle_filters_and_derived_timings(monkeypatch: pytes
     )
 
     result = ledger.list_media_tasks(now=1_025.0)
-    assert result["counts"] == {"all": 3, "active": 1, "succeeded": 1, "failed": 1, "cancelled": 0, "timeout": 0}
+    assert result["counts"] == {
+        "all": 3,
+        "active": 1,
+        "succeeded": 1,
+        "failed": 1,
+        "cancelled": 0,
+        "timeout": 0,
+        "interrupted": 0,
+    }
     assert [item["request_id"] for item in result["items"]] == ["draw-1", "tts-1", "sing-1"]
     sing = ledger.get_media_task("sing-1", now=1_025.0)
     assert sing is not None
@@ -95,9 +106,16 @@ def test_ledger_records_lifecycle_filters_and_derived_timings(monkeypatch: pytes
     assert sing["queue_wait_ms"] is None
     assert sing["task_runtime_ms"] is None
     assert sing["callback_wait_ms"] == 12_000
-    assert sing["delivery_ms"] == 3_000
+    assert sing["delivery_started_at"] == 1_013.0
+    assert sing["delivery_finished_at"] == 1_014.0
+    assert sing["delivery_ms"] == 1_000
     assert sing["duration_ms"] == 15_000
-    assert [stage["event"] for stage in sing["stages"]] == ["submitted", "callback_received", "succeeded"]
+    assert [stage["event"] for stage in sing["stages"]] == [
+        "submitted",
+        "callback_received",
+        "delivery_started",
+        "succeeded",
+    ]
     assert sing["details"]["file_size"] == 1234
     assert "secret" not in str(result)
 
@@ -269,8 +287,8 @@ def test_media_tasks_api_lists_detail_and_reports_unavailable_store() -> None:
     app.include_router(router)
     client = TestClient(app)
 
-    ledger.record_media_task_submitted("api-1", make_task("api-1", "sing", group_id=2))
-    ledger.record_media_task_submitted("api-2", make_task("api-2", "tts", group_id=0))
+    ledger.record_media_task_submitted("api-1", make_task("api-1", "sing", group_id=2, start_time=time.time()))
+    ledger.record_media_task_submitted("api-2", make_task("api-2", "tts", group_id=0, start_time=time.time()))
     listed = client.get(
         "/pallas/api/llm/media-tasks",
         params={"bot_id": 1, "group_id": 2, "state": "active"},
@@ -316,10 +334,10 @@ def test_media_task_query_search_time_and_progress_boundaries(monkeypatch: pytes
     assert result["total"] == 1
     item = result["items"][0]
     assert item["state"] == "succeeded"
-    assert item["queue_wait_ms"] == 5_000
-    assert item["task_runtime_ms"] == 10_000
+    assert item["queue_wait_ms"] is None
+    assert item["task_runtime_ms"] is None
     assert item["callback_wait_ms"] == 15_000
-    assert item["delivery_ms"] == 3_000
+    assert item["delivery_ms"] is None  # historical callback→finish cannot prove media send
     assert "secret" not in str(item)
     assert ledger.list_media_tasks(bot_id=1, q="test song", submitted_from=1001, now=1018)["total"] == 0
     clock["now"] = 1_100.0
@@ -351,4 +369,482 @@ def test_ignored_progress_does_not_write_and_hard_timeout_cannot_recover(monkeyp
     ledger.record_media_task_callback_received("hard", make_task("hard"))
     ledger.record_media_task_outcome("hard", succeeded=True, task_status=make_task("hard"))
     assert ledger.get_media_task("hard")["state"] == "timeout"
+    assert ledger.get_media_task("hard")["callback_binding_expired"] is True
     assert len(writes) == 2
+
+
+def test_event_identity_preserves_order_and_hard_ttl(monkeypatch: pytest.MonkeyPatch) -> None:
+    from pallas.core.platform.shard.coord import ai_task_registry
+
+    now = [1_000.0]
+    monkeypatch.setattr(ledger.time, "time", lambda: now[0])
+    monkeypatch.setattr(ai_task_registry, "ai_task_ttl_sec", lambda: 30)
+    ledger.record_media_task_submitted("req", make_task("req"))
+    assert ledger.record_media_task_progress("req", stage="download", status="started", event_id="1:1")
+    now[0] += 1
+    assert ledger.record_media_task_progress("req", stage="queued", event_id="1:2")
+    assert ledger.record_media_task_progress("req", stage="download", status="started", event_id="1:1")
+    row = ledger.get_media_task("req")
+    assert row["state"] == "running"
+    assert [event["event_id"] for event in row["stages"] if "event_id" in event] == ["1:1", "1:2"]
+    now[0] += 30
+    assert not ledger.record_media_task_progress("req", stage="mix", event_id="1:3")
+    ledger.record_media_task_callback_received("req", make_task("req"))
+    assert ledger.get_media_task("req")["state"] == "timeout"
+
+
+def test_consecutive_progress_duplicate_with_new_event_id_does_not_extend_activity(monkeypatch):
+    now = [1_000.0]
+    monkeypatch.setattr(ledger.time, "time", lambda: now[0])
+    monkeypatch.setenv("PALLAS_MEDIA_TASK_TIMEOUT_SEC", "60")
+    ledger.record_media_task_submitted("dup", make_task("dup"))
+    assert ledger.record_media_task_progress("dup", stage="download", status="started", event_id="1:1", attempt=1)
+    writes = []
+    original = ledger._save_records
+
+    def capture(path, rows):
+        writes.append(len(rows))
+        original(path, rows)
+
+    monkeypatch.setattr(ledger, "_save_records", capture)
+    now[0] += 10
+    assert ledger.record_media_task_progress("dup", stage="download", status="started", event_id="1:2", attempt=1)
+    assert ledger.get_media_task("dup")["updated_at"] == 1_000.0
+    assert writes == []
+    now[0] += 10
+    assert ledger.record_media_task_progress("dup", stage="download", status="started", event_id="2:1", attempt=2)
+    assert ledger.get_media_task("dup")["updated_at"] == 1_020.0
+    assert len(writes) == 1
+    now[0] += 1
+    assert ledger.record_media_task_progress("dup", stage="download", status="started", event_id="2:2", attempt=2)
+    assert ledger.get_media_task("dup")["updated_at"] == 1_020.0
+    assert len(writes) == 1
+    now[0] += 60
+    assert not ledger.record_media_task_progress("dup", stage="download", status="started", event_id="2:3", attempt=2)
+    row = ledger.get_media_task("dup")
+    assert row["state"] == "timeout"
+    assert [event["event_id"] for event in row["stages"] if "event_id" in event] == ["1:1", "2:1"]
+
+
+async def test_explicit_submit_failure_is_counted_as_failure() -> None:
+    assert await TaskManager.add_task("reject", make_task("reject", start_time=time.time())) == "ok"
+    await TaskManager.remove_task("reject", failure_class="auth_failed")
+    rows = ledger.list_media_tasks(state="failed")["items"]
+    assert [row["failure_class"] for row in rows] == ["auth_failed"]
+    assert await TaskManager.claim_task("reject") is None
+
+
+async def test_reconciliation_never_consumes_authoritative_callback() -> None:
+    task = make_task("remote", start_time=time.time())
+    await TaskManager.add_task("remote", task)
+    ledger.record_remote_media_failure("remote", "tts", "failed", "download_failed")
+    assert ledger.get_media_task("remote")["state"] == "submitted"
+    ledger.record_remote_media_failure("remote", "sing", "failed", "download_failed")
+    assert ledger.get_media_task("remote")["failure_class"] == "download_failed"
+    claimed = await TaskManager.claim_task("remote")
+    assert claimed is not None
+    ledger.record_media_task_callback_received("remote", claimed)
+    ledger.record_media_task_outcome("remote", succeeded=True, task_status=claimed)
+    assert ledger.get_media_task("remote")["state"] == "succeeded"
+    assert await TaskManager.claim_task("remote") is None
+
+
+def test_claimed_delivery_abandoned_closes_after_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = {"now": 1_000.0}
+    monkeypatch.setattr(ledger.time, "time", lambda: clock["now"])
+    ledger.record_media_task_submitted("abandoned", make_task("abandoned"))
+    ledger.record_media_task_callback_received("abandoned", make_task("abandoned"))
+    clock["now"] += 24 * 3600
+    result = ledger.list_media_tasks()
+    row = result["items"][0]
+    assert row["state"] == "interrupted"
+    assert row["failure_class"] == "delivery_unknown"
+    assert row["delivery_ms"] is None
+    assert result["counts"]["active"] == 0
+
+
+def test_same_processing_instance_corrects_only_observational_delivery_interruption(monkeypatch):
+    now = [2_000.0]
+    monkeypatch.setattr(ledger.time, "time", lambda: now[0])
+    monkeypatch.setattr(ledger, "media_task_delivery_timeout_sec", lambda: 300)
+    task = make_task("slow", start_time=1_000.0)
+    ledger.record_media_task_submitted("slow", task)
+    ledger.record_media_task_callback_received("slow", task, processing_id="claim-a")
+    ledger.record_media_task_delivery_started("slow", processing_id="claim-a", at=2_001.0)
+    now[0] = 2_300.0
+    assert ledger.expire_stale_media_tasks() == 1
+    row = ledger.get_media_task("slow")
+    assert row["state"] == "interrupted"
+    assert row["finished_at"] == 2_300
+    assert ledger.expire_stale_media_tasks(now=2_400) == 0
+    assert ledger.get_media_task("slow", now=2_400) == row
+    ledger.record_media_task_outcome("slow", succeeded=True, task_status=task, processing_id="wrong")
+    assert ledger.get_media_task("slow") == row
+    now[0] = 2_301.0
+    ledger.record_media_task_outcome(
+        "slow",
+        succeeded=True,
+        task_status=task,
+        processing_id="claim-a",
+        delivery_finished_at=2_301.0,
+    )
+    row = ledger.get_media_task("slow")
+    assert row["state"] == "succeeded"
+    assert row["delivery_ms"] == 300_000
+    assert [event["event"] for event in row["stages"]][-2:] == ["interrupted", "succeeded"]
+    ledger.record_media_task_outcome(
+        "slow",
+        succeeded=False,
+        task_status=task,
+        processing_id="claim-a",
+        failure_class="delivery_unknown",
+    )
+    assert ledger.get_media_task("slow") == row
+    assert "processing_id" not in row
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("mode", "expected", "failure", "send_count", "known_ms"),
+    [
+        ("generation_failed", "failed", "synthesis_failed", 0, False),
+        ("read_failed", "failed", "delivery_failed", 0, False),
+        ("no_bot", "failed", "delivery_failed", 0, False),
+        ("explicit_failure", "failed", "delivery_failed", 1, True),
+        ("network_unknown", "interrupted", "delivery_unknown", 1, False),
+        ("unexpected_unknown", "interrupted", "delivery_unknown", 1, False),
+        ("cancelled", "interrupted", "delivery_unknown", 1, False),
+        ("success_hook_raises", "succeeded", None, 1, True),
+        ("success", "succeeded", None, 1, True),
+    ],
+)
+async def test_real_callback_media_delivery_outcomes(monkeypatch, mode, expected, failure, send_count, known_ms):
+    from fastapi import HTTPException
+    from nonebot.adapters.onebot.v11 import ActionFailed, NetworkError
+    from pallas.product.llm.delivery import DeliveryOutcome
+
+    clock = [2_000.0]
+    monkeypatch.setattr(ledger.time, "time", lambda: clock[0])
+    monkeypatch.setattr(ai_callback_runner, "track_llm_callback", lambda *_args: None)
+    monkeypatch.setattr(ai_callback_runner, "invoke_media_task_failure", lambda *_args: None)
+    monkeypatch.setattr(ai_callback_runner, "send_group_message", AsyncMock(return_value=True))
+    monkeypatch.setattr(ai_callback_runner, "emit_turn_delivery_telemetry", lambda *_a, **_kw: None)
+    monkeypatch.setattr(
+        ai_callback_runner,
+        "deliver_llm_callback_success",
+        AsyncMock(
+            return_value=DeliveryOutcome(
+                status="sent",
+                reply_text="fallback",
+                text_delivered=True,
+                delivered=True,
+                sent_bubble_count=1,
+                total_bubble_count=1,
+            )
+        ),
+    )
+
+    class ControlledBot:
+        self_id = "1"
+        calls = 0
+
+        async def call_api(self, api, **kwargs):
+            assert api == "send_group_msg"
+            assert kwargs["group_id"] == 2
+            self.calls += 1
+            assert ledger.get_media_task("outcome")["delivery_started_at"] == clock[0]
+            clock[0] += 0.5
+            if mode == "explicit_failure":
+                raise ActionFailed(retcode=100, message="private details")
+            if mode == "network_unknown":
+                raise NetworkError("private network error")
+            if mode == "unexpected_unknown":
+                raise RuntimeError("private unexpected error")
+            if mode == "cancelled":
+                raise asyncio.CancelledError
+            return {"message_id": 1}
+
+    bot = ControlledBot()
+    monkeypatch.setattr(ai_callback_runner, "get_bot", lambda _: None if mode == "no_bot" else bot)
+
+    def hook(*_args, **_kwargs):
+        if mode == "success_hook_raises":
+            raise RuntimeError("private hook error")
+
+    monkeypatch.setattr(ai_callback_runner, "invoke_media_task_success", hook)
+    await TaskManager.add_task("outcome", make_task("outcome", "tts", start_time=clock[0]))
+    clock[0] += 1
+    upload = UploadFile(filename="voice.mp3", file=BytesIO(b"ID3"))
+
+    async def read():
+        clock[0] += 2
+        if mode == "read_failed":
+            raise OSError("private file")
+        return b"ID3"
+
+    monkeypatch.setattr(upload, "read", read)
+    options = {
+        "status": "success",
+        "file": upload,
+        "execution_summary": {"queue_wait_ms": "0", "task_runtime_ms": "75"},
+    }
+    if mode == "generation_failed":
+        options = {"status": "failed", "execution_summary": {"failure_class": "synthesis_failed"}}
+    raises = {
+        "read_failed": OSError,
+        "unexpected_unknown": RuntimeError,
+        "cancelled": asyncio.CancelledError,
+        "success_hook_raises": RuntimeError,
+    }.get(mode)
+    if raises:
+        with pytest.raises(raises):
+            await ai_callback_runner.run_ai_callback("outcome", **options)
+    else:
+        await ai_callback_runner.run_ai_callback("outcome", **options)
+    row = ledger.get_media_task("outcome")
+    assert row["state"] == expected
+    assert row["failure_class"] == failure
+    assert row["callback_wait_ms"] == 1_000
+    assert row["delivery_ms"] == (500 if known_ms else None)
+    if mode != "generation_failed":
+        assert row["queue_wait_ms"] == 0 and row["task_runtime_ms"] == 75
+    assert "private" not in str(row)
+    assert bot.calls == send_count
+    assert ledger.list_media_tasks()["counts"]["active"] == 0
+    with pytest.raises(HTTPException) as exc:
+        await ai_callback_runner.run_ai_callback("outcome", **options)
+    assert exc.value.status_code == 404
+    assert bot.calls == send_count
+
+
+@pytest.mark.asyncio
+async def test_remote_timeout_can_be_observed_without_revoking_claim(monkeypatch):
+    from pallas.core.platform.ai_callback.media_origin import media_submit_origin
+
+    origin = media_submit_origin("http://localhost:9099")
+    await TaskManager.add_task(
+        "remote-timeout",
+        make_task(
+            "remote-timeout",
+            start_time=time.time(),
+            media_submit_origin=origin,
+        ),
+    )
+    ledger.record_remote_media_failure("remote-timeout", "sing", "timeout", "timeout", origin="0" * 64)
+    assert ledger.get_media_task("remote-timeout")["state"] == "submitted"
+    ledger.record_remote_media_failure("remote-timeout", "sing", "timeout", "timeout", origin=origin)
+    row = ledger.get_media_task("remote-timeout")
+    assert row["state"] == "timeout"
+    assert row["failure_class"] == "timeout"
+    assert row["callback_binding_expired"] is False
+    assert "media_submit_origin" not in row
+    claim = await TaskManager.claim_task("remote-timeout")
+    assert claim is not None
+    ledger.record_media_task_callback_received("remote-timeout", claim, processing_id="actual")
+    ledger.record_media_task_outcome("remote-timeout", succeeded=True, task_status=claim, processing_id="actual")
+    assert ledger.get_media_task("remote-timeout")["state"] == "succeeded"
+    assert await TaskManager.claim_task("remote-timeout") is None
+
+
+@pytest.mark.asyncio
+async def test_reconciliation_round_robin_keeps_old_tasks_and_progress(monkeypatch):
+    from pallas.core.platform.ai_callback import media_reconcile
+    from pallas.core.platform.ai_callback.media_origin import media_submit_origin
+
+    clock = [1_000.0]
+    monkeypatch.setattr(ledger.time, "time", lambda: clock[0])
+    monkeypatch.setenv("PALLAS_MEDIA_TASK_RECONCILE", "true")
+    origin = media_submit_origin("http://local.invalid:9099")
+    monkeypatch.setattr(
+        media_reconcile,
+        "_configured_connection",
+        lambda _local: ("http://local.invalid:9099", {"Authorization": "Bearer fixture"}),
+    )
+    first_round = {}
+    first_updated = {}
+    current_round = [0]
+
+    async def controlled_fetch(_client, _base, request_id, _headers):
+        first_round.setdefault(request_id, current_round[0])
+        if int(request_id.rsplit("-", 1)[-1]) % 3 == 0:
+            await asyncio.sleep(0.001)
+            raise ValueError("disconnected")
+        return None
+
+    monkeypatch.setattr(media_reconcile, "_fetch_execution", controlled_fetch)
+    for i in range(40):
+        request = f"old-{i}"
+        ledger.record_media_task_submitted(
+            request,
+            make_task(
+                request,
+                start_time=clock[0],
+                media_submit_origin=origin,
+            ),
+        )
+        first_updated[request] = clock[0]
+        clock[0] += 1
+    for round_ in range(1, 5):
+        current_round[0] = round_
+        for i in range(4):
+            request = f"new-{round_ * 10 + i}"
+            ledger.record_media_task_submitted(
+                request,
+                make_task(
+                    request,
+                    start_time=clock[0],
+                    media_submit_origin=origin,
+                ),
+            )
+            clock[0] += 1
+        await media_reconcile.reconcile_media_tasks_once()
+        clock[0] += 60
+    assert all(first_round[f"old-{i}"] <= 3 for i in range(40))
+    assert ledger.list_media_tasks()["counts"]["active"] == 56
+    for row in ledger.list_media_tasks(limit=100)["items"]:
+        if row["request_id"] in first_updated:
+            assert row["updated_at"] == first_updated[row["request_id"]]
+            assert row["bot_id"] == 1 and row["group_id"] == 2
+
+
+@pytest.mark.asyncio
+async def test_reconciliation_budget_does_not_skip_tail_and_rejects_untrusted_response(monkeypatch):
+    from pallas.core.platform.ai_callback import media_reconcile
+    from pallas.core.platform.ai_callback.media_origin import media_submit_origin
+
+    clock = [1_000.0]
+    monkeypatch.setattr(ledger.time, "time", lambda: clock[0])
+    monkeypatch.setenv("PALLAS_MEDIA_TASK_RECONCILE", "1")
+    origin = media_submit_origin("http://local.invalid:9099")
+    monkeypatch.setattr(
+        media_reconcile,
+        "_configured_connection",
+        lambda _local: ("http://local.invalid:9099", {"Authorization": "Bearer fixture"}),
+    )
+    visited = []
+
+    async def blocked(_client, _base, request_id, _headers):
+        visited.append(request_id)
+        await asyncio.sleep(1)
+
+    monkeypatch.setattr(media_reconcile, "_fetch_execution", blocked)
+    monkeypatch.setattr(media_reconcile, "_TOTAL_TIMEOUT_SEC", 0.02)
+    for i in range(4):
+        request = f"tail-{i}"
+        ledger.record_media_task_submitted(
+            request,
+            make_task(request, start_time=clock[0], media_submit_origin=origin),
+        )
+        clock[0] += 1
+    with pytest.raises(TimeoutError):
+        await media_reconcile.reconcile_media_tasks_once()
+    assert visited == ["tail-0"]
+
+    async def untrusted(_client, _base, request_id, _headers):
+        visited.append(request_id)
+        if request_id == "tail-1":
+            return {"data_source": "memory", "capability": "media.sing", "request_id": request_id, "state": "failed"}
+        if request_id == "tail-2":
+            return {"data_source": "redis", "capability": "media.tts", "request_id": request_id, "state": "failed"}
+        if request_id == "tail-3":
+            return {"data_source": "redis", "capability": "media.sing", "request_id": "wrong", "state": "failed"}
+        return None
+
+    monkeypatch.setattr(media_reconcile, "_fetch_execution", untrusted)
+    monkeypatch.setattr(media_reconcile, "_TOTAL_TIMEOUT_SEC", 2)
+    clock[0] += 60
+    await media_reconcile.reconcile_media_tasks_once()
+    assert visited == ["tail-0", "tail-1", "tail-2", "tail-3", "tail-0"]
+    assert ledger.list_media_tasks()["counts"]["active"] == 4
+
+
+def test_origin_fingerprint_compatibility_and_legacy_timing():
+    from pallas.core.platform.ai_callback.media_origin import media_submit_origin
+    from pallas.core.platform.shard.coord.ai_task_registry import ai_task_protected_signature
+
+    assert media_submit_origin("http://LOCALHOST/") == media_submit_origin("http://localhost:80")
+    assert media_submit_origin("https://[::1]/api/") == media_submit_origin("https://[::1]:443/api")
+    assert media_submit_origin("http://user:pass@localhost:80") is None
+    assert media_submit_origin("http://localhost:0") is None
+    assert media_submit_origin("http://localhost?") is None
+    assert media_submit_origin("http://localhost#") is None
+    assert ai_task_protected_signature({}) == ai_task_protected_signature({"media_submit_origin": None})
+    assert ai_task_protected_signature({}) != ai_task_protected_signature({
+        "media_submit_origin": media_submit_origin("http://localhost"),
+    })
+    item = ledger._public_record({
+        "submitted_at": 1_000.0,
+        "callback_received_at": 1_001.0,
+        "finished_at": 1_002.0,
+        "delivery_started_at": 1_001.5,
+        "delivery_finished_at": 1_001.5,
+    })
+    assert item["delivery_ms"] == 0
+    item = ledger._public_record({
+        "submitted_at": 1_000.0,
+        "callback_received_at": 1_001.0,
+        "finished_at": 1_002.0,
+        "delivery_started_at": 1_001.5,
+        "delivery_finished_at": 1_001.0,
+    })
+    assert item["delivery_ms"] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "failure"), [(403, "auth_failed"), (422, "submit_rejected"), (407, None), (499, None), (503, None)]
+)
+async def test_drunk_tts_direct_submission_preserves_ambiguous_binding(monkeypatch, status, failure):
+    import httpx
+    from pallas.product.llm import drunk_tts
+
+    monkeypatch.setattr(drunk_tts, "llm_server_base_url", lambda _cfg=None: "http://local.invalid:9099")
+    monkeypatch.setattr(drunk_tts, "_media_auth_headers", lambda: {"Authorization": "Bearer fixture"})
+    calls = []
+
+    def response(request):
+        calls.append(request)
+        return httpx.Response(status_code=status, json={"detail": {"code": "reservation_unavailable"}})
+
+    original_client = httpx.AsyncClient
+
+    def client(**kwargs):
+        assert kwargs["follow_redirects"] is False and kwargs["trust_env"] is False
+        return original_client(transport=httpx.MockTransport(response), **kwargs)
+
+    monkeypatch.setattr(drunk_tts.httpx, "AsyncClient", client)
+    assert not await drunk_tts.enqueue_ai_drunk_tts(
+        bot_id="1",
+        group_id=2,
+        user_id=3,
+        text="private fixture",
+        cfg=SimpleNamespace(chat_timeout_sec=1),
+    )
+    assert len(calls) == 1
+    row = ledger.list_media_tasks()["items"][0]
+    assert row["failure_class"] == failure
+    assert "private fixture" not in str(row)
+    binding = await TaskManager.get_task(row["request_id"])
+    assert (binding is None) == (failure is not None)
+
+
+def test_near_deadline_gets_one_priority_slot_and_attempt_is_snapshot_guarded(monkeypatch):
+    from pallas.core.platform.ai_callback.media_origin import media_submit_origin
+
+    now = [1_000.0]
+    monkeypatch.setattr(ledger.time, "time", lambda: now[0])
+    monkeypatch.setenv("PALLAS_MEDIA_TASK_TIMEOUT_SEC", "300")
+    origin = media_submit_origin("http://local.invalid:9099")
+    ledger.record_media_task_submitted("old-lively", make_task("old-lively", media_submit_origin=origin))
+    now[0] = 1_100.0
+    ledger.record_media_task_submitted(
+        "near-cutoff", make_task("near-cutoff", start_time=now[0], media_submit_origin=origin)
+    )
+    now[0] = 1_200.0
+    ledger.record_media_task_progress("old-lively", stage="load_model", status="started")
+    now[0] = 1_350.0
+    candidates = ledger.reconciliation_candidates()
+    assert [item["request_id"] for item in candidates] == ["near-cutoff", "old-lively"]
+    assert ledger.note_reconciliation_attempt("near-cutoff", origin, expected_last_reconciled_at=None)
+    assert not ledger.note_reconciliation_attempt("near-cutoff", origin, expected_last_reconciled_at=None)
+    assert ledger.reconciliation_candidates()[0]["request_id"] == "old-lively"

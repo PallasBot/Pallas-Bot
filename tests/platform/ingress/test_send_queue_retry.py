@@ -452,3 +452,31 @@ async def test_stop_and_restart_does_not_adopt_old_delayed_send(
         await asyncio.gather(
             old_caller, *([waiting_caller] if waiting_caller is not None else []), return_exceptions=True
         )
+
+
+@pytest.mark.asyncio
+async def test_claimed_media_send_preserves_queue_limits_but_does_not_retry(monkeypatch):
+    from nonebot.adapters.onebot.v11 import NetworkError
+
+    calls = []
+
+    async def original(adapter, bot, api, **data):
+        calls.append("send")
+        raise NetworkError("ambiguous connection reset")
+
+    async def before():
+        calls.append("started")
+
+    monkeypatch.setattr(send_queue, "_ORIGINAL_CALL_API", original)
+    monkeypatch.setattr(send_queue, "send_queue_retry_max", lambda: 3)
+    monkeypatch.setattr(send_queue, "send_queue_min_interval_sec", lambda: 0.0)
+    await send_queue.start_send_queue_workers()
+    try:
+        with send_queue.single_send_attempt(before), pytest.raises(NetworkError):
+            await send_queue.enqueue_call_api(
+                MagicMock(), MagicMock(self_id="fixture"), "send_group_msg", message="fake"
+            )
+        assert calls == ["started", "send"]
+        assert send_queue.send_queue_status()["retries"] == 0
+    finally:
+        await send_queue.stop_send_queue_workers()

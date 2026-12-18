@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import re
+from typing import TYPE_CHECKING
 
 import httpx
 from fastapi import HTTPException
@@ -20,6 +21,9 @@ from pallas.core.platform.ai_callback.internal_auth import (
     internal_auth_headers,
     verify_internal_token,
 )
+
+if TYPE_CHECKING:
+    from pallas.core.platform.ai_callback.task_types import MediaSubmitFailure
 
 _INTERNAL_PATH = "/pallas/api/internal/ai/tasks"
 _TASK_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
@@ -77,6 +81,7 @@ async def register_ai_task_from_aux(
 async def unregister_ai_task_from_aux(
     task_id: str,
     *,
+    failure_class: MediaSubmitFailure | None = None,
     client_host: str | None = "127.0.0.1",
     internal_token: str | None = None,
 ) -> dict[str, str]:
@@ -87,7 +92,10 @@ async def unregister_ai_task_from_aux(
     from pallas.core.platform.shard.coord.ai_task_registry import AiTaskRedisError
 
     try:
-        await TaskManager.remove_task(task_id)
+        if failure_class is None:
+            await TaskManager.remove_task(task_id)
+        else:
+            await TaskManager.remove_task(task_id, failure_class=failure_class)
     except AiTaskRedisError as exc:
         raise HTTPException(status_code=503, detail="task_cancel_retry") from exc
     return {"message": "ok"}
@@ -107,10 +115,11 @@ async def register_ai_task_in_bot_process(task_id: str, task_status: dict) -> No
         response.raise_for_status()
 
 
-async def unregister_ai_task_in_bot_process(task_id: str) -> None:
+async def unregister_ai_task_in_bot_process(task_id: str, *, failure_class: MediaSubmitFailure | None = None) -> None:
     async with _internal_client() as client:
         response = await client.delete(
             _bot_internal_url(task_id),
+            params={"failure_class": failure_class} if failure_class is not None else None,
             headers=internal_auth_headers(PURPOSE_AI_TASK_REGISTRATION),
         )
         response.raise_for_status()
