@@ -38,6 +38,7 @@ from pallas.core.shared.utils.format_exception import format_exception_for_log
 
 from .console_meta_store import get_console_meta, merge_console_version_from_disk
 from .console_read_cache import cached_read
+from .container_metrics import docker_runtime_metrics
 from .extended_common import check_pallas_write_token
 from .plugins_console_api import _list_plugins_dict
 
@@ -443,6 +444,7 @@ def _runtime_metrics() -> dict[str, Any]:
             logger.debug("[WebUI] Windows GetTickCount64 failed to estimate boot time: [{}]", e)
 
     return {
+        "docker": docker_runtime_metrics(),
         "platform": platform.platform(),
         "python": platform.python_version(),
         "hostname": hostname_s or None,

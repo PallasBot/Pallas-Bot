@@ -30,7 +30,9 @@
 
 ### `/system` 响应
 
-`data` 为系统资源快照；首页轮询约 5s，服务端有约 0.8s 读缓存。
+`data` 为系统资源快照；首页资源轮询约 30s，服务端有约 0.8s 读缓存。
+
+Docker 时 `runtime.docker` 含 `image_version`、`runtime_version`、`os`、`architecture`、`started_at`（Bot 进程 Unix 秒），CPU 核数和百分比（`cpu_used_cores`、`cpu_limit_cores`、`cpu_percent`、`cpu_unlimited`），内存字节和百分比（`memory_used`、`memory_limit`、`memory_percent`、`memory_unlimited`）。CPU 首次采样和未知指标为 null；仅明确 max 时标记不限额。未支持 cgroup v2 时不回退宿主机值。源码部署为 null，旧后端可能缺失此字段；原字段仍兼容旧控制台。
 
 ### `/auth/setup-status` 响应要点
 

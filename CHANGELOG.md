@@ -4,6 +4,8 @@
 
 ### Added
 
+- 控制台上报 Docker 容器运行时、cgroup v2 资源指标与镜像版本；不连接宿主机 Docker。
+
 - 新增 Docker 快速开始脚本（Linux/macOS/WSL 与 Windows PowerShell），输入 QQ 号后自动生成配置与随机数据库密码、启动服务、等待健康检查并显示首次登录密钥。
 
 - 新增宿主机侧 Docker 持久更新脚本（`update.sh` / `update.ps1`）与可选的每日自动更新（crontab / Windows 计划任务），不向 Bot 容器挂载 `docker.sock`；快速开始脚本会一并放入更新脚本。

@@ -231,3 +231,33 @@ async def test_drop_read_cache_removes_memory_and_snapshot(tmp_path, monkeypatch
         assert calls == 2
     finally:
         clear_extended_read_cache()
+
+
+def test_container_metrics_are_scoped_and_unknown_is_not_unlimited(tmp_path, monkeypatch) -> None:
+    from packages.pb_webui import container_metrics as cm
+
+    group = tmp_path / "test"
+    group.mkdir()
+    mountinfo = "30 20 0:29 /docker /sys/fs/cgroup rw - cgroup2 cgroup rw"
+    assert cm.cgroup_dir("0::/docker/test", mountinfo, tmp_path) == group
+    assert cm.cgroup_dir("0::/other/test", mountinfo, tmp_path) is None
+    assert cm.cgroup_dir("0::/docker/../test", mountinfo, tmp_path) is None
+    (group / "cpu.max").write_text("200000 100000")
+    (group / "cpu.stat").write_text("usage_usec 1000000")
+    (group / "memory.current").write_text("1024")
+    (group / "memory.max").write_text("4096")
+    monkeypatch.setattr(cm, "_sample", None)
+    times = iter([1.0, 2.0, 3.0])
+    monkeypatch.setattr(cm.time, "monotonic", lambda: next(times))
+    assert cm.read_cgroup_metrics(group)["cpu_percent"] is None
+    (group / "cpu.stat").write_text("usage_usec 1500000")
+    metrics = cm.read_cgroup_metrics(group)
+    assert metrics["cpu_percent"] == 25
+    assert metrics["memory_percent"] == 25
+    (group / "cpu.max").write_text("max 100000")
+    (group / "memory.max").unlink()
+    metrics = cm.read_cgroup_metrics(group)
+    assert metrics["cpu_unlimited"] and metrics["cpu_percent"] is None
+    assert not metrics["memory_unlimited"] and metrics["memory_limit"] is None
+    monkeypatch.setattr(cm, "running_in_docker", lambda: False)
+    assert cm.docker_runtime_metrics() is None

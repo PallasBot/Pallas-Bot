@@ -131,4 +131,4 @@ addopts = ["--import-mode=importlib"]
 # 测试总量预算（CI 由 tools/check_test_budget.py 检查）；超限需在同一 PR 调整并说明原因。
 [tool.test_budget]
 max_files = 140
-max_collected = 2441  # 增加快速队列日志来源与远端滚动窗口回归
+max_collected = 2442  # 增加 Docker 容器指标隔离回归
