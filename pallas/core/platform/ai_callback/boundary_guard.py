@@ -21,6 +21,7 @@ _log = logging.getLogger(__name__)
 
 _CALLBACK_PREFIX = "/callback/"
 _MEDIA_PROGRESS_PREFIX = "/pallas/api/internal/media-tasks"
+_MEDIA_PROBE_PREFIX = "/pallas/api/internal/media-probe/"
 _INTERNAL_TASKS_PREFIX = "/pallas/api/internal/ai/tasks"
 _TOOLS_PATH = "/pallas/api/internal/llm/tools/execute"
 _API_KEY_HEADER = "x-pallas-api-key"
@@ -70,7 +71,7 @@ def _callback_max_bytes() -> int:
 def match_rule(path: str) -> tuple[Callable[[dict[str, str]], tuple[bool, int]], Callable[[], int]] | None:
     if path.startswith(_CALLBACK_PREFIX):
         return _bearer_auth, _callback_max_bytes
-    if path.startswith(_MEDIA_PROGRESS_PREFIX):
+    if path.startswith((_MEDIA_PROGRESS_PREFIX, _MEDIA_PROBE_PREFIX)):
         return _bearer_auth, internal_json_max_bytes
     if path.startswith(_INTERNAL_TASKS_PREFIX):
         return _internal_auth, internal_json_max_bytes

@@ -8,10 +8,12 @@
 
 | 方法 | 路径 | 写 | 说明 |
 | --- | --- | --- | --- |
-| GET | `/llm/media-tasks` | | Query：`bot_id`、`group_id`（`0` 为私聊）、`capability`（`sing` / `tts` / `play` / `request` / `draw`）、`state`（`all` / `active` / `succeeded` / `failed` / `cancelled` / `timeout` / `interrupted`）、`submitted_from` / `submitted_to`（Unix 秒，开始含、结束不含）、`q`（任务 ID、QQ、歌曲、音色或消息 ID）、`offset`（默认 0）、`limit`（默认 50，最大 200） |
+| GET | `/llm/media-tasks` | | Query：`bot_id`、`group_id`（`0` 为私聊）、`capability`（`sing` / `tts` / `play` / `request` / `draw`）、`state`（`all` / `active` / `succeeded` / `failed` / `cancelled` / `timeout` / `interrupted`）、`submitted_from` / `submitted_to`（Unix 秒，开始含、结束不含）、`q`（任务 ID、QQ、歌名、歌曲 ID、音色或消息 ID）、`offset`（默认 0）、`limit`（默认 50，最大 200） |
 | GET | `/llm/media-tasks/{request_id}` | | 可选 Query：`bot_id`、`group_id`；指定范围与任务归属不符时返回 404 |
 
 列表按提交时间、请求 ID 从新到旧排列。时间和关键词先于状态统计筛选；响应返回实际使用的筛选值。`counts` 在 `state` 筛选前按当前范围与能力统计：`all`、`active`、`succeeded`、`failed`、`cancelled`、`timeout`、`interrupted`；`active` 包含已提交、排队、执行与投递中的任务。`total` 为状态筛选后的总数，`count` 为本页条数。任务记录包含归属、能力、状态、提交 / 回调 / 完成时间、派生耗时（见下表）、失败分类、白名单参数与结果以及阶段事件（`submitted`、`callback_received`、`delivery_started`、`succeeded` / `failed` / `cancelled` / `timeout` / `interrupted`）。存储不可读时返回 503，不按空列表处理。
+
+点歌与翻唱的 `details` 可包含登记时选中歌曲的 `song_id`、`song_name` 与可选 `song_artist`（原曲艺人，多位用 ` / ` 分隔）；翻唱音色仍是独立的 `speaker`。歌手只接受非空字符串，经现有长度限制清洗。后续回调结果不覆盖歌名、歌手；历史缺字段不迁移，搜索仍支持歌名子串、歌曲 ID 或任务 ID。
 
 | 耗时字段 | 起点、终点及来源 |
 | --- | --- |

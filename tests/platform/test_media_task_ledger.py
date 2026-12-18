@@ -253,13 +253,34 @@ async def test_runner_records_callback_outcomes_for_media_tasks(monkeypatch: pyt
         ),
     )
 
-    await TaskManager.add_task("sing-ok", {**make_task("sing-ok", "sing"), "start_time": time.time()})
+    await TaskManager.add_task(
+        "sing-ok",
+        make_task(
+            "sing-ok",
+            "sing",
+            start_time=time.time(),
+            song_id="12345",
+            song_name="  晴天  ",
+            song_artist="  周杰伦  ",
+            speaker="牛妹",
+        ),
+    )
+    registered = ledger.get_media_task("sing-ok")
+    assert registered["details"] == {
+        "song_id": "12345",
+        "song_name": "晴天",
+        "song_artist": "周杰伦",
+        "speaker": "牛妹",
+    }
     upload = UploadFile(filename="sing.mp3", file=BytesIO(b"ID3" + b"x" * 64))
     assert await ai_callback_runner.run_ai_callback("sing-ok", status="success", file=upload) == {"message": "ok"}
     ok = ledger.get_media_task("sing-ok")
     assert ok is not None
     assert ok["state"] == "succeeded"
     assert ok["details"]["file_size"] == 67
+    assert ok["details"]["song_name"] == "晴天"
+    assert ok["details"]["song_artist"] == "周杰伦"
+    assert ok["details"]["speaker"] == "牛妹"
     assert [stage["event"] for stage in ok["stages"]] == ["submitted", "callback_received", "succeeded"]
 
     await TaskManager.add_task("tts-fail", {**make_task("tts-fail", "tts"), "start_time": time.time()})
@@ -269,6 +290,18 @@ async def test_runner_records_callback_outcomes_for_media_tasks(monkeypatch: pyt
     assert failed["state"] == "failed"
     assert failed["failure_class"] == "task_failed"
     assert [stage["event"] for stage in failed["stages"]] == ["submitted", "callback_received", "failed"]
+
+    await TaskManager.add_task(
+        "request-fail",
+        make_task(
+            "request-fail", "request", start_time=time.time(), song_id=9876, song_name="合唱", song_artist="甲 / 乙"
+        ),
+    )
+    assert await ai_callback_runner.run_ai_callback("request-fail", status="failed") == {"message": "ok"}
+    request_failed = ledger.get_media_task("request-fail")
+    assert request_failed["state"] == "failed"
+    assert request_failed["details"]["song_name"] == "合唱"
+    assert request_failed["details"]["song_artist"] == "甲 / 乙"
 
     await TaskManager.add_task("draw-fail", {**make_task("draw-fail", "draw"), "start_time": time.time()})
     monkeypatch.setattr(ai_callback_runner, "send_group_image", AsyncMock(return_value=False))
@@ -848,3 +881,210 @@ def test_near_deadline_gets_one_priority_slot_and_attempt_is_snapshot_guarded(mo
     assert ledger.note_reconciliation_attempt("near-cutoff", origin, expected_last_reconciled_at=None)
     assert not ledger.note_reconciliation_attempt("near-cutoff", origin, expected_last_reconciled_at=None)
     assert ledger.reconciliation_candidates()[0]["request_id"] == "old-lively"
+
+
+def test_media_probe_nonce_expires_and_consumes_without_media_task(monkeypatch):
+    from pallas.core.platform.ai_callback import media_probe, boundary_guard
+
+    now = [100.0]
+    monkeypatch.setattr(media_probe.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(media_probe, "_pending", {})
+    nonce = media_probe.issue_media_probe()
+    assert not media_probe.consume_media_probe("fake")
+    assert media_probe.consume_media_probe(nonce)
+    assert not media_probe.consume_media_probe(nonce)
+    expired = media_probe.issue_media_probe()
+    now[0] += 61
+    assert not media_probe.consume_media_probe(expired)
+    rule = boundary_guard.match_rule(f"/pallas/api/internal/media-probe/{nonce}")
+    assert rule is not None
+    assert not ledger.list_media_tasks()["items"]
+
+
+def test_media_probe_http_auth_and_one_time_nonce(monkeypatch):
+    from types import SimpleNamespace
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from pallas.core.platform.ai_callback import http as callback_http, media_probe
+
+    app = FastAPI()
+    monkeypatch.setattr(callback_http, "_http_registered", False)
+    monkeypatch.setattr(callback_http, "get_app", lambda: app)
+    monkeypatch.setattr(
+        callback_http, "get_driver", lambda: SimpleNamespace(on_startup=lambda f: f, on_shutdown=lambda f: f)
+    )
+    monkeypatch.setattr(callback_http.ai_bearer, "resolve_ai_bearer_token", lambda: "fixture")
+    monkeypatch.setattr(callback_http.ai_bearer, "verify_ai_bearer", lambda value: value == "Bearer fixture")
+    callback_http.register_ai_callback_http()
+    nonce = media_probe.issue_media_probe()
+    with TestClient(app) as client:
+        url = f"/pallas/api/internal/media-probe/{nonce}"
+        assert client.post(url).status_code == 401
+        response = client.post(url, headers={"Authorization": "Bearer fixture"})
+        assert response.json() == {"ok": True, "probe_id": nonce}
+        assert client.post(url, headers={"Authorization": "Bearer fixture"}).status_code == 404
+    assert media_probe.revoke_media_probe(nonce)
+    assert not ledger.list_media_tasks()["items"]
+
+
+def test_song_metadata_list_detail_search_and_callback_whitelist():
+    app = FastAPI()
+    router = APIRouter()
+    register_media_tasks_router(router, x="/pallas/api", plugin_config=object())
+    app.include_router(router)
+    task = make_task(
+        "registered-song-id",
+        "request",
+        start_time=time.time(),
+        song_id=12345,
+        song_name="  真的歌名  ",
+        song_artist="  甲 / 乙  ",
+    )
+    ledger.record_media_task_submitted("registered-song-id", task)
+    ledger.record_media_task_submitted(
+        "legacy-song", make_task("legacy-song", "sing", start_time=time.time(), song_id=999)
+    )
+    ledger.record_media_task_submitted(
+        "invalid-artist", make_task("invalid-artist", "sing", start_time=time.time(), song_artist={"secret": "never"})
+    )
+    ledger.record_media_task_submitted(
+        "numeric-artist", make_task("numeric-artist", "sing", start_time=time.time(), song_artist=123)
+    )
+    ledger.record_media_task_submitted(
+        "bounded-artist", make_task("bounded-artist", "sing", start_time=time.time(), song_artist="艺" * 200)
+    )
+    with TestClient(app) as client:
+        base = "/pallas/api/llm/media-tasks"
+        for q in ("的歌", "12345", "registered-song"):
+            items = client.get(base, params={"q": q}).json()["data"]["items"]
+            assert len(items) == 1
+            assert items[0]["request_id"] == "registered-song-id"
+            assert items[0]["details"]["song_name"] == "真的歌名"
+            assert items[0]["details"]["song_artist"] == "甲 / 乙"
+        detail = client.get(base + "/registered-song-id").json()["data"]
+        assert detail["details"] == {"song_id": 12345, "song_name": "真的歌名", "song_artist": "甲 / 乙"}
+        ledger.record_media_task_callback_received("registered-song-id", task)
+        ledger.record_media_task_outcome(
+            "registered-song-id",
+            succeeded=True,
+            task_status=task,
+            result={"file_size": 20, "song_name": "伪造", "song_artist": "伪造"},
+        )
+        updated = client.get(base + "/registered-song-id").json()["data"]
+        assert updated["state"] == "succeeded"
+        assert updated["details"]["song_name"] == "真的歌名"
+        assert updated["details"]["song_artist"] == "甲 / 乙"
+        assert client.get(base, params={"q": "真的歌"}).json()["data"]["total"] == 1
+        legacy = client.get(base + "/legacy-song").json()["data"]
+        assert legacy["details"] == {"song_id": 999}
+        for name in ("invalid-artist", "numeric-artist"):
+            assert "song_artist" not in client.get(base + "/" + name).json()["data"]["details"]
+        bounded = client.get(base + "/bounded-artist").json()["data"]["details"]["song_artist"]
+        assert bounded == "艺" * 160
+
+
+@pytest.mark.asyncio
+async def test_local_draw_observation_api_and_collision(monkeypatch, isolate_media_task_ledger):
+    from pallas.api.platform import begin_local_draw_observation, finish_local_draw_observation
+
+    now = time.time()
+    ident = dict(bot_id="1", group_id=2, user_id=3, start_time=now, timeout_sec=90)
+    await begin_local_draw_observation("local-draw-1", **ident)
+    await begin_local_draw_observation("local-draw-1", **ident)
+    row = ledger.get_media_task("local-draw-1")
+    assert row["capability"] == "draw"
+    assert row["state"] == "submitted"
+    assert [stage["event"] for stage in row["stages"]] == ["submitted"]
+    assert row["details"] == {}
+    assert "local_draw_deadline" not in row
+    assert not TaskManager._tasks
+    assert not ledger.record_media_task_progress("local-draw-1", stage="queued", status="completed")
+    ledger.record_media_task_callback_received("local-draw-1", make_task("local-draw-1", "draw"))
+    ledger.record_media_task_outcome("local-draw-1", succeeded=False, failure_class="task_failed")
+    ledger.record_media_task_cancelled("local-draw-1")
+    ledger.record_media_task_timed_out(["local-draw-1"])
+    ledger.record_remote_media_failure("local-draw-1", "draw", "failed", "task_failed")
+    await finish_local_draw_observation("local-draw-1", **dict(ident, group_id=99), succeeded=False)
+    assert ledger.get_media_task("local-draw-1") == row
+    await finish_local_draw_observation("local-draw-1", **ident, succeeded=True)
+    await finish_local_draw_observation("local-draw-1", **ident, succeeded=False)
+    row = ledger.get_media_task("local-draw-1")
+    assert row["state"] == "succeeded"
+    assert row["callback_received_at"] is None
+    assert row["duration_ms"] >= 0
+    assert row["callback_wait_ms"] is None and row["delivery_ms"] is None
+    assert [stage["event"] for stage in row["stages"]] == ["submitted", "succeeded"]
+    assert ledger.list_media_tasks(bot_id=1, group_id=2, capability="draw")["total"] == 1
+    assert ledger.list_media_tasks(bot_id=1, group_id=99, capability="draw")["total"] == 0
+    app = FastAPI()
+    router = APIRouter()
+    register_media_tasks_router(router, x="/pallas/api", plugin_config=object())
+    app.include_router(router)
+    with TestClient(app) as client:
+        base = "/pallas/api/llm/media-tasks"
+        rows = client.get(base, params={"bot_id": 1, "group_id": 2, "capability": "draw"}).json()["data"]["items"]
+        assert len(rows) == 1 and rows[0]["state"] == "succeeded"
+        assert client.get(base + "/local-draw-1").json()["data"]["details"] == {}
+        assert client.get(base + "/local-draw-1", params={"group_id": 99}).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_local_draw_backfill_and_work_boundary(monkeypatch, isolate_media_task_ledger):
+    from pallas.api.platform import begin_local_draw_observation, finish_local_draw_observation
+
+    ident = dict(bot_id="1", group_id=0, user_id=3, start_time=time.time())
+    save = ledger._save_records
+    monkeypatch.setattr(ledger, "_save_records", lambda *_: (_ for _ in ()).throw(OSError("SECRET")))
+    await begin_local_draw_observation("local-draw-2", **ident)
+    monkeypatch.setattr(ledger, "_save_records", save)
+    await finish_local_draw_observation("local-draw-2", **ident, succeeded=False, failure_class="SECRET")
+    row = ledger.get_media_task("local-draw-2")
+    assert row["state"] == "failed" and row["failure_class"] == "task_failed"
+    assert "SECRET" not in isolate_media_task_ledger.read_text()
+    monkeypatch.setenv("PALLAS_BOT_ROLE", "work")
+    await begin_local_draw_observation("local-draw-work", **ident)
+    await finish_local_draw_observation("local-draw-work", **ident, succeeded=True)
+    assert ledger.get_media_task("local-draw-work") is None
+
+
+@pytest.mark.asyncio
+async def test_local_draw_deadline_not_registry_expiry(monkeypatch):
+    from pallas.api.platform import begin_local_draw_observation, finish_local_draw_observation
+
+    clock = {"time": 1000.0}
+    monkeypatch.setattr(ledger.time, "time", lambda: clock["time"])
+    monkeypatch.setenv("PALLAS_MEDIA_TASK_TIMEOUT_SEC", "60")
+    monkeypatch.setattr("pallas.core.platform.shard.coord.ai_task_registry.ai_task_ttl_sec", lambda: 60)
+    ident = dict(bot_id="1", group_id=2, user_id=3, start_time=1000.0, timeout_sec=600)
+    await begin_local_draw_observation("local-draw-long", **ident)
+    clock["time"] = 1300.0
+    assert ledger.get_media_task("local-draw-long")["state"] == "submitted"
+    clock["time"] = 1900.0
+    row = ledger.get_media_task("local-draw-long")
+    assert row["state"] == "timeout"
+    assert not row["callback_binding_expired"]
+    await finish_local_draw_observation("local-draw-long", **ident, succeeded=True)
+    assert ledger.get_media_task("local-draw-long") == row
+
+
+@pytest.mark.asyncio
+async def test_local_draw_file_io_does_not_block_event_loop(monkeypatch):
+    import threading
+
+    from pallas.api.platform import begin_local_draw_observation, finish_local_draw_observation
+
+    event_thread = threading.get_ident()
+    original = ledger._save_records
+    observed = []
+
+    def save(path, rows):
+        observed.append(threading.get_ident())
+        original(path, rows)
+
+    monkeypatch.setattr(ledger, "_save_records", save)
+    ident = dict(bot_id="1", group_id=2, user_id=3, start_time=time.time())
+    await begin_local_draw_observation("local-draw-thread", **ident)
+    await finish_local_draw_observation("local-draw-thread", **ident, succeeded=False, failure_class="timeout")
+    assert len(observed) == 2 and all(worker != event_thread for worker in observed)
+    assert ledger.get_media_task("local-draw-thread")["failure_class"] == "timeout"
+    assert ledger.get_media_task("local-draw-thread")["state"] == "failed"

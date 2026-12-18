@@ -171,6 +171,8 @@ Agent 主动跟进出口 `emit_group_proactive` 按群独立计数，`LLM_AGENT_
 
 唱歌、牛牛说（TTS）、点歌、播放与画画异步任务由 Bot 侧账本统一记录，供控制台「AI 观测 → 任务 → 媒体任务」查询。任务在 `TaskManager.add_task` 成功后登记，回调领取后记录收到结果，投递结果、取消和超时更新终态；回调失败记为 `failed`（`task_failed`），媒体文件明确投递失败记为 `failed`（`delivery_failed`）；已领取但无明确发送结果记为 `interrupted`（`delivery_unknown`），无第二次自动发送。工作辅进程提交的任务通过内部 AI 任务登记接口落到 Bot 主进程后入账，不在辅进程重复写入。
 
+直接网关画画由 Bot 主进程插件在实际执行边界调用 `pallas.api.platform.begin_local_draw_observation` 与 `finish_local_draw_observation`，只写观测账本，不登记 TaskManager、Redis 或 AI Runtime 回调。已有回调画画仍走原路径。仅明确发送成功记作 succeeded；取消或进程退出后由本地画画专用截止时间收尾，不推算回调、排队或投递耗时，也不将超时视为回调绑定过期。写入失败不影响画画业务；如果开始记录失败，结束时能按原始身份补建，但不保证存储故障期间存在记录。工作辅进程不支持该本地观测接口。
+
 账本位于 `data/pb_webui/pallas_llm/media_tasks.json`，读写使用跨进程文件锁与原子替换；终态记录默认保留 7 天、最多 500 条，活动任务超 1 小时无更新按超时处理，可用 `PALLAS_MEDIA_TASK_RETENTION_SEC`、`PALLAS_MEDIA_TASK_MAX_RECORDS`、`PALLAS_MEDIA_TASK_TIMEOUT_SEC` 覆盖。记录只保存白名单参数（歌曲 ID、音色、片段、音调、字数、结果大小等）与阶段事件，不保存 TTS 正文、Prompt 原文、鉴权信息或音频二进制。
 
 媒体服务内部阶段由 `Pallas-Bot-AI` 的 `app/media/execution.py` 统一跟踪（按 `request_id` 关联，阶段含排队、下载、切片、人声分离、音色转换、混音、拼接、语音合成、选歌 / 读歌、缓存命中），经 `POST /pallas/api/internal/media-tasks/{request_id}/progress` 带 AI Bearer 推送；Bot 账本追加 `event=stage` 的 `detail`（阶段 ID）与 `status`（`started` / `completed` / `failed`）。该入口受 `AiBoundaryGuard` 鉴权与 JSON 字节上限约束；任务已终态或不存在时忽略进度，不覆盖取消与终态结果。AI 侧自身也保留任务记录与阶段列表，供本机 `/v1/media/tasks/{task_id}` 查询（支持按 `task_id` 或 `request_id` 查询）。
@@ -196,3 +198,11 @@ Agent 主动跟进出口 `emit_group_proactive` 按群独立计数，`LLM_AGENT_
 完成局部验证后，执行仓库约定的 Ruff 检查。完整的入口与投递接线见 [LLM 输出路径](llm-output-path.md)。
 
 媒体任务观测文件读写经工作线程执行，不阻塞 Bot 消息和回调事件循环。执行阶段采用有界白名单，收到回调后忽略迟到进度；真实回调可纠正观测超时。无真实执行阶段时不推算排队或运行耗时。
+
+
+### 媒体安装预检
+
+控制台安装计划由 `media_install_preflight` 统一提供版本、设备、资源和本机归属
+只读证据；`media_readiness` 共用检查模型和本机监听归属判断。预览仅保存短期内部
+选项和修订摘要，执行入口在安装互斥范围内完整复查，任何已知阻断不创建 job。
+安装确认不等于能力就绪，未知空间/模型证据保留为空，未授权外部实例不由 Bot 控制。

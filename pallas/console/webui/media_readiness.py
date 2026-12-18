@@ -10,11 +10,10 @@ import asyncio
 import hmac
 import platform
 import shutil
-import socket
 import sys
 from typing import TYPE_CHECKING, Any, Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from pallas.console.cli.ai_callback_settings import read_ai_env_key
 from pallas.console.cli.ai_ops import managed_ai_root, resolve_ai_repo_root
@@ -44,6 +43,8 @@ class MediaReadinessCheck(BaseModel):
     reason: str
     required: bool = True
     action: str | None = None
+    reason_code: str | None = None
+    capabilities: list[str] = Field(default_factory=list)
 
 
 class MediaCapabilityReadiness(BaseModel):
@@ -51,6 +52,9 @@ class MediaCapabilityReadiness(BaseModel):
     label: str
     state: Literal["ready", "missing", "stopped", "error", "unknown"]
     checks: list[MediaReadinessCheck]
+    latest_failure_task_id: str | None = None
+    probe_checked_at: float | None = None
+    probe_expires_at: float | None = None
 
 
 class MediaReadinessData(BaseModel):
@@ -68,15 +72,28 @@ def check(
     action: str | None = None,
     *,
     required: bool = True,
+    reason_code: str | None = None,
+    capabilities: list[str] | None = None,
 ) -> MediaReadinessCheck:
     return MediaReadinessCheck(
-        id=key, label=label, status=status, reason=reason, required=required, action=action if status != "ok" else None
+        id=key,
+        label=label,
+        status=status,
+        reason=reason,
+        required=required,
+        action=action if status != "ok" else None,
+        reason_code=reason_code or f"{key}_{status}",
+        capabilities=capabilities or [],
     )
 
 
 def local_preflight(root: Path | None, connect: bool, health_ok: bool) -> list[MediaReadinessCheck]:
+    from pallas.console.webui.media_install_preflight import platform_check
+
     rows = [
-        check("platform", "系统架构", "ok", f"{platform.system()} / {platform.machine()}", required=False),
+        check("platform", "系统架构", "ok", f"{platform.system()} / {platform.machine()}", required=False)
+        if connect
+        else platform_check(required=False)
     ]
     if connect:
         rows.append(check("deployment", "部署方式", "ok", "连接已有服务；运行时由宿主机或远端维护", required=False))
@@ -134,19 +151,11 @@ def local_preflight(root: Path | None, connect: bool, health_ok: bool) -> list[M
 
 
 def local_port_check(root: Path | None, health_ok: bool) -> MediaReadinessCheck:
-    if health_ok:
-        return check("port", "服务端口", "ok", "现有服务可达", required=False)
-    port = resolve_ai_listen_port(root)
-    if not 1 <= port <= 65535:
-        return check("port", "服务端口", "failed", "媒体服务端口无效", "configure_runtime")
-    try:
-        # TCP connect only: no binding/reservation, no arbitrary host scanning.
-        with socket.create_connection(("127.0.0.1", port), timeout=0.4):
-            return check("port", "服务端口", "failed", "端口已有监听，但媒体健康检查未通过", "configure_runtime")
-    except ConnectionRefusedError:
-        return check("port", "服务端口", "ok", "未检测到本地回环监听；未预留端口")
-    except OSError:
-        return check("port", "服务端口", "unknown", "未能确认监听状态", "configure_runtime", required=False)
+    from pallas.console.webui.media_install_preflight import listener_check
+
+    del health_ok
+    row, _revision = listener_check(root, resolve_ai_listen_port(root), required=False)
+    return row
 
 
 def installation_prerequisites(action: str) -> list[MediaReadinessCheck]:
@@ -194,7 +203,13 @@ def plugin_snapshot() -> tuple[dict[str, MediaReadinessCheck], str | None]:
     plugin_token = None
     for capability, label in (("sing", "唱歌"), ("tts", "牛牛说")):
         if capability not in loaded:
-            action = "install_extension" if not installed and webui_extension_install_enabled() else "configure_runtime"
+            action = (
+                "restart_bot"
+                if installed
+                else "install_extension"
+                if webui_extension_install_enabled()
+                else "configure_runtime"
+            )
             checks[capability] = check(
                 "extension",
                 "Bot 插件",
@@ -329,17 +344,47 @@ def aggregate_state(checks: list[MediaReadinessCheck]) -> Literal["ready", "miss
     return "ready"
 
 
-async def media_readiness() -> MediaReadinessData:
+def probe_check(key: str, label: str, status: str | None, action: str, *, required: bool = True) -> MediaReadinessCheck:
+    return check(
+        key,
+        label,
+        "ok" if status == "passed" else "failed" if status == "failed" else "unknown",
+        "已通过短时探测" if status == "passed" else "探测未通过" if status == "failed" else "尚无有效探测证据",
+        action,
+        required=required,
+    )
+
+
+def latest_failure_tasks() -> dict[str, str]:
+    from pallas.core.platform.ai_callback.media_task_ledger import latest_media_failures
+
+    try:
+        return latest_media_failures()
+    except Exception:
+        return {}
+
+
+async def media_readiness(*, probe_data: dict[str, Any] | None = None) -> MediaReadinessData:
     connect, root, runtime = await asyncio.to_thread(runtime_snapshot)
     health_ok = (runtime.get("health") or {}).get("ok") is True
+    from pallas.console.webui.media_plugin_readiness import plugin_effective_connection_checks
+    from pallas.console.webui.media_probe_client import fetch_probe
+
     plugins, plugin_token = plugin_snapshot()
+    expected_base = ai_media_assets_base().removesuffix("/api/media/assets")
+    connections = plugin_effective_connection_checks(expected_base)
+
     bot_token = resolve_ai_bearer_token()
     # Skip expensive reads if the HTTP service is offline. No false "model missing" via empty dict.
     pending_tasks = [
         asyncio.to_thread(redis_snapshot, root),
         asyncio.to_thread(local_preflight, root, connect, health_ok),
+        asyncio.to_thread(latest_failure_tasks),
     ]
-    redis_row, preflight = await asyncio.gather(*pending_tasks)
+    redis_row, preflight, failures = await asyncio.gather(*pending_tasks)
+    if probe_data is None:
+        probe_data = await fetch_probe() if health_ok else {}
+    probe_rows = probe_data.get("capabilities", {})
     assets = await fetch_media_assets_status(timeout_sec=3.0) if health_ok else {}
     ncm = (
         await ncm_check()
@@ -361,7 +406,7 @@ async def media_readiness() -> MediaReadinessData:
         health = check(
             "runtime", "媒体服务", "failed", "健康接口未通过探测", "connect_runtime" if connect else "start_runtime"
         )
-    common = [health, token_check(assets, plugin_token, bot_token), callback_check(root, runtime), redis_row]
+    common = [health, token_check(assets, plugin_token, bot_token)]
     packages = assets.get("media_packages_enabled") or {} if assets.get("ok") else {}
     asset_rows = assets.get("assets") or {} if assets.get("ok") else {}
     capabilities = []
@@ -372,8 +417,21 @@ async def media_readiness() -> MediaReadinessData:
         ("play", "播放", "sing", "fast", ()),
     ):
         package_enabled = packages.get(package) if isinstance(packages, dict) else None
-        rows = [*common, plugins[package], worker_check(root, runtime, worker)]
-        rows.append(
+        proof = probe_rows.get(cap, {})
+        actual_queue = proof.get("queue_consumer")
+        actual_callback = proof.get("callback")
+        rows = [*common, plugins[package], connections[cap]]
+        rows.extend((
+            probe_check("api_auth", "API 鉴权", proof.get("api_auth"), "configure_token"),
+            probe_check(f"{worker}_worker", "队列消费", actual_queue, "recheck")
+            if actual_queue in {"passed", "failed"}
+            else worker_check(root, runtime, worker),
+            probe_check("callback", "回调鉴权", actual_callback, "recheck")
+            if actual_callback in {"passed", "failed"}
+            else callback_check(root, runtime),
+            # Actual authenticated consumer evidence supersedes a mere TCP connection check.
+            redis_row.model_copy(update={"required": actual_queue != "passed"}),
+            probe_check("capability_registered", "能力注册", proof.get("capability_registered"), "configure_runtime"),
             check(
                 "dependencies",
                 "服务依赖",
@@ -384,19 +442,23 @@ async def media_readiness() -> MediaReadinessData:
                 if package_enabled is False
                 else "依赖状态未知",
                 "configure_runtime",
-            )
-        )
+            ),
+        ))
         if required_assets:
-            ffmpeg_known = root is not None and shutil.which("ffmpeg") is not None
-            rows.append(
-                check(
-                    "ffmpeg",
-                    "音频处理工具",
-                    "ok" if ffmpeg_known else "unknown",
-                    "当前运行环境 PATH 已找到音频工具" if ffmpeg_known else "音频工具可用性尚未核实",
-                    "configure_runtime",
-                )
-            )
+            rows.extend((
+                probe_check("ffmpeg", "音频处理工具", proof.get("audio_tools"), "configure_runtime"),
+                probe_check("device", "推理设备", proof.get("device"), "configure_runtime"),
+                probe_check("voice", "所选音色", proof.get("voice"), "select_models"),
+                probe_check(
+                    "asset_generation",
+                    "运行中模型版本",
+                    proof.get("asset_generation"),
+                    "restart_runtime" if proof.get("asset_generation") == "failed" else "recheck",
+                ),
+                probe_check("model_inference", "实际推理", proof.get("model_inference"), "recheck", required=False),
+            ))
+        if cap == "tts":
+            rows.append(probe_check("model_config", "语音模型配置", proof.get("model_config"), "select_models"))
         for asset in required_assets:
             ready = (
                 asset_rows.get(asset, {}).get("ready")
@@ -413,6 +475,20 @@ async def media_readiness() -> MediaReadinessData:
                 )
             )
         if cap in ("request", "play"):
-            rows.append(ncm)
-        capabilities.append(MediaCapabilityReadiness(id=cap, label=label, state=aggregate_state(rows), checks=rows))
+            rows.extend((ncm, probe_check("source", "媒体来源", proof.get("source"), "recheck")))
+        capabilities.append(
+            MediaCapabilityReadiness(
+                id=cap,
+                label=label,
+                state=aggregate_state(rows),
+                checks=rows,
+                latest_failure_task_id=failures.get(cap),
+                probe_checked_at=probe_data.get("checked_at")
+                if cap in probe_data.get("probed_capabilities", probe_rows)
+                else None,
+                probe_expires_at=probe_data.get("expires_at")
+                if cap in probe_data.get("probed_capabilities", probe_rows)
+                else None,
+            )
+        )
     return MediaReadinessData(mode="connect" if connect else "local", capabilities=capabilities, preflight=preflight)

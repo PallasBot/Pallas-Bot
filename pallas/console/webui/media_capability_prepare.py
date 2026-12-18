@@ -5,15 +5,16 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
+from urllib.parse import urlsplit
 
 from pallas.console.cli.ai_install import forbid_ai_clone
 from pallas.console.cli.ai_ops import managed_ai_root, resolve_ai_repo_root
-from pallas.console.cli.ai_supervisor import is_managed_ai_root
+from pallas.console.cli.ai_supervisor import is_loopback_host, is_managed_ai_root, resolve_ai_listen_port
 from pallas.console.cli.extension_ops import install_official_extension_with_options
 from pallas.console.webui.extension_install import pip_package_installed, webui_extension_install_enabled
 from pallas.console.webui.media_readiness import plugin_snapshot
 from pallas.console.webui.plugin_store_job_progress import get_active_plugin_store_job
-from pallas.product.llm.media_assets import fetch_media_assets_status
+from pallas.product.llm.media_assets import ai_media_assets_base, fetch_media_assets_status
 
 if TYPE_CHECKING:
     from pallas.console.webui.ai_install_progress import AiInstallJob
@@ -39,7 +40,39 @@ def _managed_root_matches(expected: Path) -> bool:
     )
 
 
-async def prepare_media_capabilities(job: AiInstallJob, selected: list[MediaCapability]) -> None:
+def managed_endpoint_verified(expected: Path, base: str) -> bool:
+    """A configured local path does not establish the actual HTTP listener's authority."""
+    from pallas.console.webui.media_install_preflight import listener_check
+
+    if not _managed_root_matches(expected):
+        return False
+    try:
+        parsed = urlsplit(base)
+        if (
+            parsed.scheme != "http"
+            or not parsed.hostname
+            or not is_loopback_host(parsed.hostname)
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.query
+            or parsed.fragment
+            or parsed.path != "/api/media/assets"
+            or parsed.port != resolve_ai_listen_port(expected)
+        ):
+            return False
+        row, revision = listener_check(expected, parsed.port, required=True)
+        return row.status == "ok" and len(revision) == 3 and revision[2] is True
+    except (ValueError, OSError):
+        return False
+
+
+async def prepare_media_capabilities(
+    job: AiInstallJob,
+    selected: list[MediaCapability],
+    *,
+    confirmed_manifest_version: str | None = None,
+    confirmed_manifest_digest: str | None = None,
+) -> None:
     chosen = list(dict.fromkeys(selected))
     required = list(dict.fromkeys(asset for cap in chosen for asset in _REQUIRED_ASSETS[cap]))
     outcome: dict[str, Any] = {
@@ -78,14 +111,27 @@ async def prepare_media_capabilities(job: AiInstallJob, selected: list[MediaCapa
         else required.copy()
     )
     outcome["download_allowed"] = status.get("ok") is True and status.get("download_allowed") is True
-    # Existing API has no download/delete mutual exclusion. Never initiate a concurrent write.
+    from pallas.console.webui.media_auto_assets import prepare_confirmed_assets
+
+    if confirmed_manifest_version and confirmed_manifest_digest:
+        await prepare_confirmed_assets(
+            job,
+            expected,
+            chosen,
+            outcome,
+            confirmed_manifest_version=confirmed_manifest_version,
+            confirmed_manifest_digest=confirmed_manifest_digest,
+        )
+    if outcome.get("asset_download_state") in {"failed", "unknown", "busy"}:
+        job.push("failed", error="素材准备结果未确认；请先核对下载任务，避免重复操作", result=job.result)
+        return
     installed = pip_package_installed(_PACKAGE)
     if not installed:
         if not webui_extension_install_enabled() or get_active_plugin_store_job() is not None:
             outcome["extension_state"] = "install_blocked"
             job.push("failed", error="当前无法安装官方媒体扩展；请等待插件任务完成或手动安装", result=job.result)
             return
-        job.push("running", "准备官方媒体扩展（不重启 Bot）…", step="capabilities", progress_percent=98)
+        job.push("running", "准备官方媒体扩展（不重启 Bot）…", step="extensions", progress_percent=98)
         try:
             result = await install_official_extension_with_options(_PACKAGE, restart=False)
         except Exception:
@@ -96,7 +142,8 @@ async def prepare_media_capabilities(job: AiInstallJob, selected: list[MediaCapa
             outcome["extension_state"] = "install_failed"
             job.push("failed", error="未确认官方媒体扩展已安装", result=job.result)
             return
-        outcome["restart_required"] = bool(result.get("needs_restart"))
+        job.record_step_evidence(evidence={"extension_installed": True})
+        outcome["restart_required"] = outcome["restart_required"] or bool(result.get("needs_restart"))
     checks, _ = await asyncio.to_thread(plugin_snapshot)
     outcome["checks"] = {cap: checks["tts" if cap == "tts" else "sing"].model_dump() for cap in chosen}
     selected_checks = [checks["tts" if cap == "tts" else "sing"] for cap in chosen]
@@ -111,4 +158,21 @@ async def prepare_media_capabilities(job: AiInstallJob, selected: list[MediaCapa
         if all(row.status == "ok" or row.action in {"enable_sing", "enable_tts"} for row in selected_checks)
         else "check_required"
     )
-    job.message = "扩展准备已结束；请按清单补齐模型、启用插件及核对运行状态"
+    # Explicit install confirmation also authorizes harmless queue/callback observations.
+    from pallas.console.webui.media_probe_client import fetch_probe
+    from pallas.console.webui.media_readiness import media_readiness
+
+    evidence = (
+        await fetch_probe(selected=chosen, explicit=True)
+        if await asyncio.to_thread(managed_endpoint_verified, expected, ai_media_assets_base())
+        else {}
+    )
+    snapshot = await media_readiness(probe_data=evidence)
+    outcome["readiness"] = {row.id: row.model_dump() for row in snapshot.capabilities if row.id in chosen}
+    outcome["capability_verified"] = (
+        set(outcome["readiness"]) == set(chosen)
+        and all(row.state == "ready" for row in snapshot.capabilities if row.id in chosen)
+        and not outcome["restart_required"]
+    )
+    job.result["capability_verified"] = outcome["capability_verified"]
+    job.message = "能力准备已完成；请查看就绪结果与待修复项"

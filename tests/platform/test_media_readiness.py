@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
@@ -203,21 +203,24 @@ def test_install_preflight_checks_only_needed_tools(monkeypatch, tmp_path):
 
 
 def test_install_preflight_failure_and_remote_guard_via_api(monkeypatch, tmp_path):
-    import time
     from packages.pb_webui import ai_extension_api
     from packages.pb_webui.config import Config
-    from pallas.console.cli import ai_install, ai_ops
+    from pallas.console.cli import ai_install
+    from pallas.console.webui import media_install_preflight as preflight
 
     monkeypatch.setattr(ai_extension_api, "check_pallas_write_token", lambda *_a, **_kw: None)
-    monkeypatch.setattr(ai_install, "forbid_ai_clone", lambda: False)
-    monkeypatch.setattr(ai_ops, "resolve_ai_repo_root", lambda: tmp_path)
+    monkeypatch.setattr(preflight, "forbid_ai_clone", lambda **_kw: False)
+    monkeypatch.setattr(preflight, "resolve_ai_repo_root", lambda: tmp_path)
     monkeypatch.setattr(
-        readiness,
+        preflight,
         "installation_prerequisites",
         lambda _action: [readiness.check("uv", "依赖管理器", "missing", "没有 uv")],
     )
+    monkeypatch.setattr(
+        preflight, "source_version", lambda *_: (readiness.check("source", "来源", "ok", "fixture"), None)
+    )
 
-    # No bootstrap must be started if preflight failed.
+    # No bootstrap may start after preflight failed.
     def fail_if_called(*_args, **_kwargs):
         pytest.fail("bootstrap should not start after preflight fails")
 
@@ -226,25 +229,16 @@ def test_install_preflight_failure_and_remote_guard_via_api(monkeypatch, tmp_pat
     router = APIRouter()
     register_ai_extension_router(router, x="/api", plugin_config=Config())
     app.include_router(router)
-    try:
-        with TestClient(app) as client:
-            started = client.post("/api/ai-extension/install", json={"action": "bootstrap"})
-            assert started.status_code == 200
-            job_id = started.json()["data"]["job_id"]
-            for _ in range(200):
-                job = client.get(f"/api/ai-extension/install/jobs/{job_id}").json()["data"]
-                if job["phase"] == "failed":
-                    break
-                time.sleep(0.005)
-            assert job["phase"] == "failed"
-            assert job["step"] == "preflight"
-            assert job["result"]["preflight"][0]["id"] == "uv"
-            monkeypatch.setattr(ai_install, "forbid_ai_clone", lambda: True)
-            rejected = client.post("/api/ai-extension/install", json={"action": "bootstrap"})
-            assert rejected.status_code == 409
-    finally:
-        if "job_id" in locals():
-            ai_install_progress._JOBS.pop(job_id, None)
+    with TestClient(app) as client:
+        base = "/api/ai-extension/install"
+        options = {"action": "bootstrap"}
+        planned = client.post(base + "/plan", json=options).json()["data"]
+        assert any(row["id"] == "uv" and row["status"] == "missing" for row in planned["preflight"])
+        assert client.post(base, json=options).status_code == 409
+        monkeypatch.setattr(preflight, "forbid_ai_clone", lambda **_kw: True)
+        remote = client.post(base + "/plan", json=options).json()["data"]
+        assert any(row["id"] == "ownership" and row["status"] == "failed" for row in remote["preflight"])
+        assert client.post(base, json=options).status_code == 409
 
 
 @pytest.mark.asyncio
@@ -283,6 +277,7 @@ def test_install_plan_revalidates_and_reuses_active_job(monkeypatch, tmp_path):
     from packages.pb_webui import ai_extension_api
     from packages.pb_webui.config import Config
     from pallas.console.cli import ai_install
+    from pallas.console.webui import media_install_preflight as preflight
 
     now = [100.0]
     rev = [(1,)]
@@ -290,7 +285,7 @@ def test_install_plan_revalidates_and_reuses_active_job(monkeypatch, tmp_path):
     monkeypatch.setattr(ai_extension_api, "_install_config_revision", lambda: rev[0])
     monkeypatch.setattr(ai_extension_api, "check_pallas_write_token", lambda *_a, **_kw: None)
     monkeypatch.setattr(ai_install, "forbid_ai_clone", lambda **_kw: False)
-    monkeypatch.setattr(readiness, "installation_prerequisites", lambda _action: [])
+    monkeypatch.setattr(preflight, "install_preflight", lambda **_kw: preflight.InstallPreflight([], ("fixture",)))
     monkeypatch.setattr(ai_install_progress, "_JOBS", {})
     monkeypatch.setattr(ai_install_progress, "_install_snapshot_path", lambda: tmp_path / "install.json")
     monkeypatch.setattr(ai_install_progress, "run_ai_install_job", AsyncMock())
@@ -321,4 +316,558 @@ def test_install_plan_revalidates_and_reuses_active_job(monkeypatch, tmp_path):
         again = client.post(base, json={**options, "plan_id": valid})
         assert first.status_code == again.status_code == 200
         assert first.json()["data"]["job_id"] == again.json()["data"]["job_id"]
-        assert client.post(base, json={**options, "use_gpu": True}).status_code == 409
+        conflict = client.post(base, json={**options, "use_gpu": True})
+        assert conflict.status_code == 409
+        assert conflict.json()["detail"]["job_id"] == first.json()["data"]["job_id"]
+
+
+def test_preflight_disk_shortage_and_dedup_selected_assets(monkeypatch, tmp_path):
+    from pallas.console.webui import media_install_preflight as preflight
+
+    manifest = {
+        "manifest_version": 1,
+        "revision": "test",
+        "capabilities": {"tts": ["shared", "voice", "shared"], "sing": ["shared", "song"]},
+        "assets": {
+            "shared": {"download_bytes": 100, "installed_bytes": 200, "required_disk_bytes": 300},
+            "voice": {"download_bytes": 200, "installed_bytes": 400, "required_disk_bytes": 600},
+            "song": {"download_bytes": 99999, "installed_bytes": 99999, "required_disk_bytes": 99999},
+        },
+    }
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(preflight.shutil, "disk_usage", lambda _path: SimpleNamespace(free=100))
+    result = preflight.estimate_assets(tmp_path, manifest, ["tts"])
+    assert result.download_bytes == 300
+    assert result.disk_bytes >= 900
+    assert result.check.status == "failed"
+    assert result.check.reason_code == "disk_insufficient"
+    assert result.volumes[0].free_bytes == 100
+
+
+def test_install_execution_rechecks_preflight_under_mutex(monkeypatch, tmp_path):
+    from packages.pb_webui import ai_extension_api
+    from packages.pb_webui.config import Config
+    from pallas.console.cli import ai_install
+    from pallas.console.webui.media_install_preflight import InstallPreflight
+
+    monkeypatch.setattr(ai_extension_api, "check_pallas_write_token", lambda *_a, **_kw: None)
+    monkeypatch.setattr(ai_extension_api, "_install_config_revision", lambda: ("fixed",))
+    monkeypatch.setattr(ai_install, "forbid_ai_clone", lambda **_kw: False)
+    monkeypatch.setattr(ai_install_progress, "_JOBS", {})
+    monkeypatch.setattr(ai_install_progress, "_install_snapshot_path", lambda: tmp_path / "install.json")
+    start = AsyncMock()
+    monkeypatch.setattr(ai_install_progress, "run_ai_install_job", start)
+    changed = [False]
+    from pallas.console.webui import media_install_preflight as preflight
+
+    def preview(**_kwargs):
+        checks = [readiness.check("port", "端口", "failed" if changed[0] else "ok", "fixture")]
+        return InstallPreflight(checks=checks, revision=("port", changed[0]))
+
+    monkeypatch.setattr(preflight, "install_preflight", preview)
+    app = FastAPI()
+    router = APIRouter()
+    register_ai_extension_router(router, x="/api", plugin_config=Config())
+    app.include_router(router)
+    base = "/api/ai-extension/install"
+    options = {"action": "bootstrap"}
+    with TestClient(app) as client:
+        data = client.post(base + "/plan", json=options).json()["data"]
+        assert not ai_install_progress._JOBS and not (tmp_path / "install.json").exists()
+        changed[0] = True
+        assert client.post(base, json={**options, "plan_id": data["plan_id"]}).status_code == 409
+        assert client.post(base, json=options).status_code == 409
+        start.assert_not_called()
+        assert not ai_install_progress._JOBS
+
+
+def test_preflight_foreign_listener_rejected_even_inside_managed_root(monkeypatch, tmp_path):
+    import os
+    import socket
+
+    from pallas.console.webui import media_install_preflight as preflight
+
+    monkeypatch.setattr(preflight, "is_managed_ai_root", lambda _root: True)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "logs").mkdir()
+    (tmp_path / "logs" / "api.pid").write_text(str(os.getpid()))
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        sock.listen()
+        row, _revision = preflight.listener_check(tmp_path, sock.getsockname()[1], required=True)
+        assert row.status == "failed"
+        assert row.action == "release_port"
+
+
+def test_preflight_unknown_manifest_and_unavailable_gpu(monkeypatch, tmp_path):
+    import sys
+    from types import SimpleNamespace
+
+    from pallas.console.webui import media_install_preflight as preflight
+
+    monkeypatch.setattr(preflight.shutil, "disk_usage", lambda _: SimpleNamespace(free=10**10))
+    disk = preflight.estimate_assets(tmp_path, {}, ["tts"], device="gpu")
+    assert disk.check.status == "unknown"
+    assert disk.disk_bytes is None and disk.download_bytes is None
+    monkeypatch.setitem(sys.modules, "pynvml", None)
+    assert preflight.device_check(True, ["tts"]).status == "failed"
+    assert preflight.device_check(False, ["tts"]).status == "ok"
+
+
+def test_install_does_not_enter_step_when_durable_intent_fails(monkeypatch, tmp_path):
+    monkeypatch.setattr(ai_install_progress, "_install_snapshot_path", lambda: tmp_path / "install.json")
+    monkeypatch.setattr(ai_install_progress, "_JOBS", {})
+    job = ai_install_progress.create_ai_install_job("bootstrap", input_digest="a" * 64)
+    job.push("running", step="preflight")
+    monkeypatch.setattr(
+        ai_install_progress, "atomic_write_text", lambda *_args, **_kwargs: (_ for _ in ()).throw(OSError())
+    )
+    with pytest.raises(ai_install_progress.InstallJournalError):
+        job.push("running", step="bootstrap")
+    assert job.step == "preflight"
+    assert job.as_dict()["steps"][-1]["step"] == "preflight"
+
+
+def test_install_step_journal_retains_latest_redacted_interruption(monkeypatch, tmp_path):
+    monkeypatch.setattr(ai_install_progress, "_install_snapshot_path", lambda: tmp_path / "install.json")
+    monkeypatch.setattr(ai_install_progress, "_JOBS", {})
+    job = ai_install_progress.create_ai_install_job("bootstrap", input_digest="a" * 64, target_version="b" * 40)
+    job.push("running", step="preflight")
+    job.record_step_evidence(evidence={"passed": True}, artifact_ids=["c" * 64])
+    job.push("running", step="bootstrap", line="credential-fixture")
+    ai_install_progress._JOBS.clear()
+    restored = ai_install_progress.get_latest_ai_install_job()
+    assert restored is not None
+    data = restored.as_dict()
+    assert data["recovery_state"] == "requires_recheck"
+    assert data["allowed_actions"] == ["recheck"]
+    assert data["steps"][0]["status"] == "complete"
+    assert data["steps"][1]["status"] == "intent"
+    assert data["steps"][0]["evidence"] == {"passed": True}
+    assert "credential-fixture" not in (tmp_path / "install.json").read_text()
+
+
+def test_install_restarted_process_uses_child_identity_to_block_duplicate(monkeypatch, tmp_path):
+    import subprocess
+    import sys
+
+    monkeypatch.setattr(ai_install_progress, "_install_snapshot_path", lambda: tmp_path / "install.json")
+    monkeypatch.setattr(ai_install_progress, "_JOBS", {})
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    try:
+        job = ai_install_progress.create_ai_install_job("bootstrap")
+        job.push("running", step="bootstrap")
+        job.mark_child_process(child.pid)
+        ai_install_progress._JOBS.clear()
+        restored = ai_install_progress.get_latest_ai_install_job()
+        assert restored.recovery_blocked == "process_active"
+        with pytest.raises(ai_install_progress.InstallJournalError):
+            ai_install_progress.create_ai_install_job("bootstrap")
+        child.terminate()
+        child.wait(5)
+        assert ai_install_progress.get_latest_ai_install_job().recovery_blocked is None
+        assert ai_install_progress.get_active_ai_install_job() is None
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait(5)
+
+
+def test_corrupt_install_snapshot_cannot_authorize_new_install(monkeypatch, tmp_path):
+    snapshot = tmp_path / "install.json"
+    snapshot.write_text("{")
+    monkeypatch.setattr(ai_install_progress, "_install_snapshot_path", lambda: snapshot)
+    monkeypatch.setattr(ai_install_progress, "_JOBS", {})
+    with pytest.raises(ai_install_progress.InstallJournalError):
+        ai_install_progress.create_ai_install_job("bootstrap")
+    assert snapshot.read_text() == "{"
+
+
+@pytest.mark.asyncio
+async def test_auto_assets_requires_confirmed_manifest_and_downloads_only_selected(monkeypatch, tmp_path):
+    import hashlib
+    import json
+    from types import SimpleNamespace
+
+    from pallas.console.webui import media_auto_assets
+    from pallas.console.webui import media_capability_prepare
+
+    sha = "a" * 64
+    manifest = {
+        "manifest_version": 1,
+        "revision": "fixture",
+        "assets": {
+            "tts": {"sha256": sha, "download_bytes": 100, "revision": "rev"},
+            "sing_pallas": {"sha256": sha, "download_bytes": 200, "revision": "rev"},
+        },
+    }
+    raw = json.dumps(manifest).encode()
+    path = tmp_path / "resource/media-assets-manifest.json"
+    path.parent.mkdir()
+    path.write_bytes(raw)
+    digest = hashlib.sha256(raw).hexdigest()
+    monkeypatch.setattr(media_capability_prepare, "managed_endpoint_verified", lambda *_: True)
+    monkeypatch.setattr(media_auto_assets, "ai_media_assets_base", lambda: "http://fixture/api/media/assets")
+    monkeypatch.setattr(
+        media_auto_assets,
+        "fetch_media_assets_status",
+        AsyncMock(
+            return_value={
+                "ok": True,
+                "assets": {"tts": {"ready": True}},
+            }
+        ),
+    )
+    job = SimpleNamespace(push=MagicMock(), record_step_evidence=MagicMock())
+    live = {
+        "revision": "fixture",
+        "deploy_mode": "source",
+        "safe_write": False,
+        "asset_lock_version": 1,
+        "assets": {"tts": {"ready": False, "automatic_download_allowed": True, **manifest["assets"]["tts"]}},
+    }
+
+    async def http(method, url, **kwargs):
+        if url.endswith("/manifest?capabilities=tts"):
+            return httpx.Response(200, json=live)
+        if method == "POST":
+            assert kwargs["body"] == {"assets": ["tts"], "automatic": True}
+            return httpx.Response(200, json={"job_id": "b" * 32})
+        assert url.endswith("/download/jobs/" + "b" * 32)
+        return httpx.Response(200, json={"phase": "done", "restart_required": True})
+
+    request = AsyncMock(side_effect=http)
+    monkeypatch.setattr(media_auto_assets, "media_asset_request", request)
+    outcome = {"required_assets": ["tts"], "missing_assets": ["tts"], "unknown_assets": [], "download_started": False}
+    await media_auto_assets.prepare_confirmed_assets(
+        job, tmp_path, ["tts"], outcome, confirmed_manifest_version="fixture", confirmed_manifest_digest="wrong"
+    )
+    request.assert_not_called()
+    await media_auto_assets.prepare_confirmed_assets(
+        job, tmp_path, ["tts"], outcome, confirmed_manifest_version="fixture", confirmed_manifest_digest=digest
+    )
+    assert request.await_count == 1 and not outcome["download_started"]
+    live["safe_write"] = True
+    await media_auto_assets.prepare_confirmed_assets(
+        job, tmp_path, ["tts"], outcome, confirmed_manifest_version="fixture", confirmed_manifest_digest=digest
+    )
+    assert outcome["download_started"] and outcome["restart_required"]
+    assert outcome["missing_assets"] == []
+    job.record_step_evidence.assert_any_call(evidence={"asset_download_started": True}, artifact_ids=["b" * 32])
+
+
+@pytest.mark.asyncio
+async def test_probe_callback_requires_bot_issued_consumed_nonce(monkeypatch):
+    import time
+    from pallas.console.webui import media_probe_client
+    from pallas.core.platform.ai_callback import media_probe
+
+    monkeypatch.setattr(media_probe_client, "endpoint_identity", lambda: ("http://fixture/api/media/assets", "id"))
+    monkeypatch.setattr(media_probe_client, "_last_probe", None)
+    consume = [False]
+
+    async def http(method, _url, **kwargs):
+        if method == "POST":
+            nonce = kwargs["body"]["callback_probe_id"]
+            assert isinstance(nonce, str) and len(nonce) == 32
+            if consume[0]:
+                assert media_probe.consume_media_probe(nonce)
+        now = time.time()
+        return httpx.Response(
+            200,
+            json={
+                "probe_version": 1,
+                "checked_at": now,
+                "expires_at": now + 30,
+                "capabilities": {
+                    "tts": {
+                        "checks": {
+                            "callback": {"status": "passed"},
+                            "queue_consumer": {"status": "passed"},
+                            "api_auth": {"status": "passed"},
+                        }
+                    }
+                },
+            },
+        )
+
+    monkeypatch.setattr(media_probe_client, "media_asset_request", http)
+    proof = await media_probe_client.fetch_probe(selected=["tts"], explicit=True)
+    assert proof["capabilities"]["tts"]["callback"] == "unknown"
+    consume[0] = True
+    proof = await media_probe_client.fetch_probe(selected=["tts"], explicit=True)
+    assert proof["capabilities"]["tts"]["callback"] == "passed"
+    assert (await media_probe_client.fetch_probe())["capabilities"]["tts"]["callback"] == "passed"
+
+
+def test_automatic_asset_endpoint_requires_owned_listener(monkeypatch, tmp_path):
+    from pallas.console.webui import media_capability_prepare as prepare, media_install_preflight as preflight
+
+    monkeypatch.setattr(prepare, "_managed_root_matches", lambda _: True)
+    monkeypatch.setattr(prepare, "resolve_ai_listen_port", lambda _: 9099)
+    monkeypatch.setattr(
+        preflight,
+        "listener_check",
+        lambda *_a, **_kw: (readiness.check("port", "port", "ok", "fixture"), (9099, "free")),
+    )
+    assert not prepare.managed_endpoint_verified(tmp_path, "http://127.0.0.1:9099/api/media/assets")
+    monkeypatch.setattr(
+        preflight,
+        "listener_check",
+        lambda *_a, **_kw: (readiness.check("port", "port", "ok", "fixture"), (9099, ((123, 1),), True)),
+    )
+    assert prepare.managed_endpoint_verified(tmp_path, "http://127.0.0.1:9099/api/media/assets")
+    assert not prepare.managed_endpoint_verified(tmp_path, "http://127.0.0.1:1234/api/media/assets")
+    assert not prepare.managed_endpoint_verified(tmp_path, "http://external:9099/api/media/assets")
+
+
+def test_prepared_bootstrap_requires_explicit_ai_redis_not_inherited(monkeypatch, tmp_path):
+    from pallas.console.webui import media_install_preflight as preflight
+
+    monkeypatch.setattr(preflight, "forbid_ai_clone", lambda **_kw: False)
+    monkeypatch.setattr(preflight, "resolve_ai_repo_root", lambda: tmp_path)
+    monkeypatch.setattr(preflight, "managed_ai_root", lambda: tmp_path)
+    monkeypatch.setattr(preflight, "is_managed_ai_root", lambda _: True)
+    monkeypatch.setattr(preflight, "supports_managed_bootstrap_config", lambda _: True)
+    monkeypatch.setattr(preflight, "installation_prerequisites", lambda _: [])
+    monkeypatch.setattr(
+        preflight, "source_version", lambda *_: (readiness.check("source", "source", "ok", "fixture"), None)
+    )
+    monkeypatch.setattr(
+        preflight,
+        "listener_check",
+        lambda *_a, **_kw: (readiness.check("port", "port", "ok", "fixture"), (9099, "free")),
+    )
+    monkeypatch.setenv("REDIS_URL", "redis://127.0.0.1:6379/99")
+    ping = MagicMock(return_value=readiness.check("redis", "队列", "ok", "fixture"))
+    monkeypatch.setattr(preflight, "redis_snapshot", ping)
+
+    def run():
+        return preflight.install_preflight(
+            action="bootstrap", use_gpu=False, no_start=True, prepare_capabilities=[], prepare_media_token=True
+        )
+
+    result = run()
+    row = next(x for x in result.checks if x.id == "redis")
+    assert row.status == "missing" and row.required and row.reason_code == "redis_explicit_required"
+    assert row.reason in result.blockers
+    ping.assert_not_called()
+    (tmp_path / ".env").write_text("REDIS_URL=redis://127.0.0.1:6379/98\n")
+    row = next(x for x in run().checks if x.id == "redis")
+    assert row.status == "ok" and row.required
+    ping.assert_called_once_with(tmp_path)
+
+
+@pytest.mark.asyncio
+async def test_models_require_loaded_generation_and_tts_config(monkeypatch, facts):
+    import time
+    from pallas.console.webui import media_plugin_readiness, media_probe_client
+
+    monkeypatch.setattr(
+        media_plugin_readiness,
+        "plugin_effective_connection_checks",
+        lambda _: {
+            cap: readiness.check("plugin_connection", "插件连接", "ok", "fixture")
+            for cap in ("sing", "tts", "play", "request")
+        },
+    )
+    now = time.time()
+    checks = {
+        key: {"status": "passed"}
+        for key in ("api_auth", "queue_consumer", "capability_registered", "callback", "audio_tools", "device", "voice")
+    }
+    checks["asset_generation"] = {"status": "failed"}
+    checks["model_config"] = {"status": "unknown"}
+    checks["model_inference"] = {"status": "unknown"}
+
+    def payload():
+        return media_probe_client.normalize_probe({
+            "probe_version": 1,
+            "checked_at": now,
+            "expires_at": now + 30,
+            "capabilities": {"tts": {"checks": checks}},
+        })
+
+    tts = capability(await readiness.media_readiness(probe_data=payload()), "tts")
+    assert check_row(tts, "asset_generation").status == "failed"
+    assert check_row(tts, "asset_generation").action == "restart_runtime"
+    assert check_row(tts, "model_config").status == "unknown"
+    assert tts.state != "ready"
+    checks["asset_generation"] = {"status": "passed"}
+    checks["model_config"] = {"status": "passed"}
+    tts = capability(await readiness.media_readiness(probe_data=payload()), "tts")
+    assert tts.state == "ready"
+    assert check_row(tts, "model_inference").status == "unknown" and not check_row(tts, "model_inference").required
+
+
+@pytest.mark.asyncio
+async def test_probe_proof_survives_readonly_refresh_only_until_fresh_failure_or_revision(monkeypatch):
+    from pallas.console.webui import media_probe_client as probe
+    from pallas.core.platform.ai_callback import media_probe
+
+    now = [100.0]
+    local = ["local-a"]
+    remote = ["remote-a"]
+    failed = [False]
+    monkeypatch.setattr(probe.time, "time", lambda: now[0])
+    monkeypatch.setattr(probe, "endpoint_identity", lambda: ("http://fixture", "bearer-hash", local[0]))
+    monkeypatch.setattr(probe, "_last_probe", None)
+
+    async def http(method, _url, **kwargs):
+        if method == "POST":
+            assert media_probe.consume_media_probe(kwargs["body"]["callback_probe_id"])
+        return httpx.Response(
+            200,
+            json={
+                "probe_version": 1,
+                "checked_at": now[0],
+                "expires_at": now[0] + 30 if method == "POST" else None,
+                "evidence_revision": remote[0],
+                "capabilities": {
+                    "tts": {
+                        "checks": {
+                            "api_auth": {"status": "passed"},
+                            "assets": {"status": "passed"},
+                            "model_config": {"status": "failed" if failed[0] else "passed"},
+                            "callback": {"status": "passed" if method == "POST" else "unknown"},
+                            "queue_consumer": {"status": "passed" if method == "POST" else "unknown"},
+                        }
+                    }
+                },
+            },
+        )
+
+    monkeypatch.setattr(probe, "media_asset_request", http)
+    assert (await probe.fetch_probe(selected=["tts"], explicit=True))["expires_at"] == 130
+    now[0] += 5
+    retained = await probe.fetch_probe()
+    assert retained["capabilities"]["tts"]["queue_consumer"] == "passed"
+    assert retained["expires_at"] == 130
+    failed[0] = True
+    stale = await probe.fetch_probe()
+    assert stale["capabilities"]["tts"]["model_config"] == "failed"
+    assert "queue_consumer" not in stale["capabilities"]["tts"]
+    failed[0] = False
+    assert "queue_consumer" not in (await probe.fetch_probe())["capabilities"]["tts"]
+    await probe.fetch_probe(selected=["tts"], explicit=True)
+    local[0] = "local-b"
+    assert "queue_consumer" not in (await probe.fetch_probe())["capabilities"]["tts"]
+    await probe.fetch_probe(selected=["tts"], explicit=True)
+    remote[0] = "remote-b"
+    assert "queue_consumer" not in (await probe.fetch_probe())["capabilities"]["tts"]
+    await probe.fetch_probe(selected=["tts"], explicit=True)
+    now[0] += 31
+    assert "queue_consumer" not in (await probe.fetch_probe())["capabilities"]["tts"]
+
+
+def test_preflight_recognizes_native_ai_ctl_process_identity(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from pallas.console.webui import media_install_preflight as preflight
+
+    monkeypatch.setattr(preflight, "is_managed_ai_root", lambda _: True)
+    (tmp_path / "logs").mkdir()
+    for service in ("api", "media", "fast"):
+        pidfile = tmp_path / "logs" / f"{service}.pid"
+        pidfile.write_text("123")
+        args = (
+            ["python", "-m", "app.run_api_with_pid", str(pidfile)]
+            if service == "api"
+            else ["celery", "-A", "app.core.celery", "worker", "-Q", service, f"--pidfile={pidfile}"]
+        )
+        proc = SimpleNamespace(
+            pid=123, cwd=lambda: str(tmp_path), create_time=lambda: pidfile.stat().st_mtime - 1, cmdline=lambda: args
+        )
+        assert preflight.owned_service_process(tmp_path, service, proc)
+        args[-1] = str(tmp_path / "foreign.pid")
+        assert not preflight.owned_service_process(tmp_path, service, proc)
+
+
+def test_verified_recheck_keeps_uncertain_history_and_rejects_stale_result(monkeypatch, tmp_path):
+    monkeypatch.setattr(ai_install_progress, "_install_snapshot_path", lambda: tmp_path / "install.json")
+    monkeypatch.setattr(ai_install_progress, "_JOBS", {})
+    job = ai_install_progress.create_ai_install_job(
+        "bootstrap", requested_options={"prepare_capabilities": ["tts"], "token": "never-save"}
+    )
+    job.push("running", step="bootstrap")
+    ai_install_progress._JOBS.clear()
+    restored = ai_install_progress.get_latest_ai_install_job()
+    with pytest.raises(ai_install_progress.InstallJournalError):
+        ai_install_progress.save_install_recheck(job.job_id, restored.updated_at - 1, code="verified", verified=True)
+    checked = ai_install_progress.save_install_recheck(job.job_id, restored.updated_at, code="verified", verified=True)
+    assert checked.phase == "done" and checked.recovery_state == "complete"
+    assert checked.steps[-2]["status"] == "intent"
+    assert checked.steps[-1]["step"] == "verify" and checked.steps[-1]["evidence"] == {"passed": True}
+    assert checked.requested_options["prepare_capabilities"] == ["tts"]
+    assert "never-save" not in (tmp_path / "install.json").read_text()
+
+
+def test_config_recovery_action_cannot_run_without_durable_intent(monkeypatch, tmp_path):
+    from unittest.mock import Mock
+
+    monkeypatch.setattr(ai_install_progress, "_install_snapshot_path", lambda: tmp_path / "install.json")
+    monkeypatch.setattr(ai_install_progress, "_JOBS", {})
+    job = ai_install_progress.create_ai_install_job("bootstrap")
+    job.push("failed")
+    finalize = Mock()
+    monkeypatch.setattr(ai_install_progress, "atomic_write_text", lambda *_a, **_kw: (_ for _ in ()).throw(OSError()))
+    with pytest.raises(ai_install_progress.InstallJournalError):
+        ai_install_progress.save_install_recheck(
+            job.job_id, job.updated_at, code="config_recovered", verified=False, finalize=finalize
+        )
+    finalize.assert_not_called()
+
+
+def test_install_latest_and_recheck_require_actual_fresh_capability_evidence(monkeypatch, tmp_path):
+    import time
+
+    from packages.pb_webui import ai_extension_api
+    from packages.pb_webui.config import Config
+    from pallas.console.webui import (
+        media_capability_prepare,
+        media_install_recovery,
+        media_probe_client,
+        media_token_sync,
+    )
+
+    monkeypatch.setattr(ai_extension_api, "check_pallas_write_token", lambda *_a, **_kw: None)
+    monkeypatch.setattr(ai_install_progress, "_install_snapshot_path", lambda: tmp_path / "install.json")
+    monkeypatch.setattr(ai_install_progress, "_JOBS", {})
+    monkeypatch.setattr(media_install_recovery, "resolve_ai_repo_root", lambda: tmp_path)
+    monkeypatch.setattr(media_install_recovery, "target_matches", lambda *_a: True)
+    monkeypatch.setattr(media_capability_prepare, "managed_endpoint_verified", lambda *_a: True)
+    state = {"pending": False, "can_rollback": False, "can_finish": False}
+    monkeypatch.setattr(media_install_recovery, "media_token_recovery_status", lambda **_kw: state)
+    monkeypatch.setattr(media_token_sync, "media_token_recovery_status", lambda **_kw: state)
+    proof = {"api_auth": "passed", "queue_consumer": "passed", "capability_registered": "passed", "callback": "unknown"}
+    probe = AsyncMock(return_value={"expires_at": time.time() + 60, "capabilities": {"tts": proof}})
+    monkeypatch.setattr(media_probe_client, "fetch_probe", probe)
+    ready = readiness.MediaReadinessData(
+        mode="local",
+        capabilities=[readiness.MediaCapabilityReadiness(id="tts", label="语音", state="ready", checks=[])],
+        preflight=[],
+    )
+    monkeypatch.setattr(readiness, "media_readiness", AsyncMock(return_value=ready))
+    job = ai_install_progress.create_ai_install_job(
+        "bootstrap", target_version="a" * 40, requested_options={"prepare_capabilities": ["tts"]}
+    )
+    job.push("running", step="bootstrap", line="private-fixture")
+    ai_install_progress._JOBS.clear()
+    app = FastAPI()
+    router = APIRouter()
+    register_ai_extension_router(router, x="/api", plugin_config=Config())
+    app.include_router(router)
+    base = "/api/ai-extension/install/jobs"
+    with TestClient(app) as client:
+        latest = client.get(base + "/latest").json()["data"]
+        assert latest["job_id"] == job.job_id and latest["phase"] == "failed"
+        assert latest["requested_options"]["prepare_capabilities"] == ["tts"]
+        assert "private-fixture" not in str(latest)
+        first = client.post(f"{base}/{job.job_id}/recheck", json={}).json()["data"]
+        assert first["phase"] == "failed" and first["recheck_code"] == "not_ready"
+        proof["callback"] = "passed"
+        second = client.post(f"{base}/{job.job_id}/recheck", json={}).json()["data"]
+        assert second["phase"] == "done" and second["recheck_code"] == "verified"
+        assert second["steps"][-2]["status"] == "intent"
+        assert client.get(base + "/latest").json()["data"]["phase"] == "done"
+        probe.assert_awaited_with(selected=["tts"], explicit=True)

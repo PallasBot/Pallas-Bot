@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import time
 import uuid
@@ -14,7 +15,9 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from packages.pb_webui.console_openapi_models import _ApiOkResponse
+from pallas.console.webui.ai_install_progress import InstallJobSnapshot
 from pallas.console.webui.media_capability_prepare import MediaCapability  # noqa: TC001 - Pydantic resolves at runtime
+from pallas.console.webui.media_install_preflight import DiskVolume  # noqa: TC001 - Pydantic resolves at runtime
 from pallas.console.webui.media_readiness import MediaReadinessCheck, MediaReadinessData
 from pallas.console.webui.media_token_sync import MediaTokenSyncResult
 
@@ -26,6 +29,8 @@ from .extended_common import (
 from .manager import pallas_bot_repo_root
 
 if TYPE_CHECKING:
+    from pallas.console.webui.media_install_preflight import InstallPreflight
+
     from .config import Config
 
 
@@ -224,6 +229,11 @@ class _AiInstallBody(BaseModel):
     plan_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
 
 
+class _AiReadinessProbeBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    capabilities: list[MediaCapability] = Field(min_length=1, max_length=4)
+
+
 class _AiInstallPlanData(BaseModel):
     plan_id: str
     expires_at: float
@@ -233,6 +243,14 @@ class _AiInstallPlanData(BaseModel):
     disk_bytes: int | None = None
     download_bytes: int | None = None
     starts_runtime: bool
+    warnings: list[str] = Field(default_factory=list)
+    disk_volumes: list[DiskVolume] = Field(default_factory=list)
+    manifest_version: str | None = None
+    target_version: str | None = None
+    selected_capabilities: list[MediaCapability] = Field(default_factory=list)
+    device: Literal["cpu", "gpu"] = "cpu"
+    extension_action: Literal["none", "prepare"] = "none"
+    restart_scope: Literal["none", "runtime"] = "none"
 
 
 def _install_signature(body: _AiInstallBody) -> str:
@@ -242,6 +260,8 @@ def _install_signature(body: _AiInstallBody) -> str:
 
 
 def _install_config_revision() -> tuple[Any, ...]:
+    import os
+
     from pallas.console.cli.ai_ops import resolve_ai_repo_root
     from pallas.console.cli.ai_supervisor import resolve_configured_ai_endpoint
     from pallas.console.webui.ai_install_writeback import ai_extension_config_path
@@ -253,10 +273,34 @@ def _install_config_revision() -> tuple[Any, ...]:
     for path in paths:
         try:
             st = path.stat()
-            stamps.append((st.st_ino, st.st_mtime_ns, st.st_size))
+            stamps.append((st.st_ino, st.st_mtime_ns, st.st_size, hashlib.sha256(path.read_bytes()).digest()))
         except FileNotFoundError:
             stamps.append(None)
-    return (str(root), resolve_configured_ai_endpoint(read_only=True), repo_settings_disk_revision(), tuple(stamps))
+    return (
+        str(root),
+        resolve_configured_ai_endpoint(read_only=True),
+        repo_settings_disk_revision(),
+        tuple(stamps),
+        hashlib.sha256(json.dumps(dict(os.environ), sort_keys=True).encode()).digest(),
+    )
+
+
+def _install_preflight(body: _AiInstallBody) -> tuple[InstallPreflight, tuple[Any, ...]]:
+    from pallas.console.webui.media_install_preflight import install_preflight
+
+    before = _install_config_revision()
+    result = install_preflight(
+        action=body.action,
+        use_gpu=body.use_gpu,
+        no_start=body.no_start,
+        prepare_capabilities=body.prepare_capabilities,
+        prepare_media_token=body.prepare_media_token,
+    )
+    if before != _install_config_revision():
+        raise HTTPException(
+            status_code=409, detail={"code": "plan_stale", "message": "配置正在变化，请重新预览安装计划"}
+        )
+    return result, (before, result.revision)
 
 
 def _validate_install_options(body: _AiInstallBody) -> None:
@@ -309,6 +353,24 @@ def register_ai_extension_router(
     # Previews are not jobs or durable approval. A restart invalidates them.
     install_plans: dict[str, tuple[float, str, tuple[Any, ...], bool]] = {}
     active_install_request: tuple[str, str] | None = None
+    executed_plans: dict[str, tuple[str, str, str]] = {}
+
+    async def ensure_no_pending_install_recovery() -> None:
+        from pallas.console.webui.ai_install_progress import get_latest_ai_install_job
+        from pallas.console.webui.media_token_sync import media_token_recovery_status
+
+        latest = get_latest_ai_install_job()
+        recovery_id = latest.job_id if latest else ""
+        status = await asyncio.to_thread(media_token_recovery_status, recovery_id=recovery_id)
+        if status["pending"]:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "config_pending",
+                    "message": "存在未完成的配置恢复任务；请先复检或回退配置",
+                    "job_id": recovery_id or None,
+                },
+            )
 
     @router.get(f"{x}/ai-extension/config", include_in_schema=True)
     async def _ai_extension_get() -> JSONResponse:
@@ -650,6 +712,28 @@ def register_ai_extension_router(
         data = await cached_read(key="ai_extension_readiness", loader=media_readiness, ttl_sec=5.0, stale_sec=0.0)
         return {"ok": True, "data": data}
 
+    readiness_probe_lock = asyncio.Lock()
+
+    @router.post(
+        f"{x}/ai-extension/readiness/probe", include_in_schema=True, response_model=_ApiOkResponse[MediaReadinessData]
+    )
+    async def _ai_extension_readiness_probe(
+        body: _AiReadinessProbeBody,
+        token: str | None = Query(default=None),
+        x_pallas_token: str | None = Header(default=None, alias="X-Pallas-Token"),
+    ) -> dict[str, Any]:
+        check_pallas_write_token(plugin_config, x_pallas_token=x_pallas_token, token=token)
+        from pallas.console.webui.media_probe_client import fetch_probe
+        from pallas.console.webui.media_readiness import media_readiness
+
+        if readiness_probe_lock.locked():
+            raise HTTPException(status_code=409, detail={"code": "probe_busy", "message": "已有能力探测正在运行"})
+        async with readiness_probe_lock:
+            evidence = await fetch_probe(selected=body.capabilities, explicit=True)
+            data = await media_readiness(probe_data=evidence)
+        drop_read_cache(("ai_extension_readiness",))
+        return {"ok": True, "data": data}
+
     @router.get(f"{x}/ai-extension/install/status", include_in_schema=True)
     async def _ai_extension_install_status() -> JSONResponse:
         from pallas.console.cli.ai_install import ai_install_status
@@ -669,20 +753,8 @@ def register_ai_extension_router(
     ) -> dict[str, Any]:
         check_pallas_write_token(plugin_config, x_pallas_token=x_pallas_token, token=token)
         _validate_install_options(body)
-        from pallas.console.cli.ai_install import forbid_ai_clone
-        from pallas.console.webui.media_readiness import installation_prerequisites
-
-        def preview() -> tuple[list[MediaReadinessCheck], list[str], tuple[Any, ...]]:
-            before = _install_config_revision()
-            checks = installation_prerequisites(body.action)
-            reasons = [f"缺少安装工具：{item.label}" for item in checks if item.status == "missing"]
-            if forbid_ai_clone(read_only=True):
-                reasons.append("当前部署应连接已有媒体服务")
-            if before != _install_config_revision():
-                raise HTTPException(status_code=409, detail="配置正在变化，请重新预览安装计划")
-            return checks, reasons, before
-
-        checks, reasons, revision = await asyncio.to_thread(preview)
+        result, revision = await asyncio.to_thread(_install_preflight, body)
+        checks, reasons = result.checks, result.blockers
         steps = ["preflight"]
         if body.action in ("clone", "clone_and_bootstrap", "update"):
             steps.append("update" if body.action == "update" else "clone")
@@ -713,6 +785,16 @@ def register_ai_extension_router(
                 preflight=checks,
                 blocked_reasons=reasons,
                 starts_runtime=starts_runtime,
+                warnings=result.warnings,
+                disk_bytes=result.disk_bytes,
+                download_bytes=result.download_bytes,
+                disk_volumes=result.disk_volumes,
+                manifest_version=result.manifest_version,
+                target_version=result.target_version,
+                selected_capabilities=sorted(set(body.prepare_capabilities)),
+                device="gpu" if body.use_gpu else "cpu",
+                extension_action="prepare" if body.prepare_capabilities else "none",
+                restart_scope="runtime" if starts_runtime else "none",
             ),
         }
 
@@ -725,7 +807,6 @@ def register_ai_extension_router(
         check_pallas_write_token(plugin_config, x_pallas_token=x_pallas_token, token=token)
         from pallas.console.cli.ai_install import (
             clone_ai_repo,
-            forbid_ai_clone,
             run_ai_bootstrap_captured,
             update_ai_repo,
         )
@@ -737,6 +818,7 @@ def register_ai_extension_router(
             PCT_UPDATE,
             PCT_UPDATE_DONE,
             PCT_WRITEBACK,
+            InstallJournalError,
             bootstrap_line_progress,
             create_ai_install_job,
             get_active_ai_install_job,
@@ -747,8 +829,12 @@ def register_ai_extension_router(
         _validate_install_options(body)
         signature = _install_signature(body)
         async with install_mutation_lock:
-            if await asyncio.to_thread(forbid_ai_clone):
-                raise HTTPException(status_code=409, detail="当前部署应连接已有媒体服务")
+            if body.plan_id and (previous := executed_plans.get(body.plan_id)):
+                if previous[1] == signature:
+                    return JSONResponse({"ok": True, "data": {"job_id": previous[0], "action": previous[2]}})
+                raise HTTPException(
+                    status_code=409, detail={"code": "plan_stale", "message": "安装选项已改变，请重新预览"}
+                )
             active_job = get_active_ai_install_job()
             if active_job is not None:
                 if active_install_request == (active_job.job_id, signature):
@@ -756,55 +842,85 @@ def register_ai_extension_router(
                         "ok": True,
                         "data": {"job_id": active_job.job_id, "action": active_job.action},
                     })
-                raise HTTPException(status_code=409, detail="已有不同的媒体服务安装任务正在执行")
+                raise HTTPException(
+                    status_code=409,
+                    detail={
+                        "code": "install_conflict",
+                        "message": "已有不同的媒体服务安装任务正在执行",
+                        "job_id": active_job.job_id,
+                    },
+                )
+            await ensure_no_pending_install_recovery()
             if body.plan_id is not None:
                 plan = install_plans.get(body.plan_id)
                 if plan is None or plan[0] <= time.monotonic() or plan[1] != signature:
-                    raise HTTPException(status_code=409, detail="安装计划已过期或选项已改变，请重新预览")
-                if plan[2] != await asyncio.to_thread(_install_config_revision):
-                    raise HTTPException(status_code=409, detail="安装配置已改变，请重新预览")
-                if plan[3]:
-                    raise HTTPException(status_code=409, detail="安装计划未通过预检，请补齐前置条件后重新预览")
+                    raise HTTPException(
+                        status_code=409,
+                        detail={"code": "plan_stale", "message": "安装计划已过期或选项已改变，请重新预览"},
+                    )
+            result, current_revision = await asyncio.to_thread(_install_preflight, body)
+            if result.blockers:
+                raise HTTPException(
+                    status_code=409,
+                    detail={
+                        "code": "preflight_blocked",
+                        "message": "安装预检未通过，请检查前置条件",
+                        "blocked_reasons": result.blockers,
+                    },
+                )
+            if body.plan_id is not None:
+                if plan[2] != current_revision or plan[3]:
+                    raise HTTPException(
+                        status_code=409, detail={"code": "plan_stale", "message": "安装环境或配置已改变，请重新预览"}
+                    )
                 del install_plans[body.plan_id]
-            job = create_ai_install_job(body.action)
+            try:
+                job = create_ai_install_job(
+                    body.action,
+                    input_digest=hashlib.sha256(signature.encode()).hexdigest(),
+                    target_version=result.target_version,
+                    requested_options=body.model_dump(exclude={"plan_id"}),
+                )
+            except InstallJournalError:
+                raise HTTPException(
+                    status_code=409, detail={"code": "install_recheck", "message": "安装恢复记录需要核对后才能继续"}
+                ) from None
             active_install_request = (job.job_id, signature)
+            if body.plan_id:
+                if len(executed_plans) >= 64:
+                    del executed_plans[next(iter(executed_plans))]
+                executed_plans[body.plan_id] = (job.job_id, signature, body.action)
 
         def _runner(j: Any) -> None:
-            sensitive_token = ""
-
-            def redact(text: str) -> str:
-                return text.replace(sensitive_token, "[凭据已隐藏]") if sensitive_token else text
-
-            def redact_result(value: Any) -> Any:
-                if isinstance(value, str):
-                    return redact(value)
-                if isinstance(value, dict):
-                    return {key: redact_result(item) for key, item in value.items()}
-                if isinstance(value, list):
-                    return [redact_result(item) for item in value]
-                return value
+            recovery_pending = False
+            ai_root = None
+            from pallas.console.webui.media_token_sync import (
+                MediaTokenSyncError,
+                align_managed_media_token,
+                finish_media_token_sync,
+                recover_media_token_sync,
+            )
 
             try:
-                from pallas.console.webui.media_readiness import installation_prerequisites
-
-                j.push("running", "核对安装前置工具…", progress_percent=5, step="preflight")
-                checks = installation_prerequisites(body.action)
-                j.result = {"preflight": [item.model_dump() for item in checks]}
-                if any(item.status == "missing" for item in checks):
-                    j.push("failed", error="缺少安装工具；请根据预检清单补齐", result=j.result)
-                    return
-                ai_root = None
+                j.push("running", "已核对安装前置条件", progress_percent=5, step="preflight")
+                j.result = {"preflight": [item.model_dump() for item in result.checks]}
+                j.record_step_evidence(evidence={"passed": True})
                 update_meta: dict[str, Any] = {}
                 if body.action == "update":
                     j.push("running", "正在更新 AI Runtime（git pull）…", progress_percent=PCT_UPDATE, step="update")
-                    update_meta = update_ai_repo()
+                    update_meta = update_ai_repo(expected_ref=result.target_version)
                     ai_root = Path(str(update_meta["ai_root"]))
+                    if result.target_version and update_meta.get("after") != result.target_version:
+                        j.push("failed", error="目标版本在确认后发生变化；请重新预览", result=j.result)
+                        return
                     changed = bool(update_meta.get("changed"))
                     msg = f"已更新至 {update_meta.get('after', '')[:12]}" if changed else "已是最新（快进无变更）"
                     j.push("running", msg, progress_percent=PCT_UPDATE_DONE, line=msg)
                     if update_meta.get("submodule_ok") is False:
-                        warn = f"子模块更新失败: {update_meta.get('submodule_error') or 'unknown'}"
-                        j.push("running", warn, progress_percent=PCT_UPDATE_DONE, line=warn)
+                        j.push("running", "子模块更新失败；请核对更新状态", progress_percent=PCT_UPDATE_DONE)
+                    j.record_step_evidence(
+                        evidence={"passed": True}, artifact_ids=[result.target_version] if result.target_version else []
+                    )
                 if body.action in ("clone", "clone_and_bootstrap"):
                     j.push("running", "正在克隆 Pallas-Bot-AI…", progress_percent=PCT_CLONE, step="clone")
                     existing = resolve_ai_repo_root()
@@ -826,6 +942,12 @@ def register_ai_extension_router(
                         ai_root = existing
                     else:
                         ai_root = clone_ai_repo()
+                        if result.target_version:
+                            from pallas.console.webui.media_install_preflight import git_read
+
+                            if git_read(ai_root, "rev-parse", "HEAD") != result.target_version:
+                                j.push("failed", error="目标版本在确认后发生变化；请重新预览", result=j.result)
+                                return
                         j.push(
                             "running",
                             f"克隆完成: {ai_root}",
@@ -837,24 +959,21 @@ def register_ai_extension_router(
                         j.push("failed", error="未找到 Pallas-Bot-AI，请先克隆")
                         return
                     if body.prepare_media_token:
-                        from pallas.console.webui.media_token_sync import (
-                            MediaTokenSyncError,
-                            align_managed_media_token,
-                        )
-
                         j.push("running", "核对媒体鉴权配置…", progress_percent=42, step="token")
                         try:
-                            aligned = align_managed_media_token(ai_root=ai_root)
-                        except MediaTokenSyncError as exc:
-                            j.push("failed", error=str(exc), result=j.result)
+                            aligned = align_managed_media_token(
+                                ai_root=ai_root, recovery_id=j.job_id, prepare_bootstrap_config=True
+                            )
+                        except MediaTokenSyncError:
+                            j.push(
+                                "failed",
+                                error="无法安全准备受管媒体凭据与启动配置；请核对配置及 AI 版本",
+                                result=j.result,
+                            )
                             return
+                        recovery_pending = True
                         j.result["token_alignment"] = aligned.model_dump()
-                    from pallas.core.platform.ai_callback.ai_bearer import resolve_ai_bearer_token
-
-                    sensitive_token = resolve_ai_bearer_token()
-                    if body.prepare_media_token and not sensitive_token:
-                        j.push("failed", error="无法核对已同步的媒体凭据；未启动服务", result=j.result)
-                        return
+                        j.record_step_evidence(evidence={"passed": True})
                     j.push(
                         "running",
                         "正在运行 ai_bootstrap.sh…",
@@ -866,30 +985,34 @@ def register_ai_extension_router(
                     def _on_line(line: str) -> None:
                         nonlocal line_idx
                         line_idx += 1
-                        clean_line = redact(line or "")
-                        preview = clean_line.strip()
-                        msg = preview[:160] if preview else "bootstrap 进行中…"
-                        j.push(
-                            "running",
-                            msg,
-                            progress_percent=bootstrap_line_progress(line_idx),
-                            line=clean_line,
-                        )
+                        del line
+                        j.push("running", "安装依赖与运行时…", progress_percent=bootstrap_line_progress(line_idx))
 
-                    code, output = run_ai_bootstrap_captured(
+                    code, _output = run_ai_bootstrap_captured(
                         ai_root=ai_root,
                         no_start=body.no_start,
                         remote_only=body.remote_only,
                         with_media=body.with_media,
                         use_gpu=body.use_gpu,
                         on_output_line=_on_line,
+                        on_process_started=j.mark_child_process,
+                        managed_config_prepared=body.prepare_media_token,
                     )
+                    j.clear_child_process()
+                    j.record_step_evidence(evidence={"script_completed": code == 0, "exit_code": code})
                     j.result = {
                         **j.result,
                         "ai_root": str(ai_root),
                         "exit_code": code,
-                        "output_tail": redact(output)[-8000:],
-                        **({"update": update_meta} if update_meta else {}),
+                        **(
+                            {
+                                "update": {
+                                    key: update_meta.get(key) for key in ("before", "after", "changed", "submodule_ok")
+                                }
+                            }
+                            if update_meta
+                            else {}
+                        ),
                     }
                     if code != 0:
                         j.push(
@@ -908,7 +1031,8 @@ def register_ai_extension_router(
                         apply_ai_install_connection_writeback,
                     )
 
-                    writeback = apply_ai_install_connection_writeback()
+                    if not body.prepare_media_token:
+                        apply_ai_install_connection_writeback()
                     from pallas.console.cli.ai_supervisor import ai_runtime_status
 
                     j.push("running", "核对运行状态…", progress_percent=96, step="verify")
@@ -916,8 +1040,10 @@ def register_ai_extension_router(
                     runtime_ok = bool(runtime.get("running")) and bool((runtime.get("health") or {}).get("ok"))
                     j.result = {
                         **j.result,
-                        **writeback,
-                        "runtime": redact_result(runtime),
+                        "runtime": {
+                            "running": bool(runtime.get("running")),
+                            "health": {"ok": bool((runtime.get("health") or {}).get("ok"))},
+                        },
                         "runtime_verified": runtime_ok,
                         # Capability readiness also needs weights, plugins, token and callback.
                         "capability_verified": False,
@@ -925,6 +1051,21 @@ def register_ai_extension_router(
                     if not body.no_start and not runtime_ok:
                         j.push("failed", error="安装脚本已结束，但媒体服务未通过运行检查", result=j.result)
                         return
+                    j.record_step_evidence(evidence={"runtime_verified": runtime_ok})
+                    if recovery_pending and not body.no_start:
+                        from pallas.console.webui.media_capability_prepare import managed_endpoint_verified
+                        from pallas.product.llm.media_assets import ai_media_assets_base, fetch_media_assets_status
+
+                        if not managed_endpoint_verified(ai_root, ai_media_assets_base()):
+                            j.push("failed", error="启动后无法核验媒体监听归属；请先复检配置", result=j.result)
+                            return
+                        auth_status = asyncio.run(fetch_media_assets_status(timeout_sec=3))
+                        if auth_status.get("ok") is not True:
+                            j.push("failed", error="媒体接口鉴权未通过；请先复检配置", result=j.result)
+                            return
+                    if recovery_pending:
+                        finish_media_token_sync(ai_root=ai_root, recovery_id=j.job_id)
+                        recovery_pending = False
                     j.message = (
                         "更新脚本已完成；请核对能力就绪清单"
                         if body.action == "update"
@@ -933,8 +1074,17 @@ def register_ai_extension_router(
                 elif body.action == "clone":
                     j.result = {**j.result, "ai_root": str(ai_root)}
                     j.message = "克隆完成"
-            except Exception as e:  # noqa: BLE001
-                j.push("failed", error=redact(str(e)))
+            except InstallJournalError:
+                raise
+            except Exception:  # noqa: BLE001
+                j.push("failed", error="安装失败，请核对运行状态及恢复记录", result=j.result)
+            finally:
+                if recovery_pending and ai_root is not None:
+                    try:
+                        restored = recover_media_token_sync(ai_root=ai_root, recovery_id=j.job_id)
+                        j.result = {**(j.result or {}), "token_recovery": "restored" if restored else "unchanged"}
+                    except MediaTokenSyncError:
+                        j.result = {**(j.result or {}), "token_recovery": "requires_recheck"}
 
         async def _run_and_refresh() -> None:
             try:
@@ -943,7 +1093,15 @@ def register_ai_extension_router(
 
                     async def _prepare(j: Any) -> None:
                         try:
-                            await prepare_media_capabilities(j, body.prepare_capabilities)
+                            await prepare_media_capabilities(
+                                j,
+                                body.prepare_capabilities,
+                                confirmed_manifest_version=result.manifest_version if body.plan_id else None,
+                                confirmed_manifest_digest=result.manifest_digest if body.plan_id else None,
+                            )
+                            j.record_step_evidence(
+                                evidence={"capability_verified": bool(j.result.get("capability_verified"))}
+                            )
                         except Exception:
                             j.push("failed", error="能力准备未完成；请核对能力清单后重试", result=j.result)
 
@@ -963,6 +1121,153 @@ def register_ai_extension_router(
         job = get_active_ai_install_job()
         return JSONResponse({"ok": True, "data": job.as_dict() if job else None})
 
+    async def install_job_public_snapshot(job: Any) -> dict[str, Any]:
+        from pallas.console.webui.ai_install_progress import process_identity_alive
+        from pallas.console.webui.media_token_sync import media_token_recovery_status
+
+        result = job.as_dict()
+        if job.phase != "failed":
+            return result
+        if process_identity_alive(job.child_process):
+            result["recovery_blocked"] = "process_active"
+            result["allowed_actions"] = []
+            return result
+        status = await asyncio.to_thread(media_token_recovery_status, recovery_id=job.job_id)
+        result["allowed_actions"] = ["recheck"]
+        result["recovery_blocked"] = "config_pending" if status["pending"] else None
+        if status["can_rollback"]:
+            result["allowed_actions"].append("recover_config")
+        return result
+
+    @router.get(
+        f"{x}/ai-extension/install/jobs/latest",
+        include_in_schema=True,
+        response_model=_ApiOkResponse[InstallJobSnapshot | None],
+    )
+    async def _ai_extension_install_job_latest() -> dict[str, Any]:
+        from pallas.console.webui.ai_install_progress import (
+            InstallJournalError,
+            get_latest_ai_install_job,
+            read_install_snapshot,
+        )
+
+        try:
+            await asyncio.to_thread(read_install_snapshot, strict=True)
+        except InstallJournalError:
+            raise HTTPException(
+                status_code=503,
+                detail={"code": "install_recovery_unavailable", "message": "安装恢复记录无法读取，请先核对"},
+            ) from None
+        job = get_latest_ai_install_job()
+        return {"ok": True, "data": await install_job_public_snapshot(job) if job else None}
+
+    @router.post(
+        f"{x}/ai-extension/install/jobs/{{job_id}}/recheck",
+        include_in_schema=True,
+        response_model=_ApiOkResponse[InstallJobSnapshot],
+    )
+    async def _ai_extension_install_job_recheck(
+        job_id: str,
+        token: str | None = Query(default=None),
+        x_pallas_token: str | None = Header(default=None, alias="X-Pallas-Token"),
+    ) -> dict[str, Any]:
+        check_pallas_write_token(plugin_config, x_pallas_token=x_pallas_token, token=token)
+        from pallas.console.webui.ai_install_progress import (
+            InstallJournalError,
+            get_active_ai_install_job,
+            get_latest_ai_install_job,
+            save_install_recheck,
+        )
+        from pallas.console.webui.media_install_recovery import inspect_install_recovery
+        from pallas.console.webui.media_token_sync import MediaTokenSyncError, finish_media_token_sync
+
+        async with install_mutation_lock:
+            job = get_latest_ai_install_job()
+            if job is None or job.job_id != job_id:
+                raise HTTPException(status_code=404, detail="job_not_found")
+            if job.phase != "failed" or get_active_ai_install_job() is not None or readiness_probe_lock.locked():
+                raise HTTPException(
+                    status_code=409, detail={"code": "install_conflict", "message": "当前安装任务仍在执行或无需复检"}
+                )
+            async with readiness_probe_lock:
+                inspected = await inspect_install_recovery(job)
+            try:
+
+                def finish_verified_config() -> None:
+                    finish_media_token_sync(recovery_id=job.job_id)
+
+                finalize = finish_verified_config if inspected.verified and inspected.config_pending else None
+                checked = await asyncio.to_thread(
+                    save_install_recheck,
+                    job.job_id,
+                    job.updated_at,
+                    code=inspected.code,
+                    verified=inspected.verified,
+                    recovery_allowed=inspected.config_rollback_allowed,
+                    recovery_pending=inspected.config_pending and not inspected.verified,
+                    finalize=finalize,
+                )
+            except (InstallJournalError, MediaTokenSyncError):
+                raise HTTPException(
+                    status_code=409,
+                    detail={"code": "install_recovery_unavailable", "message": "安装配置或任务状态已改变；请重新核对"},
+                ) from None
+        drop_read_cache(("ai_extension_readiness",))
+        return {"ok": True, "data": await install_job_public_snapshot(checked)}
+
+    @router.post(
+        f"{x}/ai-extension/install/jobs/{{job_id}}/recover-config",
+        include_in_schema=True,
+        response_model=_ApiOkResponse[InstallJobSnapshot],
+    )
+    async def _ai_extension_install_job_recover_config(
+        job_id: str,
+        token: str | None = Query(default=None),
+        x_pallas_token: str | None = Header(default=None, alias="X-Pallas-Token"),
+    ) -> dict[str, Any]:
+        check_pallas_write_token(plugin_config, x_pallas_token=x_pallas_token, token=token)
+        from pallas.console.webui.ai_install_progress import (
+            InstallJournalError,
+            get_active_ai_install_job,
+            get_latest_ai_install_job,
+            save_install_recheck,
+        )
+        from pallas.console.webui.media_token_sync import (
+            MediaTokenSyncError,
+            media_token_recovery_status,
+            recover_media_token_sync,
+        )
+
+        async with install_mutation_lock:
+            job = get_latest_ai_install_job()
+            if job is None or job.job_id != job_id:
+                raise HTTPException(status_code=404, detail="job_not_found")
+            if job.phase != "failed" or get_active_ai_install_job() is not None:
+                raise HTTPException(
+                    status_code=409, detail={"code": "install_conflict", "message": "安装仍在执行或无需回退"}
+                )
+            state = await asyncio.to_thread(media_token_recovery_status, recovery_id=job.job_id)
+            if not state["can_rollback"]:
+                raise HTTPException(
+                    status_code=409,
+                    detail={"code": "config_pending", "message": "当前配置或进程不符合本次回退条件；未修改配置"},
+                )
+            try:
+                checked = await asyncio.to_thread(
+                    save_install_recheck,
+                    job.job_id,
+                    job.updated_at,
+                    code="config_recovered",
+                    verified=False,
+                    finalize=lambda: recover_media_token_sync(recovery_id=job.job_id),
+                )
+            except (InstallJournalError, MediaTokenSyncError):
+                raise HTTPException(
+                    status_code=409, detail={"code": "config_pending", "message": "无法安全回退本次配置；请先核对"}
+                ) from None
+        drop_read_cache(("ai_extension_readiness",))
+        return {"ok": True, "data": await install_job_public_snapshot(checked)}
+
     @router.get(f"{x}/ai-extension/install/jobs/{{job_id}}", include_in_schema=True)
     async def _ai_extension_install_job_get(job_id: str) -> JSONResponse:
         from pallas.console.webui.ai_install_progress import get_ai_install_job
@@ -970,7 +1275,7 @@ def register_ai_extension_router(
         job = get_ai_install_job(job_id.strip())
         if job is None:
             raise HTTPException(status_code=404, detail="job_not_found")
-        return JSONResponse({"ok": True, "data": job.as_dict()})
+        return JSONResponse({"ok": True, "data": await install_job_public_snapshot(job)})
 
     @router.get(f"{x}/ai-extension/install/jobs/{{job_id}}/stream", include_in_schema=True)
     async def _ai_extension_install_job_stream(job_id: str) -> StreamingResponse:
@@ -1025,8 +1330,13 @@ def register_ai_extension_router(
     ) -> JSONResponse:
         check_pallas_write_token(plugin_config, x_pallas_token=x_pallas_token, token=token)
         from pallas.console.cli.ai_supervisor import start_ai_runtime
+        from pallas.console.webui.ai_install_progress import get_active_ai_install_job
 
-        data = await asyncio.to_thread(start_ai_runtime, with_media=body.with_media)
+        async with install_mutation_lock:
+            if get_active_ai_install_job() is not None:
+                raise HTTPException(status_code=409, detail="已有媒体服务安装任务正在执行")
+            await ensure_no_pending_install_recovery()
+            data = await asyncio.to_thread(start_ai_runtime, with_media=body.with_media)
         status = 200 if data.get("ok") else 400
         return JSONResponse({"ok": bool(data.get("ok")), "data": data}, status_code=status)
 
@@ -1037,8 +1347,13 @@ def register_ai_extension_router(
     ) -> JSONResponse:
         check_pallas_write_token(plugin_config, x_pallas_token=x_pallas_token, token=token)
         from pallas.console.cli.ai_supervisor import stop_ai_runtime
+        from pallas.console.webui.ai_install_progress import get_active_ai_install_job
 
-        data = await asyncio.to_thread(stop_ai_runtime)
+        async with install_mutation_lock:
+            if get_active_ai_install_job() is not None:
+                raise HTTPException(status_code=409, detail="已有媒体服务安装任务正在执行")
+            await ensure_no_pending_install_recovery()
+            data = await asyncio.to_thread(stop_ai_runtime)
         status = 200 if data.get("ok") else 400
         return JSONResponse({"ok": bool(data.get("ok")), "data": data}, status_code=status)
 
