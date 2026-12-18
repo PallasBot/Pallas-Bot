@@ -937,3 +937,110 @@ def test_song_metadata_list_detail_search_and_callback_whitelist():
             assert "song_artist" not in client.get(base + "/" + name).json()["data"]["details"]
         bounded = client.get(base + "/bounded-artist").json()["data"]["details"]["song_artist"]
         assert bounded == "艺" * 160
+
+
+@pytest.mark.asyncio
+async def test_local_draw_observation_api_and_collision(monkeypatch, isolate_media_task_ledger):
+    from pallas.api.platform import begin_local_draw_observation, finish_local_draw_observation
+
+    now = time.time()
+    ident = dict(bot_id="1", group_id=2, user_id=3, start_time=now, timeout_sec=90)
+    await begin_local_draw_observation("local-draw-1", **ident)
+    await begin_local_draw_observation("local-draw-1", **ident)
+    row = ledger.get_media_task("local-draw-1")
+    assert row["capability"] == "draw"
+    assert row["state"] == "submitted"
+    assert [stage["event"] for stage in row["stages"]] == ["submitted"]
+    assert row["details"] == {}
+    assert "local_draw_deadline" not in row
+    assert not TaskManager._tasks
+    assert not ledger.record_media_task_progress("local-draw-1", stage="queued", status="completed")
+    ledger.record_media_task_callback_received("local-draw-1", make_task("local-draw-1", "draw"))
+    ledger.record_media_task_outcome("local-draw-1", succeeded=False, failure_class="task_failed")
+    ledger.record_media_task_cancelled("local-draw-1")
+    ledger.record_media_task_timed_out(["local-draw-1"])
+    ledger.record_remote_media_failure("local-draw-1", "draw", "failed", "task_failed")
+    await finish_local_draw_observation("local-draw-1", **dict(ident, group_id=99), succeeded=False)
+    assert ledger.get_media_task("local-draw-1") == row
+    await finish_local_draw_observation("local-draw-1", **ident, succeeded=True)
+    await finish_local_draw_observation("local-draw-1", **ident, succeeded=False)
+    row = ledger.get_media_task("local-draw-1")
+    assert row["state"] == "succeeded"
+    assert row["callback_received_at"] is None
+    assert row["duration_ms"] >= 0
+    assert row["callback_wait_ms"] is None and row["delivery_ms"] is None
+    assert [stage["event"] for stage in row["stages"]] == ["submitted", "succeeded"]
+    assert ledger.list_media_tasks(bot_id=1, group_id=2, capability="draw")["total"] == 1
+    assert ledger.list_media_tasks(bot_id=1, group_id=99, capability="draw")["total"] == 0
+    app = FastAPI()
+    router = APIRouter()
+    register_media_tasks_router(router, x="/pallas/api", plugin_config=object())
+    app.include_router(router)
+    with TestClient(app) as client:
+        base = "/pallas/api/llm/media-tasks"
+        rows = client.get(base, params={"bot_id": 1, "group_id": 2, "capability": "draw"}).json()["data"]["items"]
+        assert len(rows) == 1 and rows[0]["state"] == "succeeded"
+        assert client.get(base + "/local-draw-1").json()["data"]["details"] == {}
+        assert client.get(base + "/local-draw-1", params={"group_id": 99}).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_local_draw_backfill_and_work_boundary(monkeypatch, isolate_media_task_ledger):
+    from pallas.api.platform import begin_local_draw_observation, finish_local_draw_observation
+
+    ident = dict(bot_id="1", group_id=0, user_id=3, start_time=time.time())
+    save = ledger._save_records
+    monkeypatch.setattr(ledger, "_save_records", lambda *_: (_ for _ in ()).throw(OSError("SECRET")))
+    await begin_local_draw_observation("local-draw-2", **ident)
+    monkeypatch.setattr(ledger, "_save_records", save)
+    await finish_local_draw_observation("local-draw-2", **ident, succeeded=False, failure_class="SECRET")
+    row = ledger.get_media_task("local-draw-2")
+    assert row["state"] == "failed" and row["failure_class"] == "task_failed"
+    assert "SECRET" not in isolate_media_task_ledger.read_text()
+    monkeypatch.setenv("PALLAS_BOT_ROLE", "work")
+    await begin_local_draw_observation("local-draw-work", **ident)
+    await finish_local_draw_observation("local-draw-work", **ident, succeeded=True)
+    assert ledger.get_media_task("local-draw-work") is None
+
+
+@pytest.mark.asyncio
+async def test_local_draw_deadline_not_registry_expiry(monkeypatch):
+    from pallas.api.platform import begin_local_draw_observation, finish_local_draw_observation
+
+    clock = {"time": 1000.0}
+    monkeypatch.setattr(ledger.time, "time", lambda: clock["time"])
+    monkeypatch.setenv("PALLAS_MEDIA_TASK_TIMEOUT_SEC", "60")
+    monkeypatch.setattr("pallas.core.platform.shard.coord.ai_task_registry.ai_task_ttl_sec", lambda: 60)
+    ident = dict(bot_id="1", group_id=2, user_id=3, start_time=1000.0, timeout_sec=600)
+    await begin_local_draw_observation("local-draw-long", **ident)
+    clock["time"] = 1300.0
+    assert ledger.get_media_task("local-draw-long")["state"] == "submitted"
+    clock["time"] = 1900.0
+    row = ledger.get_media_task("local-draw-long")
+    assert row["state"] == "timeout"
+    assert not row["callback_binding_expired"]
+    await finish_local_draw_observation("local-draw-long", **ident, succeeded=True)
+    assert ledger.get_media_task("local-draw-long") == row
+
+
+@pytest.mark.asyncio
+async def test_local_draw_file_io_does_not_block_event_loop(monkeypatch):
+    import threading
+
+    from pallas.api.platform import begin_local_draw_observation, finish_local_draw_observation
+
+    event_thread = threading.get_ident()
+    original = ledger._save_records
+    observed = []
+
+    def save(path, rows):
+        observed.append(threading.get_ident())
+        original(path, rows)
+
+    monkeypatch.setattr(ledger, "_save_records", save)
+    ident = dict(bot_id="1", group_id=2, user_id=3, start_time=time.time())
+    await begin_local_draw_observation("local-draw-thread", **ident)
+    await finish_local_draw_observation("local-draw-thread", **ident, succeeded=False, failure_class="timeout")
+    assert len(observed) == 2 and all(worker != event_thread for worker in observed)
+    assert ledger.get_media_task("local-draw-thread")["failure_class"] == "timeout"
+    assert ledger.get_media_task("local-draw-thread")["state"] == "failed"
