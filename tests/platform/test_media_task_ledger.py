@@ -41,7 +41,7 @@ def make_task(task_id: str, task_type: str = "sing", *, group_id: int = 2, bot_i
     }
 
 
-def test_ledger_records_lifecycle_filters_and_derived_timings(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_ledger_records_lifecycle_filters_and_derived_timings(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     clock = {"now": 1_000.0}
     monkeypatch.setattr(ledger.time, "time", lambda: clock["now"])
 
@@ -125,6 +125,68 @@ def test_ledger_records_lifecycle_filters_and_derived_timings(monkeypatch: pytes
     assert ledger.list_media_tasks(state="active", now=1_025.0)["items"][0]["request_id"] == "draw-1"
     assert ledger.list_media_tasks(capability="draw", offset=1, limit=5, now=1_025.0)["count"] == 0
     assert ledger.get_media_task("sing-1", group_id=0, now=1_025.0) is None
+
+    from pallas.core.foundation.logging import task_errors
+    from packages.pb_webui import console_metrics_runtime as metrics
+
+    archived = task_errors.read_task_errors(limit=10)
+    assert len(archived) == 1
+    assert archived[0]["plugin"] == "task/media"
+    assert "tts-1" in archived[0]["message"] and "task_failed" in archived[0]["message"]
+    ledger.list_media_tasks(now=1_026.0)
+    assert len(task_errors.read_task_errors(limit=10)) == 1
+
+    monkeypatch.setattr(metrics, "pb_webui_data_dir", lambda **_: tmp_path)
+    monkeypatch.setattr(metrics, "_LOG_ERROR_BUFFER", [])
+    metrics._invalidate_log_error_public_cache()
+    metrics._append_console_log_error({
+        "at": int(time.time()),
+        "plugin": "pb_test",
+        "exc_type": "RuntimeError",
+        "message": "persisted boom",
+        "traceback": "RuntimeError: persisted boom",
+    })
+    monkeypatch.setattr(metrics, "_LOG_ERROR_BUFFER", [])
+    metrics._invalidate_log_error_public_cache()
+    rows = metrics._log_error_log_public(limit=20)
+    assert any("persisted boom" in row["message"] for row in rows)
+    assert any(row["plugin"] == "task/media" and "tts-1" in row["message"] for row in rows)
+
+    from pallas.core.foundation.db.lifecycle_adapters import (
+        MongoLifecycleAdapter,
+        PostgresLifecycleAdapter,
+        SqliteLifecycleAdapter,
+    )
+    from pallas.core.foundation.db.lifecycle_models import LifecyclePolicy
+    from pallas.core.foundation.db.lifecycle_registry import DATASETS
+    from pallas.core.foundation.logging import log_error_archives
+
+    assert "log_error_archives" in DATASETS
+    log_error_archives.append_log_archive_entry(
+        "log_errors",
+        {"at": -1_000_000_000, "plugin": "pb_old", "exc_type": "RuntimeError", "message": "old error", "traceback": ""},
+    )
+    stats = {name: (count, size) for name, count, size in log_error_archives.log_archive_object_stats()}
+    assert stats["log_errors"][0] == 2 and stats["task_errors"][0] == 1
+    policy = LifecyclePolicy(True, 7, None)
+    adapters = (
+        PostgresLifecycleAdapter(session_factory=lambda: None),
+        SqliteLifecycleAdapter(session_factory=lambda: None),
+        MongoLifecycleAdapter(database=object()),
+    )
+    for adapter in adapters:
+        count, size = asyncio.run(adapter.preview_dataset("log_error_archives", policy))
+        assert count == 1 and size > 0
+    removed, freed = log_error_archives.prune_log_error_archive_cleanup(retention_days=7, max_bytes=None)
+    assert removed == 1 and freed > 0
+    remaining = log_error_archives.read_log_archive_entries("log_errors", limit=10)
+    assert any("persisted boom" in row.get("message", "") for row in remaining)
+    assert all(row.get("message") != "old error" for row in remaining)
+
+    metrics._cleanup_log_error_archives_sync()
+    assert not (tmp_path / "task_errors.jsonl").exists()
+    assert not (tmp_path / "log_errors.jsonl").exists()
+    assert task_errors.read_task_errors(limit=10) == []
 
 
 def test_ledger_marks_stale_active_tasks_timeout(monkeypatch: pytest.MonkeyPatch) -> None:

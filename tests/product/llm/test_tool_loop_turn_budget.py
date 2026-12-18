@@ -653,8 +653,9 @@ async def test_kernel_persona_retry_shares_budget_no_extra_http(monkeypatch: pyt
 
 
 def test_background_context_excludes_turn_budget(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    from pallas.core.foundation.logging.task_errors import read_task_errors
     from pallas.product.llm.tools.background import _context_from_task
-    from pallas.product.llm.tools.background_store import create_background_tool_task
+    from pallas.product.llm.tools.background_store import create_background_tool_task, fail_background_tool_task
     from pallas.product.llm.tools.context import ToolInvokeContext
 
     monkeypatch.setenv("PALLAS_DATA_DIR", str(tmp_path))
@@ -667,6 +668,13 @@ def test_background_context_excludes_turn_budget(monkeypatch: pytest.MonkeyPatch
     task = create_background_tool_task(tool_name="demo.effect", arguments={}, context=context, max_execution_ms=0)
     assert "turn_budget" not in task
     assert _context_from_task(task).turn_budget is None
+    failed = fail_background_tool_task(task["task_id"], error="tool_timeout", timeout=True)
+    assert failed is not None and failed["status"] == "timeout"
+    archived = read_task_errors(limit=10)
+    assert any(
+        row["plugin"] == "task/ai" and task["task_id"] in row["message"] and "tool_timeout" in row["message"]
+        for row in archived
+    )
 
 
 def _register_search(calls: list[str]) -> None:

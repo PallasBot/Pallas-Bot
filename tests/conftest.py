@@ -24,6 +24,18 @@ def _reset_embedding_runtime_state() -> None:
 
 
 @pytest.fixture(autouse=True)
+def _reset_task_error_archive(tmp_path):
+    from pallas.core.foundation.logging import log_error_archives
+
+    original = log_error_archives.log_archive_dir
+    log_error_archives.log_archive_dir = lambda: tmp_path
+    try:
+        yield
+    finally:
+        log_error_archives.log_archive_dir = original
+
+
+@pytest.fixture(autouse=True)
 def _reset_pending_tool_drafts() -> None:
     from pallas.product.llm.tools.pending_args import clear_pending_tool_drafts_for_tests
     from pallas.product.llm.tools.result_store import clear_tool_results_for_tests

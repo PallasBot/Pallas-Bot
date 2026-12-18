@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import time
 from datetime import date, timedelta
+from itertools import starmap
 from typing import Any, Protocol
 
 from sqlalchemy import delete, text
@@ -15,6 +16,11 @@ from pallas.core.foundation.db.sticker_library_blob_store import (
     delete_sticker_library_blob,
     iter_sticker_library_blob_files,
     sticker_library_blob_path,
+)
+from pallas.core.foundation.logging.log_error_archives import (
+    log_archive_object_stats,
+    preview_log_error_archive_cleanup,
+    prune_log_error_archive_cleanup,
 )
 
 from .lifecycle_models import LifecycleObjectStat, LifecyclePolicy
@@ -133,6 +139,10 @@ def sticker_library_blob_object_stat() -> LifecycleObjectStat | None:
     return object_stat(STICKER_LIBRARY_BLOBS_OBJECT, len(blob_files), sum(size for _hash, size in blob_files))
 
 
+def log_error_archive_objects() -> list[LifecycleObjectStat]:
+    return list(starmap(object_stat, log_archive_object_stats()))
+
+
 SQL_DATASET_RULES = {
     "message_history": ("message", "id", "time", None),
     "repeater_context": ("context", "id", "time", None),
@@ -167,6 +177,7 @@ class PostgresLifecycleAdapter:
         sticker_blob = sticker_library_blob_object_stat()
         if sticker_blob is not None:
             objects.append(sticker_blob)
+        objects.extend(log_error_archive_objects())
         return objects
 
     async def preview_dataset(self, dataset_id: str, policy: LifecyclePolicy) -> tuple[int, int]:
@@ -182,6 +193,8 @@ class PostgresLifecycleAdapter:
             return await preview_sticker_library_files()
         if dataset_id == "llm_memory":
             return await self.preview_llm_memory()
+        if dataset_id == "log_error_archives":
+            return preview_log_error_archive_cleanup(retention_days=policy.retention_days, max_bytes=policy.max_bytes)
         rule = SQL_DATASET_RULES.get(dataset_id)
         if rule is None:
             raise ValueError(f"数据集不支持清理: {dataset_id}")
@@ -205,6 +218,8 @@ class PostgresLifecycleAdapter:
             return await prune_sticker_library_files()
         if dataset_id == "llm_memory":
             return await self.prune_llm_memory()
+        if dataset_id == "log_error_archives":
+            return prune_log_error_archive_cleanup(retention_days=policy.retention_days, max_bytes=policy.max_bytes)
         candidate_rows, candidate_bytes = await self.preview_dataset(dataset_id, policy)
         if candidate_rows <= 0:
             return 0, 0
@@ -369,6 +384,7 @@ class SqliteLifecycleAdapter:
         sticker_blob = sticker_library_blob_object_stat()
         if sticker_blob is not None:
             objects.append(sticker_blob)
+        objects.extend(log_error_archive_objects())
         return objects
 
     async def preview_dataset(self, dataset_id: str, policy: LifecyclePolicy) -> tuple[int, int]:
@@ -384,6 +400,8 @@ class SqliteLifecycleAdapter:
             return await preview_sticker_library_files()
         if dataset_id == "llm_memory":
             return await self.preview_llm_memory()
+        if dataset_id == "log_error_archives":
+            return preview_log_error_archive_cleanup(retention_days=policy.retention_days, max_bytes=policy.max_bytes)
         rule = SQL_DATASET_RULES.get(dataset_id)
         if rule is None:
             raise ValueError(f"数据集不支持清理: {dataset_id}")
@@ -407,6 +425,8 @@ class SqliteLifecycleAdapter:
             return await prune_sticker_library_files()
         if dataset_id == "llm_memory":
             return await self.prune_llm_memory()
+        if dataset_id == "log_error_archives":
+            return prune_log_error_archive_cleanup(retention_days=policy.retention_days, max_bytes=policy.max_bytes)
         candidate_rows, candidate_bytes = await self.preview_dataset(dataset_id, policy)
         if candidate_rows <= 0:
             return 0, 0
@@ -560,6 +580,7 @@ class MongoLifecycleAdapter:
         sticker_blob = sticker_library_blob_object_stat()
         if sticker_blob is not None:
             objects.append(sticker_blob)
+        objects.extend(log_error_archive_objects())
         return objects
 
     async def preview_dataset(self, dataset_id: str, policy: LifecyclePolicy) -> tuple[int, int]:
@@ -574,6 +595,8 @@ class MongoLifecycleAdapter:
             return await preview_sticker_library_dataset(policy)
         if dataset_id == "sticker_library_files":
             return await preview_sticker_library_files()
+        if dataset_id == "log_error_archives":
+            return preview_log_error_archive_cleanup(retention_days=policy.retention_days, max_bytes=policy.max_bytes)
         collection_name, time_column, extra_filter = mongo_rule(dataset_id)
         query = dict(extra_filter)
         if dataset_id == "llm_memory":
@@ -611,6 +634,8 @@ class MongoLifecycleAdapter:
             now = int(time.time())
             result = await database["llm_memory_entry"].delete_many({"expires_at": {"$gt": 0, "$lt": now}})
             return int(result.deleted_count), 0
+        if dataset_id == "log_error_archives":
+            return prune_log_error_archive_cleanup(retention_days=policy.retention_days, max_bytes=policy.max_bytes)
         candidate_count, candidate_bytes = await self.preview_dataset(dataset_id, policy)
         if candidate_count <= 0:
             return 0, 0

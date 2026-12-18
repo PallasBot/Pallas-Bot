@@ -19,9 +19,13 @@ from .event_log import (
     compact_private_message_log,
     inbound_event_log_as_debug,
 )
+from .task_errors import clear_task_errors, read_task_errors, record_task_error
 from .throttle import log_rate_limited
 
 __all__ = [
+    "clear_task_errors",
+    "read_task_errors",
+    "record_task_error",
     "apply_stdlib_logging_channel_prefix",
     "command_traffic_ctx",
     "compact_group_message_log",

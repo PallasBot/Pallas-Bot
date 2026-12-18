@@ -131,12 +131,21 @@ _LOG_ERROR_JSONL_LOCK = threading.Lock()
 _LOG_ERROR_BUFFER: list[dict[str, Any]] = []
 
 
+def _reset_log_error_archive_runtime() -> None:
+    with _LOG_ERROR_JSONL_LOCK:
+        _LOG_ERROR_BUFFER.clear()
+    _invalidate_log_error_public_cache()
+    drop_read_cache(("plugin-run-stats:", "log-errors:", "home-overview"))
+
+
 def _ensure_log_sink() -> None:
     global _INIT_LOG_SINK
     from pallas.console.web import install_nonebot_log_sink, set_log_error_capture
+    from pallas.core.foundation.logging.log_error_archives import register_log_archive_listener
 
     install_nonebot_log_sink()
     set_log_error_capture(_append_log_error_from_sink)
+    register_log_archive_listener(_reset_log_error_archive_runtime)
     if _INIT_LOG_SINK:
         return
     _INIT_LOG_SINK = True
@@ -1602,22 +1611,15 @@ def _tb_and_exc_type_from_log_record(record: Any) -> tuple[str, str, str]:
 
 
 def _append_console_log_error(entry: dict[str, Any]) -> None:
+    from pallas.core.foundation.logging.log_error_archives import append_log_archive_entry
 
-    path = pb_webui_data_dir() / "log_errors.jsonl"
-    line_obj = {k: v for k, v in entry.items() if k != "raw_line"}
-    line = json.dumps(line_obj, ensure_ascii=False) + "\n"
-    try:
-        with _LOG_ERROR_JSONL_LOCK:
-            buf = entry.copy()
-            buf.pop("raw_line", None)
-            _LOG_ERROR_BUFFER.append(buf)
-            while len(_LOG_ERROR_BUFFER) > _LOG_ERROR_LOG_CAP:
-                _LOG_ERROR_BUFFER.pop(0)
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with path.open("a", encoding="utf-8") as f:
-                f.write(line)
-    except Exception:  # noqa: BLE001
-        pass
+    with _LOG_ERROR_JSONL_LOCK:
+        buf = entry.copy()
+        buf.pop("raw_line", None)
+        _LOG_ERROR_BUFFER.append(buf)
+        while len(_LOG_ERROR_BUFFER) > _LOG_ERROR_LOG_CAP:
+            _LOG_ERROR_BUFFER.pop(0)
+    append_log_archive_entry("log_errors", entry)
 
 
 def _append_log_error_from_sink(text: str, record: Any) -> None:
@@ -1728,12 +1730,21 @@ def _log_error_log_public(
 
     with _LOG_ERROR_JSONL_LOCK:
         raw = list(_LOG_ERROR_BUFFER)
-    merged: list[dict[str, Any]] = [dict(it) for it in raw if isinstance(it, dict)]
+    from pallas.core.foundation.logging.log_error_archives import read_log_archive_entries
+    from pallas.core.foundation.logging.task_errors import read_task_errors
+
+    max_lines = max(cap * 4, 300)
+    merged: list[dict[str, Any]] = [
+        *read_log_archive_entries("log_errors", limit=max_lines),
+        *[dict(it) for it in raw if isinstance(it, dict)],
+        *read_task_errors(limit=max_lines),
+    ]
     if not merged:
         _LOG_ERROR_PUBLIC_SNAPSHOT = []
         _LOG_ERROR_PUBLIC_SNAPSHOT_KEY = cache_key
         _LOG_ERROR_PUBLIC_SNAPSHOT_EXP = now + _LOG_ERROR_PUBLIC_SNAPSHOT_TTL_SEC
         return []
+    merged.sort(key=lambda item: int(item.get("at") or 0), reverse=True)
     seen: set[tuple[str, str, str]] = set()
     bucket: list[dict[str, Any]] = []
     for it in merged:
@@ -1756,15 +1767,14 @@ def _log_error_log_public(
 
 
 def _cleanup_log_error_archives_sync() -> None:
+    from pallas.core.foundation.logging.log_error_archives import clear_log_archive
+    from pallas.core.foundation.logging.task_errors import clear_task_errors
 
-    path = pb_webui_data_dir() / "log_errors.jsonl"
     with _LOG_ERROR_JSONL_LOCK:
-        try:
-            if path.exists():
-                path.unlink()
-        except OSError as e:
-            logger.warning("[WebUI] 删除 log_errors.jsonl 失败: {}", str(e))
         _LOG_ERROR_BUFFER.clear()
+    if not clear_log_archive("log_errors"):
+        logger.warning("[WebUI] 删除 log_errors.jsonl 失败")
+    clear_task_errors()
     _invalidate_log_error_public_cache()
 
 
@@ -1784,7 +1794,7 @@ def _cleanup_log_errors_manual_sync() -> dict[str, Any]:
 
 
 async def _scheduled_cleanup_matcher_error_logs() -> None:
-    """每日 4:00 清理 Matcher 异常与日志 ERROR 归档。"""
+    """每日 4:00 清理 Matcher 异常与分片运行日志归档。"""
 
     err_path = pb_webui_data_dir() / "matcher_errors.jsonl"
     dur_path = pb_webui_data_dir() / "matcher_durations.jsonl"
@@ -1806,7 +1816,6 @@ async def _scheduled_cleanup_matcher_error_logs() -> None:
         for rec in _PLUGIN_RUN_STATS.values():
             if isinstance(rec, dict):
                 rec["matcher_duration_log"] = []
-    _cleanup_log_error_archives_sync()
     try:
         from pallas.core.platform.shard.logs.errors import cleanup_shard_error_archives_sync
         from pallas.core.platform.shard.logs.view import cleanup_stale_shard_log_files
@@ -1817,8 +1826,9 @@ async def _scheduled_cleanup_matcher_error_logs() -> None:
         pass
     drop_read_cache(("plugin-run-stats:", "log-errors:", "home-overview"))
     logger.info(
-        "[WebUI] 控制台异常记录已按计划清理（每日 4:00，"
-        "matcher_errors.jsonl、matcher_durations.jsonl、log_errors.jsonl 与进程内缓冲）"
+        "[WebUI] 运行异常记录已按计划清理（每日 4:00，"
+        "matcher_errors.jsonl、matcher_durations.jsonl、分片错误归档与进程内缓冲）；"
+        "日志报错归档由数据库生命周期策略维护"
     )
 
 

@@ -370,6 +370,15 @@ async def test_approved_reminder_deduplicates_equivalent_expanded_arguments(monk
 
     assert '"already_completed": true' in prompts[-1]
     assert [(record.payload, record.run_at) for record in task_store.list_tasks()] == [({"text": "开会"}, due)]
+    from pallas.core.foundation.logging.task_errors import read_task_errors
+
+    bogus = task_store.create_task("bogus", {"text": "x"}, bot_id=1, group_id=2, user_id=3, run_at=due)
+    settled, claimed = task_store.poll_timed_tasks(now=due + 1, claim_wake=False)
+    assert settled == 1 and claimed is None
+    assert any(
+        row["plugin"] == "task/ai" and bogus.task_id in row["message"] and "task_unsupported" in row["message"]
+        for row in read_task_errors(limit=10)
+    )
 
 
 def test_confirm_followup_text_accepts_common_particles() -> None:

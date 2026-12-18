@@ -279,6 +279,7 @@ def _normalize_record(raw: dict[str, Any]) -> dict[str, Any] | None:
         "updated_at": float(raw.get("updated_at") or submitted_at),
         "failure_class": str(raw["failure_class"]) if raw.get("failure_class") else None,
         "error": str(raw["error"])[:500] if raw.get("error") else None,
+        "error_logged": raw.get("error_logged") is True,
         "hard_timeout": raw.get("hard_timeout") is True,
         "observed_remote_terminal": raw.get("observed_remote_terminal") is True,
         "details": details if isinstance(details, dict) else {},
@@ -508,6 +509,7 @@ def _record_timed_out(task_ids: list[str], now: float) -> None:
             record["failure_class"] = "timeout"
             record["error"] = "timeout"
             _append_stage(record, "timeout", current)
+            _log_media_task_failure(record)
 
     _mutate(mutate, now=now)
 
@@ -618,6 +620,40 @@ def record_media_task_outcome(
         _log_ledger_failure("outcome", task_id, exc)
 
 
+def _log_media_task_failure(record: dict[str, Any]) -> None:
+    if record.get("error_logged"):
+        return
+    state = str(record.get("state") or "")
+    if state not in {"failed", "interrupted", "timeout"}:
+        return
+    record["error_logged"] = True
+    from pallas.core.foundation.logging.task_errors import record_task_error
+
+    capability = str(record.get("capability") or "media")
+    stages = record.get("stages") if isinstance(record.get("stages"), list) else []
+    lines: list[str] = []
+    for stage in stages[-12:]:
+        if not isinstance(stage, dict):
+            continue
+        parts = [str(stage.get("event") or "stage")]
+        if stage.get("status"):
+            parts.append(f"status={stage['status']}")
+        if stage.get("failure_class"):
+            parts.append(f"failure={stage['failure_class']}")
+        if stage.get("detail"):
+            parts.append(f"detail={str(stage['detail'])[:160]}")
+        lines.append(" · ".join(parts))
+    record_task_error(
+        kind="media",
+        task_id=str(record.get("request_id") or ""),
+        title=f"媒体任务 · {capability}",
+        error_code=str(record.get("failure_class") or record.get("error") or state),
+        detail="\n".join(lines),
+        bot_id=_int_or_none(record.get("bot_id"), minimum=1),
+        group_id=_int_or_none(record.get("group_id"), minimum=0),
+    )
+
+
 def _finish_local_draw_timeout(record: dict[str, Any], now: float) -> None:
     record["state"] = "timeout"
     record["finished_at"] = now
@@ -625,6 +661,7 @@ def _finish_local_draw_timeout(record: dict[str, Any], now: float) -> None:
     record["failure_class"] = "timeout"
     record["error"] = "timeout"
     _append_stage(record, "timeout", now)
+    _log_media_task_failure(record)
 
 
 def _record_outcome(
@@ -707,6 +744,7 @@ def _record_outcome(
         # Never store a raw exception string.
         record["error"] = record["failure_class"]
         _append_stage(record, record["state"], current, detail or record["failure_class"])
+        _log_media_task_failure(record)
 
     _mutate(mutate, now=now)
 
@@ -908,6 +946,7 @@ def record_remote_media_failure(
             record["finished_at"] = now
             record["updated_at"] = now
         _append_stage(record, record["state"], now, reason)
+        _log_media_task_failure(record)
 
     _mutate(mutate)
 
@@ -933,6 +972,7 @@ def _public_record(record: dict[str, Any]) -> dict[str, Any]:
     duration_ms = elapsed(submitted_at, finished_at)
     public = dict(record)
     public["callback_binding_expired"] = public.pop("hard_timeout", None) is True
+    public.pop("error_logged", None)
     public.pop("observed_remote_terminal", None)
     public.pop("processing_id", None)
     public.pop("local_draw_deadline", None)
@@ -970,6 +1010,7 @@ def _expire_unlocked(records: list[dict[str, Any]], now: float, *, soft: bool = 
                 record["failure_class"] = "delivery_unknown"
                 record["error"] = "delivery_unknown"
                 _append_stage(record, "interrupted", now, "delivery_unknown")
+                _log_media_task_failure(record)
                 changed += 1
             continue
         hard = float(record["submitted_at"]) <= hard_cutoff
@@ -992,6 +1033,7 @@ def _expire_unlocked(records: list[dict[str, Any]], now: float, *, soft: bool = 
         record["failure_class"] = "timeout"
         record["error"] = "timeout"
         _append_stage(record, "timeout", now)
+        _log_media_task_failure(record)
         changed += 1
     return changed
 

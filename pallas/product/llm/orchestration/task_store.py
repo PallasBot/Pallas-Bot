@@ -317,6 +317,38 @@ def get_task(task_id: str, *, owner: tuple[int, int, int] | None = None) -> Task
         return task
 
 
+def _log_ai_task_failure(task: TaskRecord) -> None:
+    if task.status != "failed":
+        return
+    from pallas.core.foundation.logging.task_errors import record_task_error
+
+    labels = {
+        "reminder": "提醒",
+        "followup": "主动跟进",
+        "task.wait": "定时等待",
+        "task.schedule": "定时任务",
+        "background_result": "后台结果投递",
+    }
+    lines = [f"任务类型：[{task.name}]", f"失败原因：[{task.error or 'failed'}]"]
+    if task.name == "background_result" and isinstance(task.payload, dict):
+        payload = task.payload
+        lines.extend((
+            f"后台工具：[{payload.get('tool') or '未知'}]",
+            f"源任务：[{payload.get('source_task_id') or '未知'}]",
+            f"后台状态：[{payload.get('status') or '未知'}]",
+            f"后台错误：[{payload.get('error') or '无'}]",
+        ))
+    record_task_error(
+        kind="ai",
+        task_id=task.task_id,
+        title=f"AI 任务 · {labels.get(task.name, task.name)}",
+        error_code=task.error or "failed",
+        detail="\n".join(lines),
+        bot_id=task.bot_id,
+        group_id=task.group_id,
+    )
+
+
 def update_task_status(task_id: str, status: str) -> TaskRecord | None:
     if status not in {"pending", "running", "done", "failed", "cancelled"}:
         raise ValueError("invalid task status")
@@ -330,6 +362,8 @@ def update_task_status(task_id: str, status: str) -> TaskRecord | None:
                 updated = task.model_copy(update={"status": status, "updated_at": now})
                 rows[index] = updated
                 _save_unlocked(path, rows)
+                if status == "failed":
+                    _log_ai_task_failure(updated)
                 return updated
     return None
 
@@ -417,6 +451,8 @@ def finish_wake(task: TaskRecord, error: str | None, *, next_run_at: int | None 
                     text = str(row.payload.get("summary") or row.payload.get("text") or "")
                     row.artifacts = [Artifact(kind="text", content=text, created_at=now)]
                 _save_unlocked(path, rows)
+                if error:
+                    _log_ai_task_failure(row)
                 return
 
 
@@ -487,6 +523,7 @@ def poll_timed_tasks(*, now: int | None, claim_wake: bool) -> tuple[int, TaskRec
     current = int(time.time()) if now is None else int(now)
     settled = 0
     claimed = None
+    failed_tasks: list[TaskRecord] = []
     with _locked_store() as path:
         try:
             identity = _file_identity(path)
@@ -517,6 +554,7 @@ def poll_timed_tasks(*, now: int | None, claim_wake: bool) -> tuple[int, TaskRec
                 rows[index] = task.model_copy(
                     update={"status": "failed", "error": "task_unsupported", "updated_at": current}
                 )
+                failed_tasks.append(rows[index])
                 settled += 1
                 changed = True
                 continue
@@ -527,6 +565,7 @@ def poll_timed_tasks(*, now: int | None, claim_wake: bool) -> tuple[int, TaskRec
                 rows[index] = task.model_copy(
                     update={"status": "failed", "error": "wake_interrupted", "updated_at": current}
                 )
+                failed_tasks.append(rows[index])
                 settled += 1
                 changed = True
                 continue
@@ -536,6 +575,7 @@ def poll_timed_tasks(*, now: int | None, claim_wake: bool) -> tuple[int, TaskRec
                 rows[index] = task.model_copy(
                     update={"status": "failed", "error": "task_invalid", "updated_at": current}
                 )
+                failed_tasks.append(rows[index])
                 settled += 1
                 changed = True
                 continue
@@ -544,6 +584,7 @@ def poll_timed_tasks(*, now: int | None, claim_wake: bool) -> tuple[int, TaskRec
             error = timed_task_error(task, current)
             if error is not None:
                 rows[index] = task.model_copy(update={"status": "failed", "error": error, "updated_at": current})
+                failed_tasks.append(rows[index])
                 settled += 1
                 changed = True
                 continue
@@ -560,4 +601,6 @@ def poll_timed_tasks(*, now: int | None, claim_wake: bool) -> tuple[int, TaskRec
             _save_unlocked(path, rows)
         elif read_stable and read_identity is not None:
             _remember_poll_cache(read_identity, _earliest_pending_deadline(rows))
+    for failed in failed_tasks:
+        _log_ai_task_failure(failed)
     return settled, claimed

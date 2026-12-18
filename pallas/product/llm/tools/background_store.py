@@ -129,6 +129,38 @@ def save_research_progress(attempt: dict[str, Any], progress: list[dict[str, Any
     return _update_background_tool_task(attempt["task_id"], mutate, expected=attempt) is not None
 
 
+def _log_background_tool_failure(task: dict[str, Any]) -> None:
+    if str(task.get("status") or "") not in {"failed", "timeout"}:
+        return
+    from pallas.core.foundation.logging.task_errors import record_task_error
+
+    tool = str(task.get("tool_name") or "后台工具")
+    error = str(task.get("error") or task.get("status") or "tool_failed")
+    detail = [
+        "任务类型：[后台工具]",
+        f"工具：[{tool}]",
+        f"失败原因：[{error}]",
+    ]
+    progress = task.get("progress")
+    if isinstance(progress, list) and progress:
+        steps = [
+            f"{item.get('status') or 'unknown'}: {item.get('reason') or item.get('error') or ''}".strip()
+            for item in progress[:8]
+            if isinstance(item, dict)
+        ]
+        if steps:
+            detail.extend(("", "调研步骤：", *steps))
+    record_task_error(
+        kind="ai",
+        task_id=str(task.get("task_id") or ""),
+        title=f"AI 后台任务 · {tool}",
+        error_code=error,
+        detail="\n".join(detail),
+        bot_id=int(task.get("bot_id") or 0) or None,
+        group_id=task.get("group_id") if isinstance(task.get("group_id"), int) else None,
+    )
+
+
 def complete_background_tool_task(
     task_id: str, raw: dict[str, Any], *, expected: dict[str, Any] | None = None
 ) -> dict[str, Any] | None:
@@ -143,6 +175,8 @@ def complete_background_tool_task(
         task["error"] = str(raw.get("error") or "")
         task["event_pending"] = True
         task["completed_at"] = int(time.time())
+        if not ok:
+            _log_background_tool_failure(task)
         return task
 
     return _update_background_tool_task(task_id, mutate, expected=expected)
@@ -159,6 +193,7 @@ def fail_background_tool_task(
         task["error"] = str(error or "tool_failed")
         task["event_pending"] = True
         task["completed_at"] = int(time.time())
+        _log_background_tool_failure(task)
         return task
 
     return _update_background_tool_task(task_id, mutate, expected=expected)

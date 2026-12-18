@@ -100,6 +100,13 @@ DATASETS = {
             risk="medium",
             default_policy=LifecyclePolicy(True, 3, GIB),
         ),
+        LifecycleDatasetDefinition(
+            dataset_id="log_error_archives",
+            label="日志报错",
+            objects=("log_errors", "task_errors"),
+            risk="low",
+            default_policy=LifecyclePolicy(True, 30, 64 * 1024**2),
+        ),
     )
 }
 
