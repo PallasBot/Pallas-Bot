@@ -191,6 +191,12 @@ A: **`pallasbot` 只是 Compose 服务名**，DNS 只在**同一 Compose 网络�
 
 <a id="faq-v4-layout"></a>
 
+### Bot 已经用了 Docker Redis，为什么一键安装还要配置 Redis？
+
+媒体服务需要明确自己的连接。若要复用已有实例，在 AI 仓 `.env` 设置 `REDIS_URL`，确认 AI 能访问该地址，再重新预检。只在 Bot 里配置不会自动生效。具体地址取决于 [AI 在宿主机还是容器中运行](/maintainer/deploy/docker)。
+
+目前仅符合预检条件的 Debian 13 amd64 非 root 本机受管安装支持自动创建专用 Redis。Ubuntu、Windows 等环境请先准备外部连接，详见 [AI Runtime 安装](/maintainer/install/ai-runtime)。
+
 ### 「媒体服务 / AI Runtime」显示不可达，聊天也不能配了吗？
 
 A: **不能混为一谈。** LLM 聊天固定走 Bot 内核 Provider，在 **AI 配置 → 模型与提供方** 测通并保存即可，**不要求** `:9099` 可达。媒体服务红灯只影响唱歌/TTS 等媒体任务。排障见 [LLM 与 AI](/maintainer/operate/llm-and-ai)。

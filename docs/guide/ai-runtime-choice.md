@@ -55,7 +55,13 @@ API Key: <你的提供方密钥>
 
 ### 媒体与旧版 RWKV
 
-先按 [AI Runtime 安装](https://PallasBot.github.io/Pallas-Bot-Docs/maintainer/install/ai-runtime) 部署 Pallas-Bot-AI。然后在控制台 **数据 → 媒体 → 媒体服务** 填写运行时地址，安装对应能力包和插件。在测试群试用已安装媒体插件的命令，确认实际收到媒体结果。仅配置 Bot Provider 不会开启唱歌或 TTS。
+唱歌和 TTS 需要 Pallas-Bot-AI。打开 **数据 → 媒体 → 媒体服务**，按部署方式选择：
+
+- **本机源码**：按 [一键安装指南](/guide/ai#本机一键安装) 选择能力并确认安装计划。专用 Redis 的平台要求见 [AI Runtime 安装](/maintainer/install/ai-runtime)。
+- **Docker 全栈**：用 [Compose 模板](/maintainer/deploy/docker) 部署 AI 和 Redis，再在控制台核对连接。
+- **已有或远程服务**：填写 Bot 能访问的 AI 地址和鉴权信息，确认 AI 也能回调 Bot。服务启停和 Redis 由部署方管理。
+
+安装对应插件后，在测试群确认能收到媒体结果。仅配置 Bot Provider 不会开启唱歌或 TTS。
 
 </section>
 

@@ -141,7 +141,14 @@ DeepSeek 使用独立 Search API：`POST https://api.deepseek.com/v1/tools/searc
 
 ## 进阶：唱歌 / TTS（媒体服务）
 
-需要媒体时再装 AI Runtime：
+普通聊天无需安装 AI Runtime。要使用唱歌或 TTS，打开 **数据 → 媒体 → 媒体服务**。已有服务可直接跳到下一节。
+
+### 本机一键安装
+
+1. 在源码安装区点 **下载并安装**，选择要准备的能力，核对所需模型、磁盘空间和设备要求。
+2. 查看安装计划里的 Redis 来源。若计划显示将创建专用实例，请确认凭据准备并允许启动。若提示需要外部 Redis，先按 [AI Runtime 安装指南](/maintainer/install/ai-runtime) 配置连接，再重新预检。
+3. 确认计划后，在页面查看安装进度。安装结束后逐项查看能力自检结果；缺少的音色或权重可在 **媒体资产** 补齐。
+4. 确认已安装并启用 `pallas-plugin-ai-media`，在测试群试一次点歌或「牛牛说」，以实际收到结果为准。画画插件 `pallas-plugin-draw` 需单独安装。
 
 ### 连接 AI Runtime
 
@@ -163,7 +170,7 @@ DeepSeek 使用独立 Search API：`POST https://api.deepseek.com/v1/tools/searc
    - 同页嵌入插件配置（启停、音色映射、合成时长等）；服务地址不再在插件页填写
 3. **自备唱歌音色**：放到 AI 仓 `resource/sing/models/<音色名>/`（目录名即 Speaker id，不要用 `pretrain`），刷新「唱歌」页应出现在 Speaker 列表；DDSP / RVC / SoVITS 文件约定见 [唱歌插件说明](../plugins/sing/README.md#自备音色)
 4. **Docker**：页内只读就绪状态；下载换用 `pallas-bot-ai:latest` 并由启动脚本拉取；若 `data/` 卷可写，仍可切换默认说话人 / backend / 音色
-5. 插件商店安装 **`pallas-plugin-ai-media`**（画画另装 `pallas-plugin-draw`）
+5. 已有服务也需要在 Bot 的插件商店安装并启用 **`pallas-plugin-ai-media`**。
 
 插件安装步骤见 [安装插件](install-plugins.md)
 

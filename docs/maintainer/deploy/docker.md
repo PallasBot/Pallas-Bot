@@ -179,6 +179,15 @@ AI Runtime、Redis、Ollama 和数据库始终由 Compose 或外部运维负责�
 
 ## 媒体全栈（NVIDIA GPU，可选独立模板）
 
+### 已有 Docker Redis，怎么让媒体服务连接？
+
+- **AI 在宿主机运行**：确认 Redis 已将端口发布到宿主机回环地址。在 AI 仓 `.env` 设置 `REDIS_URL`，使用实际映射端口、凭据和分配给媒体服务的数据库。仅在容器网络内开放的端口无法直接通过宿主机回环地址访问。
+- **AI 也在容器中运行**：让 API 和各 Worker 使用同一 Redis 连接。若在同一 Compose 网络，使用 Redis 服务名和容器端口；`127.0.0.1` 指向 AI 容器自身。
+
+仅配置 Bot 的 Redis 连接不会自动配置 AI。复用实例前先核对队列和数据隔离，避免与其他服务共用键空间。无需向公网开放 Redis。外部实例由部署方启停，停止媒体服务不会停止该容器。
+
+### 使用独立模板
+
 只需 Bot 与控制台时，继续使用根目录默认 Compose。需要唱歌、牛牛说、点歌等媒体能力时，另用 [docker-compose.media.yml](https://github.com/PallasBot/Pallas-Bot/blob/main/docker-compose.media.yml)，无需叠加默认 Compose。
 
 - 模板使用 Linux amd64、NVIDIA GPU 和 NVIDIA Container Toolkit，AI 镜像为官方 CUDA 12.8 构建；目前不提供经验证的 CPU-only/slim 镜像。

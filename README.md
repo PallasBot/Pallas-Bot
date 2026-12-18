@@ -41,7 +41,7 @@
 
 安装插件或配置相应服务后，还可以：
 
-- **[唱歌](https://github.com/PallasBot/Pallas-Bot-AI)**：让牛牛用喜欢的音色唱歌。
+- **[唱歌和牛牛说](docs/guide/ai.md#本机一键安装)**：选个喜欢的音色，让牛牛唱歌或念出你写的话。
 - **[森空岛](https://github.com/PallasBot/pallas-plugin-skland)**：让牛牛帮你查询明日方舟游戏数据。
 - **[MAA 远控](https://PallasBot.github.io/Pallas-Bot-Docs/plugins/maa)**：可以让牛牛帮你控制 MAA。
 - **更多插件**：在插件商店挑选需要的插件。
@@ -75,6 +75,15 @@
 
 > [!WARNING]
 > 不要为了登录控制台把 `8088` 端口直接开放到公网。
+
+### 想让牛牛唱歌或说话？
+
+在插件商店安装 `pallas-plugin-ai-media`，再打开控制台 **数据 → 媒体 → 媒体服务**。
+
+- **本机源码部署**：点「下载并安装」，选好需要的能力，确认安装计划后即可查看进度和自检结果。符合条件的 Debian 13 amd64 环境可一并安装专用 Redis，其他环境请[配置外部 Redis](docs/maintainer/install/ai-runtime.md#媒体-redis-怎么选)。
+- **Docker 部署**：按[媒体全栈指南](docs/maintainer/deploy/docker.md#使用独立模板)启动服务。已有媒体服务也可以直接在控制台填写连接信息。
+
+普通聊天无需安装媒体服务。想让牛牛画画，请单独安装并配置 `pallas-plugin-draw`。
 
 ## 📚 明日方舟检索与 MCP
 
