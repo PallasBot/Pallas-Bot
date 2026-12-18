@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Pallas-Bot 控制台 API",
-    "version": "v4.4.6-188-g9db6f076-dirty",
+    "version": "v4.4.6-188-gb3b8c687-dirty",
     "description": "仅包含控制台 API 前缀下的接口。"
   },
   "paths": {
@@ -35563,6 +35563,65 @@
         ],
         "title": "ConfigApplicationData"
       },
+      "DiskVolume": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "free_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Free Bytes"
+          },
+          "required_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Required Bytes"
+          },
+          "download_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Download Bytes"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "failed",
+              "unknown"
+            ],
+            "title": "Status"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "free_bytes",
+          "required_bytes",
+          "download_bytes",
+          "status"
+        ],
+        "title": "DiskVolume"
+      },
       "GitMirrorApplyPluginBody": {
         "properties": {
           "preferred_id": {
@@ -37440,6 +37499,24 @@
               }
             ],
             "title": "Action"
+          },
+          "reason_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason Code"
+          },
+          "capabilities": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Capabilities"
           }
         },
         "type": "object",
@@ -40241,6 +40318,82 @@
           "starts_runtime": {
             "type": "boolean",
             "title": "Starts Runtime"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Warnings"
+          },
+          "disk_volumes": {
+            "items": {
+              "$ref": "#/components/schemas/DiskVolume"
+            },
+            "type": "array",
+            "title": "Disk Volumes"
+          },
+          "manifest_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Manifest Version"
+          },
+          "target_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Version"
+          },
+          "selected_capabilities": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "sing",
+                "tts",
+                "request",
+                "play"
+              ]
+            },
+            "type": "array",
+            "title": "Selected Capabilities"
+          },
+          "device": {
+            "type": "string",
+            "enum": [
+              "cpu",
+              "gpu"
+            ],
+            "title": "Device",
+            "default": "cpu"
+          },
+          "extension_action": {
+            "type": "string",
+            "enum": [
+              "none",
+              "prepare"
+            ],
+            "title": "Extension Action",
+            "default": "none"
+          },
+          "restart_scope": {
+            "type": "string",
+            "enum": [
+              "none",
+              "runtime"
+            ],
+            "title": "Restart Scope",
+            "default": "none"
           }
         },
         "type": "object",

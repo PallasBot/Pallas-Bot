@@ -203,21 +203,24 @@ def test_install_preflight_checks_only_needed_tools(monkeypatch, tmp_path):
 
 
 def test_install_preflight_failure_and_remote_guard_via_api(monkeypatch, tmp_path):
-    import time
     from packages.pb_webui import ai_extension_api
     from packages.pb_webui.config import Config
-    from pallas.console.cli import ai_install, ai_ops
+    from pallas.console.cli import ai_install
+    from pallas.console.webui import media_install_preflight as preflight
 
     monkeypatch.setattr(ai_extension_api, "check_pallas_write_token", lambda *_a, **_kw: None)
-    monkeypatch.setattr(ai_install, "forbid_ai_clone", lambda: False)
-    monkeypatch.setattr(ai_ops, "resolve_ai_repo_root", lambda: tmp_path)
+    monkeypatch.setattr(preflight, "forbid_ai_clone", lambda **_kw: False)
+    monkeypatch.setattr(preflight, "resolve_ai_repo_root", lambda: tmp_path)
     monkeypatch.setattr(
-        readiness,
+        preflight,
         "installation_prerequisites",
         lambda _action: [readiness.check("uv", "依赖管理器", "missing", "没有 uv")],
     )
+    monkeypatch.setattr(
+        preflight, "source_version", lambda *_: (readiness.check("source", "来源", "ok", "fixture"), None)
+    )
 
-    # No bootstrap must be started if preflight failed.
+    # No bootstrap may start after preflight failed.
     def fail_if_called(*_args, **_kwargs):
         pytest.fail("bootstrap should not start after preflight fails")
 
@@ -226,25 +229,16 @@ def test_install_preflight_failure_and_remote_guard_via_api(monkeypatch, tmp_pat
     router = APIRouter()
     register_ai_extension_router(router, x="/api", plugin_config=Config())
     app.include_router(router)
-    try:
-        with TestClient(app) as client:
-            started = client.post("/api/ai-extension/install", json={"action": "bootstrap"})
-            assert started.status_code == 200
-            job_id = started.json()["data"]["job_id"]
-            for _ in range(200):
-                job = client.get(f"/api/ai-extension/install/jobs/{job_id}").json()["data"]
-                if job["phase"] == "failed":
-                    break
-                time.sleep(0.005)
-            assert job["phase"] == "failed"
-            assert job["step"] == "preflight"
-            assert job["result"]["preflight"][0]["id"] == "uv"
-            monkeypatch.setattr(ai_install, "forbid_ai_clone", lambda: True)
-            rejected = client.post("/api/ai-extension/install", json={"action": "bootstrap"})
-            assert rejected.status_code == 409
-    finally:
-        if "job_id" in locals():
-            ai_install_progress._JOBS.pop(job_id, None)
+    with TestClient(app) as client:
+        base = "/api/ai-extension/install"
+        options = {"action": "bootstrap"}
+        planned = client.post(base + "/plan", json=options).json()["data"]
+        assert any(row["id"] == "uv" and row["status"] == "missing" for row in planned["preflight"])
+        assert client.post(base, json=options).status_code == 409
+        monkeypatch.setattr(preflight, "forbid_ai_clone", lambda **_kw: True)
+        remote = client.post(base + "/plan", json=options).json()["data"]
+        assert any(row["id"] == "ownership" and row["status"] == "failed" for row in remote["preflight"])
+        assert client.post(base, json=options).status_code == 409
 
 
 @pytest.mark.asyncio
@@ -283,6 +277,7 @@ def test_install_plan_revalidates_and_reuses_active_job(monkeypatch, tmp_path):
     from packages.pb_webui import ai_extension_api
     from packages.pb_webui.config import Config
     from pallas.console.cli import ai_install
+    from pallas.console.webui import media_install_preflight as preflight
 
     now = [100.0]
     rev = [(1,)]
@@ -290,7 +285,7 @@ def test_install_plan_revalidates_and_reuses_active_job(monkeypatch, tmp_path):
     monkeypatch.setattr(ai_extension_api, "_install_config_revision", lambda: rev[0])
     monkeypatch.setattr(ai_extension_api, "check_pallas_write_token", lambda *_a, **_kw: None)
     monkeypatch.setattr(ai_install, "forbid_ai_clone", lambda **_kw: False)
-    monkeypatch.setattr(readiness, "installation_prerequisites", lambda _action: [])
+    monkeypatch.setattr(preflight, "install_preflight", lambda **_kw: preflight.InstallPreflight([], ("fixture",)))
     monkeypatch.setattr(ai_install_progress, "_JOBS", {})
     monkeypatch.setattr(ai_install_progress, "_install_snapshot_path", lambda: tmp_path / "install.json")
     monkeypatch.setattr(ai_install_progress, "run_ai_install_job", AsyncMock())
@@ -321,4 +316,100 @@ def test_install_plan_revalidates_and_reuses_active_job(monkeypatch, tmp_path):
         again = client.post(base, json={**options, "plan_id": valid})
         assert first.status_code == again.status_code == 200
         assert first.json()["data"]["job_id"] == again.json()["data"]["job_id"]
-        assert client.post(base, json={**options, "use_gpu": True}).status_code == 409
+        conflict = client.post(base, json={**options, "use_gpu": True})
+        assert conflict.status_code == 409
+        assert conflict.json()["detail"]["job_id"] == first.json()["data"]["job_id"]
+
+
+def test_preflight_disk_shortage_and_dedup_selected_assets(monkeypatch, tmp_path):
+    from pallas.console.webui import media_install_preflight as preflight
+
+    manifest = {
+        "manifest_version": 1,
+        "revision": "test",
+        "capabilities": {"tts": ["shared", "voice", "shared"], "sing": ["shared", "song"]},
+        "assets": {
+            "shared": {"download_bytes": 100, "installed_bytes": 200, "required_disk_bytes": 300},
+            "voice": {"download_bytes": 200, "installed_bytes": 400, "required_disk_bytes": 600},
+            "song": {"download_bytes": 99999, "installed_bytes": 99999, "required_disk_bytes": 99999},
+        },
+    }
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(preflight.shutil, "disk_usage", lambda _path: SimpleNamespace(free=100))
+    result = preflight.estimate_assets(tmp_path, manifest, ["tts"])
+    assert result.download_bytes == 300
+    assert result.disk_bytes >= 900
+    assert result.check.status == "failed"
+    assert result.check.reason_code == "disk_insufficient"
+    assert result.volumes[0].free_bytes == 100
+
+
+def test_install_execution_rechecks_preflight_under_mutex(monkeypatch, tmp_path):
+    from packages.pb_webui import ai_extension_api
+    from packages.pb_webui.config import Config
+    from pallas.console.cli import ai_install
+    from pallas.console.webui.media_install_preflight import InstallPreflight
+
+    monkeypatch.setattr(ai_extension_api, "check_pallas_write_token", lambda *_a, **_kw: None)
+    monkeypatch.setattr(ai_extension_api, "_install_config_revision", lambda: ("fixed",))
+    monkeypatch.setattr(ai_install, "forbid_ai_clone", lambda **_kw: False)
+    monkeypatch.setattr(ai_install_progress, "_JOBS", {})
+    monkeypatch.setattr(ai_install_progress, "_install_snapshot_path", lambda: tmp_path / "install.json")
+    start = AsyncMock()
+    monkeypatch.setattr(ai_install_progress, "run_ai_install_job", start)
+    changed = [False]
+    from pallas.console.webui import media_install_preflight as preflight
+
+    def preview(**_kwargs):
+        checks = [readiness.check("port", "端口", "failed" if changed[0] else "ok", "fixture")]
+        return InstallPreflight(checks=checks, revision=("port", changed[0]))
+
+    monkeypatch.setattr(preflight, "install_preflight", preview)
+    app = FastAPI()
+    router = APIRouter()
+    register_ai_extension_router(router, x="/api", plugin_config=Config())
+    app.include_router(router)
+    base = "/api/ai-extension/install"
+    options = {"action": "bootstrap"}
+    with TestClient(app) as client:
+        data = client.post(base + "/plan", json=options).json()["data"]
+        assert not ai_install_progress._JOBS and not (tmp_path / "install.json").exists()
+        changed[0] = True
+        assert client.post(base, json={**options, "plan_id": data["plan_id"]}).status_code == 409
+        assert client.post(base, json=options).status_code == 409
+        start.assert_not_called()
+        assert not ai_install_progress._JOBS
+
+
+def test_preflight_foreign_listener_rejected_even_inside_managed_root(monkeypatch, tmp_path):
+    import os
+    import socket
+
+    from pallas.console.webui import media_install_preflight as preflight
+
+    monkeypatch.setattr(preflight, "is_managed_ai_root", lambda _root: True)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "logs").mkdir()
+    (tmp_path / "logs" / "api.pid").write_text(str(os.getpid()))
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        sock.listen()
+        row, _revision = preflight.listener_check(tmp_path, sock.getsockname()[1], required=True)
+        assert row.status == "failed"
+        assert row.action == "release_port"
+
+
+def test_preflight_unknown_manifest_and_unavailable_gpu(monkeypatch, tmp_path):
+    import sys
+    from types import SimpleNamespace
+
+    from pallas.console.webui import media_install_preflight as preflight
+
+    monkeypatch.setattr(preflight.shutil, "disk_usage", lambda _: SimpleNamespace(free=10**10))
+    disk = preflight.estimate_assets(tmp_path, {}, ["tts"], device="gpu")
+    assert disk.check.status == "unknown"
+    assert disk.disk_bytes is None and disk.download_bytes is None
+    monkeypatch.setitem(sys.modules, "pynvml", None)
+    assert preflight.device_check(True, ["tts"]).status == "failed"
+    assert preflight.device_check(False, ["tts"]).status == "ok"

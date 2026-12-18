@@ -194,7 +194,7 @@ def test_opt_in_bootstrap_aligns_first_and_redacts_logs(managed, monkeypatch, pr
         ai_install_progress,
         ai_install_writeback,
         media_capability_prepare,
-        media_readiness,
+        media_install_preflight,
     )
     from pallas.core.platform.ai_callback import ai_bearer
 
@@ -209,7 +209,11 @@ def test_opt_in_bootstrap_aligns_first_and_redacts_logs(managed, monkeypatch, pr
     monkeypatch.setattr(ai_extension_api, "check_pallas_write_token", lambda *_a, **_kw: None)
     monkeypatch.setattr(ai_install, "forbid_ai_clone", lambda: False)
     monkeypatch.setattr(ai_ops, "resolve_ai_repo_root", lambda: root)
-    monkeypatch.setattr(media_readiness, "installation_prerequisites", lambda _action: [])
+    monkeypatch.setattr(
+        media_install_preflight,
+        "install_preflight",
+        lambda **_kw: media_install_preflight.InstallPreflight([], ("fixture",)),
+    )
     monkeypatch.setattr(ai_install_writeback, "apply_ai_install_connection_writeback", dict)
     monkeypatch.setattr(ai_bearer, "resolve_ai_bearer_token", lambda: os.environ["TTS_API_TOKEN"])
     monkeypatch.setattr(

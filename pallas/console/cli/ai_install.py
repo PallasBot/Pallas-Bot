@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -307,7 +308,7 @@ def _restore_submodule_urls(ai_root: Path, urls: dict[str, str]) -> list[str]:
     return missing
 
 
-def update_ai_repo(*, ai_root: Path | None = None) -> dict[str, Any]:
+def update_ai_repo(*, ai_root: Path | None = None, expected_ref: str | None = None) -> dict[str, Any]:
     """托管目录 ``git pull --ff-only``（含 submodule）；非托管 / Docker 远端禁止。"""
     from pallas.console.cli.ai_supervisor import is_managed_ai_root, mark_ai_root_managed
 
@@ -327,6 +328,20 @@ def update_ai_repo(*, ai_root: Path | None = None) -> dict[str, Any]:
         raise RuntimeError(f"缺少 {_AI_BOOTSTRAP}")
     if not shutil.which("git"):
         raise RuntimeError("未找到 git，无法更新")
+
+    pinned_fetch = None
+    if expected_ref is not None:
+        if not re.fullmatch(r"[a-f0-9]{40}", expected_ref):
+            raise ValueError("确认的目标版本无效")
+        pinned_fetch = _git_run(root, "fetch", "--prune", "origin")
+        if pinned_fetch.returncode != 0:
+            raise RuntimeError("无法获取已确认更新版本")
+        upstream = _git_run(root, "rev-parse", "--abbrev-ref", "@{u}")
+        if upstream.returncode != 0 or not (upstream.stdout or "").strip():
+            raise RuntimeError("无法核对已确认更新分支")
+        verified = _git_run(root, "rev-parse", (upstream.stdout or "").strip())
+        if verified.returncode != 0 or (verified.stdout or "").strip() != expected_ref:
+            raise RuntimeError("目标版本已变化，请重新预览")
 
     # 托管目录更新前先复位工作区 .gitmodules（常见是用户改成镜像 URL，或上次更新遗留的
     # 冲突标记），备份其 URL 覆盖，更新后定向写回 .git/config，避免 stash 在 .gitmodules 上冲突。
@@ -352,13 +367,16 @@ def update_ai_repo(*, ai_root: Path | None = None) -> dict[str, Any]:
         raise RuntimeError(f"无法读取当前提交: {(before.stderr or before.stdout or '').strip()}")
     before_sha = (before.stdout or "").strip()
 
-    fetch = _git_run(root, "fetch", "--prune", "origin")
+    fetch = pinned_fetch if pinned_fetch is not None else _git_run(root, "fetch", "--prune", "origin")
     if fetch.returncode != 0:
         err = (fetch.stderr or fetch.stdout or "").strip() or f"exit {fetch.returncode}"
         raise RuntimeError(f"git fetch 失败: {err}")
 
     upstream = _git_run(root, "rev-parse", "--abbrev-ref", "@{u}")
-    if upstream.returncode == 0 and (upstream.stdout or "").strip():
+    if expected_ref is not None:
+        pull = _git_run(root, "merge", "--ff-only", "--autostash", expected_ref)
+        pull_desc = expected_ref
+    elif upstream.returncode == 0 and (upstream.stdout or "").strip():
         pull = _git_run(root, "pull", "--ff-only", "--autostash")
         pull_desc = (upstream.stdout or "").strip()
     else:
