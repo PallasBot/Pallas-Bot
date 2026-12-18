@@ -51,7 +51,6 @@ from packages.request_handler.runtime import (
     set_last_notified,
 )
 from packages.request_handler.texts import (
-    APPROVAL_NOTICE_ACTION_HINT,
     APPROVE_ALL_FRIENDS_COMMAND,
     APPROVE_ALL_GROUPS_ALIASES,
     APPROVE_ALL_GROUPS_COMMAND,
@@ -75,7 +74,6 @@ from packages.request_handler.texts import (
     REJECT_FRIEND_COMMAND,
     REJECT_GROUP_COMMAND,
     REJECT_LATEST_COMMAND,
-    REQUEST_HANDLER_HELP_HINT,
     SET_AUTO_LIMIT_COMMAND,
     build_list_tail,
     build_quick_action_arg_hint,
@@ -313,16 +311,9 @@ async def handle_friend_request(bot: Bot, event: FriendRequestEvent):
     queued = await auto.enabled(bot_key, "friend", uid) and auto.enqueue(bot_key, "friend", uid, event.flag)
 
     if not await request_handler_plugin_disabled(bot_id=bot_id):
-        queue = auto.state_for(bot_key)["queue"] if queued else []
-        row = ["friend", uid, event.flag]
-        status = f"自动审批排队中（当前第 {queue.index(row) + 1}/{len(queue)} 条）" if row in queue else "等待手动处理"
+        status = auto.queue_notice(bot_key, ["friend", uid, event.flag] if queued else None)
         nickname = await get_nickname(bot, event.user_id)
-        msg = (
-            f"[好友申请]\n申请人：{nickname}（{event.user_id}）\n"
-            f"验证：{event.comment or '-'}\n"
-            f"状态：{status}\n"
-            f"{APPROVAL_NOTICE_ACTION_HINT}\n{REQUEST_HANDLER_HELP_HINT}"
-        )
+        msg = f"[好友申请]\n申请人：{nickname}（{event.user_id}）\n验证：{event.comment or '-'}\n状态：{status}"
         if await notify_admins(bot, msg, kind="friend", target_id=str(event.user_id)):
             set_last_notified(bot_key, "friend", str(event.user_id))
 
@@ -484,11 +475,7 @@ async def handle_group_request(bot: Bot, event: GroupRequestEvent):
         )
 
         if not await request_handler_plugin_disabled(bot_id=bot_id):
-            queue = auto.state_for(bot_key)["queue"] if queued else []
-            row = ["group", group_key, event.flag]
-            status = (
-                f"自动审批排队中（当前第 {queue.index(row) + 1}/{len(queue)} 条）" if row in queue else "等待手动处理"
-            )
+            status = auto.queue_notice(bot_key, ["group", group_key, event.flag] if queued else None)
             nickname = await get_nickname(bot, event.user_id)
             group_name = await get_group_name(bot, event.group_id, getattr(event, "group_name", None))
             req = pending_group.get(bot_key, {}).get(group_key)
@@ -502,8 +489,7 @@ async def handle_group_request(bot: Bot, event: GroupRequestEvent):
                 f"邀请人：{nickname}（{event.user_id}）\n"
                 f"群：{group_name}（{event.group_id}）\n"
                 f"附言：{event.comment or '-'}\n"
-                f"状态：{status}\n"
-                f"{APPROVAL_NOTICE_ACTION_HINT}\n{REQUEST_HANDLER_HELP_HINT}"
+                f"状态：{status}"
             )
             if await notify_admins(bot, msg, kind="group", target_id=group_key):
                 set_last_notified(bot_key, "group", group_key)

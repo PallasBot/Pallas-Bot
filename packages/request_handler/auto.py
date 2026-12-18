@@ -19,6 +19,7 @@ from .runtime import (
     set_last_notified,
 )
 from .storage import load_json_file, save_json_file
+from .texts import APPROVAL_NOTICE_ACTION_HINT, REQUEST_HANDLER_HELP_HINT
 
 
 def limit(state: dict, kind: str) -> int:
@@ -42,6 +43,24 @@ def state_for(key: str) -> dict:
         state.update(day=day, friend=0, group=0)
     state["queue"] = [row for row in state.get("queue", []) if row[2] and pending_flag(key, row[0], row[1]) == row[2]]
     return state
+
+
+def queue_notice(key: str, row: list[str] | None) -> str:
+    manual = f"等待手动处理\n{APPROVAL_NOTICE_ACTION_HINT}\n{REQUEST_HANDLER_HELP_HINT}"
+    if not row:
+        return manual
+    state = state_for(key)
+    kind = row[0]
+    queue = [item for item in state["queue"] if item[0] == kind]
+    if row not in queue:
+        return manual
+    used, maximum = state[kind], limit(state, kind)
+    status = "今日自动审批已达上限" if used >= maximum else "自动审批排队中，今日已通过"
+    resume = "，明日继续自动审批" if used >= maximum else ""
+    return (
+        f"{status}（{used}/{maximum}）\n排队：第 {queue.index(row) + 1} 位{resume}\n"
+        "如需提前处理，请引用回复「同意」或「拒绝」。"
+    )
 
 
 def record(key: str, kind: str, ok: bool, detail: str) -> None:

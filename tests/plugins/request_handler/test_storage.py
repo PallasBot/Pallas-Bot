@@ -70,6 +70,8 @@ def test_auto_queue_waits_for_next_day_without_blocking_other_kind(tmp_path, mon
     assert auto.enqueue("1", "friend", "a", "fa")
     assert auto.enqueue("1", "friend", "b", "fb")
     assert auto.enqueue("1", "group", "g", "fg")
+    notice = auto.queue_notice("1", ["group", "g", "fg"])
+    assert "0/1" in notice and "第 1 位" in notice and "明日" not in notice
     clock[0] += 120
     asyncio.run(auto.process(bot))
     clock[0] += 120
@@ -77,6 +79,8 @@ def test_auto_queue_waits_for_next_day_without_blocking_other_kind(tmp_path, mon
     assert friend.await_count == 1
     assert group.await_count == 1
     assert auto.state_for("1")["queue"] == [["friend", "b", "fb"]]
+    notice = auto.queue_notice("1", ["friend", "b", "fb"])
+    assert "1/1" in notice and "第 1 位" in notice and "明日" in notice
     clock[0] = (now + timedelta(days=1)).timestamp()
     asyncio.run(auto.process(bot))
     assert friend.await_count == 2
