@@ -775,11 +775,15 @@ async def test_personal_followup_memory_is_scoped_recent_and_topic_matched(monke
         ("我的陶杯出窑了", {**base, "group_id": 43}),
         ("我的陶杯出窑了", {**base, "created_at": now - 8 * 86400}),
         ("早", base),
+        ("现在几点了", base),
+        ("服务器上线了", base),
         ("我的陶杯出窑了", {**base, "content": "在医院检查病情"}),
         ("我的陶杯出窑了", {**base, "content": "正在做陶杯，已经好了"}),
         ("我的陶杯出窑了", {**base, "followup_asked_at": now - 100}),
         ("我的陶杯出窑了", {**base, "visibility": "private"}),
         ("我的陶杯出窑了", {key: value for key, value in base.items() if key != "user_id"}),
+        ("我的陶杯出窑了", {key: value for key, value in base.items() if key != "user_id"} | {"participants": [7, 8]}),
+        ("我的陶杯出窑了", {key: value for key, value in base.items() if key != "user_id"} | {"speaker_id": 7}),
     ]
     for query, item in cases:
         blocked, blocked_result = await run(query, item)

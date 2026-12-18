@@ -3,11 +3,17 @@
 from __future__ import annotations
 
 import hashlib
+import json
+import operator
+import os
 import re
 import threading
 import time
 from collections import OrderedDict
+from pathlib import Path
 from typing import Any
+
+from pallas.core.foundation.fs_lock import atomic_write_text, interprocess_file_lock
 
 FOLLOWUP_MAX_AGE_SEC = 7 * 86400
 _MAX_ASKED_KEYS = 2048
@@ -17,19 +23,24 @@ _SENSITIVE_RE = re.compile(
     r"私聊|秘密|分手|离婚|怀孕|流产|报警|诉讼|官司|自杀|自残|体检查出"
 )
 _RESOLVED_RE = re.compile(r"已经好了|早解决了|不用再问|已经结束|已经完成|已经取消|不再继续|已经没事了")
-_PROGRESS_RE = re.compile(r"在做|正在|准备|打算|计划|想学|练习|排练|学做|试试|要做|想买|报名|面试|考试|等结果")
-_UPDATE_RE = re.compile(r"出窑|出炉|出结果|完成|做完|写完|做好|搞定|成功|后来|然后|现在|已经|结果|考完|拿到|通过|上线")
 _STOP_TOKENS = frozenset({
     "今天",
     "昨天",
     "明天",
     "最近",
+    "刚才",
     "我们",
     "你们",
+    "他们",
+    "大家",
     "这个",
     "那个",
     "什么",
     "怎么",
+    "哪里",
+    "哪儿",
+    "几点",
+    "多少",
     "一下",
     "已经",
     "还是",
@@ -39,14 +50,79 @@ _STOP_TOKENS = frozenset({
     "现在",
     "然后",
     "后来",
+    "我的",
+    "你的",
+    "他的",
+    "她的",
+    "正在",
+    "准备",
+    "打算",
+    "有人",
+    "时候",
+    "是不是",
+    "要不要",
+    "能不能",
+    "有没有",
+    "为什么",
 })
-_ASKED_LOCK = threading.Lock()
-_ASKED: OrderedDict[tuple[int, int, int, str], float] = OrderedDict()
+_STATE_LOCK = threading.Lock()
+
+
+def _state_path() -> Path:
+    override = str(os.environ.get("PALLAS_FOLLOWUP_STATE_PATH") or "").strip()
+    if override:
+        return Path(override)
+    env_dir = str(os.environ.get("PALLAS_DATA_DIR") or "").strip()
+    if env_dir:
+        root = Path(env_dir) / "pallas_llm"
+    else:
+        from pallas.core.foundation.paths import plugin_data_dir
+
+        root = plugin_data_dir("pb_webui", create=True) / "pallas_llm"
+    root.mkdir(parents=True, exist_ok=True)
+    return root / "memory_followup_state.json"
+
+
+def _read_asked_state(path: Path) -> OrderedDict[str, float]:
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return OrderedDict()
+    asked = raw.get("asked") if isinstance(raw, dict) else None
+    if not isinstance(asked, dict):
+        return OrderedDict()
+    rows: list[tuple[str, float]] = []
+    for key, value in asked.items():
+        try:
+            ts = float(value)
+        except (TypeError, ValueError):
+            continue
+        if str(key) and ts > 0:
+            rows.append((str(key), ts))
+    rows.sort(key=operator.itemgetter(1))
+    return OrderedDict(rows[-_MAX_ASKED_KEYS:])
+
+
+def _prune_asked(asked: OrderedDict[str, float], *, now: float) -> None:
+    expired = [key for key, ts in asked.items() if now - ts > FOLLOWUP_MAX_AGE_SEC]
+    for key in expired:
+        asked.pop(key, None)
+    while len(asked) > _MAX_ASKED_KEYS:
+        asked.popitem(last=False)
+
+
+def _asked_key(bot_id: int, group_id: int, user_id: int, entry_id: str) -> str:
+    return f"{int(bot_id)}:{int(group_id)}:{int(user_id)}:{entry_id}"
 
 
 def clear_followup_guard_state_for_tests() -> None:
-    with _ASKED_LOCK:
-        _ASKED.clear()
+    path = _state_path()
+    with _STATE_LOCK:
+        for candidate in (path, path.with_suffix(path.suffix + ".lock")):
+            try:
+                candidate.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def followup_entry_id(item: dict[str, Any]) -> str:
@@ -79,18 +155,10 @@ def _item_int(item: dict[str, Any], *keys: str) -> int | None:
 
 
 def _item_subject_matches_user(item: dict[str, Any], user_id: int) -> bool:
-    for key in ("user_id", "subject_user_id", "speaker_id"):
+    for key in ("subject_user_id", "user_id"):
         value = _item_int(item, key)
         if value is not None:
             return value == int(user_id)
-    raw_participants = item.get("participants")
-    if raw_participants is None:
-        raw_participants = _item_metadata(item).get("participants")
-    if isinstance(raw_participants, (list, tuple, set, frozenset)):
-        try:
-            return int(user_id) in {int(part) for part in raw_participants}
-        except (TypeError, ValueError, OverflowError):
-            return False
     return False
 
 
@@ -111,16 +179,13 @@ def _followup_asked(item: dict[str, Any], *, bot_id: int, group_id: int, user_id
     status = str(item.get("followup_status") or _item_metadata(item).get("followup_status") or "").strip().lower()
     if status in {"asked", "resolved", "closed", "declined", "deleted", "forgotten", "rejected"}:
         return True
-    key = (int(bot_id), int(group_id), int(user_id), followup_entry_id(item))
+    key = _asked_key(bot_id, group_id, user_id, followup_entry_id(item))
     now = time.time()
-    with _ASKED_LOCK:
-        asked_at = _ASKED.get(key)
-        if asked_at is None:
-            return False
-        if now - asked_at > FOLLOWUP_MAX_AGE_SEC:
-            _ASKED.pop(key, None)
-            return False
-        return True
+    with _STATE_LOCK:
+        asked = _read_asked_state(_state_path())
+        _prune_asked(asked, now=now)
+        ts = asked.get(key)
+    return ts is not None and now - ts <= FOLLOWUP_MAX_AGE_SEC
 
 
 def is_personal_followup_eligible(
@@ -132,19 +197,23 @@ def is_personal_followup_eligible(
     query_text: str,
     now: float | None = None,
 ) -> bool:
+    from pallas.product.llm.memory.retrieve import canonical_memory_source, tokenize_for_memory
+
+    if canonical_memory_source(item.get("source")) != "auto_episode":
+        return False
     if not is_personal_memory_item(item):
         return False
     if not _item_subject_matches_user(item, user_id):
         return False
     item_bot = _item_int(item, "bot_id")
     item_group = _item_int(item, "group_id")
-    if item_bot not in (None, int(bot_id)) or item_group != int(group_id):
+    if item_bot != int(bot_id) or item_group != int(group_id):
         return False
     visibility = str(item.get("visibility") or _item_metadata(item).get("visibility") or "group").strip().lower()
     if visibility != "group":
         return False
     ts = time.time() if now is None else float(now)
-    created = _item_int(item, "created_at", "updated_at")
+    created = _item_int(item, "created_at")
     if created is None or ts - created > FOLLOWUP_MAX_AGE_SEC or created - ts > 300:
         return False
     expires_at = _item_int(item, "expires_at")
@@ -168,15 +237,11 @@ def is_personal_followup_eligible(
         return False
     if _followup_asked(item, bot_id=bot_id, group_id=group_id, user_id=user_id):
         return False
-    from pallas.product.llm.memory.retrieve import tokenize_for_memory
-
     query = str(query_text or "").strip()
     if not query:
         return False
     overlap = (tokenize_for_memory(query) & tokenize_for_memory(content)) - _STOP_TOKENS
-    if overlap:
-        return True
-    return bool(_PROGRESS_RE.search(content) and _UPDATE_RE.search(query))
+    return bool(overlap)
 
 
 def mark_followup_memory_asked(
@@ -187,14 +252,23 @@ def mark_followup_memory_asked(
 ) -> None:
     if not bot_id or not group_id or not user_id or not isinstance(entry_ids, (list, tuple, set)):
         return
+    clean_ids = [str(raw or "").strip() for raw in entry_ids if str(raw or "").strip()]
+    if not clean_ids:
+        return
+    path = _state_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
     now = time.time()
-    with _ASKED_LOCK:
-        for raw in entry_ids:
-            entry_id = str(raw or "").strip()
-            if not entry_id:
-                continue
-            key = (int(bot_id), int(group_id), int(user_id), entry_id)
-            _ASKED[key] = now
-            _ASKED.move_to_end(key)
-        while len(_ASKED) > _MAX_ASKED_KEYS:
-            _ASKED.popitem(last=False)
+    with _STATE_LOCK:
+        with interprocess_file_lock(path.with_suffix(path.suffix + ".lock")):
+            asked = _read_asked_state(path)
+            _prune_asked(asked, now=now)
+            for entry_id in clean_ids:
+                key = _asked_key(bot_id, group_id, user_id, entry_id)
+                asked[key] = now
+                asked.move_to_end(key)
+            while len(asked) > _MAX_ASKED_KEYS:
+                asked.popitem(last=False)
+            atomic_write_text(
+                path,
+                json.dumps({"version": 1, "asked": asked}, ensure_ascii=False, indent=2) + "\n",
+            )

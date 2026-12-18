@@ -538,6 +538,14 @@ async def handle_llm_chat(
             max_total_seconds=followup_max_total,
         )
 
+    if not (llm_cfg.llm_speak_perception_enabled and not is_to_me):
+        observe_human_message(
+            group_id,
+            user_id,
+            message_id=message_id,
+            stop_request=stop_requested,
+        )
+
     if llm_cfg.llm_speak_perception_enabled and not is_to_me:
         from pallas.product.llm.ambient_turn_window import note_ambient_turn_and_should_flush
         from pallas.product.llm.speak_perception import text_mentions_aliases

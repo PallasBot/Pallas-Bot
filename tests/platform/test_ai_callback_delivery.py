@@ -591,6 +591,11 @@ async def test_llm_callback_confirms_followup_only_after_visible_delivery(
         )
         is expected_window
     )
+    if expected_window and '"第二句"' in text:
+        from pallas.product.llm.followup_window import is_followup_continuation
+
+        assert not is_followup_continuation(99, 42, 7, "第二句", window_seconds=45, max_total_seconds=180)
+        assert is_followup_continuation(99, 42, 7, "第一句", window_seconds=45, max_total_seconds=180)
 
 
 @pytest.mark.asyncio

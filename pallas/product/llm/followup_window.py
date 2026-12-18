@@ -43,11 +43,12 @@ _SHORT_ANSWER_WORDS = frozenset({
     "要的",
     "都行",
 })
-_SHORT_ANSWER_PATTERNS = (
-    re.compile(r"^(?:今天|明天|后天|今晚|明晚|上午|下午|晚上|马上|等会|一会儿|\d{1,2}[点号]|\d+[分秒]?)"),
-    re.compile(r"^.{0,8}(?:的|吧|啊|呀)$"),
+_TIME_ANSWER_RE = re.compile(
+    r"^(?:(?:今天|明天|后天|大后天|今晚|明晚|上午|下午|晚上|中午|早上|凌晨|周末|马上|等会|待会|一会儿|晚点|"
+    r"[一二三四五六七八九十两\d]{1,2}[点号](?:半|[一二三四五六七八九十两\d]{1,2}分?)?|"
+    r"\d+分钟?|\d+天|几天){1,2})(?:吧|啊|呀|的|见|去|行|好)?$"
 )
-_PROMPT_CUES = (
+_QUESTION_CUES = (
     "?",
     "？",
     "还是",
@@ -62,9 +63,57 @@ _PROMPT_CUES = (
     "是不是",
     "要不要",
     "能不能",
-    "可以",
 )
 _CONTINUATION_CUES = ("然后", "后来", "接着", "之后", "还有", "那", "所以", "继续", "不过", "另外")
+_TOPIC_STOP_TOKENS = frozenset({
+    "今天",
+    "明天",
+    "后天",
+    "今晚",
+    "明晚",
+    "现在",
+    "刚才",
+    "本来",
+    "后来",
+    "然后",
+    "接着",
+    "之后",
+    "还有",
+    "所以",
+    "不过",
+    "另外",
+    "一下",
+    "一点",
+    "这个",
+    "那个",
+    "什么",
+    "怎么",
+    "哪里",
+    "哪儿",
+    "几点",
+    "多少",
+    "可以",
+    "没有",
+    "不是",
+    "有人",
+    "时候",
+    "我的",
+    "你的",
+    "他的",
+    "她的",
+    "我们",
+    "你们",
+    "他们",
+    "大家",
+    "正在",
+    "准备",
+    "打算",
+    "是不是",
+    "要不要",
+    "能不能",
+    "有没有",
+    "为什么",
+})
 _STOP_PHRASES = (
     "别插话",
     "别插嘴",
@@ -72,20 +121,44 @@ _STOP_PHRASES = (
     "不要接话",
     "别接梗",
     "不要接梗",
+    "别接茬",
     "别回我",
     "不要回我",
     "不用回我",
+    "别回消息",
+    "不要回消息",
+    "不用回消息",
     "不用回",
-    "别回",
     "别说话",
     "先别说话",
+    "别说了",
+    "不要说了",
+    "先别说",
+    "别回复",
+    "不要回复",
+    "不用回复",
     "安静点",
-    "安静",
+    "安静一下",
+    "先安静",
+    "安静会",
     "闭嘴",
     "停止接话",
     "停梗",
-    "别接茬",
 )
+_STOP_EXACT_RE = re.compile(r"^(?:别|不要|不用)回了?$")
+
+
+def _compile_stop_pattern(phrase: str) -> re.Pattern[str]:
+    if phrase.startswith("别"):
+        prefix = r"(?<![特分告类级区差个识性])"
+    elif phrase.startswith(("不要", "不用")):
+        prefix = r"(?<![要再])"
+    else:
+        prefix = ""
+    return re.compile(prefix + re.escape(phrase))
+
+
+_STOP_PATTERNS = tuple(_compile_stop_pattern(phrase) for phrase in _STOP_PHRASES)
 
 
 @dataclass
@@ -116,7 +189,7 @@ def is_followup_stop_request(text: str) -> bool:
     plain = str(text or "").strip().strip("。！？!?，,、~～ ")
     if not plain or len(plain) > 24:
         return False
-    return any(phrase in plain for phrase in _STOP_PHRASES)
+    return bool(_STOP_EXACT_RE.fullmatch(plain)) or any(pattern.search(plain) for pattern in _STOP_PATTERNS)
 
 
 def clear_followup_window_state() -> None:
@@ -237,24 +310,62 @@ def _tokens(text: str) -> set[str]:
     return tokens
 
 
+def _meaningful_tokens(text: str) -> set[str]:
+    return {token for token in _tokens(text) if token not in _TOPIC_STOP_TOKENS}
+
+
+def _looks_like_question(text: str) -> bool:
+    plain = str(text or "").strip()
+    return bool(plain) and any(cue in plain for cue in _QUESTION_CUES)
+
+
+def _extract_choice_options(previous_reply: str) -> list[str]:
+    previous = str(previous_reply or "")
+    if "还是" not in previous:
+        return []
+    left, right = previous.split("还是", 1)
+    splitter = re.compile(r"[，,。！!？?；;：:\n]")
+    left = splitter.split(left)[-1].strip()
+    right = splitter.split(right)[0].strip()
+    leading = re.compile(
+        r"^(?:那么?|所以|请问|你|我|他|她|你们|我们|大家|"
+        r"觉得|想|要|打算|准备|计划|是|会|能|可以|喜欢|倾向|选|吃|喝|去|买|用|做|玩|点|定|看)*"
+    )
+    options: list[str] = []
+    for side in (left, right):
+        option = leading.sub("", side).strip()
+        option = re.sub(r"(?:呢|啊|呀|吧|吗|了|怎么样)$", "", option).strip()
+        if 1 <= len(option) <= 16 and option not in options:
+            options.append(option)
+    return options
+
+
 def _continues_previous_reply(previous_reply: str, current_text: str) -> bool:
     current = str(current_text or "").strip()
     previous = str(previous_reply or "").strip()
     if not current or not previous:
         return False
-    if is_topic_followup(current) or is_followup_stop_request(current):
-        return is_topic_followup(current)
-    current_tokens = _tokens(current)
-    previous_tokens = _tokens(previous)
-    if current_tokens & previous_tokens:
+    if is_topic_followup(current):
         return True
+    if is_followup_stop_request(current):
+        return False
     compact = current.rstrip("。！？!?，,、~～ ")
-    if compact in _SHORT_ANSWER_WORDS:
-        return any(cue in previous for cue in _PROMPT_CUES)
-    asked = any(cue in previous for cue in _PROMPT_CUES)
-    if asked and len(compact) <= 16 and any(pattern.search(compact) for pattern in _SHORT_ANSWER_PATTERNS):
+    options = _extract_choice_options(previous)
+    if (
+        options
+        and len(compact) <= 16
+        and not compact.endswith(("?", "？"))
+        and any(option in compact or (len(compact) >= 2 and compact in option) for option in options)
+    ):
         return True
-    return asked and any(compact.startswith(cue) for cue in _CONTINUATION_CUES) and len(compact) <= 24
+    asked = _looks_like_question(previous)
+    if asked and compact in _SHORT_ANSWER_WORDS:
+        return True
+    if asked and len(compact) <= 12 and _TIME_ANSWER_RE.fullmatch(compact):
+        return True
+    if _meaningful_tokens(compact) & _meaningful_tokens(previous):
+        return True
+    return asked and len(compact) <= 24 and any(compact.startswith(cue) for cue in _CONTINUATION_CUES)
 
 
 def is_followup_continuation(

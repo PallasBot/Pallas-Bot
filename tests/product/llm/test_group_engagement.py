@@ -8,6 +8,7 @@ from pallas.product.llm.followup_window import (
     confirm_hard_speak_delivery,
     in_followup_window,
     is_followup_continuation,
+    is_followup_stop_request,
     note_hard_speak_trigger,
 )
 from pallas.product.llm.group_activity import (
@@ -46,6 +47,7 @@ def test_followup_window_requires_matching_delivery_and_relevant_text() -> None:
     assert is_followup_continuation(1, 2, 3, "番茄锅", window_seconds=45, max_total_seconds=180, now=102)
     assert is_followup_continuation(1, 2, 3, "然后呢", window_seconds=45, max_total_seconds=180, now=102)
     assert not is_followup_continuation(1, 2, 3, "小林你到哪了？", window_seconds=45, max_total_seconds=180, now=102)
+    assert not is_followup_continuation(1, 2, 3, "今晚有人打游戏吗", window_seconds=45, max_total_seconds=180, now=102)
     assert not in_followup_window(1, 2, 4, window_seconds=45, max_total_seconds=180, now=102)
     assert not in_followup_window(1, 3, 3, window_seconds=45, max_total_seconds=180, now=102)
     assert not in_followup_window(1, 2, 3, window_seconds=45, max_total_seconds=180, now=150)
@@ -66,6 +68,10 @@ def test_followup_window_requires_matching_delivery_and_relevant_text() -> None:
 
 
 def test_reply_to_other_and_stop_request_override_followup_and_ambient() -> None:
+    assert is_followup_stop_request("先别插话")
+    assert is_followup_stop_request("安静点")
+    assert not is_followup_stop_request("今天群里好安静啊")
+    assert not is_followup_stop_request("特别回复一下")
     assert message_addresses_other(text="你看这个", raw_message="[CQ:at,qq=22] 你看这个", bot_id=11)
     assert message_addresses_other(text="@小林 你看", bot_id=11, bot_aliases=("牛牛",))
     assert message_addresses_other(

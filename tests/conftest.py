@@ -36,6 +36,16 @@ def _reset_task_error_archive(tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def _isolate_followup_guard_state(tmp_path, monkeypatch):
+    from pallas.product.llm.memory.followup_guard import clear_followup_guard_state_for_tests
+
+    monkeypatch.setenv("PALLAS_FOLLOWUP_STATE_PATH", str(tmp_path / "memory_followup_state.json"))
+    clear_followup_guard_state_for_tests()
+    yield
+    clear_followup_guard_state_for_tests()
+
+
+@pytest.fixture(autouse=True)
 def _reset_pending_tool_drafts() -> None:
     from pallas.product.llm.tools.pending_args import clear_pending_tool_drafts_for_tests
     from pallas.product.llm.tools.result_store import clear_tool_results_for_tests

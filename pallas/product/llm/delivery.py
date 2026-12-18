@@ -876,7 +876,7 @@ async def deliver_llm_callback_success(
                         followup_token,
                         window_seconds=int(followup_cfg.llm_speak_followup_window_sec),
                         max_total_seconds=int(followup_cfg.llm_speak_followup_max_total_sec),
-                        reply_text=learned_reply_text,
+                        reply_text=str(segment),
                     )
                 note_bot_delivery(
                     _safe_int(group_id),
