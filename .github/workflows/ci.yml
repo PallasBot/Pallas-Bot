@@ -175,3 +175,6 @@ jobs:
               pg_restore --exit-on-error -d backup_target /tmp/sample.dump
               test "$(psql -XAt -v ON_ERROR_STOP=1 -d backup_target -c "SELECT id FROM sample")" = 42
             '
+
+      - name: Exercise real Docker quickstart and host update
+        run: bash tools/check_docker_quickstart.sh test-build
