@@ -167,7 +167,7 @@ Commit 推荐：`feat(webui): 中文说明` / `fix(webui): …`
 所有显式外观设置（包括表格每页数量和 Git 历史条数）通过已鉴权的控制台 API
 `GET/PATCH /preferences/ui` 保存至 Bot 数据目录下的 `pb_webui/ui-preferences`。未初始化 GET 返回默认值、
 `initialized=false`、`revision=null`，不会新建设置文件。客户端写入必须提交当前 revision，首次写入传 null；
-版本不一致返回 HTTP 409，应重新读取后提示用户处理冲突，不能静默覆盖。
+版本不一致返回 HTTP 409，应重新读取后提示用户处理冲突，不能静默覆盖；客户端只自动重试未冲突字段，冲突项保留服务端值并提示用户重新调整。
 
 自定义背景仅存私有文件，不能使用远程地址或嵌入配置。上传 `POST /preferences/wallpaper` 为 multipart
 （`file` 和 `revision`，初始 revision 用空字符串）；文件上限 20 MiB，像素上限 1600 万，支持
