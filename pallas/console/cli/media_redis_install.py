@@ -228,7 +228,6 @@ def select_media_redis(
         state_dir = root / ".pallas-media-redis"
         if state_dir.exists() or state_dir.is_symlink():
             explicit_source = config_source
-            config_source = "managed"
             try:
                 if not allow_managed:
                     raise MediaRedisError("redis_managed_recheck")
@@ -236,6 +235,7 @@ def select_media_redis(
                 inspection = service.inspect()
                 revision += inspection.revision
                 if inspection.connection is not None:
+                    config_source = "managed"
                     if explicit is not None and explicit.url != inspection.connection.url:
                         sources = (
                             ("managed", "environment") if explicit_source == "environment" else ("managed", "ai_file")
@@ -259,8 +259,10 @@ def select_media_redis(
                         package,
                     )
             except (MediaRedisError, OSError):
-                pass
-            return decision("needs_recheck", "redis_managed_recheck")
+                config_source = "managed"
+                return decision("needs_recheck", "redis_managed_recheck")
+            # A validated directory with only coordination locks is not an instance.
+            # First installation creates the lock before it rechecks its plan.
     if explicit is not None:
         return decision(
             "external",

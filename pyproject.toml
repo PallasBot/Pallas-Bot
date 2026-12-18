@@ -131,4 +131,4 @@ addopts = ["--import-mode=importlib"]
 # 测试总量预算（CI 由 tools/check_test_budget.py 检查）；超限需在同一 PR 调整并说明原因。
 [tool.test_budget]
 max_files = 140
-max_collected = 2443  # 增加插件自动更新策略回归
+max_collected = 2451  # 增加媒体 Redis 设置的权限、写入、回退与地址校验回归
