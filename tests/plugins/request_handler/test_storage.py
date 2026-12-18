@@ -1,6 +1,11 @@
+import asyncio
 import json
+from datetime import datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
+from packages.request_handler import auto
 from packages.request_handler.storage import merge_write_bot_entry, merge_write_bot_nested_entries
 
 
@@ -43,3 +48,36 @@ def test_merge_write_bot_entry_preserves_other_bot_updates(tmp_path: Path) -> No
     merge_write_bot_entry(path, stale_snapshot, "1001")
 
     assert json.loads(path.read_text(encoding="utf-8")) == {"2002": {"kind": "friend", "target_id": "2", "ts": 99}}
+
+
+def test_auto_queue_waits_for_next_day_without_blocking_other_kind(tmp_path, monkeypatch) -> None:
+    now = datetime.now().replace(hour=12, minute=0, second=0, microsecond=0)
+    clock = [now.timestamp()]
+    monkeypatch.setattr(auto, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(auto, "time", lambda: clock[0])
+    monkeypatch.setattr(auto, "randint", lambda *_: 120)
+    monkeypatch.setattr(auto, "pending_friend", {"1": {"a": "fa", "b": "fb"}})
+    monkeypatch.setattr(auto, "pending_group", {"1": {"g": {"flag": "fg"}}})
+    monkeypatch.setattr(auto, "limit", lambda state, kind: 1)
+    monkeypatch.setattr(auto, "enabled", AsyncMock(return_value=True))
+    friend = AsyncMock(return_value=(True, "ok"))
+    group = AsyncMock(return_value=(True, "ok"))
+    monkeypatch.setattr(auto, "approve_friend_by_uid", friend)
+    monkeypatch.setattr(auto, "approve_group_invite_by_gid", group)
+    monkeypatch.setattr(auto, "clear_quick_approve_state", lambda *args: None)
+    bot = SimpleNamespace(self_id="1")
+
+    assert auto.enqueue("1", "friend", "a", "fa")
+    assert auto.enqueue("1", "friend", "b", "fb")
+    assert auto.enqueue("1", "group", "g", "fg")
+    clock[0] += 120
+    asyncio.run(auto.process(bot))
+    clock[0] += 120
+    asyncio.run(auto.process(bot))
+    assert friend.await_count == 1
+    assert group.await_count == 1
+    assert auto.state_for("1")["queue"] == [["friend", "b", "fb"]]
+    clock[0] = (now + timedelta(days=1)).timestamp()
+    asyncio.run(auto.process(bot))
+    assert friend.await_count == 2
+    assert auto.state_for("1")["queue"] == []
