@@ -50,14 +50,18 @@ jobs:
           git push origin "${VERSION}"
           echo "tag=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "::notice::已自动打 tag ${VERSION}"
+          if [[ "$MESSAGE" == *" [joint]" ]]; then
+            echo "joint=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::联合发版已准备 ${VERSION}，请运行 Joint Release"
+          fi
 
       - name: Trigger Release workflow
-        if: steps.detect.outputs.tag != ''
+        if: steps.detect.outputs.tag != '' && steps.detect.outputs.joint != 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           # GITHUB_TOKEN push tag 不会触发 push:tags 事件，显式 dispatch Release 与 PyPI 发布
-          gh workflow run release.yml --ref main -f version="${{ steps.detect.outputs.tag }}"
+          gh workflow run release.yml --ref "${{ steps.detect.outputs.tag }}" -f version="${{ steps.detect.outputs.tag }}"
           echo "::notice::已触发 Release workflow for ${{ steps.detect.outputs.tag }}"
-          gh workflow run publish-pypi-core.yml --ref main
+          gh workflow run publish-pypi-core.yml --ref "${{ steps.detect.outputs.tag }}"
           echo "::notice::已触发 publish-pypi-core workflow for ${{ steps.detect.outputs.tag }}"

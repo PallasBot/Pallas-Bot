@@ -27,14 +27,29 @@ description: >
    - 新增 WebUI 可调项 / config 段：搜 `install_hot_reload_config`、`env_sections.py`、`webui.json` 相关；
    - 新默认值/行为变化（如开关默认关闭、限额默认值）要写清楚开启方式。
 3. **CHANGELOG 里的「提前备忘」**：维护者可能提前在 `Unreleased` / 顶部写入备忘说明（新配置、新功能、已知限制），这些是**要整理进更新公告**的材料，不是重复的内部 commit 明细。
-4. **各仓配套**：Bot 是否捆绑 WebUI（`dist.zip`）；本轮 WebUI 是否一并发版；WebUI manifest 声明的 Bot commit 是否可达；AI 的 `release-manifest.json` 最低 Bot 版本/提交是否仍可从 Bot `main` 到达。
+4. **各仓配套**：确认 WebUI、AI 的 `release-manifest.json` 所需 Bot `min_commit` 已进入 Bot `main`。独立发版不要求 Bot 已打标签或发布；联合发版还要检查本轮指定 Bot 标签包含此提交。
 5. **错开发版**：若维护者要求 Bot 与 WebUI 错开/间隔发版，各自按本流程单独走，版本各自独立，互不绑定。
+
+## 联合发版（Bot + WebUI，可选 AI）
+
+同一轮需要新 WebUI 时优先使用此流程。各仓仍可按下文独立发版。确认发布范围、版本、提交、推送和打标签授权后再执行。
+
+1. 先确保工作流变更已进入三仓 `main`。均从 `dev` 快进；Bot 发版提交标题使用 `chore(release): vX.Y.Z [joint]`。Auto Tag Release 仅创建标签，等待联合发版。勿另推标签、单独派发 Bot Release 或 PyPI。WebUI 和 AI 的最低提交须先进入 Bot `main`。
+2. WebUI `main` 准备好 Unreleased 和 manifest；AI 若参与，`main` 的 `pyproject.toml`、`uv.lock`、公告版本须就绪。AI 的 `main` 稳定镜像仍独立运行。检查 WebUI 将递增到预期标签。
+3. 在 Bot `main` 运行 **Joint Release**，填 Bot、WebUI 标签，`bump` 选 patch/minor/major 或已有正式版 existing，AI 留空即跳过。默认只预检，确认后勾选 publish。等每步成功：WebUI → Bot（固定 WebUI）→ PyPI → 可选 AI。不要并行重复触发。
+4. Actions 需要 Bot 仓 secret `PALLAS_RELEASE_TOKEN`（仅目标仓 Actions 读写、Contents 读）。也可在 Bot 仓用已授权的 `gh`、`jq` 运行 `BOT=vX.Y.Z WEBUI=vA.B.C BUMP=minor AI=vD.E.F bash tools/joint_release.sh`，默认预检，确认后加 `PUBLISH=true`。本机不需要配置仓库 secret。
+5. 失败先看子任务链接；超时或取消协调器不会取消子任务。优先重跑失败的子任务，成功后用 `start` / `START=bot|pypi|ai` 接续。WebUI 已创建标签时禁止再次 bump；必要时选原标签重建。PyPI 成功后不要重复上传。发布完成后核对附件、镜像与 PyPI，并按仓规同步 WebUI 发版提交到 dev。
+
+## 重建与公告刷新
+
+- **重建**：在对应仓 Release 选择含新工作流的原标签，Bot/AI 填同一版本，Bot 固定原 WebUI 标签。WebUI 标签模式不递增版本。只重建当前正式版，防止覆盖 Docker `latest`。旧标签没有新工作流时勿直接派发。
+- **Refresh Notes**：Bot `main` 的独立工作流，或本地 `COMPONENT=Bot TAG=vX.Y.Z python3 tools/refresh_release_notes.py`（组件 Bot/WebUI/AI）。取目标仓 `main` 中该版本的 `### 更新公告`，保留原兼容提示、安装说明和提交明细。默认预览，确认后选 apply 或加 `APPLY=true`。线上写入需要目标仓 Contents 读写的 `PALLAS_NOTES_TOKEN`，本地用 `gh`。旧模板无法识别时停止，勿借重建修改文案。
 
 ## 分支与合入顺序
 
 - `dev` 是唯一 trunk：功能 / 修复分支从最新 `dev` 拉出，PR `--base dev`，默认 squash 合入（多 commit、值得保留内部历史的功能可用 `--no-ff` 真实 merge）。
 - `main` 永远是 `dev` 的祖先（已发布指针），只由 `dev` 快进推进：`git checkout main && git merge --ff-only dev && git push origin main`。不直接提交 `main`、不向 `main` 开 merge PR、不产生 merge commit；热修也必须先经 `dev`（或 hotfix 分支合入 `dev`）再快进 `main`。如需 PR 门禁，使用 GitHub `Rebase and merge`（线性、无 merge 父节点）。
-- WebUI 与 Bot 可以独立发版；Bot Release 从 WebUI tag 中自动选择与当前 Bot commit 兼容的最新 `v*`，也可手动指定 `webui_tag`。
+- WebUI 与 Bot 可以独立发版；Bot Release 复用已发布且兼容的 WebUI `dist.zip`，校验 SHA-256、版本、提交和清单后重新封装。指定 `webui_tag` 失败时不降级。
 - **WebUI**：更新 `main` 后由 Release 递增版本并打 `v*` tag（`release.yml` 监听 **PR merged 到 main** 或 push `v*` tag / `workflow_dispatch` 触发；PR 合入时默认 patch 递增 `package.json` 并打 tag）。直接 ff 到 `main` 不会触发 PR merged 事件，若未由其他触发条件启动则用 `workflow_dispatch`。WebUI 的 `chore(release)` 提交本身不触发打 tag，由 Release 工作流处理。
 - **Bot**：`Release` 工作流监听 `v*` tag push 与 `workflow_dispatch`。快进 `main` 后，若 **push 到 main 的 HEAD 提交**是 `chore(release): vX.Y.Z`，**Auto Tag Release**（`auto-tag-release.yml`）会代打 `vX.Y.Z` tag 并触发 `Release`（出 GitHub Release / 捆绑兼容的 `dist.zip` / Docker）与 **`publish-pypi-core`**（发布 `pallas-core` 到 PyPI）。**`chore(release)` 只是自动打 tag 的便利约定，不是发版前提**：不写 chore 或它不在 `main` HEAD 时，直接在 `main` 手动打并推送 `vX.Y.Z` tag 即可触发 `Release` 与 `publish-pypi-core`；也可对 `Release` 工作流 `workflow_dispatch`，传入 `version=vX.Y.Z`（可选 `webui_tag=v…`），此时 PyPI 需要对 `publish-pypi-core` 另行 `workflow_dispatch`。勿空等 auto-tag。
 - **AI**：`Release` 工作流监听 `v*` tag push 与 `workflow_dispatch`；打并推送 `vX.Y.Z` tag 即可发版，不依赖 `chore(release)` 提交。推送 `main` 还会自动构建稳定 Docker 镜像。
@@ -108,11 +123,11 @@ description: >
 
 ### WebUI 须写最低 Bot commit
 
-WebUI 更新公告**第一条（或靠前）**须写明本版控制台依赖的 **最低 Bot commit**（如「需要 Bot commit `1e198188` 及以上；请勿只升控制台」）。完整 SHA 必须写入 WebUI 仓库根目录的 `release-manifest.json`，并且该 SHA 必须已进入 Bot `main`。
+WebUI 与 AI 的兼容提示由工作流读取 `release-manifest.json` 自动生成。完整 SHA 必须已进入 Bot `main`。CHANGELOG 的兼容说明放在版本标题与 `### 更新公告` 之间，避免在发行页重复显示；细节放在 `### 功能详情` 或 Added / Fixed / Changed。
 
 ## WebUI
 
-1. 在 `CHANGELOG.md` 的 `<!-- entries -->` 下写 `## [Unreleased]`，正文按更新公告写（**含最低 Bot commit**；可先有功能 commit，再补公告 / 发版 commit）。
+1. 在 `CHANGELOG.md` 的 `<!-- entries -->` 下写 `## [Unreleased]`，兼容说明放在更新公告小节之前。
 2. 更新 `release-manifest.json` 的 `requires.bot.min_commit`，使用完整 40 位 SHA；Release 会校验它可从 Bot `main` 到达，并将 manifest 作为资产及 `dist.zip` 内容发布。
 3. 提交 `chore(release): vX.Y.Z` 且为 **`dev` tip**（预期合入后版本；**不要**手改 `package.json` version，由合入 `main` 的 Release 递增并打 tag）。
 4. 按 Model B 将 `main` 从 `dev` 快进：`git checkout main && git merge --ff-only dev && git push origin main`。需要 PR 门禁时用 GitHub `Rebase and merge`，不产生 merge commit。
@@ -136,7 +151,7 @@ WebUI 更新公告**第一条（或靠前）**须写明本版控制台依赖的 
 2. 同步 `pyproject.toml` 与 `uv.lock` 的版本号，并在 `CHANGELOG.md` 顶部写本版正式段与更新公告。chore 提交可选：可用一条 `chore(release): 发布 vX.Y.Z` 带上版本号、CHANGELOG 与同批文档，也可按普通提交发版，无需单独拆 chore。
 3. 推送 `dev`，再将 `main` 从 `dev` 快进并推送（推送 `main` 会自动构建稳定 Docker 镜像）。
 4. 打并推送 `vX.Y.Z` tag 触发 `Release` 工作流（历史惯例用签名 annotated tag：`git tag -s vX.Y.Z -m "chore(release): 发布 vX.Y.Z" && git push origin vX.Y.Z`）；确认 tag、GitHub Release 资产（含 `release-manifest.json`）与版本镜像。
-5. `release-manifest.json` 的最低 Bot 版本/提交需仍可从 Bot `main` 到达，`Release` 会先通过 `.github/check-bot-release.sh` 校验。
+5. `release-manifest.json` 仅声明最低 Bot `min_commit`，Release 和镜像工作流通过 `.github/check-bot-release.sh` 检查其已进入 Bot `main`，不依赖版本标签。
 
 ## Bot 在 `main` 直接发版（禁止）
 

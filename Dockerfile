@@ -67,6 +67,8 @@ RUN python -m playwright install --with-deps chromium && \
 COPY --from=postgres-client /usr/lib/postgresql/16/bin/pg_dump /usr/lib/postgresql/16/bin/pg_restore /usr/lib/postgresql/16/bin/psql /usr/lib/postgresql/16/bin/pg_isready /usr/local/bin/
 
 COPY . .
+ARG WEBUI_ZIP_SHA256
+RUN if [ -n "$WEBUI_ZIP_SHA256" ]; then echo "$WEBUI_ZIP_SHA256  resource/webui/dist.zip" | sha256sum -c -; fi
 
 # `nb run` 默认执行 bot.py。
 CMD ["nb", "run"]

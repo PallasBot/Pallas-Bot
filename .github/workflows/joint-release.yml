@@ -1,0 +1,55 @@
+name: Joint Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      bot:
+        description: '已由 [joint] 创建的 Bot 标签，如 v4.7.0'
+        required: true
+        type: string
+      webui:
+        description: '要捆绑的 WebUI 标签，如 v1.1.0'
+        required: true
+        type: string
+      bump:
+        description: 'WebUI 版本递增方式；已有正式版选 existing'
+        type: choice
+        options: [existing, patch, minor, major]
+      ai:
+        description: '可选：AI main 已准备好的版本，如 v4.2.0'
+        type: string
+      start:
+        description: '从哪一步开始（前序步骤成功后才可跳过）'
+        type: choice
+        options: [webui, bot, pypi, ai]
+      publish:
+        description: '确认执行发布；未勾选只预检'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: joint-release
+  cancel-in-progress: false
+
+jobs:
+  coordinate:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Coordinate releases
+        env:
+          GH_TOKEN: ${{ secrets.PALLAS_RELEASE_TOKEN }}
+          BOT: ${{ inputs.bot }}
+          WEBUI: ${{ inputs.webui }}
+          BUMP: ${{ inputs.bump }}
+          AI: ${{ inputs.ai }}
+          START: ${{ inputs.start }}
+          PUBLISH: ${{ inputs.publish }}
+        run: bash tools/joint_release.sh

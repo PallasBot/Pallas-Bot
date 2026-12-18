@@ -131,4 +131,4 @@ addopts = ["--import-mode=importlib"]
 # 测试总量预算（CI 由 tools/check_test_budget.py 检查）；超限需在同一 PR 调整并说明原因。
 [tool.test_budget]
 max_files = 140
-max_collected = 2481  # 媒体日志、MCP、自定义外观字体与号主入室邀请回归
+max_collected = 2483  # 增加发布包完整性、公告刷新边界回归

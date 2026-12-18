@@ -1,0 +1,36 @@
+name: Refresh Notes
+
+on:
+  workflow_dispatch:
+    inputs:
+      component:
+        type: choice
+        options: [Bot, WebUI, AI]
+        required: true
+      tag:
+        description: '现有 Release 标签，如 v4.6.0'
+        type: string
+        required: true
+      apply:
+        description: '更新标题和公告，默认只预览'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  refresh:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Refresh announcement from main
+        env:
+          GH_TOKEN: ${{ secrets.PALLAS_NOTES_TOKEN || github.token }}
+          COMPONENT: ${{ inputs.component }}
+          TAG: ${{ inputs.tag }}
+          APPLY: ${{ inputs.apply }}
+        run: python3 tools/refresh_release_notes.py
