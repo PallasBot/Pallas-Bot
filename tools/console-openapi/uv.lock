@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = "==3.12.*"
 
 [[package]]
@@ -1186,6 +1186,7 @@ dependencies = [
     { name = "aiohttp" },
     { name = "aiosmtplib" },
     { name = "aiosqlite" },
+    { name = "arclet-alconna" },
     { name = "asyncpg" },
     { name = "beanie" },
     { name = "certifi" },
@@ -1225,6 +1226,7 @@ requires-dist = [
     { name = "aiohttp", specifier = ">=3.14.4" },
     { name = "aiosmtplib", specifier = ">=5.0.0" },
     { name = "aiosqlite", specifier = ">=0.21.0" },
+    { name = "arclet-alconna", specifier = ">=1.8.44,<2.0.0a0" },
     { name = "asyncpg", specifier = ">=0.29" },
     { name = "beanie", specifier = ">=2.0.0" },
     { name = "certifi", specifier = ">=2026.10.19" },
