@@ -4,6 +4,10 @@
 """
 
 # ── AI callback ──
+from pallas.core.platform.ai_callback.local_draw_observation import (
+    begin_local_draw_observation,
+    finish_local_draw_observation,
+)
 from pallas.core.platform.ai_callback.media_task_hooks import register_media_task_hooks
 from pallas.core.platform.ai_callback.task_types import (
     DRAW_IMAGE_TASK_TYPE,
@@ -143,6 +147,8 @@ __all__ = [
     "SING_TASK_TYPES",
     "TTS_TASK_TYPE",
     "register_media_task_hooks",
+    "begin_local_draw_observation",
+    "finish_local_draw_observation",
     # Bot 角色
     "bot_role",
     "is_hub_role",
