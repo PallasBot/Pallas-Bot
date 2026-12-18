@@ -16,6 +16,7 @@ from typing import Any
 from nonebot import logger
 
 from pallas.core.foundation.fs_lock import atomic_write_text
+from pallas.core.foundation.logging import log_rate_limited
 from pallas.core.foundation.paths import plugin_data_dir
 
 _READ_CACHE: dict[str, dict[str, Any]] = {}
@@ -130,6 +131,8 @@ async def cached_read(
     """
     now = time.monotonic()
     hit = _READ_CACHE.get(key)
+    if hit and swr and not persist_snapshot and now >= hit["cached_at"] + max(ttl_sec, stale_sec):
+        hit = None
     if hit and now < float(hit["exp"]):
         if not copy_on_read:
             return hit["data"]
@@ -213,10 +216,11 @@ async def _load_and_store(
     copy_on_read: bool = True,
 ) -> Any:
     stale_hit = _READ_CACHE.get(key)
+    started = time.monotonic()
     try:
         data = await loader()
     except Exception as exc:  # noqa: BLE001
-        if stale_hit is not None and time.monotonic() < float(stale_hit["stale_exp"]):
+        if stale_hit is not None and time.monotonic() < stale_hit["cached_at"] + max(ttl_sec, stale_sec):
             logger.warning(format_cache_fallback_warning(key=key, stale_sec=stale_sec, err=exc))
             if not copy_on_read:
                 return stale_hit["data"]
@@ -229,13 +233,25 @@ async def _load_and_store(
                 return stale_hit["data"]
             return await asyncio.to_thread(cache_value_copy, stale_hit["data"])
         raise
+    finally:
+        elapsed = time.monotonic() - started
+        if elapsed >= 0.3:
+            section = key.partition(":")[0]
+            log_rate_limited(
+                logger,
+                "warning",
+                f"console-read:{section}",
+                "Console data loader [{}] took [{} ms].",
+                section,
+                round(elapsed * 1000),
+            )
     stored = data if not copy_on_read else await asyncio.to_thread(cache_value_copy, data)
     cached_at = time.monotonic()
     ttl_base = max(0.05, ttl_sec) if not swr else ttl_sec
     _READ_CACHE[key] = {
         "data": stored,
         "exp": cached_at + ttl_base,
-        "stale_exp": cached_at + max(ttl_sec, stale_sec),
+        "cached_at": cached_at,
     }
     if persist_snapshot:
         await asyncio.to_thread(_write_snapshot, key, stored)

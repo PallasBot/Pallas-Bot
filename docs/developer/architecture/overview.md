@@ -11,6 +11,8 @@ Pallas-Bot 的可执行边界是：主仓承载运行时与产品语义；WebUI�
 - 写一个站点私有或社区插件，先读 [写第一个插件](/developer/plugin-development/first-plugin)，并只使用 `pallas.api.*`。
 - 判断新能力是否应进入主仓，先看下面的「归属判定」，再读 [Core 与扩展](core-vs-extensions.md)。
 - 修改控制台界面，到 `Pallas-Bot-WebUI` 修改前端源码；`data/pb_webui/public-react/` 是构建后的运行目录。
+- 首页请求 `/pallas/api/home/overview?compact=true`，只取账号展示字段、插件加载状态和运行计数；社区统计和选中账号的异常明细独立读取。摘要与完整响应分开缓存，摘要不可填充实例、插件目录或运行明细缓存。`fresh=true` 跳过首页过期快照，仍复用有效的子项缓存。默认请求保持完整响应。
+- 控制台读缓存按数据源限频记录耗时超过 300 ms 的加载。消息调度配置在 250 ms 内复用磁盘版本检查结果，显式清空缓存后下次读取立即重建。
 - 接入普通 LLM 聊天，使用 Bot Provider；Pallas-Bot-AI 只在媒体 runtime、队列、健康、callback 或遗留 RWKV `/api/chat` 等场景需要。
 
 统一消息入口、多 Bot 协同、配置存储、后台 work aux、插件治理、Agent 生命周期与输出路径都属于后续专题：当当前工作涉及这些能力时，从文末「按需深入」进入即可。

@@ -56,6 +56,7 @@ def register_stats_dashboard_router(
             )
 
         key = f"message-stats:{self_id or 'all'}:hist:{int(include_history)}"
+        background = self_id is None and not include_history
         ttl = 4.0 if self_id is not None else 2.0
         stale = 15.0 if self_id is not None else 10.0
         data = await cached_read(
@@ -63,6 +64,8 @@ def register_stats_dashboard_router(
             loader=_load,
             ttl_sec=ttl,
             stale_sec=stale,
+            swr=background,
+            swr_immediate=True,
             copy_on_read=False,
         )
         return JSONResponse({"ok": True, "data": data})

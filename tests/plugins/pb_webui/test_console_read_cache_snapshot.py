@@ -75,18 +75,23 @@ async def test_cancelling_loader_owner_does_not_cancel_other_waiters(tmp_path, m
 
 @pytest.mark.asyncio
 async def test_concurrent_cache_waiters_receive_isolated_copies(tmp_path, monkeypatch) -> None:
+    from packages.pb_webui.system_home_api import compact_home_instances
+
     monkeypatch.setenv("PALLAS_DATA_DIR", str(tmp_path))
     clear_extended_read_cache()
     loader_started = asyncio.Event()
     waiter_entered = asyncio.Event()
     release_loader = asyncio.Event()
 
-    async def loader() -> dict[str, list[int]]:
+    account = {"qq": "42", "protocol_backend": "external", "external_adapter": "test", "logs": ["large"]}
+    full = {"napcat": {"accounts": [account]}, "db_bot_configs": [{"account": 42, "admins": [7], "config": {}}]}
+
+    async def loader() -> dict:
         loader_started.set()
         await release_loader.wait()
-        return {"values": [1]}
+        return full
 
-    async def wait_for_value() -> dict[str, list[int]]:
+    async def wait_for_value() -> dict:
         waiter_entered.set()
         return await cached_read(key="copy-k", loader=loader, ttl_sec=60)
 
@@ -98,9 +103,15 @@ async def test_concurrent_cache_waiters_receive_isolated_copies(tmp_path, monkey
         await waiter_entered.wait()
         release_loader.set()
         first, second = await asyncio.gather(owner, waiter)
-        first["values"].append(2)
-        assert second == {"values": [1]}
-        assert await cached_read(key="copy-k", loader=loader, ttl_sec=60) == {"values": [1]}
+        summary = compact_home_instances(first)
+        assert summary["db_bot_configs"] == [{"account": 42, "admins": [7]}]
+        assert summary["pallas_protocol"]["accounts"] == [
+            {"qq": "42", "protocol_backend": "external", "external_adapter": "test"}
+        ]
+        assert "napcat" not in summary and "logs" in first["napcat"]["accounts"][0]
+        first["db_bot_configs"][0]["admins"].append(8)
+        assert second["db_bot_configs"][0]["admins"] == [7]
+        assert await cached_read(key="copy-k", loader=loader, ttl_sec=60) == full
     finally:
         release_loader.set()
         await asyncio.gather(owner, *([waiter] if waiter is not None else []), return_exceptions=True)

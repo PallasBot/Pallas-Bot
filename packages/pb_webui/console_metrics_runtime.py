@@ -2078,6 +2078,7 @@ def _plugin_run_stats_bot_row(
     connection_key: str,
     bucket: dict[str, Any],
     include_hist: bool,
+    summary: bool = False,
 ) -> dict[str, Any]:
     by_plugin = bucket.get("by_plugin", {}) if isinstance(bucket, dict) else {}
     plugins_list: list[dict[str, Any]] = []
@@ -2089,6 +2090,12 @@ def _plugin_run_stats_bot_row(
         e = int(prow.get("errors", 0))
         rt = int(prow.get("day_runs", 0))
         et = int(prow.get("day_errors", 0))
+        br += r
+        be += e
+        brt += rt
+        bet += et
+        if summary:
+            continue
         dsum = _duration_ms_float(prow.get("duration_ms_sum", 0))
         dcnt = int(prow.get("duration_count", 0))
         dmax = _duration_ms_float(prow.get("duration_ms_max", 0))
@@ -2106,10 +2113,8 @@ def _plugin_run_stats_bot_row(
             "avg_duration_ms_today": _avg_duration_ms(dsum_t, dcnt_t),
             "max_duration_ms_today": dmax_t if dcnt_t > 0 else None,
         })
-        br += r
-        be += e
-        brt += rt
-        bet += et
+    if summary:
+        return {"self_id": sid, "runs": br, "errors": be, "runs_today": brt, "errors_today": bet}
     plugins_list.sort(key=lambda x: (-int(x["runs_today"]), -int(x["runs"]), str(x["name"])))
     if include_hist and isinstance(bucket, dict):
         hist_pack = _matcher_hist_series_public(bucket)
@@ -2145,6 +2150,7 @@ def _plugin_run_stats_overview(
     tb_limit: int = 0,
     include_log_errors: bool = True,
     include_history: bool = True,
+    summary: bool = False,
 ) -> dict[str, Any]:
     from .social_api import _is_onebot_v11_bot
 
@@ -2179,6 +2185,7 @@ def _plugin_run_stats_overview(
                 connection_key=str(key),
                 bucket=bucket if isinstance(bucket, dict) else {},
                 include_hist=include_history,
+                summary=summary,
             )
         )
     payload: dict[str, Any] = {

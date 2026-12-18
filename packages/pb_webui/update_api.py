@@ -797,8 +797,7 @@ def register_update_router(
         async def load_bots() -> list[dict[str, Any]]:
             return await asyncio.to_thread(ext._list_bots_dict)
 
-        async def load_system() -> dict[str, Any]:
-            return await asyncio.to_thread(ext._system_dict)
+        from .system_home_api import build_system_snapshot
 
         async def load_message_stats() -> dict[str, Any]:
             return await ext._message_stats_overview(self_id=None, include_history=False)
@@ -821,11 +820,11 @@ def register_update_router(
                 120.0,
                 {"swr": True, "swr_immediate": True, "persist_snapshot": True, "copy_on_read": False},
             ),
-            "plugins": (load_plugins, 1.6, 25.0, {}),
+            "plugins": (load_plugins, 1.6, 25.0, {"copy_on_read": False}),
             "message-stats:all:hist:0": (load_message_stats, 2.0, 10.0, {}),
             "plugin-run-stats:all:logsrc:all:tbl:0:view:full:hist:0": (load_plugin_run_stats, 2.0, 10.0, {}),
             "bots": (load_bots, 0.9, 15.0, {}),
-            "system": (load_system, 0.8, 8.0, {}),
+            "system": (build_system_snapshot, 0.8, 8.0, {"copy_on_read": False}),
         }
         external_loader_spec: dict[str, tuple] = {
             webui_key: (load_webui, 120.0, 900.0),

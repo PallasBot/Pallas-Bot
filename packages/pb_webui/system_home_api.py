@@ -202,7 +202,55 @@ def _home_overview_slice(result: Any, label: str) -> Any:
     return result
 
 
-async def _home_overview_payload() -> dict[str, Any]:
+def compact_home_instances(data: dict[str, Any]) -> dict[str, Any]:
+    protocol = data.get("pallas_protocol") or data.get("napcat") or {}
+    fields = ("id", "qq", "protocol_backend", "account_source", "external_adapter", "adapter")
+    return {
+        "nonebot_bots": data.get("nonebot_bots") or [],
+        "bot_profiles": data.get("bot_profiles") or {},
+        "db_bot_configs": [
+            {"account": row["account"], "admins": row.get("admins", [])}
+            for row in data.get("db_bot_configs") or []
+            if "account" in row
+        ],
+        "pallas_protocol": {
+            "accounts": [{k: row[k] for k in fields if k in row} for row in protocol.get("accounts") or []],
+        },
+    }
+
+
+async def load_bots() -> list[dict[str, Any]]:
+    from packages.pb_webui import extended_api as ext
+
+    return await cached_read(
+        key="bots",
+        loader=lambda: asyncio.to_thread(ext._list_bots_dict),
+        ttl_sec=0.9,
+        stale_sec=15.0,
+        copy_on_read=False,
+    )
+
+
+async def load_plugins(*, background: bool = False) -> list[dict[str, Any]]:
+    from packages.pb_webui import extended_api as ext
+
+    return await cached_read(
+        key="plugins",
+        loader=lambda: asyncio.to_thread(ext._list_plugins_dict),
+        ttl_sec=1.6,
+        stale_sec=120.0 if background else 25.0,
+        swr=background,
+        swr_immediate=True,
+        copy_on_read=False,
+    )
+
+
+async def build_system_snapshot(*, background: bool = False) -> dict[str, Any]:
+    plugins, bots = await asyncio.gather(load_plugins(background=background), load_bots())
+    return await asyncio.to_thread(_system_dict, plugins, bots)
+
+
+async def _home_overview_payload(*, compact: bool = False, fresh: bool = False) -> dict[str, Any]:
     from packages.pb_webui import extended_api as ext
 
     from .api import read_current_health_payload
@@ -210,18 +258,9 @@ async def _home_overview_payload() -> dict[str, Any]:
     async def load_system() -> dict[str, Any]:
         return await cached_read(
             key="system",
-            loader=lambda: asyncio.to_thread(ext._system_dict),
+            loader=lambda: build_system_snapshot(background=compact and not fresh),
             ttl_sec=0.8,
             stale_sec=8.0,
-            copy_on_read=False,
-        )
-
-    async def load_bots() -> list[dict[str, Any]]:
-        return await cached_read(
-            key="bots",
-            loader=lambda: asyncio.to_thread(ext._list_bots_dict),
-            ttl_sec=0.9,
-            stale_sec=15.0,
             copy_on_read=False,
         )
 
@@ -237,27 +276,20 @@ async def _home_overview_payload() -> dict[str, Any]:
             copy_on_read=False,
         )
 
-    async def load_plugins() -> list[dict[str, Any]]:
-        return await cached_read(
-            key="plugins",
-            loader=lambda: asyncio.to_thread(ext._list_plugins_dict),
-            ttl_sec=1.6,
-            stale_sec=25.0,
-            copy_on_read=False,
-        )
-
     async def load_message_stats() -> dict[str, Any]:
         return await cached_read(
             key="message-stats:all:hist:0",
             loader=lambda: ext._message_stats_overview(self_id=None, include_history=False),
             ttl_sec=2.0,
             stale_sec=10.0,
+            swr=compact and not fresh,
+            swr_immediate=True,
             copy_on_read=False,
         )
 
     async def load_plugin_run_stats() -> dict[str, Any]:
         return await cached_read(
-            key="plugin-run-stats:all:logsrc:all:tbl:0:view:full:hist:0",
+            key="plugin-run-stats:home" if compact else "plugin-run-stats:all:logsrc:all:tbl:0:view:full:hist:0",
             loader=lambda: asyncio.to_thread(
                 ext._plugin_run_stats_overview,
                 self_id=None,
@@ -265,13 +297,16 @@ async def _home_overview_payload() -> dict[str, Any]:
                 tb_limit=0,
                 include_log_errors=False,
                 include_history=False,
+                summary=compact,
             ),
             ttl_sec=2.0,
             stale_sec=10.0,
             copy_on_read=False,
         )
 
-    async def load_community_stats() -> dict[str, Any]:
+    async def load_community_stats() -> dict[str, Any] | None:
+        if compact:
+            return None
         from pallas.product.community_stats.public_stats import fetch_community_public_stats
 
         return await cached_read(
@@ -299,7 +334,7 @@ async def _home_overview_payload() -> dict[str, Any]:
         load_system(),
         load_bots(),
         load_instances(),
-        load_plugins(),
+        load_plugins(background=compact and not fresh),
         load_message_stats(),
         load_plugin_run_stats(),
         load_community_stats(),
@@ -307,11 +342,18 @@ async def _home_overview_payload() -> dict[str, Any]:
     )
     bots_data = _home_overview_slice(bots_res, "bots")
     plugins_data = _home_overview_slice(plugins_res, "plugins")
+    instances = _home_overview_slice(instances_res, "instances")
+    if compact:
+        if instances:
+            instances = compact_home_instances(instances)
+        fields = ("loaded_in_process", "expected_in_catalog_process", "load_role")
+        plugins_data = [{k: row[k] for k in fields if k in row} for row in plugins_data or []]
     return {
+        **({"compact": True} if compact else {}),
         "health": _home_overview_slice(health_res, "health"),
         "system": _home_overview_slice(system_res, "system"),
         "bots": bots_data if isinstance(bots_data, list) else [],
-        "instances": _home_overview_slice(instances_res, "instances"),
+        "instances": instances,
         "plugins": plugins_data if isinstance(plugins_data, list) else [],
         "message_stats": _home_overview_slice(message_stats_res, "message_stats"),
         "plugin_run_stats": _home_overview_slice(plugin_run_stats_res, "plugin_run_stats"),
@@ -319,7 +361,9 @@ async def _home_overview_payload() -> dict[str, Any]:
     }
 
 
-def _system_dict() -> dict[str, Any]:
+def _system_dict(
+    plugins: list[dict[str, Any]] | None = None, bots: list[dict[str, Any]] | None = None
+) -> dict[str, Any]:
     d = get_driver().config
     sup = getattr(d, "superusers", None) or set()
     try:
@@ -349,8 +393,10 @@ def _system_dict() -> dict[str, Any]:
         },
         "superuser_count": n_sup,
         "server_time": time.time(),
-        "plugin_count": sum(1 for r in _list_plugins_dict() if r.get("help_visible")),
-        "bot_count": len(_list_bots_dict()),
+        "plugin_count": sum(
+            1 for r in (plugins if plugins is not None else _list_plugins_dict()) if r.get("help_visible")
+        ),
+        "bot_count": len(bots if bots is not None else _list_bots_dict()),
         "console": console,
         "runtime": _runtime_metrics(),
     }
@@ -514,28 +560,29 @@ def register_system_home_router(
 
     @router.get(f"{x}/system", include_in_schema=True)
     async def _system() -> JSONResponse:
-        async def _load() -> dict[str, Any]:
-            return _system_dict()
-
         data = await cached_read(
             key="system",
-            loader=_load,
+            loader=build_system_snapshot,
             ttl_sec=0.8,
             stale_sec=8.0,
+            swr=True,
+            swr_immediate=True,
             copy_on_read=False,
         )
         return JSONResponse({"ok": True, "data": data})
 
     @router.get(f"{x}/home/overview", include_in_schema=True)
-    async def _home_overview() -> JSONResponse:
+    async def _home_overview(compact: bool = False, fresh: bool = False) -> JSONResponse:
         async def _load() -> dict[str, Any]:
-            return await _home_overview_payload()
+            return await _home_overview_payload(compact=compact, fresh=fresh)
 
         data = await cached_read(
-            key="home-overview",
+            key="home-overview:compact" if compact else "home-overview",
             loader=_load,
             ttl_sec=0.6,
             stale_sec=6.0,
+            swr=compact and not fresh,
+            swr_immediate=True,
             copy_on_read=False,
         )
         return JSONResponse({"ok": True, "data": data})
@@ -680,10 +727,7 @@ def register_system_home_router(
 
     @router.get(f"{x}/bots", include_in_schema=True)
     async def _bots() -> JSONResponse:
-        async def _load() -> list[dict[str, Any]]:
-            return _list_bots_dict()
-
-        data = await cached_read(key="bots", loader=_load, ttl_sec=0.9, stale_sec=15.0)
+        data = await load_bots()
         return JSONResponse({"ok": True, "data": data})
 
     @router.get(

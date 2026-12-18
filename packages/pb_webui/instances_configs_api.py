@@ -38,7 +38,7 @@ async def _instances_payload() -> dict[str, Any]:
         asyncio.to_thread(_list_bots_dict),
         asyncio.to_thread(protocol_extension_status),
     )
-    bot_profiles = await _collect_online_bot_profiles(ensure_accounts=db_accounts)
+    bot_profiles = await _collect_online_bot_profiles(protocol_snapshot=snap, ensure_accounts=db_accounts)
     payload: dict[str, Any] = {
         "nonebot_bots": nonebot_bots,
         "db_bot_configs": db_bots,

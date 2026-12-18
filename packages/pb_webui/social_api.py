@@ -677,11 +677,8 @@ async def _call_get_message_history(
     return out
 
 
-def _merge_protocol_snap_display_names(out: dict[str, dict[str, Any]]) -> None:
+def _merge_protocol_snap_display_names(out: dict[str, dict[str, Any]], snap: dict[str, Any] | None) -> None:
     """用协议端 accounts 的 display_name 补全资料（含未连接账号）。"""
-    from pallas.core.foundation.db.pallas_console_data import pallas_protocol_snapshot
-
-    snap = pallas_protocol_snapshot()
     if not snap or not isinstance(snap.get("accounts"), list):
         return
     for acc in snap["accounts"]:
@@ -741,6 +738,7 @@ def _fill_bot_profile_nicknames_for_accounts(
 
 async def _collect_online_bot_profiles(
     *,
+    protocol_snapshot: dict[str, Any] | None,
     ensure_accounts: list[int] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """尽力读取 Bot 账号资料；在线优先 get_login_info，离线回退协议/presence。"""
@@ -794,9 +792,9 @@ async def _collect_online_bot_profiles(
             "connection_key": key,
             "adapter": _bot_adapter_label(bot),
         }
-    _merge_protocol_snap_display_names(out)
+    _merge_protocol_snap_display_names(out, protocol_snapshot)
     if ensure_accounts:
-        _fill_bot_profile_nicknames_for_accounts(out, ensure_accounts)
+        await asyncio.to_thread(_fill_bot_profile_nicknames_for_accounts, out, ensure_accounts)
     return out
 
 
