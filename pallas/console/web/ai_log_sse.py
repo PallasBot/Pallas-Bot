@@ -150,6 +150,7 @@ async def iter_ai_log_file_sse(
     initial_tail_bytes: int = 64_000,
     missing_message: str | None = None,
     allowed: Callable[[str], bool] | None = None,
+    reselect_empty: Callable[[], bool] | None = None,
 ) -> AsyncIterator[str]:
     """跟读本地日志文件；事件 id 为读完该行后的真实字节偏移。"""
     path_s = str(path)
@@ -200,6 +201,11 @@ async def iter_ai_log_file_sse(
                 "message": "本机日志存在超长行，已跳过无法完整读取的内容",
             })
         elif not batch.records:
+            # A formerly empty standard launcher log may now have data in its
+            # same-installation alias. Close, so the client reconnects with a
+            # fresh source and byte cursor; never mix offsets from two files.
+            if offset == 0 and reselect_empty and await asyncio.to_thread(reselect_empty):
+                return
             yield ": heartbeat\n\n"
         for pos, line in batch.records:
             yield _sse_data(

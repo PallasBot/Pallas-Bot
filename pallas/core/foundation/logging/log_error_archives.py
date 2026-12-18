@@ -12,7 +12,7 @@ from pallas.core.foundation.fs_lock import atomic_write_text, interprocess_file_
 from pallas.core.foundation.paths import plugin_data_dir
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import Callable, Generator
     from pathlib import Path
 
 LogArchiveName = Literal["log_errors", "task_errors"]
@@ -40,7 +40,7 @@ def log_archive_path(name: LogArchiveName, *, create: bool = False) -> Path:
 
 
 @contextmanager
-def _archive_lock() -> Iterator[None]:
+def _archive_lock() -> Generator[None]:
     log_archive_dir().mkdir(parents=True, exist_ok=True)
     with _THREAD_LOCK, interprocess_file_lock(log_archive_dir() / _LOCK_FILE):
         yield

@@ -749,6 +749,7 @@ def register_ai_extension_router(
         from packages.pb_webui import extended_api as ext
         from pallas.console.web.ai_extension_log_remote import iter_remote_ai_extension_logs_sse, log_error
         from pallas.console.web.ai_extension_logs import (
+            reselect_empty_local_api_log,
             resolve_log_path_for_kind,
         )
         from pallas.console.web.ai_log_sse import _sse_data, iter_ai_log_file_sse, log_path_present
@@ -769,6 +770,9 @@ def register_ai_extension_router(
                 kind=kind,
                 last_event_id=resume_id,
                 allowed=_is_allowed_log_path,
+                reselect_empty=(lambda: reselect_empty_local_api_log(cfg, path_s, _ai_extension_log_roots()))
+                if kind == "uvicorn"
+                else None,
             )
         else:
             stream = iter_remote_ai_extension_logs_sse(

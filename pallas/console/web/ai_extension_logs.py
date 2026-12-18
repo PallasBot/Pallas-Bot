@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import stat
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlparse
@@ -121,6 +122,36 @@ def selected_local_ai_root(allowed_roots: list[Path]) -> Path | None:
     return sibling if is_allowed_log_path(str(sibling), allowed_roots) else None
 
 
+def _regular_log_size(path: Path, roots: list[Path]) -> int | None:
+    if not is_allowed_log_path(str(path), roots):
+        return None
+    try:
+        if path.resolve() != path.absolute():
+            return None
+        info = path.lstat()
+        return info.st_size if stat.S_ISREG(info.st_mode) else None
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def local_empty_api_log_alias(path_s: str, root: Path, roots: list[Path]) -> str | None:
+    """仅兼容同一源码安装历史默认路径的空文件；不修改配置。"""
+    standard = (root / "logs/api.log", root / "logs/uvicorn.log")
+    path = Path(path_s)
+    if path not in standard or _regular_log_size(path, roots) != 0:
+        return None
+    alternative = standard[1] if path == standard[0] else standard[0]
+    size = _regular_log_size(alternative, roots)
+    return str(alternative) if size is not None and size > 0 else None
+
+
+def reselect_empty_local_api_log(cfg: dict[str, Any], path_s: str, roots: list[Path]) -> bool:
+    if not ai_extension_base_url_is_local(str(cfg.get("base_url") or "")) or docker_log_mount_matches(cfg, roots):
+        return False
+    root = selected_local_ai_root(roots)
+    return root is not None and local_empty_api_log_alias(path_s, root, roots) is not None
+
+
 def normalize_ai_extension_log_paths(
     raw: dict[str, Any] | None,
     *,
@@ -138,7 +169,11 @@ def normalize_ai_extension_log_paths(
         explicit = str(d.get(field, "")).strip()
         # 显式配置优先（包括文件暂缺情形）；越界交给两个读取入口一致拒绝。
         if explicit:
-            paths[field] = explicit
+            paths[field] = (
+                local_empty_api_log_alias(explicit, local_root, allowed_roots) or explicit
+                if kind == "uvicorn" and local_root is not None
+                else explicit
+            )
             continue
         if docker:
             # 旧 Compose 写独立顶层日志；官方分目录布局不回退可能是遗留文件。
@@ -149,10 +184,15 @@ def normalize_ai_extension_log_paths(
                 else [DOCKER_AI_LOGS_MOUNT / name for name in LOG_FILENAMES[kind]]
             )
         elif local_root is not None:
-            candidates = [local_root / "logs" / name for name in LOG_FILENAMES[kind]]
+            # ctl.sh 的源码部署写入 api.log；uvicorn.log 是旧 Docker 启动器文件。
+            names = ("api.log", "uvicorn.log", "app.log") if kind == "uvicorn" else LOG_FILENAMES[kind]
+            candidates = [local_root / "logs" / name for name in names]
         else:
             candidates = []
-        paths[field] = pick_existing_log_path(candidates, allowed_roots)
+        picked = pick_existing_log_path(candidates, allowed_roots)
+        if kind == "uvicorn" and local_root is not None and picked:
+            picked = local_empty_api_log_alias(picked, local_root, allowed_roots) or picked
+        paths[field] = picked
     return paths
 
 

@@ -121,6 +121,7 @@ async def iter_remote_ai_extension_logs_sse(
     from pallas.console.web.ai_log_sse import _sse_data
 
     previous: list[str] = []
+    previous_path = ""
     first = True
 
     while True:
@@ -134,6 +135,11 @@ async def iter_remote_ai_extension_logs_sse(
             yield _sse_data({"type": "error", **{k: v for k, v in payload.items() if k != "lines"}})
             return
         lines = payload["lines"]
+        path = payload["path"]
+        if not first and path != previous_path:
+            # A remote source changed (e.g. an empty launcher alias filled).
+            # Reconnect to deliver the correct ready/path and reset the window.
+            return
         if first:
             yield _sse_data({
                 "type": "ready",
@@ -142,11 +148,11 @@ async def iter_remote_ai_extension_logs_sse(
                 "source": "remote",
             })
             first = False
+            previous_path = path
         # A full tail keeps the same length as new lines displace old ones.
         overlap = min(len(previous), len(lines))
         while overlap and previous[-overlap:] != lines[:overlap]:
             overlap -= 1
-        path = payload["path"]
         if previous and lines and not overlap:
             yield _sse_data({
                 "type": "warning",

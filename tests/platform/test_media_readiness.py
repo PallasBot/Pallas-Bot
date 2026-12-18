@@ -335,6 +335,16 @@ async def test_fast_worker_logs_local_and_rolling_remote_tail(tmp_path, monkeypa
     assert events[4]["type"] == "warning" and events[4]["code"] == "window_gap"
     assert events[-1]["code"] == "auth_failed" and events[-1]["retryable"] is False
     assert "kind=celery-fast" in fetch.await_args.kwargs["path"]
+    switching_remote = AsyncMock(side_effect=[
+        {"ok": True, "data": {"path": "/logs/uvicorn.log", "lines": []}},
+        {"ok": True, "data": {"path": "/logs/api.log", "lines": ["started"]}},
+    ])
+    switching = iter_remote_ai_extension_logs_sse({}, "uvicorn", http_json=switching_remote, poll_interval_sec=0)
+    assert event(await anext(switching))["path"] == "/logs/uvicorn.log"
+    assert await anext(switching) == ": heartbeat\n\n"
+    with pytest.raises(StopAsyncIteration):
+        await anext(switching)
+
     for response, code, retryable in [
         ({"ok": False, "status_code": 422}, "unsupported_source", False),
         ({"ok": False, "error": "private upstream"}, "remote_unavailable", True),
@@ -399,6 +409,103 @@ async def test_fast_worker_logs_local_and_rolling_remote_tail(tmp_path, monkeypa
     switched = ai_extension_api._save_ai_extension_config({**automatic, "base_url": "https://remote.test"})
     assert not switched["celery_fast_log_file"]
     assert not json.loads(cfg_file.read_text())["celery_fast_log_file"]
+
+
+@pytest.mark.asyncio
+async def test_native_api_log_alias_history_and_live_reconnect(tmp_path, monkeypatch):
+    import asyncio
+    import json
+
+    import httpx
+    from fastapi import APIRouter, FastAPI
+
+    from packages.pb_webui import ai_extension_api, extended_api
+    from packages.pb_webui.ai_extension_api import register_ai_extension_router
+    from packages.pb_webui.config import Config
+    from pallas.console.cli import ai_supervisor
+    from pallas.console.web import ai_extension_logs as logs
+
+    root = tmp_path / "bot"
+    directory = tmp_path / "Pallas-Bot-AI" / "logs"
+    directory.mkdir(parents=True)
+    native = directory / "api.log"
+    legacy = directory / "uvicorn.log"
+    native.touch()
+    legacy.touch()
+    config = tmp_path / "ai_extension.json"
+    monkeypatch.delenv("PALLAS_AI_ROOT", raising=False)
+    monkeypatch.setattr(ai_supervisor, "running_in_docker", lambda: False)
+    monkeypatch.setattr(ai_extension_api, "_ai_extension_config_path", lambda: config)
+    monkeypatch.setattr(ai_extension_api, "pallas_bot_repo_root", lambda: root)
+    monkeypatch.setattr(extended_api, "_load_ai_extension_config", ai_extension_api._load_ai_extension_config)
+    assert logs.normalize_ai_extension_log_paths({}, bot_repo_root=root)["uvicorn_log_file"] == str(native)
+    raw = {"uvicorn_log_file": str(legacy)}
+    config.write_text(json.dumps(raw))
+    app = FastAPI()
+    router = APIRouter()
+    register_ai_extension_router(router, x="/api", plugin_config=Config())
+    app.include_router(router)
+
+    # Start a real ASGI SSE request on the old empty standard file; simulated
+    # launcher writes the native file after the ready event. The stream must end
+    # to let the existing client renegotiate path/cursor, not keep heartbeating.
+    received_request = False
+    disconnected = asyncio.Event()
+    chunks = []
+
+    async def receive():
+        nonlocal received_request
+        if not received_request:
+            received_request = True
+            return {"type": "http.request", "body": b"", "more_body": False}
+        await disconnected.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        body = message.get("body", b"")
+        if body:
+            chunks.append(body)
+            if b'"type": "ready"' in body:
+                native.write_text("API startup\n")
+            if b'"type": "line"' in body:
+                disconnected.set()
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0", "spec_version": "2.3"},
+        "http_version": "1.1",
+        "method": "GET",
+        "scheme": "http",
+        "path": "/api/ai-extension/logs/stream",
+        "raw_path": b"/api/ai-extension/logs/stream",
+        "query_string": b"kind=uvicorn",
+        "headers": [],
+        "client": ("127.0.0.1", 1234),
+        "server": ("localhost", 80),
+        "root_path": "",
+    }
+    await asyncio.wait_for(app(scope, receive, send), timeout=3)
+    assert str(legacy).encode() in b"".join(chunks)
+    assert b'"type": "line"' not in b"".join(chunks)
+    received_request = False
+    disconnected.clear()
+    chunks.clear()
+    await asyncio.wait_for(app(scope, receive, send), timeout=3)
+    assert str(native).encode() in b"".join(chunks)
+    assert b"API startup" in b"".join(chunks)
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        result = (await client.get("/api/ai-extension/logs", params={"kind": "uvicorn"})).json()["data"]
+        assert result["path"] == str(native)
+        assert result["lines"] == ["API startup"]
+        assert config.read_text() == json.dumps(raw)
+        legacy.write_text("explicit old log\n")
+        assert (await client.get("/api/ai-extension/logs")).json()["data"]["lines"] == ["explicit old log"]
+        custom = directory / "custom.log"
+        custom.touch()
+        config.write_text(json.dumps({"uvicorn_log_file": str(custom)}))
+        assert (await client.get("/api/ai-extension/logs")).json()["data"]["path"] == str(custom)
+        assert not (await client.get("/api/ai-extension/logs")).json()["data"]["lines"]
 
 
 @pytest.mark.asyncio
