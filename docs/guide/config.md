@@ -37,6 +37,8 @@ db = "PallasBot"
 
 从 `config/pallas.example.toml` 复制为 `config/pallas.toml` 再改。
 
+使用仓库根目录 Docker Compose 部署时，数据库连接由 `pallas-bot/config/compose.env` 的 `PG_*` 注入，`pallas.toml` 无需重复写 `[bootstrap.postgres]`；[Docker 部署](/maintainer/deploy/docker)的初始化脚本会直接生成最小配置和随机数据库密码。
+
 单机部署也可将 `[bootstrap] db_backend` 设为 `sqlite`；这会使用独立的 `data/pallas.sqlite3`，不会迁移已有 PostgreSQL 数据。SQLite 的备份、离线恢复与升级限制见[生产配置说明](/maintainer/reference/config-production)。
 
 ## 三处的职责

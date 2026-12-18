@@ -23,7 +23,8 @@ ARG UV_DEFAULT_INDEX=
 
 # 合并安装依赖，清理缓存，减少镜像层数
 RUN apt-get update && \
-    apt-get install -y --no-install-recommends build-essential && \
+    # libatomic1 是 Playwright 自带 Node 的运行库，须在安装 Chromium 之前保留。
+    apt-get install -y --no-install-recommends build-essential libatomic1 && \
     if [ "$INSTALL_DOCKER_CLI" = "1" ]; then \
         apt-get install -y --no-install-recommends docker.io; \
     fi && \

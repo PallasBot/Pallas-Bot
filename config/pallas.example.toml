@@ -20,8 +20,10 @@ db_backend = "postgresql"
 # extra_plugin_dirs = ["local/plugins"]   # 未配置时，local/plugins 有有效插件包会自动纳入
 # load_bundled_extra_plugins = "auto"      # true | false | auto（默认 auto：pip 未装时用仓库内副本）
 
+# 使用仓库根目录 docker-compose.yml 时，数据库连接由 compose.env 的 PG_* 注入；
+# 可删除本段避免重复维护，或至少保持 host/user/password/db 与 compose.env 一致。
 [bootstrap.postgres]
-host = "127.0.0.1"   # Docker 编排内一般为 postgres
+host = "127.0.0.1"   # Docker 编排内为 postgres
 port = 5432
 user = "pallas"
 password = "pallas"

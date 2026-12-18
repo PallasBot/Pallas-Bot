@@ -4,11 +4,11 @@
 
 ## 1. 选择部署方式
 
-- **推荐：[Docker 部署](https://PallasBot.github.io/Pallas-Bot-Docs/maintainer/deploy/docker)**。Compose 一起启动 Bot 和 PostgreSQL；适合 Windows、macOS、Linux。
+- **推荐：[Docker 部署](https://PallasBot.github.io/Pallas-Bot-Docs/maintainer/deploy/docker)**。Compose 一起启动 Bot 和 PostgreSQL；适合 Windows、macOS、Linux。页面里的初始化脚本会询问 QQ 号并自动生成随机数据库密码、启动服务。
 - **不用 Docker：[Release 部署包](https://PallasBot.github.io/Pallas-Bot-Docs/maintainer/install/bot)**。下载命令行用的 `.tar.gz`，不是图形安装器；需 Python 3.12、`uv` 和 PostgreSQL。
 - **要改代码：[源码安装](install-source.md)**。另需 Git；非 Docker 路径先看[环境准备](prepare-environment.md)。
 
-按上面的教程填好 `superusers` 和数据库配置，启动牛牛。确认程序一直在运行，日志里没有反复报数据库连接失败，就可以登录控制台了。
+按上面的教程填写 `superusers` 并启动牛牛（Docker 初始化脚本只需输入 QQ 号）。确认程序一直在运行，日志里没有反复报数据库连接失败，就可以登录控制台了。
 
 <details>
 <summary>下载慢或失败怎么办？</summary>
@@ -20,7 +20,7 @@
 ## 安全访问与登录
 
 > [!WARNING]
-> 不要为了登录把 `8088` 向全网开放。控制台和 OneBot 反向 WebSocket 默认共用这个端口；Compose 的默认端口映射也需要纳入防火墙检查。
+> 不要为了登录把 `8088` 向全网开放。控制台和 OneBot 反向 WebSocket 默认共用这个端口；根目录 Compose 默认只绑定宿主机 `127.0.0.1`，跨主机协议端需要显式设置 `BOT_BIND_HOST` 并用防火墙限制来源。
 
 ### 本机
 
@@ -42,7 +42,7 @@ ssh -N -L 127.0.0.1:18088:127.0.0.1:8088 user@server
 
 ## 2. 登录控制台
 
-第一次登录，用启动日志里的**控制台初始密钥**。用 Docker 部署的朋友可以运行 `docker compose logs pallasbot` 查看日志。看到[控制台首页](web-console.md)时，牛牛还没连上 QQ 也正常。
+第一次登录，用启动日志里的**控制台初始密钥**。Docker 初始化脚本会在结束时打印密钥；错过时可运行 `docker compose --env-file ./pallas-bot/config/compose.env exec -T pallasbot cat /app/data/pallas_console/default_login_password.txt`（修改过密钥后该文件会移除），或查看 `docker compose logs pallasbot`。看到[控制台首页](web-console.md)时，牛牛还没连上 QQ 也正常。
 
 <details>
 <summary>进阶：让 Bot 在关闭终端后仍保持运行</summary>

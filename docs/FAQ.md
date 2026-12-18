@@ -141,7 +141,7 @@ A: 不再从 `.env` 读取密钥。首次启动在日志里打印随机密钥，
 
 A: 磁盘上只有哈希，**没有「忘记密码」邮件或在线找回**；需能访问 Bot 的数据目录或历史日志。
 
-- **从未在设置里改过密钥**：可看同目录下的 **`data/pallas_console/default_login_password.txt`**（若仍存在）。
+- **从未在设置里改过密钥**：可看同目录下的 **`data/pallas_console/default_login_password.txt`**（若仍存在）；Docker 可执行 `docker compose --env-file ./pallas-bot/config/compose.env exec -T pallasbot cat /app/data/pallas_console/default_login_password.txt`。
 - **仍保留首次启动时的终端 / 容器日志**：其中会有「Pallas-Bot 默认密钥」一类输出。
 - **以上都没有**：停掉 Bot，删除或移走 **`data/pallas_console/auth_state.json`** 后重启；进程会重新生成随机密钥并写入日志（必要时可一并删除 **`session_secret.bin`**，避免旧会话状态干扰）。**所有已登录会话会失效**，新密钥请妥善保存。
 
@@ -165,7 +165,7 @@ A: **不必。** 默认路径只连目标库做建表与迁移，不会尝试安
 
 ### Docker 里日志写「连接 MongoDB 127.0.0.1:27017」对吗？
 
-A: **在容器里 `127.0.0.1` 只指向容器自己**，连不到 Compose 里的 **`postgres` / `mongodb` 服务**。本仓库 [`docker-compose.yml`](https://github.com/PallasBot/Pallas-Bot/blob/main/docker-compose.yml) 已注入 **`PG_HOST=postgres`**、**`PG_PORT=5432`**（与 **service 名**一致）；`--profile mongo` 时另有 **`MONGO_HOST=mongodb`**、**`MONGO_PORT=27017`**，覆盖 `pallas.toml` 里写的本机地址；若仍看到 `127.0.0.1`，多半是**旧 compose 未更新**或**自建编排未设置**。外置数据库时请删改 compose 里对应项并在 `pallas.toml` 写明真实地址。详见 [Docker 部署](/maintainer/deploy/docker)。
+A: **在容器里 `127.0.0.1` 只指向容器自己**，连不到 Compose 里的 **`postgres` / `mongodb` 服务**。本仓库 [`docker-compose.yml`](https://github.com/PallasBot/Pallas-Bot/blob/main/docker-compose.yml) 已注入 **`PG_HOST=postgres`**、**`PG_PORT=5432`**、**`PG_USER` / `PG_PASSWORD` / `PG_DB`**（与 **service 名**一致），`--profile mongo` 时另有 **`MONGO_HOST=mongodb`**、**`MONGO_PORT=27017`**；因此根目录 Compose 部署不需要在 `pallas.toml` 重复写 `[bootstrap.postgres]`。若仍看到 `127.0.0.1`，多半是**旧 compose 未更新**或**自建编排未设置**。外置数据库时请删改 compose 里对应项并在 `pallas.toml` 写明真实地址。详见 [Docker 部署](/maintainer/deploy/docker)。
 
 ### Docker 里 `help` 报「样式路径不存在 `/app/resource/styles/default`」？
 
@@ -177,11 +177,11 @@ A: 多为 **Docker Hub 访问不稳定**（国内常见）。可在仓库根目�
 
 ### Docker Compose 起内置 Postgres 时，还要不要在 compose 里再配一套 `POSTGRES_USER`？
 
-A: **不用。** 仓库 [`docker-compose.yml`](https://github.com/PallasBot/Pallas-Bot/blob/main/docker-compose.yml) 已用 **`PG_USER` / `PG_PASSWORD` / `PG_DB`** 插值生成 **`POSTGRES_*`**。你只需在 **`pallas-bot/config/compose.env`**（由 [`config/compose.env.example`](https://github.com/PallasBot/Pallas-Bot/tree/main/config/compose.env.example) 复制）里维护 **`PG_*`**，并与 **`pallas.toml`** 的 `[bootstrap.postgres]` 一致；启动时带上 **`docker compose --env-file ./pallas-bot/config/compose.env up -d`**。否则插值会回落到 compose 默认值，可能与 Bot 实际使用的账号不一致。
+A: **不用。** 仓库 [`docker-compose.yml`](https://github.com/PallasBot/Pallas-Bot/blob/main/docker-compose.yml) 已用 **`PG_USER` / `PG_PASSWORD` / `PG_DB`** 同时生成 **`POSTGRES_*`** 并注入 Bot / work 容器。首次部署推荐运行 [`deploy/docker/quickstart.sh`](https://github.com/PallasBot/Pallas-Bot/blob/main/deploy/docker/quickstart.sh)（Windows 用 `quickstart.ps1`），它会生成随机 `PG_PASSWORD` 和最小 `pallas.toml`；手动部署则把 [`config/compose.env.example`](https://github.com/PallasBot/Pallas-Bot/tree/main/config/compose.env.example) 复制为 `pallas-bot/config/compose.env`，填写 `PG_PASSWORD`，`pallas.toml` 不必重复 `[bootstrap.postgres]`（保留时须与 `compose.env` 一致）。启动时带上 **`docker compose --env-file ./pallas-bot/config/compose.env up -d`**；未设置 `PG_PASSWORD` 时 Compose 会直接报错提示，不再静默使用默认密码。
 
 ### Docker 启动报错里提到 `mounting`、`pallas.toml`、`not a directory` 或 `directory onto file` 是什么情况？
 
-A: Compose 把宿主机 **`./pallas-bot/config/pallas.toml`** 挂到容器 **`/app/config/pallas.toml`**，两边都必须是**同一个文件**。若宿主机上该路径被建成了**文件夹**（例如在还没有配置文件时就启动过，或手动建错），就会报这类错。请删除错误目录，从仓库复制 [`config/pallas.example.toml`](https://github.com/PallasBot/Pallas-Bot/tree/main/config/pallas.example.toml) 为**文件**放到该路径，再重新 `docker compose up`。详见 [Docker 部署](/maintainer/deploy/docker) 中「排障」与配置步骤里的说明。
+A: Compose 把宿主机 **`./pallas-bot/config/pallas.toml`** 挂到容器 **`/app/config/pallas.toml`**，两边都必须是**同一个文件**。新版 Compose 已禁止自动创建挂载源；若文件缺失会直接提示路径不存在，请运行快速开始脚本，或从仓库复制 [`config/pallas.example.toml`](https://github.com/PallasBot/Pallas-Bot/tree/main/config/pallas.example.toml) 为**文件**放到该路径。若宿主机上该路径已被旧版或手动操作建成了**文件夹**，先删除错误目录再重新配置或 `docker compose up`。详见 [Docker 部署](/maintainer/deploy/docker) 中「排障」与配置步骤里的说明。
 
 ### 协议端反向 WebSocket 要不要写成「主机为 `pallasbot`」？和 Compose 的 `pallasbot` 是什么关系？
 

@@ -27,15 +27,21 @@
 
 ## Docker Compose
 
-在保存 `docker-compose.yml` 和 `pallas-bot/` 的部署目录执行：
+在保存 `docker-compose.yml` 和 `pallas-bot/` 的部署目录执行持久更新脚本（快速开始已放入 `update.sh`，Windows 为 `update.ps1`）：
 
 ```bash
-docker compose --env-file ./pallas-bot/config/compose.env pull
+bash update.sh
+```
+
+脚本会拉取 `pallasbot` 镜像、重建受影响的服务并等待健康检查。旧部署可从 [Docker 部署 · 持久更新与自动更新](/maintainer/deploy/docker#持久更新与自动更新) 下载脚本。也可手动执行：
+
+```bash
+docker compose --env-file ./pallas-bot/config/compose.env pull pallasbot
 docker compose --env-file ./pallas-bot/config/compose.env up -d
 docker compose --env-file ./pallas-bot/config/compose.env ps
 ```
 
-这是 Docker 的持久更新方式。重建后运行版本与新镜像一致；挂载的 `config/`、`data/` 与 `local/plugins/` 会保留。完整编排与日志命令见 [Docker 部署](/maintainer/deploy/docker)。
+这是 Docker 的持久更新方式。重建后运行版本与新镜像一致；挂载的 `config/`、`data/` 与 `local/plugins/` 会保留。`docker compose ps` 中 `pallasbot` 显示 `healthy` 后再使用控制台；自动更新可用 `bash update.sh --install-auto` 或 `.\update.ps1 -InstallAuto`，详见 [Docker 部署](/maintainer/deploy/docker#持久更新与自动更新)。
 
 Docker 用户也可在控制台“更新”选择正式 Release。Bot 会下载官方 `pallas-bot-<tag>.tar.gz` 并覆盖当前容器内代码：`docker compose restart` 后仍保留，但 `docker compose up -d` 重建容器后会恢复为镜像版本。控制台会同时显示运行版和镜像版。需要长期保留时仍应拉取对应新镜像并重建。
 
@@ -76,7 +82,7 @@ uv run pallas update webui
 
 ## Bot 自动更新
 
-自动更新由已运行的 Bot 按控制台设置的时间表检查更新并应用。Docker 下它更新当前容器内容，不会拉取或重建镜像。
+自动更新由已运行的 Bot 按控制台设置的时间表检查更新并应用。Docker 下它更新当前容器内容，不会拉取或重建镜像；需要持久自动更新时，改用宿主机侧的 `update.sh --install-auto` / `update.ps1 -InstallAuto`。
 
 在控制台**更新**中开启 Bot 自动更新，并选择更新轨道：
 
