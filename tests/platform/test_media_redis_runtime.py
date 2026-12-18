@@ -26,6 +26,49 @@ def managed(tmp_path):
     return root
 
 
+@pytest.mark.skipif(not runtime.native_supported() or not shutil.which("uv"), reason="requires Linux and uv")
+def test_uv_launcher_only_allowed_for_registered_service(managed, monkeypatch):
+    (managed / "logs").mkdir()
+    (managed / "app").mkdir()
+    (managed / "app/__init__.py").touch()
+    for role in ("api", "media"):
+        with monkeypatch.context() as patch:
+            check_uv_launcher(managed, role, patch)
+
+
+def check_uv_launcher(managed, role, patch):
+    from pallas.console.cli import media_redis_supervisor as supervisor
+
+    script = managed / ("app/run_api_with_pid.py" if role == "api" else "celery")
+    script.write_text(
+        "#!/usr/bin/env python3\n"
+        "import os, pathlib, sys\n"
+        "pathlib.Path(sys.argv[-1].removeprefix('--pidfile=')).write_text(str(os.getpid()))\n"
+        "print('ready', flush=True)\ninput()\n"
+    )
+    script.chmod(0o700)
+    cmd = ["python", "-m", "app.run_api_with_pid", "logs/api.pid"]
+    if role == "media":
+        cmd = ["celery", "-A", "app.core.celery", "worker", "-Q", role, "--pidfile=logs/media.pid"]
+    env = {**os.environ, "PATH": f"{managed}:{os.environ['PATH']}"}
+    with subprocess.Popen(
+        ["uv", "run", "--no-sync", *cmd], cwd=managed, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE
+    ) as launcher:
+        try:
+            assert launcher.stdout.readline() == b"ready\n"
+            known = supervisor._owned_services(managed)
+            # Keep the real process tree but exclude unrelated, inaccessible CI processes.
+            process_iter = supervisor.psutil.process_iter
+            pids = {launcher.pid, known[role].pid}
+            patch.setattr(supervisor.psutil, "process_iter", lambda attrs: (p for p in process_iter(attrs) if p.pid in pids))
+            assert supervisor._untracked_ai_processes(managed, {})
+            assert not supervisor._untracked_ai_processes(managed, known)
+            supervisor._graceful_exit(managed, role, known[role])
+            assert launcher.poll() is not None
+        finally:
+            launcher.communicate(b"\n", timeout=5)
+
+
 def test_explicit_external_is_read_only(managed):
     assert runtime.explicit_redis_choice("redis://:test-secret@127.0.0.1:6379/0").source == "external"
     if not runtime.native_supported():

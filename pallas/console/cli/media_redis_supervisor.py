@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import time
 from contextlib import nullcontext
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import psutil
@@ -18,8 +19,6 @@ from pallas.console.cli.media_redis_runtime import MediaRedisError, MediaRedisRu
 from pallas.console.webui.media_install_preflight import listener_check, owned_service_process
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
     from pallas.console.cli.media_redis_runtime import MediaRedisConnection
 
 _SERVICES = ("api", "media", "fast")
@@ -50,10 +49,29 @@ def _owned_services(root: Path) -> dict[str, psutil.Process]:
     return processes
 
 
+def service_processes(root: Path, role: str, proc: psutil.Process) -> list[psutil.Process]:
+    """Include ctl.sh's direct uv launcher for attribution and waiting only."""
+    processes = [proc, *proc.children(recursive=True)]
+    parent = proc.parent()
+    if parent is None or Path(parent.exe()).name != "uv" or parent.cwd() != str(root.resolve()):
+        return processes
+    args = parent.cmdline()
+    command = ["python", "-m", "app.run_api_with_pid"] if role == "api" else ["celery", "-A", "app.core.celery"]
+    if args[1:6] != ["run", "--no-sync", *command]:
+        return processes
+    child_args = proc.cmdline()
+    # Celery's console script can have a Python interpreter before its path.
+    if child_args[1:] == args[4:] or (
+        role != "api" and len(child_args) > 1 and Path(child_args[1]).name == "celery" and child_args[2:] == args[4:]
+    ):
+        processes.append(parent)
+    return processes
+
+
 def _untracked_ai_processes(root: Path, known: dict[str, psutil.Process]) -> bool:
     """Do not trust PID files alone: include workers' real child process tree."""
     try:
-        allowed = {child.pid for proc in known.values() for child in (proc, *proc.children(recursive=True))}
+        allowed = {item.pid for role, proc in known.items() for item in service_processes(root, role, proc)}
         for proc in psutil.process_iter(["pid", "uids", "status"]):
             if proc.pid in allowed or proc.pid == os.getpid() or proc.info["status"] == psutil.STATUS_ZOMBIE:
                 continue
@@ -105,9 +123,9 @@ def _graceful_exit(root: Path, role: str, proc: psutil.Process, *, timeout: floa
     try:
         if not owned_service_process(root, role, proc):
             raise MediaRedisError("ai_process_ownership_unknown")
-        children = proc.children(recursive=True)
+        processes = service_processes(root, role, proc)
         proc.terminate()
-        _, live = psutil.wait_procs([proc, *children], timeout=timeout)
+        _, live = psutil.wait_procs(processes, timeout=timeout)
         if any(item.is_running() and item.status() != psutil.STATUS_ZOMBIE for item in live):
             raise MediaRedisError("ai_graceful_stop_timeout")
     except psutil.NoSuchProcess:
