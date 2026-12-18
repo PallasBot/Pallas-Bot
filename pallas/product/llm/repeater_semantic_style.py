@@ -3005,8 +3005,8 @@ async def label_semantic_style_batch_with_llm(
 ) -> list[tuple[SemanticStyleLabel, BehaviorStrategy | None] | None]:
     """一次 LLM 提交批量标注多个「前句→接话」对，逐项返回标签。
 
-    参照 gsuid 后台管线的「一次输出 JSON 数组」范式，显著降低语义风格采集的
-    LLM 提交次数。批量解析为 None/缺尾的下标才回退单对接口
+    批量请求一次输出 JSON 数组，显著降低语义风格采集的 LLM 提交次数。
+    批量解析为 None/缺尾的下标才回退单对接口
     ``label_semantic_style_with_retry``，已解析项按位置保留、不重标。
     最终认证失败（401/403）或单条补救再次遇到截断时，终止本批剩余请求。
     """
