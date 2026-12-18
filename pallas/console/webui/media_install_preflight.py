@@ -19,7 +19,7 @@ import psutil
 from pydantic import BaseModel
 
 from pallas.console.cli.ai_install import AI_REPO_GIT_URL, default_ai_clone_target, forbid_ai_clone
-from pallas.console.cli.ai_ops import resolve_ai_repo_root
+from pallas.console.cli.ai_ops import managed_ai_root, resolve_ai_repo_root, supports_managed_bootstrap_config
 from pallas.console.cli.ai_supervisor import is_managed_ai_root, resolve_configured_ai_endpoint
 from pallas.console.webui.media_readiness import MediaReadinessCheck, check, installation_prerequisites, redis_snapshot
 
@@ -53,6 +53,7 @@ class InstallPreflight:
     disk_volumes: list[DiskVolume] = field(default_factory=list)
     manifest_version: str | None = None
     target_version: str | None = None
+    manifest_digest: str | None = None
 
     @property
     def blockers(self) -> list[str]:
@@ -503,7 +504,7 @@ def platform_check(*, required: bool = True) -> MediaReadinessCheck:
 
 
 def install_preflight(
-    *, action: str, use_gpu: bool, no_start: bool, prepare_capabilities: list[str]
+    *, action: str, use_gpu: bool, no_start: bool, prepare_capabilities: list[str], prepare_media_token: bool = False
 ) -> InstallPreflight:
     root = resolve_ai_repo_root()
     target = root or default_ai_clone_target()
@@ -521,6 +522,8 @@ def install_preflight(
     managed = is_managed_ai_root(root)
     invalid_owner = action == "update" and not managed or root is None and target.exists()
     if action == "bootstrap" and root is None:
+        invalid_owner = True
+    if prepare_media_token and (target.resolve() != managed_ai_root().resolve() or (root is not None and not managed)):
         invalid_owner = True
     checks.append(
         check(
@@ -546,6 +549,18 @@ def install_preflight(
             "configure_permissions",
         )
     )
+    if prepare_media_token and root is not None and not supports_managed_bootstrap_config(root):
+        checks.append(
+            check(
+                "managed_config",
+                "受控启动配置",
+                "failed",
+                "当前 AI 版本不支持安全配置事务；请先更新源码或手工配置",
+                "configure_source",
+                reason_code="managed_config_unsupported",
+                capabilities=caps,
+            )
+        )
     if action != "clone":
         needs_ffmpeg = bool({"sing", "tts"} & set(caps))
         present = shutil.which("ffmpeg") is not None
@@ -575,16 +590,21 @@ def install_preflight(
     if redis_configured:
         redis_row = redis_snapshot(root)
         checks.append(
-            redis_row.model_copy(update={"required": action != "clone" and not no_start, "capabilities": caps})
+            redis_row.model_copy(
+                update={"required": prepare_media_token or (action != "clone" and not no_start), "capabilities": caps}
+            )
         )
     else:
         checks.append(
             check(
                 "redis",
                 "队列来源",
-                "unknown",
-                "尚未确认 Redis 来源；当前不托管实例",
+                "missing" if prepare_media_token else "unknown",
+                "缺少显式 AI Redis 配置；请先克隆源码并配置外部 Redis，当前不自动接管或安装"
+                if prepare_media_token
+                else "尚未确认 Redis 来源；当前不托管实例",
                 "configure_runtime",
+                reason_code="redis_explicit_required" if prepare_media_token else "redis_unknown",
                 capabilities=caps,
             )
         )
@@ -625,5 +645,5 @@ def install_preflight(
         tuple((v.id, v.required_bytes, v.status) for v in budget.volumes),
     )
     return InstallPreflight(
-        checks, revision, budget.download_bytes, budget.disk_bytes, budget.volumes, manifest_version, version
+        checks, revision, budget.download_bytes, budget.disk_bytes, budget.volumes, manifest_version, version, digest
     )

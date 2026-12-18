@@ -28,6 +28,7 @@ def managed(monkeypatch, tmp_path):
     export = tmp_path / "config" / "export.toml"
     ext.parent.mkdir()
     export.parent.mkdir()
+    monkeypatch.setattr(sync, "token_recovery_root", lambda: tmp_path / "private-recovery")
     monkeypatch.setattr(sync, "managed_ai_root", lambda: root)
     monkeypatch.setattr(sync, "resolve_ai_repo_root", lambda: root)
     monkeypatch.setattr(sync, "is_managed_ai_root", lambda path: path == root)
@@ -198,14 +199,21 @@ def test_opt_in_bootstrap_aligns_first_and_redacts_logs(managed, monkeypatch, pr
     )
     from pallas.core.platform.ai_callback import ai_bearer
 
-    async def prepare(job, chosen):
+    async def prepare(job, chosen, **_kwargs):
         assert job.result["runtime_verified"] is True
         assert chosen == prepare_capabilities
         job.result["capability_preparation"] = {"selected": chosen}
         job.push("running", "核对能力", step="capabilities")
 
     monkeypatch.setattr(media_capability_prepare, "prepare_media_capabilities", prepare)
+    from pallas.product.llm import media_assets
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr(media_capability_prepare, "managed_endpoint_verified", lambda *_: True)
+    monkeypatch.setattr(media_assets, "fetch_media_assets_status", AsyncMock(return_value={"ok": True}))
     root, _extension, _webui, _export = managed
+    (root / "scripts").mkdir(exist_ok=True)
+    (root / "scripts" / "ai_bootstrap.sh").write_text("PALLAS_MANAGED_CONFIG_PREPARED_PROTOCOL=1\n")
     monkeypatch.setattr(ai_extension_api, "check_pallas_write_token", lambda *_a, **_kw: None)
     monkeypatch.setattr(ai_install, "forbid_ai_clone", lambda: False)
     monkeypatch.setattr(ai_ops, "resolve_ai_repo_root", lambda: root)
@@ -316,3 +324,123 @@ def test_running_service_must_prove_bearer_before_existing_token_alignment(manag
     assert not result.generated
     assert calls == [None, None, "Bearer existing-fixture"]
     assert_three_stores(managed, "existing-fixture")
+
+
+@pytest.mark.skipif(os.name != "posix", reason="fork-based crash test")
+@pytest.mark.parametrize("store", ["sidecar", "webui", "extension"])
+def test_token_transaction_survives_process_exit_without_regeneration(managed, monkeypatch, store, tmp_path):
+    import multiprocessing
+
+    root, ext, webui, export = managed
+    targets = {"sidecar": root / ".env", "webui": webui, "extension": ext}
+    counter = tmp_path / "generations"
+
+    def generate(_size):
+        with counter.open("a") as file:
+            file.write("once\n")
+        return "generated-fixture"
+
+    monkeypatch.setattr(sync.secrets, "token_urlsafe", generate)
+    original = sync.private_replace
+
+    def abrupt(path, content, mode=0o600):
+        original(path, content, mode)
+        if path == targets[store]:
+            os._exit(73)
+
+    def child():
+        sync.private_replace = abrupt
+        sync.align_managed_media_token()
+
+    process = multiprocessing.get_context("fork").Process(target=child)
+    process.start()
+    process.join(15)
+    assert process.exitcode == 73
+    journal = sync.token_recovery_path(ext)
+    assert journal.is_file()
+    assert stat.S_IMODE(journal.stat().st_mode) == 0o600
+    result = sync.align_managed_media_token()
+    assert result.changed
+    assert_three_stores(managed, "generated-fixture")
+    assert counter.read_text() == "once\n"
+    assert not journal.exists()
+    assert export.exists()
+
+
+def test_deferred_install_token_rollback_refuses_manual_change(managed):
+    root, ext, webui, export = managed
+    original = '{"env":{"OTHER":"original"}}\n'
+    webui.write_text(original)
+    sync.align_managed_media_token(recovery_id="fixture-job")
+    journal = sync.token_recovery_path(ext)
+    assert journal.exists()
+    original_written = webui.read_bytes()
+    webui.write_text('{"env":{"OTHER":"manual"}}\n')
+    with pytest.raises(sync.MediaTokenSyncError) as failure:
+        sync.recover_media_token_sync(recovery_id="fixture-job")
+    assert "generated-fixture" not in str(failure.value)
+    assert webui.read_text() == '{"env":{"OTHER":"manual"}}\n'
+    assert (root / ".env").exists()
+    webui.write_bytes(original_written)
+    sync.recover_media_token_sync(recovery_id="fixture-job")
+    assert webui.read_text() == original
+    assert not (root / ".env").exists()
+    assert not ext.exists() and not export.exists() and not journal.exists()
+    assert os.environ["TTS_API_TOKEN"] == ""
+
+
+def test_deferred_install_token_finish_removes_private_recovery_data(managed):
+    _root, ext, *_ = managed
+    sync.align_managed_media_token(recovery_id="fixture-job")
+    assert sync.token_recovery_path(ext).exists()
+    sync.finish_media_token_sync(recovery_id="fixture-job")
+    assert not sync.token_recovery_path(ext).exists()
+    assert_three_stores(managed, "generated-fixture")
+
+
+def test_token_recovery_journal_unwritable_blocks_all_target_writes(managed, monkeypatch):
+    root, extension, webui, export = managed
+    original = sync.private_replace
+
+    def no_journal(path, content, mode=0o600):
+        if path == sync.token_recovery_path(extension):
+            raise OSError("unwritable private material")
+        original(path, content, mode)
+
+    monkeypatch.setattr(sync, "private_replace", no_journal)
+    with pytest.raises(sync.MediaTokenSyncError):
+        sync.align_managed_media_token()
+    assert not any(path.exists() for path in (root / ".env", extension, webui, export))
+    assert os.environ["TTS_API_TOKEN"] == ""
+
+
+def test_deferred_rollback_refuses_changed_process_and_wrong_owner(managed, monkeypatch):
+    root, extension, webui, _ = managed
+    sync.align_managed_media_token(recovery_id="fixture-job")
+    data = webui.read_bytes()
+    with pytest.raises(sync.MediaTokenSyncError):
+        sync.recover_media_token_sync(recovery_id="other-job")
+    monkeypatch.setattr(sync, "service_running", lambda *_args: True)
+    with pytest.raises(sync.MediaTokenSyncError):
+        sync.recover_media_token_sync(recovery_id="fixture-job")
+    assert webui.read_bytes() == data
+    assert (root / ".env").exists() and sync.token_recovery_path(extension).exists()
+
+
+def test_prepared_bootstrap_config_journal_and_old_ai_guard(managed, monkeypatch):
+    root, extension, *_ = managed
+    script = root / "scripts" / "ai_bootstrap.sh"
+    script.parent.mkdir()
+    script.write_text("# old bootstrap\n")
+    with pytest.raises(sync.MediaTokenSyncError):
+        sync.align_managed_media_token(recovery_id="fixture", prepare_bootstrap_config=True)
+    assert not (root / ".env").exists() and not sync.token_recovery_path(extension).exists()
+    script.write_text("PALLAS_MANAGED_CONFIG_PREPARED_PROTOCOL=1\n")
+    monkeypatch.setattr(sync, "default_bot_callback_port", lambda: 8765)
+    sync.align_managed_media_token(recovery_id="fixture", prepare_bootstrap_config=True)
+    content = (root / ".env").read_text()
+    assert "CALLBACK_PORT=8765" in content
+    assert "CALLBACK_HOST=127.0.0.1" in content
+    assert "CELERY_TASK_PACKAGES=all" in content
+    sync.recover_media_token_sync(recovery_id="fixture")
+    assert not (root / ".env").exists()

@@ -15,6 +15,7 @@ from pallas.core.platform.ai_callback.boundary_guard import install_ai_boundary_
 from pallas.core.platform.ai_callback.internal_auth import (
     INTERNAL_TOKEN_HEADER,
 )
+from pallas.core.platform.ai_callback.media_probe import consume_media_probe
 from pallas.core.platform.ai_callback.media_reconcile import reconcile_media_tasks_periodically
 from pallas.core.platform.ai_callback.media_task_ledger import record_media_task_progress
 from pallas.core.platform.ai_callback.runner import run_ai_callback, validate_callback_payload
@@ -104,6 +105,13 @@ def register_ai_callback_http() -> None:
             failure_class=body.failure_class,
         )
         return {"message": "ok" if recorded else "ignored"}
+
+    @app.post("/pallas/api/internal/media-probe/{probe_id}")
+    async def media_probe_route(probe_id: str, authorization: str | None = Header(default=None)):
+        _require_ai_bearer(authorization)
+        if not consume_media_probe(probe_id):
+            raise HTTPException(status_code=404, detail="probe_not_found")
+        return {"ok": True, "probe_id": probe_id}
 
     @app.post("/callback/{task_id}")
     async def ai_callback_route(
