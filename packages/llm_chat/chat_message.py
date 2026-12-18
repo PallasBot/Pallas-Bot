@@ -26,7 +26,7 @@ from pallas.product.llm.assembler import (
     ToolPromptContext,
     assemble_tool_bundle,
 )
-from pallas.product.llm.assembler.context import ChatContextBundle, assemble_direct_chat_context
+from pallas.product.llm.assembler.context import ChatContextBundle, assemble_direct_chat_context, starts_new_group_topic
 from pallas.product.llm.assembler.prompt_overrides import load_prompt_overrides
 from pallas.product.llm.behavior import (
     build_behavior_hint_text,
@@ -1051,6 +1051,7 @@ async def prepare_and_submit_llm_chat_turn(
 
         gate_result = evaluate_llm_reply_gate_result(
             plain or msg,
+            confirmed_followup=speak_trigger == "followup",
             cfg=llm_cfg,
             persona=persona_for_gate,
             bot_id=int(bot.self_id),
@@ -1453,6 +1454,19 @@ async def prepare_and_submit_llm_chat_turn(
             score=int(necessity.score),
             factors=necessity_factors,
         )
+        fresh_topic = (
+            group_id is not None
+            and not replied_message_id
+            and not getattr(source, "reply", None)
+            and speak_trigger not in {"followup", "vision"}
+            and not required_tool_intent
+            and pending_before_turn is None
+            and starts_new_group_topic(focus_text, recent_turns)
+        )
+        if fresh_topic:
+            reply_candidates = [item for item in reply_candidates if item.message_id == message_id]
+            recent_turns = []
+            recent_plain = []
         direct_ctx = ConversationContext.for_direct_chat(
             plain_text=focus_text,
             group_id=group_id,
@@ -1566,9 +1580,13 @@ async def prepare_and_submit_llm_chat_turn(
         group_timeline_images: list[dict[str, str]] = []
         timeline_context: GroupTimelineContext | None = None
         source_event_time = getattr(source, "time", None) if source is not None else None
-        if group_id is not None and should_include_group_timeline(
-            is_to_me=is_to_me,
-            speak_trigger=speak_trigger,
+        if (
+            group_id is not None
+            and not fresh_topic
+            and should_include_group_timeline(
+                is_to_me=is_to_me,
+                speak_trigger=speak_trigger,
+            )
         ):
             try:
                 ambient = speak_trigger == "ambient"
@@ -1576,6 +1594,7 @@ async def prepare_and_submit_llm_chat_turn(
                     int(group_id),
                     current_message_id=message_id or None,
                     current_message_time=source_event_time,
+                    current_user_id=user_id,
                     self_bot_id=int(bot.self_id),
                     limit=4 if ambient else 8,
                 )
@@ -1832,14 +1851,15 @@ async def prepare_and_submit_llm_chat_turn(
             style_user_hints.append(scene_tone_hint)
         ambient_turns: list[dict[str, object]] = []
         ambient_message_tokens: list[str] = []
-        include_group_ambient = not include_recent_pair and not timeline_snapshot
+        include_history = not fresh_topic and (include_persistent_history or include_recent_pair)
+        include_group_ambient = include_history and not include_recent_pair and not timeline_snapshot
         prepared_messages = await build_llm_chat_messages(
             int(bot.self_id),
             group_id,
             user_id,
             llm_user_text,
             cfg=llm_cfg,
-            include_history=include_persistent_history or include_recent_pair,
+            include_history=include_history,
             history_limit=None,
             include_group_ambient=include_group_ambient,
             ambient_turns_out=ambient_turns,
@@ -1950,7 +1970,7 @@ async def prepare_and_submit_llm_chat_turn(
                 temperature=temperature,
                 knowledge_retrieval_trace=knowledge_retrieval_trace,
                 hybrid_retrieval_trace=hybrid_retrieval_trace,
-                include_session_history=include_persistent_history or include_recent_pair,
+                include_session_history=include_history,
                 session_history_limit=None,
                 include_group_ambient_history=include_group_ambient,
                 prepared_messages=prepared_messages,

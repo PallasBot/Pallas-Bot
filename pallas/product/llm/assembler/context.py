@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -40,6 +41,25 @@ _JOKE_CUES = ("梗", "玩笑", "开玩笑")
 def _is_explicit_memory_recall(query_text: str) -> bool:
     text = str(query_text or "").casefold()
     return any(cue in text for cue in _EXPLICIT_RECALL_CUES)
+
+
+def starts_new_group_topic(text: str, recent_turns: Sequence[LlmChatTurn]) -> bool:
+    """独立报进展时，只沿用能从本人发言确认的话题。"""
+    from pallas.product.llm.memory.retrieve import tokenize_for_memory
+    from pallas.product.llm.reply_necessity import looks_like_shared_achievement
+
+    plain = text.strip().rstrip("。！!~～")
+    if _is_explicit_memory_recall(plain) or plain.endswith(("?", "？")):
+        return False
+    if not (looks_like_shared_achievement(plain) or re.search(r"(?:考完|拿到|做完|写完|完成).{2,}$", plain)):
+        return False
+    subject = re.sub(
+        r"我[的们]?|刚刚?|今天|终于|已经|第一次|成功|考完|拿到|做完|写完|完成|通过|上线|出窑|了", " ", plain
+    )
+    topics = tokenize_for_memory(subject)
+    return bool(topics) and not any(
+        turn.role == "user" and topics.intersection(tokenize_for_memory(turn.content)) for turn in recent_turns
+    )
 
 
 def _allow_shared_experiences(query_text: str, group_timeline: str) -> bool:

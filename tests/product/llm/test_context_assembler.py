@@ -33,7 +33,9 @@ def test_timeline_keeps_latest_complete_messages_and_matching_sources():
         for i in range(1, 17)
     ]
     messages[0].raw_message = f"[CQ:image,file=a.jpg,url=https://example.com/old.jpg]{messages[0].plain_text}"
-    context = format_group_timeline_context(messages)
+    context = format_group_timeline_context(messages, current_user_id=16)
+    assert "当前发言人" in context.text
+    assert "其他群友" in context.text
     assert len(context.text) <= 2400
     assert not context.images
     assert context.text.endswith(messages[-1].plain_text)
@@ -43,13 +45,20 @@ def test_timeline_keeps_latest_complete_messages_and_matching_sources():
 
 
 def test_quote_distinguishes_own_message_from_another_speaker():
+    from pallas.product.llm.assembler.context import starts_new_group_topic
     from pallas.product.llm.group_timeline import build_current_reply_context
+    from pallas.product.llm.session_models import LlmChatTurn
 
     candidate = SimpleNamespace(message_id=1, sender_id=22, text="周五再交稿")
     args = {"target": candidate, "self_bot_id": 99, "explicitly_addressed": True}
     own = build_current_reply_context(**args, current_user_id=22)
     other = build_current_reply_context(**args, current_user_id=33)
     assert own != other and candidate.text in own and candidate.text in other
+    old = [LlmChatTurn(role="user", content="我在准备面试", user_id=7, created_at=100)]
+    assert starts_new_group_topic("服务器上线了", old)
+    assert starts_new_group_topic("我刚考完驾照", [])
+    assert not starts_new_group_topic("我面试通过了", old)
+    assert not starts_new_group_topic("通过了", old)
 
 
 def test_assembler_package_omits_retired_repeater_context() -> None:

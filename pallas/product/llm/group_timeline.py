@@ -69,12 +69,18 @@ def format_group_timeline_context(
     messages: list[Message],
     *,
     self_bot_id: int | None = None,
+    current_user_id: int | None = None,
 ) -> GroupTimelineContext:
     """将群消息压缩为文字时间线，并提取最近图片的结构化上下文。"""
     header = "【刚才的群聊】"
     remaining = 2400 - len(header)
     lines: list[str] = []
     speakers = [speaker_label(m.user_id, m.sender_name, self_bot_id=self_bot_id or 0) for m in messages]
+    if current_user_id:
+        for index, message in enumerate(messages):
+            if message.user_id != self_bot_id:
+                role = "当前发言人" if message.user_id == current_user_id else "其他群友"
+                speakers[index] = f"{role}（{speakers[index]}）"
     speaker_by_id = {m.message_id: name for m, name in zip(messages, speakers, strict=True) if m.message_id}
     snapshot_sources: list[tuple[int, int, str]] = []
     image_items: list[GroupTimelineImage] = []
@@ -173,6 +179,7 @@ async def build_recent_group_timeline_context(
     group_id: int,
     *,
     current_message_id: int | None,
+    current_user_id: int | None = None,
     current_message_time: int | None = None,
     limit: int = 8,
     self_bot_id: int | None = None,
@@ -218,7 +225,7 @@ async def build_recent_group_timeline_context(
             seen_message_ids.add(message_id)
         visible.append(message)
     visible.reverse()
-    return format_group_timeline_context(visible[-cap:], self_bot_id=self_bot_id)
+    return format_group_timeline_context(visible[-cap:], self_bot_id=self_bot_id, current_user_id=current_user_id)
 
 
 async def build_recent_group_timeline(

@@ -44,9 +44,9 @@ _SHORT_ANSWER_WORDS = frozenset({
     "都行",
 })
 _TIME_ANSWER_RE = re.compile(
-    r"^(?:(?:今天|明天|后天|大后天|今晚|明晚|上午|下午|晚上|中午|早上|凌晨|周末|马上|等会|待会|一会儿|晚点|"
+    r"^(?:(?:今天|明天|后天|大后天|今早|明早|今晚|明晚|上午|下午|晚上|中午|早上|凌晨|周末|马上|等会|待会|一会儿|晚点|"
     r"[一二三四五六七八九十两\d]{1,2}[点号](?:半|[一二三四五六七八九十两\d]{1,2}分?)?|"
-    r"\d+分钟?|\d+天|几天){1,2})(?:吧|啊|呀|的|见|去|行|好)?$"
+    r"\d+分钟?|\d+天|几天){1,3})(?:吧|啊|呀|的|见|去|行|好)?$"
 )
 _QUESTION_CUES = (
     "?",
@@ -361,8 +361,8 @@ def _continues_previous_reply(previous_reply: str, current_text: str) -> bool:
     asked = _looks_like_question(previous)
     if asked and compact in _SHORT_ANSWER_WORDS:
         return True
-    if asked and len(compact) <= 12 and _TIME_ANSWER_RE.fullmatch(compact):
-        return True
+    if len(compact) <= 12 and _TIME_ANSWER_RE.fullmatch(compact):
+        return bool(re.search(r"几点|什么时候|何时|哪天|几号|多久|多长时间|什么时间|哪一天|哪一刻|几时", previous))
     if _meaningful_tokens(compact) & _meaningful_tokens(previous):
         return True
     return asked and len(compact) <= 24 and any(compact.startswith(cue) for cue in _CONTINUATION_CUES)

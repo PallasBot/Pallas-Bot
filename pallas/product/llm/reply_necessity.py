@@ -132,12 +132,14 @@ def looks_like_spam_or_promo(text: str) -> bool:
     return any(term in plain for term in _SPAM_PROMO_TERMS)
 
 
-def is_incomplete_utterance(text: str) -> bool:
+def is_incomplete_utterance(text: str, *, confirmed_followup: bool = False) -> bool:
     plain = str(text or "").strip()
     if not plain:
         return False
     if plain in _INCOMPLETE_UTTERANCES:
         return True
+    if confirmed_followup and plain.endswith("的") and len(plain) >= 2:
+        return False
     if len(plain) <= 3 and plain.endswith(("是", "的", "了")) and "?" not in plain and "？" not in plain:
         return True
     return False
@@ -193,7 +195,7 @@ def score_reply_necessity(
     if looks_like_spam_or_promo(plain):
         score -= 50
         parts.append("spam-50")
-    if is_incomplete_utterance(plain) and not is_to_me:
+    if is_incomplete_utterance(plain, confirmed_followup=is_followup) and not is_to_me:
         score -= 20
         parts.append("incomplete-20")
     if plain in _SHORT_REACTIONS:

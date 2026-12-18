@@ -69,6 +69,7 @@ def persona_adjusted_min_chars(base_min: int, persona: ResolvedPersona | None) -
 def evaluate_llm_reply_gate_result(
     user_text: str,
     *,
+    confirmed_followup: bool = False,
     cfg: LlmConfig | None = None,
     persona: ResolvedPersona | None = None,
     bot_id: int | None = None,
@@ -100,7 +101,7 @@ def evaluate_llm_reply_gate_result(
         return ReplyGateResult("skip", "face")
     if is_noise_fragment(plain):
         return ReplyGateResult("skip", "noise")
-    if is_incomplete_utterance(plain):
+    if is_incomplete_utterance(plain, confirmed_followup=confirmed_followup):
         return ReplyGateResult("skip", "incomplete")
     if is_bystander_plain_text(user_text, bot_id=bot_id):
         return ReplyGateResult("skip", "bystander")

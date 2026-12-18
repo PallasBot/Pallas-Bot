@@ -48,6 +48,7 @@ def test_followup_window_requires_matching_delivery_and_relevant_text() -> None:
     assert is_followup_continuation(1, 2, 3, "然后呢", window_seconds=45, max_total_seconds=180, now=102)
     assert not is_followup_continuation(1, 2, 3, "小林你到哪了？", window_seconds=45, max_total_seconds=180, now=102)
     assert not is_followup_continuation(1, 2, 3, "今晚有人打游戏吗", window_seconds=45, max_total_seconds=180, now=102)
+    assert not is_followup_continuation(1, 2, 3, "明天", window_seconds=45, max_total_seconds=180, now=102)
     assert not in_followup_window(1, 2, 4, window_seconds=45, max_total_seconds=180, now=102)
     assert not in_followup_window(1, 3, 3, window_seconds=45, max_total_seconds=180, now=102)
     assert not in_followup_window(1, 2, 3, window_seconds=45, max_total_seconds=180, now=150)
@@ -65,6 +66,20 @@ def test_followup_window_requires_matching_delivery_and_relevant_text() -> None:
 
     gate = evaluate_reply_necessity_gate(text="番茄锅", is_followup=True)
     assert gate.decision == "proceed"
+    from pallas.product.llm.reply_gate import evaluate_llm_reply_gate_result
+
+    window = {"window_seconds": 45, "max_total_seconds": 180}
+    for question, answer in [
+        ("有线还是蓝牙？", "蓝牙的"),
+        ("你几点走？", "明早八点"),
+        ("什么时候见？", "明天下午三点半"),
+    ]:
+        token = note_hard_speak_trigger(1, 2, 3, **window)
+        assert confirm_hard_speak_delivery(1, 2, 3, token, reply_text=question, **window)
+        assert is_followup_continuation(1, 2, 3, answer, **window)
+        assert evaluate_llm_reply_gate_result(answer, confirmed_followup=True).decision == "proceed"
+    assert evaluate_llm_reply_gate_result("蓝牙的").reason == "incomplete"
+    assert evaluate_llm_reply_gate_result("然后", confirmed_followup=True).decision == "skip"
 
 
 def test_reply_to_other_and_stop_request_override_followup_and_ambient() -> None:

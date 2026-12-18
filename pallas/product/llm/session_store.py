@@ -350,7 +350,7 @@ def format_group_ambient_block_with_snapshot(
     scope = normalize_group_scope(group_id)
     for turn in turns:
         raw = str(turn.content or "").strip()
-        label = "帕拉斯" if turn.role == "assistant" else "群友"
+        label = "帕拉斯" if turn.role == "assistant" else "其他群友"
         line = sanitize_prompt_literal(f"{label}：{raw}", max_len=512)
         if not line:
             continue
@@ -407,11 +407,7 @@ async def build_llm_chat_messages(
         and c.llm_session_group_ambient_enabled
     ):
         ambient = await list_group_ambient_messages(bot_id, group_id, cfg=c)
-        excluded = [turn for turn in ambient if turn.user_id == int(user_id)]
         ambient = [turn for turn in ambient if turn.user_id != int(user_id)]
-        if len(ambient) < 2 and excluded:
-            # 单人连续对话会把窗口挤成全自己的行，剔除后回退补最近一对，避免零上下文
-            ambient = excluded[-2:] + ambient
         try:
             from pallas.product.llm.injection_feedback import filter_ambient_turns
 
