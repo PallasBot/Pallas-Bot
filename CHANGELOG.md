@@ -62,6 +62,8 @@
 
 ### Fixed
 
+- 官方 Docker 镜像补齐 PostgreSQL 16 备份和恢复工具、社区插件安装所用的 Git，以及 Bot 侧可选功能所用的 FFmpeg。
+
 - 官方 Docker 镜像预装 Chromium、系统依赖和中文字体，「牛牛帮助」可直接生成 HTML 帮助图。
 
 - 停止托管媒体服务时，正确识别由 `uv run` 启动的 API 和 Worker，避免误判为未知进程而拒绝停机。
