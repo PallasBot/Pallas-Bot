@@ -27,13 +27,17 @@ def managed(tmp_path):
 
 
 @pytest.mark.skipif(not runtime.native_supported() or not shutil.which("uv"), reason="requires Linux and uv")
-@pytest.mark.parametrize("role", ["api", "media"])
-def test_uv_launcher_only_allowed_for_registered_service(managed, role):
-    from pallas.console.cli import media_redis_supervisor as supervisor
-
+def test_uv_launcher_only_allowed_for_registered_service(managed):
     (managed / "logs").mkdir()
     (managed / "app").mkdir()
     (managed / "app/__init__.py").touch()
+    for role in ("api", "media"):
+        check_uv_launcher(managed, role)
+
+
+def check_uv_launcher(managed, role):
+    from pallas.console.cli import media_redis_supervisor as supervisor
+
     script = managed / ("app/run_api_with_pid.py" if role == "api" else "celery")
     script.write_text(
         "#!/usr/bin/env python3\n"
