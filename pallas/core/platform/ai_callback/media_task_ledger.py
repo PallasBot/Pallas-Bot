@@ -1012,6 +1012,26 @@ def _read_normalized(now: float) -> list[dict[str, Any]]:
         return retained
 
 
+def latest_media_failures(*, now: float | None = None) -> dict[str, str]:
+    """Return only identifiers for the newest observed failure per capability."""
+    result: dict[str, tuple[float, str]] = {}
+    for record in _read_normalized(time.time() if now is None else now):
+        capability = str(record.get("capability") or "")
+        if capability not in {"sing", "tts", "request", "play"} or record.get("state") not in {
+            "failed",
+            "timeout",
+            "interrupted",
+        }:
+            continue
+        task_id = str(record.get("request_id") or "")
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", task_id):
+            continue
+        current = float(record.get("finished_at") or record.get("updated_at") or record["submitted_at"])
+        if capability not in result or (current, task_id) > result[capability]:
+            result[capability] = (current, task_id)
+    return {key: value[1] for key, value in result.items()}
+
+
 def list_media_tasks(
     *,
     bot_id: int | None = None,

@@ -53,6 +53,17 @@ def resolve_ai_repo_root() -> Path | None:
     return None
 
 
+def supports_managed_bootstrap_config(ai_root: Path) -> bool:
+    """Versioned local source contract: bootstrap will not rewrite its .env."""
+    try:
+        script = ai_root / _AI_BOOTSTRAP
+        if script.is_symlink() or script.stat().st_size > 1024 * 1024:
+            return False
+        return "PALLAS_MANAGED_CONFIG_PREPARED_PROTOCOL=1" in script.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeError):
+        return False
+
+
 def default_bot_callback_host() -> str:
     return "127.0.0.1"
 

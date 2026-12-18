@@ -17,6 +17,7 @@ from pallas.console.cli.ai_ops import (
     managed_ai_root,
     resolve_ai_repo_root,
     sibling_ai_root,
+    supports_managed_bootstrap_config,
 )
 
 if TYPE_CHECKING:
@@ -444,6 +445,8 @@ def run_ai_bootstrap_captured(
     bot_host: str | None = None,
     bot_port: int | None = None,
     on_output_line: Callable[[str], None] | None = None,
+    on_process_started: Callable[[int], None] | None = None,
+    managed_config_prepared: bool = False,
 ) -> tuple[int, str]:
     """运行 bootstrap，返回 (exit_code, combined_output)。默认媒体栈。
 
@@ -461,6 +464,10 @@ def run_ai_bootstrap_captured(
     if cmd is None:
         return 1, bash_missing_message(purpose="AI Runtime bootstrap")
 
+    if managed_config_prepared:
+        if not supports_managed_bootstrap_config(ai_root):
+            return 1, "当前媒体源码不支持受控配置安装"
+        cmd.append("--managed-config-prepared")
     if check_only:
         cmd.append("--check-only")
     if no_start:
@@ -494,6 +501,8 @@ def run_ai_bootstrap_captured(
 
     chunks: list[str] = []
     try:
+        if on_process_started is not None:
+            on_process_started(proc.pid)
         assert proc.stdout is not None
         for raw in proc.stdout:
             chunks.append(raw)

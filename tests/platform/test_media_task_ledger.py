@@ -883,6 +883,50 @@ def test_near_deadline_gets_one_priority_slot_and_attempt_is_snapshot_guarded(mo
     assert ledger.reconciliation_candidates()[0]["request_id"] == "old-lively"
 
 
+def test_media_probe_nonce_expires_and_consumes_without_media_task(monkeypatch):
+    from pallas.core.platform.ai_callback import media_probe, boundary_guard
+
+    now = [100.0]
+    monkeypatch.setattr(media_probe.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(media_probe, "_pending", {})
+    nonce = media_probe.issue_media_probe()
+    assert not media_probe.consume_media_probe("fake")
+    assert media_probe.consume_media_probe(nonce)
+    assert not media_probe.consume_media_probe(nonce)
+    expired = media_probe.issue_media_probe()
+    now[0] += 61
+    assert not media_probe.consume_media_probe(expired)
+    rule = boundary_guard.match_rule(f"/pallas/api/internal/media-probe/{nonce}")
+    assert rule is not None
+    assert not ledger.list_media_tasks()["items"]
+
+
+def test_media_probe_http_auth_and_one_time_nonce(monkeypatch):
+    from types import SimpleNamespace
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from pallas.core.platform.ai_callback import http as callback_http, media_probe
+
+    app = FastAPI()
+    monkeypatch.setattr(callback_http, "_http_registered", False)
+    monkeypatch.setattr(callback_http, "get_app", lambda: app)
+    monkeypatch.setattr(
+        callback_http, "get_driver", lambda: SimpleNamespace(on_startup=lambda f: f, on_shutdown=lambda f: f)
+    )
+    monkeypatch.setattr(callback_http.ai_bearer, "resolve_ai_bearer_token", lambda: "fixture")
+    monkeypatch.setattr(callback_http.ai_bearer, "verify_ai_bearer", lambda value: value == "Bearer fixture")
+    callback_http.register_ai_callback_http()
+    nonce = media_probe.issue_media_probe()
+    with TestClient(app) as client:
+        url = f"/pallas/api/internal/media-probe/{nonce}"
+        assert client.post(url).status_code == 401
+        response = client.post(url, headers={"Authorization": "Bearer fixture"})
+        assert response.json() == {"ok": True, "probe_id": nonce}
+        assert client.post(url, headers={"Authorization": "Bearer fixture"}).status_code == 404
+    assert media_probe.revoke_media_probe(nonce)
+    assert not ledger.list_media_tasks()["items"]
+
+
 def test_song_metadata_list_detail_search_and_callback_whitelist():
     app = FastAPI()
     router = APIRouter()
