@@ -8,7 +8,9 @@ import shutil
 from typing import TYPE_CHECKING
 
 from nonebot import logger
+from packaging.version import InvalidVersion, Version
 
+from pallas.console.webui.plugin_update_snapshot import release_info
 from pallas.core.foundation.paths import PROJECT_ROOT
 from pallas.core.platform.bot_runtime.plugin_matrix import (
     EXTRA_PACKAGE_MODULES,
@@ -100,6 +102,36 @@ def tail_output(text: str, *, limit: int = 2000) -> str:
     return t[-limit:]
 
 
+async def checked_requirement(pkg: str) -> tuple[str, str]:
+    from pallas import __version__
+
+    info = await release_info(pkg)
+    if not info or not info.get("version"):
+        raise ExtensionInstallError(f"无法获取 {pkg} 的 PyPI 版本信息，请稍后重试", status_code=502)
+    keywords = info.get("keywords") or ""
+    if not isinstance(keywords, str):
+        raise ExtensionInstallError(f"{pkg} 的 PyPI 关键词格式无效")
+    minima = []
+    for keyword in keywords.split(","):
+        key, _, value = keyword.partition("=")
+        if key.strip() == "min_pallas_version":
+            minima.append(value.strip())
+    try:
+        version = Version(str(info["version"]))
+        current = Version(__version__)
+        minimum = max(map(Version, minima), default=None)
+    except InvalidVersion as exc:
+        raise ExtensionInstallError(f"{pkg} 或 Pallas-Bot 的版本声明无效：{exc}") from exc
+    requirement = f"{pkg}=={version}"
+    if minimum is None:
+        warning = "该版本未声明最低 Pallas-Bot 版本，兼容性未验证。"
+        logger.warning("安装前检查 [{}]：{}", requirement, warning)
+        return requirement, warning
+    if current < minimum:
+        raise ExtensionInstallError(f"{requirement} 需要 Pallas-Bot >= {minimum}，当前版本为 {current}")
+    return requirement, ""
+
+
 async def install_official_extension(
     package: str,
     *,
@@ -116,6 +148,7 @@ async def install_official_extension(
             "already_installed": True,
             "message": "扩展包已在当前环境中。",
         }
+    requirement, warning = await checked_requirement(pkg)
     logger.info("[WebUI] 安装官方插件，package [{}]", pkg)
     _report(on_progress, 20, "执行 uv pip install…")
     code, out, err = await run_uv_command(
@@ -124,7 +157,7 @@ async def install_official_extension(
         "install",
         "--upgrade-package",
         pkg,
-        pkg,
+        requirement,
     )
     if code != 0:
         detail = err or out or "(无输出)"
@@ -142,7 +175,7 @@ async def install_official_extension(
         "pip_installed": True,
         "needs_restart": True,
         "already_installed": False,
-        "message": "安装完成。",
+        "message": "安装完成。" + warning,
         "stdout_tail": tail_output(out),
     }
 
@@ -156,6 +189,7 @@ async def update_official_extension(
     _report(on_progress, 5, "准备更新…")
     if not pip_package_installed(pkg):
         raise ExtensionInstallError("扩展未安装，请先安装后再更新")
+    requirement, warning = await checked_requirement(pkg)
     logger.info("[WebUI] 更新官方插件，package [{}]", pkg)
     _report(on_progress, 20, "执行 uv pip install --upgrade…")
     code, out, err = await run_uv_command(
@@ -166,7 +200,7 @@ async def update_official_extension(
         pkg,
         "--reinstall-package",
         pkg,
-        pkg,
+        requirement,
     )
     if code != 0:
         detail = err or out or "(无输出)"
@@ -183,7 +217,7 @@ async def update_official_extension(
         "package": pkg,
         "pip_installed": True,
         "needs_restart": True,
-        "message": "更新完成。",
+        "message": "更新完成。" + warning,
         "stdout_tail": tail_output(out),
     }
 

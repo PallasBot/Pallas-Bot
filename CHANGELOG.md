@@ -4,6 +4,8 @@
 
 ### Added
 
+- 控制台和 CLI 安装、更新官方插件前检查最低 Pallas-Bot 版本，未声明时提示兼容性未验证。
+
 - 控制台上报 Docker 容器运行时、cgroup v2 资源指标与镜像版本；不连接宿主机 Docker。
 
 - 新增 Docker 快速开始脚本（Linux/macOS/WSL 与 Windows PowerShell），输入 QQ 号后自动生成配置与随机数据库密码、启动服务、等待健康检查并显示首次登录密钥。

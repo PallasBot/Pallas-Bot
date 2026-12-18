@@ -1,3 +1,9 @@
+import asyncio
+from unittest.mock import AsyncMock
+
+import pytest
+
+from pallas.console.webui import extension_install as ext
 from pallas.console.webui.plugin_registry import (
     build_official_extension_rows,
     official_extension_for_plugin,
@@ -5,8 +11,26 @@ from pallas.console.webui.plugin_registry import (
 from pallas.core.platform.bot_runtime.plugin_matrix import uv_extra_for_plugin
 
 
-def test_uv_extra_for_plugin_duel():
-    assert uv_extra_for_plugin("duel") == "plugins-duel"
+def test_official_plugin_compatibility(monkeypatch):
+    pkg = "pallas-plugin-duel"
+    info = {"version": "4.0.31", "keywords": "game,min_pallas_version=4.5.0"}
+    monkeypatch.setattr(ext, "release_info", AsyncMock(return_value=info))
+    uv = AsyncMock(return_value=(0, "", ""))
+    monkeypatch.setattr(ext, "run_uv_command", uv)
+    monkeypatch.setattr(ext, "pip_package_installed", lambda _: bool(uv.await_count))
+    monkeypatch.setattr("pallas.__version__", "4.4.9")
+    with pytest.raises(ext.ExtensionInstallError, match="4.5.0"):
+        asyncio.run(ext.install_official_extension(pkg))
+    uv.assert_not_awaited()
+    monkeypatch.setattr("pallas.__version__", "4.5.0")
+    asyncio.run(ext.install_official_extension(pkg))
+    assert uv.await_args.args[-1] == f"{pkg}==4.0.31"
+    info["keywords"] = "min_pallas_version=invalid"
+    with pytest.raises(ext.ExtensionInstallError, match="无效"):
+        asyncio.run(ext.update_official_extension(pkg))
+    uv.assert_awaited_once()
+    info["keywords"] = None
+    assert "未声明" in asyncio.run(ext.update_official_extension(pkg))["message"]
 
 
 def test_build_official_extension_rows_excludes_core_social_party():
@@ -40,6 +64,7 @@ def test_protocol_extension_is_hidden_from_public_rows_but_keeps_module_mapping(
 
 
 def test_build_official_extension_rows_marks_bundled_duel():
+    assert uv_extra_for_plugin("duel") == "plugins-duel"
     rows = build_official_extension_rows()
     duel = next(r for r in rows if r["package"] == "pallas-plugin-duel")
     assert isinstance(duel["bundled_plugin_ids"], list)

@@ -36,6 +36,8 @@
 
 `EXTRA_PLUGIN_PACKAGES` 是运行时模块到发行包的映射，不等同于公开分发目录；官方商店与安装白名单以 `OFFICIAL_EXTENSION_REPOS` 为准。`pallas-plugin-protocol` 仍保留运行时映射，以兼容已安装本地模块，但不再进入公开目录；保留映射不代表获得上游额外授权。
 
+官方插件在 `pyproject.toml` 的 `[project]` 中用 `keywords = ["min_pallas_version=4.5.0"]` 声明该发行版本支持的最低本体版本。WebUI 和 `pallas ext` 安装、更新前读取 PyPI `info.keywords`，按 PEP 440 比较版本，只安装已检查的 `包名==版本`。历史版本缺少声明时提示并继续；本体过旧、版本无效或无法获取元数据时停止。手动安装不经过此检查。
+
 ## Community 准入
 
 - 维护者不在主仓核心团队

@@ -202,7 +202,7 @@ def _version_is_newer(latest: str, installed: str) -> bool:
         return latest != installed
 
 
-async def _pypi_latest_version(package: str) -> str | None:
+async def release_info(package: str) -> dict[str, Any] | None:
     import httpx
 
     url = f"https://pypi.org/pypi/{package}/json"
@@ -213,8 +213,8 @@ async def _pypi_latest_version(package: str) -> str | None:
             data = resp.json()
     except Exception:  # noqa: BLE001 — 网络/解析失败统一降级
         return None
-    version = ((data.get("info") or {}).get("version")) if isinstance(data, dict) else None
-    return str(version).strip() if version else None
+    info = data.get("info") if isinstance(data, dict) else None
+    return info if isinstance(info, dict) else None
 
 
 async def _check_official(package: str) -> tuple[str, dict[str, Any]]:
@@ -225,7 +225,8 @@ async def _check_official(package: str) -> tuple[str, dict[str, Any]]:
         return package, result
     result["installed_ref"] = installed
 
-    latest = await _pypi_latest_version(package)
+    info = await release_info(package)
+    latest = str((info or {}).get("version") or "").strip()
     if not latest:
         result["error"] = "PyPI 版本获取失败"
         return package, result
