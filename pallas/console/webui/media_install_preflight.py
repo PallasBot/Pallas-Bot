@@ -336,8 +336,32 @@ def owned_service_process(root: Path, name: str, proc: psutil.Process) -> bool:
             return False
         if pidfile.stat().st_mtime + 1 < proc.create_time():
             return False
-        return Path(proc.cwd()).resolve() == root.resolve() and any(
-            Path(arg).name.split(".")[0] == expected for arg in proc.cmdline()
+        cwd = Path(proc.cwd()).resolve()
+        if cwd != root.resolve():
+            return False
+        args = proc.cmdline()
+        if name == "api":
+            # ctl.sh uses a Python launcher that writes the native PID on Windows
+            # and Linux, rather than the Git Bash wrapper's pseudo-PID.
+            for index, arg in enumerate(args[:-2]):
+                if arg == "-m" and args[index + 1] == "app.run_api_with_pid":
+                    return (cwd / args[index + 2]).resolve() == pidfile.resolve()
+            return any(Path(arg).name.split(".")[0] == expected for arg in args) and any(
+                arg.startswith("app.") for arg in args
+            )
+        # The official worker invocation supplies both the queue and native PID file.
+        expected_pid = any(
+            arg.startswith("--pidfile=") and (cwd / arg.split("=", 1)[1]).resolve() == pidfile.resolve() for arg in args
+        )
+        expected_queue = any(
+            arg == "-Q" and index + 1 < len(args) and args[index + 1] == name for index, arg in enumerate(args)
+        )
+        return (
+            any(Path(arg).name.split(".")[0] == expected for arg in args)
+            and "app.core.celery" in args
+            and "worker" in args
+            and expected_pid
+            and expected_queue
         )
     except (OSError, psutil.Error):
         return False

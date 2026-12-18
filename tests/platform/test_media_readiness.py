@@ -413,3 +413,25 @@ def test_preflight_unknown_manifest_and_unavailable_gpu(monkeypatch, tmp_path):
     monkeypatch.setitem(sys.modules, "pynvml", None)
     assert preflight.device_check(True, ["tts"]).status == "failed"
     assert preflight.device_check(False, ["tts"]).status == "ok"
+
+
+def test_preflight_recognizes_native_ai_ctl_process_identity(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from pallas.console.webui import media_install_preflight as preflight
+
+    monkeypatch.setattr(preflight, "is_managed_ai_root", lambda _: True)
+    (tmp_path / "logs").mkdir()
+    for service in ("api", "media", "fast"):
+        pidfile = tmp_path / "logs" / f"{service}.pid"
+        pidfile.write_text("123")
+        args = (
+            ["python", "-m", "app.run_api_with_pid", str(pidfile)]
+            if service == "api"
+            else ["celery", "-A", "app.core.celery", "worker", "-Q", service, f"--pidfile={pidfile}"]
+        )
+        proc = SimpleNamespace(
+            pid=123, cwd=lambda: str(tmp_path), create_time=lambda: pidfile.stat().st_mtime - 1, cmdline=lambda: args
+        )
+        assert preflight.owned_service_process(tmp_path, service, proc)
+        args[-1] = str(tmp_path / "foreign.pid")
+        assert not preflight.owned_service_process(tmp_path, service, proc)
