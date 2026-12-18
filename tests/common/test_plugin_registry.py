@@ -11,15 +11,74 @@ from pallas.console.webui.plugin_registry import (
 from pallas.core.platform.bot_runtime.plugin_matrix import uv_extra_for_plugin
 
 
-def test_official_plugin_compatibility(monkeypatch):
+def test_official_plugin_compatibility(monkeypatch, tmp_path):
     pkg = "pallas-plugin-duel"
+    from pallas.console.webui import community_plugin_install as cpi
+    from pallas.console.webui import plugin_version_backup as vb
+    from pallas.console.webui import plugin_version_control as vc
+
+    monkeypatch.setattr(vc, "preferences_path", lambda: tmp_path / "preferences.json")
+    vc.set_version_lock("official", pkg, "4.0.30")
+    assert vc.get_version_lock("official", pkg)["version"] == "4.0.30"
+    vc.set_version_lock("official", pkg, "", lock=False)
+    assert vc.get_version_lock("official", pkg) is None
+
+    async def fake_release_info(_package, version=None, **_kwargs):
+        if version in (None, "4.0.31"):
+            return {"version": "4.0.31", "keywords": "game,min_pallas_version=4.5.0"}
+        return {"version": "4.0.30", "keywords": "game,min_pallas_version=4.4.0"}
+
+    monkeypatch.setattr(
+        vc,
+        "fetch_official_releases_document",
+        AsyncMock(
+            return_value={
+                "releases": {
+                    "4.0.31": [{"upload_time_iso_8601": "2026-12-18T00:00:00Z"}],
+                    "4.0.30": [{"upload_time_iso_8601": "2026-12-16T00:00:00Z"}],
+                }
+            }
+        ),
+    )
+    monkeypatch.setattr(vc, "fetch_official_release_info", fake_release_info)
+    monkeypatch.setattr("pallas.__version__", "4.4.9")
+    vc.clear_version_caches()
+    payload = asyncio.run(vc.get_official_versions(pkg))
+    assert [item["version"] for item in payload["versions"]] == ["4.0.31", "4.0.30"]
+    assert payload["versions"][0]["compatibility"] == "incompatible"
+    assert payload["recommended_version"] == "4.0.30"
+    assert payload["versions"][1]["recommended"] is True
+    assert vc.compatibility_for_min("invalid") == "invalid"
+    assert vc.parse_min_pallas_version("min_pallas_version=4.5.0,other=x") == "4.5.0"
+    assert "修复" in vc.extract_version_section("## [4.1.19] - 2026-12-18\n- 修复\n## [4.1.18]\n- 旧", "4.1.19")
+
+    monkeypatch.setattr(vb, "backup_root", lambda: tmp_path / "backups")
+    plugin_root = tmp_path / "plugins"
+    plugin_dir = plugin_root / "draw"
+    plugin_dir.mkdir(parents=True)
+    (plugin_dir / "pyproject.toml").write_text('[project]\nversion = "4.1.19"\n', encoding="utf-8")
+    (plugin_dir / "code.py").write_text("new", encoding="utf-8")
+    monkeypatch.setattr(cpi, "plugin_install_path", lambda _pid: plugin_dir)
+    backup = vb.create_plugin_backup("draw", plugin_dir)
+    (plugin_dir / "code.py").write_text("broken", encoding="utf-8")
+    vb.restore_plugin_backup("draw", backup["backup_id"])
+    assert (plugin_dir / "code.py").read_text(encoding="utf-8") == "new"
+    assert vb.load_backups("draw")[0]["version"] == "4.1.19"
+
+    assert vc.is_patch_update("4.1.18", "4.1.19") is True
+    assert vc.is_patch_update("4.1.18", "4.2.0") is False
     info = {"version": "4.0.31", "keywords": "game,min_pallas_version=4.5.0"}
-    monkeypatch.setattr(ext, "release_info", AsyncMock(return_value=info))
+    monkeypatch.setattr(ext, "fetch_official_release_info", AsyncMock(return_value=info))
+    monkeypatch.setattr(ext, "get_official_versions", AsyncMock(return_value={"versions": []}))
+    monkeypatch.setattr(ext, "get_version_lock", lambda *_: None)
+    monkeypatch.setattr(ext, "set_version_lock", lambda *_, **__: None)
     uv = AsyncMock(return_value=(0, "", ""))
     monkeypatch.setattr(ext, "run_uv_command", uv)
     monkeypatch.setattr(ext, "pip_package_installed", lambda _: bool(uv.await_count))
     monkeypatch.setattr("pallas.__version__", "4.4.9")
     with pytest.raises(ext.ExtensionInstallError, match="4.5.0"):
+        asyncio.run(ext.install_official_extension(pkg, version="4.0.31"))
+    with pytest.raises(ext.ExtensionInstallError, match="兼容版本"):
         asyncio.run(ext.install_official_extension(pkg))
     uv.assert_not_awaited()
     monkeypatch.setattr("pallas.__version__", "4.5.0")

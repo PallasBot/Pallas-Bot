@@ -162,10 +162,37 @@ class Config(BaseModel):
         default=False,
         description=field_help(
             "是否自动更新已安装插件",
-            "对有新版本的官方插件与社区插件执行更新，完成后尝试安排重启",
+            "按插件更新策略检查已安装的官方插件与社区插件，完成后尝试安排重启",
             "推荐在「更新」页统一配置",
         ),
         json_schema_extra=_ui("自动更新", 14),
+    )
+    pallas_plugins_auto_update_policy: Literal["compatible", "patch", "notify"] = Field(
+        default="compatible",
+        description=field_help(
+            "插件自动更新策略",
+            "compatible=更新到最新兼容版本；patch=只更新同一主次版本的补丁版本；notify=只检查不更新",
+            "默认 compatible；高于当前本体的版本不会被自动选中",
+        ),
+        json_schema_extra=_ui("自动更新", 15),
+    )
+    pallas_plugins_auto_update_skip_locked: bool = Field(
+        default=True,
+        description=field_help(
+            "自动更新跳过已锁定版本的插件",
+            "开启后，已锁定版本的插件不参与自动更新与批量兼容更新",
+            "默认开启；手动选择版本仍可切换",
+        ),
+        json_schema_extra=_ui("自动更新", 16),
+    )
+    pallas_plugins_auto_update_backup: bool = Field(
+        default=True,
+        description=field_help(
+            "社区插件更新前自动备份",
+            "开启后切换或更新社区插件前备份插件目录，失败时自动恢复",
+            "默认开启；保留最近 5 份备份",
+        ),
+        json_schema_extra=_ui("自动更新", 17),
     )
     pallas_auto_update_notify_superusers: bool = Field(
         default=False,

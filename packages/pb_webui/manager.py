@@ -1136,6 +1136,75 @@ async def resolve_compatible_webui_release(
     raise WebuiReleaseCompatibilityError("没有找到与当前 Bot 兼容的 WebUI Release")
 
 
+async def list_webui_release_versions(
+    repo: str,
+    preferred_asset: str = DEFAULT_WEBUI_DIST_ZIP_ASSET,
+    *,
+    token: str = "",
+    limit: int = 20,
+) -> list[dict[str, Any]]:
+    repo_name = normalize_webui_dist_zip_repo(repo)
+    asset_name = (preferred_asset or "").strip() or DEFAULT_WEBUI_DIST_ZIP_ASSET
+    bot_commit = get_bot_current_commit().strip()
+    current_tag = str(get_installed_webui_version().get("tag") or "").strip()
+    releases = await _fetch_webui_release_list(repo_name, token=token)
+    candidates: list[tuple[tuple[int, int, int], dict[str, Any], str]] = []
+    for release in releases:
+        if not isinstance(release, dict):
+            continue
+        release_tag = str(release.get("tag") or release.get("tag_name") or "").strip()
+        if bool(release.get("prerelease")) or bool(release.get("draft")):
+            continue
+        version_key = _webui_release_version_key(release_tag)
+        if version_key is None or not is_bot_release_style_tag(release_tag):
+            continue
+        candidates.append((version_key, release, release_tag))
+    candidates.sort(key=itemgetter(0), reverse=True)
+    semaphore = asyncio.Semaphore(4)
+
+    async def inspect(item: tuple[tuple[int, int, int], dict[str, Any], str]) -> dict[str, Any] | None:
+        _version_key, release, release_tag = item
+        asset_url = _webui_release_asset_url(release, asset_name)
+        manifest_url = _webui_release_asset_url(release, "release-manifest.json")
+        entry = {
+            "tag": release_tag,
+            "version": release_tag.lstrip("vV"),
+            "published_at": str(release.get("published_at") or ""),
+            "html_url": str(release.get("html_url") or "").strip(),
+            "notes": str(release.get("body") or "").strip(),
+            "current": release_tags_equivalent(current_tag, release_tag),
+            "compatible": False,
+            "min_bot_commit": None,
+            "reason": None,
+        }
+        if not asset_url or not manifest_url:
+            entry["reason"] = "Release 缺少必需资产"
+            return entry
+        async with semaphore:
+            try:
+                manifest = parse_webui_release_manifest(await _fetch_webui_release_manifest(manifest_url, token=token))
+            except Exception as exc:  # noqa: BLE001
+                entry["reason"] = f"发布清单无效：{format_exception_for_log(exc)}"
+                return entry
+        minimum = str(manifest["min_bot_commit"])
+        entry["min_bot_commit"] = minimum
+        if re.fullmatch(r"[0-9a-f]{40}", bot_commit) is None:
+            entry["reason"] = "当前 Bot 缺少完整 commit，无法验证兼容性"
+            return entry
+        try:
+            compatible = await is_bot_commit_compatible(minimum, bot_commit, token=token)
+        except Exception as exc:  # noqa: BLE001
+            entry["reason"] = f"兼容性检查失败：{format_exception_for_log(exc)}"
+            return entry
+        entry["compatible"] = compatible
+        if not compatible:
+            entry["reason"] = "需要更新的 Bot 版本"
+        return entry
+
+    results = await asyncio.gather(*(inspect(item) for item in candidates[: max(1, limit)]))
+    return [entry for entry in results if entry is not None]
+
+
 async def resolve_webui_release_asset_urls(
     repo: str,
     preferred_asset: str = DEFAULT_WEBUI_DIST_ZIP_ASSET,

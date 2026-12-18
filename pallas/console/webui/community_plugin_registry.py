@@ -143,6 +143,7 @@ def build_community_plugin_row(
 async def build_community_plugin_store(*, force_refresh: bool = False) -> dict[str, Any]:
     from pallas.console.webui.plugin_store_assets import apply_asset_snapshot_to_rows
     from pallas.console.webui.plugin_update_snapshot import load_snapshot, snapshot_checked_at
+    from pallas.console.webui.plugin_version_control import list_version_locks
 
     if force_refresh:
         index = await load_community_plugin_index_safe(force_refresh=True)
@@ -155,6 +156,11 @@ async def build_community_plugin_store(*, force_refresh: bool = False) -> dict[s
         schedule_latest_releases_refresh(force=force_refresh)
         plugins = apply_latest_release_versions(plugins, latest_releases)
     rows = [build_community_plugin_row(entry, update_snapshot=update_snapshot) for entry in plugins]
+    locks = list_version_locks()
+    for row in rows:
+        lock = locks.get(f"community:{row.get('plugin_id')}")
+        row["locked"] = isinstance(lock, dict)
+        row["locked_version"] = str(lock.get("version") or "") if isinstance(lock, dict) else None
     rows = apply_asset_snapshot_to_rows("community", rows)
     return {
         "source": index.get("source"),

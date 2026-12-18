@@ -27,6 +27,9 @@ async def install_community_plugin_with_options(
     *,
     repository_url: str,
     ref: str = "main",
+    version: str | None = None,
+    allow_incompatible: bool = False,
+    lock_version: bool = False,
     restart: bool = False,
     on_progress: ProgressReporter | None = None,
 ) -> dict[str, str | bool]:
@@ -34,6 +37,9 @@ async def install_community_plugin_with_options(
         plugin_id,
         repository_url=repository_url,
         ref=ref,
+        version=version,
+        allow_incompatible=allow_incompatible,
+        lock_version=lock_version,
         on_progress=on_progress,
     )
     result = append_community_activation_result(dict(result), action="install", restart=restart)
@@ -50,10 +56,22 @@ async def update_community_plugin_with_options(
     plugin_id: str,
     *,
     ref: str = "main",
+    version: str | None = None,
+    allow_incompatible: bool = False,
+    lock_version: bool = False,
+    backup: bool = True,
     restart: bool = False,
     on_progress: ProgressReporter | None = None,
 ) -> dict[str, str | bool]:
-    result = await update_community_plugin(plugin_id, ref=ref, on_progress=on_progress)
+    result = await update_community_plugin(
+        plugin_id,
+        ref=ref,
+        version=version,
+        allow_incompatible=allow_incompatible,
+        lock_version=lock_version,
+        backup=backup,
+        on_progress=on_progress,
+    )
     result = append_community_activation_result(dict(result), action="update", restart=restart)
     if should_append_community_activation_note(result, restart=restart):
         result["message"] = append_community_activation_note(

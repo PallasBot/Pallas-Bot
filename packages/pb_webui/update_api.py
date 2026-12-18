@@ -378,6 +378,39 @@ def register_update_router(
             },
         })
 
+    @router.get(f"{x}/update/webui/versions", include_in_schema=True)
+    async def _webui_versions(
+        limit: int = Query(default=20, ge=1, le=50),
+    ) -> JSONResponse:
+        from .manager import (
+            DEFAULT_WEBUI_DIST_ZIP_ASSET,
+            DEFAULT_WEBUI_DIST_ZIP_REPO,
+            get_installed_webui_version,
+            list_webui_release_versions,
+            normalize_webui_dist_zip_repo,
+        )
+
+        repo = normalize_webui_dist_zip_repo(
+            str(getattr(plugin_config, "pallas_webui_dist_zip_repo", "") or DEFAULT_WEBUI_DIST_ZIP_REPO),
+        )
+        asset = str(getattr(plugin_config, "pallas_webui_dist_zip_asset", "") or DEFAULT_WEBUI_DIST_ZIP_ASSET)
+        github_token = str(getattr(plugin_config, "pallas_protocol_github_token", "") or "").strip()
+        try:
+            versions = await list_webui_release_versions(repo, asset, token=github_token, limit=limit)
+        except Exception as e:  # noqa: BLE001
+            from pallas.core.shared.utils.format_exception import format_exception_for_log
+
+            raise HTTPException(status_code=502, detail=format_exception_for_log(e)) from e
+        installed = get_installed_webui_version()
+        return JSONResponse({
+            "ok": True,
+            "data": {
+                "repo": repo,
+                "current_tag": str(installed.get("tag") or "").strip() or None,
+                "versions": versions,
+            },
+        })
+
     @router.get(f"{x}/update/changelog", include_in_schema=True)
     async def _update_changelog(
         target: str = Query(..., description="webui 或 bot"),
@@ -615,6 +648,7 @@ def register_update_router(
 
     @router.post(f"{x}/update/apply", include_in_schema=True)
     async def _update_apply(
+        tag: str | None = Query(default=None, max_length=64, description="目标 WebUI 发布版本；留空使用配置"),
         token: str | None = Query(default=None),
         x_pallas_token: str | None = Header(default=None, alias="X-Pallas-Token"),
     ) -> JSONResponse:
@@ -628,7 +662,7 @@ def register_update_router(
 
         repo = str(getattr(plugin_config, "pallas_webui_dist_zip_repo", "") or DEFAULT_WEBUI_DIST_ZIP_REPO)
         asset = str(getattr(plugin_config, "pallas_webui_dist_zip_asset", "") or "dist.zip")
-        tag = str(getattr(plugin_config, "pallas_webui_dist_zip_tag", "") or "")
+        tag = (tag or "").strip() or str(getattr(plugin_config, "pallas_webui_dist_zip_tag", "") or "")
         github_token = str(getattr(plugin_config, "pallas_protocol_github_token", "") or "").strip()
         job = await create_update_apply_job("webui")
 
