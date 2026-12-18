@@ -15,6 +15,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from packages.pb_webui.console_openapi_models import _ApiOkResponse
+from pallas.console.cli.media_redis_install import MediaRedisPlan  # noqa: TC001 - Pydantic resolves at runtime
 from pallas.console.webui.ai_install_progress import InstallJobSnapshot
 from pallas.console.webui.media_capability_prepare import MediaCapability  # noqa: TC001 - Pydantic resolves at runtime
 from pallas.console.webui.media_install_preflight import DiskVolume  # noqa: TC001 - Pydantic resolves at runtime
@@ -251,6 +252,7 @@ class _AiInstallPlanData(BaseModel):
     device: Literal["cpu", "gpu"] = "cpu"
     extension_action: Literal["none", "prepare"] = "none"
     restart_scope: Literal["none", "runtime"] = "none"
+    redis: MediaRedisPlan | None = None
 
 
 def _install_signature(body: _AiInstallBody) -> str:
@@ -795,6 +797,7 @@ def register_ai_extension_router(
                 device="gpu" if body.use_gpu else "cpu",
                 extension_action="prepare" if body.prepare_capabilities else "none",
                 restart_scope="runtime" if starts_runtime else "none",
+                redis=result.redis,
             ),
         }
 

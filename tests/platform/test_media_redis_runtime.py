@@ -96,6 +96,10 @@ def isolated_native(managed):
 def test_native_auth_ownership_drain_and_persistence(isolated_native):
     service, pin, result = isolated_native
     state = service._read_state()
+    before = service.state.stat().st_mtime_ns
+    observed = service.inspect()
+    assert observed.running and observed.connection == result
+    assert service.state.stat().st_mtime_ns == before
     assert result.url == service.start(pin, configured_url=result.url).url
     assert service._read_state()["identity"] == state["identity"]
     other = service.start(pin, configured_url="redis://127.0.0.1:6379/0")
@@ -139,6 +143,8 @@ def test_native_auth_ownership_drain_and_persistence(isolated_native):
             service.stop(quiesced=lambda: True)
     service.stop(quiesced=lambda: True)
     assert service._read_state()["phase"] == "stopped"
+    assert not service.inspect().running
+    assert service.inspect().connection == result
     assert service.data.exists()
     assert service.start(runtime.RedisBinary(Path("/missing-original-artifact"), pin.sha256)).url == result.url
     with redis.Redis.from_url(result.url, decode_responses=True) as client:

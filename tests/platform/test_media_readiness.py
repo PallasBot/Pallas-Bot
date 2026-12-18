@@ -640,8 +640,11 @@ def test_prepared_bootstrap_requires_explicit_ai_redis_not_inherited(monkeypatch
         lambda *_a, **_kw: (readiness.check("port", "port", "ok", "fixture"), (9099, "free")),
     )
     monkeypatch.setenv("REDIS_URL", "redis://127.0.0.1:6379/99")
-    ping = MagicMock(return_value=readiness.check("redis", "队列", "ok", "fixture"))
-    monkeypatch.setattr(preflight, "redis_snapshot", ping)
+    from pallas.console.cli import media_redis_install
+
+    ping = MagicMock(return_value=True)
+    monkeypatch.setattr(media_redis_install, "ping_external", ping)
+    monkeypatch.setattr(media_redis_install, "verified_platform_package", lambda: None)
 
     def run():
         return preflight.install_preflight(
@@ -650,13 +653,28 @@ def test_prepared_bootstrap_requires_explicit_ai_redis_not_inherited(monkeypatch
 
     result = run()
     row = next(x for x in result.checks if x.id == "redis")
-    assert row.status == "missing" and row.required and row.reason_code == "redis_explicit_required"
+    assert row.status == "missing" and row.required and row.reason_code == "redis_external_required"
     assert row.reason in result.blockers
     ping.assert_not_called()
     (tmp_path / ".env").write_text("REDIS_URL=redis://127.0.0.1:6379/98\n")
     row = next(x for x in run().checks if x.id == "redis")
+    assert row.status == "failed" and row.required and row.reason_code == "redis_configuration_conflict"
+    ping.assert_not_called()
+    monkeypatch.delenv("REDIS_URL")
+    result = run()
+    row = next(x for x in result.checks if x.id == "redis")
     assert row.status == "ok" and row.required
-    ping.assert_called_once_with(tmp_path)
+    assert result.redis.source == "external"
+    ping.assert_called_once_with("redis://127.0.0.1:6379/98")
+    monkeypatch.setenv("PALLAS_REDIS_URL", "redis://127.0.0.1:6379/98")
+    assert run().redis.source == "external"
+    (tmp_path / ".env").unlink()
+    assert run().redis.source == "external"
+    monkeypatch.delenv("PALLAS_REDIS_URL")
+    result = run()
+    assert result.redis.source == "external_required"
+    assert result.redis.reason_code == "redis_package_unavailable"
+    assert ".pallas-media-redis" not in [p.name for p in tmp_path.iterdir()]
 
 
 @pytest.mark.asyncio

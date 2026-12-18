@@ -21,7 +21,8 @@ from pydantic import BaseModel
 from pallas.console.cli.ai_install import AI_REPO_GIT_URL, default_ai_clone_target, forbid_ai_clone
 from pallas.console.cli.ai_ops import managed_ai_root, resolve_ai_repo_root, supports_managed_bootstrap_config
 from pallas.console.cli.ai_supervisor import is_managed_ai_root, resolve_configured_ai_endpoint
-from pallas.console.webui.media_readiness import MediaReadinessCheck, check, installation_prerequisites, redis_snapshot
+from pallas.console.cli.media_redis_install import MediaRedisPlan, select_media_redis
+from pallas.console.webui.media_readiness import MediaReadinessCheck, check, installation_prerequisites
 
 _MANIFEST = "resource/media-assets-manifest.json"
 _HEAD = re.compile(r"^[a-f0-9]{40}$")
@@ -54,6 +55,7 @@ class InstallPreflight:
     manifest_version: str | None = None
     target_version: str | None = None
     manifest_digest: str | None = None
+    redis: MediaRedisPlan | None = None
 
     @property
     def blockers(self) -> list[str]:
@@ -516,7 +518,11 @@ def install_preflight(
                 "ownership", "部署归属", "failed", "当前部署应连接已有媒体服务", "connect_existing", capabilities=caps
             )
         )
-        return InstallPreflight(checks, ("external",))
+        return InstallPreflight(
+            checks,
+            ("external",),
+            redis=MediaRedisPlan(source="external_required", reason_code="redis_external_required"),
+        )
     machine = platform.machine().lower()
     checks.append(platform_check())
     managed = is_managed_ai_root(root)
@@ -577,7 +583,7 @@ def install_preflight(
         )
     from pallas.console.cli.ai_callback_settings import read_ai_env_key
 
-    _, port = resolve_configured_ai_endpoint(read_only=True)
+    host, port = resolve_configured_ai_endpoint(read_only=True)
     if root:
         raw_port = read_ai_env_key(root, "UVICORN_PORT", str(port))
         port = int(raw_port) if raw_port.isdigit() else -1
@@ -585,29 +591,39 @@ def install_preflight(
     checks.append(port_row)
     instance, instance_revision = runtime_check(root, no_start=no_start or action == "clone")
     checks.append(instance)
-    # Existing broker is checked only when explicitly configured; never take ownership.
-    redis_configured = bool(root and (root / ".env").is_file() and read_ai_env_key(root, "REDIS_URL", ""))
-    if redis_configured:
-        redis_row = redis_snapshot(root)
-        checks.append(
-            redis_row.model_copy(
-                update={"required": prepare_media_token or (action != "clone" and not no_start), "capabilities": caps}
-            )
+    redis = select_media_redis(
+        root,
+        target=target,
+        allow_managed=target.resolve() == managed_ai_root().resolve() and not invalid_owner,
+        host=host,
+    )
+    reason = redis.public.reason_code
+    required = prepare_media_token or (action != "clone" and not no_start)
+    explanations = {
+        "redis_external_configured": "外部 Redis 已连接",
+        "redis_connection_failed": "外部 Redis 无法连接；不会自动切换",
+        "redis_configuration_conflict": "AI 配置与继承的 Redis 连接冲突，请手工对齐",
+        "redis_config_invalid": "AI Redis 配置无法核对，请手工修复",
+        "redis_managed_verified": "已核对专用 Redis 归属与持久化",
+        "redis_managed_create": "将创建专用 Redis",
+        "redis_managed_recheck": "专用 Redis 状态需要复检；不会接管或重复启动",
+        "redis_external_required": "请配置明确的 AI 外部 Redis；不会继承 Bot 通用 Redis",
+        "redis_package_unavailable": "当前平台无已验证的专用 Redis 包；请配置外部 Redis",
+    }
+    blocking = reason in {"redis_configuration_conflict", "redis_config_invalid", "redis_managed_recheck"}
+    status = "ok" if redis.ready else "failed" if blocking or reason == "redis_connection_failed" else "missing"
+    checks.append(
+        check(
+            "redis",
+            "队列来源",
+            status,
+            explanations[reason],
+            "configure_runtime",
+            required=required or blocking,
+            capabilities=caps,
+            reason_code=reason,
         )
-    else:
-        checks.append(
-            check(
-                "redis",
-                "队列来源",
-                "missing" if prepare_media_token else "unknown",
-                "缺少显式 AI Redis 配置；请先克隆源码并配置外部 Redis，当前不自动接管或安装"
-                if prepare_media_token
-                else "尚未确认 Redis 来源；当前不托管实例",
-                "configure_runtime",
-                reason_code="redis_explicit_required" if prepare_media_token else "redis_unknown",
-                capabilities=caps,
-            )
-        )
+    )
     source, version = source_version(root, action)
     checks.append(source)
     manifest, manifest_version, digest = read_manifest(root) if root and action != "update" else fetch_manifest(version)
@@ -639,11 +655,20 @@ def install_preflight(
         writable,
         listener,
         instance_revision,
+        redis.revision,
         version,
         digest,
         tuple((row.id, row.status, row.reason_code) for row in checks),
         tuple((v.id, v.required_bytes, v.status) for v in budget.volumes),
     )
     return InstallPreflight(
-        checks, revision, budget.download_bytes, budget.disk_bytes, budget.volumes, manifest_version, version, digest
+        checks,
+        revision,
+        budget.download_bytes,
+        budget.disk_bytes,
+        budget.volumes,
+        manifest_version,
+        version,
+        digest,
+        redis.public,
     )
