@@ -146,12 +146,6 @@ def build_relationship_guidance_lines(view: RelationshipFactView, *, max_avoid_n
         )
         if labels:
             lines.append(f"避免主动提及：{labels}。")
-    if view.follow_ups:
-        labels = "、".join(
-            item for item in (sanitize_prompt_literal(text, max_len=60) for text in view.follow_ups[:3]) if item
-        )
-        if labels:
-            lines.append(f"可在合适时机自然跟进：{labels}。")
     if view.has_facts and not lines:
         lines.append("已有稳定印象，可自然使用下列事实，勿当自我介绍念出来。")
     return lines
@@ -162,7 +156,7 @@ def build_relationship_render_parts(
 ) -> tuple[list[str], list[str]]:
     """Return source facts to retain and their corresponding action hints."""
     if not compact:
-        return list(view.facts), build_relationship_guidance_lines(view)
+        return [fact for fact in view.facts if not _FOLLOW_UP_RE.match(fact)], build_relationship_guidance_lines(view)
 
     # The caller parsed a sanitized block; length checks prevent truncation in the guide builder.
     preferred_name_conflict = view.preferred_name.casefold() in {name.casefold() for name in view.avoid_names}

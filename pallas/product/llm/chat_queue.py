@@ -29,6 +29,7 @@ class PendingChat:
     created_at: float
     is_to_me: bool = False
     speak_trigger: str = ""
+    followup_token: str = ""
     event: Any = None
 
     def __iter__(self):
@@ -97,6 +98,7 @@ def stash_pending_chat(
     message_id: int = 0,
     is_to_me: bool = False,
     speak_trigger: str = "",
+    followup_token: str = "",
     event: Any = None,
 ) -> None:
     value = str(text or "").strip()
@@ -110,6 +112,7 @@ def stash_pending_chat(
             created_at=time.monotonic(),
             is_to_me=bool(is_to_me),
             speak_trigger=str(speak_trigger or "").strip(),
+            followup_token=str(followup_token or "").strip(),
             event=event,
         )
     )

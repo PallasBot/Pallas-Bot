@@ -468,7 +468,10 @@ async def test_image_markup_does_not_resurface_personal_notes(monkeypatch, tmp_p
     monkeypatch.setattr(person_facts, "_read_facts", lambda: [fact])
     for query in (new, "周末聚餐 " + new):
         context = await assemble_direct_chat_context(
-            bot_id=1, group_id=42, user_id=7, query_text=query,
+            bot_id=1,
+            group_id=42,
+            user_id=7,
+            query_text=query,
             cfg=LlmConfig(llm_chat_enabled=True, llm_knowledge_sources_enabled=False),
         )
         assert not context.person_facts
@@ -716,3 +719,122 @@ async def test_short_social_turn_skips_persistent_personal_retrieval_but_keeps_t
     assert "短回合不该出现的旧话题" not in prompt
     assert "【允许保留的群时间线】" in prompt
     relationship_retrieval.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_personal_followup_memory_is_scoped_recent_and_topic_matched(monkeypatch) -> None:
+    import time
+
+    from pallas.product.llm.assembler.context import assemble_group_experience_context
+    from pallas.product.llm.memory.followup_guard import (
+        clear_followup_guard_state_for_tests,
+        mark_followup_memory_asked,
+    )
+
+    clear_followup_guard_state_for_tests()
+    now = int(time.time())
+    base = {
+        "id": 501,
+        "source": "auto_episode",
+        "content": "正在做陶杯",
+        "score": 90,
+        "bot_id": 1,
+        "group_id": 42,
+        "visibility": "group",
+        "user_id": 7,
+        "created_at": now - 3600,
+    }
+
+    async def empty_mid_term(*_args, **_kwargs):
+        return "", 0
+
+    monkeypatch.setattr("pallas.product.llm.assembler.context.recall_mid_term_block", empty_mid_term)
+
+    async def run(query: str, item: dict, explicit: bool = False):
+        memory_result = MemoryInjectionResult(system_prompt="", trace={"entries": []}, shared_experiences=[item])
+        text, _mid, _count = await assemble_group_experience_context(
+            memory_result=memory_result,
+            bot_id=1,
+            group_id=42,
+            user_id=7,
+            query_text=query,
+            topic=query,
+            group_timeline="",
+            existing_context=[],
+            explicit_memory_recall=explicit,
+            max_len=500,
+        )
+        return text, memory_result
+
+    text, result = await run("我的陶杯出窑了", base)
+    assert "正在做陶杯" in text
+    assert result.trace["followup_entry_ids"] == ["501"]
+
+    cases = [
+        ("我的陶杯出窑了", {**base, "user_id": 8}),
+        ("我的陶杯出窑了", {**base, "group_id": 43}),
+        ("我的陶杯出窑了", {**base, "created_at": now - 8 * 86400}),
+        ("早", base),
+        ("我的陶杯出窑了", {**base, "content": "在医院检查病情"}),
+        ("我的陶杯出窑了", {**base, "content": "正在做陶杯，已经好了"}),
+        ("我的陶杯出窑了", {**base, "followup_asked_at": now - 100}),
+        ("我的陶杯出窑了", {**base, "visibility": "private"}),
+        ("我的陶杯出窑了", {key: value for key, value in base.items() if key != "user_id"}),
+    ]
+    for query, item in cases:
+        blocked, blocked_result = await run(query, item)
+        assert "正在做陶杯" not in blocked
+        assert not blocked_result.trace.get("followup_entry_ids")
+
+    mark_followup_memory_asked(1, 42, 7, result.trace["followup_entry_ids"])
+    again, _ = await run("我的陶杯出窑了", base)
+    assert "正在做陶杯" not in again
+
+    recalled, _ = await run(
+        "还记得上次做陶杯吗",
+        {key: value for key, value in base.items() if key != "user_id"},
+        explicit=True,
+    )
+    assert "正在做陶杯" in recalled
+
+
+@pytest.mark.asyncio
+async def test_relationship_guidance_hides_numeric_affinity_and_respects_serious_turn(monkeypatch) -> None:
+    from pallas.product.llm.memory.inject import enrich_system_with_relationship_context
+    from pallas.product.llm.memory.relationship_store import RelationshipProfile
+
+    profile = RelationshipProfile(content="希望被叫作阿禾", affinity=0.5, source="observe")
+    monkeypatch.setattr(
+        "pallas.product.llm.memory.inject.retrieve_relationship_profile",
+        AsyncMock(return_value=profile),
+    )
+    cfg = LlmConfig(llm_chat_enabled=True, llm_relationship_notes_enabled=True, llm_knowledge_sources_enabled=False)
+
+    normal = await enrich_system_with_relationship_context(
+        "",
+        bot_id=1,
+        group_id=42,
+        user_id=7,
+        cfg=cfg,
+        include_fallback=False,
+        compact=True,
+        query_text="周末一起玩吗",
+    )
+    serious = await enrich_system_with_relationship_context(
+        "",
+        bot_id=1,
+        group_id=42,
+        user_id=7,
+        cfg=cfg,
+        include_fallback=False,
+        compact=True,
+        query_text="我今天面试没过，好难受",
+    )
+
+    assert "阿禾" in normal.system_prompt
+    assert "互动分寸" in normal.system_prompt
+    assert "互相开玩笑" in normal.system_prompt
+    assert "好感度" not in normal.system_prompt
+    assert "+0.50" not in normal.system_prompt
+    assert "认真回应" in serious.system_prompt
+    assert "先收住玩笑" in serious.system_prompt

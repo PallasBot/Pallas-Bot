@@ -13,6 +13,8 @@ from typing import TYPE_CHECKING
 from pallas.product.llm.reply_necessity import (
     is_bystander_plain_text,
     is_noise_fragment,
+    looks_like_open_group_question,
+    looks_like_shared_achievement,
     looks_like_spam_or_promo,
     score_reply_necessity,
 )
@@ -21,7 +23,9 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
 _CQ_AT_RE = re.compile(r"\[CQ:at,qq=\d+[^\]]*\]", re.IGNORECASE)
+_CQ_AT_ID_RE = re.compile(r"\[CQ:at,qq=(\d+)[^\]]*\]", re.IGNORECASE)
 _AT_PLAIN_RE = re.compile(r"@[^\s@，,。！!？?：:;；]{1,24}")
+_LEADING_PLAIN_AT_RE = re.compile(r"^\s*@([^\s@，,。！!？?：:;；]{1,24})")
 _REPLY_MARK_RE = re.compile(r"\[回复[^\]]*\]")
 _COMMAND_START_RE = re.compile(r"^[/!！#＃.]")
 _GENERIC_ALIAS_PREFIX_CUES = ("叫", "喊", "问", "找", "戳", "cue", "艾特")
@@ -56,6 +60,35 @@ def clear_speak_perception_state() -> None:
     with _ambient_lock:
         _last_ambient_at.clear()
         _ambient_budget_at.clear()
+
+
+def message_addresses_other(
+    *,
+    text: str,
+    raw_message: str = "",
+    bot_id: int | None,
+    reply_sender_id: int | None = None,
+    replied_message_id: int | None = None,
+    replied_target_is_bot: bool = False,
+    bot_aliases: Sequence[str] = (),
+) -> bool:
+    """识别消息是否明确指向其他群友（引用、@ 或开头 @昵称）。"""
+    combined = "\n".join(part for part in (str(raw_message or ""), str(text or "")) if part)
+    at_ids = {int(match.group(1)) for match in _CQ_AT_ID_RE.finditer(combined)}
+    if bot_id is not None and any(at_id != int(bot_id) for at_id in at_ids):
+        return True
+    if bot_id is not None and at_ids and int(bot_id) not in at_ids:
+        return True
+    if replied_message_id is not None and not replied_target_is_bot:
+        if reply_sender_id is None or bot_id is None or int(reply_sender_id) != int(bot_id):
+            return True
+    matched = _LEADING_PLAIN_AT_RE.match(str(text or ""))
+    if matched:
+        target = matched.group(1)
+        aliases = {str(alias or "").strip().casefold() for alias in bot_aliases if str(alias or "").strip()}
+        if target.casefold() not in aliases and not any(alias and alias in target.casefold() for alias in aliases):
+            return True
+    return False
 
 
 def strip_mention_noise(text: str) -> str:
@@ -236,6 +269,13 @@ def speak_perception_metrics(decision: SpeakDecision) -> tuple[str, ...]:
         detail = "speak_skip_command"
     elif reason == "bystander":
         detail = "speak_skip_bystander"
+    elif reason in {
+        "addressed_elsewhere",
+        "stop_request",
+        "back_and_forth",
+        "bot_unanswered",
+    }:
+        detail = f"speak_skip_{reason}"
     elif reason == "spam":
         detail = "speak_skip_spam"
     elif reason == "noise":
@@ -271,6 +311,9 @@ def evaluate_speak_perception(
     bot_recently_replied: bool = False,
     has_recent_back_and_forth: bool = False,
     followup_active: bool = False,
+    addressed_elsewhere: bool = False,
+    stop_requested: bool = False,
+    bot_unanswered: bool = False,
     has_vision_content: bool = False,
     rng: random.Random | None = None,
     now: float | None = None,
@@ -288,6 +331,12 @@ def evaluate_speak_perception(
 
     if has_vision_content:
         return SpeakDecision(True, "vision", 100)
+
+    if addressed_elsewhere:
+        return SpeakDecision(False, "addressed_elsewhere", 0)
+
+    if stop_requested:
+        return SpeakDecision(False, "stop_request", 0)
 
     if looks_like_bot_command(plain):
         return SpeakDecision(False, "command", 0)
@@ -323,6 +372,14 @@ def evaluate_speak_perception(
 
     if not plain or is_noise_fragment(plain):
         return SpeakDecision(False, "noise", 0)
+
+    if bot_unanswered:
+        return SpeakDecision(False, "bot_unanswered", 0)
+
+    if has_recent_back_and_forth and not (
+        looks_like_open_group_question(plain) or looks_like_shared_achievement(plain)
+    ):
+        return SpeakDecision(False, "back_and_forth", 0)
 
     if not _ambient_cooldown_ok(group_id, cooldown_sec=ambient_cooldown_sec, now=ts):
         return SpeakDecision(False, "ambient_cooldown", 0)

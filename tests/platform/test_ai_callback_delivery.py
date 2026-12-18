@@ -509,3 +509,135 @@ async def test_llm_callback_sticker_marker_is_stripped_and_triggers_followup(mon
     await asyncio.sleep(0)
     followup.assert_awaited_once()
     assert "emotion:得意" in followup.await_args.args[4]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("text", "deliveries", "expected_window"),
+    [
+        ("你选番茄锅还是麻辣锅？", (True,), True),
+        ('{"reply_segments":["第一句","第二句"]}', (True, False), True),
+        ("我是说一句", (False,), False),
+        ("PASS", (True,), False),
+    ],
+)
+async def test_llm_callback_confirms_followup_only_after_visible_delivery(
+    monkeypatch,
+    text: str,
+    deliveries: tuple[bool, ...],
+    expected_window: bool,
+) -> None:
+    from pallas.product.llm.followup_window import (
+        clear_followup_window_state,
+        in_followup_window,
+        note_hard_speak_trigger,
+    )
+    from pallas.product.llm.group_activity import clear_group_activity_for_tests
+
+    clear_followup_window_state()
+    clear_group_activity_for_tests()
+    token = note_hard_speak_trigger(99, 42, 7, window_seconds=45, max_total_seconds=180)
+    sent: list[str] = []
+
+    async def fake_send_with_receipt(_bot, _group_id, reply, **_kwargs):
+        index = len(sent)
+        sent.append(str(reply))
+        delivered = deliveries[min(index, len(deliveries) - 1)]
+        return SimpleNamespace(message_id=index + 1 if delivered else None, delivered=delivered)
+
+    cfg = LlmConfig(
+        llm_chat_enabled=True,
+        llm_reply_postprocess_enabled=False,
+        llm_speak_followup_window_sec=45,
+        llm_speak_followup_max_total_sec=180,
+    )
+    monkeypatch.setattr(llm_delivery, "get_llm_config", lambda: cfg)
+    monkeypatch.setattr(
+        "pallas.core.platform.ai_callback.delivery.send_group_message_with_receipt",
+        fake_send_with_receipt,
+    )
+    monkeypatch.setattr(llm_delivery, "should_append_llm_session", lambda _task: False)
+
+    await llm_delivery.deliver_llm_callback_success(
+        f"task-followup-{expected_window}",
+        {
+            "task_type": "llm_chat",
+            "bot_id": 99,
+            "group_id": 42,
+            "user_id": 7,
+            "message_id": 50,
+            "is_to_me": True,
+            "speak_trigger": "to_me",
+            "followup_token": token,
+        },
+        bot=SimpleNamespace(self_id="99"),
+        group_id=42,
+        bot_id=99,
+        bot_id_str="99",
+        text=text,
+        parsed_agent_trace=None,
+        history_summary=None,
+        history_keep_messages=None,
+        sleeper=lambda _delay: None,
+    )
+
+    assert (
+        in_followup_window(
+            99,
+            42,
+            7,
+            window_seconds=45,
+            max_total_seconds=180,
+        )
+        is expected_window
+    )
+
+
+@pytest.mark.asyncio
+async def test_llm_callback_abandons_ambient_reply_after_newer_stop_request(monkeypatch) -> None:
+    from pallas.product.llm.group_activity import (
+        clear_group_activity_for_tests,
+        observe_human_message,
+    )
+
+    clear_group_activity_for_tests()
+    observe_human_message(44, 10, message_id=80)
+    observe_human_message(44, 11, message_id=81, stop_request=True)
+    calls: list[str] = []
+
+    async def fake_send_with_receipt(_bot, _group_id, reply, **_kwargs):
+        calls.append(str(reply))
+        return SimpleNamespace(message_id=1, delivered=True)
+
+    cfg = LlmConfig(llm_chat_enabled=True, llm_reply_postprocess_enabled=False)
+    monkeypatch.setattr(llm_delivery, "get_llm_config", lambda: cfg)
+    monkeypatch.setattr(
+        "pallas.core.platform.ai_callback.delivery.send_group_message_with_receipt",
+        fake_send_with_receipt,
+    )
+    monkeypatch.setattr(llm_delivery, "should_append_llm_session", lambda _task: False)
+
+    result = await llm_delivery.deliver_llm_callback_success(
+        "task-ambient-cancelled",
+        {
+            "task_type": "llm_chat",
+            "bot_id": 99,
+            "group_id": 44,
+            "user_id": 10,
+            "message_id": 80,
+            "is_to_me": False,
+            "speak_trigger": "ambient",
+        },
+        bot=SimpleNamespace(self_id="99"),
+        group_id=44,
+        bot_id=99,
+        bot_id_str="99",
+        text="我也觉得",
+        parsed_agent_trace=None,
+        history_summary=None,
+        history_keep_messages=None,
+        sleeper=lambda _delay: None,
+    )
+
+    assert not calls
+    assert result.status == "silent"

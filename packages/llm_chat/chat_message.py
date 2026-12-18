@@ -58,8 +58,14 @@ from pallas.product.llm.current_turn_decision import (
     should_read_persistent_memory_for_turn,
 )
 from pallas.product.llm.event_observation import current_event_observation, record_event_stage
-from pallas.product.llm.followup_window import in_followup_window, note_hard_speak_trigger
+from pallas.product.llm.followup_window import (
+    clear_followup_window,
+    is_followup_continuation,
+    is_followup_stop_request,
+    note_hard_speak_trigger,
+)
 from pallas.product.llm.governance import check_llm_chat_gate, refresh_llm_chat_cooldown
+from pallas.product.llm.group_activity import observe_human_message
 from pallas.product.llm.group_timeline import (
     GroupTimelineContext,
     ambient_snapshot_from_timeline,
@@ -105,7 +111,11 @@ from pallas.product.llm.reply_variation import (
 )
 from pallas.product.llm.session_store import build_llm_chat_messages, list_user_llm_messages
 from pallas.product.llm.session_summary import schedule_session_summary
-from pallas.product.llm.speak_perception import evaluate_speak_perception, speak_perception_metrics
+from pallas.product.llm.speak_perception import (
+    evaluate_speak_perception,
+    message_addresses_other,
+    speak_perception_metrics,
+)
 from pallas.product.llm.task_metrics import record_bot_llm_task
 from pallas.product.llm.tools.time_now import current_time_text
 from pallas.product.llm.turn_policy import resolve_turn_policy
@@ -483,6 +493,8 @@ async def handle_llm_chat(
     speak_trigger = "alias" if is_alias_hard_trigger else ("to_me" if is_to_me else "")
     followup_window_sec = int(llm_cfg.llm_speak_followup_window_sec)
     followup_max_total = int(llm_cfg.llm_speak_followup_max_total_sec)
+    stop_requested = is_followup_stop_request(plain or msg)
+    followup_token = ""
 
     bot_id = int(bot.self_id)
     turn_id = new_turn_id()
@@ -515,8 +527,10 @@ async def handle_llm_chat(
             is_to_me=is_to_me,
             speak_trigger=speak_trigger or "to_me",
         )
-    if is_to_me and llm_cfg.llm_speak_followup_enabled:
-        note_hard_speak_trigger(
+    if stop_requested:
+        clear_followup_window(bot_id, group_id, user_id)
+    if is_to_me and llm_cfg.llm_speak_followup_enabled and not stop_requested:
+        followup_token = note_hard_speak_trigger(
             bot_id,
             group_id,
             user_id,
@@ -525,27 +539,101 @@ async def handle_llm_chat(
         )
 
     if llm_cfg.llm_speak_perception_enabled and not is_to_me:
-        followup_active = bool(
-            llm_cfg.llm_speak_followup_enabled
-            and in_followup_window(
-                bot_id,
-                group_id,
-                user_id,
-                window_seconds=followup_window_sec,
-                max_total_seconds=followup_max_total,
-            )
-        )
         from pallas.product.llm.ambient_turn_window import note_ambient_turn_and_should_flush
         from pallas.product.llm.speak_perception import text_mentions_aliases
 
         speak_aliases = await _resolve_speak_aliases(bot_id)
+        generic_aliases = extract_generic_self_aliases()
         mention_force = bool(
             llm_cfg.llm_speak_mention_enabled
             and text_mentions_aliases(
                 plain or msg,
                 speak_aliases,
                 min_alias_len=llm_cfg.llm_speak_min_alias_len,
-                generic_aliases=extract_generic_self_aliases(),
+                generic_aliases=generic_aliases,
+            )
+        )
+        reply = getattr(event, "reply", None)
+        reply_sender = getattr(reply, "sender", None)
+        reply_sender_id_raw = getattr(reply_sender, "user_id", None)
+        reply_sender_id = int(reply_sender_id_raw) if str(reply_sender_id_raw or "").isdigit() else None
+        replied_message_id = (
+            int(getattr(reply, "message_id", 0) or 0)
+            if reply is not None and str(getattr(reply, "message_id", "") or "").isdigit()
+            else extract_reply_id_from_raw_message(str(getattr(event, "raw_message", "") or ""))
+        )
+        replied_target_is_bot = bool(
+            replied_message_id
+            and (
+                reply_sender_id == bot_id
+                or lookup_bot_reply_context(
+                    group_id=group_id or 0,
+                    bot_id=bot_id,
+                    message_id=replied_message_id,
+                )
+            )
+        )
+        addressed_elsewhere = message_addresses_other(
+            text=plain or msg,
+            raw_message=str(getattr(event, "raw_message", "") or ""),
+            bot_id=bot_id,
+            reply_sender_id=reply_sender_id,
+            replied_message_id=replied_message_id,
+            replied_target_is_bot=replied_target_is_bot,
+            bot_aliases=(*speak_aliases, *generic_aliases),
+        )
+        activity = observe_human_message(
+            group_id,
+            user_id,
+            message_id=message_id,
+            stop_request=stop_requested,
+            addressed_elsewhere=addressed_elsewhere,
+        )
+        if stop_requested:
+            for metric in ("speak_skip", "speak_skip_stop_request"):
+                record_bot_llm_task(LLM_CHAT_TASK_TYPE, metric)
+            emit_turn_telemetry(
+                turn_id=turn_id,
+                stage="speak",
+                decision="skip",
+                reason="stop_request",
+                text=plain or msg,
+                msg=msg,
+                message_id=message_id,
+                bot_id=bot_id,
+                group_id=group_id,
+                user_id=user_id,
+                is_to_me=is_to_me,
+                speak_trigger=speak_trigger,
+            )
+            return
+        if addressed_elsewhere and not mention_force and not has_vision_content:
+            for metric in ("speak_skip", "speak_skip_addressed_elsewhere"):
+                record_bot_llm_task(LLM_CHAT_TASK_TYPE, metric)
+            emit_turn_telemetry(
+                turn_id=turn_id,
+                stage="speak",
+                decision="skip",
+                reason="addressed_elsewhere",
+                text=plain or msg,
+                msg=msg,
+                message_id=message_id,
+                bot_id=bot_id,
+                group_id=group_id,
+                user_id=user_id,
+                is_to_me=is_to_me,
+                speak_trigger=speak_trigger,
+            )
+            return
+        followup_active = bool(
+            llm_cfg.llm_speak_followup_enabled
+            and is_followup_continuation(
+                bot_id,
+                group_id,
+                user_id,
+                plain or msg,
+                window_seconds=followup_window_sec,
+                max_total_seconds=followup_max_total,
             )
         )
         vision_force = has_vision_content
@@ -595,7 +683,12 @@ async def handle_llm_chat(
             persona_speak_bias=persona_speak_bias,
             min_alias_len=llm_cfg.llm_speak_min_alias_len,
             group_id=group_id,
+            bot_recently_replied=activity.bot_recently_replied,
+            has_recent_back_and_forth=activity.has_recent_back_and_forth,
             followup_active=followup_active,
+            addressed_elsewhere=addressed_elsewhere and not mention_force,
+            stop_requested=stop_requested,
+            bot_unanswered=activity.bot_unanswered,
             has_vision_content=has_vision_content,
         )
         for metric in speak_perception_metrics(decision):
@@ -619,7 +712,7 @@ async def handle_llm_chat(
             return
         speak_trigger = decision.reason
         if speak_trigger == "mention" and llm_cfg.llm_speak_followup_enabled:
-            note_hard_speak_trigger(
+            followup_token = note_hard_speak_trigger(
                 bot_id,
                 group_id,
                 user_id,
@@ -709,6 +802,7 @@ async def handle_llm_chat(
             message_id=message_id,
             is_to_me=is_to_me,
             speak_trigger=speak_trigger,
+            followup_token=followup_token,
             event=event,
         )
         record_bot_llm_task(LLM_CHAT_TASK_TYPE, "background_coalesced")
@@ -728,6 +822,7 @@ async def handle_llm_chat(
             message_id=message_id,
             is_to_me=is_to_me,
             speak_trigger=speak_trigger,
+            followup_token=followup_token,
             event=event,
         )
         finish_chat_turn(int(bot.self_id), group_id, user_id)
@@ -758,6 +853,7 @@ async def handle_llm_chat(
                 message_id=message_id,
                 is_to_me=is_to_me,
                 speak_trigger=speak_trigger,
+                followup_token=followup_token,
                 event=event,
             )
             plain = pending.text
@@ -765,6 +861,7 @@ async def handle_llm_chat(
             message_id = pending.message_id
             is_to_me = pending.is_to_me
             speak_trigger = pending.speak_trigger
+            followup_token = pending.followup_token
             force_quote_message_id = pending.message_id or None
             turn_id = None
             source_event = pending.event
@@ -781,6 +878,7 @@ async def handle_llm_chat(
             message_id=message_id,
             is_to_me=is_to_me,
             speak_trigger=speak_trigger,
+            followup_token=followup_token,
             turn_id=turn_id,
             llm_cfg=llm_cfg,
             chat_cfg=cfg,
@@ -813,6 +911,7 @@ async def run_pending_chat_turn(
         message_id=pending.message_id,
         is_to_me=pending.is_to_me,
         speak_trigger=pending.speak_trigger,
+        followup_token=pending.followup_token,
         llm_cfg=llm_cfg,
         chat_cfg=chat_cfg,
         source_event=pending.event,
@@ -889,6 +988,7 @@ async def prepare_and_submit_llm_chat_turn(
     message_id: int,
     is_to_me: bool,
     speak_trigger: str,
+    followup_token: str = "",
     turn_id: str | None = None,
     llm_cfg: LlmConfig,
     chat_cfg: Config,
@@ -1044,6 +1144,7 @@ async def prepare_and_submit_llm_chat_turn(
                 message_id=message_id,
                 is_to_me=is_to_me,
                 speak_trigger=speak_trigger,
+                followup_token=followup_token,
                 event=source,
             )
             pending_retry_delay = max(1.0, float(llm_cfg.llm_chat_cooldown_sec or 1))
@@ -1812,7 +1913,10 @@ async def prepare_and_submit_llm_chat_turn(
                 "reply_total_length_band": reply_shape.total_length_band,
                 "start_time": time.time(),
                 "self_aliases": self_aliases[:8],
+                "followup_memory_entry_ids": list(getattr(chat_context, "followup_memory_entry_ids", ()) or ()),
+                "is_to_me": bool(is_to_me),
                 "speak_trigger": speak_trigger or "to_me",
+                "followup_token": followup_token or None,
                 "turn_id": turn_id,
                 "command_source_segments": command_source_segments,
                 "injection_snapshot": injection_snapshot,

@@ -6,8 +6,6 @@ import re
 from collections import Counter
 from typing import TYPE_CHECKING
 
-from pallas.product.llm.followup_window import is_topic_followup
-
 if TYPE_CHECKING:
     from pallas.product.llm.session_store import LlmChatTurn
 
@@ -110,7 +108,7 @@ _MOTIF_STOPWORDS = frozenset({
 
 
 def should_wait_for_more(user_text: str, *, is_to_me: bool = False, is_followup: bool = False) -> bool:
-    if is_to_me or (is_followup and is_topic_followup(user_text)):
+    if is_to_me or is_followup:
         return False
     text = str(user_text or "").strip()
     if not text:

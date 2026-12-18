@@ -52,6 +52,13 @@ _SHORT_REACTIONS = frozenset({
 })
 _NOISE_RE = re.compile(r"^[\W_\d]{1,6}$", re.UNICODE)
 _SHORT_VENT_RE = re.compile(r"(?:烦|唉|累|难受|没绷住|服了|崩溃)[，,。.!！?？~～\s]*$")
+_OPEN_GROUP_RE = re.compile(
+    r"^(?:大家|各位|有人|有没有人|谁|你们|群里|请问|求推荐).*(?:吗|么|呢|[?？]|推荐|知道|会|能|怎么|哪|什么|谁|几|多少|帮|建议|想法)"
+)
+_SHARE_ACHIEVEMENT_RE = re.compile(
+    r"(?:(?:终于|第一次|刚刚?|今天).{0,12}(?:成功|做完|写完|做好|完成|出窑|烧好|拿到|考过|通过|上线|做出来)|"
+    r"(?:成功了|做完了|写完了|搞定了|出窑了|烧好了|考过了|通过了|拿到证了|上线了))"
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,6 +94,18 @@ def is_low_value_social_turn(text: str) -> bool:
 
 def has_reply_obligation(text: str) -> bool:
     return bool(_REPLY_OBLIGATION_RE.search(str(text or "").strip()))
+
+
+def looks_like_open_group_question(text: str) -> bool:
+    plain = str(text or "").strip()
+    return bool(plain) and len(plain) >= 5 and bool(_OPEN_GROUP_RE.search(plain))
+
+
+def looks_like_shared_achievement(text: str) -> bool:
+    plain = str(text or "").strip()
+    if not plain or plain.endswith(("?", "？")):
+        return False
+    return bool(_SHARE_ACHIEVEMENT_RE.search(plain))
 
 
 def is_noise_fragment(text: str) -> bool:
@@ -187,7 +206,19 @@ def score_reply_necessity(
     if reply_obligation:
         score += 20
         parts.append("obligation+20")
-    if is_low_value_social_turn(plain) and not (is_mentioned or is_followup) and not replied_recent_message:
+    open_group_question = looks_like_open_group_question(plain)
+    shared_achievement = looks_like_shared_achievement(plain)
+    if open_group_question:
+        score += 15
+        parts.append("open_question+15")
+    if shared_achievement:
+        score += 40
+        parts.append("shared_achievement+40")
+    if (
+        is_low_value_social_turn(plain)
+        and not (is_mentioned or is_followup or shared_achievement or open_group_question)
+        and not replied_recent_message
+    ):
         score -= 35
         parts.append("low_social-35")
     if has_recent_back_and_forth:
@@ -263,7 +294,7 @@ def evaluate_reply_necessity_gate(
     plain = str(text or "").strip()
     if (
         decision == "skip"
-        and replied_recent_message
+        and (replied_recent_message or is_followup)
         and not is_noise_fragment(plain)
         and not looks_like_spam_or_promo(plain)
     ):

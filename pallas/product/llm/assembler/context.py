@@ -84,19 +84,45 @@ def _select_group_experiences(
     *,
     bot_id: int,
     group_id: int,
+    user_id: int = 0,
+    query_text: str = "",
+    explicit_memory_recall: bool = False,
+    followup_entry_ids: list[str] | None = None,
     max_items: int | None,
     max_len: int,
     exclude_texts: Sequence[str],
 ) -> list[dict[str, Any]]:
+    from pallas.product.llm.memory.followup_guard import (
+        followup_entry_id,
+        is_personal_followup_eligible,
+        is_personal_memory_item,
+    )
+
     selected: list[dict[str, Any]] = []
     excluded = list(exclude_texts)
     for item in candidates:
         if not is_group_shared_experience(item, bot_id=bot_id, group_id=group_id):
             continue
+        is_followup_item = False
+        if is_personal_memory_item(item):
+            if explicit_memory_recall:
+                is_followup_item = False
+            elif user_id and is_personal_followup_eligible(
+                item,
+                bot_id=bot_id,
+                group_id=group_id,
+                user_id=user_id,
+                query_text=query_text,
+            ):
+                is_followup_item = True
+            else:
+                continue
         content = sanitize_prompt_block(str(item.get("content") or ""), max_len=max_len)
         if not content or _contains_exact_context_text(content, excluded):
             continue
         selected.append({**item, "content": content})
+        if is_followup_item and followup_entry_ids is not None:
+            followup_entry_ids.append(followup_entry_id(item))
         excluded.append(content)
         if max_items is not None and len(selected) >= max_items:
             break
@@ -157,11 +183,16 @@ async def assemble_group_experience_context(
     max_len: int,
 ) -> tuple[str, str, int]:
     can_recall_shared = _allow_shared_experiences(query_text, group_timeline)
+    followup_entry_ids: list[str] = []
     selected = (
         _select_group_experiences(
             memory_result.shared_experiences,
             bot_id=bot_id,
             group_id=group_id,
+            user_id=user_id,
+            query_text=query_text,
+            explicit_memory_recall=explicit_memory_recall,
+            followup_entry_ids=followup_entry_ids,
             max_items=None if explicit_memory_recall else 1,
             max_len=max_len,
             exclude_texts=existing_context,
@@ -169,6 +200,8 @@ async def assemble_group_experience_context(
         if can_recall_shared
         else []
     )
+    if followup_entry_ids:
+        memory_result.trace["followup_entry_ids"] = sorted(set(followup_entry_ids))
     selected_global = (
         _select_global_experiences(
             memory_result.other_scope_experiences,
@@ -224,6 +257,7 @@ class ChatContextBundle:
     relationship_trace: dict[str, Any] = field(default_factory=dict)
     auto_person_facts_injected_count: int | None = None
     personal_old_topics_injected_count: int | None = None
+    followup_memory_entry_ids: tuple[str, ...] = ()
     stage_durations_ms: dict[str, int] = field(default_factory=dict)
 
     def blocks(self) -> list[str]:
@@ -303,6 +337,7 @@ async def assemble_direct_chat_context(
             cfg=cfg,
             include_fallback=False,
             compact=True,
+            query_text=query_text,
         )
         stage_durations_ms["relationship"] = int((time.perf_counter() - started) * 1000)
     else:
@@ -403,6 +438,9 @@ async def assemble_direct_chat_context(
         stage_durations_ms["jargon"] = 0
     memory_result.trace.update(capability)
     knowledge_result.trace.update(capability)
+    followup_memory_entry_ids = tuple(
+        str(item) for item in (memory_result.trace.get("followup_entry_ids") or ()) if str(item).strip()
+    )
     hybrid_trace = {
         "retrieve_mode": capability["retrieve_mode"],
         "sources": [
@@ -432,6 +470,7 @@ async def assemble_direct_chat_context(
         relationship_trace=relationship_result.trace,
         auto_person_facts_injected_count=auto_person_facts_injected_count,
         personal_old_topics_injected_count=personal_old_topics_injected_count,
+        followup_memory_entry_ids=followup_memory_entry_ids,
         stage_durations_ms=stage_durations_ms,
     )
 

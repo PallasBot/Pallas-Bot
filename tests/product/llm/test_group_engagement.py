@@ -1,0 +1,196 @@
+from __future__ import annotations
+
+import pytest
+
+from pallas.product.llm.followup_window import (
+    clear_followup_window,
+    clear_followup_window_state,
+    confirm_hard_speak_delivery,
+    in_followup_window,
+    is_followup_continuation,
+    note_hard_speak_trigger,
+)
+from pallas.product.llm.group_activity import (
+    clear_group_activity_for_tests,
+    note_bot_delivery,
+    observe_human_message,
+    should_abandon_ordinary_reply,
+)
+from pallas.product.llm.memory.followup_guard import clear_followup_guard_state_for_tests
+from pallas.product.llm.speak_perception import (
+    clear_speak_perception_state,
+    evaluate_speak_perception,
+    message_addresses_other,
+)
+
+
+@pytest.fixture(autouse=True)
+def reset_engagement_state() -> None:
+    clear_followup_window_state()
+    clear_group_activity_for_tests()
+    clear_speak_perception_state()
+    clear_followup_guard_state_for_tests()
+
+
+def test_followup_window_requires_matching_delivery_and_relevant_text() -> None:
+    token = note_hard_speak_trigger(1, 2, 3, window_seconds=45, max_total_seconds=180, now=100)
+    assert token
+    assert not in_followup_window(1, 2, 3, window_seconds=45, max_total_seconds=180, now=101)
+    assert not confirm_hard_speak_delivery(
+        1, 2, 3, "wrong", window_seconds=45, max_total_seconds=180, reply_text="你选番茄锅还是麻辣锅？", now=101
+    )
+    assert confirm_hard_speak_delivery(
+        1, 2, 3, token, window_seconds=45, max_total_seconds=180, reply_text="你选番茄锅还是麻辣锅？", now=101
+    )
+    assert in_followup_window(1, 2, 3, window_seconds=45, max_total_seconds=180, now=102)
+    assert is_followup_continuation(1, 2, 3, "番茄锅", window_seconds=45, max_total_seconds=180, now=102)
+    assert is_followup_continuation(1, 2, 3, "然后呢", window_seconds=45, max_total_seconds=180, now=102)
+    assert not is_followup_continuation(1, 2, 3, "小林你到哪了？", window_seconds=45, max_total_seconds=180, now=102)
+    assert not in_followup_window(1, 2, 4, window_seconds=45, max_total_seconds=180, now=102)
+    assert not in_followup_window(1, 3, 3, window_seconds=45, max_total_seconds=180, now=102)
+    assert not in_followup_window(1, 2, 3, window_seconds=45, max_total_seconds=180, now=150)
+
+    new_token = note_hard_speak_trigger(1, 2, 3, window_seconds=45, max_total_seconds=180, now=120)
+    assert not confirm_hard_speak_delivery(
+        1, 2, 3, token, window_seconds=45, max_total_seconds=180, reply_text="旧回执", now=121
+    )
+    assert confirm_hard_speak_delivery(
+        1, 2, 3, new_token, window_seconds=45, max_total_seconds=180, reply_text="新问题？", now=121
+    )
+    clear_followup_window(1, 2, 3)
+    assert not in_followup_window(1, 2, 3, window_seconds=45, max_total_seconds=180, now=122)
+    from pallas.product.llm.reply_necessity import evaluate_reply_necessity_gate
+
+    gate = evaluate_reply_necessity_gate(text="番茄锅", is_followup=True)
+    assert gate.decision == "proceed"
+
+
+def test_reply_to_other_and_stop_request_override_followup_and_ambient() -> None:
+    assert message_addresses_other(text="你看这个", raw_message="[CQ:at,qq=22] 你看这个", bot_id=11)
+    assert message_addresses_other(text="@小林 你看", bot_id=11, bot_aliases=("牛牛",))
+    assert message_addresses_other(
+        text="同意", bot_id=11, replied_message_id=8, reply_sender_id=22, replied_target_is_bot=False
+    )
+    assert not message_addresses_other(
+        text="同意", bot_id=22, replied_message_id=8, reply_sender_id=22, replied_target_is_bot=True
+    )
+    assert not message_addresses_other(text="@牛牛 你看", bot_id=11, bot_aliases=("牛牛",))
+
+    other = evaluate_speak_perception(
+        plain_text="小林你到哪了",
+        aliases=("牛牛",),
+        is_to_me=False,
+        followup_active=True,
+        addressed_elsewhere=True,
+        ambient_rate=1.0,
+    )
+    assert not other.should_speak
+    assert other.reason == "addressed_elsewhere"
+    stopped = evaluate_speak_perception(
+        plain_text="先别插话",
+        aliases=("牛牛",),
+        is_to_me=False,
+        followup_active=True,
+        stop_requested=True,
+        ambient_rate=1.0,
+    )
+    assert not stopped.should_speak
+    assert stopped.reason == "stop_request"
+
+
+def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open_turns() -> None:
+    class ZeroRandom:
+        def random(self) -> float:
+            return 0.0
+
+    observe_human_message(42, 10, message_id=1, now=100)
+    note_bot_delivery(42, bot_id=9, trigger="ambient", now=101)
+    unanswered = observe_human_message(42, 10, message_id=2, now=102)
+    assert unanswered.bot_recently_replied
+    assert unanswered.bot_unanswered
+    blocked = evaluate_speak_perception(
+        plain_text="今天天气真不错",
+        aliases=("牛牛",),
+        is_to_me=False,
+        bot_id=9,
+        group_id=42,
+        bot_recently_replied=unanswered.bot_recently_replied,
+        bot_unanswered=unanswered.bot_unanswered,
+        ambient_rate=1.0,
+        ambient_min_score=0,
+        rng=ZeroRandom(),
+    )
+    assert not blocked.should_speak
+    assert blocked.reason == "bot_unanswered"
+
+    clear_group_activity_for_tests()
+    clear_speak_perception_state()
+    observe_human_message(43, 10, message_id=10, now=200)
+    observe_human_message(43, 11, message_id=11, now=201)
+    dialogue = observe_human_message(43, 10, message_id=12, now=202)
+    assert dialogue.has_recent_back_and_forth
+    quiet = evaluate_speak_perception(
+        plain_text="哈哈哈确实",
+        aliases=("牛牛",),
+        is_to_me=False,
+        bot_id=9,
+        group_id=43,
+        has_recent_back_and_forth=True,
+        ambient_rate=1.0,
+        ambient_min_score=0,
+        rng=ZeroRandom(),
+    )
+    assert not quiet.should_speak
+    assert quiet.reason == "back_and_forth"
+    open_question = evaluate_speak_perception(
+        plain_text="有人知道这个怎么修吗？",
+        aliases=("牛牛",),
+        is_to_me=False,
+        bot_id=9,
+        group_id=43,
+        has_recent_back_and_forth=True,
+        ambient_rate=1.0,
+        ambient_min_score=35,
+        rng=ZeroRandom(),
+    )
+    assert open_question.should_speak
+    assert open_question.reason == "ambient"
+    other_account = evaluate_speak_perception(
+        plain_text="有人知道这个怎么修吗？",
+        aliases=("牛牛",),
+        is_to_me=False,
+        bot_id=10,
+        group_id=43,
+        ambient_rate=1.0,
+        ambient_min_score=35,
+        rng=ZeroRandom(),
+    )
+    assert not other_account.should_speak
+    assert other_account.reason == "ambient_cooldown"
+    shared = evaluate_speak_perception(
+        plain_text="我第一次做蛋糕成功了！",
+        aliases=("牛牛",),
+        is_to_me=False,
+        bot_id=9,
+        group_id=46,
+        ambient_rate=1.0,
+        ambient_min_score=35,
+        rng=ZeroRandom(),
+    )
+    assert shared.should_speak
+    assert shared.reason == "ambient"
+
+    clear_group_activity_for_tests()
+    observe_human_message(44, 10, message_id=30, now=300)
+    assert not should_abandon_ordinary_reply(44, source_message_id=30, trigger="ambient")
+    observe_human_message(44, 11, message_id=31, stop_request=True, now=301)
+    assert should_abandon_ordinary_reply(44, source_message_id=30, trigger="ambient") == "stop_request"
+    clear_group_activity_for_tests()
+    observe_human_message(44, 10, message_id=32, now=310)
+    observe_human_message(44, 11, message_id=33, addressed_elsewhere=True, now=311)
+    assert should_abandon_ordinary_reply(44, source_message_id=32, trigger="ambient") == "addressed_elsewhere"
+    clear_group_activity_for_tests()
+    observe_human_message(45, 10, message_id=40, now=400)
+    note_bot_delivery(45, bot_id=8, trigger="ambient", now=401)
+    assert should_abandon_ordinary_reply(45, source_message_id=40, trigger="ambient") == "already_answered"
+    assert not should_abandon_ordinary_reply(45, source_message_id=40, trigger="to_me")

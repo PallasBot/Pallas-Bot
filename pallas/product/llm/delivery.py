@@ -672,6 +672,18 @@ async def deliver_llm_callback_success(
         reply_text = "\n".join(reply_segments)
     learned_reply_text = "\n".join(reply_segments)
     delivery_segments = list(reply_segments)
+    ordinary_cancel_reason = ""
+    if delivery_segments and task_type == LLM_CHAT_TASK_TYPE and not bool(task.get("is_to_me", False)):
+        from pallas.product.llm.group_activity import should_abandon_ordinary_reply
+
+        ordinary_cancel_reason = should_abandon_ordinary_reply(
+            group_id,
+            source_message_id=task.get("message_id"),
+            trigger=str(task.get("speak_trigger") or ""),
+        )
+        if ordinary_cancel_reason:
+            delivery_segments = []
+            reply_text = ""
     if delivery_segments:
         from pallas.product.llm.reply_postprocess import apply_reply_postprocess
 
@@ -716,8 +728,8 @@ async def deliver_llm_callback_success(
     if not delivery_segments:
         output_decision = "silent"
         output_action = "silent"
-        output_reason = "empty_after_filter" if had_reply_before_filter else "empty_output"
-        if had_reply_before_filter:
+        output_reason = ordinary_cancel_reason or ("empty_after_filter" if had_reply_before_filter else "empty_output")
+        if had_reply_before_filter and not ordinary_cancel_reason:
             record_bot_llm_task(task_type, "output_filter_block")
     else:
         output_decision = "success"
@@ -849,6 +861,34 @@ async def deliver_llm_callback_success(
                 text=str(segment),
             )
             sent_indexes.append(index)
+            if len(sent_indexes) == 1 and task_type == LLM_CHAT_TASK_TYPE:
+                from pallas.product.llm.followup_window import confirm_hard_speak_delivery
+                from pallas.product.llm.group_activity import note_bot_delivery
+                from pallas.product.llm.memory.followup_guard import mark_followup_memory_asked
+
+                followup_cfg = get_llm_config()
+                followup_token = str(task.get("followup_token") or "").strip()
+                if followup_token:
+                    confirm_hard_speak_delivery(
+                        _safe_int(task.get("bot_id") or bot_id),
+                        _safe_int(group_id),
+                        _safe_int(task.get("user_id")),
+                        followup_token,
+                        window_seconds=int(followup_cfg.llm_speak_followup_window_sec),
+                        max_total_seconds=int(followup_cfg.llm_speak_followup_max_total_sec),
+                        reply_text=learned_reply_text,
+                    )
+                note_bot_delivery(
+                    _safe_int(group_id),
+                    bot_id=_safe_int(task.get("bot_id") or bot_id),
+                    trigger=str(task.get("speak_trigger") or ""),
+                )
+                mark_followup_memory_asked(
+                    _safe_int(task.get("bot_id") or bot_id),
+                    _safe_int(group_id),
+                    _safe_int(task.get("user_id")),
+                    task.get("followup_memory_entry_ids"),
+                )
         text_delivered = len(sent_indexes) == len(delivery_segments)
         delivered = text_delivered
     has_delivery_target = group_id is not None and bot is not None
@@ -930,7 +970,7 @@ async def deliver_llm_callback_success(
             bot_message_id=bot_message_id,
             semantic_source_bound=semantic_source_bound,
         )
-    if pending_sticker and group_id and bot is not None:
+    if pending_sticker and group_id and bot is not None and not ordinary_cancel_reason:
         pending_hash = str(pending_sticker.get("content_hash") or "").strip()
         if pending_hash:
             from pallas.product.llm.sticker_followup import (

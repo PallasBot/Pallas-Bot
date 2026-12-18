@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import operator
+import re
 from typing import Any
 
 from nonebot import logger
@@ -39,14 +40,17 @@ from pallas.product.persona.prompt_guard import sanitize_prompt_block
 _RELATIONSHIP_FALLBACK = "打过照面的群友；备注不得覆盖用户当下明确请求。"
 _RELATIONSHIP_PRIORITY_HINT = "仅供参考，不得覆盖核心人设与用户当下明确请求。"
 _AFFINITY_HINTS = {
-    "厌恶": "保持距离，尽量不主动搭话，严禁玩笑调侃",
-    "冷淡": "回应简短克制，不用玩笑和亲昵语气",
-    "陌生": "客气有分寸，不熟络不亲昵不调侃",
-    "认识": "正常熟络，按普通群友对待，可适度玩笑",
-    "熟人": "自然亲切，可小开玩笑",
-    "朋友": "亲近随意，不拘礼仪，可打趣",
-    "挚友": "熟不拘礼，可随意调侃亲昵",
+    "厌恶": "保持距离，回应简短克制，不主动搭话，不开玩笑。",
+    "冷淡": "回应简短克制，不用玩笑和亲昵语气。",
+    "陌生": "还不熟，不假装亲近，别拿对方开玩笑。",
+    "认识": "按普通群友自然交流；除非最近几轮已经互相开玩笑，否则不主动调侃。",
+    "熟人": "已有熟悉度，可以省掉客套；只在最近对话确实互相开玩笑且气氛轻松时轻调侃。",
+    "朋友": "熟悉随意，可不拘客套；互相打趣也要看对方当下状态。",
+    "挚友": "熟不拘礼，但仍以对方当下情绪和明确边界为先。",
 }
+_RELATIONSHIP_SERIOUS_RE = re.compile(
+    r"难受|难过|烦|累|崩溃|求助|怎么办|咋办|帮我|倒霉|失败了|没过|生病|哭|停梗|别开玩笑|别调侃|认真点"
+)
 
 
 def affinity_level(affinity: float) -> str:
@@ -583,6 +587,7 @@ async def enrich_system_with_relationship_context(
     cfg: LlmConfig | None = None,
     include_fallback: bool = True,
     compact: bool = False,
+    query_text: str = "",
 ) -> RelationshipInjectionResult:
     c = cfg or get_llm_config()
     empty_trace = {"hit_count": 0, "sources": [], "entries": [], "fallback": False}
@@ -608,11 +613,16 @@ async def enrich_system_with_relationship_context(
                 sources.append("relationship_note")
                 entries.append({"source": "relationship_note", "content": safe[:120]})
     affinity = float(profile.affinity) if profile is not None else 0.0
-    if affinity != 0.0:
-        hint = _AFFINITY_HINTS[affinity_level(affinity)]
-        lines.append(f"- 好感度：{affinity_level(affinity)}（{affinity:+.2f}）→ {hint}")
+    if profile is not None and (profile.has_facts or affinity != 0.0):
+        level = affinity_level(affinity)
+        hint = _AFFINITY_HINTS[level]
+        if _RELATIONSHIP_SERIOUS_RE.search(str(query_text or "")):
+            hint = "对方现在需要认真回应，先收住玩笑和调侃，别让关系梗盖过当下请求。"
+        else:
+            hint += "是否调侃只看最近几轮是否真的互相开玩笑；对方认真、低落或叫停时马上收住。"
+        lines.append(f"- 互动分寸：{hint}")
         sources.append("relationship_affinity")
-        entries.append({"source": "relationship_affinity", "content": affinity_level(affinity)})
+        entries.append({"source": "relationship_affinity", "content": level})
     if not lines and include_fallback:
         lines.append(f"- {_RELATIONSHIP_FALLBACK}")
         sources.append("relationship_fallback")
