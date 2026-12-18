@@ -199,21 +199,12 @@ jobs:
               print(announce.group(1).strip())
           PY
           )
-          if [ -n "${ANNOUNCE}" ]; then
-            CHANGELOG="${ANNOUNCE}
-
-          <details>
-          <summary>提交明细</summary>
-
-          ${GIT_LOG}
-
-          </details>"
-          else
-            CHANGELOG="${GIT_LOG}"
-          fi
           {
             echo 'changelog<<EOF'
-            printf '%s\n' "${CHANGELOG}"
+            printf '%s\n' "${ANNOUNCE:-本版变更见下方提交明细。}"
+            echo EOF
+            echo 'commits<<EOF'
+            printf '%s\n' "${GIT_LOG}"
             echo EOF
           } >> "$GITHUB_OUTPUT"
 
@@ -268,40 +259,62 @@ jobs:
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65  # v2
         with:
           tag_name: ${{ steps.get_version.outputs.version }}
-          name: Release ${{ steps.get_version.outputs.version }}
+          name: Pallas-Bot ${{ steps.get_version.outputs.version }}
           body: |
             ## 更新内容
 
             ${{ steps.changelog.outputs.changelog }}
 
-            ## Docker 镜像
+            完整变更与修复细节见[本版 CHANGELOG](https://github.com/${{ github.repository }}/blob/${{ steps.get_version.outputs.version }}/CHANGELOG.md)。
+
+            ## 下载与部署
+
+            Docker 镜像和部署包均已包含控制台，无需另行下载 `dist.zip`。
+
+            ### Docker
 
             ```bash
             docker pull ${{ secrets.DOCKERHUB_USERNAME }}/pallas-bot:${{ steps.get_version.outputs.version }}
             ```
 
-            ## 控制台 WebUI
+            ### 手动部署
 
-            附件 **`dist.zip`** 为控制台前端静态资源（[Pallas-Bot-WebUI](https://github.com/PallasBot/Pallas-Bot-WebUI) `${{ needs.build-webui-dist.outputs.webui_git_ref }}`，console `${{ needs.build-webui-dist.outputs.webui_console_version }}`）。
-            兼容基线：Bot commit `${{ needs.build-webui-dist.outputs.webui_bot_commit }}`；WebUI commit `${{ needs.build-webui-dist.outputs.webui_git_commit }}`。
+            准备好 Python 3.12、`uv` 和 PostgreSQL，下载附件 **`pallas-bot-${{ steps.get_version.outputs.version }}.tar.gz`**，按[本版安装指南](https://github.com/${{ github.repository }}/blob/${{ steps.get_version.outputs.version }}/docs/maintainer/install/bot.md)完成部署。
 
-            | 方式 | 说明 |
-            | --- | --- |
-            | 自动 | 默认从本 Release 下载 `dist.zip`，并按 `release-manifest.json` 校验 Bot 兼容性 |
-            | 内置 | 保存为 `resource/webui/dist.zip`，本地尚无前端资源时启动会自动解压（Docker 镜像已内置） |
-            | 手动 | 解压到 `data/pb_webui/public-react/` |
-            | 控制台 | 在「更新」页检查并应用 `dist.zip` |
+            ### 控制台
+
+            本版搭载 [WebUI ${{ needs.build-webui-dist.outputs.webui_git_ref }}](https://github.com/PallasBot/Pallas-Bot-WebUI/releases/tag/${{ needs.build-webui-dist.outputs.webui_git_ref }})。访问 `http://<host>:<port>/pallas/`，可在「更新」页分别更新 Bot 和控制台。
+
+            <details>
+            <summary>手动安装控制台</summary>
+
+            下载本页的 `dist.zip`，在 Bot 根目录执行。压缩包已包含 `public-react/` 目录。
 
             ```bash
-            unzip -d data/pb_webui dist.zip
+            unzip -o dist.zip -d data/pb_webui/
             ```
 
-            ## 非 Docker 部署包
+            </details>
 
-            下载 **`pallas-bot-${{ steps.get_version.outputs.version }}.tar.gz`**，按[本版本的完整安装步骤](https://github.com/${{ github.repository }}/blob/${{ steps.get_version.outputs.version }}/docs/maintainer/install/bot.md)操作。需要 Python 3.12、`uv` 和可连接的 PostgreSQL；压缩包已包含本次 WebUI、浅层 Git 元数据和运行/运维所需文件，无需执行 `git init`。该压缩包是命令行部署目录，不是 Windows `.exe` 或 macOS `.dmg` 安装器。
+            ## 相关链接
 
-            Bot 与 WebUI 更新保持独立；部署后可在控制台「更新」页或使用 `uv run pallas update bot --restart` 跟踪后续 Release。
-            访问：`http://<host>:<port>/pallas/` · 默认前端栈为 **React**（`pallas_webui_frontend=react`）· 说明见 [WebUI 部署](https://github.com/${{ github.repository }}/blob/${{ steps.get_version.outputs.version }}/docs/maintainer/install/webui.md) / [开发者文档](https://github.com/${{ github.repository }}/blob/${{ steps.get_version.outputs.version }}/docs/developer/webui.md)。
+            [使用文档](https://PallasBot.github.io/Pallas-Bot-Docs/) · [控制台部署](https://github.com/${{ github.repository }}/blob/${{ steps.get_version.outputs.version }}/docs/maintainer/install/webui.md) · [问题反馈](https://github.com/${{ github.repository }}/issues)
+
+            <details>
+            <summary>版本信息</summary>
+
+            - Bot：`${{ github.sha }}`
+            - WebUI：`${{ needs.build-webui-dist.outputs.webui_console_version }}`（`${{ needs.build-webui-dist.outputs.webui_git_commit }}`）
+            - WebUI 所需最低 Bot 提交：`${{ needs.build-webui-dist.outputs.webui_bot_commit }}`
+
+            </details>
+
+            <details>
+            <summary>提交明细</summary>
+
+            ${{ steps.changelog.outputs.commits }}
+
+            </details>
           files: |
             dist.zip
             pallas-bot-${{ steps.get_version.outputs.version }}.tar.gz
