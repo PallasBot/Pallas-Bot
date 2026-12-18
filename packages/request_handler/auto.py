@@ -71,12 +71,11 @@ async def set_limit(bot: Bot, kind: str, value: int | None) -> int:
     else:
         limits[kind] = value
     maximum = limit(state, kind)
-    remaining = max(0, maximum - state[kind])
-    excess = [row for row in state["queue"] if row[0] == kind][remaining:]
+    excess = [row for row in state["queue"] if row[0] == kind] if maximum == 0 else []
     state["queue"] = [row for row in state["queue"] if row not in excess]
     save_json_file(DATA_DIR / f"auto_{key}.json", state)
     for _, target, _ in excess:
-        await manual_notice(bot, kind, target, "每日上限已调整，申请已转为手动处理。")
+        await manual_notice(bot, kind, target, "每日上限已设为 0，申请已转为手动处理。")
     return maximum
 
 
@@ -87,7 +86,7 @@ def enqueue(key: str, kind: str, target: str, flag: str) -> bool:
         return False
     if [kind, target, flag] in queue:
         return True
-    if state[kind] + sum(row[0] == kind for row in queue) >= limit(state, kind):
+    if limit(state, kind) == 0:
         return False
     if not queue:
         state["due"] = time() + randint(120, 600)
@@ -110,14 +109,22 @@ async def process(bot: Bot) -> None:
     state = state_for(key)
     if not state["queue"] or state["due"] > time():
         return
-    kind, target, flag = state["queue"][0]
+    row = next(
+        (row for row in state["queue"] if limit(state, row[0]) == 0 or state[row[0]] < limit(state, row[0])),
+        None,
+    )
+    if row is None:
+        return
+    kind, target, flag = row
     active = await enabled(key, kind, target)
     # 等待权限查询时可能收到新申请。
     state = state_for(key)
-    if not state["queue"] or state["queue"][0] != [kind, target, flag]:
+    if row not in state["queue"]:
         return
-    state["queue"].pop(0)
-    if not active or state[kind] >= limit(state, kind):
+    if active and limit(state, kind) > 0 and state[kind] >= limit(state, kind):
+        return
+    state["queue"].remove(row)
+    if not active or limit(state, kind) == 0:
         save_json_file(path, state)
         await manual_notice(bot, kind, target, "自动同意已关闭或今日名额已用完。")
         return

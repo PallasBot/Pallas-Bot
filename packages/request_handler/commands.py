@@ -312,12 +312,15 @@ async def handle_friend_request(bot: Bot, event: FriendRequestEvent):
     uid = str(event.user_id)
     queued = await auto.enabled(bot_key, "friend", uid) and auto.enqueue(bot_key, "friend", uid, event.flag)
 
-    if not queued and not await request_handler_plugin_disabled(bot_id=bot_id):
+    if not await request_handler_plugin_disabled(bot_id=bot_id):
+        queue = auto.state_for(bot_key)["queue"] if queued else []
+        row = ["friend", uid, event.flag]
+        status = f"自动审批排队中（当前第 {queue.index(row) + 1}/{len(queue)} 条）" if row in queue else "等待手动处理"
         nickname = await get_nickname(bot, event.user_id)
         msg = (
             f"[好友申请]\n申请人：{nickname}（{event.user_id}）\n"
             f"验证：{event.comment or '-'}\n"
-            "状态：等待手动处理\n"
+            f"状态：{status}\n"
             f"{APPROVAL_NOTICE_ACTION_HINT}\n{REQUEST_HANDLER_HELP_HINT}"
         )
         if await notify_admins(bot, msg, kind="friend", target_id=str(event.user_id)):
@@ -480,7 +483,12 @@ async def handle_group_request(bot: Bot, event: GroupRequestEvent):
             bot_key, "group", group_key, event.flag
         )
 
-        if not queued and not await request_handler_plugin_disabled(bot_id=bot_id):
+        if not await request_handler_plugin_disabled(bot_id=bot_id):
+            queue = auto.state_for(bot_key)["queue"] if queued else []
+            row = ["group", group_key, event.flag]
+            status = (
+                f"自动审批排队中（当前第 {queue.index(row) + 1}/{len(queue)} 条）" if row in queue else "等待手动处理"
+            )
             nickname = await get_nickname(bot, event.user_id)
             group_name = await get_group_name(bot, event.group_id, getattr(event, "group_name", None))
             req = pending_group.get(bot_key, {}).get(group_key)
@@ -494,7 +502,7 @@ async def handle_group_request(bot: Bot, event: GroupRequestEvent):
                 f"邀请人：{nickname}（{event.user_id}）\n"
                 f"群：{group_name}（{event.group_id}）\n"
                 f"附言：{event.comment or '-'}\n"
-                "状态：等待手动处理\n"
+                f"状态：{status}\n"
                 f"{APPROVAL_NOTICE_ACTION_HINT}\n{REQUEST_HANDLER_HELP_HINT}"
             )
             if await notify_admins(bot, msg, kind="group", target_id=group_key):
@@ -708,7 +716,7 @@ def auto_status_line(state: dict, kind: str, enabled: bool) -> str:
     remaining = max(0, maximum - state[kind] - queued)
     return (
         f"{label}：{'已开启' if enabled else '已关闭'}\n"
-        f"每日上限 {maximum}（{source}）｜今日已通过 {state[kind]}，排队 {queued}，剩余名额 {remaining}"
+        f"每日上限 {maximum}（{source}）｜今日已通过 {state[kind]}，自动审批排队中 {queued}，剩余名额 {remaining}"
     )
 
 
@@ -723,7 +731,7 @@ async def handle_auto_accept_status(bot: Bot, event: MessageEvent):
     await auto_accept_status_cmd.finish(
         f"【自动同意】\n{auto_status_line(state, 'friend', friend_on)}\n"
         f"{auto_status_line(state, 'group', group_on)}\n"
-        "好友和入群共用队列，每次随机等待 2～10 分钟。\n"
+        "好友和入群共用队列，每次随机等待 2～10 分钟；超额申请留待次日。\n"
         "关闭入群自动同意后，号主邀请仍受每日上限控制。\n\n"
         "开关示例：开启自动同意好友、关闭自动同意入群\n"
         "上限示例：设置自动同意 好友 5\n"

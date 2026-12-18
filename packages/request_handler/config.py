@@ -18,7 +18,9 @@ class Config(BaseModel, extra="ignore"):
         default=5,
         ge=0,
         description=field_help(
-            "每个账号每天自动同意的好友申请上限", "非负整数，0 表示仅人工审批", "好友和入群共用 2～10 分钟随机等待"
+            "每个账号每天自动同意的好友申请上限",
+            "非负整数，0 表示仅人工审批",
+            "超额排队至次日，每次随机等待 2～10 分钟",
         ),
     )
     request_handler_group_daily_limit: int = Field(
@@ -27,7 +29,7 @@ class Config(BaseModel, extra="ignore"):
         description=field_help(
             "每个账号每天自动同意的入群邀请上限，含号主邀请",
             "非负整数，0 表示仅人工审批",
-            "按服务器本地日期重置，超额转人工",
+            "按服务器本地日期重置，超额排队至次日",
         ),
     )
     request_handler_notify_superusers: bool = Field(
