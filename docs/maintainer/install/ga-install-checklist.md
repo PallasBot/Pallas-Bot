@@ -28,8 +28,8 @@
 - [ ] 按 [Docker 部署 · 全栈](/maintainer/deploy/docker) 将文档中的全栈 YAML 另存为 `docker-compose.full.yml`（GPU 另存 `docker-compose.full.gpu.yml`）
 - [ ] `mkdir -p pallas-bot/config pallas-bot/data pallas-bot-ai/logs`
 - [ ] 复制 `config/pallas.example.toml` → `pallas-bot/config/pallas.toml`
-- [ ] 编辑 `pallas.toml`：`superusers`；`db_backend = "postgresql"` 与 `[bootstrap.postgres]` 一致
-- [ ] 复制 `config/compose.env.example` → `pallas-bot/config/compose.env`；**`PG_*` 与 TOML postgres 段一致**
+- [ ] 编辑 `pallas.toml`：`superusers`；`db_backend = "postgresql"`（数据库连接由 `compose.env` 注入，无需重复 `[bootstrap.postgres]`）
+- [ ] 复制 `config/compose.env.example` → `pallas-bot/config/compose.env` 并填写随机 `PG_PASSWORD`；若保留 TOML postgres 段，`PG_*` 需与之一致
 
 ### A2. 启动
 
@@ -186,7 +186,7 @@ docker compose -f docker-compose.llm.yml up -d
 | --- | --- |
 | compose 项目名为空 | 部署目录名含特殊字符；compose 已设 `name:` |
 | `pallas.toml` not a directory | 挂载路径误建成文件夹 |
-| PG `pg_isready` 失败 | `compose.env` 的 `PG_*` 与 TOML 不一致；或旧 `postgres/data` 库名冲突 |
+| PG `pg_isready` 失败 | `compose.env` 的 `PG_PASSWORD` 等 `PG_*` 缺失或不一致；或旧 `postgres/data` 库名冲突 |
 | Provider 测试失败 / 群无 LLM 回复 | WebUI「AI 配置 → 模型与提供方」的 Base URL、密钥、模型；确认 `LLM_CHAT_ENABLED` |
 | 媒体 Runtime health 失败 | `docker compose logs pallasbot-ai`；Redis/Ollama 是否 healthy |
 | 媒体任务无结果 | `AI_SERVER_*`、callback 地址、AI 与 Bot 网络 |

@@ -14,104 +14,71 @@ docker compose version
 
 看到版本信息后，可以继续部署。
 
-## 1. 创建部署目录并下载所需文件
+## 快速开始
 
-创建一个空的部署目录，并下载三个所需文件：
+准备一个**空的部署目录**。初始化脚本会询问你的 QQ 号（超级用户），自动生成随机数据库密码、最小配置和数据目录，然后拉取镜像、启动服务并等待健康检查；首次登录密钥会打印在结尾。
 
 ::: code-group
 
-```bash [Linux / macOS]
-mkdir -p ~/pallas-deploy/pallas-bot/config \
-         ~/pallas-deploy/pallas-bot/data \
-         ~/pallas-deploy/pallas-bot/resource/voices
-cd ~/pallas-deploy
-
-BASE=https://raw.githubusercontent.com/PallasBot/Pallas-Bot/main
-curl -fsSL -o docker-compose.yml "$BASE/docker-compose.yml"
-curl -fsSL -o pallas-bot/config/pallas.toml "$BASE/config/pallas.example.toml"
-curl -fsSL -o pallas-bot/config/compose.env "$BASE/config/compose.env.example"
+```bash [Linux / macOS / WSL / Git Bash]
+mkdir -p ~/pallas-deploy && cd ~/pallas-deploy
+curl -fsSL -o quickstart.sh https://raw.githubusercontent.com/PallasBot/Pallas-Bot/main/deploy/docker/quickstart.sh
+bash quickstart.sh
 ```
 
 ```powershell [Windows PowerShell]
-New-Item -ItemType Directory -Force -Path pallas-deploy/pallas-bot/config, pallas-deploy/pallas-bot/data, pallas-deploy/pallas-bot/resource/voices | Out-Null
+New-Item -ItemType Directory -Force -Path pallas-deploy | Out-Null
 Set-Location pallas-deploy
-
-$base = "https://raw.githubusercontent.com/PallasBot/Pallas-Bot/main"
-Invoke-WebRequest "$base/docker-compose.yml" -OutFile docker-compose.yml
-Invoke-WebRequest "$base/config/pallas.example.toml" -OutFile pallas-bot/config/pallas.toml
-Invoke-WebRequest "$base/config/compose.env.example" -OutFile pallas-bot/config/compose.env
+Invoke-WebRequest -UseBasicParsing "https://raw.githubusercontent.com/PallasBot/Pallas-Bot/main/deploy/docker/quickstart.ps1" -OutFile quickstart.ps1
+powershell -ExecutionPolicy Bypass -File .\quickstart.ps1
 ```
 
 :::
 
-::: tip Windows 用户
-在 PowerShell 中运行上面的 Windows 命令。若已在 Git Bash 或 WSL 中工作，也可使用 Linux / macOS 这一组命令。
-:::
+脚本默认只把控制台和 OneBot 入口发布到宿主机 **`127.0.0.1:8088`**，不会暴露到公网。常用选项：
 
-::: warning 注意：配置文件是文件不是目录
-`pallas-bot/config/pallas.toml` 必须是**文件**。若之前启动过且把它建成了目录，先删除再重新下载。
-:::
+- Linux/macOS：`bash quickstart.sh --superusers 123456789` 非交互指定超管；`--port 18088` 更换宿主机端口；`--bind-host 0.0.0.0` 允许跨主机协议端访问；`--no-start` 只生成配置不启动。
+- Windows：对应 `-Superusers`、`-Port`、`-BindHost`、`-NoStart`。
 
-目录中已有 `docker-compose.yml`、`pallas-bot/config/pallas.toml` 和 `pallas-bot/config/compose.env` 后，文件已准备完成。
+脚本拒绝覆盖已有配置。升级已有部署时，在部署目录执行下面「日常命令」中的 `pull` 和 `up -d` 即可。
 
-## 2. 让 Bot 与数据库使用相同配置
-
-编辑 **`pallas-bot/config/pallas.toml`**：
-
-```toml
-[bootstrap]
-host = "0.0.0.0"
-port = 8088
-superusers = ["你的QQ号"]
-db_backend = "postgresql"
-
-[bootstrap.postgres]
-host = "postgres"
-port = 5432
-user = "pallas"
-password = "pallas"
-db = "PallasBot"
-```
-
-`compose.env` 里的 `PG_USER` / `PG_PASSWORD` / `PG_DB` 与上面保持一致（默认已对齐）。
-
-::: warning 注意：容器内主机名
-`host` 填 Compose 服务名 **`postgres`**，不要填 `127.0.0.1`（容器内指不到库）。
-:::
-
-保存后，Bot 和 PostgreSQL 会使用同一组数据库连接信息。
-
-## 3. 启动服务并确认可访问
+::: details 手动准备配置（不使用脚本）
+1. 创建 `pallas-bot/config`、`pallas-bot/data`、`pallas-bot/resource/voices` 和 `pallas-bot/local/plugins`，下载仓库的 `docker-compose.yml`、`config/compose.env.example` 和 `config/pallas.example.toml`，分别放到 `docker-compose.yml`、`pallas-bot/config/compose.env`、`pallas-bot/config/pallas.toml`。
+2. 在 `compose.env` 中填写随机 `PG_PASSWORD`（例如 `openssl rand -hex 16`），按需修改 `BOT_BIND_HOST` / `BOT_PORT`。Compose 会把 `PG_*` 注入 Bot、work 和 PostgreSQL，**`pallas.toml` 不需要再写 `[bootstrap.postgres]`**；如果使用示例文件，请删除该段或保持与 `compose.env` 一致。
+3. 编辑 `pallas.toml` 的 `[bootstrap]`：`host = "0.0.0.0"`、`port = 8088`、`superusers = ["你的QQ号"]`、`db_backend = "postgresql"`。
+4. 确保 `pallas.toml` 是文件而非目录，然后启动并检查健康状态：
 
 ```bash
 docker compose --env-file ./pallas-bot/config/compose.env up -d
+docker compose --env-file ./pallas-bot/config/compose.env ps
+curl -fsS http://127.0.0.1:8088/pallas/api/health
 ```
+:::
 
-首次启动会拉取镜像并初始化数据库，控制台初始密钥会出现在 Bot 日志中。接着检查状态：
+## 登录控制台并连接 QQ
+
+浏览器打开脚本给出的控制台地址（默认 `http://127.0.0.1:8088/pallas/`），使用首次登录密钥登录，并立刻在「偏好 → 控制台访问」修改密钥。若错过脚本输出，可执行：
 
 ```bash
-docker compose --env-file ./pallas-bot/config/compose.env ps
-curl -s http://127.0.0.1:8088/pallas/api/health
-docker compose --env-file ./pallas-bot/config/compose.env logs pallasbot | head -80
+docker compose --env-file ./pallas-bot/config/compose.env exec -T pallasbot cat /app/data/pallas_console/default_login_password.txt
 ```
 
-`docker compose ps` 显示服务运行，健康检查可访问且日志没有启动错误时，说明服务已启动。本机打开 `http://127.0.0.1:8088/pallas/`，使用日志里的控制台密钥登录。部署在服务器上时，先看[远程管理](../../guide/quickstart.md#远程管理)。
+修改过密钥后该文件会被移除，请使用新密钥。登录后按 [网页控制台](/guide/web-console) 完成首次设置，再让自备的 OneBot V11 协议端反向连接 `ws://127.0.0.1:8088/onebot/v11/ws`；协议端在另一台主机时，将 `BOT_BIND_HOST` 改为 `0.0.0.0` 并限制防火墙来源。部署在远程服务器时，先看[远程管理](../../guide/quickstart.md#远程管理)中的 SSH 隧道方式。
 
-## 接下来：登录控制台并连接 QQ
-
-先在 [网页控制台](/guide/web-console) 登录并完成首次设置。随后让自备的 OneBot V11 协议端反向连接。群里发 **牛牛帮助**，应能出图。
-
-完整说明见 [连接 QQ](/guide/connect-qq)。
+配置完成后，在群里发 **牛牛帮助**，应能收到帮助图；完整步骤见 [连接 QQ](/guide/connect-qq)。
 
 ## 日常命令
 
 ```bash
+docker compose --env-file ./pallas-bot/config/compose.env ps
 docker compose --env-file ./pallas-bot/config/compose.env logs -f pallasbot
 docker compose --env-file ./pallas-bot/config/compose.env restart pallasbot
 docker compose --env-file ./pallas-bot/config/compose.env pull
 docker compose --env-file ./pallas-bot/config/compose.env up -d
 docker compose --env-file ./pallas-bot/config/compose.env down
 ```
+
+`ps` 中 `pallasbot` 和 `pallasbot_postgres` 显示 `healthy` 表示服务与数据库都已就绪。持久升级使用 `pull` + `up -d`；在控制台内更新的 Bot Release 只覆盖当前容器，重建容器后会恢复为镜像版本。
 
 ## 下载慢与镜像源
 
@@ -283,12 +250,12 @@ docker compose -f docker-compose.media.yml --env-file pallas-bot/config/compose.
 docker compose --env-file ./pallas-bot/config/compose.env --profile mongo up -d
 ```
 
-根目录 compose 默认只起 PostgreSQL；Mongo 需显式加 `--profile mongo`。
+根目录 compose 默认只起 PostgreSQL；Mongo 需显式加 `--profile mongo`。MongoDB 只在 Compose 内部网络访问，不向宿主机发布 `27017`；需要调试时执行 `docker compose --env-file ./pallas-bot/config/compose.env --profile mongo exec mongodb mongosh`。
 :::
 
 ::: warning 备份与防火墙
 - `./pallas-bot/data/` 是应用数据；`./postgres/data`（或 `./mongo/data`）是数据库持久化目录。不要把运行中的库目录直接复制当成可恢复备份；按[更新前的业务库检查](../../guide/update.md#更新前确认备份覆盖业务库)导出并验证恢复。
-- 不要向公网直接开放 **8088**。见[控制台安全访问](../../guide/quickstart.md#安全访问与登录)。
+- 默认只把端口发布到宿主机 `127.0.0.1`。不要向公网直接开放 **8088**；需要跨主机协议端时再显式设置 `BOT_BIND_HOST=0.0.0.0`，并用防火墙只放行可信来源。见[控制台安全访问](../../guide/quickstart.md#安全访问与登录)。
 :::
 
 ::: details 自建镜像与 extras
@@ -298,7 +265,7 @@ docker compose --env-file ./pallas-bot/config/compose.env --profile mongo up -d
 ## 排障
 
 ::: details 排障：配置路径被建为目录
-宿主机路径被建成了目录。删掉后重新下载为**文件**再 `up`。
+宿主机路径被建成了目录（旧版 Compose 或手动建错时会出现）。删掉错误目录后重新运行初始化脚本，或下载 `pallas.toml` 为**文件**再 `up`；新版 Compose 在文件缺失时会直接报错，不会悄悄创建目录。
 :::
 
 ::: details 排障：数据库不存在

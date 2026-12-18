@@ -110,7 +110,7 @@ uv run python -c "from pallas.core.foundation.config.webui_export_toml import ex
 | `pallas-bot/config/pallas.toml` | `/app/config/pallas.toml` |
 | `pallas-bot/data/` | `/app/data/`（含 `pallas_config/webui.json`） |
 
-内置 PostgreSQL 时 Compose 插值另需 `config/compose.env`（见 `config/compose.env.example`），与 `[bootstrap.postgres]` 保持一致。
+根目录 Compose 通过 `config/compose.env` 的 `PG_*` 同时配置 PostgreSQL 容器，并注入 Bot 与 work 进程（`compose.env.example` 的 `PG_PASSWORD` 必填）。`pallas.toml` 可省略 `[bootstrap.postgres]`，直接使用注入值；如果保留了该段，应与 `compose.env` 保持一致。
 
 ## 迁移
 

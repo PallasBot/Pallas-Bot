@@ -114,6 +114,27 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Validate Docker Compose defaults and quickstart scripts
+        run: |
+          set -euo pipefail
+          bash -n deploy/docker/quickstart.sh
+          tmp="$(mktemp -d)"
+          (
+            cd "$tmp"
+            bash "$GITHUB_WORKSPACE/deploy/docker/quickstart.sh" \
+              --superusers 123456789 --port 18088 --no-start
+            test "$(stat -c '%a' pallas-bot/config/compose.env)" = 600
+            test "$(stat -c '%a' pallas-bot/config/pallas.toml)" = 600
+            docker compose --env-file ./pallas-bot/config/compose.env config --format json |
+              python3 -c 'import json, sys; d = json.load(sys.stdin); p = d["services"]["pallasbot"]["ports"]; assert len(p) == 1 and p[0]["host_ip"] == "127.0.0.1" and p[0]["published"] == "18088"; assert d["services"]["pallasbot"]["healthcheck"]; assert d["services"]["pallasbot"]["environment"]["PG_PASSWORD"]'
+            docker compose --env-file ./pallas-bot/config/compose.env --profile mongo config --format json |
+              python3 -c 'import json, sys; d = json.load(sys.stdin); assert "ports" not in d["services"]["mongodb"]'
+            if bash "$GITHUB_WORKSPACE/deploy/docker/quickstart.sh" --superusers 123456789 --no-start; then
+              echo "quickstart unexpectedly overwrote existing configuration" >&2
+              exit 1
+            fi
+          )
+
       - name: Test Docker build
         run: |
           LABEL="$(git describe --tags --always --dirty 2>/dev/null || true)"

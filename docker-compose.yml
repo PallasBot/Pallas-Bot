@@ -1,8 +1,10 @@
-# 默认：Pallas-Bot + PostgreSQL（与 config/pallas.example.toml 一致）。
-# AI 全栈 / GPU 编排示例见 docs/deploy/docker.md（文档站「Docker 部署」）。
+# 默认：Pallas-Bot + PostgreSQL。
+# AI 全栈 / GPU 编排示例见 docs/maintainer/deploy/docker.md（文档站「Docker 部署」）。
 # NapCat 等由协议端管理（/protocol/console/）在宿主机或容器内拉起。
 # Bot 主配置：挂载 pallas-bot/config/pallas.toml → /app/config/pallas.toml（见 config/pallas.example.toml）
+# 数据库连接统一从 compose.env 的 PG_* 注入；pallas.toml 无需重复填写 [bootstrap.postgres]。
 # WebUI 插件配置：随 pallas-bot/data 卷持久化（data/pallas_config/webui.json）
+# 快速开始可直接使用 deploy/docker/quickstart.sh 生成配置并启动。
 # 启动（compose.env 由 config/compose.env.example 复制；postgres 从 PG_* 插值 POSTGRES_*）：
 #   docker compose --env-file ./pallas-bot/config/compose.env up -d
 # 沿用 MongoDB：
@@ -15,15 +17,19 @@ services:
     image: ${PALLAS_BOT_IMAGE:-pallasbot/pallas-bot:latest}
     restart: always
     ports:
-      - 8088:8088
+      # 默认只监听宿主机回环地址；跨主机协议端需显式设置 BOT_BIND_HOST=0.0.0.0 并限制防火墙
+      - "${BOT_BIND_HOST:-127.0.0.1}:${BOT_PORT:-8088}:8088"
     environment:
       TZ: Asia/Shanghai
       ENVIRONMENT: prod
       MAX_WORKERS: 1
       UV_DEFAULT_INDEX: ${UV_DEFAULT_INDEX:-https://pypi.org/simple}
-      # 连本编排内 postgres；外置 PG 请删改这两项
+      # 连本编排内 postgres；账号与密码统一由 compose.env 注入
       PG_HOST: postgres
       PG_PORT: "5432"
+      PG_USER: ${PG_USER:-pallas}
+      PG_PASSWORD: ${PG_PASSWORD:?set PG_PASSWORD in pallas-bot/config/compose.env}
+      PG_DB: ${PG_DB:-PallasBot}
       # --profile mongo 时连本编排内 mongodb；纯 PG 部署可忽略
       MONGO_HOST: mongodb
       MONGO_PORT: "27017"
@@ -32,7 +38,11 @@ services:
     volumes:
       # 勿挂载整个 /app/resource，否则会盖住镜像内的 help 样式（resource/styles/default）；语音持久化只挂 voices
       - ./pallas-bot/resource/voices:/app/resource/voices
-      - ./pallas-bot/config/pallas.toml:/app/config/pallas.toml
+      - type: bind
+        source: ./pallas-bot/config/pallas.toml
+        target: /app/config/pallas.toml
+        bind:
+          create_host_path: false
       # 协议端实例、WebUI 配置（webui.json）、控制台口令等（见 docs/developer/architecture/config-storage.md）
       - ./pallas-bot/data:/app/data
       # 站点自有插件（见 local/README.md、docs/maintainer/deploy/upgrade.md）
@@ -47,6 +57,12 @@ services:
       mongodb:
         condition: service_healthy
         required: false
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.build_opener(urllib.request.ProxyHandler({})).open('http://127.0.0.1:8088/pallas/api/health', timeout=5).close()"]
+      interval: 30s
+      timeout: 7s
+      retries: 5
+      start_period: 180s
 
   pallas-work:
     container_name: pallasbot_work
@@ -59,12 +75,19 @@ services:
       UV_DEFAULT_INDEX: ${UV_DEFAULT_INDEX:-https://pypi.org/simple}
       PG_HOST: postgres
       PG_PORT: "5432"
+      PG_USER: ${PG_USER:-pallas}
+      PG_PASSWORD: ${PG_PASSWORD:?set PG_PASSWORD in pallas-bot/config/compose.env}
+      PG_DB: ${PG_DB:-PallasBot}
       MONGO_HOST: mongodb
       MONGO_PORT: "27017"
     networks:
       - pallasbot
     volumes:
-      - ./pallas-bot/config/pallas.toml:/app/config/pallas.toml
+      - type: bind
+        source: ./pallas-bot/config/pallas.toml
+        target: /app/config/pallas.toml
+        bind:
+          create_host_path: false
       - ./pallas-bot/data:/app/data
       - ./pallas-bot/local/plugins:/app/local/plugins
     depends_on:
@@ -90,7 +113,7 @@ services:
     environment:
       TZ: Asia/Shanghai
       POSTGRES_USER: ${PG_USER:-pallas}
-      POSTGRES_PASSWORD: ${PG_PASSWORD:-pallas}
+      POSTGRES_PASSWORD: ${PG_PASSWORD:?set PG_PASSWORD in pallas-bot/config/compose.env}
       POSTGRES_DB: ${PG_DB:-PallasBot}
     networks:
       - pallasbot
@@ -109,8 +132,7 @@ services:
     container_name: mongodb
     image: ${MONGO_IMAGE:-mongo:8.0.10-noble}
     restart: always
-    ports:
-      - 27017:27017
+    # 仅通过 Compose 内部网络访问；不在宿主机发布 27017，排障用 docker compose exec mongodb mongosh
     environment:
       TZ: Asia/Shanghai
       wiredTigerCacheSizeGB: 1.5
