@@ -760,6 +760,8 @@ def register_ai_extension_router(
         steps = ["preflight"]
         if body.action in ("clone", "clone_and_bootstrap", "update"):
             steps.append("update" if body.action == "update" else "clone")
+        if body.action != "clone" and result.redis and result.redis.source in {"external", "managed", "will_create"}:
+            steps.append("redis")
         if body.prepare_media_token:
             steps.append("token")
         if body.action != "clone":
@@ -871,6 +873,10 @@ def register_ai_extension_router(
                         "blocked_reasons": result.blockers,
                     },
                 )
+            if body.action != "clone" and result.redis and result.redis.source == "will_create" and not body.plan_id:
+                raise HTTPException(
+                    status_code=409, detail={"code": "plan_stale", "message": "创建专用 Redis 需先确认安装计划"}
+                )
             if body.plan_id is not None:
                 if plan[2] != current_revision or plan[3]:
                     raise HTTPException(
@@ -897,6 +903,18 @@ def register_ai_extension_router(
         def _runner(j: Any) -> None:
             recovery_pending = False
             ai_root = None
+            just_cloned = False
+            prepared_redis = None
+            from contextlib import ExitStack
+
+            redis_coordination = ExitStack()
+            from pallas.console.cli.media_redis_install import (
+                local_media_redis,
+                media_redis_coordination,
+                prepare_install_redis,
+                same_selection,
+            )
+            from pallas.console.cli.media_redis_runtime import MediaRedisError
             from pallas.console.webui.media_token_sync import (
                 MediaTokenSyncError,
                 align_managed_media_token,
@@ -905,6 +923,13 @@ def register_ai_extension_router(
             )
 
             try:
+                if result.redis_decision is not None:
+                    # The asynchronous job may start after another process changed
+                    # config. The preview and execution recheck are not ownership.
+                    if current_revision[0] != _install_config_revision():
+                        j.push("failed", error="安装配置在确认后发生变化；请重新预览")
+                        return
+                    j.redis_plan = result.redis.model_dump() if result.redis is not None else None
                 j.push("running", "已核对安装前置条件", progress_percent=5, step="preflight")
                 j.result = {"preflight": [item.model_dump() for item in result.checks]}
                 j.record_step_evidence(evidence={"passed": True})
@@ -945,6 +970,7 @@ def register_ai_extension_router(
                         ai_root = existing
                     else:
                         ai_root = clone_ai_repo()
+                        just_cloned = True
                         if result.target_version:
                             from pallas.console.webui.media_install_preflight import git_read
 
@@ -961,11 +987,54 @@ def register_ai_extension_router(
                     if ai_root is None:
                         j.push("failed", error="未找到 Pallas-Bot-AI，请先克隆")
                         return
+                    if result.redis_decision is not None and result.redis_decision.ready:
+                        try:
+                            live = local_media_redis(ai_root)
+                            if live.public.source in {"managed", "will_create"}:
+                                from pallas.console.cli.ai_install import AI_REPO_GIT_URL
+                                from pallas.console.cli.ai_ops import supports_managed_bootstrap_config
+                                from pallas.console.webui.media_install_preflight import git_read
+
+                                if (
+                                    not supports_managed_bootstrap_config(ai_root)
+                                    or not result.target_version
+                                    or git_read(ai_root, "rev-parse", "HEAD") != result.target_version
+                                    or git_read(ai_root, "remote", "get-url", "origin")
+                                    not in {AI_REPO_GIT_URL, AI_REPO_GIT_URL.removesuffix(".git")}
+                                    or git_read(ai_root, "status", "--porcelain", "--untracked-files=no") != ""
+                                ):
+                                    raise MediaRedisError("redis_not_confirmed")
+                            if not same_selection(result.redis_decision, live, just_cloned=just_cloned):
+                                raise MediaRedisError("redis_plan_stale")
+                            j.push("running", "核对媒体 Redis 来源…", progress_percent=41, step="redis")
+                            redis_coordination.enter_context(media_redis_coordination(ai_root, live))
+                            prepared_redis = prepare_install_redis(
+                                ai_root,
+                                expected=live,
+                                confirmed_creation=bool(body.plan_id),
+                                allow_start=not body.no_start,
+                                coordinator_locked=True,
+                            )
+                            j.redis_plan = prepared_redis.decision.model_dump()
+                            j.result["redis"] = j.redis_plan
+                            j.record_step_evidence(evidence={"redis_verified": True})
+                        except MediaRedisError:
+                            j.redis_plan = MediaRedisPlan(
+                                source="needs_recheck",
+                                reason_code="redis_managed_recheck",
+                                package_version=result.redis.package_version if result.redis else None,
+                            ).model_dump()
+                            j.result["redis"] = j.redis_plan
+                            j.push("failed", error="媒体 Redis 无法安全准备；请重新预检", result=j.result)
+                            return
                     if body.prepare_media_token:
                         j.push("running", "核对媒体鉴权配置…", progress_percent=42, step="token")
                         try:
                             aligned = align_managed_media_token(
-                                ai_root=ai_root, recovery_id=j.job_id, prepare_bootstrap_config=True
+                                ai_root=ai_root,
+                                recovery_id=j.job_id,
+                                prepare_bootstrap_config=True,
+                                redis_url=prepared_redis.connection.url if prepared_redis is not None else None,
                             )
                         except MediaTokenSyncError:
                             j.push(
@@ -999,7 +1068,9 @@ def register_ai_extension_router(
                         use_gpu=body.use_gpu,
                         on_output_line=_on_line,
                         on_process_started=j.mark_child_process,
-                        managed_config_prepared=body.prepare_media_token,
+                        managed_config_prepared=body.prepare_media_token
+                        or (prepared_redis is not None and prepared_redis.connection.source == "managed"),
+                        redis_connection=prepared_redis.connection if prepared_redis is not None else None,
                     )
                     j.clear_child_process()
                     j.record_step_evidence(evidence={"script_completed": code == 0, "exit_code": code})
@@ -1066,6 +1137,33 @@ def register_ai_extension_router(
                         if auth_status.get("ok") is not True:
                             j.push("failed", error="媒体接口鉴权未通过；请先复检配置", result=j.result)
                             return
+                    if prepared_redis is not None:
+                        observed = local_media_redis(ai_root)
+                        if not observed.ready or observed.connection != prepared_redis.connection:
+                            j.push("failed", error="启动后媒体 Redis 连接无法核验，请复检", result=j.result)
+                            return
+                    if (
+                        prepared_redis is not None
+                        and prepared_redis.connection.source == "managed"
+                        and not body.no_start
+                    ):
+                        from pallas.console.webui.media_probe_client import fetch_probe
+
+                        selected = sorted(set(body.prepare_capabilities)) or ["tts", "play"]
+                        proof = asyncio.run(fetch_probe(selected=selected, explicit=True))
+                        rows = proof.get("capabilities") or {}
+                        if (
+                            not isinstance(proof.get("expires_at"), (int, float))
+                            or proof["expires_at"] <= time.time()
+                            or not all(
+                                (rows.get(cap) or {}).get("queue_consumer") == "passed"
+                                and (rows.get(cap) or {}).get("callback") == "passed"
+                                and (rows.get(cap) or {}).get("api_auth") == "passed"
+                                for cap in selected
+                            )
+                        ):
+                            j.push("failed", error="专用 Redis 已启动，但媒体队列或回调尚未验证", result=j.result)
+                            return
                     if recovery_pending:
                         finish_media_token_sync(ai_root=ai_root, recovery_id=j.job_id)
                         recovery_pending = False
@@ -1082,12 +1180,35 @@ def register_ai_extension_router(
             except Exception:  # noqa: BLE001
                 j.push("failed", error="安装失败，请核对运行状态及恢复记录", result=j.result)
             finally:
-                if recovery_pending and ai_root is not None:
-                    try:
-                        restored = recover_media_token_sync(ai_root=ai_root, recovery_id=j.job_id)
-                        j.result = {**(j.result or {}), "token_recovery": "restored" if restored else "unchanged"}
-                    except MediaTokenSyncError:
-                        j.result = {**(j.result or {}), "token_recovery": "requires_recheck"}
+                try:
+                    if recovery_pending and ai_root is not None:
+                        try:
+                            restored = recover_media_token_sync(ai_root=ai_root, recovery_id=j.job_id)
+                            j.result = {**(j.result or {}), "token_recovery": "restored" if restored else "unchanged"}
+                        except MediaTokenSyncError:
+                            j.result = {**(j.result or {}), "token_recovery": "requires_recheck"}
+                    if (
+                        ai_root is not None
+                        and prepared_redis is not None
+                        and prepared_redis.created
+                        and j.phase == "failed"
+                    ):
+                        from pallas.console.cli.media_redis_supervisor import rollback_created_redis
+
+                        stopped = rollback_created_redis(ai_root, prepared_redis.connection, coordinator_locked=True)
+                        j.redis_plan = MediaRedisPlan(
+                            source="needs_recheck",
+                            reason_code="redis_managed_recheck",
+                            package_version=prepared_redis.decision.package_version,
+                        ).model_dump()
+                        j.result = {**(j.result or {}), "redis": j.redis_plan, "redis_rollback_stopped": stopped}
+                        try:
+                            j.record_step_evidence(evidence={"redis_rollback_stopped": stopped})
+                        except InstallJournalError:
+                            j.recovery_state = "requires_recheck"
+
+                finally:
+                    redis_coordination.close()
 
         async def _run_and_refresh() -> None:
             try:
@@ -1208,6 +1329,7 @@ def register_ai_extension_router(
                     verified=inspected.verified,
                     recovery_allowed=inspected.config_rollback_allowed,
                     recovery_pending=inspected.config_pending and not inspected.verified,
+                    redis_plan=inspected.redis_plan,
                     finalize=finalize,
                 )
             except (InstallJournalError, MediaTokenSyncError):

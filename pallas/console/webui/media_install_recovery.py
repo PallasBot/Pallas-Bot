@@ -25,6 +25,7 @@ class InstallRecoveryInspection:
     config_pending: bool = False
     config_rollback_allowed: bool = False
     config_finish_allowed: bool = False
+    redis_plan: dict[str, str | None] | None = None
 
 
 def target_matches(job: AiInstallJob, root: Path | None) -> bool:
@@ -50,6 +51,7 @@ async def inspect_install_recovery(job: AiInstallJob) -> InstallRecoveryInspecti
     config = await asyncio.to_thread(media_token_recovery_status, ai_root=root, recovery_id=job.job_id)
     pending = config["pending"]
     rollback_allowed, finish_allowed = config["can_rollback"], config["can_finish"]
+    redis_plan = None
 
     def inspection(code: str, verified: bool = False) -> InstallRecoveryInspection:
         return InstallRecoveryInspection(
@@ -58,6 +60,7 @@ async def inspect_install_recovery(job: AiInstallJob) -> InstallRecoveryInspecti
             config_pending=pending,
             config_rollback_allowed=rollback_allowed,
             config_finish_allowed=finish_allowed,
+            redis_plan=redis_plan,
         )
 
     if job.target_version is None:
@@ -66,6 +69,26 @@ async def inspect_install_recovery(job: AiInstallJob) -> InstallRecoveryInspecti
         return inspection("target_changed")
     if job.action == "clone":
         return inspection("verified", verified=True)
+    if job.redis_plan is not None:
+        from pallas.console.cli.media_redis_install import local_media_redis
+
+        if root is None:
+            return inspection("not_ready")
+        choice = await asyncio.to_thread(local_media_redis, root)
+        expected_source = job.redis_plan.get("source")
+        if expected_source in {"will_create", "managed"} or (
+            expected_source == "needs_recheck" and job.redis_plan.get("package_version")
+        ):
+            expected_source = "managed"
+        elif expected_source == "needs_recheck":
+            expected_source = "external"
+        redis_plan = choice.public.model_dump()
+        if (
+            not choice.ready
+            or choice.public.source != expected_source
+            or choice.public.reason_code not in {"redis_managed_verified", "redis_external_configured"}
+        ):
+            return inspection("not_ready")
     options = job.requested_options or {}
     capabilities = options.get("prepare_capabilities") or []
     if not capabilities or options.get("no_start"):

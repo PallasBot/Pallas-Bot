@@ -13,7 +13,7 @@ import subprocess
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import psutil
 from pydantic import BaseModel
@@ -21,8 +21,11 @@ from pydantic import BaseModel
 from pallas.console.cli.ai_install import AI_REPO_GIT_URL, default_ai_clone_target, forbid_ai_clone
 from pallas.console.cli.ai_ops import managed_ai_root, resolve_ai_repo_root, supports_managed_bootstrap_config
 from pallas.console.cli.ai_supervisor import is_managed_ai_root, resolve_configured_ai_endpoint
-from pallas.console.cli.media_redis_install import MediaRedisPlan, select_media_redis
+from pallas.console.cli.media_redis_install import MediaRedisPlan, configured_ai_redis, select_media_redis
 from pallas.console.webui.media_readiness import MediaReadinessCheck, check, installation_prerequisites
+
+if TYPE_CHECKING:
+    from pallas.console.cli.media_redis_install import MediaRedisDecision
 
 _MANIFEST = "resource/media-assets-manifest.json"
 _HEAD = re.compile(r"^[a-f0-9]{40}$")
@@ -56,6 +59,7 @@ class InstallPreflight:
     target_version: str | None = None
     manifest_digest: str | None = None
     redis: MediaRedisPlan | None = None
+    redis_decision: MediaRedisDecision | None = field(default=None, repr=False)
 
     @property
     def blockers(self) -> list[str]:
@@ -598,6 +602,21 @@ def install_preflight(
         host=host,
     )
     reason = redis.public.reason_code
+    native_requires_confirmation = action != "clone" and (
+        redis.public.source == "will_create"
+        and (not prepare_media_token or no_start)
+        or reason == "redis_managed_restart"
+        and no_start
+        and prepare_media_token
+    )
+    if action != "clone" and redis.connection is not None:
+        if not prepare_media_token and configured_ai_redis(root) != redis.connection.url:
+            native_requires_confirmation = True
+        if redis.public.source == "managed" and root is not None and not supports_managed_bootstrap_config(root):
+            native_requires_confirmation = True
+    if native_requires_confirmation:
+        reason = "redis_not_confirmed"
+        redis.public.reason_code = reason
     required = prepare_media_token or (action != "clone" and not no_start)
     explanations = {
         "redis_external_configured": "外部 Redis 已连接",
@@ -606,11 +625,15 @@ def install_preflight(
         "redis_config_invalid": "AI Redis 配置无法核对，请手工修复",
         "redis_managed_verified": "已核对专用 Redis 归属与持久化",
         "redis_managed_create": "将创建专用 Redis",
+        "redis_managed_restart": "专用 Redis 已登记；启动时复核并恢复",
+        "redis_not_confirmed": "创建专用 Redis 需确认凭据准备与启动计划",
         "redis_managed_recheck": "专用 Redis 状态需要复检；不会接管或重复启动",
         "redis_external_required": "请配置明确的 AI 外部 Redis；不会继承 Bot 通用 Redis",
         "redis_package_unavailable": "当前平台无已验证的专用 Redis 包；请配置外部 Redis",
     }
-    blocking = reason in {"redis_configuration_conflict", "redis_config_invalid", "redis_managed_recheck"}
+    blocking = reason in {"redis_configuration_conflict", "redis_config_invalid", "redis_managed_recheck"} or (
+        reason == "redis_not_confirmed" and required
+    )
     status = "ok" if redis.ready else "failed" if blocking or reason == "redis_connection_failed" else "missing"
     checks.append(
         check(
@@ -671,4 +694,5 @@ def install_preflight(
         version,
         digest,
         redis.public,
+        redis,
     )

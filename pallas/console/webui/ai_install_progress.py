@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any, Literal
 import psutil
 from pydantic import BaseModel, Field
 
+from pallas.console.cli.media_redis_install import MediaRedisPlan
 from pallas.core.foundation.fs_lock import atomic_write_text, interprocess_file_lock
 from pallas.core.foundation.paths import plugin_data_dir
 
@@ -34,6 +35,7 @@ InstallStep = Literal[
     "clone",
     "update",
     "token",
+    "redis",
     "bootstrap",
     "writeback",
     "verify",
@@ -62,6 +64,7 @@ _STEPS = frozenset((
     "clone",
     "update",
     "token",
+    "redis",
     "bootstrap",
     "writeback",
     "verify",
@@ -81,6 +84,8 @@ _EVIDENCE = frozenset((
     "asset_download_completed",
     "extension_installed",
     "probe_completed",
+    "redis_verified",
+    "redis_rollback_stopped",
 ))
 _SNAPSHOT_FIELDS = (
     "job_id",
@@ -103,6 +108,7 @@ _SNAPSHOT_FIELDS = (
     "requested_options",
     "last_recheck_at",
     "recheck_code",
+    "redis_plan",
 )
 _SAFE_ACTIONS = frozenset(("recheck", "recover_config", "resume", "cancel"))
 
@@ -189,6 +195,30 @@ class InstallJournalError(RuntimeError):
     """The install cannot safely mutate state without a durable intent."""
 
 
+def safe_redis_plan(value: Any) -> dict[str, Any] | None:
+    if value is None:
+        return None
+    plan = MediaRedisPlan.model_validate(value)
+    if plan.reason_code not in {
+        "redis_external_configured",
+        "redis_connection_failed",
+        "redis_configuration_conflict",
+        "redis_config_invalid",
+        "redis_managed_create",
+        "redis_managed_verified",
+        "redis_managed_restart",
+        "redis_managed_recheck",
+        "redis_external_required",
+        "redis_package_unavailable",
+        "redis_not_confirmed",
+        "redis_plan_stale",
+    } or (
+        plan.package_version is not None and not re.fullmatch(r"\d+\.\d+\.\d+-\d+\+deb\d+u\d+", plan.package_version)
+    ):
+        raise ValueError("invalid redis plan")
+    return plan.model_dump()
+
+
 def process_identity(pid: int) -> list[int | float] | None:
     try:
         process = psutil.Process(pid)
@@ -269,6 +299,7 @@ class AiInstallJob:
     requested_options: dict[str, Any] | None = None
     last_recheck_at: float | None = None
     recheck_code: str | None = None
+    redis_plan: dict[str, Any] | None = None
 
     def record_step_evidence(
         self,
@@ -386,7 +417,7 @@ class AiInstallJob:
             "step": self.step,
             "message": self.message,
             "progress_percent": self.progress_percent,
-            "result": self.result,
+            "result": {**(self.result or {}), "redis": self.redis_plan} if self.redis_plan else self.result,
             "error": self.error,
             "created_at": self.created_at,
             "updated_at": self.updated_at,
@@ -448,6 +479,7 @@ def read_install_snapshot(*, strict: bool = False) -> AiInstallJob | None:
             raise ValueError("invalid recovery status")
         job.allowed_actions = [value for value in job.allowed_actions if value in _SAFE_ACTIONS]
         job.requested_options = safe_requested_options(job.requested_options)
+        job.redis_plan = safe_redis_plan(job.redis_plan)
         if job.recheck_code not in _RECHECK_CODES:
             job.recheck_code = None
         if not isinstance(job.last_recheck_at, (int, float)) or not math.isfinite(job.last_recheck_at):
@@ -592,6 +624,7 @@ def save_install_recheck(
     verified: bool,
     recovery_allowed: bool = False,
     recovery_pending: bool = False,
+    redis_plan: dict[str, str | None] | None = None,
     finalize: Callable[[], None] | None = None,
 ) -> AiInstallJob:
     """Persist fresh evidence only for the still-current interrupted installation."""
@@ -612,6 +645,8 @@ def save_install_recheck(
             raise InstallJournalError("安装任务状态已变化或仍在执行；请刷新后重试")
         # Do not let a failed final journal write publish an in-memory success.
         job = copy.deepcopy(job)
+        if redis_plan is not None:
+            job.redis_plan = safe_redis_plan(redis_plan)
         if finalize is not None:
             # Durable recovery intent precedes any private config rollback or cleanup.
             job.recheck_code = "config_restore_required"
@@ -705,7 +740,7 @@ async def iter_ai_install_job_sse(job_id: str) -> AsyncIterator[str]:
                 "step": job.step,
                 "message": job.message,
                 "error": job.error,
-                "result": job.result,
+                "result": job.as_dict()["result"],
                 "progress_percent": job.progress_percent,
                 "action": job.action,
                 "log_lines": list(job.log_lines[-80:]),
