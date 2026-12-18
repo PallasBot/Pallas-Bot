@@ -303,6 +303,462 @@
         }
       }
     },
+    "/pallas/api/preferences/ui": {
+      "get": {
+        "tags": [
+          "Pallas-Bot 控制台"
+        ],
+        "summary": "Ui Preferences Get",
+        "operationId": "ui_preferences_get_pallas_api_preferences_ui_get",
+        "parameters": [
+          {
+            "name": "token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Token"
+            }
+          },
+          {
+            "name": "X-Pallas-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Pallas-Token"
+            }
+          },
+          {
+            "name": "X-Pallas-Api-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Pallas-Api-Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UiStateEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "Pallas-Bot 控制台"
+        ],
+        "summary": "Ui Preferences Patch",
+        "operationId": "ui_preferences_patch_pallas_api_preferences_ui_patch",
+        "parameters": [
+          {
+            "name": "token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Token"
+            }
+          },
+          {
+            "name": "X-Pallas-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Pallas-Token"
+            }
+          },
+          {
+            "name": "X-Pallas-Api-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Pallas-Api-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UiPatch"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UiStateEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/pallas/api/preferences/wallpaper": {
+      "post": {
+        "tags": [
+          "Pallas-Bot 控制台"
+        ],
+        "summary": "Wallpaper Upload",
+        "operationId": "wallpaper_upload_pallas_api_preferences_wallpaper_post",
+        "parameters": [
+          {
+            "name": "token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Token"
+            }
+          },
+          {
+            "name": "X-Pallas-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Pallas-Token"
+            }
+          },
+          {
+            "name": "X-Pallas-Api-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Pallas-Api-Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UiStateEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "file",
+                  "revision"
+                ],
+                "properties": {
+                  "file": {
+                    "type": "string",
+                    "format": "binary"
+                  },
+                  "revision": {
+                    "type": "string",
+                    "description": "Empty for uninitialized preferences"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Pallas-Bot 控制台"
+        ],
+        "summary": "Wallpaper Delete",
+        "operationId": "wallpaper_delete_pallas_api_preferences_wallpaper_delete",
+        "parameters": [
+          {
+            "name": "token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Token"
+            }
+          },
+          {
+            "name": "X-Pallas-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Pallas-Token"
+            }
+          },
+          {
+            "name": "X-Pallas-Api-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Pallas-Api-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UiRevision"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UiStateEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/pallas/api/preferences/wallpaper/image": {
+      "get": {
+        "tags": [
+          "Pallas-Bot 控制台"
+        ],
+        "summary": "Wallpaper Image",
+        "operationId": "wallpaper_image_pallas_api_preferences_wallpaper_image_get",
+        "parameters": [
+          {
+            "name": "revision",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{32}$",
+              "title": "Revision"
+            }
+          },
+          {
+            "name": "token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Token"
+            }
+          },
+          {
+            "name": "X-Pallas-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Pallas-Token"
+            }
+          },
+          {
+            "name": "X-Pallas-Api-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Pallas-Api-Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "image/webp": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/pallas/api/acl/rules": {
       "get": {
         "tags": [
@@ -41786,6 +42242,278 @@
         "type": "object",
         "title": "SystemRestartAvailabilityData"
       },
+      "UiPatch": {
+        "properties": {
+          "revision": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{32}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision"
+          },
+          "prefs": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UiPrefs"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "wallpaper": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WallpaperPrefs"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "revision"
+        ],
+        "title": "UiPatch"
+      },
+      "UiPrefs": {
+        "properties": {
+          "theme": {
+            "type": "string",
+            "enum": [
+              "dark",
+              "light",
+              "system"
+            ],
+            "title": "Theme",
+            "default": "system"
+          },
+          "controlRadius": {
+            "type": "integer",
+            "maximum": 20.0,
+            "minimum": 4.0,
+            "title": "Controlradius",
+            "default": 10
+          },
+          "radius": {
+            "type": "string",
+            "enum": [
+              "tight",
+              "default",
+              "round"
+            ],
+            "title": "Radius",
+            "default": "default"
+          },
+          "surfaceStyle": {
+            "type": "string",
+            "enum": [
+              "solid",
+              "glass"
+            ],
+            "title": "Surfacestyle",
+            "default": "glass"
+          },
+          "density": {
+            "type": "string",
+            "enum": [
+              "comfortable",
+              "compact"
+            ],
+            "title": "Density",
+            "default": "comfortable"
+          },
+          "motionPreference": {
+            "type": "string",
+            "enum": [
+              "standard",
+              "gentle",
+              "off"
+            ],
+            "title": "Motionpreference",
+            "default": "standard"
+          },
+          "accentPreset": {
+            "type": "string",
+            "enum": [
+              "sky",
+              "indigo",
+              "emerald",
+              "rose",
+              "amber",
+              "violet"
+            ],
+            "title": "Accentpreset",
+            "default": "violet"
+          },
+          "uiPreset": {
+            "type": "string",
+            "enum": [
+              "gs",
+              "shadcn"
+            ],
+            "title": "Uipreset",
+            "default": "shadcn"
+          },
+          "sidebarCollapsed": {
+            "type": "boolean",
+            "title": "Sidebarcollapsed",
+            "default": false
+          },
+          "sidebarLayout": {
+            "type": "string",
+            "enum": [
+              "docked",
+              "floating",
+              "line"
+            ],
+            "title": "Sidebarlayout",
+            "default": "docked"
+          },
+          "sidebarWidth": {
+            "type": "string",
+            "enum": [
+              "compact",
+              "default",
+              "wide"
+            ],
+            "title": "Sidebarwidth",
+            "default": "default"
+          },
+          "workspaceSwitchMode": {
+            "type": "string",
+            "enum": [
+              "tabs",
+              "dropdown",
+              "bottom"
+            ],
+            "title": "Workspaceswitchmode",
+            "default": "dropdown"
+          },
+          "glassBlur": {
+            "type": "integer",
+            "maximum": 40.0,
+            "minimum": 8.0,
+            "title": "Glassblur",
+            "default": 12
+          },
+          "cardGlassOpacity": {
+            "type": "number",
+            "maximum": 0.88,
+            "minimum": 0.08,
+            "title": "Cardglassopacity",
+            "default": 0.25
+          },
+          "shadowIntensity": {
+            "type": "number",
+            "maximum": 1.8,
+            "minimum": 0.0,
+            "title": "Shadowintensity",
+            "default": 0.55
+          },
+          "showUpdateChangelog": {
+            "type": "boolean",
+            "title": "Showupdatechangelog",
+            "default": true
+          },
+          "tablePageSize": {
+            "type": "integer",
+            "maximum": 80.0,
+            "minimum": 4.0,
+            "title": "Tablepagesize",
+            "default": 12
+          },
+          "botGitHistoryLimit": {
+            "type": "integer",
+            "maximum": 50.0,
+            "minimum": 5.0,
+            "title": "Botgithistorylimit",
+            "default": 10
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "UiPrefs"
+      },
+      "UiRevision": {
+        "properties": {
+          "revision": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{32}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "revision"
+        ],
+        "title": "UiRevision"
+      },
+      "UiState": {
+        "properties": {
+          "initialized": {
+            "type": "boolean",
+            "title": "Initialized",
+            "default": false
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{32}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision"
+          },
+          "prefs": {
+            "$ref": "#/components/schemas/UiPrefs"
+          },
+          "wallpaper": {
+            "$ref": "#/components/schemas/WallpaperState"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "UiState"
+      },
+      "UiStateEnvelope": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": true,
+            "title": "Ok",
+            "default": true
+          },
+          "data": {
+            "$ref": "#/components/schemas/UiState"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "title": "UiStateEnvelope"
+      },
       "ValidationError": {
         "properties": {
           "loc": {
@@ -41825,6 +42553,126 @@
           "type"
         ],
         "title": "ValidationError"
+      },
+      "WallpaperImage": {
+        "properties": {
+          "revision": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Revision"
+          },
+          "mime": {
+            "type": "string",
+            "const": "image/webp",
+            "title": "Mime",
+            "default": "image/webp"
+          },
+          "size": {
+            "type": "integer",
+            "maximum": 20971520.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Size"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "revision",
+          "size"
+        ],
+        "title": "WallpaperImage"
+      },
+      "WallpaperPrefs": {
+        "properties": {
+          "preset": {
+            "type": "string",
+            "enum": [
+              "none",
+              "ice",
+              "slate",
+              "night"
+            ],
+            "title": "Preset",
+            "default": "none"
+          },
+          "fit": {
+            "type": "string",
+            "enum": [
+              "cover",
+              "contain"
+            ],
+            "title": "Fit",
+            "default": "cover"
+          },
+          "blur": {
+            "type": "integer",
+            "maximum": 24.0,
+            "minimum": 0.0,
+            "title": "Blur",
+            "default": 0
+          },
+          "scrim": {
+            "type": "integer",
+            "maximum": 95.0,
+            "minimum": 75.0,
+            "title": "Scrim",
+            "default": 80
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "WallpaperPrefs"
+      },
+      "WallpaperState": {
+        "properties": {
+          "preset": {
+            "type": "string",
+            "enum": [
+              "none",
+              "ice",
+              "slate",
+              "night"
+            ],
+            "title": "Preset",
+            "default": "none"
+          },
+          "fit": {
+            "type": "string",
+            "enum": [
+              "cover",
+              "contain"
+            ],
+            "title": "Fit",
+            "default": "cover"
+          },
+          "blur": {
+            "type": "integer",
+            "maximum": 24.0,
+            "minimum": 0.0,
+            "title": "Blur",
+            "default": 0
+          },
+          "scrim": {
+            "type": "integer",
+            "maximum": 95.0,
+            "minimum": 75.0,
+            "title": "Scrim",
+            "default": 80
+          },
+          "image": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WallpaperImage"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "WallpaperState"
       },
       "_AclRuleBody": {
         "properties": {

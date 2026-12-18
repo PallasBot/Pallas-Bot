@@ -161,3 +161,17 @@ Commit 推荐：`feat(webui): 中文说明` / `fix(webui): …`
 - [WebUI 插件配置（后端）](/common/webui)
 - [WebUI API](/common/webui/api/)
 - [本地开发环境](environment.md)
+
+## 部署级外观偏好
+
+所有显式外观设置（包括表格每页数量和 Git 历史条数）通过已鉴权的控制台 API
+`GET/PATCH /preferences/ui` 保存至 Bot 数据目录下的 `pb_webui/ui-preferences`。未初始化 GET 返回默认值、
+`initialized=false`、`revision=null`，不会新建设置文件。客户端写入必须提交当前 revision，首次写入传 null；
+版本不一致返回 HTTP 409，应重新读取后提示用户处理冲突，不能静默覆盖。
+
+自定义背景仅存私有文件，不能使用远程地址或嵌入配置。上传 `POST /preferences/wallpaper` 为 multipart
+（`file` 和 `revision`，初始 revision 用空字符串）；文件上限 20 MiB，像素上限 1600 万，支持
+PNG/JPEG/WebP/AVIF/BMP/GIF 的静态首帧，实际解码后重新编码为 WebP。反向代理的请求体上限需略大于
+20 MiB，以容纳 multipart 开销。上传选择自定义背景并将预设设为 none；PATCH 明确选择任何预设都会清除
+自定义图。DELETE 同一路径传 JSON revision，仅删除图像；GET `/preferences/wallpaper/image?revision=图片版本`
+需要认证且不允许客户端缓存。上述路径均相对于控制台 API 前缀；设置响应均返回完整当前快照。

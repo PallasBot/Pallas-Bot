@@ -118,6 +118,7 @@ def register_extended_api(
     from .social_api import register_social_router
     from .stats_dashboard_api import register_stats_dashboard_router
     from .system_home_api import register_system_home_router
+    from .ui_preferences_api import register_ui_preferences_router
     from .update_api import register_update_router
 
     register_auth_security_router(
@@ -134,6 +135,13 @@ def register_extended_api(
             plugin_config,
             x_pallas_token=x_pallas_token,
             token=token,
+        ),
+    )
+    register_ui_preferences_router(
+        router,
+        x=x,
+        check_write_token=lambda *, x_pallas_token=None, token=None: check_pallas_write_token(
+            plugin_config, x_pallas_token=x_pallas_token, token=token
         ),
     )
     register_acl_router(router, x=x)
