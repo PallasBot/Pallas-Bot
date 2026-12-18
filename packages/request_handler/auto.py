@@ -114,12 +114,19 @@ def enqueue(key: str, kind: str, target: str, flag: str) -> bool:
     return True
 
 
+async def owner_invite(key: str, kind: str, target: str) -> bool:
+    if kind != "group":
+        return False
+    req = pending_group.get(key, {}).get(target) or {}
+    uid = req.get("user_id")
+    return uid is not None and await user_is_bot_admin(int(key), int(uid))
+
+
 async def enabled(key: str, kind: str, target: str) -> bool:
     config = BotConfig(int(key))
     if kind == "friend":
         return await config.auto_accept_friend()
-    req = pending_group.get(key, {}).get(target)
-    return bool(req) and (await config.auto_accept_group() or await user_is_bot_admin(int(key), req["user_id"]))
+    return await config.auto_accept_group() or await owner_invite(key, kind, target)
 
 
 async def process(bot: Bot) -> None:
@@ -128,26 +135,33 @@ async def process(bot: Bot) -> None:
     state = state_for(key)
     if not state["queue"] or state["due"] > time():
         return
-    row = next(
-        (row for row in state["queue"] if limit(state, row[0]) == 0 or state[row[0]] < limit(state, row[0])),
-        None,
-    )
+    row = None
+    for candidate in state["queue"]:
+        if (
+            limit(state, candidate[0]) == 0
+            or state[candidate[0]] < limit(state, candidate[0])
+            or await owner_invite(key, candidate[0], candidate[1])
+        ):
+            row = candidate
+            break
     if row is None:
         return
-    kind, target, flag = row
+    kind, target, flag = row[0], row[1], row[2]
+    exempt = await owner_invite(key, kind, target)
     active = await enabled(key, kind, target)
     # 等待权限查询时可能收到新申请。
     state = state_for(key)
     if row not in state["queue"]:
         return
-    if active and limit(state, kind) > 0 and state[kind] >= limit(state, kind):
+    if active and not exempt and limit(state, kind) > 0 and state[kind] >= limit(state, kind):
         return
     state["queue"].remove(row)
-    if not active or limit(state, kind) == 0:
+    if not active or (limit(state, kind) == 0 and not exempt):
         save_json_file(path, state)
         await manual_notice(bot, kind, target, "自动同意已关闭或今日名额已用完。")
         return
-    state[kind] += 1
+    if not exempt:
+        state[kind] += 1
     state["due"] = time() + randint(120, 600)
     save_json_file(path, state)
     approve = approve_friend_by_uid if kind == "friend" else approve_group_invite_by_gid
@@ -157,7 +171,7 @@ async def process(bot: Bot) -> None:
         clear_quick_approve_state(key, kind, target)
     else:
         latest = state_for(key)
-        if latest["day"] == state["day"]:
+        if not exempt and latest["day"] == state["day"]:
             latest[kind] -= 1
             save_json_file(path, latest)
         if pending_flag(key, kind, target) == flag:

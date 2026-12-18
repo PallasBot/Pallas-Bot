@@ -41,7 +41,8 @@ REQUEST_HANDLER_USAGE_LINES = (
     f"{APPROVE_ALL_FRIENDS_COMMAND} / {REJECT_ALL_FRIENDS_COMMAND}；"
     f"{APPROVE_ALL_GROUPS_COMMAND} / {REJECT_ALL_GROUPS_COMMAND} — 批量处理当前列表",
     f"{AUTO_ACCEPT_STATUS_COMMAND}；开启 / 关闭自动同意好友；开启 / 关闭自动同意入群 — 查看或切换自动同意",
-    f"{SET_AUTO_LIMIT_COMMAND} 好友 5；{SET_AUTO_LIMIT_COMMAND} 入群 3 — 设置本账号每日上限",
+    f"{SET_AUTO_LIMIT_COMMAND} 好友 5；{SET_AUTO_LIMIT_COMMAND} 入群 3 — 设置本账号每日上限；"
+    "0 转手动，默认跟随控制台；入群号主邀请始终自动通过且不占名额",
     f"{DISPLAY_AUTO_RECORDS_COMMAND} — 查看今天的自动审批结果",
 )
 

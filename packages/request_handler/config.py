@@ -27,9 +27,9 @@ class Config(BaseModel, extra="ignore"):
         default=3,
         ge=0,
         description=field_help(
-            "每个账号每天自动同意的入群邀请上限，含号主邀请",
+            "每个账号每天自动同意的入群邀请上限（不含号主邀请）",
             "非负整数，0 表示仅人工审批",
-            "按服务器本地日期重置，超额排队至次日",
+            "号主邀请始终自动通过且不占名额；按服务器本地日期重置，超额排队至次日",
         ),
     )
     request_handler_notify_superusers: bool = Field(

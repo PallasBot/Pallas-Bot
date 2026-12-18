@@ -81,7 +81,7 @@ from packages.request_handler.texts import (
 )
 from pallas.api.logging import format_plugin_event
 from pallas.api.perm import private_message_permission_for_command, satisfies_command_permission
-from pallas.core.foundation.config import BotConfig, GroupConfig, UserConfig
+from pallas.core.foundation.config import BotConfig, GroupConfig, UserConfig, user_is_bot_admin
 
 request_cmd = on_request(priority=14, block=False)
 
@@ -470,6 +470,14 @@ async def handle_group_request(bot: Bot, event: GroupRequestEvent):
         }
         persist_pending_group(bot_key)
 
+        if await user_is_bot_admin(bot_id, event.user_id):
+            ok, _ = await approve_group_invite_by_gid(bot, bot_key, group_key)
+            if ok:
+                clear_quick_approve_state(bot_key, "group", group_key)
+            elif pending_group.get(bot_key, {}).get(group_key, {}).get("flag") == event.flag:
+                await auto.manual_notice(bot, "group", group_key, "自动同意未成功。")
+            return
+
         queued = await auto.enabled(bot_key, "group", group_key) and auto.enqueue(
             bot_key, "group", group_key, event.flag
         )
@@ -718,7 +726,7 @@ async def handle_auto_accept_status(bot: Bot, event: MessageEvent):
         f"【自动同意】\n{auto_status_line(state, 'friend', friend_on)}\n"
         f"{auto_status_line(state, 'group', group_on)}\n"
         "好友和入群共用队列，每次随机等待 2～10 分钟；超额申请留待次日。\n"
-        "关闭入群自动同意后，号主邀请仍受每日上限控制。\n\n"
+        "号主邀请始终自动通过，不占每日名额；关闭自动同意后其它申请转为手动处理。\n\n"
         "开关示例：开启自动同意好友、关闭自动同意入群\n"
         "上限示例：设置自动同意 好友 5\n"
         "恢复默认：设置自动同意 入群 默认"
@@ -743,7 +751,7 @@ async def handle_set_auto_limit(bot: Bot, event: MessageEvent, args: Message = C
     if not match:
         await set_auto_limit_cmd.finish(
             "请指定申请类型和每日上限，例如：\n设置自动同意 好友 5\n设置自动同意 入群 3\n"
-            "填 0 改为手动处理，填「默认」跟随控制台。"
+            "填 0 改为手动处理，填「默认」跟随控制台；入群号主邀请始终自动通过且不占名额。"
         )
         return
     label, raw = match.groups()
@@ -752,7 +760,12 @@ async def handle_set_auto_limit(bot: Bot, event: MessageEvent, args: Message = C
     maximum = await auto.set_limit(bot, kind, value)
     source = "已恢复控制台默认值" if value is None else "已更新本账号的每日上限"
     label = "好友申请" if kind == "friend" else "入群邀请"
-    result = f"每天最多自动同意 {maximum} 条{label}。" if maximum else f"{label}全部改为手动处理。"
+    if maximum:
+        result = f"每天最多自动同意 {maximum} 条{label}。"
+    elif kind == "group":
+        result = "普通入群邀请改为手动处理；号主邀请仍自动通过且不占每日名额。"
+    else:
+        result = "好友申请全部改为手动处理。"
     await set_auto_limit_cmd.finish(f"{source}。{result}\n自动同意开关和今日已用名额不变。")
 
 
@@ -794,7 +807,7 @@ async def handle_disable_auto_group(bot: Bot, event: MessageEvent):
         format_plugin_event("disable_auto_group", f"Bot [{bot.self_id}] disabled automatic group invitation approval")
     )
     await disable_auto_group_cmd.finish(
-        "已关闭入群自动同意。号主邀请仍会在额度内自动通过。\n如需全部手动处理，请发送「设置自动同意 入群 0」。"
+        "已关闭入群自动同意。普通入群邀请改为手动处理；号主邀请仍自动通过且不占每日名额。"
     )
 
 

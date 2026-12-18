@@ -50,6 +50,52 @@ def test_merge_write_bot_entry_preserves_other_bot_updates(tmp_path: Path) -> No
     assert json.loads(path.read_text(encoding="utf-8")) == {"2002": {"kind": "friend", "target_id": "2", "ts": 99}}
 
 
+def test_group_invite_owner_bypasses_auto_switch(monkeypatch) -> None:
+    monkeypatch.setattr(auto, "pending_group", {"1": {"g": {"flag": "fg", "user_id": 42}}})
+    monkeypatch.setattr(
+        auto,
+        "BotConfig",
+        lambda _bid: SimpleNamespace(
+            auto_accept_group=AsyncMock(return_value=False),
+            auto_accept_friend=AsyncMock(return_value=False),
+        ),
+    )
+    monkeypatch.setattr(auto, "user_is_bot_admin", AsyncMock(return_value=True))
+    assert asyncio.run(auto.enabled("1", "group", "g"))
+
+
+def test_queued_owner_invite_does_not_consume_daily_limit(tmp_path, monkeypatch) -> None:
+    now = datetime.now().replace(hour=12, minute=0, second=0, microsecond=0)
+    clock = [now.timestamp()]
+    monkeypatch.setattr(auto, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(auto, "time", lambda: clock[0])
+    monkeypatch.setattr(auto, "randint", lambda *_: 120)
+    monkeypatch.setattr(auto, "pending_group", {"1": {"g": {"flag": "fg", "user_id": 42}}})
+    monkeypatch.setattr(auto, "limit", lambda state, kind: 1)
+    monkeypatch.setattr(
+        auto,
+        "BotConfig",
+        lambda _bid: SimpleNamespace(
+            auto_accept_group=AsyncMock(return_value=False),
+            auto_accept_friend=AsyncMock(return_value=False),
+        ),
+    )
+    monkeypatch.setattr(auto, "user_is_bot_admin", AsyncMock(return_value=True))
+    group = AsyncMock(return_value=(True, "ok"))
+    monkeypatch.setattr(auto, "approve_group_invite_by_gid", group)
+    monkeypatch.setattr(auto, "clear_quick_approve_state", lambda *args: None)
+    state_path = tmp_path / "auto_1.json"
+    state_path.write_text(
+        json.dumps({"day": now.date().isoformat(), "friend": 0, "group": 1, "queue": [], "due": 0}),
+        encoding="utf-8",
+    )
+    assert auto.enqueue("1", "group", "g", "fg")
+    clock[0] += 120
+    asyncio.run(auto.process(SimpleNamespace(self_id="1")))
+    assert group.await_count == 1
+    assert auto.state_for("1")["group"] == 1
+
+
 def test_auto_queue_waits_for_next_day_without_blocking_other_kind(tmp_path, monkeypatch) -> None:
     now = datetime.now().replace(hour=12, minute=0, second=0, microsecond=0)
     clock = [now.timestamp()]

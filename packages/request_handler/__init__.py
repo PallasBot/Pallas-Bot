@@ -192,7 +192,7 @@ __plugin_meta__ = PluginMetadata(
                 "trigger_condition": "设置自动同意 好友/入群 数量/默认",
                 "command_permission": "request.set_auto_limit",
                 "brief_des": "设置每日上限",
-                "detail_des": "只影响本账号。填 0 仅人工审批，填「默认」恢复跟随控制台。",
+                "detail_des": "只影响本账号。填 0 转手动，填「默认」跟随控制台；入群号主邀请始终自动通过且不占名额。",
             },
             {
                 "func": "自动同意开关",
@@ -208,7 +208,7 @@ __plugin_meta__ = PluginMetadata(
                     "request.disable_auto_group",
                 ],
                 "brief_des": "自动同意策略",
-                "detail_des": "查看或切换好友申请、入群申请的自动同意状态。",
+                "detail_des": "查看或切换好友申请、入群申请的自动同意状态；关闭入群后号主邀请仍自动通过且不占名额。",
             },
         ],
     },
