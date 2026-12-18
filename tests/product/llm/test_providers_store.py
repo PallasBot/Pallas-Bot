@@ -847,3 +847,60 @@ def test_registered_model_flag_rejects_non_boolean_without_writing(
         upsert_provider_row(document["providers"][0])
     assert store.read_bytes() == before
     assert load_providers_document()["providers"][0]["models"][0]["reasoning_effort_none_on_disable"] is True
+
+
+def test_explicit_task_backup_removal_does_not_inherit_summary(tmp_path: Path, monkeypatch) -> None:
+    from pallas.product.llm.providers_store import resolve_endpoint_candidates_for_task
+    from pallas.product.llm.task_routing import _chain_fallback_models
+
+    store = tmp_path / "llm_providers.json"
+    monkeypatch.setattr("pallas.product.llm.providers_store.providers_store_path", lambda: store)
+    monkeypatch.setattr("pallas.product.llm.providers_store._read_ai_providers_toml", lambda: None)
+    clear_providers_store_cache()
+    providers = [
+        {"id": "cpa", "base_url": "https://a.example/v1", "default_model": "gpt-6-luna"},
+        {"id": "other", "base_url": "https://b.example/v1", "default_model": "other-model"},
+    ]
+    saved = save_providers_document({
+        "providers": providers,
+        "routing": {
+            "route_source": "tasks",
+            "tasks": {"llm_chat": "cpa", "drunk": "cpa", "turn_decision": "other"},
+            "task_backups": {"drunk": "cpa"},
+            "task_backup_models": {"drunk": "deepseek/deepseek-flash"},
+            "tier_backups": {"high": "cpa"},
+            "tier_backup_models": {"high": "deepseek/deepseek-flash"},
+            "chain_fallback": ["cpa", "other"],
+        },
+    })
+    assert [e.model for e in resolve_endpoint_candidates_for_task("llm_chat")] == ["gpt-6-luna"]
+    assert [e.model for e in resolve_endpoint_candidates_for_task("drunk")] == [
+        "gpt-6-luna", "deepseek/deepseek-flash",
+    ]
+    assert [e.model for e in resolve_endpoint_candidates_for_task("turn_decision")] == ["other-model"]
+    assert _chain_fallback_models(saved, task="llm_chat", primary_provider="cpa", primary_model="gpt-6-luna") == ()
+    assert _chain_fallback_models(saved, task="drunk", primary_provider="cpa", primary_model="gpt-6-luna") == (
+        "deepseek/deepseek-flash",
+    )
+    assert [e.provider_id for e in resolve_endpoint_candidates_for_task("memory_episode")] == ["cpa", "other"]
+
+
+def test_cleared_tier_backup_does_not_inherit_other_tier_primary(tmp_path: Path, monkeypatch) -> None:
+    from pallas.product.llm.providers_store import resolve_endpoint_candidates_for_task
+
+    store = tmp_path / "llm_providers.json"
+    monkeypatch.setattr("pallas.product.llm.providers_store.providers_store_path", lambda: store)
+    monkeypatch.setattr("pallas.product.llm.providers_store._read_ai_providers_toml", lambda: None)
+    clear_providers_store_cache()
+    save_providers_document({
+        "providers": [
+            {"id": "a", "base_url": "https://a.example/v1", "default_model": "ma"},
+            {"id": "b", "base_url": "https://b.example/v1", "default_model": "mb"},
+        ],
+        "routing": {
+            "route_source": "tiers", "tasks": {"llm_chat": "a", "turn_decision": "b"},
+            "tier_backups": {"low": "a"}, "chain_fallback": ["a", "b"],
+        },
+    })
+    assert [e.provider_id for e in resolve_endpoint_candidates_for_task("llm_chat")] == ["a"]
+    assert [e.provider_id for e in resolve_endpoint_candidates_for_task("turn_decision")] == ["b", "a"]

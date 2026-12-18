@@ -113,10 +113,12 @@ at-chat 系统提示词 `pallas/product/persona/at_chat_system_prompt.txt` 只�
 ```text
 routing.tasks[task]                       → 主提供方（WebUI 任务编排写入）
 routing.task_backups[task]                → 全任务备用（可含 backup model）
-routing.tier_backups[high|low]            → 档位备用（low 含记忆与后台任务）
-routing.chain_fallback                    → 其余提供方兜底
+routing.tier_backups[high|low]            → 档位备用（逐任务模式仅为摘要，不参与路由）
+routing.chain_fallback                    → 未指定主提供方的任务或旧配置兜底
 provider.task_models[task] / default_model → 该提供方下的具体模型
 ```
+
+WebUI 已指定主提供方的任务仅使用当前编排的主备，清空备用不会从其他任务的档位摘要或自动生成的全局链补回；未标记编排来源的旧配置保留原有兜底顺序。
 
 任务分两类：
 

@@ -144,6 +144,42 @@ def _resolve_provider_task_model(providers_payload: dict[str, Any], provider_id:
     return default_model or None
 
 
+def routing_candidate_slots(routing: dict[str, Any], task: str) -> list[tuple[str, str]]:
+    """Resolve configured slots before filtering unavailable endpoints.
+
+    WebUI generates tier summaries and a provider chain from the editor. They
+    must not resurrect a backup explicitly cleared in that editor.
+    Legacy documents without a source retain their original fallback order.
+    """
+    primary = _mapping_lookup(routing.get("tasks"), task) or ""
+    source = str(routing.get("route_source") or "").strip()
+    slots: list[tuple[str, str]] = []
+
+    def add(provider: str | None, model: str | None = None) -> None:
+        slot = (provider or "", model or "")
+        if slot[0] and slot not in slots:
+            slots.append(slot)
+
+    add(primary)
+    add(
+        _mapping_lookup(routing.get("task_backups"), task),
+        _mapping_lookup(routing.get("task_backup_models"), task),
+    )
+    tier = task_route_tier(task)
+    if tier and source != "tasks":
+        add(
+            _mapping_lookup(routing.get("tier_backups"), tier),
+            _mapping_lookup(routing.get("tier_backup_models"), tier),
+        )
+    # Independently configured tasks must not inherit other tasks' providers.
+    # Unassigned tasks still use the global chain to select a default.
+    chain = routing.get("chain_fallback")
+    if (not primary or source not in ("tasks", "tiers")) and isinstance(chain, list):
+        for provider in chain:
+            add(str(provider or "").strip())
+    return slots
+
+
 def _chain_fallback_models(
     providers_payload: dict[str, Any],
     *,
@@ -155,58 +191,18 @@ def _chain_fallback_models(
     if not isinstance(routing, dict):
         return ()
 
-    tier = task_route_tier(task)
-
     out: list[str] = []
-    seen: set[str] = set()
-    primary_model_norm = str(primary_model or "").strip()
-    if primary_model_norm:
-        seen.add(primary_model_norm)
-
-    def add_model(model: str | None) -> None:
-        name = str(model or "").strip()
-        if not name or name in seen:
-            return
-        seen.add(name)
-        out.append(name)
-
-    # 全任务备用优先于高低档备用
-    task_backups = routing.get("task_backups")
-    task_backup_models = routing.get("task_backup_models")
-    if isinstance(task_backups, dict):
-        backup_provider = str(task_backups.get(task) or "").strip()
-        backup_model = ""
-        if isinstance(task_backup_models, dict):
-            backup_model = str(task_backup_models.get(task) or "").strip()
-        if backup_provider:
-            if backup_model:
-                add_model(backup_model)
-            elif backup_provider != primary_provider:
-                add_model(_resolve_provider_task_model(providers_payload, backup_provider, task))
-
-    if tier:
-        tier_backups = routing.get("tier_backups")
-        tier_backup_models = routing.get("tier_backup_models")
-        backup_provider = ""
-        backup_model = ""
-        if isinstance(tier_backups, dict):
-            backup_provider = str(tier_backups.get(tier) or "").strip()
-        if isinstance(tier_backup_models, dict):
-            backup_model = str(tier_backup_models.get(tier) or "").strip()
-        if backup_provider:
-            if backup_model:
-                add_model(backup_model)
-            elif backup_provider != primary_provider:
-                add_model(_resolve_provider_task_model(providers_payload, backup_provider, task))
-
-    chain_fallback = routing.get("chain_fallback")
-    if not isinstance(chain_fallback, list):
-        return tuple(out)
-    for raw in chain_fallback:
-        provider_id = str(raw or "").strip()
-        if not provider_id or provider_id == primary_provider:
+    seen = {str(primary_model or "").strip()}
+    for provider_id, override in routing_candidate_slots(routing, task):
+        if provider_id == primary_provider and not override:
             continue
-        add_model(_resolve_provider_task_model(providers_payload, provider_id, task))
+        row = _provider_row(providers_payload, provider_id)
+        if not row or row.get("enabled", True) is False:
+            continue
+        model = override or _resolve_provider_task_model(providers_payload, provider_id, task)
+        if model and model not in seen:
+            seen.add(model)
+            out.append(model)
     return tuple(out)
 
 

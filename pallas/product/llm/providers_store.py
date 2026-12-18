@@ -835,43 +835,17 @@ def resolve_endpoint_candidates_for_task(task: str = "llm_chat") -> list[Resolve
     doc = load_providers_document()
     task_name = str(task or "llm_chat").strip().lower() or "llm_chat"
     routing = doc.get("routing") if isinstance(doc.get("routing"), dict) else {}
-    tasks = routing.get("tasks") if isinstance(routing.get("tasks"), dict) else {}
-    chain = routing.get("chain_fallback") if isinstance(routing.get("chain_fallback"), list) else []
+    from pallas.product.llm.task_routing import routing_candidate_slots
 
-    candidates: list[tuple[str, str]] = []
-
-    def add_candidate(provider_id: str, model_override: str = "") -> None:
-        candidate = (str(provider_id or "").strip(), str(model_override or "").strip())
-        if candidate[0] and candidate not in candidates:
-            candidates.append(candidate)
-
-    primary = str(tasks.get(task_name) or "").strip()
-    if primary:
-        add_candidate(primary)
-    task_backups = routing.get("task_backups") if isinstance(routing.get("task_backups"), dict) else {}
-    task_backup_models = (
-        routing.get("task_backup_models") if isinstance(routing.get("task_backup_models"), dict) else {}
-    )
-    add_candidate(task_backups.get(task_name), task_backup_models.get(task_name))
-    from pallas.product.llm.task_routing import task_route_tier
-
-    tier = task_route_tier(task_name)
-    tier_backups = routing.get("tier_backups") if isinstance(routing.get("tier_backups"), dict) else {}
-    tier_backup_models = (
-        routing.get("tier_backup_models") if isinstance(routing.get("tier_backup_models"), dict) else {}
-    )
-    if tier:
-        add_candidate(tier_backups.get(tier), tier_backup_models.get(tier))
-    for item in chain:
-        pid = str(item or "").strip()
-        add_candidate(pid)
+    candidates = routing_candidate_slots(routing, task_name)
     if not candidates:
         for row in doc.get("providers") or []:
             if isinstance(row, dict) and str(row.get("id") or "").strip():
-                add_candidate(str(row["id"]).strip())
+                candidates.append((str(row["id"]).strip(), ""))
                 break
 
     out: list[ResolvedLlmEndpoint] = []
+    seen: set[tuple[str, str]] = set()
     for pid, model_override in candidates:
         row = find_provider(pid, doc=doc)
         if row is None:
@@ -892,8 +866,9 @@ def resolve_endpoint_candidates_for_task(task: str = "llm_chat") -> list[Resolve
                 model = local_model
             elif not model:
                 model = str(local_doc.get("llm_model") or "").strip()
-        if not base_url or not model:
+        if not base_url or not model or (pid, model) in seen:
             continue
+        seen.add((pid, model))
         api_keys = tuple(resolve_provider_api_keys(row))
         out.append(
             ResolvedLlmEndpoint(
