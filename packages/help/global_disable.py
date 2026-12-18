@@ -49,8 +49,6 @@ def invalidate_global_disabled_cache() -> None:
 
 
 def file_mtime_ns(path) -> int:
-    if not path.exists():
-        return 0
     try:
         return path.stat().st_mtime_ns
     except OSError:

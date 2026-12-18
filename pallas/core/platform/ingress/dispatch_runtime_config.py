@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 from threading import Lock
+from time import monotonic
 from typing import Self
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -18,6 +19,7 @@ from pallas.core.platform.ingress.fleet_dispatch_scale import scaled_dispatch_in
 _config_lock = Lock()
 _cached: IngressDispatchRuntimeConfig | None = None
 _cached_rev: tuple[tuple[int, int], ...] | None = None
+_next_revision_check = 0.0
 
 
 def dispatch_env_raw(name_upper: str) -> str | None:
@@ -546,10 +548,14 @@ def clear_ingress_dispatch_runtime_config_cache() -> None:
 
 
 def get_ingress_dispatch_runtime_config() -> IngressDispatchRuntimeConfig:
-    global _cached, _cached_rev
-    rev = repo_settings_disk_revision()
+    global _cached, _cached_rev, _next_revision_check
     with _config_lock:
+        now = monotonic()
+        if _cached is not None and now < _next_revision_check:
+            return _cached
+        rev = repo_settings_disk_revision()
         if _cached is None or _cached_rev != rev:
             _cached = IngressDispatchRuntimeConfig.from_env()
             _cached_rev = rev
+        _next_revision_check = now + 0.25
         return _cached

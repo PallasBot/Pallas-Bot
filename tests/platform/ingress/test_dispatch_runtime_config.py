@@ -120,7 +120,9 @@ def test_send_queue_max_depth_floor_is_32(monkeypatch: pytest.MonkeyPatch) -> No
 
 def test_runtime_config_snapshot_rebuilds_when_disk_revision_changes(monkeypatch: pytest.MonkeyPatch) -> None:
     state: dict[str, Any] = {"rev": ((1, 1),), "env": {}}
-    monkeypatch.setattr(config, "repo_settings_disk_revision", lambda: state["rev"])
+    checks = []
+    monkeypatch.setattr(config, "repo_settings_disk_revision", lambda: checks.append(1) or state["rev"])
+    monkeypatch.setattr(config, "monotonic", lambda: state.get("now", 0))
     monkeypatch.setattr(config, "dispatch_env_raw", lambda key: state["env"].get(key))
 
     first = config.get_ingress_dispatch_runtime_config()
@@ -130,6 +132,8 @@ def test_runtime_config_snapshot_rebuilds_when_disk_revision_changes(monkeypatch
     assert config.get_ingress_dispatch_runtime_config() is first
 
     state["rev"] = ((2, 2),)
+    assert len(checks) == 1
+    state["now"] = 0.25
     rebuilt = config.get_ingress_dispatch_runtime_config()
     assert rebuilt is not first
     assert rebuilt.send_queue_max_depth == 1024
