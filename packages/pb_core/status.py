@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import platform
+import re
 import time
 
 from pallas.core.foundation.bot_version import get_bot_current_version, get_pallas_bot_version_for_reporting
 
 _PROCESS_STARTED_AT = time.monotonic()
+_GIT_DESCRIBE_RE = re.compile(r"^(?P<version>.+)-\d+-g[0-9a-f]{4,40}(?P<dirty>-dirty)?$", re.IGNORECASE)
 
 
 def _format_uptime(elapsed_sec: float) -> str:
@@ -26,16 +28,31 @@ def _format_uptime(elapsed_sec: float) -> str:
     return "".join(parts)
 
 
+def _compact_version(raw: str) -> tuple[str, bool]:
+    value = (raw or "").strip()
+    match = _GIT_DESCRIBE_RE.match(value)
+    if match:
+        return match.group("version"), bool(match.group("dirty"))
+    if value.lower().endswith("-dirty"):
+        return value[:-6], True
+    return value, False
+
+
 def format_runtime_status_text(*, self_id: str | int | None = None) -> str:
     lines: list[str] = ["【牛牛状态】"]
-    version = get_pallas_bot_version_for_reporting()
+    version, dirty = _compact_version(get_pallas_bot_version_for_reporting())
     lines.append(f"版本：{version or 'unknown'}")
 
     git_info = get_bot_current_version()
     commit = (git_info.get("commit") or "").strip()
     tag = (git_info.get("tag") or "").strip()
     if commit:
-        suffix = f"（{tag}）" if tag else ""
+        notes = []
+        if dirty:
+            notes.append("dirty")
+        if tag:
+            notes.append(tag)
+        suffix = f"（{'，'.join(notes)}）" if notes else ""
         lines.append(f"Git：{commit}{suffix}")
 
     if self_id is not None and str(self_id).strip():
