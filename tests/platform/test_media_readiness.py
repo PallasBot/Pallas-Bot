@@ -883,21 +883,33 @@ def test_prepared_bootstrap_requires_explicit_ai_redis_not_inherited(monkeypatch
     assert row.reason in result.blockers
     ping.assert_not_called()
     (tmp_path / ".env").write_text("REDIS_URL=redis://127.0.0.1:6379/98\n")
-    row = next(x for x in run().checks if x.id == "redis")
-    assert row.status == "failed" and row.required and row.reason_code == "redis_configuration_conflict"
-    ping.assert_not_called()
-    monkeypatch.delenv("REDIS_URL")
     result = run()
     row = next(x for x in result.checks if x.id == "redis")
     assert row.status == "ok" and row.required
     assert result.redis.source == "external"
     ping.assert_called_once_with("redis://127.0.0.1:6379/98")
+    monkeypatch.setenv("REDIS_URL", "not a redis url")
+    assert run().redis.reason_code == "redis_external_configured"
+    decision = media_redis_install.select_media_redis(tmp_path, target=tmp_path, allow_managed=False, probe=False)
+    assert decision.config_source == "ai_file"
+    assert ping.call_count == 2
+    parent_env = {"REDIS_URL": "not a redis url", "UNRELATED": "value"}
+    child_env = media_redis_install.ai_redis_environment(parent_env, decision.connection)
+    assert child_env["REDIS_URL"] == child_env["PALLAS_REDIS_URL"] == "redis://127.0.0.1:6379/98"
+    assert parent_env == {"REDIS_URL": "not a redis url", "UNRELATED": "value"}
+    ping.reset_mock()
+    monkeypatch.setenv("PALLAS_REDIS_URL", "redis://127.0.0.1:6379/99")
+    result = run()
+    assert result.redis.reason_code == "redis_configuration_conflict"
+    assert result.redis.conflict_sources == ["ai_file", "environment"]
+    ping.assert_not_called()
     monkeypatch.setenv("PALLAS_REDIS_URL", "redis://127.0.0.1:6379/98")
     assert run().redis.source == "external"
     (tmp_path / ".env").unlink()
     assert run().redis.source == "external"
     (tmp_path / ".pallas-managed").write_text("managed-by=pallas-bot\n")
     monkeypatch.delenv("PALLAS_REDIS_URL")
+    monkeypatch.delenv("REDIS_URL")
     result = run()
     assert result.redis.source == "external_required"
     assert result.redis.reason_code == "redis_package_unavailable"

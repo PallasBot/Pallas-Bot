@@ -610,7 +610,11 @@ def install_preflight(
         and prepare_media_token
     )
     if action != "clone" and redis.connection is not None:
-        if not prepare_media_token and configured_ai_redis(root) != redis.connection.url:
+        if (
+            redis.public.source == "managed"
+            and not prepare_media_token
+            and configured_ai_redis(root) != redis.connection.url
+        ):
             native_requires_confirmation = True
         if redis.public.source == "managed" and root is not None and not supports_managed_bootstrap_config(root):
             native_requires_confirmation = True
@@ -618,19 +622,8 @@ def install_preflight(
         reason = "redis_not_confirmed"
         redis.public.reason_code = reason
     required = prepare_media_token or (action != "clone" and not no_start)
-    explanations = {
-        "redis_external_configured": "外部 Redis 已连接",
-        "redis_connection_failed": "外部 Redis 无法连接；不会自动切换",
-        "redis_configuration_conflict": "AI 配置与继承的 Redis 连接冲突，请手工对齐",
-        "redis_config_invalid": "AI Redis 配置无法核对，请手工修复",
-        "redis_managed_verified": "已核对专用 Redis 归属与持久化",
-        "redis_managed_create": "将创建专用 Redis",
-        "redis_managed_restart": "专用 Redis 已登记；启动时复核并恢复",
-        "redis_not_confirmed": "创建专用 Redis 需确认凭据准备与启动计划",
-        "redis_managed_recheck": "专用 Redis 状态需要复检；不会接管或重复启动",
-        "redis_external_required": "请配置明确的 AI 外部 Redis；不会继承 Bot 通用 Redis",
-        "redis_package_unavailable": "当前平台无已验证的专用 Redis 包；请配置外部 Redis",
-    }
+    from pallas.console.cli.media_redis_install import media_redis_reason
+
     blocking = reason in {"redis_configuration_conflict", "redis_config_invalid", "redis_managed_recheck"} or (
         reason == "redis_not_confirmed" and required
     )
@@ -640,7 +633,7 @@ def install_preflight(
             "redis",
             "队列来源",
             status,
-            explanations[reason],
+            media_redis_reason(redis.public),
             "configure_runtime",
             required=required or blocking,
             capabilities=caps,

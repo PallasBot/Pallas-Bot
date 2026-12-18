@@ -499,3 +499,132 @@ def test_restarted_install_config_recovery_route_refuses_manual_changes(managed,
         assert not sync.token_recovery_path(extension).exists()
         assert not any(path.exists() for path in (root / ".env", extension, webui, export))
         assert "generated-fixture" not in response.text
+
+
+def test_redis_settings_route_rejects_invalid_credentials_and_unauthorized_probe(monkeypatch):
+    from fastapi import HTTPException
+
+    from packages.pb_webui import ai_extension_api
+    from packages.pb_webui.config import Config
+    from packages.pb_webui.console_api_errors import register_console_api_exception_handlers
+    from pallas.console.webui import media_redis_settings as settings
+
+    def require_header(_config, *, x_pallas_token, token):
+        assert token is None
+        if x_pallas_token != "test-admin":
+            raise HTTPException(403, "missing_write_access")
+
+    monkeypatch.setattr(ai_extension_api, "check_pallas_write_token", require_header)
+    monkeypatch.setattr(
+        settings, "candidate_probe", lambda *_: pytest.fail("untrusted request must not reach Redis")
+    )
+    app = FastAPI()
+    router = APIRouter()
+    ai_extension_api.register_ai_extension_router(router, x="/api", plugin_config=Config())
+    register_console_api_exception_handlers(app, api_prefix="/api")
+    app.include_router(router)
+    path = "/api/ai-extension/redis/test"
+    with TestClient(app) as client:
+        assert client.post(path, json={}).status_code == 403
+        response = client.post(path, json={"url": "credential-example" * 4096}, headers={"X-Pallas-Token": "test-admin"})
+        assert response.status_code == 422
+        assert "credential-example" not in response.text
+
+
+def test_redis_save_rechecks_and_writes_only_ai_file(managed, monkeypatch, tmp_path):
+    from contextlib import nullcontext
+
+    from pallas.console.cli import media_redis_install, media_redis_runtime
+    from pallas.console.webui import media_redis_settings as settings
+
+    root, ext, webui, _export = managed
+    original = b"# keep\r\nREDIS_URL='redis://localhost/1' # inline\r\nTOKEN=existing\r\n"
+    path = root / ".env"
+    path.write_bytes(original)
+    path.chmod(0o640)
+    new_url = "redis://:candidate-example@localhost/2"
+    monkeypatch.setenv("REDIS_URL", "redis://127.0.0.1/0")
+    monkeypatch.delenv("PALLAS_REDIS_URL", raising=False)
+    for other in (ext, webui):
+        other.write_text("{}")
+    monkeypatch.setattr(settings, "local_settings_root", lambda: (root, ""))
+    monkeypatch.setattr(settings, "runtime_running", lambda _: False)
+    monkeypatch.setattr(settings, "ai_extension_config_path", lambda **_: ext)
+    monkeypatch.setattr(settings, "media_token_config_lock", nullcontext)
+    monkeypatch.setattr(media_redis_install, "media_redis_operation_lock", nullcontext)
+    monkeypatch.setattr(media_redis_install, "resolve_ai_repo_root", lambda: root, raising=False)
+    from pallas.console.cli import ai_supervisor
+
+    monkeypatch.setattr(ai_supervisor, "running_in_docker", lambda: False)
+    monkeypatch.setattr(ai_supervisor, "resolve_configured_ai_endpoint", lambda **_: ("127.0.0.1", 9099))
+    monkeypatch.setattr(settings, "list_media_tasks", lambda **kw: {"total": 0})
+    monkeypatch.setattr(settings, "broker_client", lambda *_a, **_kw: nullcontext(object()))
+    monkeypatch.setattr(media_redis_runtime, "verify_media_redis_drained", lambda _client, **kw: None)
+    probes = []
+    monkeypatch.setattr(
+        settings, "probe_redis_connection",
+        lambda url, *, candidate: probes.append((url, candidate)) or settings.RedisProbeResult(
+            ok=True, reason_code="redis_external_configured",
+        ),
+    )
+    current = settings.read_settings().snapshot
+    assert current.source == "file" and current.endpoint.db == 1 and current.editable
+    monkeypatch.setattr(settings, "runtime_running", lambda _: True)
+    with pytest.raises(media_redis_runtime.MediaRedisError, match="redis_runtime_running"):
+        settings.save_connection(new_url, current.revision)
+    assert path.read_bytes() == original
+    monkeypatch.setattr(settings, "runtime_running", lambda _: False)
+    saved = settings.save_connection(new_url, current.revision)
+    assert saved.endpoint.db == 2 and saved.endpoint.has_auth and saved.restart_required
+    assert "candidate-example" not in saved.model_dump_json()
+    assert probes == [(new_url, True)]
+    assert path.read_bytes() == original.replace(b"redis://localhost/1", new_url.encode())
+    assert ext.read_text() == webui.read_text() == "{}"
+    assert os.environ["REDIS_URL"] == "redis://127.0.0.1/0"
+    if os.name != "nt":
+        assert stat.S_IMODE(path.stat().st_mode) == 0o640
+    with pytest.raises(media_redis_runtime.MediaRedisError, match="redis_revision_stale"):
+        settings.save_connection(new_url, current.revision)
+
+
+@pytest.mark.parametrize("url", [
+    "redis://host.example.test/1", "redis://169.254.169.254/1", "redis://localhost/1?db=0",
+    "redis://localhost/1?ssl_cert_reqs=none", "unix:///tmp/private.sock",
+])
+def test_redis_candidate_target_is_fixed_to_authorized_addresses(monkeypatch, url):
+    from pallas.console.webui import media_redis_settings as settings
+
+    monkeypatch.delenv("PALLAS_MEDIA_REDIS_ALLOWED_IPS", raising=False)
+    assert settings.candidate_target("redis://localhost/1")[0] == "127.0.0.1"
+    with pytest.raises(settings.MediaRedisError, match="redis_target_forbidden|redis_config_invalid"):
+        settings.candidate_target(url)
+
+
+def test_redis_env_failed_write_rolls_back_and_symlink_is_rejected(monkeypatch, tmp_path):
+    from pallas.console.webui import media_redis_settings as settings
+
+    path = tmp_path / ".env"
+    path.write_bytes(b"REDIS_URL=redis://localhost/1\n")
+    before = settings.EnvFile.read(path)
+
+    attempted = False
+    def fail_once(_):
+        nonlocal attempted
+        if not attempted:
+            attempted = True
+            raise OSError("fsync failed")
+
+    monkeypatch.setattr(settings, "sync_parent_directory", fail_once)
+    with pytest.raises(settings.MediaRedisError, match="redis_write_recheck"):
+        settings.write_env(path, before, b"REDIS_URL=redis://localhost/2\n")
+    assert path.read_bytes() == before.content
+    other = tmp_path / "other"
+    other.write_bytes(b"untouched")
+    path.unlink()
+    try:
+        path.symlink_to(other)
+    except OSError:
+        pytest.skip("symlinks not supported")
+    with pytest.raises(settings.MediaRedisError, match="redis_config_invalid"):
+        settings.EnvFile.read(path)
+    assert other.read_bytes() == b"untouched"

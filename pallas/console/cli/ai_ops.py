@@ -139,9 +139,6 @@ def run_ai_bootstrap(
     if not decision.ready or (decision.public.source == "will_create" and (not managed_redis or no_start)):
         print("请配置明确的 AI 外部 Redis，或在受支持本机环境确认 --managed-redis（需要启动）", file=sys.stderr)
         return 1
-    if decision.public.source == "external" and not configured_ai_redis(ai_root):
-        print("请先将 AI 的显式外部 Redis 写入 AI .env，避免重新启动后误连其它服务", file=sys.stderr)
-        return 1
     if get_active_ai_install_job() is not None or media_token_recovery_status(recovery_id="")["pending"]:
         print("已有媒体安装或配置恢复任务，请先复检", file=sys.stderr)
         return 1

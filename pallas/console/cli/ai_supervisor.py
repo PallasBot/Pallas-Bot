@@ -267,6 +267,22 @@ def run_ctl(
     timeout_sec: float = 120.0,
     connection: MediaRedisConnection | None = None,
 ) -> tuple[int, str]:
+    from pallas.console.cli.media_redis_install import media_redis_operation_lock
+    from pallas.console.cli.media_redis_runtime import MediaRedisError
+
+    try:
+        with media_redis_operation_lock():
+            return _run_ctl(ai_root, *args, timeout_sec=timeout_sec, connection=connection)
+    except (MediaRedisError, OSError):
+        return 1, "媒体 Redis 正在配置或维护；请稍后复检"
+
+
+def _run_ctl(
+    ai_root: Path,
+    *args: str,
+    timeout_sec: float = 120.0,
+    connection: MediaRedisConnection | None = None,
+) -> tuple[int, str]:
     from pallas.console.cli.media_redis_install import (
         ai_redis_environment,
         configured_ai_redis,
@@ -432,6 +448,17 @@ def start_ai_runtime(*, ai_root: Path | None = None, with_media: bool = True) ->
 
 
 def stop_ai_runtime(*, ai_root: Path | None = None) -> dict[str, Any]:
+    from pallas.console.cli.media_redis_install import media_redis_operation_lock
+    from pallas.console.cli.media_redis_runtime import MediaRedisError
+
+    try:
+        with media_redis_operation_lock():
+            return _stop_ai_runtime(ai_root=ai_root)
+    except (MediaRedisError, OSError):
+        return {"ok": False, "error": "媒体 Redis 正在配置或维护；请稍后复检", "output_tail": ""}
+
+
+def _stop_ai_runtime(*, ai_root: Path | None = None) -> dict[str, Any]:
     root = ai_root or resolve_ai_repo_root()
     if root is None:
         return {"ok": False, "error": "未检测到本地 AI Runtime", "output_tail": ""}

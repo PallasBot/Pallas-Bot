@@ -247,17 +247,24 @@ def plugin_snapshot() -> tuple[dict[str, MediaReadinessCheck], str | None]:
 def redis_snapshot(root: Path | None) -> MediaReadinessCheck:
     if root is None:
         return check("redis", "任务队列", "unknown", "尚无本地队列连接配置，或由远端部署维护", "configure_runtime")
-    from pallas.console.cli.media_redis_install import local_media_redis
+    from pallas.console.cli.media_redis_install import local_media_redis, media_redis_reason
 
     try:
         choice = local_media_redis(root)
         reason = choice.public.reason_code
         if reason in {"redis_managed_verified", "redis_external_configured"}:
-            return check("redis", "任务队列", "ok", "队列响应正常", "configure_runtime", reason_code=reason)
-        if reason in {"redis_external_required", "redis_package_unavailable", "redis_managed_create"}:
-            return check("redis", "任务队列", "unknown", "尚未配置媒体 Redis", "configure_runtime", reason_code=reason)
+            status = "ok"
+        elif reason in {
+            "redis_external_required",
+            "redis_package_unavailable",
+            "redis_managed_create",
+            "redis_deployment_managed",
+        }:
+            status = "unknown"
+        else:
+            status = "failed"
         return check(
-            "redis", "任务队列", "failed", "媒体 Redis 连接或归属需复检", "configure_runtime", reason_code=reason
+            "redis", "任务队列", status, media_redis_reason(choice.public), "configure_runtime", reason_code=reason
         )
     except Exception:
         return check("redis", "任务队列", "failed", "队列连接检查失败", "configure_runtime")
@@ -427,7 +434,18 @@ async def media_readiness(*, probe_data: dict[str, Any] | None = None) -> MediaR
             if actual_callback in {"passed", "failed"}
             else callback_check(root, runtime),
             # Actual authenticated consumer evidence supersedes a mere TCP connection check.
-            redis_row.model_copy(update={"required": actual_queue != "passed"}),
+            redis_row.model_copy(
+                update={
+                    "required": actual_queue != "passed",
+                    "reason": (
+                        f"下次启动前需处理：{redis_row.reason}"
+                        if actual_queue == "passed" and redis_row.status != "ok"
+                        else f"{redis_row.reason}；消费状态待验证"
+                        if actual_queue not in {"passed", "failed"}
+                        else redis_row.reason
+                    ),
+                }
+            ),
             probe_check("capability_registered", "能力注册", proof.get("capability_registered"), "configure_runtime"),
             check(
                 "dependencies",

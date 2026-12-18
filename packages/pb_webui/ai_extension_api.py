@@ -17,10 +17,12 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from packages.pb_webui.console_openapi_models import _ApiOkResponse
 from pallas.console.cli.media_redis_install import MediaRedisPlan  # noqa: TC001 - Pydantic resolves at runtime
+from pallas.console.cli.media_redis_runtime import MediaRedisError
 from pallas.console.webui.ai_install_progress import InstallJobSnapshot
 from pallas.console.webui.media_capability_prepare import MediaCapability  # noqa: TC001 - Pydantic resolves at runtime
 from pallas.console.webui.media_install_preflight import DiskVolume  # noqa: TC001 - Pydantic resolves at runtime
 from pallas.console.webui.media_readiness import MediaReadinessCheck, MediaReadinessData
+from pallas.console.webui.media_redis_settings import RedisProbeResult, RedisSettingsSnapshot
 from pallas.console.webui.media_token_sync import MediaTokenSyncResult
 
 from .console_read_cache import cached_read, drop_read_cache
@@ -297,6 +299,55 @@ class _AiInstallPlanData(BaseModel):
     extension_action: Literal["none", "prepare"] = "none"
     restart_scope: Literal["none", "runtime"] = "none"
     redis: MediaRedisPlan | None = None
+
+
+class _MediaRedisTestBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    url: str | None = Field(default=None, min_length=1, max_length=4096)
+    revision: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+
+
+class _MediaRedisSaveBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    url: str = Field(min_length=1, max_length=4096)
+    revision: str = Field(pattern=r"^[0-9a-f]{64}$")
+    confirmed: Literal[True]
+
+
+_MEDIA_REDIS_BAD_INPUT = {"redis_config_invalid", "redis_target_forbidden", "redis_special_connection"}
+_MEDIA_REDIS_CONFLICT = {
+    "redis_revision_stale",
+    "redis_settings_readonly",
+    "redis_deployment_managed",
+    "redis_target_untrusted",
+    "redis_external_required",
+    "redis_operation_busy",
+    "redis_runtime_unknown",
+    "redis_runtime_running",
+    "redis_recovery_pending",
+    "redis_environment_maintained",
+    "redis_managed_maintained",
+    "redis_remote_maintained",
+    "redis_configuration_conflict",
+    "redis_drain_unknown",
+    "redis_tasks_pending",
+    "redis_clients_active",
+    "redis_gpu_lock_active",
+    "redis_write_recheck",
+}
+
+
+def _media_redis_error(exc: Exception) -> HTTPException:
+    code = str(exc) if isinstance(exc, MediaRedisError) else ""
+    if code in _MEDIA_REDIS_BAD_INPUT:
+        status = 422
+    elif code in _MEDIA_REDIS_CONFLICT:
+        status = 409
+    elif code == "redis_connection_failed":
+        status = 400
+    else:
+        status, code = 503, "redis_settings_unavailable"
+    return HTTPException(status_code=status, detail={"code": code, "message": "媒体 Redis 操作未完成；请核对设置"})
 
 
 def _install_signature(body: _AiInstallBody) -> str:
@@ -766,6 +817,80 @@ def register_ai_extension_router(
             evidence = await fetch_probe(selected=body.capabilities, explicit=True)
             data = await media_readiness(probe_data=evidence)
         drop_read_cache(("ai_extension_readiness",))
+        return {"ok": True, "data": data}
+
+    redis_probe_lock = asyncio.Lock()
+    last_redis_probe = -10.0
+
+    @router.get(f"{x}/ai-extension/redis", response_model=_ApiOkResponse[RedisSettingsSnapshot])
+    async def _ai_extension_redis() -> dict[str, Any]:
+        from pallas.console.webui.ai_install_progress import get_active_ai_install_job
+        from pallas.console.webui.media_probe_client import fetch_probe
+        from pallas.console.webui.media_redis_settings import read_settings
+
+        async def load() -> RedisSettingsSnapshot:
+            return (await asyncio.to_thread(read_settings, probe=True)).snapshot
+
+        data = await cached_read(key="ai_extension_redis", loader=load, ttl_sec=5, stale_sec=0)
+        if install_mutation_lock.locked() or get_active_ai_install_job() is not None:
+            data = data.model_copy(update={"editable": False, "readonly_reason": "redis_operation_busy"})
+        if data.running:
+            proof = await fetch_probe()
+            observed = [row.get("queue_consumer") for row in proof.get("capabilities", {}).values()]
+            confirmed = (
+                False
+                if "failed" in observed
+                else True
+                if observed and all(status == "passed" for status in observed)
+                else None
+            )
+            data = data.model_copy(update={"consumers_ok": confirmed})
+        return {"ok": True, "data": data}
+
+    @router.post(f"{x}/ai-extension/redis/test", response_model=_ApiOkResponse[RedisProbeResult])
+    async def _ai_extension_redis_test(
+        body: _MediaRedisTestBody,
+        x_pallas_token: str | None = Header(default=None, alias="X-Pallas-Token"),
+    ) -> dict[str, Any]:
+        nonlocal last_redis_probe
+        check_pallas_write_token(plugin_config, x_pallas_token=x_pallas_token, token=None)
+        from pallas.console.webui.media_redis_settings import candidate_probe
+
+        if redis_probe_lock.locked() or time.monotonic() - last_redis_probe < 1:
+            raise HTTPException(status_code=429, detail={"code": "redis_probe_busy", "message": "请稍后再测试连接"})
+        async with redis_probe_lock:
+            last_redis_probe = time.monotonic()
+            try:
+                result = await asyncio.to_thread(candidate_probe, body.url, body.revision)
+            except Exception as exc:
+                raise _media_redis_error(exc) from None
+        if body.url is None:
+            drop_read_cache(("ai_extension_readiness", "ai_extension_redis"))
+        return {"ok": True, "data": result}
+
+    @router.put(f"{x}/ai-extension/redis", response_model=_ApiOkResponse[RedisSettingsSnapshot])
+    async def _ai_extension_redis_put(
+        body: _MediaRedisSaveBody,
+        x_pallas_token: str | None = Header(default=None, alias="X-Pallas-Token"),
+    ) -> dict[str, Any]:
+        check_pallas_write_token(plugin_config, x_pallas_token=x_pallas_token, token=None)
+        from pallas.console.webui.ai_install_progress import get_active_ai_install_job
+        from pallas.console.webui.media_redis_settings import save_connection
+
+        if install_mutation_lock.locked() or readiness_probe_lock.locked() or redis_probe_lock.locked():
+            raise _media_redis_error(MediaRedisError("redis_operation_busy"))
+        async with install_mutation_lock, redis_probe_lock:
+            try:
+                if get_active_ai_install_job() is not None:
+                    raise MediaRedisError("redis_operation_busy")
+                await ensure_no_pending_install_recovery()
+                data = await asyncio.to_thread(save_connection, body.url, body.revision)
+            except HTTPException:
+                raise
+            except Exception as exc:
+                raise _media_redis_error(exc) from None
+            install_plans.clear()
+            drop_read_cache(("ai_extension_readiness", "ai_extension_redis"))
         return {"ok": True, "data": data}
 
     @router.get(f"{x}/ai-extension/install/status", include_in_schema=True)
@@ -1350,7 +1475,10 @@ def register_ai_extension_router(
             try:
 
                 def finish_verified_config() -> None:
-                    finish_media_token_sync(recovery_id=job.job_id)
+                    from pallas.console.cli.media_redis_install import media_redis_operation_lock
+
+                    with media_redis_operation_lock():
+                        finish_media_token_sync(recovery_id=job.job_id)
 
                 finalize = finish_verified_config if inspected.verified and inspected.config_pending else None
                 checked = await asyncio.to_thread(
@@ -1364,7 +1492,7 @@ def register_ai_extension_router(
                     redis_plan=inspected.redis_plan,
                     finalize=finalize,
                 )
-            except (InstallJournalError, MediaTokenSyncError):
+            except (InstallJournalError, MediaRedisError, MediaTokenSyncError):
                 raise HTTPException(
                     status_code=409,
                     detail={"code": "install_recovery_unavailable", "message": "安装配置或任务状态已改变；请重新核对"},
@@ -1410,15 +1538,22 @@ def register_ai_extension_router(
                     detail={"code": "config_pending", "message": "当前配置或进程不符合本次回退条件；未修改配置"},
                 )
             try:
+
+                def restore_verified_config() -> None:
+                    from pallas.console.cli.media_redis_install import media_redis_operation_lock
+
+                    with media_redis_operation_lock():
+                        recover_media_token_sync(recovery_id=job.job_id)
+
                 checked = await asyncio.to_thread(
                     save_install_recheck,
                     job.job_id,
                     job.updated_at,
                     code="config_recovered",
                     verified=False,
-                    finalize=lambda: recover_media_token_sync(recovery_id=job.job_id),
+                    finalize=restore_verified_config,
                 )
-            except (InstallJournalError, MediaTokenSyncError):
+            except (InstallJournalError, MediaRedisError, MediaTokenSyncError):
                 raise HTTPException(
                     status_code=409, detail={"code": "config_pending", "message": "无法安全回退本次配置；请先核对"}
                 ) from None
