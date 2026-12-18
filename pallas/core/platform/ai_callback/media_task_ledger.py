@@ -34,9 +34,18 @@ _DETAIL_KEYS = (
     "parent_task_type",
     "message_id",
 )
-_RESULT_KEYS = ("file_size", "song_id", "chunk_index", "key")
-_ACTIVE_STATES = frozenset({"submitted"})
-_TERMINAL_STATES = frozenset({"succeeded", "failed", "cancelled", "timeout"})
+_RESULT_KEYS = (
+    "file_size",
+    "song_id",
+    "chunk_index",
+    "key",
+    "queue_wait_ms",
+    "task_runtime_ms",
+    "remote_task_id",
+    "attempt",
+)
+_ACTIVE_STATES = frozenset({"submitted", "queued", "running", "delivering"})
+_TERMINAL_STATES = frozenset({"succeeded", "failed", "cancelled", "timeout", "interrupted"})
 MEDIA_PROGRESS_STAGES = frozenset({
     "queued",
     "download",
@@ -202,6 +211,9 @@ def _normalize_record(raw: dict[str, Any]) -> dict[str, Any] | None:
             status = str(stage.get("status") or "").strip()
             if status:
                 stage_row["status"] = status[:32]
+            stage_row.update({
+                k: stage[k] for k in ("event_id", "occurred_at", "attempt", "failure_class") if k in stage
+            })
             stages.append(stage_row)
     if not stages:
         stages.append({"event": "submitted", "at": submitted_at, "detail": None})
@@ -222,6 +234,7 @@ def _normalize_record(raw: dict[str, Any]) -> dict[str, Any] | None:
         "failure_class": str(raw["failure_class"]) if raw.get("failure_class") else None,
         "error": str(raw["error"])[:500] if raw.get("error") else None,
         "hard_timeout": raw.get("hard_timeout") is True,
+        "observed_remote_terminal": raw.get("observed_remote_terminal") is True,
         "details": details if isinstance(details, dict) else {},
         "stages": stages,
     }
@@ -233,25 +246,33 @@ def _append_stage(
     at: float,
     detail: str | None = None,
     status: str | None = None,
+    *,
+    metadata: dict[str, Any] | None = None,
 ) -> bool:
     stages = record.setdefault("stages", [])
     if not isinstance(stages, list):
         stages = []
         record["stages"] = stages
+    meta = metadata or {}
+    event_id = meta.get("event_id")
+    if event_id and any(row.get("event_id") == event_id for row in stages if isinstance(row, dict)):
+        return False
     if (
-        stages
+        not event_id
+        and stages
         and isinstance(stages[-1], dict)
         and stages[-1].get("event") == event
         and stages[-1].get("detail") == detail
         and stages[-1].get("status") == status
+        and stages[-1].get("attempt") == meta.get("attempt")
     ):
         return False
     if (
         event == "stage"
         and sum(row.get("event") == "stage" for row in stages if isinstance(row, dict)) >= _MAX_PROGRESS_STAGES
     ):
-        return
-    entry: dict[str, Any] = {"event": event, "at": at, "detail": detail}
+        return False
+    entry: dict[str, Any] = {"event": event, "at": at, "detail": detail, **meta}
     if status is not None:
         entry["status"] = status
     stages.append(entry)
@@ -283,6 +304,7 @@ def _new_record(task_id: str, task_status: dict[str, Any], now: float) -> dict[s
         "failure_class": None,
         "error": None,
         "hard_timeout": False,
+        "observed_remote_terminal": False,
         "details": _safe_details(task_status),
         "stages": [{"event": "submitted", "at": submitted_at, "detail": None}],
     }
@@ -450,13 +472,15 @@ def _record_callback_received(task_id: str, task_status: dict[str, Any] | None, 
             return
         record["callback_received_at"] = record.get("callback_received_at") or current
         record["updated_at"] = current
-        if record.get("state") in _TERMINAL_STATES and record.get("state") != "timeout":
+        observational = record.get("state") == "timeout" or record.get("observed_remote_terminal")
+        if record.get("state") in _TERMINAL_STATES and not observational:
             return
-        if record.get("state") == "timeout":
-            record["state"] = "submitted"
+        if observational:
+            record["observed_remote_terminal"] = False
             record["finished_at"] = None
             record["failure_class"] = None
             record["error"] = None
+        record["state"] = "delivering"
         _append_stage(record, "callback_received", current)
 
     _mutate(mutate, now=now)
@@ -535,9 +559,27 @@ def record_media_task_progress(
     stage: str,
     status: str = "completed",
     detail: str | None = None,
+    event_id: str | None = None,
+    occurred_at: float | None = None,
+    attempt: int | None = None,
+    failure_class: str | None = None,
 ) -> bool:
+    from pallas.core.platform.ai_callback.task_types import MEDIA_EXECUTION_FAILURES
+
+    metadata = {
+        key: value
+        for key, value in {
+            "event_id": event_id,
+            "occurred_at": occurred_at,
+            "attempt": attempt,
+            "failure_class": failure_class if failure_class in MEDIA_EXECUTION_FAILURES else None,
+        }.items()
+        if value is not None
+    }
     try:
-        return _record_progress(request_id, stage=stage, status=status, detail=detail, now=time.time())
+        return _record_progress(
+            request_id, stage=stage, status=status, detail=detail, now=time.time(), metadata=metadata
+        )
     except Exception as exc:  # noqa: BLE001
         _log_ledger_failure("progress", request_id, exc)
         return False
@@ -550,6 +592,7 @@ def _record_progress(
     status: str,
     detail: str | None,
     now: float,
+    metadata: dict[str, Any],
 ) -> bool:
     clean_stage = str(stage or "").strip()[:64]
     clean_status = str(status or "").strip()[:32]
@@ -565,38 +608,67 @@ def _record_progress(
         # Only the authoritative callback may reconcile a timeout; progress cannot resurrect a task.
         if record_state in _TERMINAL_STATES or record.get("callback_received_at") is not None:
             return False
-        if _append_stage(record, "stage", current, detail=clean_stage, status=clean_status):
+        if _expire_unlocked([record], current):
+            return False
+        if _append_stage(record, "stage", current, detail=clean_stage, status=clean_status, metadata=metadata):
             record["updated_at"] = current
+            if clean_stage == "queued":
+                if record_state == "submitted":
+                    record["state"] = "queued"
+            elif record_state in {"submitted", "queued"} and clean_status != "failed":
+                record["state"] = "running"
         return True
 
     return bool(_mutate(mutate, now=now))
+
+
+def record_remote_media_failure(request_id: str, capability: str, remote_state: str, failure: Any) -> None:
+    """Record confirmed execution failure without touching the callback registration."""
+    from pallas.core.platform.ai_callback.task_types import MEDIA_EXECUTION_FAILURES
+
+    if remote_state not in {"failed", "cancelled"}:
+        return
+    reason = failure if isinstance(failure, str) and failure in MEDIA_EXECUTION_FAILURES else "task_failed"
+    if remote_state == "cancelled":
+        reason = "worker_lost"
+
+    def mutate(records: list[dict[str, Any]], now: float) -> None:
+        record = _find_record(records, request_id)
+        if (
+            record is None
+            or record.get("capability") != capability
+            or record.get("state") not in _ACTIVE_STATES
+            or record.get("callback_received_at") is not None
+        ):
+            return
+        record["state"] = "interrupted" if remote_state == "cancelled" else "failed"
+        record["observed_remote_terminal"] = True
+        record["failure_class"] = reason
+        record["error"] = reason
+        record["finished_at"] = now
+        record["updated_at"] = now
+        _append_stage(record, record["state"], now, reason)
+
+    _mutate(mutate)
 
 
 def _public_record(record: dict[str, Any]) -> dict[str, Any]:
     submitted_at = float(record.get("submitted_at") or 0)
     callback_at = record.get("callback_received_at")
     finished_at = record.get("finished_at")
-    started_at = next(
-        (
-            float(stage["at"])
-            for stage in record.get("stages", [])
-            if stage.get("event") == "stage" and stage.get("status") == "started" and stage.get("detail") != "queued"
-        ),
-        None,
-    )
 
     def elapsed(start: float | None, end: float | None) -> int | None:
         if start is None or end is None or end < start:
             return None
         return int((end - start) * 1000)
 
-    queue_wait_ms = elapsed(submitted_at, started_at)
-    task_runtime_ms = elapsed(started_at, callback_at)
+    details = record.get("details") or {}
     duration_ms = elapsed(submitted_at, finished_at)
     public = dict(record)
     public.pop("hard_timeout", None)
-    public["queue_wait_ms"] = queue_wait_ms
-    public["task_runtime_ms"] = task_runtime_ms
+    public.pop("observed_remote_terminal", None)
+    public["queue_wait_ms"] = details.get("queue_wait_ms")
+    public["task_runtime_ms"] = details.get("task_runtime_ms")
     public["duration_ms"] = duration_ms
     public["callback_wait_ms"] = elapsed(submitted_at, callback_at)
     public["delivery_ms"] = elapsed(callback_at, finished_at)
@@ -604,15 +676,25 @@ def _public_record(record: dict[str, Any]) -> dict[str, Any]:
 
 
 def _expire_unlocked(records: list[dict[str, Any]], now: float) -> bool:
+    from pallas.core.platform.shard.coord.ai_task_registry import ai_task_ttl_sec
+
     cutoff = now - media_task_active_timeout_sec()
+    hard_cutoff = now - ai_task_ttl_sec()
     changed = False
     for record in records:
+        if record.get("callback_received_at") is not None:
+            continue
+        hard = float(record["submitted_at"]) < hard_cutoff
+        if hard and record.get("state") == "timeout" and not record.get("hard_timeout"):
+            record["hard_timeout"] = True
+            changed = True
         if record.get("state") not in _ACTIVE_STATES:
             continue
-        updated = float(record.get("updated_at") or record.get("submitted_at") or 0)
-        if updated > cutoff:
+        updated = float(record.get("updated_at") or record["submitted_at"])
+        if not hard and updated > cutoff:
             continue
         record["state"] = "timeout"
+        record["hard_timeout"] = hard
         record["finished_at"] = now
         record["updated_at"] = now
         record["failure_class"] = "timeout"
@@ -682,16 +764,25 @@ def list_media_tasks(
             if not any(q.strip().casefold() in str(value).casefold() for value in searchable if value is not None):
                 continue
         scoped.append(record)
-    counts = {"all": len(scoped), "active": 0, "succeeded": 0, "failed": 0, "cancelled": 0, "timeout": 0}
+    counts = {
+        "all": len(scoped),
+        "active": 0,
+        "succeeded": 0,
+        "failed": 0,
+        "cancelled": 0,
+        "timeout": 0,
+        "interrupted": 0,
+    }
     for record in scoped:
         record_state = str(record.get("state") or "")
         if record_state in counts:
             counts[record_state] += 1
         if record_state in _ACTIVE_STATES:
             counts["active"] += 1
-    if state != "all":
-        wanted = "submitted" if state == "active" else state
-        filtered = [record for record in scoped if record.get("state") == wanted]
+    if state == "active":
+        filtered = [record for record in scoped if record.get("state") in _ACTIVE_STATES]
+    elif state != "all":
+        filtered = [record for record in scoped if record.get("state") == state]
     else:
         filtered = scoped
     filtered.sort(

@@ -1,4 +1,4 @@
-"""AI Runtime 源码安装进度（内存 job + SSE）。
+"""AI Runtime 源码安装进度（内存 job、最小磁盘快照与 SSE）。
 
 百分比策略：clone / bootstrap / writeback 用估算里程碑；
 bootstrap 过程按输出行在 ``[bootstrap_base, bootstrap_cap]`` 内缓升。
@@ -13,8 +13,12 @@ import uuid
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
+from pallas.core.foundation.fs_lock import atomic_write_text
+from pallas.core.foundation.paths import plugin_data_dir
+
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable
+    from pathlib import Path
 
 JobPhase = Literal["queued", "running", "done", "failed"]
 InstallAction = Literal["clone", "bootstrap", "clone_and_bootstrap", "update"]
@@ -61,6 +65,7 @@ class AiInstallJob:
         error: str = "",
         line: str | None = None,
     ) -> None:
+        previous_phase, previous_step = self.phase, self.step
         self.phase = phase
         if step is not None:
             self.step = step
@@ -89,6 +94,8 @@ class AiInstallJob:
         if line is not None:
             event["line"] = str(line).rstrip("\n")
         self.events.append(event)
+        if (self.phase, self.step) != (previous_phase, previous_step):
+            _save_install_snapshot(self)
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -109,10 +116,52 @@ class AiInstallJob:
 _JOBS: dict[str, AiInstallJob] = {}
 
 
+def _install_snapshot_path() -> Path:
+    return plugin_data_dir("pb_webui", create=True) / "media_install_job.json"
+
+
+def _save_install_snapshot(job: AiInstallJob) -> None:
+    # Exclude all stdout, error strings, configuration and credentials from disk.
+    snapshot = {
+        key: getattr(job, key)
+        for key in (
+            "job_id",
+            "action",
+            "phase",
+            "step",
+            "progress_percent",
+            "created_at",
+            "updated_at",
+        )
+    }
+    try:
+        atomic_write_text(_install_snapshot_path(), json.dumps(snapshot))
+    except OSError:
+        # Keep current job/SSE available if the filesystem is not writable.
+        return
+
+
+def _restore_install_snapshot(job_id: str) -> AiInstallJob | None:
+    try:
+        raw = json.loads(_install_snapshot_path().read_text(encoding="utf-8"))
+        if not isinstance(raw, dict) or raw.get("job_id") != job_id:
+            return None
+        job = AiInstallJob(**raw)
+    except (OSError, ValueError, TypeError):
+        return None
+    if job.phase in ("queued", "running"):
+        # A dead web process does not establish which installer side effects finished.
+        # Do not replay a write, download or start from the old step number.
+        job.phase = "failed"
+        job.error = "安装进度因 Bot 重启中断；请重新预检并检查已有媒体服务后再试"
+    return job
+
+
 def create_ai_install_job(action: InstallAction) -> AiInstallJob:
     job = AiInstallJob(job_id=str(uuid.uuid4()), action=action)
     job.push("queued", "已排队", progress_percent=PCT_QUEUED)
     _JOBS[job.job_id] = job
+    _save_install_snapshot(job)
     if len(_JOBS) > 32:
         oldest = sorted(_JOBS.values(), key=lambda j: j.created_at)[: len(_JOBS) - 32]
         for old in oldest:
@@ -121,7 +170,7 @@ def create_ai_install_job(action: InstallAction) -> AiInstallJob:
 
 
 def get_ai_install_job(job_id: str) -> AiInstallJob | None:
-    return _JOBS.get(job_id)
+    return _JOBS.get(job_id) or _restore_install_snapshot(job_id)
 
 
 def get_active_ai_install_job() -> AiInstallJob | None:

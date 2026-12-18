@@ -87,7 +87,15 @@ def test_ledger_records_lifecycle_filters_and_derived_timings(monkeypatch: pytes
     )
 
     result = ledger.list_media_tasks(now=1_025.0)
-    assert result["counts"] == {"all": 3, "active": 1, "succeeded": 1, "failed": 1, "cancelled": 0, "timeout": 0}
+    assert result["counts"] == {
+        "all": 3,
+        "active": 1,
+        "succeeded": 1,
+        "failed": 1,
+        "cancelled": 0,
+        "timeout": 0,
+        "interrupted": 0,
+    }
     assert [item["request_id"] for item in result["items"]] == ["draw-1", "tts-1", "sing-1"]
     sing = ledger.get_media_task("sing-1", now=1_025.0)
     assert sing is not None
@@ -269,8 +277,8 @@ def test_media_tasks_api_lists_detail_and_reports_unavailable_store() -> None:
     app.include_router(router)
     client = TestClient(app)
 
-    ledger.record_media_task_submitted("api-1", make_task("api-1", "sing", group_id=2))
-    ledger.record_media_task_submitted("api-2", make_task("api-2", "tts", group_id=0))
+    ledger.record_media_task_submitted("api-1", make_task("api-1", "sing", group_id=2, start_time=time.time()))
+    ledger.record_media_task_submitted("api-2", make_task("api-2", "tts", group_id=0, start_time=time.time()))
     listed = client.get(
         "/pallas/api/llm/media-tasks",
         params={"bot_id": 1, "group_id": 2, "state": "active"},
@@ -316,8 +324,8 @@ def test_media_task_query_search_time_and_progress_boundaries(monkeypatch: pytes
     assert result["total"] == 1
     item = result["items"][0]
     assert item["state"] == "succeeded"
-    assert item["queue_wait_ms"] == 5_000
-    assert item["task_runtime_ms"] == 10_000
+    assert item["queue_wait_ms"] is None
+    assert item["task_runtime_ms"] is None
     assert item["callback_wait_ms"] == 15_000
     assert item["delivery_ms"] == 3_000
     assert "secret" not in str(item)
@@ -352,3 +360,46 @@ def test_ignored_progress_does_not_write_and_hard_timeout_cannot_recover(monkeyp
     ledger.record_media_task_outcome("hard", succeeded=True, task_status=make_task("hard"))
     assert ledger.get_media_task("hard")["state"] == "timeout"
     assert len(writes) == 2
+
+
+def test_event_identity_preserves_order_and_hard_ttl(monkeypatch: pytest.MonkeyPatch) -> None:
+    from pallas.core.platform.shard.coord import ai_task_registry
+
+    now = [1_000.0]
+    monkeypatch.setattr(ledger.time, "time", lambda: now[0])
+    monkeypatch.setattr(ai_task_registry, "ai_task_ttl_sec", lambda: 30)
+    ledger.record_media_task_submitted("req", make_task("req"))
+    assert ledger.record_media_task_progress("req", stage="download", status="started", event_id="1:1")
+    now[0] += 1
+    assert ledger.record_media_task_progress("req", stage="queued", event_id="1:2")
+    assert ledger.record_media_task_progress("req", stage="download", status="started", event_id="1:1")
+    row = ledger.get_media_task("req")
+    assert row["state"] == "running"
+    assert [event["event_id"] for event in row["stages"] if "event_id" in event] == ["1:1", "1:2"]
+    now[0] += 30
+    assert not ledger.record_media_task_progress("req", stage="mix", event_id="1:3")
+    ledger.record_media_task_callback_received("req", make_task("req"))
+    assert ledger.get_media_task("req")["state"] == "timeout"
+
+
+async def test_explicit_submit_failure_is_counted_as_failure() -> None:
+    assert await TaskManager.add_task("reject", make_task("reject", start_time=time.time())) == "ok"
+    await TaskManager.remove_task("reject", failure_class="auth_failed")
+    rows = ledger.list_media_tasks(state="failed")["items"]
+    assert [row["failure_class"] for row in rows] == ["auth_failed"]
+    assert await TaskManager.claim_task("reject") is None
+
+
+async def test_reconciliation_never_consumes_authoritative_callback() -> None:
+    task = make_task("remote", start_time=time.time())
+    await TaskManager.add_task("remote", task)
+    ledger.record_remote_media_failure("remote", "tts", "failed", "download_failed")
+    assert ledger.get_media_task("remote")["state"] == "submitted"
+    ledger.record_remote_media_failure("remote", "sing", "failed", "download_failed")
+    assert ledger.get_media_task("remote")["failure_class"] == "download_failed"
+    claimed = await TaskManager.claim_task("remote")
+    assert claimed is not None
+    ledger.record_media_task_callback_received("remote", claimed)
+    ledger.record_media_task_outcome("remote", succeeded=True, task_status=claimed)
+    assert ledger.get_media_task("remote")["state"] == "succeeded"
+    assert await TaskManager.claim_task("remote") is None

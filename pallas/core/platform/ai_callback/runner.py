@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 
 from fastapi import HTTPException, UploadFile
 from nonebot import get_bot, logger
@@ -122,6 +123,25 @@ async def _peek_callback_task(task_id: str) -> dict | None:
     return await TaskManager.get_task(task_id)
 
 
+def _safe_media_summary(values: dict[str, str | None]) -> dict[str, int | str]:
+    from pallas.core.platform.ai_callback.task_types import MEDIA_EXECUTION_FAILURES
+
+    out: dict[str, int | str] = {}
+    failure = values.get("failure_class")
+    if failure is not None and failure in MEDIA_EXECUTION_FAILURES:
+        out["failure_class"] = failure
+    remote_id = values.get("remote_task_id")
+    if remote_id and re.fullmatch(r"[A-Za-z0-9_-]{1,96}", remote_id):
+        out["remote_task_id"] = remote_id
+    for field in ("queue_wait_ms", "task_runtime_ms", "attempt"):
+        raw = values.get(field)
+        if raw and re.fullmatch(r"[0-9]{1,9}", raw):
+            value = int(raw)
+            if (1 <= value <= 1000) if field == "attempt" else (value <= 604_800_000):
+                out[field] = value
+    return out
+
+
 async def run_ai_callback(
     task_id: str,
     *,
@@ -135,6 +155,7 @@ async def run_ai_callback(
     file: UploadFile | None = None,
     history_summary: str | None = None,
     history_keep_messages: int | None = None,
+    execution_summary: dict[str, str | None] | None = None,
 ) -> dict[str, str]:
     if status not in {"success", "failed"}:
         raise HTTPException(status_code=400, detail="invalid_status")
@@ -149,6 +170,7 @@ async def run_ai_callback(
         raise HTTPException(status_code=404, detail="Task not found")
     _verify_song_binding(task, song_id)
     is_media_task = str(task.get("task_type") or "").strip() in MEDIA_TASK_TYPES
+    media_summary = _safe_media_summary(execution_summary or {}) if is_media_task else {}
     if is_media_task:
         await asyncio.to_thread(record_media_task_callback_received, task_id, task)
     parsed_agent_trace: dict | None = None
@@ -234,7 +256,8 @@ async def run_ai_callback(
                 task_id,
                 succeeded=False,
                 task_status=task,
-                failure_class="task_failed",
+                failure_class=str(media_summary.get("failure_class") or "task_failed"),
+                result=media_summary,
             )
         if bot is not None and group_id:
             fail_msg = failure_reply_for_task(task)
@@ -329,8 +352,8 @@ async def run_ai_callback(
             )
 
         if is_media_task:
-            media_succeeded = bool(media_delivered) if file is not None else bool(delivered)
-            result: dict[str, object] = {}
+            media_succeeded = bool(media_delivered)
+            result: dict[str, object] = dict(media_summary)
             if file_bytes_len is not None:
                 result["file_size"] = file_bytes_len
             if song_id is not None:

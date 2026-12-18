@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import time
 
+import httpx
 from nonebot import logger
 from ulid import ULID
 
 from pallas.core.foundation.config import BotConfig, TaskManager
 from pallas.core.foundation.config.repo_settings import repo_env_raw_value
 from pallas.core.platform.ai_callback.task_types import CHAT_DRUNK_TASK_TYPE, TTS_TASK_TYPE
-from pallas.core.shared.utils import HTTPXClient
 
 from .config import LlmConfig, get_llm_config, llm_server_base_url, resolve_chat_tts_enabled
 
@@ -95,7 +95,7 @@ async def enqueue_ai_drunk_tts(
         return False
     c = cfg or get_llm_config()
     request_id = str(ULID())
-    await TaskManager.add_task(
+    registered = await TaskManager.add_task(
         request_id,
         {
             "bot_id": str(bot_id),
@@ -107,32 +107,32 @@ async def enqueue_ai_drunk_tts(
             "parent_task_type": CHAT_DRUNK_TASK_TYPE,
         },
     )
+    if registered != "ok":
+        return False
     base = llm_server_base_url(c).rstrip("/")
     url = f"{base}/v1/tts/{request_id}"
     wait = float(timeout_sec if timeout_sec is not None else max(5.0, c.chat_timeout_sec))
     headers = _media_auth_headers()
     try:
-        response = await HTTPXClient.post(
-            url,
-            json={"text": reply},
-            headers=headers or None,
-            timeout=wait,
-        )
-    except Exception:
-        logger.exception("Drunk TTS request failed for URL [{}]", url)
-        await TaskManager.remove_task(request_id)
+        async with httpx.AsyncClient(follow_redirects=False, timeout=wait) as client:
+            response = await client.post(url, json={"text": reply}, headers=headers or None)
+    except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout, httpx.InvalidURL, httpx.UnsupportedProtocol):
+        await TaskManager.remove_task(request_id, failure_class="submit_failed")
         return False
-    if not response:
-        await TaskManager.remove_task(request_id)
+    except httpx.RequestError:
+        logger.warning("Drunk TTS submission outcome unknown for task [{}]; retaining callback binding", request_id)
+        return False
+    code = response.status_code
+    if 400 <= code < 500 and code not in {408, 409, 425}:
+        reason = "auth_failed" if code in {401, 403} else "queue_failed" if code == 429 else "submit_failed"
+        await TaskManager.remove_task(request_id, failure_class=reason)
         return False
     try:
         body = response.json()
-    except Exception:
-        logger.warning("Drunk TTS response contained invalid JSON for URL [{}]", url)
-        await TaskManager.remove_task(request_id)
-        return False
-    if not isinstance(body, dict) or not str(body.get("task_id") or "").strip():
-        await TaskManager.remove_task(request_id)
+    except ValueError:
+        body = None
+    if not response.is_success or not isinstance(body, dict) or not str(body.get("task_id") or "").strip():
+        logger.warning("Drunk TTS submission outcome unknown for task [{}]; retaining callback binding", request_id)
         return False
     logger.info(
         "Drunk TTS enqueued request [{}] for bot [{}] and group [{}] with [{}] characters",

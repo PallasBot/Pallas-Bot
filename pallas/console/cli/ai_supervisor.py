@@ -104,7 +104,7 @@ def is_loopback_host(host: str) -> bool:
     return h in {"", "127.0.0.1", "localhost", "::1"}
 
 
-def resolve_configured_ai_endpoint() -> tuple[str, int]:
+def resolve_configured_ai_endpoint(*, read_only: bool = False) -> tuple[str, int]:
     """媒体 / 兼容路径探测目标：AI_SERVER_* → extension base_url → 127.0.0.1:9099。"""
     from pallas.core.foundation.config.repo_settings import repo_env_raw_value
 
@@ -120,7 +120,7 @@ def resolve_configured_ai_endpoint() -> tuple[str, int]:
             parse_ai_server_from_base_url,
         )
 
-        cfg_path = ai_extension_config_path()
+        cfg_path = ai_extension_config_path(read_only=True) if read_only else ai_extension_config_path()
         if cfg_path.is_file():
             import json
 

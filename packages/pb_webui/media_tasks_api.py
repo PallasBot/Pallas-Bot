@@ -14,7 +14,7 @@ if TYPE_CHECKING:
     from packages.pb_webui.config import Config
 
 MediaTaskCapability = Literal["sing", "tts", "play", "request", "draw"]
-MediaTaskStateFilter = Literal["all", "active", "succeeded", "failed", "cancelled", "timeout"]
+MediaTaskStateFilter = Literal["all", "active", "succeeded", "failed", "cancelled", "timeout", "interrupted"]
 
 
 class MediaTaskStage(BaseModel):
@@ -22,6 +22,10 @@ class MediaTaskStage(BaseModel):
     at: float
     detail: str | None = None
     status: str | None = None
+    event_id: str | None = None
+    occurred_at: float | None = None
+    attempt: int | None = None
+    failure_class: str | None = None
 
 
 class MediaTaskRow(BaseModel):

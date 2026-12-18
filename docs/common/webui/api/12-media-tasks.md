@@ -11,7 +11,7 @@
 | GET | `/llm/media-tasks` | | Query：`bot_id`、`group_id`（`0` 为私聊）、`capability`（`sing` / `tts` / `play` / `request` / `draw`）、`state`（`all` / `active` / `succeeded` / `failed` / `cancelled` / `timeout`）、`submitted_from` / `submitted_to`（Unix 秒，开始含、结束不含）、`q`（任务 ID、QQ、歌曲、音色或消息 ID）、`offset`（默认 0）、`limit`（默认 50，最大 200） |
 | GET | `/llm/media-tasks/{request_id}` | | 可选 Query：`bot_id`、`group_id`；指定范围与任务归属不符时返回 404 |
 
-列表按提交时间、请求 ID 从新到旧排列。时间和关键词先于状态统计筛选；响应返回实际使用的筛选值。`counts` 在 `state` 筛选前按当前范围与能力统计：`all`、`active`、`succeeded`、`failed`、`cancelled`、`timeout`；`active` 表示已提交、尚未收到终态回调。`total` 为状态筛选后的总数，`count` 为本页条数。任务记录包含归属、能力、状态、提交 / 回调 / 完成时间、派生耗时（`queue_wait_ms` 从提交到首次执行阶段、`task_runtime_ms` 从首次执行阶段到回调收到；无真实阶段时二者为空；`callback_wait_ms` 提交至回调、`delivery_ms` 回调至结束、`duration_ms` 总耗时）、失败分类、白名单参数与结果以及阶段事件（`submitted`、`callback_received`、`succeeded` / `failed` / `cancelled` / `timeout`）。存储不可读时返回 503，不按空列表处理。
+列表按提交时间、请求 ID 从新到旧排列。时间和关键词先于状态统计筛选；响应返回实际使用的筛选值。`counts` 在 `state` 筛选前按当前范围与能力统计：`all`、`active`、`succeeded`、`failed`、`cancelled`、`timeout`；`active` 包含已提交、排队、执行与投递中的任务。`total` 为状态筛选后的总数，`count` 为本页条数。任务记录包含归属、能力、状态、提交 / 回调 / 完成时间、派生耗时（`queue_wait_ms` 和 `task_runtime_ms` 取执行端同一时钟的摘要；没有可信摘要时为空；`callback_wait_ms` 提交至回调、`delivery_ms` 回调至结束、`duration_ms` 总耗时）、失败分类、白名单参数与结果以及阶段事件（`submitted`、`callback_received`、`succeeded` / `failed` / `cancelled` / `timeout`）。存储不可读时返回 503，不按空列表处理。
 
 任务由 Bot 在任务登记、回调领取、结果投递、取消与超时时写入 `data/pb_webui/pallas_llm/media_tasks.json`（受跨进程文件锁保护，只保留 7 天内的终态记录与最近 500 条；可用 `PALLAS_MEDIA_TASK_RETENTION_SEC`、`PALLAS_MEDIA_TASK_MAX_RECORDS`、`PALLAS_MEDIA_TASK_TIMEOUT_SEC` 覆盖）。不保存 TTS 正文、Prompt 原文、鉴权信息或音频二进制。
 

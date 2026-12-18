@@ -41,7 +41,13 @@ def default_ai_server_host_port() -> tuple[str, str]:
     return DEFAULT_AI_SERVER_HOST, DEFAULT_AI_SERVER_PORT
 
 
-def ai_extension_config_path() -> Path:
+def ai_extension_config_path(*, read_only: bool = False) -> Path:
+    if read_only:
+        from pallas.core.foundation.paths import plugin_data_dir
+
+        current = plugin_data_dir("pb_webui", create=False)
+        legacy = plugin_data_dir("pallas_webui", create=False)
+        return (legacy if not current.exists() and legacy.is_dir() else current) / "ai_extension.json"
     from packages.pb_webui.data_dir import pb_webui_data_dir
 
     return pb_webui_data_dir() / "ai_extension.json"
