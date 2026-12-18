@@ -35,7 +35,7 @@ description: >
 同一轮需要新 WebUI 时优先使用此流程。各仓仍可按下文独立发版。确认发布范围、版本、提交、推送和打标签授权后再执行。
 
 1. 先确保工作流变更已进入三仓 `main`。均从 `dev` 快进；Bot 发版提交标题使用 `chore(release): vX.Y.Z [joint]`。Auto Tag Release 仅创建标签，等待联合发版。勿另推标签、单独派发 Bot Release 或 PyPI。WebUI 和 AI 的最低提交须先进入 Bot `main`。
-2. WebUI `main` 准备好 Unreleased 和 manifest；AI 若参与，`main` 的 `pyproject.toml`、`uv.lock`、公告版本须就绪。AI 的 `main` 稳定镜像仍独立运行。检查 WebUI 将递增到预期标签。
+2. WebUI `main` 准备好 Unreleased 和 manifest；AI 若参与，`main` 的 `pyproject.toml`、`uv.lock`、公告版本须就绪。检查 WebUI 将递增到预期标签。
 3. 在 Bot `main` 运行 **Joint Release**，填 Bot、WebUI 标签，`bump` 选 patch/minor/major 或已有正式版 existing，AI 留空即跳过。默认只预检，确认后勾选 publish。等每步成功：WebUI → Bot（固定 WebUI）→ PyPI → 可选 AI。不要并行重复触发。
 4. Actions 需要 Bot 仓 secret `PALLAS_RELEASE_TOKEN`（仅目标仓 Actions 读写、Contents 读）。也可在 Bot 仓用已授权的 `gh`、`jq` 运行 `BOT=vX.Y.Z WEBUI=vA.B.C BUMP=minor AI=vD.E.F bash tools/joint_release.sh`，默认预检，确认后加 `PUBLISH=true`。本机不需要配置仓库 secret。
 5. 失败先看子任务链接；超时或取消协调器不会取消子任务。优先重跑失败的子任务，成功后用 `start` / `START=bot|pypi|ai` 接续。WebUI 已创建标签时禁止再次 bump；必要时选原标签重建。PyPI 成功后不要重复上传。发布完成后核对附件、镜像与 PyPI，并按仓规同步 WebUI 发版提交到 dev。
@@ -52,7 +52,7 @@ description: >
 - WebUI 与 Bot 可以独立发版；Bot Release 复用已发布且兼容的 WebUI `dist.zip`，校验 SHA-256、版本、提交和清单后重新封装。指定 `webui_tag` 失败时不降级。
 - **WebUI**：更新 `main` 后由 Release 递增版本并打 `v*` tag（`release.yml` 监听 **PR merged 到 main** 或 push `v*` tag / `workflow_dispatch` 触发；PR 合入时默认 patch 递增 `package.json` 并打 tag）。直接 ff 到 `main` 不会触发 PR merged 事件，若未由其他触发条件启动则用 `workflow_dispatch`。WebUI 的 `chore(release)` 提交本身不触发打 tag，由 Release 工作流处理。
 - **Bot**：`Release` 工作流监听 `v*` tag push 与 `workflow_dispatch`。快进 `main` 后，若 **push 到 main 的 HEAD 提交**是 `chore(release): vX.Y.Z`，**Auto Tag Release**（`auto-tag-release.yml`）会代打 `vX.Y.Z` tag 并触发 `Release`（出 GitHub Release / 捆绑兼容的 `dist.zip` / Docker）与 **`publish-pypi-core`**（发布 `pallas-core` 到 PyPI）。**`chore(release)` 只是自动打 tag 的便利约定，不是发版前提**：不写 chore 或它不在 `main` HEAD 时，直接在 `main` 手动打并推送 `vX.Y.Z` tag 即可触发 `Release` 与 `publish-pypi-core`；也可对 `Release` 工作流 `workflow_dispatch`，传入 `version=vX.Y.Z`（可选 `webui_tag=v…`），此时 PyPI 需要对 `publish-pypi-core` 另行 `workflow_dispatch`。勿空等 auto-tag。
-- **AI**：`Release` 工作流监听 `v*` tag push 与 `workflow_dispatch`；打并推送 `vX.Y.Z` tag 即可发版，不依赖 `chore(release)` 提交。推送 `main` 还会自动构建稳定 Docker 镜像。
+- **AI**：`Release` 工作流监听 `v*` tag push 与 `workflow_dispatch`；打并推送 `vX.Y.Z` tag 即可发版，不依赖 `chore(release)` 提交。仅正式发版更新 `latest` 和 CUDA 稳定镜像；预发布仅推版本标签。开发镜像仅手动在 `dev` 运行 Docker Build and Push。
 - 开始发版前：确认 `main` 是 `dev` 的祖先（即 `dev` 未落后于 `main`），再叠本版功能。
 - 本版尚未合入 `dev` 的功能（如 feature 分支）：先合入 / cherry-pick 到 `dev`，再发版。
 
@@ -149,7 +149,7 @@ WebUI 与 AI 的兼容提示由工作流读取 `release-manifest.json` 自动生
 
 1. 确认 `main` 是 `dev` 的祖先（`dev` 未落后于 `main`）→ 合入本版改动 → 再发版。
 2. 同步 `pyproject.toml` 与 `uv.lock` 的版本号，并在 `CHANGELOG.md` 顶部写本版正式段与更新公告。chore 提交可选：可用一条 `chore(release): 发布 vX.Y.Z` 带上版本号、CHANGELOG 与同批文档，也可按普通提交发版，无需单独拆 chore。
-3. 推送 `dev`，再将 `main` 从 `dev` 快进并推送（推送 `main` 会自动构建稳定 Docker 镜像）。
+3. 推送 `dev`，再将 `main` 从 `dev` 快进并推送。推送分支不会发布 AI 镜像。
 4. 打并推送 `vX.Y.Z` tag 触发 `Release` 工作流（历史惯例用签名 annotated tag：`git tag -s vX.Y.Z -m "chore(release): 发布 vX.Y.Z" && git push origin vX.Y.Z`）；确认 tag、GitHub Release 资产（含 `release-manifest.json`）与版本镜像。
 5. `release-manifest.json` 仅声明最低 Bot `min_commit`，Release 和镜像工作流通过 `.github/check-bot-release.sh` 检查其已进入 Bot `main`，不依赖版本标签。
 
