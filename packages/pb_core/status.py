@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import platform
 import time
 
 from pallas.core.foundation.bot_version import get_bot_current_version, get_pallas_bot_version_for_reporting
@@ -40,9 +41,17 @@ def format_runtime_status_text(*, self_id: str | int | None = None) -> str:
     if self_id is not None and str(self_id).strip():
         lines.append(f"本机 QQ：{self_id}")
 
+    system = platform.system() or "unknown"
+    if system == "Linux":
+        try:
+            system = platform.freedesktop_os_release().get("NAME") or system
+        except OSError:
+            pass
+    machine = platform.machine() or "unknown"
+    machine = {"x86_64": "x64", "aarch64": "ARM64"}.get(machine, machine)
     lines.extend((
         f"运行时长：{_format_uptime(time.monotonic() - _PROCESS_STARTED_AT)}",
-        "运行模式：单进程统一运行时",
+        f"系统：{system}_{machine}",
     ))
 
     return "\n".join(lines)
