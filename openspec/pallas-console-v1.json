@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Pallas-Bot 控制台 API",
-    "version": "v4.4.6-200-g2aac3fa3-dirty",
+    "version": "8ec7fa62-dirty",
     "description": "仅包含控制台 API 前缀下的接口。"
   },
   "paths": {
@@ -38296,6 +38296,42 @@
         ],
         "title": "MediaReadinessData"
       },
+      "MediaRedisPlan": {
+        "properties": {
+          "source": {
+            "type": "string",
+            "enum": [
+              "external",
+              "will_create",
+              "managed",
+              "needs_recheck",
+              "external_required"
+            ],
+            "title": "Source"
+          },
+          "reason_code": {
+            "type": "string",
+            "title": "Reason Code"
+          },
+          "package_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Package Version"
+          }
+        },
+        "type": "object",
+        "required": [
+          "source",
+          "reason_code"
+        ],
+        "title": "MediaRedisPlan"
+      },
       "MediaTaskListData": {
         "properties": {
           "scope": {
@@ -41124,6 +41160,16 @@
             ],
             "title": "Restart Scope",
             "default": "none"
+          },
+          "redis": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MediaRedisPlan"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",

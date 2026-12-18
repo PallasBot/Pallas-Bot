@@ -60,6 +60,13 @@ class RedisBinary:
     sha256: str
 
 
+@dataclass(frozen=True)
+class MediaRedisInspection:
+    connection: MediaRedisConnection | None
+    running: bool
+    revision: tuple[str, ...]
+
+
 def native_supported() -> bool:
     return (
         sys.platform.startswith("linux")
@@ -351,6 +358,33 @@ class MediaRedisRuntime:
             raise
         except Exception:
             raise MediaRedisError("process_ownership_unknown") from None
+
+    def inspect(self) -> MediaRedisInspection:
+        """Verify a recorded instance without acquiring a write lock or creating directories."""
+        if not (self.root.exists() or self.root.is_symlink()):
+            return MediaRedisInspection(None, False, ())
+        _private_path(self.root, directory=True)
+        _private_path(self.state, directory=False)
+        before = _digest(self.state)
+        state = self._read_state()
+        if state is None:
+            raise MediaRedisError("redis_start_recovery_required")
+        if state.get("config_sha256"):
+            _private_path(self.config, directory=False)
+            if _digest(self.config) != state["config_sha256"]:
+                raise MediaRedisError("redis_configuration_changed")
+        connection = MediaRedisConnection("managed", self._url(state))
+        running = state["phase"] == "running" and _process_identity(state["identity"]["pid"]) == state["identity"]
+        if running:
+            binary = self._binary_path(state["binary_sha256"])
+            _private_path(binary, directory=False)
+            if _digest(binary) != state["binary_sha256"]:
+                raise MediaRedisError("unverified_redis_binary")
+            with self._client(state) as client:
+                self._verify(state, client)
+        if self._read_state() != state or before != _digest(self.state):
+            raise MediaRedisError("redis_configuration_changed")
+        return MediaRedisInspection(connection, running, (before, state["binary_sha256"]))
 
     def start(self, binary: RedisBinary, *, configured_url: str = "", inherited_url: str = "") -> MediaRedisConnection:
         """Start only a dedicated instance, or retain an explicit external choice.
