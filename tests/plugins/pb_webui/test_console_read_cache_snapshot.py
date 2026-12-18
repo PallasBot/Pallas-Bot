@@ -315,5 +315,40 @@ async def test_plugin_auto_update_policy_skips_notify_and_locked(tmp_path, monke
     assert (await au._run_plugins_target(config=cfg))["reason"] == "locked_or_policy"
     vc.set_version_lock("official", "pallas-plugin-duel", "", lock=False)
     cfg.pallas_plugins_auto_update_policy = "patch"
+    monkeypatch.setattr(vc, "recommended_official_patch_version", AsyncMock(return_value=None))
     assert (await au._run_plugins_target(config=cfg))["reason"] == "locked_or_policy"
     update_mock.assert_not_awaited()
+
+    monkeypatch.setattr(
+        vc,
+        "recommended_official_patch_version",
+        AsyncMock(return_value={"version": "4.0.31", "compatibility": "compatible"}),
+    )
+    snap["community"]["interact"] = {
+        "has_update": True,
+        "installed_ref": "0.1.10",
+        "latest_ref": "0.2.0",
+        "installed_version": "0.1.10",
+        "latest_version": "0.2.0",
+    }
+    monkeypatch.setattr(
+        vc,
+        "recommended_community_patch_version",
+        AsyncMock(return_value={"version": "0.1.11", "compatibility": "compatible"}),
+    )
+    community_mock = AsyncMock()
+    monkeypatch.setattr(
+        "pallas.console.webui.community_plugin_install.update_community_plugin",
+        community_mock,
+    )
+    versions = iter(["0.1.10", "0.1.11"])
+    monkeypatch.setattr(au, "_community_plugin_version", lambda _pid: next(versions))
+    monkeypatch.setattr("pallas.console.cli.bot_process.bot_lifecycle_available", lambda: False)
+    result = await au._run_plugins_target(config=cfg)
+    assert result["result"] == "applied"
+    update_mock.assert_awaited_once_with("pallas-plugin-duel", restart=False, version="4.0.31")
+    community_mock.assert_awaited_once_with("interact", backup=True, version="0.1.11")
+    assert {item["id"]: item["to_ref"] for item in result["updated"]} == {
+        "pallas-plugin-duel": "4.0.31",
+        "interact": "0.1.11",
+    }

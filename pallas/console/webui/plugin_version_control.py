@@ -152,6 +152,26 @@ def is_patch_update(installed: object, latest: object) -> bool:
     return new > old and old.major == new.major and old.minor == new.minor
 
 
+def pick_patch_version(versions: object, installed_version: object) -> dict[str, Any] | None:
+    installed = _parse_version(str(installed_version or "").strip().removeprefix("v"))
+    if installed is None or not isinstance(versions, list):
+        return None
+    candidates: list[tuple[Version, dict[str, Any]]] = []
+    for entry in versions:
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("compatibility") in ("incompatible", "invalid"):
+            continue
+        candidate = _parse_version(str(entry.get("version") or "").strip().removeprefix("v"))
+        if candidate is None:
+            continue
+        if is_patch_update(installed, candidate):
+            candidates.append((candidate, entry))
+    if not candidates:
+        return None
+    return max(candidates, key=itemgetter(0))[1]
+
+
 def compatibility_for_min(minimum: str | None) -> str:
     if not minimum:
         return "unknown"
@@ -397,6 +417,11 @@ async def get_official_versions(package: str, *, refresh: bool = False) -> dict[
     }
     _cache_set(key, payload)
     return payload
+
+
+async def recommended_official_patch_version(package: str, installed_version: object) -> dict[str, Any] | None:
+    payload = await get_official_versions(validate_package_name(package))
+    return pick_patch_version(payload.get("versions"), installed_version)
 
 
 async def recommended_official_version(package: str) -> dict[str, Any] | None:
@@ -675,6 +700,15 @@ async def get_community_versions(
     }
     _cache_set(key, payload)
     return payload
+
+
+async def recommended_community_patch_version(
+    plugin_id: str,
+    installed_version: object,
+    repository_url: str | None = None,
+) -> dict[str, Any] | None:
+    payload = await get_community_versions(plugin_id, repository_url)
+    return pick_patch_version(payload.get("versions"), installed_version)
 
 
 async def recommended_community_version(

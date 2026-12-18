@@ -38,7 +38,7 @@
 
 官方插件在 `pyproject.toml` 的 `[project]` 中用 `keywords = ["min_pallas_version=4.5.0"]` 声明该发行版本支持的最低本体版本。WebUI 和 `pallas ext` 安装、更新前读取 PyPI `info.keywords`，按 PEP 440 比较版本，只安装已检查的 `包名==版本`。历史版本缺少声明时提示并继续；本体过旧、版本无效或无法获取元数据时停止。手动安装不经过此检查。
 
-控制台版本管理以 `pallas/console/webui/plugin_version_control.py` 汇聚版本目录：官方插件读取 PyPI 发行版本与逐版本最低本体声明，社区插件读取 GitHub Release 标签及对应 `pyproject.toml`；默认安装、更新、批量更新与自动更新选择当前 Bot 的最新兼容版本，兼容性未知的历史版本保留提示，明确不兼容的版本需手动确认。用户可通过 `/plugins/versions`、`/plugins/versions/changelog` 和 `/plugins/versions/lock` 查看版本、日志与锁定状态，版本锁定落盘到 `data/pb_webui/plugin_version_preferences.json`。社区插件切换或更新由 `plugin_version_backup.py` 在 `data/pb_webui/plugin_backups/` 创建目录备份，成功后保留最近 5 份，失败时自动恢复，并可通过备份接口手动恢复；官方插件不备份插件数据。自动更新策略由 `pallas_plugins_auto_update_policy`（`compatible` / `patch` / `notify`）、`pallas_plugins_auto_update_skip_locked` 与 `pallas_plugins_auto_update_backup` 控制。Bot 与 WebUI 仍分别通过 Git 历史与兼容发布清单选择历史正式版本，WebUI 拒绝不兼容的 Release。
+控制台版本管理以 `pallas/console/webui/plugin_version_control.py` 汇聚版本目录：官方插件读取 PyPI 发行版本与逐版本最低本体声明，社区插件读取 GitHub Release 标签及对应 `pyproject.toml`；默认安装、更新、批量更新与自动更新选择当前 Bot 的最新兼容版本，兼容性未知的历史版本保留提示，明确不兼容的版本需手动确认。用户可通过 `/plugins/versions`、`/plugins/versions/changelog` 和 `/plugins/versions/lock` 查看版本、日志与锁定状态，版本锁定落盘到 `data/pb_webui/plugin_version_preferences.json`。社区插件切换或更新由 `plugin_version_backup.py` 在 `data/pb_webui/plugin_backups/` 创建目录备份，成功后保留最近 5 份，失败时自动恢复，并可通过备份接口手动恢复；官方插件不备份插件数据。自动更新策略由 `pallas_plugins_auto_update_policy`（`compatible` / `patch` / `notify`）、`pallas_plugins_auto_update_skip_locked` 与 `pallas_plugins_auto_update_backup` 控制：`patch` 在已安装版本的同一 `major.minor` 内选择最高兼容补丁版本，出现更高主次版本后仍可接收同线补丁。Bot 与 WebUI 仍分别通过 Git 历史与兼容发布清单选择历史正式版本，WebUI 拒绝不兼容的 Release。
 
 ## Community 准入
 

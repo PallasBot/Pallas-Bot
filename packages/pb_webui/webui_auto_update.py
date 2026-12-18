@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 import tomllib
@@ -500,6 +501,56 @@ async def _run_bot_target(*, config: Any | None = None, force: bool = False) -> 
     }
 
 
+async def resolve_patch_targets(
+    official_todo: list[str],
+    community_todo: list[str],
+    official: dict[str, Any],
+    community: dict[str, Any],
+) -> tuple[dict[str, str], dict[str, str]]:
+    from pallas.console.webui.plugin_version_control import (
+        is_patch_update,
+        recommended_community_patch_version,
+        recommended_official_patch_version,
+    )
+
+    async def resolve_official(pkg: str) -> tuple[str, str | None]:
+        entry = official.get(pkg) or {}
+        installed = entry.get("installed_version")
+        latest = str(entry.get("latest_version") or "").strip()
+        if is_patch_update(installed, latest):
+            return pkg, latest
+        try:
+            picked = await recommended_official_patch_version(pkg, installed)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Official plugin [{}] patch target lookup failed: [{}]", pkg, exc)
+            return pkg, None
+        version = str((picked or {}).get("version") or "").strip()
+        return pkg, version or None
+
+    async def resolve_community(pid: str) -> tuple[str, str | None]:
+        entry = community.get(pid) or {}
+        installed = entry.get("installed_version")
+        latest = str(entry.get("latest_version") or "").strip()
+        if is_patch_update(installed, latest):
+            return pid, latest
+        try:
+            picked = await recommended_community_patch_version(pid, installed)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Community plugin [{}] patch target lookup failed: [{}]", pid, exc)
+            return pid, None
+        version = str((picked or {}).get("version") or "").strip()
+        return pid, version or None
+
+    official_results, community_results = await asyncio.gather(
+        asyncio.gather(*(resolve_official(pkg) for pkg in official_todo)),
+        asyncio.gather(*(resolve_community(pid) for pid in community_todo)),
+    )
+    return (
+        {key: value for key, value in official_results if value},
+        {key: value for key, value in community_results if value},
+    )
+
+
 async def _run_plugins_target(*, config: Any | None = None, force: bool = False) -> dict[str, Any]:
     from pallas.console.cli.extension_ops import ExtensionInstallError, update_official_extension_with_options
     from pallas.console.webui.community_plugin_install import (
@@ -580,32 +631,19 @@ async def _run_plugins_target(*, config: Any | None = None, force: bool = False)
         )
         return {"result": "skipped", "reason": "notify_only", "available": available}
 
-    from pallas.console.webui.plugin_version_control import get_version_lock, is_patch_update
+    from pallas.console.webui.plugin_version_control import get_version_lock
 
     official_todo = [
-        pkg
-        for pkg in official_todo
-        if not (skip_locked and get_version_lock("official", pkg) is not None)
-        and (
-            policy != "patch"
-            or is_patch_update(
-                (official.get(pkg) or {}).get("installed_version"),
-                (official.get(pkg) or {}).get("latest_version"),
-            )
-        )
+        pkg for pkg in official_todo if not (skip_locked and get_version_lock("official", pkg) is not None)
     ]
     community_todo = [
-        pid
-        for pid in community_todo
-        if not (skip_locked and get_version_lock("community", pid) is not None)
-        and (
-            policy != "patch"
-            or is_patch_update(
-                (community.get(pid) or {}).get("installed_version"),
-                (community.get(pid) or {}).get("latest_version"),
-            )
-        )
+        pid for pid in community_todo if not (skip_locked and get_version_lock("community", pid) is not None)
     ]
+    patch_targets: tuple[dict[str, str], dict[str, str]] = ({}, {})
+    if policy == "patch":
+        patch_targets = await resolve_patch_targets(official_todo, community_todo, official, community)
+        official_todo = [pkg for pkg in official_todo if patch_targets[0].get(pkg)]
+        community_todo = [pid for pid in community_todo if patch_targets[1].get(pid)]
     if not official_todo and not community_todo:
         _patch_target(
             "plugins",
@@ -625,19 +663,24 @@ async def _run_plugins_target(*, config: Any | None = None, force: bool = False)
     for pkg in official_todo:
         try:
             entry = official.get(pkg) or {}
-            options: dict[str, Any] = {}
-            if get_version_lock("official", pkg) is not None:
+            locked = get_version_lock("official", pkg) is not None
+            target_version = patch_targets[0].get(pkg, "") if policy == "patch" else ""
+            if locked and not target_version:
                 target_version = str(entry.get("latest_version") or "").strip()
                 if not target_version:
                     failed.append({"id": pkg, "error": "缺少可锁定的目标版本"})
                     continue
-                options = {"version": target_version, "lock_version": True}
+            options: dict[str, Any] = {}
+            if target_version:
+                options["version"] = target_version
+            if locked:
+                options["lock_version"] = True
             await update_official_extension_with_options(pkg, restart=False, **options)
             updated.append({
                 "id": pkg,
                 "source": "official",
                 "from_ref": str(entry.get("installed_ref") or "").strip(),
-                "to_ref": str(entry.get("latest_ref") or "").strip(),
+                "to_ref": target_version or str(entry.get("latest_ref") or "").strip(),
                 "ref_kind": "version",
             })
         except ExtensionInstallError as e:
@@ -649,13 +692,18 @@ async def _run_plugins_target(*, config: Any | None = None, force: bool = False)
         try:
             before_version = _community_plugin_version(pid)
             entry = community.get(pid) or {}
-            options: dict[str, Any] = {"backup": backup_enabled}
-            if get_version_lock("community", pid) is not None:
+            locked = get_version_lock("community", pid) is not None
+            target_version = patch_targets[1].get(pid, "") if policy == "patch" else ""
+            if locked and not target_version:
                 target_version = str(entry.get("latest_version") or "").strip()
                 if not target_version:
                     failed.append({"id": pid, "error": "缺少可锁定的目标版本"})
                     continue
-                options.update({"version": target_version, "lock_version": True})
+            options: dict[str, Any] = {"backup": backup_enabled}
+            if target_version:
+                options["version"] = target_version
+            if locked:
+                options["lock_version"] = True
             await update_community_plugin(pid, **options)
             after_version = _community_plugin_version(pid)
             if before_version and after_version and before_version != after_version:

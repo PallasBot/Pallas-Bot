@@ -67,6 +67,14 @@ def test_official_plugin_compatibility(monkeypatch, tmp_path):
 
     assert vc.is_patch_update("4.1.18", "4.1.19") is True
     assert vc.is_patch_update("4.1.18", "4.2.0") is False
+    patch_versions = [
+        {"version": "4.1.0", "compatibility": "compatible"},
+        {"version": "4.0.36", "compatibility": "compatible"},
+        {"version": "4.0.37", "compatibility": "incompatible"},
+        {"version": "4.0.35", "compatibility": "compatible"},
+    ]
+    assert vc.pick_patch_version(patch_versions, "4.0.35")["version"] == "4.0.36"
+    assert vc.pick_patch_version(patch_versions[:1], "4.0.35") is None
     info = {"version": "4.0.31", "keywords": "game,min_pallas_version=4.5.0"}
     monkeypatch.setattr(ext, "fetch_official_release_info", AsyncMock(return_value=info))
     monkeypatch.setattr(ext, "get_official_versions", AsyncMock(return_value={"versions": []}))
