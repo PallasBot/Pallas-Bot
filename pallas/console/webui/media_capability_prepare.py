@@ -131,7 +131,7 @@ async def prepare_media_capabilities(
             outcome["extension_state"] = "install_blocked"
             job.push("failed", error="当前无法安装官方媒体扩展；请等待插件任务完成或手动安装", result=job.result)
             return
-        job.push("running", "准备官方媒体扩展（不重启 Bot）…", step="capabilities", progress_percent=98)
+        job.push("running", "准备官方媒体扩展（不重启 Bot）…", step="extensions", progress_percent=98)
         try:
             result = await install_official_extension_with_options(_PACKAGE, restart=False)
         except Exception:
@@ -142,6 +142,7 @@ async def prepare_media_capabilities(
             outcome["extension_state"] = "install_failed"
             job.push("failed", error="未确认官方媒体扩展已安装", result=job.result)
             return
+        job.record_step_evidence(evidence={"extension_installed": True})
         outcome["restart_required"] = outcome["restart_required"] or bool(result.get("needs_restart"))
     checks, _ = await asyncio.to_thread(plugin_snapshot)
     outcome["checks"] = {cap: checks["tts" if cap == "tts" else "sing"].model_dump() for cap in chosen}

@@ -467,6 +467,21 @@ def run_ai_bootstrap_captured(
     if managed_config_prepared:
         if not supports_managed_bootstrap_config(ai_root):
             return 1, "当前媒体源码不支持受控配置安装"
+        from dotenv import dotenv_values
+
+        try:
+            prepared = dotenv_values(ai_root / ".env", interpolate=False)
+            prepared_host = prepared.get("CALLBACK_HOST")
+            prepared_port = int(prepared.get("CALLBACK_PORT") or 0)
+        except (OSError, ValueError):
+            return 1, "无法核验已准备的回调连接"
+        if (
+            not prepared_host
+            or (bot_host is not None and bot_host != prepared_host)
+            or prepared_port != (bot_port if bot_port is not None else default_bot_callback_port())
+        ):
+            return 1, "已准备的回调连接与安装计划不一致"
+        bot_host = prepared_host
         cmd.append("--managed-config-prepared")
     if check_only:
         cmd.append("--check-only")

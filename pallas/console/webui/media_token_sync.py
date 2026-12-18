@@ -528,6 +528,40 @@ def finish_or_restore_media_token(*, ai_root: Path | None, recovery_id: str, rol
         raise MediaTokenSyncError("无法核验凭据恢复材料；请先人工核对", status_code=503) from None
 
 
+def media_token_recovery_status(*, ai_root: Path | None = None, recovery_id: str) -> dict[str, bool]:
+    """Expose only transaction existence and safe rollback/finish eligibility."""
+    root = ai_root or resolve_ai_repo_root()
+    result = {"pending": False, "can_rollback": False, "can_finish": False}
+    try:
+        path = token_recovery_path(ai_extension_config_path())
+        if not path.exists() and not path.is_symlink():
+            return result
+        result["pending"] = True
+        port = validate_local_target(root, {})
+        assert root is not None
+        data = load_token_recovery(path)
+        if data is None or data.get("committed"):
+            return {"pending": False, "can_rollback": False, "can_finish": False}
+        if data.get("recovery_id") != recovery_id:
+            return result
+        with (
+            media_token_config_lock(),
+            repo_settings.repo_webui_settings_lock(repo_settings.repo_webui_settings_path()),
+        ):
+            data = load_token_recovery(path)
+            if data is None or data.get("committed"):
+                return {"pending": False, "can_rollback": False, "can_finish": False}
+            if data.get("recovery_id") != recovery_id:
+                return result
+            changes = read_recovery_changes(root, port, data)
+            result["can_finish"] = all(matches_snapshot(current, after, 0o600) for current, _, _, after in changes)
+            result["can_rollback"] = recovery_process_state(root, port) == data["process_state"]
+        return result
+    except Exception:
+        # An unreadable or mismatched private journal cannot authorize writes.
+        return {"pending": True, "can_rollback": False, "can_finish": False}
+
+
 def recover_media_token_sync(*, ai_root: Path | None = None, recovery_id: str) -> bool:
     """Rollback a matching deferred install transaction, never start or stop a process."""
     return finish_or_restore_media_token(ai_root=ai_root, recovery_id=recovery_id, rollback=True)

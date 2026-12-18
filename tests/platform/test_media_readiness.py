@@ -441,7 +441,7 @@ def test_install_step_journal_retains_latest_redacted_interruption(monkeypatch, 
     assert restored is not None
     data = restored.as_dict()
     assert data["recovery_state"] == "requires_recheck"
-    assert data["allowed_actions"] == []
+    assert data["allowed_actions"] == ["recheck"]
     assert data["steps"][0]["status"] == "complete"
     assert data["steps"][1]["status"] == "intent"
     assert data["steps"][0]["evidence"] == {"passed": True}
@@ -519,7 +519,7 @@ async def test_auto_assets_requires_confirmed_manifest_and_downloads_only_select
             }
         ),
     )
-    job = SimpleNamespace(push=MagicMock())
+    job = SimpleNamespace(push=MagicMock(), record_step_evidence=MagicMock())
     live = {
         "revision": "fixture",
         "deploy_mode": "source",
@@ -554,6 +554,7 @@ async def test_auto_assets_requires_confirmed_manifest_and_downloads_only_select
     )
     assert outcome["download_started"] and outcome["restart_required"]
     assert outcome["missing_assets"] == []
+    job.record_step_evidence.assert_any_call(evidence={"asset_download_started": True}, artifact_ids=["b" * 32])
 
 
 @pytest.mark.asyncio
@@ -780,3 +781,93 @@ def test_preflight_recognizes_native_ai_ctl_process_identity(monkeypatch, tmp_pa
         assert preflight.owned_service_process(tmp_path, service, proc)
         args[-1] = str(tmp_path / "foreign.pid")
         assert not preflight.owned_service_process(tmp_path, service, proc)
+
+
+def test_verified_recheck_keeps_uncertain_history_and_rejects_stale_result(monkeypatch, tmp_path):
+    monkeypatch.setattr(ai_install_progress, "_install_snapshot_path", lambda: tmp_path / "install.json")
+    monkeypatch.setattr(ai_install_progress, "_JOBS", {})
+    job = ai_install_progress.create_ai_install_job(
+        "bootstrap", requested_options={"prepare_capabilities": ["tts"], "token": "never-save"}
+    )
+    job.push("running", step="bootstrap")
+    ai_install_progress._JOBS.clear()
+    restored = ai_install_progress.get_latest_ai_install_job()
+    with pytest.raises(ai_install_progress.InstallJournalError):
+        ai_install_progress.save_install_recheck(job.job_id, restored.updated_at - 1, code="verified", verified=True)
+    checked = ai_install_progress.save_install_recheck(job.job_id, restored.updated_at, code="verified", verified=True)
+    assert checked.phase == "done" and checked.recovery_state == "complete"
+    assert checked.steps[-2]["status"] == "intent"
+    assert checked.steps[-1]["step"] == "verify" and checked.steps[-1]["evidence"] == {"passed": True}
+    assert checked.requested_options["prepare_capabilities"] == ["tts"]
+    assert "never-save" not in (tmp_path / "install.json").read_text()
+
+
+def test_config_recovery_action_cannot_run_without_durable_intent(monkeypatch, tmp_path):
+    from unittest.mock import Mock
+
+    monkeypatch.setattr(ai_install_progress, "_install_snapshot_path", lambda: tmp_path / "install.json")
+    monkeypatch.setattr(ai_install_progress, "_JOBS", {})
+    job = ai_install_progress.create_ai_install_job("bootstrap")
+    job.push("failed")
+    finalize = Mock()
+    monkeypatch.setattr(ai_install_progress, "atomic_write_text", lambda *_a, **_kw: (_ for _ in ()).throw(OSError()))
+    with pytest.raises(ai_install_progress.InstallJournalError):
+        ai_install_progress.save_install_recheck(
+            job.job_id, job.updated_at, code="config_recovered", verified=False, finalize=finalize
+        )
+    finalize.assert_not_called()
+
+
+def test_install_latest_and_recheck_require_actual_fresh_capability_evidence(monkeypatch, tmp_path):
+    import time
+
+    from packages.pb_webui import ai_extension_api
+    from packages.pb_webui.config import Config
+    from pallas.console.webui import (
+        media_capability_prepare,
+        media_install_recovery,
+        media_probe_client,
+        media_token_sync,
+    )
+
+    monkeypatch.setattr(ai_extension_api, "check_pallas_write_token", lambda *_a, **_kw: None)
+    monkeypatch.setattr(ai_install_progress, "_install_snapshot_path", lambda: tmp_path / "install.json")
+    monkeypatch.setattr(ai_install_progress, "_JOBS", {})
+    monkeypatch.setattr(media_install_recovery, "resolve_ai_repo_root", lambda: tmp_path)
+    monkeypatch.setattr(media_install_recovery, "target_matches", lambda *_a: True)
+    monkeypatch.setattr(media_capability_prepare, "managed_endpoint_verified", lambda *_a: True)
+    state = {"pending": False, "can_rollback": False, "can_finish": False}
+    monkeypatch.setattr(media_install_recovery, "media_token_recovery_status", lambda **_kw: state)
+    monkeypatch.setattr(media_token_sync, "media_token_recovery_status", lambda **_kw: state)
+    proof = {"api_auth": "passed", "queue_consumer": "passed", "capability_registered": "passed", "callback": "unknown"}
+    probe = AsyncMock(return_value={"expires_at": time.time() + 60, "capabilities": {"tts": proof}})
+    monkeypatch.setattr(media_probe_client, "fetch_probe", probe)
+    ready = readiness.MediaReadinessData(
+        mode="local",
+        capabilities=[readiness.MediaCapabilityReadiness(id="tts", label="语音", state="ready", checks=[])],
+        preflight=[],
+    )
+    monkeypatch.setattr(readiness, "media_readiness", AsyncMock(return_value=ready))
+    job = ai_install_progress.create_ai_install_job(
+        "bootstrap", target_version="a" * 40, requested_options={"prepare_capabilities": ["tts"]}
+    )
+    job.push("running", step="bootstrap", line="private-fixture")
+    ai_install_progress._JOBS.clear()
+    app = FastAPI()
+    router = APIRouter()
+    register_ai_extension_router(router, x="/api", plugin_config=Config())
+    app.include_router(router)
+    base = "/api/ai-extension/install/jobs"
+    with TestClient(app) as client:
+        latest = client.get(base + "/latest").json()["data"]
+        assert latest["job_id"] == job.job_id and latest["phase"] == "failed"
+        assert latest["requested_options"]["prepare_capabilities"] == ["tts"]
+        assert "private-fixture" not in str(latest)
+        first = client.post(f"{base}/{job.job_id}/recheck", json={}).json()["data"]
+        assert first["phase"] == "failed" and first["recheck_code"] == "not_ready"
+        proof["callback"] = "passed"
+        second = client.post(f"{base}/{job.job_id}/recheck", json={}).json()["data"]
+        assert second["phase"] == "done" and second["recheck_code"] == "verified"
+        assert second["steps"][-2]["status"] == "intent"
+        assert client.get(base + "/latest").json()["data"]["phase"] == "done"
+        probe.assert_awaited_with(selected=["tts"], explicit=True)
