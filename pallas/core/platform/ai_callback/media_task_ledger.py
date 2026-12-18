@@ -274,6 +274,7 @@ def _normalize_record(raw: dict[str, Any]) -> dict[str, Any] | None:
         "processing_id": raw.get("processing_id"),
         "last_reconciled_at": _finite_time(raw.get("last_reconciled_at")),
         "media_submit_origin": _origin_digest(raw.get("media_submit_origin")),
+        "local_draw_deadline": _finite_time(raw.get("local_draw_deadline")) if capability == "draw" else None,
         "finished_at": float(raw["finished_at"]) if raw.get("finished_at") is not None else None,
         "updated_at": float(raw.get("updated_at") or submitted_at),
         "failure_class": str(raw["failure_class"]) if raw.get("failure_class") else None,
@@ -349,6 +350,7 @@ def _new_record(task_id: str, task_status: dict[str, Any], now: float) -> dict[s
         "processing_id": None,
         "last_reconciled_at": None,
         "media_submit_origin": _origin_digest(task_status.get("media_submit_origin")),
+        "local_draw_deadline": None,
         "finished_at": None,
         "updated_at": now,
         "failure_class": None,
@@ -417,7 +419,9 @@ def _mutate(mutator, *, now: float | None = None) -> Any:
         return result
 
 
-def _record_submitted(task_id: str, task_status: dict[str, Any], now: float) -> None:
+def _record_submitted(
+    task_id: str, task_status: dict[str, Any], now: float, *, local_draw_deadline: float | None = None
+) -> None:
     if _is_work_process():
         return
     if str(task_status.get("task_type") or "").strip() not in MEDIA_TASK_TYPES:
@@ -431,6 +435,7 @@ def _record_submitted(task_id: str, task_status: dict[str, Any], now: float) -> 
             return
         created = _new_record(task_id, task_status, current)
         if created is not None:
+            created["local_draw_deadline"] = local_draw_deadline
             records.append(created)
 
     _mutate(mutate, now=now)
@@ -459,6 +464,7 @@ def _record_cancelled(task_id: str, now: float) -> None:
             record is None
             or record.get("state") not in _ACTIVE_STATES
             or record.get("callback_received_at") is not None
+            or record.get("local_draw_deadline") is not None
         ):
             return
         record["state"] = "cancelled"
@@ -489,6 +495,7 @@ def _record_timed_out(task_ids: list[str], now: float) -> None:
                 record.get("request_id") not in wanted
                 or record.get("state") not in _ACTIVE_STATES | {"timeout"}
                 or record.get("callback_received_at") is not None
+                or record.get("local_draw_deadline") is not None
             ):
                 continue
             if record.get("state") == "timeout":
@@ -530,7 +537,11 @@ def _record_callback_received(
 
     def mutate(records: list[dict[str, Any]], current: float) -> None:
         record = _ensure_record(records, task_id, task_status, current)
-        if record is None or record.get("callback_received_at") is not None:
+        if (
+            record is None
+            or record.get("local_draw_deadline") is not None
+            or record.get("callback_received_at") is not None
+        ):
             return
         # A real claim may race observational expiry, but hard registry expiry itself
         # cannot yield a processing id. Legacy/unclaimed observation cannot revive it.
@@ -620,14 +631,32 @@ def _record_outcome(
     processing_id: str | None = None,
     delivery_started_at: float | None = None,
     delivery_finished_at: float | None = None,
+    local_draw_deadline: float | None = None,
 ) -> None:
     if isinstance(task_status, dict) and str(task_status.get("task_type") or "").strip() not in MEDIA_TASK_TYPES:
         return
 
     def mutate(records: list[dict[str, Any]], current: float) -> None:
+        existing = _find_record(records, task_id)
+        if local_draw_deadline is not None:
+            # A local observation has no callback authority and may never finish a
+            # record owned by the asynchronous task manager (or a different caller).
+            if existing is not None and (
+                existing.get("local_draw_deadline") is None
+                or existing.get("capability") != "draw"
+                or not isinstance(task_status, dict)
+                or any(existing.get(key) != task_status.get(key) for key in ("bot_id", "group_id", "user_id"))
+                or existing.get("submitted_at") != task_status.get("start_time")
+                or existing.get("state") not in _ACTIVE_STATES
+            ):
+                return
+        elif existing is not None and existing.get("local_draw_deadline") is not None:
+            return
         record = _ensure_record(records, task_id, task_status, current)
         if record is None:
             return
+        if local_draw_deadline is not None and existing is None:
+            record["local_draw_deadline"] = local_draw_deadline
         if record.get("state") == "cancelled" or record.get("hard_timeout"):
             return
         if record.get("processing_id") != processing_id:
@@ -721,7 +750,11 @@ def _record_progress(
             return False
         record_state = str(record.get("state") or "")
         # Only the authoritative callback may reconcile a timeout; progress cannot resurrect a task.
-        if record_state in _TERMINAL_STATES or record.get("callback_received_at") is not None:
+        if (
+            record_state in _TERMINAL_STATES
+            or record.get("callback_received_at") is not None
+            or record.get("local_draw_deadline") is not None
+        ):
             return False
         if _expire_unlocked([record], current):
             return False
@@ -839,6 +872,7 @@ def record_remote_media_failure(
         if (
             record is None
             or record.get("capability") != capability
+            or record.get("local_draw_deadline") is not None
             or record.get("callback_received_at") is not None
             or record.get("hard_timeout")
             or record.get("observed_remote_terminal")
@@ -887,6 +921,7 @@ def _public_record(record: dict[str, Any]) -> dict[str, Any]:
     public["callback_binding_expired"] = public.pop("hard_timeout", None) is True
     public.pop("observed_remote_terminal", None)
     public.pop("processing_id", None)
+    public.pop("local_draw_deadline", None)
     public.pop("last_reconciled_at", None)
     public.pop("media_submit_origin", None)
     public["queue_wait_ms"] = details.get("queue_wait_ms")
@@ -905,6 +940,18 @@ def _expire_unlocked(records: list[dict[str, Any]], now: float, *, soft: bool = 
     delivery_timeout = media_task_delivery_timeout_sec()
     changed = 0
     for record in records:
+        local_deadline = record.get("local_draw_deadline")
+        if local_deadline is not None:
+            if record.get("state") in _ACTIVE_STATES and now >= local_deadline:
+                record["state"] = "timeout"
+                record["finished_at"] = now
+                record["updated_at"] = now
+                record["failure_class"] = "timeout"
+                record["error"] = "timeout"
+                _append_stage(record, "timeout", now)
+                changed += 1
+            # Local observations never have an expiring callback binding.
+            continue
         callback_at = record.get("callback_received_at")
         if callback_at is not None:
             if record.get("state") in _ACTIVE_STATES and now >= callback_at + delivery_timeout:
