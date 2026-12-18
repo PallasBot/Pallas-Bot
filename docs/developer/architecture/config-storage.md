@@ -136,6 +136,9 @@ uv run python tools/migrate_env_to_pallas.py
 
 启用知识库和自动同步后，控制台保存启用状态或语料范围变更时，`env_sections` 调度 `arknights_kb.prepare`。同一进程复用运行中的任务，依次补齐结构化资料、更新已启用的 PRTS 语料并检查检索索引。控制台可读取本地统计，写权限用户可手动准备或重试。启动和查询不触发 PRTS 下载。
 
+## 媒体专用 Redis 生命周期（基础原语，未接入安装器）
+
+AI 的专用本机 Redis 仅面向经确认的受管 AI 源码目录。`pallas.console.cli.media_redis_runtime` 将实例归属、配置和 AOF 数据保存在该目录的 `.pallas-media-redis/` 内（受当前安装用户权限约束），与 Bot 全局 `REDIS_URL` 和安装任务快照隔离。连接值、凭据、恢复状态不进入任何 WebUI 公共契约。显式外部 Redis 优先；不凭回环端口接管、不清库、不使用内存派发兜底。未完成平台包验证及 AI 实际排空/自检、配置恢复联动前，不自动接线或启动。
 
 ### 媒体安装配置恢复
 

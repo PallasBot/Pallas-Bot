@@ -21,3 +21,5 @@ uv run pallas
 - [`default/`](default/README.md) — 默认单进程说明
 
 详细步骤见 [`docs/Deployment.md`](docs/Deployment.md#可选部署模板)。
+
+- [媒体专用 Redis 生命周期基础（开发中，未接入安装器）](media-redis-lifecycle.md)
