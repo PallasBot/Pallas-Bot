@@ -19,6 +19,8 @@ dependencies = [
     "nb-cli>=1.5.0",
     "nonebot-adapter-onebot>=2.4.6",
     "nonebot-plugin-alconna>=0.60.3",
+    # Alconna 2 prereleases fail to import with the current NoneBot plugin.
+    "arclet-alconna>=1.8.44,<2.0.0a0",
     "nonebot-plugin-apscheduler>=0.5.0",
     "nonebot2[fastapi]>=2.4.4",
     "nvidia-ml-py>=13.595.45",
