@@ -48,6 +48,27 @@ unzip -d data/pb_webui dist.zip
 
 自动更新默认从 **`PallasBot/Pallas-Bot-WebUI`** Release 下载 `dist.zip`（配置项 `pallas_webui_dist_zip_repo`）。如需固定兼容版本或使用自建源，可覆盖该配置。
 
+### 使用 dev 构建（手动）
+
+`Pallas-Bot-WebUI` 推送到 `dev` 时，CI 会上传名为 `webui-dev` 的 Actions artifact（内容为 `dist/`，含 `console-version.json` 与 `release-manifest.json`）。自动更新只读取正式 Release，不会安装该构建；Bot 在 `dev` 分支时默认仍使用最新兼容的正式 WebUI。
+
+需要验证前端 `dev` 改动时，可在仓库根目录手动下载并覆盖：
+
+```bash
+# 取最近一次 dev 分支的 CI run id
+gh run list --repo PallasBot/Pallas-Bot-WebUI --workflow ci.yml --branch dev --limit 1
+
+# 下载 artifact（需要已登录 GitHub CLI）
+gh run download <run-id> --repo PallasBot/Pallas-Bot-WebUI --name webui-dev --dir /tmp/webui-dev
+
+# 备份当前产物后覆盖
+cp -a data/pb_webui/public-react "data/pb_webui/public-react.backup-$(date +%Y%m%d-%H%M%S)"
+mkdir -p data/pb_webui/public-react
+cp -a /tmp/webui-dev/. data/pb_webui/public-react/
+```
+
+刷新浏览器（必要时强制刷新）生效。开发构建不保证与任意 Bot 提交兼容，建议配合最新 `dev` Bot；artifact 有保留期限，过期后需等待新的 `dev` 推送。出现接口不匹配、白屏或布局异常时，恢复备份目录，或执行 `uv run pallas update webui` 重新安装当前 Bot 兼容的正式版。
+
 ## OpenAPI 契约
 
 控制台后端可在线提供：
