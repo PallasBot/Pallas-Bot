@@ -2,23 +2,40 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import urlparse
 
 AiExtensionLogKind = Literal["uvicorn", "celery", "celery-media", "celery-fast"]
 
 AI_EXTENSION_LOG_KINDS: tuple[AiExtensionLogKind, ...] = ("uvicorn", "celery", "celery-media", "celery-fast")
 
-UVICORN_LOG_FILENAMES: tuple[str, ...] = ("uvicorn.log", "api.log", "app.log")
-CELERY_LOG_FILENAMES: tuple[str, ...] = ("celery.log",)
-CELERY_MEDIA_LOG_FILENAMES: tuple[str, ...] = ("celery-media.log",)
+LOG_FIELDS: dict[AiExtensionLogKind, str] = {
+    "uvicorn": "uvicorn_log_file",
+    "celery": "celery_log_file",
+    "celery-media": "celery_media_log_file",
+    "celery-fast": "celery_fast_log_file",
+}
+LOG_FILENAMES: dict[AiExtensionLogKind, tuple[str, ...]] = {
+    "uvicorn": ("uvicorn.log", "api.log", "app.log"),
+    "celery": ("celery.log",),
+    "celery-media": ("celery-media.log",),
+    "celery-fast": ("celery-fast.log",),
+}
+DOCKER_LOG_PATHS: dict[AiExtensionLogKind, str] = {
+    "uvicorn": "api/app.log",
+    "celery": "fast/app.log",  # 官方 Compose 的历史兼容来源
+    "celery-media": "media/app.log",
+    "celery-fast": "fast/app.log",
+}
 
 DOCKER_AI_LOGS_MOUNT = Path("/ai-logs")
 
 
 def default_ai_repo_root(bot_repo_root: Path | None = None) -> Path:
     root = bot_repo_root or Path(__file__).resolve().parents[3]
-    return (root.parent / "Pallas-Bot-AI").resolve()
+    return root.parent / "Pallas-Bot-AI"
 
 
 def ai_extension_log_roots(bot_repo_root: Path | None = None) -> list[Path]:
@@ -27,8 +44,9 @@ def ai_extension_log_roots(bot_repo_root: Path | None = None) -> list[Path]:
     ai_root = default_ai_repo_root(root)
     roots = [root, ai_root]
     docker_mount = DOCKER_AI_LOGS_MOUNT
-    if docker_mount.is_dir():
-        roots.append(docker_mount.resolve())
+    # 固定根不得被符号链接替换为任意外部目录。
+    if docker_mount.is_dir() and docker_mount.resolve() == docker_mount:
+        roots.append(docker_mount)
     return roots
 
 
@@ -38,84 +56,69 @@ def is_allowed_log_path(path_s: str, allowed_roots: list[Path] | None = None) ->
         return False
     try:
         p = Path(s).resolve()
-    except (OSError, RuntimeError):
+    except (OSError, RuntimeError, ValueError):
         return False
     roots = allowed_roots if allowed_roots is not None else ai_extension_log_roots()
     for root in roots:
-        try:
-            if p == root or p.is_relative_to(root):
-                return True
-        except (OSError, RuntimeError):
-            continue
+        if p.is_relative_to(root):
+            return True
     return False
 
 
-def log_path_candidates(ai_root: Path, filenames: tuple[str, ...]) -> list[Path]:
-    candidates: list[Path] = []
-    seen: set[str] = set()
-    for name in filenames:
-        for base in (DOCKER_AI_LOGS_MOUNT, ai_root / "logs"):
-            candidate = (base / name).resolve() if base.exists() else base / name
-            key = str(candidate)
-            if key in seen:
-                continue
-            seen.add(key)
-            candidates.append(candidate)
-    return candidates
-
-
 def pick_existing_log_path(candidates: list[Path], allowed_roots: list[Path]) -> str:
+    missing = ""
     for candidate in candidates:
         if not is_allowed_log_path(str(candidate), allowed_roots):
             continue
         try:
+            if candidate.resolve() != candidate.absolute():
+                continue
             if candidate.is_file():
-                return str(candidate.resolve())
-        except OSError:
+                return str(candidate)
+            if not missing:
+                missing = str(candidate)
+        except (OSError, RuntimeError):
             continue
-    for candidate in candidates:
-        if is_allowed_log_path(str(candidate), allowed_roots):
-            return str(candidate)
-    if candidates:
-        return str(candidates[0])
-    return ""
+    return missing
 
 
-def normalize_log_path_field(
-    raw: str,
-    candidates: list[Path],
-    allowed_roots: list[Path],
-) -> str:
-    explicit = str(raw or "").strip()
-    if explicit and is_allowed_log_path(explicit, allowed_roots):
-        try:
-            explicit_path = Path(explicit)
-            if explicit_path.is_file():
-                return str(explicit_path.resolve())
-        except OSError:
-            pass
-    picked = pick_existing_log_path(candidates, allowed_roots)
-    if picked:
-        try:
-            if Path(picked).is_file():
-                return picked
-        except OSError:
-            pass
-    if explicit and is_allowed_log_path(explicit, allowed_roots):
-        return explicit
-    return picked or explicit
+def ai_extension_base_url_is_local(base_url: str) -> bool:
+    try:
+        host = (urlparse((base_url or "").strip()).hostname or "").lower()
+    except ValueError:
+        return False
+    return host in {"127.0.0.1", "localhost", "::1"}
 
 
-def default_uvicorn_log_path(ai_root: Path, allowed_roots: list[Path]) -> str:
-    return normalize_log_path_field("", log_path_candidates(ai_root, UVICORN_LOG_FILENAMES), allowed_roots)
+def docker_log_mount_matches(cfg: dict[str, Any], roots: list[Path] | None = None) -> bool:
+    from pallas.console.cli.ai_supervisor import running_in_docker
+
+    try:
+        url = urlparse(str(cfg.get("base_url") or ""))
+        matches = url.hostname == "pallasbot-ai" and url.port in {None, 9099}
+    except ValueError:
+        return False
+    return (
+        matches
+        and running_in_docker()
+        and DOCKER_AI_LOGS_MOUNT in (roots if roots is not None else ai_extension_log_roots())
+    )
 
 
-def default_celery_log_path(ai_root: Path, allowed_roots: list[Path]) -> str:
-    return normalize_log_path_field("", log_path_candidates(ai_root, CELERY_LOG_FILENAMES), allowed_roots)
-
-
-def default_celery_media_log_path(ai_root: Path, allowed_roots: list[Path]) -> str:
-    return normalize_log_path_field("", log_path_candidates(ai_root, CELERY_MEDIA_LOG_FILENAMES), allowed_roots)
+def selected_local_ai_root(allowed_roots: list[Path]) -> Path | None:
+    """跟随实际 Runtime 选择，而不遍历其它安装的历史日志。"""
+    bot_root = allowed_roots[0]
+    override = os.environ.get("PALLAS_AI_ROOT", "").strip()
+    if override:
+        root = Path(override).expanduser().absolute()
+        if is_allowed_log_path(str(root), allowed_roots) and (root / "scripts/ai_bootstrap.sh").is_file():
+            return root
+        return None
+    managed = bot_root / "data/runtimes/pallas-bot-ai"
+    if (managed / "scripts/ai_bootstrap.sh").is_file() or (managed / ".pallas-managed").is_file():
+        return managed if is_allowed_log_path(str(managed), allowed_roots) else None
+    sibling = default_ai_repo_root(bot_root)
+    return sibling if is_allowed_log_path(str(sibling), allowed_roots) else None
 
 
 def normalize_ai_extension_log_paths(
@@ -124,53 +127,40 @@ def normalize_ai_extension_log_paths(
     bot_repo_root: Path | None = None,
 ) -> dict[str, str]:
     allowed_roots = ai_extension_log_roots(bot_repo_root)
-    ai_root = default_ai_repo_root(bot_repo_root)
-    managed = allowed_roots[0] / "data/runtimes/pallas-bot-ai"
-    if (managed / ".pallas-managed").is_file():
-        ai_root = managed
     d = raw or {}
-    uvicorn = normalize_log_path_field(
-        str(d.get("uvicorn_log_file", "")),
-        log_path_candidates(ai_root, UVICORN_LOG_FILENAMES),
-        allowed_roots,
+    base_url = str(d.get("base_url") or "http://127.0.0.1:9099")
+    docker = docker_log_mount_matches(d, allowed_roots)
+    local_root = (
+        selected_local_ai_root(allowed_roots) if ai_extension_base_url_is_local(base_url) and not docker else None
     )
-    celery = normalize_log_path_field(
-        str(d.get("celery_log_file", "")),
-        log_path_candidates(ai_root, CELERY_LOG_FILENAMES),
-        allowed_roots,
-    )
-    celery_media = normalize_log_path_field(
-        str(d.get("celery_media_log_file", "")),
-        log_path_candidates(ai_root, CELERY_MEDIA_LOG_FILENAMES),
-        allowed_roots,
-    )
-    return {
-        "uvicorn_log_file": uvicorn,
-        "celery_log_file": celery,
-        "celery_media_log_file": celery_media,
-        "celery_fast_log_file": normalize_log_path_field(
-            str(d.get("celery_fast_log_file", "")),
-            log_path_candidates(ai_root, ("celery-fast.log", "fast/app.log")),
-            allowed_roots,
-        ),
-    }
+    paths: dict[str, str] = {}
+    for kind, field in LOG_FIELDS.items():
+        explicit = str(d.get(field, "")).strip()
+        # 显式配置优先（包括文件暂缺情形）；越界交给两个读取入口一致拒绝。
+        if explicit:
+            paths[field] = explicit
+            continue
+        if docker:
+            # 旧 Compose 写独立顶层日志；官方分目录布局不回退可能是遗留文件。
+            split = (DOCKER_AI_LOGS_MOUNT / "api").is_dir()
+            candidates = (
+                [DOCKER_AI_LOGS_MOUNT / DOCKER_LOG_PATHS[kind]]
+                if split
+                else [DOCKER_AI_LOGS_MOUNT / name for name in LOG_FILENAMES[kind]]
+            )
+        elif local_root is not None:
+            candidates = [local_root / "logs" / name for name in LOG_FILENAMES[kind]]
+        else:
+            candidates = []
+        paths[field] = pick_existing_log_path(candidates, allowed_roots)
+    return paths
 
 
 def resolve_log_path_for_kind(cfg: dict[str, Any], kind: str) -> str:
-    if kind == "celery-fast":
-        return str(cfg.get("celery_fast_log_file", ""))
-    if kind == "celery-media":
-        return str(cfg.get("celery_media_log_file", ""))
-    if kind == "celery":
-        return str(cfg.get("celery_log_file", ""))
-    return str(cfg.get("uvicorn_log_file", ""))
-
-
-def ai_extension_base_url_is_local(base_url: str) -> bool:
-    from urllib.parse import urlparse
-
-    host = (urlparse((base_url or "").strip()).hostname or "").lower()
-    return host in {"127.0.0.1", "localhost", "::1"}
+    field = LOG_FIELDS.get(kind)  # type: ignore[arg-type]
+    if field is None:
+        raise ValueError("unsupported AI log kind")
+    return str(cfg.get(field, ""))
 
 
 def ai_extension_log_missing_message(
@@ -188,9 +178,4 @@ def ai_extension_log_missing_message(
                 "请确认 AI 服务在线、网络可达，并已升级到支持 /api/ops/logs 的版本。"
             )
         return f"本机无日志{path_hint}，且无法从 AI 服务 HTTP 拉取。请确认 AI 服务已启动并可访问。"
-    if base_url and not ai_extension_base_url_is_local(base_url):
-        return f"未找到 Bot 本机可读日志{path_hint}。将尝试通过 AI HTTP 接口拉取；若仍失败请检查 AI 服务连通性。"
-    return (
-        f"未找到本地 AI 日志文件{path_hint}。"
-        "请确认 AI 服务已在本机启动，或将日志路径留空以自动探测同级 Pallas-Bot-AI/logs。"
-    )
+    return f"未找到日志文件{path_hint}；请检查对应服务是否启动并写入日志"

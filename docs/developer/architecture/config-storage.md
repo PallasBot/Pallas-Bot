@@ -138,7 +138,7 @@ uv run python tools/migrate_env_to_pallas.py
 
 ## 媒体运行日志
 
-`ai_extension.json` 的 `celery_fast_log_file` 指定 Bot 可读的快速队列日志，独立于旧 `celery_log_file`。默认探测受管或同级 AI 的 `logs/celery-fast.log` 以及共享挂载 `/ai-logs/fast/app.log`。历史和实时读取沿用路径白名单；本机缺少文件时通过 AI 鉴权接口按 `kind=celery-fast` 读取。
+`ai_extension.json` 的 `celery_fast_log_file` 指定 Bot 可读的快速队列日志，独立于旧 `celery_log_file`。默认探测受管或同级 AI 的 `logs/celery-fast.log` 以及共享挂载 `/ai-logs/fast/app.log`。历史和实时读取共用路径白名单与部署探测；显式合法路径优先，路径留空时按当前本机 Runtime 或官方 Docker 共享卷探测。远端部署不自动读取无关本机历史日志；本机缺少文件时通过 AI 鉴权接口按 `kind=celery-fast` 读取。旧客户端不提交快速队列日志字段时保留已保存值。
 
 ## 媒体专用 Redis 生命周期与安装预检
 

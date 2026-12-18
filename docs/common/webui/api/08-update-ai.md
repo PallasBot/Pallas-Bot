@@ -49,9 +49,11 @@
 
 两端 token **须一致**；AI 侧留空则不对 Bearer 校验（仅建议本地调试）。示例见 [Pallas-Bot-AI Deployment](https://github.com/PallasBot/Pallas-Bot-AI/blob/main/docs/Deployment.md#api-bearer-token)。
 
-Bot 读日志顺序：本机落盘路径 → AI `GET /api/ops/logs` → 报错提示。
+Bot 读日志顺序：显式配置的本机合法路径 → 当前部署自动探测（仅路径留空时）→ 缺文件时走 AI `GET /api/ops/logs`。远端非官方共享卷部署不自动探测本机其它 AI 仓。Docker 官方模板按固定分目录只读挂载，使用已验证路径，不迁移已有日志。显式路径越界或文件不可读时直接提示，不把其它来源日志冒充结果。
 
-历史和实时接口共用 `kind`。`celery-fast` 对应点歌、随机播放，`celery-media` 对应唱歌与 TTS。旧版 AI 不支持 `celery-fast` 时需升级远端服务或挂载日志。远端实时流按相邻窗口的重叠内容去重，连续完全相同的行或两次轮询之间超过窗口的突发日志可能无法完整还原。
+历史和实时接口共用 `kind`。`celery-fast` 对应点歌、随机播放，`celery-media` 对应唱歌与 TTS。旧版 AI 不支持 `celery-fast` 时需升级远端服务或挂载日志。远端实时流按相邻窗口的重叠内容去重，无重合时在新窗口前发送 `type=warning, code=window_gap`（不是日志行）。连续完全相同的行或两次轮询之间超过窗口的突发日志可能无法完整还原。本机流按实际字节偏移跟读，同一连接识别轮转/截断；单次读取最多 256000 字节，完整行分批保留，超长单行跳过并发出 `window_gap` 提示。旧断点仅含字节偏移，跨断线轮转无法保证无损。
+
+历史响应 `data.source` 为 `local/remote/none`。失败附 `code` 和 `retryable`；`auth_failed`、`unsupported_source`、`log_missing`、`path_denied`、`log_unreadable` 为终止性错误，`remote_unavailable` 可手动或自动重连。实时 SSE 的 `type=error` 沿用这些字段并结束当前连接；不传回远端原始异常。日志分享前需检查并去除凭据及个人信息。
 
 ## 前端对应
 
