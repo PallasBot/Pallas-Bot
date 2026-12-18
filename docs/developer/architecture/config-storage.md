@@ -136,6 +136,10 @@ uv run python tools/migrate_env_to_pallas.py
 
 启用知识库和自动同步后，控制台保存启用状态或语料范围变更时，`env_sections` 调度 `arknights_kb.prepare`。同一进程复用运行中的任务，依次补齐结构化资料、更新已启用的 PRTS 语料并检查检索索引。控制台可读取本地统计，写权限用户可手动准备或重试。启动和查询不触发 PRTS 下载。
 
+## 媒体运行日志
+
+`ai_extension.json` 的 `celery_fast_log_file` 指定 Bot 可读的快速队列日志，独立于旧 `celery_log_file`。默认探测受管或同级 AI 的 `logs/celery-fast.log` 以及共享挂载 `/ai-logs/fast/app.log`。历史和实时读取沿用路径白名单；本机缺少文件时通过 AI 鉴权接口按 `kind=celery-fast` 读取。
+
 ## 媒体专用 Redis 生命周期与安装预检
 
 AI 的专用本机 Redis 仅面向经确认的受管 AI 源码目录。`pallas.console.cli.media_redis_runtime` 将实例归属、配置和 AOF 数据保存在该目录的 `.pallas-media-redis/` 内（受当前安装用户权限约束），与 Bot 全局 `REDIS_URL` 和安装任务快照隔离。连接值及凭据不进入 WebUI 公共契约；安装计划只公开来源、稳定原因码及已验证包版本。显式外部 Redis 优先；不凭回环端口接管、不清库、不使用内存派发兜底。安装预检读取 AI 自己的 .env、实际继承的环境以及专用私有状态，拒绝冲突；只有 Bot 通用 Redis 值时必须显式配置 AI 连接。现有专用实例须验证进程身份、配置及持久化。Debian 13 amd64（64 位、非 root、所需系统共享库可用）是当前唯一允许确认创建本机专用实例的组合；其它平台只连接显式外部 Redis。控制台先确认安装/凭据计划，CLI 使用 `pallas ai setup --managed-redis`；`--check-only` 不写配置、不下载、不启动。专用连接仅通过 AI 子进程环境和既有受限 AI .env 配置恢复事务传递，不修改 Bot 全局 Redis。正常启停使用同一私有协调锁；无计划不能新建实例，先停止 AI API 接单、等待账本/队列/GPU 锁排空、正常终止 Worker 后才验证无客户端并停止 Redis。未知归属、排空超时、进程或配置漂移时保留现场，不强杀、不清库。

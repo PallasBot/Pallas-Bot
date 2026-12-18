@@ -175,6 +175,29 @@ def test_readiness_route_returns_typed_data(monkeypatch, facts):
 
 
 @pytest.mark.asyncio
+async def test_fast_worker_logs_local_and_rolling_remote_tail(tmp_path, monkeypatch):
+    from pallas.console.web import ai_extension_logs as logs
+    from pallas.console.web.ai_extension_log_remote import iter_remote_ai_extension_logs_sse
+
+    monkeypatch.setattr(logs, "DOCKER_AI_LOGS_MOUNT", tmp_path / "mount")
+    root = tmp_path / "bot"
+    ai = root / "data/runtimes/pallas-bot-ai"
+    (ai / "logs").mkdir(parents=True)
+    (ai / ".pallas-managed").touch()
+    fast = ai / "logs/celery-fast.log"
+    fast.write_text("play\n")
+    paths = logs.normalize_ai_extension_log_paths({}, bot_repo_root=root)
+    assert logs.resolve_log_path_for_kind(paths, "celery-fast") == str(fast)
+    assert logs.resolve_log_path_for_kind(paths, "celery-media") != str(fast)
+    fetch = AsyncMock(side_effect=[{"ok": True, "data": {"lines": rows}} for rows in (["a", "b"], ["b", "c"])])
+    stream = iter_remote_ai_extension_logs_sse({}, "celery-fast", http_json=fetch, poll_interval_sec=0, poll_lines=2)
+    events = [await anext(stream) for _ in range(4)]
+    await stream.aclose()
+    assert '"line": "c"' in events[-1]
+    assert "kind=celery-fast" in fetch.await_args.kwargs["path"]
+
+
+@pytest.mark.asyncio
 async def test_install_job_sse_has_structured_failed_step():
     job = ai_install_progress.create_ai_install_job("bootstrap")
     try:

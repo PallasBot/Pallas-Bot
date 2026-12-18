@@ -86,6 +86,7 @@ def _normalize_ai_extension_config(raw: dict[str, Any] | None) -> dict[str, Any]
         "uvicorn_log_file": uvicorn_log_file,
         "celery_log_file": celery_log_file,
         "celery_media_log_file": celery_media_log_file,
+        "celery_fast_log_file": log_paths["celery_fast_log_file"],
         "timeout_sec": timeout_i,
     }
 
@@ -198,6 +199,7 @@ class _AiExtensionConfigBody(BaseModel):
     uvicorn_log_file: str = Field(default="", max_length=500)
     celery_log_file: str = Field(default="", max_length=500)
     celery_media_log_file: str = Field(default="", max_length=500)
+    celery_fast_log_file: str = Field(default="", max_length=500)
     timeout_sec: int = Field(default=8, ge=2, le=30)
 
 
@@ -622,7 +624,7 @@ def register_ai_extension_router(
 
     @router.get(f"{x}/ai-extension/logs", include_in_schema=True)
     async def _ai_extension_logs(
-        kind: Literal["uvicorn", "celery", "celery-media"] = Query(default="uvicorn"),
+        kind: Literal["uvicorn", "celery", "celery-media", "celery-fast"] = Query(default="uvicorn"),
         n: int = Query(default=200, ge=1, le=2000),
     ) -> JSONResponse:
         from packages.pb_webui import extended_api as ext
@@ -640,7 +642,7 @@ def register_ai_extension_router(
 
     @router.get(f"{x}/ai-extension/logs/stream", include_in_schema=True)
     async def _ai_extension_logs_stream(
-        kind: Literal["uvicorn", "celery", "celery-media"] = Query(default="uvicorn"),
+        kind: Literal["uvicorn", "celery", "celery-media", "celery-fast"] = Query(default="uvicorn"),
         last_event_id: int | None = Query(
             default=None,
             description="断点续传：仅发送字节偏移大于该值的新行",

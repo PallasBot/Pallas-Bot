@@ -186,7 +186,7 @@ def sync_extension_base_url_locked(host: str, port: str | int, *, path: Path) ->
         "health_paths": health_paths,
         "timeout_sec": timeout_i,
     }
-    for key in ("uvicorn_log_file", "celery_log_file", "celery_media_log_file"):
+    for key in ("uvicorn_log_file", "celery_log_file", "celery_media_log_file", "celery_fast_log_file"):
         val = str(raw.get(key, "")).strip()
         if val:
             clean[key] = val
@@ -241,7 +241,7 @@ def writeback_ai_extension_if_empty_locked(cfg_path: Path) -> bool:
         "health_paths": health_paths,
         "timeout_sec": timeout_i,
     }
-    for key in ("uvicorn_log_file", "celery_log_file", "celery_media_log_file"):
+    for key in ("uvicorn_log_file", "celery_log_file", "celery_media_log_file", "celery_fast_log_file"):
         val = str(raw.get(key, "")).strip()
         if val:
             clean[key] = val

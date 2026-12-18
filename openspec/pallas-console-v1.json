@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Pallas-Bot 控制台 API",
-    "version": "c27c3a5d-dirty",
+    "version": "v4.5.0-94-gc5bbd702-dirty",
     "description": "仅包含控制台 API 前缀下的接口。"
   },
   "paths": {
@@ -31188,7 +31188,8 @@
               "enum": [
                 "uvicorn",
                 "celery",
-                "celery-media"
+                "celery-media",
+                "celery-fast"
               ],
               "type": "string",
               "default": "uvicorn",
@@ -31294,7 +31295,8 @@
               "enum": [
                 "uvicorn",
                 "celery",
-                "celery-media"
+                "celery-media",
+                "celery-fast"
               ],
               "type": "string",
               "default": "uvicorn",
@@ -40838,6 +40840,12 @@
             "type": "string",
             "maxLength": 500,
             "title": "Celery Media Log File",
+            "default": ""
+          },
+          "celery_fast_log_file": {
+            "type": "string",
+            "maxLength": 500,
+            "title": "Celery Fast Log File",
             "default": ""
           },
           "timeout_sec": {

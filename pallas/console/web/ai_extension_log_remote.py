@@ -45,6 +45,14 @@ def remote_log_error_from_http_result(result: dict[str, Any], *, kind: str) -> d
     if result.get("ok"):
         return None
     status = int(result.get("status_code") or 0)
+    if status == 422 and kind == "celery-fast":
+        return {
+            "kind": kind,
+            "path": "",
+            "lines": [],
+            "error": "远端 AI 版本不支持快速队列日志，请升级 AI 服务",
+            "source": "remote",
+        }
     if status == 401:
         return {
             "kind": kind,
@@ -94,7 +102,7 @@ async def iter_remote_ai_extension_logs_sse(
     from pallas.console.web.ai_log_sse import _sse_data
 
     base_url = str(cfg.get("base_url", "")).rstrip("/")
-    seen_count = 0
+    previous: list[str] = []
     yield _sse_data(
         {
             "type": "ready",
@@ -112,9 +120,8 @@ async def iter_remote_ai_extension_logs_sse(
             http_json=http_json,
         )
         if payload is None:
-            yield ": heartbeat\n\n"
-            await asyncio.sleep(poll_interval_sec)
-            continue
+            yield _sse_data({"type": "error", "kind": kind, "error": "无法读取远端日志，请检查服务连接及日志文件"})
+            return
         if payload.get("error"):
             yield _sse_data(
                 {
@@ -126,11 +133,13 @@ async def iter_remote_ai_extension_logs_sse(
             )
             return
         lines = payload.get("lines") or []
-        if len(lines) < seen_count:
-            seen_count = 0
-        if len(lines) > seen_count:
+        # A full tail keeps the same length as new lines displace old ones.
+        overlap = min(len(previous), len(lines))
+        while overlap and previous[-overlap:] != lines[:overlap]:
+            overlap -= 1
+        if len(lines) > overlap:
             path = str(payload.get("path") or "")
-            for line in lines[seen_count:]:
+            for line in lines[overlap:]:
                 yield _sse_data(
                     {
                         "type": "line",
@@ -140,7 +149,7 @@ async def iter_remote_ai_extension_logs_sse(
                         "source": "remote",
                     },
                 )
-            seen_count = len(lines)
         else:
             yield ": heartbeat\n\n"
+        previous = lines
         await asyncio.sleep(poll_interval_sec)

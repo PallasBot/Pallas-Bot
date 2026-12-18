@@ -129,4 +129,4 @@ addopts = ["--import-mode=importlib"]
 # 测试总量预算（CI 由 tools/check_test_budget.py 检查）；超限需在同一 PR 调整并说明原因。
 [tool.test_budget]
 max_files = 140
-max_collected = 2440  # 媒体安装：真实路由、一次性探测、权限与中断恢复回归
+max_collected = 2441  # 增加快速队列日志来源与远端滚动窗口回归

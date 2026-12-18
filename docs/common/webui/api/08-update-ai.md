@@ -31,7 +31,7 @@
 | POST | `/ai-extension/install` | 是 | 异步安装：`clone` / `bootstrap` / `clone_and_bootstrap` / `update`（托管目录 pull + bootstrap；SSE job） |
 | POST | `/ai-extension/runtime/token/align` | 是 | 显式补齐本机托管 AI/Bot/插件媒体服务凭据，不覆盖冲突、不重启服务 |
 | GET | `/ai-extension/install/jobs/{id}/stream` | | 安装进度 SSE；成功时可能写回默认 `ai_extension.json` / `AI_SERVER_*` |
-| GET | `/ai-extension/logs` | | 扩展日志 tail（kind: uvicorn / celery / celery-media） |
+| GET | `/ai-extension/logs` | | 扩展日志 tail（kind: uvicorn / celery / celery-media / celery-fast） |
 | GET | `/ai-extension/logs/stream` | | 扩展日志 SSE 实时流 |
 | GET | `/ai-extension/ncm/status` | | 网易云登录状态 |
 | POST | `/ai-extension/ncm/send-sms` | 是 | 发送验证码 |
@@ -50,6 +50,8 @@
 两端 token **须一致**；AI 侧留空则不对 Bearer 校验（仅建议本地调试）。示例见 [Pallas-Bot-AI Deployment](https://github.com/PallasBot/Pallas-Bot-AI/blob/main/docs/Deployment.md#api-bearer-token)。
 
 Bot 读日志顺序：本机落盘路径 → AI `GET /api/ops/logs` → 报错提示。
+
+历史和实时接口共用 `kind`。`celery-fast` 对应点歌、随机播放，`celery-media` 对应唱歌与 TTS。旧版 AI 不支持 `celery-fast` 时需升级远端服务或挂载日志。远端实时流按相邻窗口的重叠内容去重，连续完全相同的行或两次轮询之间超过窗口的突发日志可能无法完整还原。
 
 ## 前端对应
 

@@ -99,6 +99,7 @@ services:
                     "health_paths": ["/health"],
                     "uvicorn_log_file": "/ai-logs/api/app.log",
                     "celery_log_file": "/ai-logs/fast/app.log",
+                    "celery_fast_log_file": "/ai-logs/fast/app.log",
                     "celery_media_log_file": "/ai-logs/media/app.log",
                     "timeout_sec": 8,
                 }, file, ensure_ascii=False, indent=2)

@@ -5,9 +5,9 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Literal
 
-AiExtensionLogKind = Literal["uvicorn", "celery", "celery-media"]
+AiExtensionLogKind = Literal["uvicorn", "celery", "celery-media", "celery-fast"]
 
-AI_EXTENSION_LOG_KINDS: tuple[AiExtensionLogKind, ...] = ("uvicorn", "celery", "celery-media")
+AI_EXTENSION_LOG_KINDS: tuple[AiExtensionLogKind, ...] = ("uvicorn", "celery", "celery-media", "celery-fast")
 
 UVICORN_LOG_FILENAMES: tuple[str, ...] = ("uvicorn.log", "api.log", "app.log")
 CELERY_LOG_FILENAMES: tuple[str, ...] = ("celery.log",)
@@ -125,6 +125,9 @@ def normalize_ai_extension_log_paths(
 ) -> dict[str, str]:
     allowed_roots = ai_extension_log_roots(bot_repo_root)
     ai_root = default_ai_repo_root(bot_repo_root)
+    managed = allowed_roots[0] / "data/runtimes/pallas-bot-ai"
+    if (managed / ".pallas-managed").is_file():
+        ai_root = managed
     d = raw or {}
     uvicorn = normalize_log_path_field(
         str(d.get("uvicorn_log_file", "")),
@@ -145,10 +148,17 @@ def normalize_ai_extension_log_paths(
         "uvicorn_log_file": uvicorn,
         "celery_log_file": celery,
         "celery_media_log_file": celery_media,
+        "celery_fast_log_file": normalize_log_path_field(
+            str(d.get("celery_fast_log_file", "")),
+            log_path_candidates(ai_root, ("celery-fast.log", "fast/app.log")),
+            allowed_roots,
+        ),
     }
 
 
 def resolve_log_path_for_kind(cfg: dict[str, Any], kind: str) -> str:
+    if kind == "celery-fast":
+        return str(cfg.get("celery_fast_log_file", ""))
     if kind == "celery-media":
         return str(cfg.get("celery_media_log_file", ""))
     if kind == "celery":
