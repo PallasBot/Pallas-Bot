@@ -253,13 +253,34 @@ async def test_runner_records_callback_outcomes_for_media_tasks(monkeypatch: pyt
         ),
     )
 
-    await TaskManager.add_task("sing-ok", {**make_task("sing-ok", "sing"), "start_time": time.time()})
+    await TaskManager.add_task(
+        "sing-ok",
+        make_task(
+            "sing-ok",
+            "sing",
+            start_time=time.time(),
+            song_id="12345",
+            song_name="  晴天  ",
+            song_artist="  周杰伦  ",
+            speaker="牛妹",
+        ),
+    )
+    registered = ledger.get_media_task("sing-ok")
+    assert registered["details"] == {
+        "song_id": "12345",
+        "song_name": "晴天",
+        "song_artist": "周杰伦",
+        "speaker": "牛妹",
+    }
     upload = UploadFile(filename="sing.mp3", file=BytesIO(b"ID3" + b"x" * 64))
     assert await ai_callback_runner.run_ai_callback("sing-ok", status="success", file=upload) == {"message": "ok"}
     ok = ledger.get_media_task("sing-ok")
     assert ok is not None
     assert ok["state"] == "succeeded"
     assert ok["details"]["file_size"] == 67
+    assert ok["details"]["song_name"] == "晴天"
+    assert ok["details"]["song_artist"] == "周杰伦"
+    assert ok["details"]["speaker"] == "牛妹"
     assert [stage["event"] for stage in ok["stages"]] == ["submitted", "callback_received", "succeeded"]
 
     await TaskManager.add_task("tts-fail", {**make_task("tts-fail", "tts"), "start_time": time.time()})
@@ -269,6 +290,18 @@ async def test_runner_records_callback_outcomes_for_media_tasks(monkeypatch: pyt
     assert failed["state"] == "failed"
     assert failed["failure_class"] == "task_failed"
     assert [stage["event"] for stage in failed["stages"]] == ["submitted", "callback_received", "failed"]
+
+    await TaskManager.add_task(
+        "request-fail",
+        make_task(
+            "request-fail", "request", start_time=time.time(), song_id=9876, song_name="合唱", song_artist="甲 / 乙"
+        ),
+    )
+    assert await ai_callback_runner.run_ai_callback("request-fail", status="failed") == {"message": "ok"}
+    request_failed = ledger.get_media_task("request-fail")
+    assert request_failed["state"] == "failed"
+    assert request_failed["details"]["song_name"] == "合唱"
+    assert request_failed["details"]["song_artist"] == "甲 / 乙"
 
     await TaskManager.add_task("draw-fail", {**make_task("draw-fail", "draw"), "start_time": time.time()})
     monkeypatch.setattr(ai_callback_runner, "send_group_image", AsyncMock(return_value=False))
@@ -848,3 +881,59 @@ def test_near_deadline_gets_one_priority_slot_and_attempt_is_snapshot_guarded(mo
     assert ledger.note_reconciliation_attempt("near-cutoff", origin, expected_last_reconciled_at=None)
     assert not ledger.note_reconciliation_attempt("near-cutoff", origin, expected_last_reconciled_at=None)
     assert ledger.reconciliation_candidates()[0]["request_id"] == "old-lively"
+
+
+def test_song_metadata_list_detail_search_and_callback_whitelist():
+    app = FastAPI()
+    router = APIRouter()
+    register_media_tasks_router(router, x="/pallas/api", plugin_config=object())
+    app.include_router(router)
+    task = make_task(
+        "registered-song-id",
+        "request",
+        start_time=time.time(),
+        song_id=12345,
+        song_name="  真的歌名  ",
+        song_artist="  甲 / 乙  ",
+    )
+    ledger.record_media_task_submitted("registered-song-id", task)
+    ledger.record_media_task_submitted(
+        "legacy-song", make_task("legacy-song", "sing", start_time=time.time(), song_id=999)
+    )
+    ledger.record_media_task_submitted(
+        "invalid-artist", make_task("invalid-artist", "sing", start_time=time.time(), song_artist={"secret": "never"})
+    )
+    ledger.record_media_task_submitted(
+        "numeric-artist", make_task("numeric-artist", "sing", start_time=time.time(), song_artist=123)
+    )
+    ledger.record_media_task_submitted(
+        "bounded-artist", make_task("bounded-artist", "sing", start_time=time.time(), song_artist="艺" * 200)
+    )
+    with TestClient(app) as client:
+        base = "/pallas/api/llm/media-tasks"
+        for q in ("的歌", "12345", "registered-song"):
+            items = client.get(base, params={"q": q}).json()["data"]["items"]
+            assert len(items) == 1
+            assert items[0]["request_id"] == "registered-song-id"
+            assert items[0]["details"]["song_name"] == "真的歌名"
+            assert items[0]["details"]["song_artist"] == "甲 / 乙"
+        detail = client.get(base + "/registered-song-id").json()["data"]
+        assert detail["details"] == {"song_id": 12345, "song_name": "真的歌名", "song_artist": "甲 / 乙"}
+        ledger.record_media_task_callback_received("registered-song-id", task)
+        ledger.record_media_task_outcome(
+            "registered-song-id",
+            succeeded=True,
+            task_status=task,
+            result={"file_size": 20, "song_name": "伪造", "song_artist": "伪造"},
+        )
+        updated = client.get(base + "/registered-song-id").json()["data"]
+        assert updated["state"] == "succeeded"
+        assert updated["details"]["song_name"] == "真的歌名"
+        assert updated["details"]["song_artist"] == "甲 / 乙"
+        assert client.get(base, params={"q": "真的歌"}).json()["data"]["total"] == 1
+        legacy = client.get(base + "/legacy-song").json()["data"]
+        assert legacy["details"] == {"song_id": 999}
+        for name in ("invalid-artist", "numeric-artist"):
+            assert "song_artist" not in client.get(base + "/" + name).json()["data"]["details"]
+        bounded = client.get(base + "/bounded-artist").json()["data"]["details"]["song_artist"]
+        assert bounded == "艺" * 160

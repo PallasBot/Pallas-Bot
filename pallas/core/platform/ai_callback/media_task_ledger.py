@@ -28,6 +28,7 @@ _RECONCILE_GRACE_SEC = 300
 _DETAIL_KEYS = (
     "song_id",
     "song_name",
+    "song_artist",
     "speaker",
     "chunk_index",
     "key",
@@ -211,7 +212,10 @@ def _safe_details(source: dict[str, Any], keys: tuple[str, ...] = _DETAIL_KEYS) 
     for key in keys:
         if key not in source:
             continue
-        value = _safe_scalar(source.get(key))
+        raw = source.get(key)
+        if key == "song_artist" and not isinstance(raw, str):
+            continue
+        value = _safe_scalar(raw)
         if value is not None:
             details[key] = value
     return details
