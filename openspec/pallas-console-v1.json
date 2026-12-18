@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Pallas-Bot 控制台 API",
-    "version": "3e5ce3c-dirty",
+    "version": "dde8e11-dirty",
     "description": "仅包含控制台 API 前缀下的接口。"
   },
   "paths": {
@@ -42659,8 +42659,8 @@
           },
           "controlRadius": {
             "type": "integer",
-            "maximum": 20.0,
-            "minimum": 4.0,
+            "maximum": 24.0,
+            "minimum": 0.0,
             "title": "Controlradius",
             "default": 10
           },
@@ -42710,10 +42710,17 @@
               "emerald",
               "rose",
               "amber",
-              "violet"
+              "violet",
+              "custom"
             ],
             "title": "Accentpreset",
             "default": "violet"
+          },
+          "customAccent": {
+            "type": "string",
+            "pattern": "^#[0-9A-Fa-f]{6}$",
+            "title": "Customaccent",
+            "default": "#A78BFA"
           },
           "uiPreset": {
             "type": "string",
@@ -42761,21 +42768,21 @@
           },
           "glassBlur": {
             "type": "integer",
-            "maximum": 40.0,
-            "minimum": 8.0,
+            "maximum": 60.0,
+            "minimum": 0.0,
             "title": "Glassblur",
             "default": 12
           },
           "cardGlassOpacity": {
             "type": "number",
-            "maximum": 0.88,
-            "minimum": 0.08,
+            "maximum": 1.0,
+            "minimum": 0.0,
             "title": "Cardglassopacity",
             "default": 0.25
           },
           "shadowIntensity": {
             "type": "number",
-            "maximum": 1.8,
+            "maximum": 2.5,
             "minimum": 0.0,
             "title": "Shadowintensity",
             "default": 0.55
@@ -42967,15 +42974,15 @@
           },
           "blur": {
             "type": "integer",
-            "maximum": 24.0,
+            "maximum": 48.0,
             "minimum": 0.0,
             "title": "Blur",
             "default": 0
           },
           "scrim": {
             "type": "integer",
-            "maximum": 95.0,
-            "minimum": 75.0,
+            "maximum": 100.0,
+            "minimum": 0.0,
             "title": "Scrim",
             "default": 80
           }
@@ -43008,15 +43015,15 @@
           },
           "blur": {
             "type": "integer",
-            "maximum": 24.0,
+            "maximum": 48.0,
             "minimum": 0.0,
             "title": "Blur",
             "default": 0
           },
           "scrim": {
             "type": "integer",
-            "maximum": 95.0,
-            "minimum": 75.0,
+            "maximum": 100.0,
+            "minimum": 0.0,
             "title": "Scrim",
             "default": 80
           },

@@ -75,14 +75,39 @@ def test_authenticated_read_defaults_and_cas(client, tmp_path):
     assert first.json()["data"]["prefs"]["tablePageSize"] == 24
     assert client.patch(f"{BASE}/ui", headers=HEADERS, json=patch).status_code == 409
     assert get(client) == first.json()["data"]
+    assert get(client)["wallpaper"]["scrim"] == 80
+    for scrim in (0, 40, 100):
+        changed = client.patch(
+            f"{BASE}/ui", headers=HEADERS, json={"revision": get(client)["revision"], "wallpaper": {"scrim": scrim}}
+        )
+        assert changed.status_code == 200
+        assert get(client)["wallpaper"]["scrim"] == scrim
+    for radius, glass_blur, opacity, shadow, wallpaper_blur in ((0, 0, 0.0, 0.0, 0), (24, 60, 1.0, 2.5, 48)):
+        visual = {
+            "controlRadius": radius, "glassBlur": glass_blur,
+            "cardGlassOpacity": opacity, "shadowIntensity": shadow,
+        }
+        changed = client.patch(
+            f"{BASE}/ui", headers=HEADERS,
+            json={"revision": get(client)["revision"], "prefs": visual, "wallpaper": {"blur": wallpaper_blur}},
+        )
+        assert changed.status_code == 200
+        state = get(client)
+        assert all(state["prefs"][key] == value for key, value in visual.items())
+        assert state["wallpaper"]["blur"] == wallpaper_blur
     for bad in [
-        {"prefs": {"controlRadius": 21}},
+        {"prefs": {"controlRadius": 25}},
+        {"prefs": {"controlRadius": -1}},
+        {"prefs": {"glassBlur": 61}},
+        {"prefs": {"shadowIntensity": 2.6}},
         {"prefs": {"theme": "evil"}},
         {"prefs": {"theme": None}},
         {"prefs": {"sidebarCollapsed": "true"}},
         {"wallpaper": {"image": "https://example.com"}},
-        {"prefs": {"cardGlassOpacity": 0.9}},
-        {"wallpaper": {"blur": 25}},
+        {"prefs": {"cardGlassOpacity": 1.01}},
+        {"wallpaper": {"blur": 49}},
+        {"wallpaper": {"scrim": -1}},
+        {"wallpaper": {"scrim": 101}},
         {"prefs": {"unknown": True}},
     ]:
         assert (
@@ -187,3 +212,97 @@ def test_concurrent_initial_cas(client):
 
     with ThreadPoolExecutor(2) as pool:
         assert sorted(pool.map(patch, ["dark", "light"])) == [200, 409]
+
+
+def test_custom_accent_roundtrip_and_legacy_patch(client, tmp_path):
+    state = get(client)
+    assert state["prefs"]["accentPreset"] == "violet"
+    assert state["prefs"]["customAccent"] == "#A78BFA"
+
+    # Existing deployments do not yet have customAccent; GET migrates in
+    # memory only, retaining the original revision and every other preference.
+    root = tmp_path / "ui-preferences"
+    root.mkdir()
+    path = root / "prefs.json"
+    state["prefs"].pop("customAccent")
+    state["prefs"]["accentPreset"] = "emerald"
+    state["initialized"] = True
+    state["revision"] = "0" * 32
+    import json
+
+    path.write_text(json.dumps(state), encoding="utf-8")
+    legacy_bytes = path.read_bytes()
+    migrated = get(client)
+    assert migrated["prefs"]["accentPreset"] == "emerald"
+    assert migrated["prefs"]["customAccent"] == "#A78BFA"
+    assert migrated["revision"] == state["revision"]
+    assert path.read_bytes() == legacy_bytes
+
+    response = client.patch(
+        f"{BASE}/ui",
+        headers=HEADERS,
+        json={"revision": migrated["revision"], "prefs": {"accentPreset": "custom", "customAccent": "#12abEF"}},
+    )
+    assert response.status_code == 200
+    saved = response.json()["data"]
+    assert saved["prefs"]["accentPreset"] == "custom"
+    assert saved["prefs"]["customAccent"] == "#12ABEF"
+    assert get(client) == saved
+    assert json.loads(path.read_bytes())["prefs"]["customAccent"] == "#12ABEF"
+
+    # Older WebUI clients normalize unknown colors to violet and submit full
+    # preferences without the custom color key. Their unrelated edits must not
+    # discard the saved custom color.
+    old_prefs = dict(saved["prefs"])
+    old_prefs.pop("customAccent")
+    old_prefs.update(accentPreset="violet", tablePageSize=25)
+    older = client.patch(
+        f"{BASE}/ui", headers=HEADERS, json={"revision": saved["revision"], "prefs": old_prefs}
+    ).json()["data"]
+    assert older["prefs"]["accentPreset"] == "custom"
+    assert older["prefs"]["customAccent"] == "#12ABEF"
+    assert older["prefs"]["tablePageSize"] == 25
+
+    # A current client can deliberately select a built-in preset without
+    # discarding its stored custom color and can reset the color explicitly.
+    switched = client.patch(
+        f"{BASE}/ui",
+        headers=HEADERS,
+        json={"revision": older["revision"], "prefs": {"accentPreset": "sky", "customAccent": "#12ABEF"}},
+    ).json()["data"]
+    assert switched["prefs"]["accentPreset"] == "sky"
+    assert switched["prefs"]["customAccent"] == "#12ABEF"
+    reset = client.patch(
+        f"{BASE}/ui",
+        headers=HEADERS,
+        json={"revision": switched["revision"], "prefs": {"accentPreset": "violet", "customAccent": "#A78BFA"}},
+    ).json()["data"]
+    assert reset["prefs"]["customAccent"] == "#A78BFA"
+    assert reset["prefs"]["accentPreset"] == "violet"
+
+
+def test_custom_accent_rejects_invalid_values_and_stale_patch(client):
+    first = client.patch(
+        f"{BASE}/ui",
+        headers=HEADERS,
+        json={"revision": None, "prefs": {"accentPreset": "custom", "customAccent": "#000000"}},
+    )
+    assert first.status_code == 200
+    saved = first.json()["data"]
+    assert saved["prefs"]["customAccent"] == "#000000"
+    for color in ("#abc", "#12345678", "red", "rgb(0,0,0)", "var(--accent)", "#123456\n", " #123456", 123456, None):
+        rejected = client.patch(
+            f"{BASE}/ui",
+            headers=HEADERS,
+            json={"revision": saved["revision"], "prefs": {"accentPreset": "custom", "customAccent": color}},
+        )
+        assert rejected.status_code == 422, rejected.text
+    assert (
+        client.patch(
+            f"{BASE}/ui",
+            headers=HEADERS,
+            json={"revision": None, "prefs": {"accentPreset": "custom", "customAccent": "#FFFFFF"}},
+        ).status_code
+        == 409
+    )
+    assert get(client) == saved

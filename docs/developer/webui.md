@@ -169,6 +169,12 @@ Commit 推荐：`feat(webui): 中文说明` / `fix(webui): …`
 `initialized=false`、`revision=null`，不会新建设置文件。客户端写入必须提交当前 revision，首次写入传 null；
 版本不一致返回 HTTP 409，应重新读取后提示用户处理冲突，不能静默覆盖；客户端只自动重试未冲突字段，冲突项保留服务端值并提示用户重新调整。
 
+强调色字段 `accentPreset` 支持内置色和 `custom`，`customAccent` 只接受六位十六进制颜色
+（`#RRGGBB`），统一大写，默认 `#A78BFA`。历史偏好文件缺少该字段时，读取使用默认值而不触发写入。
+背景主题遮罩 `wallpaper.scrim` 支持 0–100，默认 80；背景模糊 0–48px、玻璃模糊 0–60px、圆角 0–24px、卡片不透明度 0–1、阴影强度 0–2.5，原默认值保持不变。
+新版客户端明确切换强调色时应同时提交这两个字段；旧客户端未提交 `customAccent` 时不会覆盖已保存的
+自定义强调色，其他设置照常合并。预览只在客户端进行，保存仍须符合 revision 校验。
+
 自定义背景仅存私有文件，不能使用远程地址或嵌入配置。上传 `POST /preferences/wallpaper` 为 multipart
 （`file` 和 `revision`，初始 revision 用空字符串）；文件上限 20 MiB，像素上限 1600 万，支持
 PNG/JPEG/WebP/AVIF/BMP/GIF 的静态首帧，实际解码后重新编码为 WebP。反向代理的请求体上限需略大于

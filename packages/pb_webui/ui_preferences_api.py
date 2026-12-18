@@ -16,7 +16,7 @@ from fastapi import APIRouter, Header, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response
 from nonebot.log import logger
 from PIL import Image, ImageOps
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from starlette.datastructures import UploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
 
@@ -46,30 +46,36 @@ class _StrictModel(BaseModel):
 
 class UiPrefs(_StrictModel):
     theme: Literal["dark", "light", "system"] = "system"
-    controlRadius: Integer = Field(default=10, ge=4, le=20)
+    controlRadius: Integer = Field(default=10, ge=0, le=24)
     radius: Literal["tight", "default", "round"] = "default"
     surfaceStyle: Literal["solid", "glass"] = "glass"
     density: Literal["comfortable", "compact"] = "comfortable"
     motionPreference: Literal["standard", "gentle", "off"] = "standard"
-    accentPreset: Literal["sky", "indigo", "emerald", "rose", "amber", "violet"] = "violet"
+    accentPreset: Literal["sky", "indigo", "emerald", "rose", "amber", "violet", "custom"] = "violet"
+    customAccent: str = Field(default="#A78BFA", pattern=r"^#[0-9A-Fa-f]{6}$")
     uiPreset: Literal["gs", "shadcn"] = "shadcn"
     sidebarCollapsed: bool = False
     sidebarLayout: Literal["docked", "floating", "line"] = "docked"
     sidebarWidth: Literal["compact", "default", "wide"] = "default"
     workspaceSwitchMode: Literal["tabs", "dropdown", "bottom"] = "dropdown"
-    glassBlur: Integer = Field(default=12, ge=8, le=40)
-    cardGlassOpacity: float = Field(default=0.25, ge=0.08, le=0.88)
-    shadowIntensity: float = Field(default=0.55, ge=0, le=1.8)
+    glassBlur: Integer = Field(default=12, ge=0, le=60)
+    cardGlassOpacity: float = Field(default=0.25, ge=0, le=1)
+    shadowIntensity: float = Field(default=0.55, ge=0, le=2.5)
     showUpdateChangelog: bool = True
     tablePageSize: Integer = Field(default=12, ge=4, le=80)
     botGitHistoryLimit: Integer = Field(default=10, ge=5, le=50)
+
+    @field_validator("customAccent")
+    @classmethod
+    def normalize_custom_accent(cls, color: str) -> str:
+        return color.upper()
 
 
 class WallpaperPrefs(_StrictModel):
     preset: Literal["none", "ice", "slate", "night"] = "none"
     fit: Literal["cover", "contain"] = "cover"
-    blur: Integer = Field(default=0, ge=0, le=24)
-    scrim: Integer = Field(default=80, ge=75, le=95)
+    blur: Integer = Field(default=0, ge=0, le=48)
+    scrim: Integer = Field(default=80, ge=0, le=100)
 
 
 class WallpaperImage(_StrictModel):
@@ -183,6 +189,11 @@ def _mutate(
         _cleanup(root, state.wallpaper.image)
         if patch and patch.prefs is not None:
             values = patch.prefs.model_dump(exclude_unset=True)
+            # Legacy clients normalize an unknown preset to a built-in color
+            # and omit customAccent. Preserve a saved custom selection; new
+            # clients send both fields when intentionally changing the preset.
+            if state.prefs.accentPreset == "custom" and "customAccent" not in values:
+                values.pop("accentPreset", None)
             if "controlRadius" in values and "radius" not in values:
                 px = values["controlRadius"]
                 values["radius"] = "tight" if px <= 8 else "round" if px >= 16 else "default"
