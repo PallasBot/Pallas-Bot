@@ -5,13 +5,19 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+from uuid import uuid4
 
 from fastapi import HTTPException, UploadFile
 from nonebot import get_bot, logger
 
 from pallas.core.foundation.config import GroupConfig, TaskManager
 from pallas.core.foundation.db import SingProgress
-from pallas.core.platform.ai_callback.delivery import send_group_image, send_group_message, send_group_voice
+from pallas.core.platform.ai_callback.delivery import (
+    MediaDeliveryEvidence,
+    send_group_image,
+    send_group_message,
+    send_group_voice,
+)
 from pallas.core.platform.ai_callback.handlers import failure_reply_for_task
 from pallas.core.platform.ai_callback.media_task_hooks import (
     invoke_media_task_failure,
@@ -171,8 +177,90 @@ async def run_ai_callback(
     _verify_song_binding(task, song_id)
     is_media_task = str(task.get("task_type") or "").strip() in MEDIA_TASK_TYPES
     media_summary = _safe_media_summary(execution_summary or {}) if is_media_task else {}
-    if is_media_task:
-        await asyncio.to_thread(record_media_task_callback_received, task_id, task)
+    evidence = MediaDeliveryEvidence(task_id, uuid4().hex) if is_media_task else None
+    try:
+        if evidence is not None:
+            await asyncio.to_thread(
+                record_media_task_callback_received,
+                task_id,
+                task,
+                processing_id=evidence.processing_id,
+            )
+        return await _run_claimed_callback(
+            task_id,
+            task=task,
+            status=status,
+            text=text,
+            agent_trace=agent_trace,
+            record_runtime_trace=record_runtime_trace,
+            song_id=song_id,
+            chunk_index=chunk_index,
+            key=key,
+            file=file,
+            history_summary=history_summary,
+            history_keep_messages=history_keep_messages,
+            media_summary=media_summary,
+            evidence=evidence,
+        )
+    except (Exception, asyncio.CancelledError) as exc:
+        if evidence is not None:
+            # Preserve HTTP/cancellation semantics. Observational interruption is
+            # not permission to submit, claim or send a second time.
+            if status == "failed":
+                failure = str(media_summary.get("failure_class") or "task_failed")
+            elif evidence.confirmed is True:
+                failure = None
+            elif evidence.confirmed is False:
+                failure = "delivery_failed"
+            elif evidence.started_at is not None or isinstance(exc, asyncio.CancelledError):
+                failure = "delivery_unknown"
+            else:
+                failure = "delivery_failed"
+            await _finish_media_observation(
+                task_id, task, evidence, succeeded=evidence.confirmed is True, failure=failure, result=media_summary
+            )
+        raise
+
+
+async def _finish_media_observation(
+    task_id: str,
+    task: dict,
+    evidence: MediaDeliveryEvidence,
+    *,
+    succeeded: bool,
+    failure: str | None,
+    result: dict,
+) -> None:
+    await asyncio.to_thread(
+        record_media_task_outcome,
+        task_id,
+        succeeded=succeeded,
+        task_status=task,
+        failure_class=failure,
+        result=result,
+        processing_id=evidence.processing_id,
+        delivery_started_at=evidence.started_at,
+        delivery_finished_at=evidence.finished_at,
+    )
+
+
+async def _run_claimed_callback(
+    task_id: str,
+    *,
+    task: dict,
+    status: str,
+    text: str | None,
+    agent_trace: str | None,
+    record_runtime_trace: bool,
+    song_id: str | None,
+    chunk_index: int | None,
+    key: int | None,
+    file: UploadFile | None,
+    history_summary: str | None,
+    history_keep_messages: int | None,
+    media_summary: dict[str, int | str],
+    evidence: MediaDeliveryEvidence | None,
+) -> dict[str, str]:
     parsed_agent_trace: dict | None = None
     if agent_trace:
         try:
@@ -198,7 +286,12 @@ async def run_ai_callback(
     try:
         bot = get_bot(bot_id_str)
     except Exception as e:
-        logger.warning("AI callback failed to get bot [{}] for task [{}]: [{}].", bot_id_str, task_id, e)
+        logger.warning(
+            "AI callback failed to get bot [{}] for task [{}]: [{}].",
+            bot_id_str,
+            task_id,
+            type(e).__name__ if evidence is not None else e,
+        )
     logger.info(
         f"Bot [{bot_id_str or '<missing>'}] resolved AI task [{task_id}], "
         f"a [{str(task.get('task_type') or '').strip()}] request in group [{group_id}], status [{status}]"
@@ -250,13 +343,13 @@ async def run_ai_callback(
                 logger.debug("LLM callback failure telemetry skipped for task [{}]", task_id)
         track_llm_callback(task, "callback_fail")
         invoke_media_task_failure(task)
-        if is_media_task:
-            await asyncio.to_thread(
-                record_media_task_outcome,
+        if evidence is not None:
+            await _finish_media_observation(
                 task_id,
+                task,
+                evidence,
                 succeeded=False,
-                task_status=task,
-                failure_class=str(media_summary.get("failure_class") or "task_failed"),
+                failure=str(media_summary.get("failure_class") or "task_failed"),
                 result=media_summary,
             )
         if bot is not None and group_id:
@@ -318,6 +411,7 @@ async def run_ai_callback(
                     group_id,
                     file_bytes,
                     at_user_id=at_user_id,
+                    **({"evidence": evidence} if evidence is not None else {}),
                 )
                 if media_delivered and file_bytes:
                     invoke_media_task_success(task, image_bytes=file_bytes, group_id=int(group_id))
@@ -326,7 +420,12 @@ async def run_ai_callback(
                     f"Bot [{getattr(bot, 'self_id', bot_id_str or '<missing>')}] delivering a "
                     f"[{task_type}] voice [{task_id}] to group [{group_id}], length [{len(file_bytes)}]"
                 )
-                media_delivered = await send_group_voice(bot, group_id, file_bytes)
+                media_delivered = await send_group_voice(
+                    bot,
+                    group_id,
+                    file_bytes,
+                    **({"evidence": evidence} if evidence is not None else {}),
+                )
                 if media_delivered and file_bytes:
                     invoke_media_task_success(task, image_bytes=file_bytes, group_id=int(group_id))
 
@@ -351,7 +450,7 @@ async def run_ai_callback(
                 total_bubble_count=delivery_outcome.total_bubble_count,
             )
 
-        if is_media_task:
+        if evidence is not None:
             media_succeeded = bool(media_delivered)
             result: dict[str, object] = dict(media_summary)
             if file_bytes_len is not None:
@@ -362,14 +461,22 @@ async def run_ai_callback(
                 result["chunk_index"] = chunk_index
             if key is not None:
                 result["key"] = key
-            await asyncio.to_thread(
-                record_media_task_outcome,
+            failure = (
+                None
+                if media_succeeded
+                else (
+                    "delivery_unknown"
+                    if evidence.started_at is not None and evidence.confirmed is None
+                    else "delivery_failed"
+                )
+            )
+            await _finish_media_observation(
                 task_id,
+                task,
+                evidence,
                 succeeded=media_succeeded,
-                task_status=task,
-                failure_class=None if media_succeeded else "delivery_failed",
-                error=None if media_succeeded else "delivery_failed",
-                result=result or None,
+                failure=failure,
+                result=result,
             )
 
         if (

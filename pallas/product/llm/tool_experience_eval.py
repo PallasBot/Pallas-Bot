@@ -789,7 +789,7 @@ async def eval_callback_case(case_id: str) -> tuple[dict[str, bool], int, str]:
         messages.append((group_id, message))
         return True
 
-    async def record_voice(_bot: Any, group_id: int, audio_bytes: bytes) -> bool:
+    async def record_voice(_bot: Any, group_id: int, audio_bytes: bytes, **_kwargs) -> bool:
         voices.append((group_id, audio_bytes))
         return True
 

@@ -39,6 +39,9 @@ class MediaTaskRow(BaseModel):
     user_id: int | None = None
     submitted_at: float
     callback_received_at: float | None = None
+    callback_binding_expired: bool | None = None
+    delivery_started_at: float | None = None
+    delivery_finished_at: float | None = None
     finished_at: float | None = None
     updated_at: float
     failure_class: str | None = None

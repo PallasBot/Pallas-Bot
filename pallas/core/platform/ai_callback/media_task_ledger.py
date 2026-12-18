@@ -6,6 +6,7 @@ import copy
 import json
 import math
 import os
+import re
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -22,6 +23,8 @@ if TYPE_CHECKING:
 _DEFAULT_RETENTION_SEC = 7 * 86_400
 _DEFAULT_MAX_RECORDS = 500
 _DEFAULT_ACTIVE_TIMEOUT_SEC = 3_600
+_DEFAULT_DELIVERY_TIMEOUT_SEC = 300
+_RECONCILE_GRACE_SEC = 300
 _DETAIL_KEYS = (
     "song_id",
     "song_name",
@@ -95,6 +98,39 @@ def media_task_active_timeout_sec() -> float:
     except ValueError:
         value = float(_DEFAULT_ACTIVE_TIMEOUT_SEC)
     return max(60.0, value)
+
+
+def media_task_delivery_timeout_sec() -> float:
+    """Claim-to-completion budget; never reuse the pre-claim silence/registry TTL."""
+    # NoneBot OneBot API uses driver config api_timeout (default 30s).
+    # Allow a minimum 2 minutes for file decoding, tracking and pre/post-send work.
+    try:
+        from nonebot import get_driver
+
+        api_timeout = get_driver().config.api_timeout
+        send_budget = float(api_timeout) if api_timeout is not None else 0.0
+    except (RuntimeError, AttributeError, TypeError, ValueError):
+        send_budget = 30.0
+    if not math.isfinite(send_budget) or send_budget < 0:
+        send_budget = 30.0
+    raw = str(os.environ.get("PALLAS_MEDIA_TASK_DELIVERY_TIMEOUT_SEC") or "").strip()
+    try:
+        configured = float(raw) if raw else float(_DEFAULT_DELIVERY_TIMEOUT_SEC)
+    except ValueError:
+        configured = float(_DEFAULT_DELIVERY_TIMEOUT_SEC)
+    if not math.isfinite(configured):
+        configured = float(_DEFAULT_DELIVERY_TIMEOUT_SEC)
+    return max(60.0, configured, send_budget + 120.0)
+
+
+def _origin_digest(value: Any) -> str | None:
+    return value if isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) else None
+
+
+def _finite_time(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value) if math.isfinite(value) and value >= 0 else None
 
 
 def media_task_max_records() -> int:
@@ -229,6 +265,11 @@ def _normalize_record(raw: dict[str, Any]) -> dict[str, Any] | None:
         "callback_received_at": float(raw["callback_received_at"])
         if raw.get("callback_received_at") is not None
         else None,
+        "delivery_started_at": _finite_time(raw.get("delivery_started_at")),
+        "delivery_finished_at": _finite_time(raw.get("delivery_finished_at")),
+        "processing_id": raw.get("processing_id"),
+        "last_reconciled_at": _finite_time(raw.get("last_reconciled_at")),
+        "media_submit_origin": _origin_digest(raw.get("media_submit_origin")),
         "finished_at": float(raw["finished_at"]) if raw.get("finished_at") is not None else None,
         "updated_at": float(raw.get("updated_at") or submitted_at),
         "failure_class": str(raw["failure_class"]) if raw.get("failure_class") else None,
@@ -258,13 +299,13 @@ def _append_stage(
     if event_id and any(row.get("event_id") == event_id for row in stages if isinstance(row, dict)):
         return False
     if (
-        not event_id
-        and stages
+        stages
         and isinstance(stages[-1], dict)
         and stages[-1].get("event") == event
         and stages[-1].get("detail") == detail
         and stages[-1].get("status") == status
         and stages[-1].get("attempt") == meta.get("attempt")
+        and stages[-1].get("failure_class") == meta.get("failure_class")
     ):
         return False
     if (
@@ -299,6 +340,11 @@ def _new_record(task_id: str, task_status: dict[str, Any], now: float) -> dict[s
         "user_id": user_id,
         "submitted_at": submitted_at,
         "callback_received_at": None,
+        "delivery_started_at": None,
+        "delivery_finished_at": None,
+        "processing_id": None,
+        "last_reconciled_at": None,
+        "media_submit_origin": _origin_digest(task_status.get("media_submit_origin")),
         "finished_at": None,
         "updated_at": now,
         "failure_class": None,
@@ -455,35 +501,75 @@ def _record_timed_out(task_ids: list[str], now: float) -> None:
     _mutate(mutate, now=now)
 
 
-def record_media_task_callback_received(task_id: str, task_status: dict[str, Any] | None = None) -> None:
+def record_media_task_callback_received(
+    task_id: str,
+    task_status: dict[str, Any] | None = None,
+    *,
+    processing_id: str | None = None,
+) -> None:
+    """Record evidence only after authoritative one-shot task claim."""
     try:
-        _record_callback_received(task_id, task_status, time.time())
+        _record_callback_received(task_id, task_status, time.time(), processing_id=processing_id)
     except Exception as exc:  # noqa: BLE001
         _log_ledger_failure("callback", task_id, exc)
 
 
-def _record_callback_received(task_id: str, task_status: dict[str, Any] | None, now: float) -> None:
+def _record_callback_received(
+    task_id: str,
+    task_status: dict[str, Any] | None,
+    now: float,
+    *,
+    processing_id: str | None = None,
+) -> None:
     if isinstance(task_status, dict) and str(task_status.get("task_type") or "").strip() not in MEDIA_TASK_TYPES:
         return
 
     def mutate(records: list[dict[str, Any]], current: float) -> None:
         record = _ensure_record(records, task_id, task_status, current)
-        if record is None or record.get("hard_timeout"):
+        if record is None or record.get("callback_received_at") is not None:
             return
-        record["callback_received_at"] = record.get("callback_received_at") or current
-        record["updated_at"] = current
+        # A real claim may race observational expiry, but hard registry expiry itself
+        # cannot yield a processing id. Legacy/unclaimed observation cannot revive it.
+        if record.get("hard_timeout") and not processing_id:
+            return
         observational = record.get("state") == "timeout" or record.get("observed_remote_terminal")
         if record.get("state") in _TERMINAL_STATES and not observational:
             return
         if observational:
+            record["hard_timeout"] = False
             record["observed_remote_terminal"] = False
             record["finished_at"] = None
             record["failure_class"] = None
             record["error"] = None
+        record["callback_received_at"] = current
+        record["processing_id"] = processing_id
+        record["updated_at"] = current
         record["state"] = "delivering"
         _append_stage(record, "callback_received", current)
 
     _mutate(mutate, now=now)
+
+
+def record_media_task_delivery_started(task_id: str, *, processing_id: str | None, at: float) -> None:
+    """Called immediately before entering the actual media-send interface."""
+    try:
+
+        def mutate(records: list[dict[str, Any]], current: float) -> None:
+            record = _find_record(records, task_id)
+            if (
+                record is None
+                or record.get("processing_id") != processing_id
+                or record.get("delivery_started_at") is not None
+                or record.get("callback_received_at") is None
+                or record.get("state") not in {"delivering", "interrupted"}
+            ):
+                return
+            record["delivery_started_at"] = current
+            _append_stage(record, "delivery_started", current)
+
+        _mutate(mutate, now=at)
+    except Exception as exc:  # noqa: BLE001
+        _log_ledger_failure("delivery_started", task_id, exc)
 
 
 def record_media_task_outcome(
@@ -495,6 +581,9 @@ def record_media_task_outcome(
     error: str | None = None,
     result: dict[str, Any] | None = None,
     detail: str | None = None,
+    processing_id: str | None = None,
+    delivery_started_at: float | None = None,
+    delivery_finished_at: float | None = None,
 ) -> None:
     try:
         _record_outcome(
@@ -506,6 +595,9 @@ def record_media_task_outcome(
             result=result,
             detail=detail,
             now=time.time(),
+            processing_id=processing_id,
+            delivery_started_at=delivery_started_at,
+            delivery_finished_at=delivery_finished_at,
         )
     except Exception as exc:  # noqa: BLE001
         _log_ledger_failure("outcome", task_id, exc)
@@ -521,6 +613,9 @@ def _record_outcome(
     result: dict[str, Any] | None,
     detail: str | None,
     now: float,
+    processing_id: str | None = None,
+    delivery_started_at: float | None = None,
+    delivery_finished_at: float | None = None,
 ) -> None:
     if isinstance(task_status, dict) and str(task_status.get("task_type") or "").strip() not in MEDIA_TASK_TYPES:
         return
@@ -531,12 +626,27 @@ def _record_outcome(
             return
         if record.get("state") == "cancelled" or record.get("hard_timeout"):
             return
+        if record.get("processing_id") != processing_id:
+            return
         if record.get("state") in {"succeeded", "failed"}:
             return
+        if record.get("state") == "interrupted":
+            # Only the very same claimed processing instance may correct a cutoff.
+            if not processing_id or record.get("failure_class") != "delivery_unknown":
+                return
+            if not succeeded and failure_class == "delivery_unknown":
+                return
         if result:
             details = record.setdefault("details", {})
             if isinstance(details, dict):
                 details.update(_safe_details(result, _RESULT_KEYS))
+        start = _finite_time(delivery_started_at)
+        end = _finite_time(delivery_finished_at)
+        if record.get("delivery_started_at") is None and start is not None:
+            record["delivery_started_at"] = start
+            _append_stage(record, "delivery_started", start)
+        if failure_class != "delivery_unknown" and end is not None:
+            record["delivery_finished_at"] = end
         record["updated_at"] = current
         record["finished_at"] = current
         if succeeded:
@@ -545,10 +655,11 @@ def _record_outcome(
             record["error"] = None
             _append_stage(record, "succeeded", current, detail)
             return
-        record["state"] = "failed"
+        record["state"] = "interrupted" if failure_class == "delivery_unknown" else "failed"
         record["failure_class"] = failure_class or "task_failed"
-        record["error"] = (error or failure_class or "task_failed")[:500]
-        _append_stage(record, "failed", current, detail or record["failure_class"])
+        # Never store a raw exception string.
+        record["error"] = record["failure_class"]
+        _append_stage(record, record["state"], current, detail or record["failure_class"])
 
     _mutate(mutate, now=now)
 
@@ -622,31 +733,128 @@ def _record_progress(
     return bool(_mutate(mutate, now=now))
 
 
-def record_remote_media_failure(request_id: str, capability: str, remote_state: str, failure: Any) -> None:
-    """Record confirmed execution failure without touching the callback registration."""
+def _reconciliation_eligible(record: dict[str, Any], now: float) -> bool:
+    from pallas.core.platform.shard.coord.ai_task_registry import ai_task_ttl_sec
+
+    if (
+        record.get("callback_received_at") is not None
+        or record.get("hard_timeout")
+        or record.get("observed_remote_terminal")
+        or not _origin_digest(record.get("media_submit_origin"))
+        or record.get("capability") not in {"sing", "tts", "play", "request"}
+        or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", str(record.get("request_id") or ""))
+        or now >= record["submitted_at"] + ai_task_ttl_sec()
+    ):
+        return False
+    if record.get("state") in _ACTIVE_STATES:
+        return True
+    finished = record.get("finished_at")
+    return bool(record.get("state") == "timeout" and finished is not None and now <= finished + _RECONCILE_GRACE_SEC)
+
+
+def reconciliation_candidates(*, limit: int = 16, now: float | None = None) -> list[dict[str, Any]]:
+    """Fair persistent round robin with submission/deadline order for never-checked tasks.
+
+    Only actual attempts get advanced, so a total-budget cancellation can't lose the tail.
+    """
+    current = time.time() if now is None else now
+
+    with _locked_store() as path:
+        rows = [item for item in (_normalize_record(row) for row in _load_records(path)) if item is not None]
+        candidates = [record for record in rows if _reconciliation_eligible(record, current)]
+        candidates.sort(
+            key=lambda row: (
+                row["last_reconciled_at"] if row["last_reconciled_at"] is not None else row["submitted_at"],
+                row["updated_at"],
+                row["request_id"],
+            )
+        )
+        # Give one imminently expiring active task a priority slot before the
+        # normal round robin; don't let an entire batch of near-deadline or
+        # previously slow tasks starve the tail. Compare by actual attempt age.
+        deadline = current + 60.0
+        urgent = next(
+            (
+                record
+                for record in candidates
+                if record.get("state") in _ACTIVE_STATES
+                and record["updated_at"] + media_task_active_timeout_sec() <= deadline
+                and (record["last_reconciled_at"] is None or record["last_reconciled_at"] <= current - 60.0)
+            ),
+            None,
+        )
+        if urgent is not None:
+            candidates.remove(urgent)
+            candidates.insert(0, urgent)
+        return candidates[:limit]
+
+
+def note_reconciliation_attempt(
+    request_id: str,
+    origin: str,
+    *,
+    expected_last_reconciled_at: float | None,
+    now: float | None = None,
+) -> bool:
+    def mutate(records: list[dict[str, Any]], current: float) -> bool:
+        record = _find_record(records, request_id)
+        if (
+            record is None
+            or record.get("media_submit_origin") != origin
+            or record.get("last_reconciled_at") != expected_last_reconciled_at
+            or not _reconciliation_eligible(record, current)
+        ):
+            return False
+        record["last_reconciled_at"] = current
+        return True
+
+    return bool(_mutate(mutate, now=now))
+
+
+def record_remote_media_failure(
+    request_id: str,
+    capability: str,
+    remote_state: str,
+    failure: Any,
+    *,
+    origin: str | None = None,
+) -> None:
+    """Record trusted execution failure/timeout without touching the callback registration."""
     from pallas.core.platform.ai_callback.task_types import MEDIA_EXECUTION_FAILURES
 
-    if remote_state not in {"failed", "cancelled"}:
+    if remote_state not in {"failed", "cancelled", "timeout"}:
         return
     reason = failure if isinstance(failure, str) and failure in MEDIA_EXECUTION_FAILURES else "task_failed"
     if remote_state == "cancelled":
         reason = "worker_lost"
+    elif remote_state == "timeout":
+        reason = "timeout"
 
     def mutate(records: list[dict[str, Any]], now: float) -> None:
         record = _find_record(records, request_id)
         if (
             record is None
             or record.get("capability") != capability
-            or record.get("state") not in _ACTIVE_STATES
             or record.get("callback_received_at") is not None
+            or record.get("hard_timeout")
+            or record.get("observed_remote_terminal")
         ):
             return
-        record["state"] = "interrupted" if remote_state == "cancelled" else "failed"
+        # The live reconcile path always provides its verified origin. Older direct
+        # internal callers may only update active records (never bypass grace).
+        if origin is not None:
+            if record.get("media_submit_origin") != origin or not _reconciliation_eligible(record, now):
+                return
+        elif record.get("state") not in _ACTIVE_STATES:
+            return
+        was_soft_timeout = record.get("state") == "timeout"
+        record["state"] = {"cancelled": "interrupted", "failed": "failed", "timeout": "timeout"}[remote_state]
         record["observed_remote_terminal"] = True
         record["failure_class"] = reason
         record["error"] = reason
-        record["finished_at"] = now
-        record["updated_at"] = now
+        if not was_soft_timeout:
+            record["finished_at"] = now
+            record["updated_at"] = now
         _append_stage(record, record["state"], now, reason)
 
     _mutate(mutate)
@@ -658,40 +866,64 @@ def _public_record(record: dict[str, Any]) -> dict[str, Any]:
     finished_at = record.get("finished_at")
 
     def elapsed(start: float | None, end: float | None) -> int | None:
-        if start is None or end is None or end < start:
+        if (
+            start is None
+            or end is None
+            or not math.isfinite(start)
+            or not math.isfinite(end)
+            or start < 0
+            or end < start
+        ):
             return None
         return int((end - start) * 1000)
 
     details = record.get("details") or {}
     duration_ms = elapsed(submitted_at, finished_at)
     public = dict(record)
-    public.pop("hard_timeout", None)
+    public["callback_binding_expired"] = public.pop("hard_timeout", None) is True
     public.pop("observed_remote_terminal", None)
+    public.pop("processing_id", None)
+    public.pop("last_reconciled_at", None)
+    public.pop("media_submit_origin", None)
     public["queue_wait_ms"] = details.get("queue_wait_ms")
     public["task_runtime_ms"] = details.get("task_runtime_ms")
     public["duration_ms"] = duration_ms
     public["callback_wait_ms"] = elapsed(submitted_at, callback_at)
-    public["delivery_ms"] = elapsed(callback_at, finished_at)
+    public["delivery_ms"] = elapsed(record.get("delivery_started_at"), record.get("delivery_finished_at"))
     return public
 
 
-def _expire_unlocked(records: list[dict[str, Any]], now: float) -> bool:
+def _expire_unlocked(records: list[dict[str, Any]], now: float, *, soft: bool = True) -> int:
     from pallas.core.platform.shard.coord.ai_task_registry import ai_task_ttl_sec
 
     cutoff = now - media_task_active_timeout_sec()
     hard_cutoff = now - ai_task_ttl_sec()
-    changed = False
+    delivery_timeout = media_task_delivery_timeout_sec()
+    changed = 0
     for record in records:
-        if record.get("callback_received_at") is not None:
+        callback_at = record.get("callback_received_at")
+        if callback_at is not None:
+            if record.get("state") in _ACTIVE_STATES and now >= callback_at + delivery_timeout:
+                record["state"] = "interrupted"
+                record["finished_at"] = now
+                record["updated_at"] = now
+                record["failure_class"] = "delivery_unknown"
+                record["error"] = "delivery_unknown"
+                _append_stage(record, "interrupted", now, "delivery_unknown")
+                changed += 1
             continue
-        hard = float(record["submitted_at"]) < hard_cutoff
-        if hard and record.get("state") == "timeout" and not record.get("hard_timeout"):
+        hard = float(record["submitted_at"]) <= hard_cutoff
+        if (
+            hard
+            and (record.get("state") == "timeout" or record.get("observed_remote_terminal"))
+            and not record.get("hard_timeout")
+        ):
             record["hard_timeout"] = True
-            changed = True
+            changed += 1
         if record.get("state") not in _ACTIVE_STATES:
             continue
         updated = float(record.get("updated_at") or record["submitted_at"])
-        if not hard and updated > cutoff:
+        if not hard and (not soft or updated > cutoff):
             continue
         record["state"] = "timeout"
         record["hard_timeout"] = hard
@@ -700,20 +932,20 @@ def _expire_unlocked(records: list[dict[str, Any]], now: float) -> bool:
         record["failure_class"] = "timeout"
         record["error"] = "timeout"
         _append_stage(record, "timeout", now)
-        changed = True
+        changed += 1
     return changed
 
 
-def expire_stale_media_tasks(*, now: float | None = None) -> int:
+def expire_stale_media_tasks(*, now: float | None = None, soft: bool = True) -> int:
     current = time.time() if now is None else now
     with _locked_store() as path:
         raw = _load_records(path)
         records = [item for item in (_normalize_record(row) for row in raw) if item is not None]
-        if not _expire_unlocked(records, current):
-            return 0
-        records = _prune(records, current)
-        _save_records(path, records)
-        return 1
+        changed = _expire_unlocked(records, current, soft=soft)
+        retained = _prune(records, current)
+        if changed or len(retained) != len(records):
+            _save_records(path, retained)
+        return changed
 
 
 def _read_normalized(now: float) -> list[dict[str, Any]]:
@@ -828,6 +1060,16 @@ def _log_ledger_failure(action: str, task_id: str, exc: Exception) -> None:
     try:
         from nonebot import logger
 
-        logger.debug("Media task ledger {} failed for task [{}]: {}", action, task_id, exc)
+        from pallas.core.foundation.logging.throttle import log_rate_limited
+
+        log_rate_limited(
+            logger,
+            "debug",
+            f"media_ledger.{action}",
+            "Media task ledger {} failed for task [{}]: {}",
+            action,
+            task_id[:128],
+            type(exc).__name__,
+        )
     except Exception:  # noqa: BLE001
         pass

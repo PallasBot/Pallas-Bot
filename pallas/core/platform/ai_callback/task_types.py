@@ -18,8 +18,8 @@ LLM_SESSION_TASK_TYPES = LEGACY_LLM_CHAT_TASK_TYPES
 DEFAULT_FAIL_REPLY = "我习惯了站着不动思考。有时候啊，也会被大家突然戳一戳，看看睡着了没有。"
 
 
-MediaSubmitFailure = Literal["submit_failed", "auth_failed", "queue_failed"]
-MEDIA_SUBMIT_FAILURES = frozenset({"submit_failed", "auth_failed", "queue_failed"})
+MediaSubmitFailure = Literal["submit_failed", "connect_failed", "submit_rejected", "auth_failed", "queue_failed"]
+MEDIA_SUBMIT_FAILURES = frozenset({"submit_failed", "connect_failed", "submit_rejected", "auth_failed", "queue_failed"})
 MEDIA_EXECUTION_FAILURES = frozenset({
     "timeout",
     "connect_error",
