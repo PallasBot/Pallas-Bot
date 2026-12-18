@@ -19,6 +19,9 @@ if TYPE_CHECKING:
 
 @pytest.fixture
 def managed(monkeypatch, tmp_path):
+    from pallas.console.webui import ai_install_progress
+
+    monkeypatch.setattr(ai_install_progress, "_install_snapshot_path", lambda: tmp_path / "install.json")
     root = tmp_path / "managed"
     root.mkdir()
     (root / ".env.example").write_text("# media\n# PALLAS_AI_API_TOKEN=\nUVICORN_PORT=9099\n", encoding="utf-8")

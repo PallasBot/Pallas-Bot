@@ -8,7 +8,8 @@ from pallas.console.webui.media_readiness import check
 
 
 @pytest.fixture
-def preparation(monkeypatch):
+def preparation(monkeypatch, tmp_path):
+    monkeypatch.setattr(ai_install_progress, "_install_snapshot_path", lambda: tmp_path / "install.json")
     monkeypatch.setattr(prep, "_managed_root_matches", lambda _root: True)
     monkeypatch.setattr(prep, "webui_extension_install_enabled", lambda: True)
     monkeypatch.setattr(prep, "get_active_plugin_store_job", lambda: None)

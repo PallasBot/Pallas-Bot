@@ -402,7 +402,9 @@ async def test_fast_worker_logs_local_and_rolling_remote_tail(tmp_path, monkeypa
 
 
 @pytest.mark.asyncio
-async def test_install_job_sse_has_structured_failed_step():
+async def test_install_job_sse_has_structured_failed_step(monkeypatch, tmp_path):
+    monkeypatch.setattr(ai_install_progress, "_install_snapshot_path", lambda: tmp_path / "install.json")
+    monkeypatch.setattr(ai_install_progress, "_JOBS", {})
     job = ai_install_progress.create_ai_install_job("bootstrap")
     try:
 
