@@ -50,6 +50,15 @@ RUN if [ -n "$UV_DEFAULT_INDEX" ]; then \
     apt-get autoremove -y && \
     rm -rf /root/.cache/pip
 
+# htmlrender 默认会改用自己的存储目录；与 Playwright 指向同一镜像路径，
+# 避免被 /app/data 挂载遮挡，也不依赖首次运行时下载。
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/pallas-playwright \
+    RENDER_STORAGE_PATH=/opt/pallas-playwright
+ARG PLAYWRIGHT_DOWNLOAD_HOST
+RUN python -m playwright install --with-deps chromium && \
+    apt-get install -y --no-install-recommends fonts-noto-cjk && \
+    rm -rf /var/lib/apt/lists/*
+
 COPY . .
 
 # `nb run` 默认执行 bot.py。

@@ -119,3 +119,8 @@ jobs:
           LABEL="$(git describe --tags --always --dirty 2>/dev/null || true)"
           if [ -z "${LABEL}" ]; then LABEL="sha-${GITHUB_SHA:0:7}"; fi
           docker build --build-arg "PALLAS_BOT_VERSION=${LABEL}" --build-arg "PALLAS_BOT_COMMIT=${GITHUB_SHA}" -t test-build .
+
+      - name: Render Docker help menu with Chromium
+        # 使用成品镜像、空数据目录和无外网环境，不能靠首次启动下载浏览器。
+        run: |
+          docker run --rm --network none --tmpfs /app/data test-build python -m tools.check_docker_help_render
