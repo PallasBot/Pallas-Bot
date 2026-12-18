@@ -112,3 +112,16 @@ async def test_real_persona_and_invite_knowledge_land_in_distinct_sections(monke
     assert "【相关知识参考" in prompt
     assert "普通群友想拉牛牛进群" in prompt
     assert context.knowledge_retrieval_trace.get("context_carry") is True
+
+    quoted_other = await assemble_direct_chat_context(
+        bot_id=1,
+        group_id=2,
+        user_id=7,
+        query_text="有啥要求吗",
+        cfg=cfg,
+        allow_persistent_memory=False,
+        recent_user_turns=history,
+        quoted_topic="",
+    )
+    assert not quoted_other.knowledge_retrieval_trace.get("context_carry")
+    assert "普通群友想拉牛牛进群" not in quoted_other.knowledge

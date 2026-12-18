@@ -6,7 +6,7 @@ import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from pallas.product.llm.knowledge.inject import enrich_system_with_knowledge_sources
+from pallas.product.llm.knowledge.inject import enrich_system_with_knowledge_sources, looks_like_invite_topic
 from pallas.product.llm.memory import (
     enrich_system_with_memory_context,
     enrich_system_with_person_facts,
@@ -281,6 +281,8 @@ async def assemble_direct_chat_context(
     )
     stage_durations_ms["memory"] = int((time.perf_counter() - started) * 1000)
     started = time.perf_counter()
+    # 明确引用了别的话题或引用不可确认时，不能沿用上一轮的邀请意图。
+    carry_history = quoted_topic is None or looks_like_invite_topic(quoted_topic)
     knowledge_result = await enrich_system_with_knowledge_sources(
         "",
         bot_id=bot_id,
@@ -288,7 +290,7 @@ async def assemble_direct_chat_context(
         user_id=user_id,
         query_text=query_text,
         cfg=cfg,
-        recent_user_turns=recent_user_turns,
+        recent_user_turns=recent_user_turns if carry_history else None,
     )
     stage_durations_ms["knowledge"] = int((time.perf_counter() - started) * 1000)
     if allow_persistent_memory and group_id is not None and user_id:
@@ -392,7 +394,9 @@ async def assemble_direct_chat_context(
 
         jargon_block, _matched_jargon = resolve_jargon_prompt_block(
             int(group_id),
-            [query_text, quoted_topic or "", group_timeline, *(turn.content for turn in recent_user_turns or ())],
+            [query_text, quoted_topic]
+            if quoted_topic is not None
+            else [query_text, group_timeline, *(turn.content for turn in recent_user_turns or ())],
         )
         stage_durations_ms["jargon"] = int((time.perf_counter() - started) * 1000)
     else:

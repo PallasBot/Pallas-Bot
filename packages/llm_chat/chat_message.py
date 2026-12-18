@@ -1436,16 +1436,19 @@ async def prepare_and_submit_llm_chat_turn(
                 str(getattr(turn, "role", "")).strip() == "assistant" for turn in recent_turns
             ),
         )
-        from pallas.product.llm.repeater_semantic_style import resolve_cached_semantic_style
+        from pallas.product.llm.repeater_semantic_style import SemanticStyleResolution, resolve_cached_semantic_style
 
-        semantic_style = resolve_cached_semantic_style(
-            int(bot.self_id),
-            group_id,
-            "group_chat",
-            request_id=request_id,
-            query_text=focus_text,
-            recent_assistant_replies=recent_reply_texts[:6],
-        )
+        if turn_policy.needs_tool or turn_policy.needs_grounding or not turn_policy.allow_teasing:
+            semantic_style = SemanticStyleResolution()
+        else:
+            semantic_style = resolve_cached_semantic_style(
+                int(bot.self_id),
+                group_id,
+                "group_chat",
+                request_id=request_id,
+                query_text=focus_text,
+                recent_assistant_replies=recent_reply_texts[:6],
+            )
         from pallas.product.llm.semantic_style_experiment import semantic_style_bucket
 
         semantic_bucket = semantic_style_bucket(int(bot.self_id), int(group_id)) if group_id else -1
@@ -1494,8 +1497,8 @@ async def prepare_and_submit_llm_chat_turn(
             if reply_context:
                 group_timeline = "\n".join(part for part in (group_timeline, "【牛牛刚才说】", reply_context) if part)
         current_reply_context = build_current_reply_context(
-            reply_to_message_id=replied_message_id,
-            reply_candidates=reply_candidates,
+            target=replied_candidate,
+            current_user_id=user_id,
             self_bot_id=int(bot.self_id),
             explicitly_addressed=is_to_me or speak_trigger in {"alias", "mention", "to_me"},
             bot_reply_context_found=bool(replied_text),

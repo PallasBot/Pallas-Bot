@@ -131,4 +131,4 @@ addopts = ["--import-mode=importlib"]
 # 测试总量预算（CI 由 tools/check_test_budget.py 检查）；超限需在同一 PR 调整并说明原因。
 [tool.test_budget]
 max_files = 140
-max_collected = 2488  # 增加工具投递契约与副作用成功分离的回归用例
+max_collected = 2490  # 增加群时间线裁剪和自引用识别回归用例

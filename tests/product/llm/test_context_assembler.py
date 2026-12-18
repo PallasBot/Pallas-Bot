@@ -18,6 +18,40 @@ from pallas.product.llm.reply_shape import ReplyShapePolicy
 from pallas.product.llm.turn_policy import TurnPolicy
 
 
+def test_timeline_keeps_latest_complete_messages_and_matching_sources():
+    from pallas.product.llm.group_timeline import format_group_timeline_context
+
+    messages = [
+        SimpleNamespace(
+            user_id=i,
+            time=i,
+            sender_name="甲",
+            message_id=i,
+            reply_to_message_id=None,
+            plain_text=f"第{i}条" + "长" * 230,
+        )
+        for i in range(1, 17)
+    ]
+    messages[0].raw_message = f"[CQ:image,file=a.jpg,url=https://example.com/old.jpg]{messages[0].plain_text}"
+    context = format_group_timeline_context(messages)
+    assert len(context.text) <= 2400
+    assert not context.images
+    assert context.text.endswith(messages[-1].plain_text)
+    assert [text for _, _, text in context.snapshot_sources] == [
+        msg.plain_text for msg in messages if msg.plain_text in context.text
+    ]
+
+
+def test_quote_distinguishes_own_message_from_another_speaker():
+    from pallas.product.llm.group_timeline import build_current_reply_context
+
+    candidate = SimpleNamespace(message_id=1, sender_id=22, text="周五再交稿")
+    args = {"target": candidate, "self_bot_id": 99, "explicitly_addressed": True}
+    own = build_current_reply_context(**args, current_user_id=22)
+    other = build_current_reply_context(**args, current_user_id=33)
+    assert own != other and candidate.text in own and candidate.text in other
+
+
 def test_assembler_package_omits_retired_repeater_context() -> None:
     import pallas.product.llm.assembler as assembler
 

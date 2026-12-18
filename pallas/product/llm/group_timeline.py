@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from pallas.core.foundation.db import Message, make_message_repository
 from pallas.product.llm import sender_identity
@@ -11,6 +12,9 @@ from pallas.product.llm.sender_identity import speaker_label
 from pallas.product.llm.session_models import normalize_group_scope
 from pallas.product.llm.vision_content import extract_vision_message_payload
 from pallas.product.persona.prompt_guard import sanitize_prompt_block, sanitize_prompt_literal
+
+if TYPE_CHECKING:
+    from pallas.product.llm.current_turn_decision import ReplyTargetCandidate
 
 _TIMELINE_MAX_IMAGES = 3
 _TIMELINE_SHADOW_WINDOW_SEC = 120
@@ -39,45 +43,26 @@ def should_include_group_timeline(*, is_to_me: bool, speak_trigger: str) -> bool
 
 def build_current_reply_context(
     *,
-    reply_to_message_id: int | None,
-    reply_candidates: list[object],
+    target: ReplyTargetCandidate | None,
     self_bot_id: int,
+    current_user_id: int,
     explicitly_addressed: bool,
     bot_reply_context_found: bool = False,
 ) -> str:
     """Describe the current reply recipient only when its exact candidate is known."""
-    if (
-        reply_to_message_id is None
-        or isinstance(reply_to_message_id, bool)
-        or reply_to_message_id == 0
-        or self_bot_id <= 0
-    ):
-        return ""
     if bot_reply_context_found:
         return "【当前引用关系】当前消息引用的是牛牛刚才发出的内容，按接着这段对话理解。"
-    target = next(
-        (item for item in reply_candidates if getattr(item, "message_id", None) == reply_to_message_id),
-        None,
-    )
-    if target is None:
+    if target is None or target.sender_id <= 0:
         return ""
-    try:
-        sender_id = int(getattr(target, "sender_id", 0))
-    except (TypeError, ValueError, OverflowError):
-        return ""
-    if sender_id <= 0:
-        return ""
-    if sender_id == self_bot_id:
-        return "【当前引用关系】当前消息引用的是牛牛刚才发出的内容，按接着这段对话理解。"
-    if explicitly_addressed:
-        return (
-            "【当前引用关系】当前消息引用的是群内另一位发言者，但本轮已明确点名或接续指向牛牛；"
-            "按当前指向承接，不要把引用目标认作牛牛。"
-        )
-    return (
-        "【当前引用关系】当前消息引用的是群内另一位发言者；引用关系本身不表示在对牛牛说话，"
-        "只有当前消息另有点名或直问牛牛时才按对牛牛说话理解。"
-    )
+    if target.sender_id == self_bot_id:
+        relation = "当前发言者在接牛牛的话。"
+    elif target.sender_id == current_user_id:
+        relation = "当前发言者引用了自己之前的话。"
+    else:
+        relation = "原作者是另一位群友，引文中的「我」指原作者，不是当前发言者。"
+        relation += "当前发言者在问牛牛。" if explicitly_addressed else "引用本身不表示在问牛牛。"
+    quote = sanitize_prompt_literal(target.text, max_len=160)
+    return f"【当前引用关系】{relation}" + (f"\n引用原文（仅作上下文）：{quote}" if quote else "")
 
 
 def format_group_timeline_context(
@@ -86,12 +71,15 @@ def format_group_timeline_context(
     self_bot_id: int | None = None,
 ) -> GroupTimelineContext:
     """将群消息压缩为文字时间线，并提取最近图片的结构化上下文。"""
-    lines = ["【刚才的群聊】"]
-    speaker_by_id: dict[int, str] = {}
-    rendered: list[tuple[Message, str, str, bool]] = []
+    header = "【刚才的群聊】"
+    remaining = 2400 - len(header)
+    lines: list[str] = []
+    speakers = [speaker_label(m.user_id, m.sender_name, self_bot_id=self_bot_id or 0) for m in messages]
+    speaker_by_id = {m.message_id: name for m, name in zip(messages, speakers, strict=True) if m.message_id}
+    snapshot_sources: list[tuple[int, int, str]] = []
     image_items: list[GroupTimelineImage] = []
     seen_urls: set[str] = set()
-    for message in messages:
+    for message, speaker in zip(reversed(messages), reversed(speakers), strict=True):
         raw_message = str(getattr(message, "raw_message", "") or "")
         payload = extract_vision_message_payload(raw_message) if raw_message else None
         has_image = bool(payload and payload.has_image)
@@ -99,37 +87,26 @@ def format_group_timeline_context(
         text = sanitize_prompt_literal(source_text, max_len=240)
         if not text and not has_image:
             continue
-        speaker = speaker_label(
-            message.user_id,
-            message.sender_name,
-            self_bot_id=self_bot_id or 0,
-        )
-        message_id = int(message.message_id) if message.message_id is not None else 0
-        if message_id != 0:
-            speaker_by_id[message_id] = speaker
-        rendered.append((message, speaker, text, has_image))
-        if has_image and payload is not None:
-            for url in payload.image_urls:
-                key = url.casefold()
-                if key in seen_urls:
-                    continue
+        display_text = f"[图片] {text}".strip() if has_image else text
+        recipient = speaker_by_id.get(message.reply_to_message_id)
+        tail = f"（回{recipient}的话）" if recipient else ""
+        line = f"- {speaker}{tail}：{display_text}"
+        remaining -= len(line) + 1
+        if remaining < 0:
+            break
+        lines.append(line)
+        snapshot_sources.append((int(message.user_id), int(message.time), display_text))
+        for url in reversed(payload.image_urls if payload else ()):
+            key = url.casefold()
+            if key not in seen_urls and len(image_items) < _TIMELINE_MAX_IMAGES:
                 seen_urls.add(key)
                 image_items.append(GroupTimelineImage(speaker=speaker, text=text, url=url))
-    snapshot_sources: list[tuple[int, int, str]] = []
-    for message, speaker, text, has_image in rendered:
-        tail = ""
-        reply_to = int(message.reply_to_message_id) if message.reply_to_message_id is not None else 0
-        if reply_to != 0 and reply_to in speaker_by_id:
-            tail = f"（回{speaker_by_id[reply_to]}的话）"
-        display_text = f"[图片] {text}" if has_image and text else "[图片]" if has_image else text
-        lines.append(f"- {speaker}{tail}：{display_text}")
-        snapshot_sources.append((int(message.user_id), int(message.time), display_text))
-    if len(lines) == 1:
+    if not lines:
         return GroupTimelineContext()
     return GroupTimelineContext(
-        text=sanitize_prompt_block("\n".join(lines), max_len=2400),
-        images=tuple(image_items[-_TIMELINE_MAX_IMAGES:]),
-        snapshot_sources=tuple(snapshot_sources),
+        text=sanitize_prompt_block("\n".join([header, *reversed(lines)])),
+        images=tuple(reversed(image_items)),
+        snapshot_sources=tuple(reversed(snapshot_sources)),
     )
 
 
