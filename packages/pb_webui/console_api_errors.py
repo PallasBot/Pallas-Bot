@@ -40,6 +40,8 @@ def register_console_api_exception_handlers(app: FastAPI, *, api_prefix: str) ->
         errors: Any = exc.errors()
         if not under_console(path):
             return JSONResponse(status_code=422, content={"detail": errors})
+        if path.rstrip("/") in {f"{prefix}/ai-extension/redis", f"{prefix}/ai-extension/redis/test"}:
+            errors = [{"type": item.get("type")} for item in errors]
         return JSONResponse(
             status_code=422,
             content={"ok": False, "error": "validation_error", "detail": errors},

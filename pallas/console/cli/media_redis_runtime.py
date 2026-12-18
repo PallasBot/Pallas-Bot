@@ -202,6 +202,59 @@ def _managed_root(ai_root: Path, *, host: str, docker: bool) -> Path:
     return root / _STATE_DIR
 
 
+def verify_media_redis_drained(
+    client: redis.Redis, *, check_clients: bool = True, client_db: int | None = None
+) -> None:
+    """Conservatively check current AI's Celery, ledger and GPU key contract."""
+    try:
+
+        def clients_active() -> bool:
+            own_id = client.client_id()
+            for item in client.client_list():
+                if str(item.get("id")) == str(own_id):
+                    continue
+                if client_db is None or int(item["db"]) == client_db:
+                    return True
+            return False
+
+        if check_clients and clients_active():
+            raise MediaRedisError("redis_clients_active")
+        if client.hlen("unacked") or client.zcard("unacked_index"):
+            raise MediaRedisError("redis_tasks_pending")
+        deadline = time.monotonic() + 4
+        cursor, seen = 0, 0
+        while True:
+            cursor, keys = client.scan(cursor=cursor, count=100)
+            seen += len(keys)
+            if seen > 10000 or time.monotonic() > deadline:
+                raise MediaRedisError("redis_drain_unknown")
+            for key in keys:
+                if time.monotonic() > deadline:
+                    raise MediaRedisError("redis_drain_unknown")
+                if client.type(key) == "list":
+                    # Include future/priority queue names, not just known names.
+                    if client.llen(key):
+                        raise MediaRedisError("redis_tasks_pending")
+                elif key.startswith("media:task:"):
+                    raw = client.get(key)
+                    if raw is not None and json.loads(raw).get("state") not in _LEDGER_TERMINAL:
+                        raise MediaRedisError("redis_tasks_pending")
+                elif key.startswith(("gpu_lock:", "gpu_lock_meta:", "gpu_reader:")):
+                    raise MediaRedisError("redis_gpu_lock_active")
+                elif key.startswith("celery-task-meta-"):
+                    raw = client.get(key)
+                    if raw is not None and json.loads(raw).get("status") not in {"SUCCESS", "FAILURE", "REVOKED"}:
+                        raise MediaRedisError("redis_tasks_pending")
+            if cursor == 0:
+                break
+        if check_clients and clients_active():
+            raise MediaRedisError("redis_clients_active")
+    except MediaRedisError:
+        raise
+    except Exception:
+        raise MediaRedisError("redis_drain_unknown") from None
+
+
 class MediaRedisRuntime:
     def __init__(self, ai_root: Path, *, host: str, docker: bool):
         self.root = _managed_root(ai_root, host=host, docker=docker)
@@ -614,45 +667,7 @@ class MediaRedisRuntime:
             return MediaRedisConnection("managed", self._url(state))
 
     def _verify_drained(self, client: redis.Redis, *, check_clients: bool = True) -> None:
-        """Conservatively check current AI's Celery, ledger and GPU key contract."""
-        try:
-            own_id = client.client_id()
-            if check_clients and any(str(item.get("id")) != str(own_id) for item in client.client_list()):
-                raise MediaRedisError("redis_clients_active")
-            if client.hlen("unacked") or client.zcard("unacked_index"):
-                raise MediaRedisError("redis_tasks_pending")
-            deadline = time.monotonic() + 4
-            cursor, seen = 0, 0
-            while True:
-                cursor, keys = client.scan(cursor=cursor, count=100)
-                seen += len(keys)
-                if seen > 10000 or time.monotonic() > deadline:
-                    raise MediaRedisError("redis_drain_unknown")
-                for key in keys:
-                    if time.monotonic() > deadline:
-                        raise MediaRedisError("redis_drain_unknown")
-                    if client.type(key) == "list":
-                        # Include future/priority queue names, not just known names.
-                        if client.llen(key):
-                            raise MediaRedisError("redis_tasks_pending")
-                    elif key.startswith("media:task:"):
-                        raw = client.get(key)
-                        if raw is not None and json.loads(raw).get("state") not in _LEDGER_TERMINAL:
-                            raise MediaRedisError("redis_tasks_pending")
-                    elif key.startswith(("gpu_lock:", "gpu_lock_meta:", "gpu_reader:")):
-                        raise MediaRedisError("redis_gpu_lock_active")
-                    elif key.startswith("celery-task-meta-"):
-                        raw = client.get(key)
-                        if raw is not None and json.loads(raw).get("status") not in {"SUCCESS", "FAILURE", "REVOKED"}:
-                            raise MediaRedisError("redis_tasks_pending")
-                if cursor == 0:
-                    break
-            if check_clients and any(str(item.get("id")) != str(own_id) for item in client.client_list()):
-                raise MediaRedisError("redis_clients_active")
-        except MediaRedisError:
-            raise
-        except Exception:
-            raise MediaRedisError("redis_drain_unknown") from None
+        verify_media_redis_drained(client, check_clients=check_clients)
 
     def stop(self, *, quiesced: Callable[[], bool]) -> None:
         """Stop only the recorded instance after coordinator and storage evidence.

@@ -6,9 +6,10 @@ import hashlib
 import os
 import shutil
 import stat
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from io import StringIO
+from threading import local
 from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlsplit
 
@@ -30,10 +31,15 @@ if TYPE_CHECKING:
     from pallas.console.cli.media_redis_package import PlatformPackage
 
 
+MediaRedisConfigSource = Literal["ai_file", "environment", "managed", "unconfigured", "remote"]
+MediaRedisConflictSource = Literal["ai_file", "environment", "managed"]
+
+
 class MediaRedisPlan(BaseModel):
     source: Literal["external", "will_create", "managed", "needs_recheck", "external_required"]
     reason_code: str
     package_version: str | None = None
+    conflict_sources: list[MediaRedisConflictSource] = []
 
 
 @dataclass(frozen=True)
@@ -42,6 +48,7 @@ class MediaRedisDecision:
     revision: tuple[Any, ...]
     connection: MediaRedisConnection | None = field(default=None, repr=False)
     package: PlatformPackage | None = None
+    config_source: MediaRedisConfigSource = "unconfigured"
 
     @property
     def ready(self) -> bool:
@@ -51,6 +58,29 @@ class MediaRedisDecision:
             "redis_managed_create",
             "redis_managed_restart",
         }
+
+
+def media_redis_reason(plan: MediaRedisPlan) -> str:
+    reason = plan.reason_code
+    if reason == "redis_configuration_conflict":
+        return (
+            "媒体 Redis 配置与专用实例记录不一致，请核对各自来源"
+            if "managed" in plan.conflict_sources
+            else "AI .env 的 REDIS_URL 与媒体环境变量 PALLAS_REDIS_URL 不一致，请核对两处配置"
+        )
+    return {
+        "redis_external_configured": "媒体外部 Redis 连接正常",
+        "redis_connection_failed": "无法连接媒体 Redis，请核对地址、网络、认证及 TLS；不会自动切换",
+        "redis_config_invalid": "AI .env 的 REDIS_URL 或媒体环境变量 PALLAS_REDIS_URL 无效；重复键需人工整理",
+        "redis_managed_verified": "已核对专用 Redis 归属与持久化",
+        "redis_managed_create": "可在确认安装计划后创建专用 Redis",
+        "redis_managed_restart": "专用 Redis 已登记但未运行；启动时将复核",
+        "redis_not_confirmed": "专用 Redis 需要确认安装计划并启动",
+        "redis_managed_recheck": "无法确认专用 Redis 归属；不会接管或重复启动",
+        "redis_external_required": "尚未指定媒体 Redis；不会继承 Bot 通用 Redis",
+        "redis_package_unavailable": "当前平台无已验证的专用 Redis 包；请配置外部 Redis",
+        "redis_deployment_managed": "Redis 由容器、远端或独立部署端维护",
+    }.get(reason, "无法核对媒体 Redis，请复检")
 
 
 def url_digest(value: str) -> str:
@@ -114,13 +144,9 @@ def ai_dotenv_revision(root: Path | None) -> tuple[Any, ...]:
         raise MediaRedisError("redis_config_invalid") from None
 
 
-def inherited_ai_redis() -> tuple[str, str]:
-    """Generic REDIS_URL is inherited by AI, but is not AI-only authority.
-
-    The existing AI-specific PALLAS_REDIS_URL override is explicit. Even then,
-    a different actual inherited REDIS_URL must not silently win.
-    """
-    return checked_url(os.environ.get("REDIS_URL", "")), checked_url(os.environ.get("PALLAS_REDIS_URL", ""))
+def inherited_ai_redis() -> tuple[bool, str]:
+    """Return presence only for the Bot broker; only the media override is validated."""
+    return bool(os.environ.get("REDIS_URL", "").strip()), checked_url(os.environ.get("PALLAS_REDIS_URL", ""))
 
 
 def ping_external(url: str) -> bool:
@@ -134,9 +160,18 @@ def ping_external(url: str) -> bool:
 
 
 def select_media_redis(
-    root: Path | None, *, target: Path, allow_managed: bool, host: str = "127.0.0.1", docker: bool = False
+    root: Path | None,
+    *,
+    target: Path,
+    allow_managed: bool,
+    host: str = "127.0.0.1",
+    docker: bool = False,
+    probe: bool = True,
 ) -> MediaRedisDecision:
     """No writes, downloads, or new connections to an inferred default broker."""
+    from pallas.console.cli.ai_supervisor import is_loopback_host
+
+    config_source: MediaRedisConfigSource = "unconfigured"
     # Bind the reviewed target/parent identity without making the target directory.
     ancestor = target
     while not ancestor.exists() and ancestor != ancestor.parent:
@@ -152,38 +187,60 @@ def select_media_redis(
         reason: str,
         connection: MediaRedisConnection | None = None,
         package: PlatformPackage | None = None,
+        *,
+        conflicts: tuple[MediaRedisConflictSource, ...] = (),
     ) -> MediaRedisDecision:
-        public = MediaRedisPlan(source=source, reason_code=reason, package_version=package.version if package else None)
+        public = MediaRedisPlan(
+            source=source,
+            reason_code=reason,
+            package_version=package.version if package else None,
+            conflict_sources=list(conflicts),
+        )
         return MediaRedisDecision(
-            public, (*revision, source, reason, package.revision if package else ()), connection, package
+            public,
+            (*revision, source, reason, config_source, conflicts, package.revision if package else ()),
+            connection,
+            package,
+            config_source,
         )
 
+    if docker or not is_loopback_host(host):
+        config_source = "remote"
+        return decision("external_required", "redis_deployment_managed")
     try:
         env_revision = ai_dotenv_revision(root)
         configured = configured_ai_redis(root)
         inherited, ai_override = inherited_ai_redis()
         if env_revision != ai_dotenv_revision(root):
             raise MediaRedisError("redis_config_invalid")
-        revision += (env_revision, *(url_digest(value) for value in (configured, inherited, ai_override)))
+        config_source = "environment" if ai_override else "ai_file" if configured else "unconfigured"
+        revision += (
+            env_revision,
+            url_digest(configured),
+            url_digest(ai_override),
+            inherited and not (configured or ai_override),
+        )
         explicit = explicit_redis_choice(configured, ai_override)
-        if explicit is not None:
-            explicit_redis_choice(explicit.url, inherited)
     except MediaRedisError as exc:
-        return decision("needs_recheck", str(exc))
+        conflicts = ("ai_file", "environment") if str(exc) == "redis_configuration_conflict" else ()
+        return decision("needs_recheck", str(exc), conflicts=conflicts)
     if root is not None:
         state_dir = root / ".pallas-media-redis"
         if state_dir.exists() or state_dir.is_symlink():
+            explicit_source = config_source
             try:
                 if not allow_managed:
                     raise MediaRedisError("redis_managed_recheck")
                 service = MediaRedisRuntime(root, host=host, docker=docker)
                 inspection = service.inspect()
                 revision += inspection.revision
-                if inspection.connection is not None and (
-                    explicit is None or explicit.url == inspection.connection.url
-                ):
-                    if inherited and inherited != inspection.connection.url:
-                        return decision("needs_recheck", "redis_configuration_conflict")
+                if inspection.connection is not None:
+                    config_source = "managed"
+                    if explicit is not None and explicit.url != inspection.connection.url:
+                        sources = (
+                            ("managed", "environment") if explicit_source == "environment" else ("managed", "ai_file")
+                        )
+                        return decision("needs_recheck", "redis_configuration_conflict", conflicts=sources)
                     package = verified_platform_package()
                     # Existing ownership evidence does not authenticate arbitrary
                     # binary bytes. Only the pinned platform package may be started/reused.
@@ -202,11 +259,14 @@ def select_media_redis(
                         package,
                     )
             except (MediaRedisError, OSError):
+                config_source = "managed"
                 return decision("needs_recheck", "redis_managed_recheck")
+            # A validated directory with only coordination locks is not an instance.
+            # First installation creates the lock before it rechecks its plan.
     if explicit is not None:
         return decision(
             "external",
-            "redis_external_configured" if ping_external(explicit.url) else "redis_connection_failed",
+            "redis_external_configured" if not probe or ping_external(explicit.url) else "redis_connection_failed",
             explicit,
         )
     if inherited:
@@ -238,7 +298,7 @@ class PreparedMediaRedis:
     created: bool = False
 
 
-def local_media_redis(root: Path) -> MediaRedisDecision:
+def local_media_redis(root: Path, *, probe: bool = True) -> MediaRedisDecision:
     from pallas.console.cli.ai_ops import managed_ai_root
     from pallas.console.cli.ai_supervisor import resolve_configured_ai_endpoint, running_in_docker
 
@@ -249,6 +309,7 @@ def local_media_redis(root: Path) -> MediaRedisDecision:
         allow_managed=root.resolve() == managed_ai_root().resolve(),
         host=host,
         docker=running_in_docker(),
+        probe=probe,
     )
 
 
@@ -324,14 +385,41 @@ def prepare_install_redis(
         )
 
 
+_operation_state = local()
+
+
+@contextmanager
+def media_redis_operation_lock():
+    """Serialize managed Redis source operations across console and CLI processes."""
+    from pallas.core.foundation.fs_lock import try_interprocess_file_lock
+    from pallas.core.foundation.paths import plugin_data_dir
+
+    if getattr(_operation_state, "held", False):
+        yield
+        return
+    path = plugin_data_dir("pb_webui", create=False) / "media_redis_operation.lock"
+    with try_interprocess_file_lock(path) as acquired:
+        if not acquired:
+            raise MediaRedisError("redis_operation_busy")
+        _operation_state.held = True
+        try:
+            yield
+        finally:
+            _operation_state.held = False
+
+
+@contextmanager
 def media_redis_coordination(root: Path, decision: MediaRedisDecision):
-    """Keep this lock through the actual AI child mutation."""
-    if decision.public.source not in {"managed", "will_create"}:
-        return nullcontext()
+    """Keep the operation and, if applicable, native stop lock through mutation."""
     from pallas.console.cli.ai_supervisor import resolve_configured_ai_endpoint, running_in_docker
 
-    host, _ = resolve_configured_ai_endpoint(read_only=True)
-    return MediaRedisRuntime(root, host=host, docker=running_in_docker()).install_lock()
+    with media_redis_operation_lock():
+        if decision.public.source not in {"managed", "will_create"}:
+            yield
+        else:
+            host, _ = resolve_configured_ai_endpoint(read_only=True)
+            with MediaRedisRuntime(root, host=host, docker=running_in_docker()).install_lock():
+                yield
 
 
 def ai_redis_environment(env: dict[str, str], connection: MediaRedisConnection | None) -> dict[str, str]:
@@ -357,4 +445,7 @@ def redis_bootstrap_connection(root: Path) -> MediaRedisConnection:
         or (decision.public.source == "managed" and configured_ai_redis(root) != decision.connection.url)
     ):
         raise MediaRedisError("redis_not_confirmed")
-    return prepare_install_redis(root, expected=decision, confirmed_creation=False, allow_start=True).connection
+    with media_redis_coordination(root, decision):
+        return prepare_install_redis(
+            root, expected=decision, confirmed_creation=False, allow_start=True, coordinator_locked=True
+        ).connection

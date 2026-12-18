@@ -521,12 +521,15 @@ def apply_token_recovery(root: Path, port: int, data: dict[str, Any], *, rollbac
 
 
 def finish_or_restore_media_token(*, ai_root: Path | None, recovery_id: str, rollback: bool) -> bool:
+    from pallas.console.cli.media_redis_install import media_redis_operation_lock
+
     root = ai_root or resolve_ai_repo_root()
     try:
         port = validate_local_target(root, {})
         assert root is not None
         path = token_recovery_path(ai_extension_config_path())
         with (
+            media_redis_operation_lock(),
             media_token_config_lock(),
             repo_settings.repo_webui_settings_lock(repo_settings.repo_webui_settings_path()),
         ):
@@ -672,6 +675,8 @@ def align_managed_media_token(
     redis_url: str | None = None,
 ) -> MediaTokenSyncResult:
     """Explicit local operation: never rotate existing values or start/stop processes."""
+    from pallas.console.cli.media_redis_install import media_redis_operation_lock
+
     root = ai_root or resolve_ai_repo_root()
     # Validate deployment before creating files/locks, including local source vs remote settings.
     try:
@@ -681,7 +686,11 @@ def align_managed_media_token(
             raise MediaTokenSyncError("当前媒体源码不支持受控配置安装；请先更新或使用旧版手动安装")
         ext_path = ai_extension_config_path()
         webui_path = repo_settings.repo_webui_settings_path()
-        with media_token_config_lock(ext_path), repo_settings.repo_webui_settings_lock(webui_path):
+        with (
+            media_redis_operation_lock(),
+            media_token_config_lock(ext_path),
+            repo_settings.repo_webui_settings_lock(webui_path),
+        ):
             recovery_path = token_recovery_path(ext_path)
             pending = load_token_recovery(recovery_path)
             if pending is not None:
