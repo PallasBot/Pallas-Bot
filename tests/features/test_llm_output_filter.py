@@ -54,6 +54,8 @@ def test_resolve_output_filtered_reply_allows_clean_text() -> None:
     assert resolve_output_filtered_reply(task, "在的，咋了") == "在的，咋了"
     quoted = "我报名的是“边摸边装忙”组。"
     assert resolve_output_filtered_reply(task, quoted) == quoted
+    steps = "点击“视图”→“冻结窗格”→“冻结首列”。"
+    assert resolve_output_filtered_reply(task, steps) == steps
 
 
 def test_resolve_output_filtered_reply_preserves_single_character_confirmation() -> None:
