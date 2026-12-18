@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from packages.pb_webui.console_openapi_models import _ApiOkResponse
 from pallas.console.webui.media_capability_prepare import MediaCapability  # noqa: TC001 - Pydantic resolves at runtime
+from pallas.console.webui.media_install_preflight import DiskVolume  # noqa: TC001 - Pydantic resolves at runtime
 from pallas.console.webui.media_readiness import MediaReadinessCheck, MediaReadinessData
 from pallas.console.webui.media_token_sync import MediaTokenSyncResult
 
@@ -26,6 +27,8 @@ from .extended_common import (
 from .manager import pallas_bot_repo_root
 
 if TYPE_CHECKING:
+    from pallas.console.webui.media_install_preflight import InstallPreflight
+
     from .config import Config
 
 
@@ -233,6 +236,14 @@ class _AiInstallPlanData(BaseModel):
     disk_bytes: int | None = None
     download_bytes: int | None = None
     starts_runtime: bool
+    warnings: list[str] = Field(default_factory=list)
+    disk_volumes: list[DiskVolume] = Field(default_factory=list)
+    manifest_version: str | None = None
+    target_version: str | None = None
+    selected_capabilities: list[MediaCapability] = Field(default_factory=list)
+    device: Literal["cpu", "gpu"] = "cpu"
+    extension_action: Literal["none", "prepare"] = "none"
+    restart_scope: Literal["none", "runtime"] = "none"
 
 
 def _install_signature(body: _AiInstallBody) -> str:
@@ -242,6 +253,9 @@ def _install_signature(body: _AiInstallBody) -> str:
 
 
 def _install_config_revision() -> tuple[Any, ...]:
+    import hashlib
+    import os
+
     from pallas.console.cli.ai_ops import resolve_ai_repo_root
     from pallas.console.cli.ai_supervisor import resolve_configured_ai_endpoint
     from pallas.console.webui.ai_install_writeback import ai_extension_config_path
@@ -253,10 +267,30 @@ def _install_config_revision() -> tuple[Any, ...]:
     for path in paths:
         try:
             st = path.stat()
-            stamps.append((st.st_ino, st.st_mtime_ns, st.st_size))
+            stamps.append((st.st_ino, st.st_mtime_ns, st.st_size, hashlib.sha256(path.read_bytes()).digest()))
         except FileNotFoundError:
             stamps.append(None)
-    return (str(root), resolve_configured_ai_endpoint(read_only=True), repo_settings_disk_revision(), tuple(stamps))
+    return (
+        str(root),
+        resolve_configured_ai_endpoint(read_only=True),
+        repo_settings_disk_revision(),
+        tuple(stamps),
+        hashlib.sha256(json.dumps(dict(os.environ), sort_keys=True).encode()).digest(),
+    )
+
+
+def _install_preflight(body: _AiInstallBody) -> tuple[InstallPreflight, tuple[Any, ...]]:
+    from pallas.console.webui.media_install_preflight import install_preflight
+
+    before = _install_config_revision()
+    result = install_preflight(
+        action=body.action, use_gpu=body.use_gpu, no_start=body.no_start, prepare_capabilities=body.prepare_capabilities
+    )
+    if before != _install_config_revision():
+        raise HTTPException(
+            status_code=409, detail={"code": "plan_stale", "message": "配置正在变化，请重新预览安装计划"}
+        )
+    return result, (before, result.revision)
 
 
 def _validate_install_options(body: _AiInstallBody) -> None:
@@ -309,6 +343,7 @@ def register_ai_extension_router(
     # Previews are not jobs or durable approval. A restart invalidates them.
     install_plans: dict[str, tuple[float, str, tuple[Any, ...], bool]] = {}
     active_install_request: tuple[str, str] | None = None
+    executed_plans: dict[str, tuple[str, str, str]] = {}
 
     @router.get(f"{x}/ai-extension/config", include_in_schema=True)
     async def _ai_extension_get() -> JSONResponse:
@@ -669,20 +704,8 @@ def register_ai_extension_router(
     ) -> dict[str, Any]:
         check_pallas_write_token(plugin_config, x_pallas_token=x_pallas_token, token=token)
         _validate_install_options(body)
-        from pallas.console.cli.ai_install import forbid_ai_clone
-        from pallas.console.webui.media_readiness import installation_prerequisites
-
-        def preview() -> tuple[list[MediaReadinessCheck], list[str], tuple[Any, ...]]:
-            before = _install_config_revision()
-            checks = installation_prerequisites(body.action)
-            reasons = [f"缺少安装工具：{item.label}" for item in checks if item.status == "missing"]
-            if forbid_ai_clone(read_only=True):
-                reasons.append("当前部署应连接已有媒体服务")
-            if before != _install_config_revision():
-                raise HTTPException(status_code=409, detail="配置正在变化，请重新预览安装计划")
-            return checks, reasons, before
-
-        checks, reasons, revision = await asyncio.to_thread(preview)
+        result, revision = await asyncio.to_thread(_install_preflight, body)
+        checks, reasons = result.checks, result.blockers
         steps = ["preflight"]
         if body.action in ("clone", "clone_and_bootstrap", "update"):
             steps.append("update" if body.action == "update" else "clone")
@@ -713,6 +736,16 @@ def register_ai_extension_router(
                 preflight=checks,
                 blocked_reasons=reasons,
                 starts_runtime=starts_runtime,
+                warnings=result.warnings,
+                disk_bytes=result.disk_bytes,
+                download_bytes=result.download_bytes,
+                disk_volumes=result.disk_volumes,
+                manifest_version=result.manifest_version,
+                target_version=result.target_version,
+                selected_capabilities=sorted(set(body.prepare_capabilities)),
+                device="gpu" if body.use_gpu else "cpu",
+                extension_action="prepare" if body.prepare_capabilities else "none",
+                restart_scope="runtime" if starts_runtime else "none",
             ),
         }
 
@@ -725,7 +758,6 @@ def register_ai_extension_router(
         check_pallas_write_token(plugin_config, x_pallas_token=x_pallas_token, token=token)
         from pallas.console.cli.ai_install import (
             clone_ai_repo,
-            forbid_ai_clone,
             run_ai_bootstrap_captured,
             update_ai_repo,
         )
@@ -747,8 +779,12 @@ def register_ai_extension_router(
         _validate_install_options(body)
         signature = _install_signature(body)
         async with install_mutation_lock:
-            if await asyncio.to_thread(forbid_ai_clone):
-                raise HTTPException(status_code=409, detail="当前部署应连接已有媒体服务")
+            if body.plan_id and (previous := executed_plans.get(body.plan_id)):
+                if previous[1] == signature:
+                    return JSONResponse({"ok": True, "data": {"job_id": previous[0], "action": previous[2]}})
+                raise HTTPException(
+                    status_code=409, detail={"code": "plan_stale", "message": "安装选项已改变，请重新预览"}
+                )
             active_job = get_active_ai_install_job()
             if active_job is not None:
                 if active_install_request == (active_job.job_id, signature):
@@ -756,18 +792,43 @@ def register_ai_extension_router(
                         "ok": True,
                         "data": {"job_id": active_job.job_id, "action": active_job.action},
                     })
-                raise HTTPException(status_code=409, detail="已有不同的媒体服务安装任务正在执行")
+                raise HTTPException(
+                    status_code=409,
+                    detail={
+                        "code": "install_conflict",
+                        "message": "已有不同的媒体服务安装任务正在执行",
+                        "job_id": active_job.job_id,
+                    },
+                )
             if body.plan_id is not None:
                 plan = install_plans.get(body.plan_id)
                 if plan is None or plan[0] <= time.monotonic() or plan[1] != signature:
-                    raise HTTPException(status_code=409, detail="安装计划已过期或选项已改变，请重新预览")
-                if plan[2] != await asyncio.to_thread(_install_config_revision):
-                    raise HTTPException(status_code=409, detail="安装配置已改变，请重新预览")
-                if plan[3]:
-                    raise HTTPException(status_code=409, detail="安装计划未通过预检，请补齐前置条件后重新预览")
+                    raise HTTPException(
+                        status_code=409,
+                        detail={"code": "plan_stale", "message": "安装计划已过期或选项已改变，请重新预览"},
+                    )
+            result, current_revision = await asyncio.to_thread(_install_preflight, body)
+            if result.blockers:
+                raise HTTPException(
+                    status_code=409,
+                    detail={
+                        "code": "preflight_blocked",
+                        "message": "安装预检未通过，请检查前置条件",
+                        "blocked_reasons": result.blockers,
+                    },
+                )
+            if body.plan_id is not None:
+                if plan[2] != current_revision or plan[3]:
+                    raise HTTPException(
+                        status_code=409, detail={"code": "plan_stale", "message": "安装环境或配置已改变，请重新预览"}
+                    )
                 del install_plans[body.plan_id]
             job = create_ai_install_job(body.action)
             active_install_request = (job.job_id, signature)
+            if body.plan_id:
+                if len(executed_plans) >= 64:
+                    del executed_plans[next(iter(executed_plans))]
+                executed_plans[body.plan_id] = (job.job_id, signature, body.action)
 
         def _runner(j: Any) -> None:
             sensitive_token = ""
@@ -785,20 +846,17 @@ def register_ai_extension_router(
                 return value
 
             try:
-                from pallas.console.webui.media_readiness import installation_prerequisites
-
-                j.push("running", "核对安装前置工具…", progress_percent=5, step="preflight")
-                checks = installation_prerequisites(body.action)
-                j.result = {"preflight": [item.model_dump() for item in checks]}
-                if any(item.status == "missing" for item in checks):
-                    j.push("failed", error="缺少安装工具；请根据预检清单补齐", result=j.result)
-                    return
+                j.push("running", "已核对安装前置条件", progress_percent=5, step="preflight")
+                j.result = {"preflight": [item.model_dump() for item in result.checks]}
                 ai_root = None
                 update_meta: dict[str, Any] = {}
                 if body.action == "update":
                     j.push("running", "正在更新 AI Runtime（git pull）…", progress_percent=PCT_UPDATE, step="update")
-                    update_meta = update_ai_repo()
+                    update_meta = update_ai_repo(expected_ref=result.target_version)
                     ai_root = Path(str(update_meta["ai_root"]))
+                    if result.target_version and update_meta.get("after") != result.target_version:
+                        j.push("failed", error="目标版本在确认后发生变化；请重新预览", result=j.result)
+                        return
                     changed = bool(update_meta.get("changed"))
                     msg = f"已更新至 {update_meta.get('after', '')[:12]}" if changed else "已是最新（快进无变更）"
                     j.push("running", msg, progress_percent=PCT_UPDATE_DONE, line=msg)
@@ -826,6 +884,12 @@ def register_ai_extension_router(
                         ai_root = existing
                     else:
                         ai_root = clone_ai_repo()
+                        if result.target_version:
+                            from pallas.console.webui.media_install_preflight import git_read
+
+                            if git_read(ai_root, "rev-parse", "HEAD") != result.target_version:
+                                j.push("failed", error="目标版本在确认后发生变化；请重新预览", result=j.result)
+                                return
                         j.push(
                             "running",
                             f"克隆完成: {ai_root}",

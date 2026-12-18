@@ -10,11 +10,10 @@ import asyncio
 import hmac
 import platform
 import shutil
-import socket
 import sys
 from typing import TYPE_CHECKING, Any, Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from pallas.console.cli.ai_callback_settings import read_ai_env_key
 from pallas.console.cli.ai_ops import managed_ai_root, resolve_ai_repo_root
@@ -44,6 +43,8 @@ class MediaReadinessCheck(BaseModel):
     reason: str
     required: bool = True
     action: str | None = None
+    reason_code: str | None = None
+    capabilities: list[str] = Field(default_factory=list)
 
 
 class MediaCapabilityReadiness(BaseModel):
@@ -68,15 +69,28 @@ def check(
     action: str | None = None,
     *,
     required: bool = True,
+    reason_code: str | None = None,
+    capabilities: list[str] | None = None,
 ) -> MediaReadinessCheck:
     return MediaReadinessCheck(
-        id=key, label=label, status=status, reason=reason, required=required, action=action if status != "ok" else None
+        id=key,
+        label=label,
+        status=status,
+        reason=reason,
+        required=required,
+        action=action if status != "ok" else None,
+        reason_code=reason_code or f"{key}_{status}",
+        capabilities=capabilities or [],
     )
 
 
 def local_preflight(root: Path | None, connect: bool, health_ok: bool) -> list[MediaReadinessCheck]:
+    from pallas.console.webui.media_install_preflight import platform_check
+
     rows = [
-        check("platform", "系统架构", "ok", f"{platform.system()} / {platform.machine()}", required=False),
+        check("platform", "系统架构", "ok", f"{platform.system()} / {platform.machine()}", required=False)
+        if connect
+        else platform_check(required=False)
     ]
     if connect:
         rows.append(check("deployment", "部署方式", "ok", "连接已有服务；运行时由宿主机或远端维护", required=False))
@@ -134,19 +148,11 @@ def local_preflight(root: Path | None, connect: bool, health_ok: bool) -> list[M
 
 
 def local_port_check(root: Path | None, health_ok: bool) -> MediaReadinessCheck:
-    if health_ok:
-        return check("port", "服务端口", "ok", "现有服务可达", required=False)
-    port = resolve_ai_listen_port(root)
-    if not 1 <= port <= 65535:
-        return check("port", "服务端口", "failed", "媒体服务端口无效", "configure_runtime")
-    try:
-        # TCP connect only: no binding/reservation, no arbitrary host scanning.
-        with socket.create_connection(("127.0.0.1", port), timeout=0.4):
-            return check("port", "服务端口", "failed", "端口已有监听，但媒体健康检查未通过", "configure_runtime")
-    except ConnectionRefusedError:
-        return check("port", "服务端口", "ok", "未检测到本地回环监听；未预留端口")
-    except OSError:
-        return check("port", "服务端口", "unknown", "未能确认监听状态", "configure_runtime", required=False)
+    from pallas.console.webui.media_install_preflight import listener_check
+
+    del health_ok
+    row, _revision = listener_check(root, resolve_ai_listen_port(root), required=False)
+    return row
 
 
 def installation_prerequisites(action: str) -> list[MediaReadinessCheck]:

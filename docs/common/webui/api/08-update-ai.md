@@ -68,6 +68,28 @@ AI 仓库：[Pallas-Bot-AI](https://github.com/PallasBot/Pallas-Bot-AI)。
 
 本机源码安装任务先核对所需工具；同一进程拒绝并发安装，远端和 Docker 返回 409。现有 job、SSE 新增 `step`（`preflight/clone/update/token/bootstrap/writeback/verify`），使失败可定位到阶段；启动型安装脚本返回零但运行状态未通过检查时仍报告失败。脚本完成仅代表相应阶段完成，不代表能力全部可用；安装、素材和扩展仍分别走已有接口。媒体素材与模型代理的所有请求复用 Bot/AI 回调 Bearer，不跟随重定向，不自动重试写请求。
 
+### 安装计划与执行前复检
+
+`POST /ai-extension/install/plan` 沿用 install 请求选项。计划有效期五分钟，
+只查询本机状态、官方 Git 版本及小型版本资源清单；不克隆、下载权重、
+生成凭据、修改配置、启动服务或提交业务任务。检查返回 `id`、`required`、
+`status`、稳定 `reason_code`、修复 `action`、受影响的 `capabilities`，
+并分别提供 `blocked_reasons` 与 `warnings`。计划包含
+`selected_capabilities`、`device`、`target_version`、`manifest_version`、
+`extension_action`、`restart_scope`、`download_bytes`、`disk_bytes` 和
+`disk_volumes`（各卷可用/预算字节及状态）。未知值为 null，不能视为 0。
+下载量只计经版本清单确认缺失的去重资源压缩包；容量预算按分卷累计候选、
+临时包和回滚保留，加 256 MiB 或预算 10% 中较大的安全余量。
+缺失解压/运行时体积时总峰值未知，但已知容量下界仍可阻断。
+旧安装回执不代表当前版本完整性，GPU 探测不等于实际推理验证。
+
+确认时传 `plan_id`；即使旧端未传，服务端仍在安装互斥范围内复检。
+改变选项、版本、清单或配置、环境、端口归属和其他必要检查时不得执行旧计划。
+409 的 detail 可为 `{code,message,job_id?}`：`plan_stale` 需重新预览，
+`preflight_blocked` 需按清单修复，`install_conflict` 指向当前任务。
+同一计划再次确认返回原 job，不重复启动安装。非本机/Docker 不允许安装。
+预检不预留系统端口与空间，安装期间仍有外部资源变化的风险。
+
 ### 显式本机媒体鉴权对齐
 
 仅 Bot 托管的本机默认运行时支持对齐；自管源码、远端和 Docker 应手动配置。首次安装请求需明确设置 `prepare_media_token: true`（仅 `bootstrap` / `clone_and_bootstrap` 接受），在启动 bootstrap 前执行；没有设置此选项时不自动生成凭据。已有运行时可使用 `POST /ai-extension/runtime/token/align`（沿用控制台写鉴权，无 body），返回 `changed`、`generated`、`restart_required` 三个布尔值，不返回密钥。安装 job 的 `result.token_alignment` 与此结构一致。
