@@ -12,7 +12,7 @@ from pallas.core.platform.ai_callback import media_task_ledger as ledger
 # Allow time for the configured draw deadline and for cleanup/send bookkeeping.
 _MAX_LOCAL_TIMEOUT_SEC = 86_400.0
 _FINISH_GRACE_SEC = 120.0
-_SAFE_FAILURES = frozenset({"task_failed", "delivery_failed", "timeout"})
+_SAFE_FAILURES = frozenset({"task_failed", "delivery_failed", "timeout", "cancelled"})
 
 
 def _identity(raw: str | int, minimum: int) -> int | None:

@@ -701,6 +701,8 @@ def _record_outcome(
             _append_stage(record, "succeeded", current, detail)
             return
         record["state"] = "interrupted" if failure_class == "delivery_unknown" else "failed"
+        if local_draw_deadline is not None and failure_class == "cancelled":
+            record["state"] = "cancelled"
         record["failure_class"] = failure_class or "task_failed"
         # Never store a raw exception string.
         record["error"] = record["failure_class"]

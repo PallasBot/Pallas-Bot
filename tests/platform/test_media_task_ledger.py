@@ -1041,6 +1041,9 @@ async def test_local_draw_backfill_and_work_boundary(monkeypatch, isolate_media_
     row = ledger.get_media_task("local-draw-2")
     assert row["state"] == "failed" and row["failure_class"] == "task_failed"
     assert "SECRET" not in isolate_media_task_ledger.read_text()
+    await begin_local_draw_observation("draw-cancel", **ident)
+    await finish_local_draw_observation("draw-cancel", **ident, succeeded=False, failure_class="cancelled")
+    assert ledger.get_media_task("draw-cancel")["state"] == "cancelled"
     monkeypatch.setenv("PALLAS_BOT_ROLE", "work")
     await begin_local_draw_observation("local-draw-work", **ident)
     await finish_local_draw_observation("local-draw-work", **ident, succeeded=True)
