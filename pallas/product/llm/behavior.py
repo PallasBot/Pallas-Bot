@@ -110,8 +110,9 @@ _DIRECT_ATTACK_TOKENS = (
     "废物点心",
 )
 _VENTING_TOKENS = ("烦死", "气死", "无语", "沃日", "绷不住", "受不了")
-_BANTER_TOKENS = ("哈哈", "乐", "蚌", "绷", "典", "梗")
-_HELP_TOKENS = ("怎么", "为啥", "为什么", "咋", "能不能", "可以吗")
+_BANTER_TOKENS = ("哈哈", "笑死", "乐死", "蚌埠住", "玩梗", "接梗", "开玩笑")
+_REQUEST_TOKENS = ("帮我", "帮忙", "怎么", "咋办", "如何", "排查")
+_HELP_TOKENS = ("为啥", "为什么", "咋", "能不能", "可以吗", "报错")
 _NEGATIVE_OUTCOME_TOKENS = ("答非所问", "没懂", "没看懂", "什么玩意", "你在说啥", "不是这个", "尬", "怪")
 _DERAILED_TOKENS = ("跑题", "别转", "扯远", "别岔开", "别拐", "不是在说这个")
 _ENGAGED_TOKENS = ("?", "？", "然后", "所以", "笑死", "哈哈", "确实", "行", "草")
@@ -209,14 +210,18 @@ def classify_behavior_scene(*, user_text: str, recent_texts: list[str], has_mult
         return BehaviorScene.SMALLTALK
     if any(token in text for token in _PROVOCATION_TOKENS):
         return BehaviorScene.PROVOCATION
+    if any(token in text for token in _REQUEST_TOKENS):
+        return BehaviorScene.LIGHT_HELP
     if has_multi_party_overlap:
         return BehaviorScene.GROUP_THREADING
     if any(token in text for token in _VENTING_TOKENS):
         return BehaviorScene.VENTING
-    if any(token in text for token in _HELP_TOKENS) or "?" in text or "？" in text:
+    if any(token in text for token in _HELP_TOKENS):
         return BehaviorScene.LIGHT_HELP
     if any(token in text for token in _BANTER_TOKENS):
         return BehaviorScene.BANTER
+    if "?" in text or "？" in text:
+        return BehaviorScene.LIGHT_HELP
     if (
         recent_texts
         and any("@" in item or "：" in item for item in recent_texts[-3:])

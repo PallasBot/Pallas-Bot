@@ -57,6 +57,13 @@ def resolve_turn_policy(
         reply_target = explicit_target
     elif scene_label == "venting" or social_action is CurrentTurnSocialAction.AFFECTION:
         reply_target = "emotion"
+    elif (
+        scene_label == "banter"
+        and action is CurrentTurnAction.REPLY
+        and social_action is CurrentTurnSocialAction.ANSWER
+        and current_turn_field(current_turn_field(decision, "trace"), "source") == "rule"
+    ):
+        reply_target = "short_tease"
     else:
         reply_target = resolve_reply_target("", action=action, social_action=social_action)
     if not decision_known or (scene_label == "unknown" and reply_target == "short_tease"):

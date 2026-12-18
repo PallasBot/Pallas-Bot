@@ -160,6 +160,7 @@ class CurrentTurnDecision(BaseModel):
 
 
 _SHORT_SOCIAL_MEMORY_TURN_RE = re.compile(r"(?:烦|唉|累|难受|没绷住|服了|崩溃)[，,。.!！?？~～\s]*$")
+_VAGUE_ERROR_REQUEST = re.compile(r"报错了?[，,。！!\s]*(?:怎么办|咋办|怎么弄|怎么解决|怎么处理)[？?。！!\s]*$")
 
 
 def should_pass_low_value_social_turn(text: str) -> bool:
@@ -256,10 +257,10 @@ def build_current_turn_decision_prompt(turn: CurrentTurnDecisionInput) -> str:
         "social_action is the visible conversational move, not a writing style. "
         "ACK is for a short vent, acknowledgement, or low-stakes reaction. "
         "If the message replies to one of the reply candidates, "
-        "the social_action must not be ACK; classify it as REPLY with ANSWER or QUOTE. "
+        "the social_action must not be ACK; choose it from the meaning. QUOTE is only a delivery style. "
         "AFFECTION is for warmly receiving praise or responding to affectionate, clingy, or cute behavior. "
         "JOKE is for banter or a playful reaction. "
-        "For a short ACK or JOKE without a question or request, use PASS. "
+        "For unaddressed chatter between others, use PASS. A playful question can be JOKE. "
         "STANCE is only for an explicit request for an opinion or choice. "
         "ANSWER is for a direct question, and ASK_ONE is only for a necessary clarification. "
         "Use PLAIN by default. QUOTE only when directly answering the current message or an offered reply target. "
@@ -316,6 +317,17 @@ def decide_current_turn_by_rule(turn: CurrentTurnDecisionInput) -> CurrentTurnDe
             social_action=CurrentTurnSocialAction.ACK,
             source="rule",
             reason="rule_low_value_social_pass",
+        )
+    if _VAGUE_ERROR_REQUEST.search(text):
+        return _decision(CurrentTurnAction.FOLLOW_UP, source="rule", reason="rule_missing_error_detail")
+    if text.startswith(("你怎么看", "你选哪个", "你更喜欢", "换你选")) or (
+        text.startswith("你觉得") and any(word in text for word in ("还是", "哪个", "应该", "好不好", "怎么样"))
+    ):
+        return _decision(
+            CurrentTurnAction.REPLY,
+            social_action=CurrentTurnSocialAction.STANCE,
+            source="rule",
+            reason="rule_opinion",
         )
     if has_reply_obligation(text):
         return _decision(

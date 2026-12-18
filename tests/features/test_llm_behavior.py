@@ -108,6 +108,25 @@ def test_classify_behavior_scene_prefers_provocation() -> None:
     assert scene == BehaviorScene.PROVOCATION
 
 
+def test_rule_chat_keeps_playful_questions_separate_from_help():
+    from pallas.product.llm.current_turn_decision import CurrentTurnDecisionInput, decide_current_turn
+    from pallas.product.llm.turn_policy import resolve_turn_policy
+
+    def policy(text):
+        scene = classify_behavior_scene(user_text=text, recent_texts=[], has_multi_party_overlap=False)
+        decision = decide_current_turn(CurrentTurnDecisionInput(text=text, is_to_me=True), model_enabled=False)
+        return resolve_turn_policy(decision, scene, tools_enabled=False)
+
+    joke = policy("哈哈哈，你也偷偷加入早八受害者联盟了？")
+    assert joke.reply_target == "short_tease" and not joke.needs_grounding
+    assert policy("哈哈，电脑蓝屏怎么排查？").needs_grounding
+    assert policy("音乐软件报错怎么办？").needs_grounding
+    assert policy("你觉得海边和山里哪个更适合度假？").social_action == "STANCE"
+    assert policy("烦死了，这个表格怎么导出？").needs_grounding
+    assert policy("我的电脑一直报错，怎么办？").social_action == "ASK_ONE"
+    assert policy("我的电脑报错 0x80070005，怎么办？").social_action == "ANSWER"
+
+
 def test_classify_behavior_scene_detects_group_threading() -> None:
     scene = classify_behavior_scene(
         user_text="你先回我这个",

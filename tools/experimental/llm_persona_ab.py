@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""离线 persona prompt AB 对比：直接调用配置的 LLM provider（如 aliyun qwen/deepseek）。
+"""persona prompt AB 对比：直接调用配置的 LLM provider（如 aliyun qwen/deepseek）。
+
+event 模式拦截群消息投递，但会读取运行配置并写入会话和关系记录，请使用隔离的测试环境。
 
 用法示例：
-    uv run python tools/llm_persona_ab.py --provider aliyun --model qwen3.7-max
-    uv run python tools/llm_persona_ab.py --provider aliyun --model deepseek-v4-flash \\
+    uv run python tools/experimental/llm_persona_ab.py --provider aliyun --model qwen3.7-max
+    uv run python tools/experimental/llm_persona_ab.py --provider aliyun --model deepseek-v4-flash \\
         --base-b packages/llm_chat/system_prompt.txt
 """
 
@@ -19,7 +21,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 

@@ -143,7 +143,7 @@ class ChatPromptAssembler:
             return "【本轮策略】\n这轮不接话，只输出 PASS。"
         if policy.needs_tool:
             return "【本轮策略】\n先处理对方委托的事，缺少必要信息就先问清楚。"
-        intent = "接着对方刚说的内容聊。"
+        intent = "接住对方刚说的一个细节。分享趣事时可以顺着聊，真好奇就问一件事，留给对方接话。"
         if policy.seriousness == "conflict":
             intent = "平静说清自己的立场，别升级争执。"
         elif policy.reply_target == "fact":
@@ -151,13 +151,15 @@ class ChatPromptAssembler:
         elif policy.reply_target == "emotion":
             intent = "回应对方此刻的感受，没被问到时不急着出主意。"
         elif policy.social_action == "STANCE":
-            intent = "说说你自己的看法，和对方意见不同也没关系。"
+            intent = "对方想听你的看法。说自己怎么选，顺口讲个理由就够了。"
         elif policy.allow_teasing and (policy.reply_target == "short_tease" or policy.social_action == "JOKE"):
-            intent = "顺着眼前这个梗接一句，见好就收。"
-        elif policy.social_action == "ANSWER" or policy.needs_grounding:
-            intent = "直接回答对方的问题，给出能用的帮助。"
-        if policy.social_action == "ASK_ONE":
-            intent += "只追问最关键的一点。"
+            intent = "顺着对方玩笑里的具体细节接一句，笑点到了就停，不用自报家门或转成建议。"
+        elif policy.social_action == "ASK_ONE":
+            intent = "只问现在最缺的那一条信息。只说报错时先问报错原文，等对方回答再排查。"
+        elif policy.needs_grounding:
+            intent = "直接回答当前问题。排障时先给最有用的一步就停；缺信息时只问最关键的一项，等答复再展开。"
+        elif policy.social_action == "ANSWER":
+            intent += "有明确问题就先回答；玩笑顺着接，不用讲道理。"
         if policy.needs_grounding:
             intent += "缺少依据的地方直说不确定。"
         return f"【本轮策略】\n{intent}"

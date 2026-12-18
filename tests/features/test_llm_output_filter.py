@@ -52,6 +52,8 @@ def test_resolve_output_filtered_reply_allows_doctor_term() -> None:
 def test_resolve_output_filtered_reply_allows_clean_text() -> None:
     task = {"task_type": LLM_CHAT_TASK_TYPE}
     assert resolve_output_filtered_reply(task, "在的，咋了") == "在的，咋了"
+    quoted = "我报名的是“边摸边装忙”组。"
+    assert resolve_output_filtered_reply(task, quoted) == quoted
 
 
 def test_resolve_output_filtered_reply_preserves_single_character_confirmation() -> None:

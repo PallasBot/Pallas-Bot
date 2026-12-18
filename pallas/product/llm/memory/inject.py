@@ -271,7 +271,7 @@ def format_memory_blocks(
         elif group_scoped_experience and section == "【已确认群事件】":
             qualifier = (
                 "仅表示此内容来自当前群或其互通组范围，不证明当前说话人参与或认同；"
-                "只在明确相关时参考，不得覆盖当前表达。"
+                "只在眼前的话题确实接得上时，顺口提一个相关细节；不复述档案，不得覆盖当前表达。"
             )
         elif other_scope_experience and section == "【其他范围旧事】":
             qualifier = "来自 Bot 全局范围，不证明与当前群或当前说话人有关；仅在用户明确回忆时参考。"

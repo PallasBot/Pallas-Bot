@@ -257,6 +257,7 @@ def build_group_message_payload(
         "sub_type": "normal",
         "user_id": int(user_id),
         "message_type": "group",
+        "to_me": to_me,
         "message_id": int(message_id),
         "message": segments,
         "original_message": raw_message,
@@ -344,7 +345,7 @@ class FakeBot(Bot):
         return self._last_message
 
     def reply_text(self) -> str:
-        return _message_to_text(self._last_message)
+        return "\n".join(_message_to_text(call["params"].get("message")) for call in self.calls)
 
     async def call_api(self, api: str, **data: Any) -> Any:
         if api != "send_group_msg":
@@ -513,9 +514,14 @@ async def run_event_case(
             exc = dispatch_task.exception()
             if exc is not None:
                 raise exc
-            remaining = max(0.0, deadline - (time.monotonic() - started))
-            if tracked_llm_tasks:
-                await _wait_for_owned_tasks(set(tracked_llm_tasks), timeout=remaining)
+            # The preparation task schedules the kernel after dispatch has returned.
+            cursor = 0
+            while cursor < len(tracked_llm_tasks):
+                batch = set(tracked_llm_tasks[cursor:])
+                cursor = len(tracked_llm_tasks)
+                remaining = deadline - (time.monotonic() - started)
+                if remaining <= 0 or not await _wait_for_owned_tasks(batch, timeout=remaining):
+                    break
         finally:
             asyncio.create_task = original_create_task  # type: ignore[assignment]
 
@@ -537,7 +543,7 @@ async def run_event_case(
         if any(not task.done() for task in tracked_llm_tasks):
             raise TimeoutError(f"event case timed out after {timeout:.2f}s")
         observation.stages.append({"stage": "llm_chat", "status": "no_reply", "reason": "no_bot_send"})
-        return _result_from_observation(observation, bot, status="timeout")
+        return _result_from_observation(observation, bot, status="no_reply")
     except TimeoutError as exc:
         observation.stages.append({"stage": "wait", "status": "timeout"})
         return _result_from_observation(

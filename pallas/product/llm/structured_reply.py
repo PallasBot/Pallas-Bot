@@ -202,7 +202,7 @@ def validate_reply_chars(text: str) -> tuple[bool, str]:
         if 0xFF00 <= code <= 0xFFEF:
             index += 1
             continue
-        if code == 0x2026:  # 中文省略号 …
+        if ch in "…“”‘’—":
             index += 1
             continue
         if ch in _ALLOWED_ASCII_PUNCT:
