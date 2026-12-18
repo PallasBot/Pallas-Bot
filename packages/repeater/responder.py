@@ -21,7 +21,7 @@ from pallas.product.persona.scorer import freshness_multiplier, message_weight_m
 
 from .ban_manager import BanManager
 from .config import get_repeater_config
-from .message_payload import parse_replayable_message
+from .message_payload import parse_replayable_message, replay_blocked
 from .opportunity_trace import append_repeater_opportunity_trace
 from .topic_utils import filtered_recent_topics
 
@@ -396,7 +396,7 @@ class Responder:
         replayable_answers = []
         for item in answer_list:
             message = parse_replayable_message(item)
-            if message is not None:
+            if message is not None and not replay_blocked(message, chat_data.bot_id, chat_data.group_id):
                 replayable_answers.append((item, message))
         if not replayable_answers:
             return None
@@ -686,8 +686,10 @@ class Responder:
             if answer_key in ban_keywords or answer_key in recent_replies or answer_key == keywords:
                 continue
 
-            if not answer.messages:
+            allowed = [text for text in answer.messages if not replay_blocked(text, bot_id, group_id)]
+            if not allowed:
                 continue
+            answer = answer.model_copy(update={"messages": allowed})
 
             sample_msg = answer.messages[0]
             if chat_data.is_image and "[CQ:" not in sample_msg:

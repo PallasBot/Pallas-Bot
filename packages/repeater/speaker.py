@@ -15,7 +15,7 @@ from pallas.product.persona.scorer import scaled_speak_threshold, speak_keyword_
 
 from .activity_gate import blocks_proactive_speak
 from .ban_manager import BanManager
-from .message_payload import parse_replayable_message
+from .message_payload import parse_replayable_message, replay_blocked
 from .message_store import MessageStore
 from .model import Chat, ChatData
 from .responder import Responder
@@ -172,6 +172,7 @@ class Speaker:
                     and not cur_raw_message.startswith("牛牛")
                     and not cur_raw_message.startswith("[CQ:xml")
                     and "\n" not in cur_raw_message
+                    and not replay_blocked(cur_raw_message, bot_id, group_id)  # noqa: B023
                     and parse_replayable_message(cur_raw_message) is not None
                 )
 

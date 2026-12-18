@@ -14,6 +14,7 @@ from pallas.core.foundation.db.lifecycle_service import run_lifecycle_dataset_ma
 from pallas.core.foundation.logging.bridge import format_business_event
 from pallas.core.platform.ingress.message_load import should_pause_tasks
 
+from ..message_payload import replay_blocked
 from ..message_store import MessageStore
 from ..model import Chat
 from ..runtime_stats import prune_repeater_runtime_caches
@@ -68,6 +69,8 @@ async def speak_up():
         return
 
     for msg in messages:
+        if replay_blocked(msg, bot_id, group_id):
+            continue
         logger.debug(
             "[Repeater] Bot [{}] prepared proactive speech in group [{}] with content length [{}]",
             bot_id,

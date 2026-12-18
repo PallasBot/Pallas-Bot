@@ -163,6 +163,11 @@ async def test_send_repeater_answers_skips_empty_post_processed_message(monkeypa
 
 @pytest.mark.asyncio
 async def test_send_repeater_answers_records_corpus_route_once(monkeypatch):
+    from pallas.product import message_scrub
+    from pallas.product.message_scrub import group_extra
+
+    monkeypatch.setattr(message_scrub, "is_message_scrub_enabled", lambda: True)
+    monkeypatch.setattr(group_extra, "_bot_snapshot", {111: ("blocked",), 333: ("first",)})
     import packages.repeater as repeater
     from packages.repeater import sticker_followup
     from pallas.product.llm.task_metrics import clear_llm_task_metrics_for_tests, llm_task_metrics_snapshot
@@ -179,10 +184,13 @@ async def test_send_repeater_answers_records_corpus_route_once(monkeypatch):
 
     async def answers():
         yield "first"
+        yield "old-blocked-text"
+        group_extra.apply_bot_scrub_extra_local(111, [])
+        yield "old-blocked-text"
         yield "second"
 
     async def pass_proc(item, *_args):
-        return item
+        return Message(item)
 
     async def no_sleep(_delay):
         return None
@@ -200,7 +208,7 @@ async def test_send_repeater_answers_records_corpus_route_once(monkeypatch):
     clear_llm_task_metrics_for_tests()
     try:
         await fanout_reply.send_repeater_answers(111, 222, answers())
-        assert bot.calls == 2
+        assert bot.calls == 3
         snap = llm_task_metrics_snapshot()
         assert snap["by_task"]["other"]["route_counts"] == {"corpus_select": 1}
     finally:

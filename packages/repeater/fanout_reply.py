@@ -219,6 +219,7 @@ async def send_repeater_answers(bot_id: int, group_id: int, answers, *, fanout: 
 
     from packages.repeater import post_proc
 
+    from .message_payload import replay_blocked
     from .model import Chat
 
     log_tag = "fanout" if fanout else "reply"
@@ -265,6 +266,8 @@ async def send_repeater_answers(bot_id: int, group_id: int, answers, *, fanout: 
 
         from pallas.product.llm.secret_guard import check_outbound_leak, log_secret_leak
 
+        if replay_blocked(msg, bot_id, group_id):
+            continue
         leaked, leak_reason = check_outbound_leak(str(msg or ""))
         if leaked:
             log_secret_leak("group", leak_reason, str(msg or ""))

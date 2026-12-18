@@ -173,6 +173,8 @@ async def test_speak_recent_dedup_avoids_same_message_twice(beanie_fixture):
 
 @pytest.mark.asyncio
 async def test_speak_excludes_invalid_payload_before_selection_and_dedup(monkeypatch) -> None:
+    from pallas.product import message_scrub
+    from pallas.product.message_scrub import group_extra
     from packages.repeater.message_store import MessageStore
     from packages.repeater.speaker import Speaker
     from pallas.core.foundation.db import Message as MessageModel
@@ -195,7 +197,9 @@ async def test_speak_excludes_invalid_payload_before_selection_and_dedup(monkeyp
     invalid = build_message(20021, "[CQ:markdown]", "invalid", 9)
     valid = build_message(20022, "allowed-content", "allowed", 10)
     messages = [build_message(20001 + i, f"牛牛-warmup-{i}", f"warmup-{i}", i + 1) for i in range(8)]
-    messages.extend([invalid, valid])
+    monkeypatch.setattr(message_scrub, "is_message_scrub_enabled", lambda: True)
+    monkeypatch.setattr(group_extra, "_snapshot", {group_id: ("blocked",), 99: ("allowed",)})
+    messages.extend([invalid, build_message(20023, "old-BLOCKED-text", "old", 9), valid])
     monkeypatch.setattr(MessageStore, "_message_dict", defaultdict(list, {group_id: messages}))
     monkeypatch.setattr(Speaker, "_recent_speak", defaultdict(lambda: deque(maxlen=Speaker.DUPLICATE_REPLY)))
     reply_dict = defaultdict(lambda: defaultdict(list))

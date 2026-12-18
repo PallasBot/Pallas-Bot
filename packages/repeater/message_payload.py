@@ -4,6 +4,14 @@ import re
 
 from nonebot.adapters.onebot.v11 import Message
 
+from pallas.product.message_scrub import is_message_scrub_blocked_sync
+
+
+def replay_blocked(message: str | Message, bot_id: int, group_id: int) -> bool:
+    raw = str(message)
+    plain = Message(raw).extract_plain_text() if "[CQ:" in raw or "&" in raw else raw
+    return is_message_scrub_blocked_sync(plain_text=plain, raw_message=raw, bot_id=bot_id, group_id=group_id)
+
 
 def parse_replayable_message(raw_message: str) -> Message | None:
     message = Message(raw_message)
