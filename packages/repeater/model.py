@@ -191,6 +191,12 @@ class Chat:
             Chat._topics_lock,
         )
 
+    def repeat_decision(self):
+        from .message_store import MessageStore
+        from .responder import Responder
+
+        return Responder.repeat_bundle(self.chat_data, Chat._reply_dict, MessageStore._message_dict)
+
     async def find_reply_bundle(self):
         from .message_store import MessageStore
         from .responder import Responder

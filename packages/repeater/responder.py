@@ -487,6 +487,34 @@ class Responder:
         return False
 
     @staticmethod
+    def repeat_bundle(chat_data: "ChatData", reply_dict, message_dict) -> tuple[bool, ReplyBundle | None]:
+        """判定是否形成复读，返回 (是否命中复读分支, 应发送的 bundle)。"""
+        group_id = chat_data.group_id
+        raw_message = chat_data.raw_message
+        rt = Responder.REPEAT_THRESHOLD
+        if rt < 2 or group_id not in message_dict:
+            return False, None
+        human_msgs = Responder._human_messages_for_repeat(message_dict[group_id])
+        tail = rt - 1
+        if len(human_msgs) < tail or not all(item.raw_message == raw_message for item in human_msgs[-tail:]):
+            return False, None
+        group_bot_replies = reply_dict[group_id][chat_data.bot_id]
+        if group_bot_replies and group_bot_replies[-1]["reply"] == raw_message:
+            # 复读过一次就不再回复这句话了
+            return True, None
+        keywords = chat_data.keywords
+        return True, ReplyBundle(
+            answer_list=[raw_message],
+            answer_keywords=keywords,
+            message_pool=[raw_message],
+            reply_mode="normal",
+            reply_source="same_group",
+            recent_hit=True,
+            repeat_hit=True,
+            pick_path="default",
+        )
+
+    @staticmethod
     async def _context_find_with_pool(
         chat_data: "ChatData",
         config: BotConfig,
@@ -499,29 +527,9 @@ class Responder:
         bot_id = chat_data.bot_id
         group_msgs = message_dict.get(group_id, [])
 
-        # 复读！
-        rt = Responder.REPEAT_THRESHOLD
-        if rt >= 2 and group_id in message_dict:
-            human_msgs = Responder._human_messages_for_repeat(group_msgs)
-            tail = rt - 1
-            if len(human_msgs) >= tail and all(item.raw_message == raw_message for item in human_msgs[-tail:]):
-                # 到这里说明当前群里是在复读
-                group_bot_replies = reply_dict[group_id][bot_id]
-                if len(group_bot_replies) and group_bot_replies[-1]["reply"] != raw_message:
-                    keywords = chat_data.keywords
-                    return ReplyBundle(
-                        answer_list=[raw_message],
-                        answer_keywords=keywords,
-                        message_pool=[raw_message],
-                        reply_mode="normal",
-                        reply_source="same_group",
-                        recent_hit=True,
-                        repeat_hit=True,
-                        pick_path="default",
-                    )
-                else:
-                    # 复读过一次就不再回复这句话了
-                    return None
+        repeat_hit, repeat_bundle = Responder.repeat_bundle(chat_data, reply_dict, message_dict)
+        if repeat_hit:
+            return repeat_bundle
 
         plain_text = str(getattr(chat_data, "plain_text", "") or "").strip()
         if not getattr(chat_data, "is_plain_text", False) and not plain_text:

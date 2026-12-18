@@ -68,6 +68,44 @@ async def test_context_find_repeat_detection():
             )
             assert result == ([raw_message], keywords)
             mock_find_one.assert_not_called()
+
+            # 群内还没有任何 Bot 回复记录时也应允许首次复读
+            reply_dict[group_id][bot_id] = []
+            result = await Responder._context_find(
+                cast("Any", chat_data),
+                cast("Any", config),
+                reply_dict,
+                message_dict,
+                recent_topics,
+            )
+            assert result == ([raw_message], keywords)
+            mock_find_one.assert_not_called()
+
+            # 复读判定必须先于候选缓存/负缓存
+            from packages.repeater import bundle_lookup
+
+            class _FakeChat:
+                def __init__(self) -> None:
+                    self.chat_data = chat_data
+
+                def repeat_decision(self):
+                    return Responder.repeat_bundle(chat_data, reply_dict, message_dict)
+
+                async def find_reply_bundle(self):
+                    raise AssertionError("repeat decision must run before bundle cache/lookup")
+
+            with (
+                patch.object(
+                    bundle_lookup,
+                    "lookup_cached_reply_bundle",
+                    side_effect=AssertionError("cache must not short-circuit repeat"),
+                ),
+                patch.object(bundle_lookup, "record_bundle_lookup"),
+            ):
+                bundle = await bundle_lookup.find_reply_bundle_bounded(cast("Any", _FakeChat()))
+                assert bundle is not None
+                assert bundle.repeat_hit is True
+                assert bundle.answer_list == [raw_message]
     finally:
         reply_dict.clear()
         message_dict.clear()

@@ -45,6 +45,17 @@ async def find_reply_bundle_bounded(chat: Chat) -> Any | None:
     keywords = str(getattr(data, "keywords", "") or "")
     started = time.perf_counter()
 
+    repeat_decision = getattr(chat, "repeat_decision", None)
+    if callable(repeat_decision):
+        repeat_hit, repeat_bundle = repeat_decision()
+        if repeat_hit:
+            record_bundle_lookup(
+                duration_ms=(time.perf_counter() - started) * 1000.0,
+                cache_hit=False,
+                found=repeat_bundle is not None,
+            )
+            return repeat_bundle
+
     hit, negative, cached = lookup_cached_reply_bundle(group_id, bot_id, raw_message, keywords)
     if hit:
         record_bundle_lookup(
