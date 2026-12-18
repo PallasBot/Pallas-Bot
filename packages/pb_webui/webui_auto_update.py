@@ -624,8 +624,15 @@ async def _run_plugins_target(*, config: Any | None = None, force: bool = False)
     failed: list[dict[str, str]] = []
     for pkg in official_todo:
         try:
-            await update_official_extension_with_options(pkg, restart=False)
             entry = official.get(pkg) or {}
+            options: dict[str, Any] = {}
+            if get_version_lock("official", pkg) is not None:
+                target_version = str(entry.get("latest_version") or "").strip()
+                if not target_version:
+                    failed.append({"id": pkg, "error": "缺少可锁定的目标版本"})
+                    continue
+                options = {"version": target_version, "lock_version": True}
+            await update_official_extension_with_options(pkg, restart=False, **options)
             updated.append({
                 "id": pkg,
                 "source": "official",
@@ -641,9 +648,16 @@ async def _run_plugins_target(*, config: Any | None = None, force: bool = False)
     for pid in community_todo:
         try:
             before_version = _community_plugin_version(pid)
-            await update_community_plugin(pid, backup=backup_enabled)
-            after_version = _community_plugin_version(pid)
             entry = community.get(pid) or {}
+            options: dict[str, Any] = {"backup": backup_enabled}
+            if get_version_lock("community", pid) is not None:
+                target_version = str(entry.get("latest_version") or "").strip()
+                if not target_version:
+                    failed.append({"id": pid, "error": "缺少可锁定的目标版本"})
+                    continue
+                options.update({"version": target_version, "lock_version": True})
+            await update_community_plugin(pid, **options)
+            after_version = _community_plugin_version(pid)
             if before_version and after_version and before_version != after_version:
                 from_ref, to_ref, ref_kind = before_version, after_version, "version"
             else:
