@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Pallas-Bot 控制台 API",
-    "version": "v4.4.6-194-g15d8559e-dirty",
+    "version": "v4.4.6-200-g2aac3fa3-dirty",
     "description": "仅包含控制台 API 前缀下的接口。"
   },
   "paths": {
@@ -31916,6 +31916,267 @@
         }
       }
     },
+    "/pallas/api/ai-extension/install/jobs/latest": {
+      "get": {
+        "tags": [
+          "Pallas-Bot 控制台"
+        ],
+        "summary": " Ai Extension Install Job Latest",
+        "operationId": "_ai_extension_install_job_latest_pallas_api_ai_extension_install_jobs_latest_get",
+        "parameters": [
+          {
+            "name": "token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Token"
+            }
+          },
+          {
+            "name": "X-Pallas-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Pallas-Token"
+            }
+          },
+          {
+            "name": "X-Pallas-Api-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Pallas-Api-Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ApiOkResponse_Union_InstallJobSnapshot__NoneType__"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/pallas/api/ai-extension/install/jobs/{job_id}/recheck": {
+      "post": {
+        "tags": [
+          "Pallas-Bot 控制台"
+        ],
+        "summary": " Ai Extension Install Job Recheck",
+        "operationId": "_ai_extension_install_job_recheck_pallas_api_ai_extension_install_jobs__job_id__recheck_post",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          },
+          {
+            "name": "token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Token"
+            }
+          },
+          {
+            "name": "X-Pallas-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Pallas-Token"
+            }
+          },
+          {
+            "name": "X-Pallas-Api-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Pallas-Api-Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ApiOkResponse_InstallJobSnapshot_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/pallas/api/ai-extension/install/jobs/{job_id}/recover-config": {
+      "post": {
+        "tags": [
+          "Pallas-Bot 控制台"
+        ],
+        "summary": " Ai Extension Install Job Recover Config",
+        "operationId": "_ai_extension_install_job_recover_config_pallas_api_ai_extension_install_jobs__job_id__recover_config_post",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          },
+          {
+            "name": "token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Token"
+            }
+          },
+          {
+            "name": "X-Pallas-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Pallas-Token"
+            }
+          },
+          {
+            "name": "X-Pallas-Api-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Pallas-Api-Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ApiOkResponse_InstallJobSnapshot_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/pallas/api/ai-extension/install/jobs/{job_id}": {
       "get": {
         "tags": [
@@ -36367,6 +36628,351 @@
         ],
         "title": "InjectionGovernanceManageRequest"
       },
+      "InstallJobSnapshot": {
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "title": "Job Id"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "clone",
+              "bootstrap",
+              "clone_and_bootstrap",
+              "update"
+            ],
+            "title": "Action"
+          },
+          "phase": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "running",
+              "done",
+              "failed"
+            ],
+            "title": "Phase"
+          },
+          "step": {
+            "type": "string",
+            "enum": [
+              "preflight",
+              "clone",
+              "update",
+              "token",
+              "bootstrap",
+              "writeback",
+              "verify",
+              "capabilities",
+              "models",
+              "extensions",
+              "self_check"
+            ],
+            "title": "Step"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          },
+          "progress_percent": {
+            "type": "integer",
+            "title": "Progress Percent"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Result"
+          },
+          "error": {
+            "type": "string",
+            "title": "Error"
+          },
+          "created_at": {
+            "type": "number",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "number",
+            "title": "Updated At"
+          },
+          "log_lines": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Log Lines"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/InstallStepSnapshot"
+            },
+            "type": "array",
+            "title": "Steps"
+          },
+          "input_digest": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Input Digest"
+          },
+          "target_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Version"
+          },
+          "recovery_state": {
+            "type": "string",
+            "enum": [
+              "none",
+              "active",
+              "complete",
+              "requires_recheck"
+            ],
+            "title": "Recovery State",
+            "default": "none"
+          },
+          "recovery_blocked": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recovery Blocked"
+          },
+          "allowed_actions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Allowed Actions"
+          },
+          "requested_options": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/InstallRequestedOptions"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "last_recheck_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Recheck At"
+          },
+          "recheck_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recheck Code"
+          }
+        },
+        "type": "object",
+        "required": [
+          "job_id",
+          "action",
+          "phase",
+          "step",
+          "message",
+          "progress_percent",
+          "error",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "InstallJobSnapshot"
+      },
+      "InstallRequestedOptions": {
+        "properties": {
+          "no_start": {
+            "type": "boolean",
+            "title": "No Start",
+            "default": false
+          },
+          "remote_only": {
+            "type": "boolean",
+            "title": "Remote Only",
+            "default": false
+          },
+          "with_media": {
+            "type": "boolean",
+            "title": "With Media",
+            "default": true
+          },
+          "use_gpu": {
+            "type": "boolean",
+            "title": "Use Gpu",
+            "default": false
+          },
+          "prepare_media_token": {
+            "type": "boolean",
+            "title": "Prepare Media Token",
+            "default": false
+          },
+          "prepare_capabilities": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "sing",
+                "tts",
+                "play",
+                "request"
+              ]
+            },
+            "type": "array",
+            "title": "Prepare Capabilities"
+          }
+        },
+        "type": "object",
+        "title": "InstallRequestedOptions"
+      },
+      "InstallStepSnapshot": {
+        "properties": {
+          "step": {
+            "type": "string",
+            "enum": [
+              "preflight",
+              "clone",
+              "update",
+              "token",
+              "bootstrap",
+              "writeback",
+              "verify",
+              "capabilities",
+              "models",
+              "extensions",
+              "self_check"
+            ],
+            "title": "Step"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "intent",
+              "complete",
+              "failed"
+            ],
+            "title": "Status"
+          },
+          "started_at": {
+            "type": "number",
+            "title": "Started At"
+          },
+          "completed_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completed At"
+          },
+          "input_digest": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Input Digest"
+          },
+          "target_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Version"
+          },
+          "artifact_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Artifact Ids"
+          },
+          "evidence": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "type": "object",
+            "title": "Evidence"
+          },
+          "failure_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Failure Code"
+          },
+          "retry_count": {
+            "type": "integer",
+            "title": "Retry Count",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "required": [
+          "step",
+          "status",
+          "started_at",
+          "completed_at",
+          "input_digest",
+          "target_version"
+        ],
+        "title": "InstallStepSnapshot"
+      },
       "InstanceBotProfileData": {
         "properties": {
           "nickname": {
@@ -40807,6 +41413,28 @@
         ],
         "title": "_ApiOkResponse[IngressDispatchHistoryData]"
       },
+      "_ApiOkResponse_InstallJobSnapshot_": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": true,
+            "title": "Ok",
+            "default": true
+          },
+          "data": {
+            "$ref": "#/components/schemas/InstallJobSnapshot"
+          },
+          "error": {
+            "type": "null",
+            "title": "Error"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "title": "_ApiOkResponse[InstallJobSnapshot]"
+      },
       "_ApiOkResponse_InstancesData_": {
         "properties": {
           "ok": {
@@ -41114,6 +41742,35 @@
           "data"
         ],
         "title": "_ApiOkResponse[SystemRestartAvailabilityData]"
+      },
+      "_ApiOkResponse_Union_InstallJobSnapshot__NoneType__": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": true,
+            "title": "Ok",
+            "default": true
+          },
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/InstallJobSnapshot"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "error": {
+            "type": "null",
+            "title": "Error"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "title": "_ApiOkResponse[Union[InstallJobSnapshot, NoneType]]"
       },
       "_ApiOkResponse_Union__SemanticStyleStatusData___SemanticStyleQualityData__": {
         "properties": {

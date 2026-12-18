@@ -76,7 +76,7 @@ async def prepare_confirmed_assets(
     if not await asyncio.to_thread(managed_endpoint_verified, root, base) or base != ai_media_assets_base():
         return
     # Once submitted, never replay a timed-out or ambiguous POST.
-    job.push("running", "下载所选缺失素材…", step="capabilities", progress_percent=97)
+    job.push("running", "下载所选缺失素材…", step="models", progress_percent=97)
     try:
         response = await media_asset_request(
             "POST", f"{base}/download", body={"assets": filtered, "automatic": True}, timeout_sec=30
@@ -91,8 +91,12 @@ async def prepare_confirmed_assets(
         return
     outcome["download_started"] = True
     outcome["asset_download_job_id"] = job_id
+    job.record_step_evidence(evidence={"asset_download_started": True}, artifact_ids=[job_id])
     deadline = time.monotonic() + 1800
     while time.monotonic() < deadline:
+        if base != ai_media_assets_base() or not await asyncio.to_thread(managed_endpoint_verified, root, base):
+            outcome["asset_download_state"] = "unknown"
+            return
         try:
             response = await media_asset_request("GET", f"{base}/download/jobs/{job_id}", timeout_sec=5)
             data = response.json() if response.status_code == 200 else {}
@@ -100,8 +104,12 @@ async def prepare_confirmed_assets(
                 break
             phase = data.get("phase") or data.get("state")
             if phase in {"done", "succeeded", "completed"}:
+                job.record_step_evidence(evidence={"asset_download_completed": True})
                 outcome["asset_download_state"] = "done"
                 outcome["restart_required"] = data.get("restart_required") is True
+                if base != ai_media_assets_base() or not await asyncio.to_thread(managed_endpoint_verified, root, base):
+                    outcome["asset_download_state"] = "unknown"
+                    return
                 status = await fetch_media_assets_status(timeout_sec=5)
                 rows = status.get("assets") if status.get("ok") else None
                 if isinstance(rows, dict):

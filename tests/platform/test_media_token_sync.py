@@ -444,3 +444,46 @@ def test_prepared_bootstrap_config_journal_and_old_ai_guard(managed, monkeypatch
     assert "CELERY_TASK_PACKAGES=all" in content
     sync.recover_media_token_sync(recovery_id="fixture")
     assert not (root / ".env").exists()
+
+
+def test_restarted_install_config_recovery_route_refuses_manual_changes(managed, monkeypatch, tmp_path):
+    from packages.pb_webui import ai_extension_api
+    from packages.pb_webui.config import Config
+    from pallas.console.webui import ai_install_progress
+
+    root, extension, webui, export = managed
+    monkeypatch.setattr(ai_extension_api, "check_pallas_write_token", lambda *_a, **_kw: None)
+    monkeypatch.setattr(ai_install_progress, "_install_snapshot_path", lambda: tmp_path / "install.json")
+    monkeypatch.setattr(ai_install_progress, "_JOBS", {})
+    job = ai_install_progress.create_ai_install_job("bootstrap")
+    job.push("running", step="token")
+    sync.align_managed_media_token(recovery_id=job.job_id)
+    original = webui.read_bytes()
+    ai_install_progress._JOBS.clear()
+    app = FastAPI()
+    router = APIRouter()
+    ai_extension_api.register_ai_extension_router(router, x="/api", plugin_config=Config())
+    app.include_router(router)
+    base = "/api/ai-extension/install"
+    with TestClient(app) as client:
+        latest = client.get(base + "/jobs/latest").json()["data"]
+        assert latest["recovery_blocked"] == "config_pending"
+        assert "recover_config" in latest["allowed_actions"]
+        assert "generated-fixture" not in str(latest)
+        # Block all new installs before clone/update/bootstrap can execute.
+        denied = client.post(base, json={"action": "bootstrap"})
+        assert denied.status_code == 409 and denied.json()["detail"]["code"] == "config_pending"
+        webui.write_text('{"env":{"OTHER":"manual"}}')
+        endpoint = f"{base}/jobs/{job.job_id}/recover-config"
+        failed = client.post(endpoint, json={})
+        assert failed.status_code == 409
+        assert webui.read_text() == '{"env":{"OTHER":"manual"}}'
+        webui.write_bytes(original)
+        response = client.post(endpoint, json={})
+        assert response.status_code == 200, response.text
+        result = response.json()["data"]
+        assert result["phase"] == "failed"
+        assert result["recheck_code"] == "config_recovered" and result["recovery_blocked"] is None
+        assert not sync.token_recovery_path(extension).exists()
+        assert not any(path.exists() for path in (root / ".env", extension, webui, export))
+        assert "generated-fixture" not in response.text
