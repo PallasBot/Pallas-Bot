@@ -556,7 +556,7 @@ class LlmWebuiConfig(BaseModel):
         description=field_help(
             "接入哪些外部 MCP 工具服务器",
             "在「对话配置 → 工具」里增删。stdio 填启动命令；HTTP 还须配置下方允许的 URL 前缀",
-            "保存后会重新注册工具目录。command / enabled_tools 为空时按传输类型忽略对应项",
+            "保存后会重新注册工具目录；停用的服务器不连接、不注册工具。enabled_tools 留空表示不限工具名",
         ),
     )
     llm_mcp_http_allowlist: str = Field(

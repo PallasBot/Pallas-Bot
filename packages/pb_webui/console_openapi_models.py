@@ -19,6 +19,46 @@ class ApiErrResponse(BaseModel):
     data: Any = None
 
 
+class McpServerStatusData(BaseModel):
+    id: str
+    enabled: bool = True
+    transport: str
+    command: list[str]
+    url: str
+    enabled_tools: list[str]
+
+
+class McpRegistrationStatusData(BaseModel):
+    server_toggle_supported: bool
+    server_probe_supported: bool
+    servers: list[McpServerStatusData]
+    registered_tool_names: list[str]
+    registered_count: int
+    errors: list[dict[str, str]]
+    sessions: list[dict[str, Any]]
+
+
+class LlmToolsCatalogPolicyData(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    mcp: McpRegistrationStatusData
+
+
+class LlmToolsCatalogItemData(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    name: str
+
+
+class LlmToolsCatalogData(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    items: list[LlmToolsCatalogItemData]
+    count: int
+    policy: LlmToolsCatalogPolicyData
+    overrides: dict[str, Any]
+
+
 class PluginCatalogMetadata(BaseModel):
     model_config = ConfigDict(extra="allow")
 
@@ -725,3 +765,20 @@ class IngressDispatchHistoryData(BaseModel):
     retention_sec: int
     bucket_sec: int
     points: list[IngressDispatchHistoryPoint] = Field(default_factory=list)
+
+
+class McpProbeToolData(BaseModel):
+    name: str
+    enabled: bool
+    read_only_hint: bool
+
+
+class McpProbeResultData(BaseModel):
+    server_id: str
+    transport: str
+    server_enabled: bool | None
+    ok: bool
+    error_code: str
+    tools: list[McpProbeToolData]
+    truncated: bool
+    elapsed_ms: int

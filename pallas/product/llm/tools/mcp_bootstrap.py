@@ -14,7 +14,7 @@ from typing import Any
 
 from nonebot import logger
 
-from pallas.product.llm.config import LlmMcpServerConfig, get_llm_config
+from pallas.product.llm.config import LlmMcpServerConfig, configured_mcp_server, get_llm_config
 from pallas.product.llm.tools.contracts import ToolCapability
 from pallas.product.llm.tools.registry import LlmToolSource, LlmToolSpec, register_tool
 
@@ -46,6 +46,7 @@ def mcp_registration_snapshot() -> dict[str, Any]:
     servers = [
         {
             "id": server.id,
+            "enabled": server.enabled,
             "transport": (server.transport or "stdio").strip().lower() or "stdio",
             "command": list(server.command or []),
             "url": str(server.url or "").strip(),
@@ -64,9 +65,11 @@ def mcp_registration_snapshot() -> dict[str, Any]:
             for session in _SESSIONS.values()
         ]
     return {
+        "server_toggle_supported": True,
         "servers": servers,
         "registered_tool_names": sorted(_MCP_TOOL_NAMES),
         "registered_count": len(_MCP_TOOL_NAMES),
+        "server_probe_supported": True,
         "errors": list(_MCP_REGISTER_ERRORS),
         "sessions": live,
     }
@@ -455,6 +458,8 @@ def _new_session(server: LlmMcpServerConfig) -> _McpSessionBase:
 
 
 def get_or_create_mcp_session(server: LlmMcpServerConfig) -> _McpSessionBase:
+    if not server.enabled:
+        raise RuntimeError("mcp_server_disabled")
     server_id = str(server.id or "").strip()
     if not server_id:
         raise RuntimeError("mcp server missing id")
@@ -500,11 +505,25 @@ def _call_mcp_method(
     *,
     method: str,
     params: dict[str, Any] | None = None,
+    require_configured: bool = False,
 ) -> dict[str, Any]:
+    def current_server() -> LlmMcpServerConfig:
+        if not require_configured:
+            return server
+        fresh = configured_mcp_server(get_llm_config().mcp_servers, server.id)
+        if fresh is None or fresh != server or not fresh.enabled:
+            raise RuntimeError("mcp_server_changed_or_disabled")
+        return fresh
+
+    effective = current_server()
     try:
-        session = get_or_create_mcp_session(server)
+        session = get_or_create_mcp_session(effective)
+        current_server()
         return session.call(method=method, params=params)
     except Exception:
+        # Recheck before closing/recreating a session; the saved configuration
+        # may have changed while the original call was in flight.
+        effective = current_server()
         with _SESSION_POOL_LOCK:
             stale = _SESSIONS.pop(str(server.id or "").strip(), None)
         if stale is not None:
@@ -512,16 +531,19 @@ def _call_mcp_method(
                 stale.close()
             except Exception:
                 pass
-        session = get_or_create_mcp_session(server)
+        session = get_or_create_mcp_session(effective)
+        current_server()
         return session.call(method=method, params=params)
 
 
-def list_mcp_tools(server: LlmMcpServerConfig) -> list[dict[str, Any]]:
+def list_mcp_tools(server: LlmMcpServerConfig, *, require_configured: bool = False) -> list[dict[str, Any]]:
+    if not server.enabled:
+        return []
     cursor: str | None = None
     tools: list[dict[str, Any]] = []
     while True:
         params = {"cursor": cursor} if cursor else {}
-        result = _call_mcp_method(server, method="tools/list", params=params)
+        result = _call_mcp_method(server, method="tools/list", params=params, require_configured=require_configured)
         page = result.get("tools")
         if isinstance(page, list):
             tools.extend(item for item in page if isinstance(item, dict))
@@ -534,11 +556,14 @@ def list_mcp_tools(server: LlmMcpServerConfig) -> list[dict[str, Any]]:
     return tools
 
 
-def call_mcp_tool(server: LlmMcpServerConfig, *, tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+def call_mcp_tool(
+    server: LlmMcpServerConfig, *, tool_name: str, arguments: dict[str, Any], require_configured: bool = False
+) -> dict[str, Any]:
     result = _call_mcp_method(
         server,
         method="tools/call",
         params={"name": tool_name, "arguments": arguments},
+        require_configured=require_configured,
     )
     return {
         "content": result.get("content"),
@@ -547,23 +572,27 @@ def call_mcp_tool(server: LlmMcpServerConfig, *, tool_name: str, arguments: dict
     }
 
 
+def _execute_configured_mcp_tool(server_id: str, tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    # Read at the thread execution boundary, not when the stale tool spec was selected.
+    server = configured_mcp_server(get_llm_config().mcp_servers, server_id)
+    if server is None:
+        return {"ok": False, "error": f"unknown_mcp_server: {server_id}"}
+    if not server.enabled:
+        return {"ok": False, "error": "mcp_server_disabled"}
+    if server.enabled_tools and tool_name not in server.enabled_tools:
+        return {"ok": False, "error": "mcp_tool_not_enabled"}
+    result = call_mcp_tool(server, tool_name=tool_name, arguments=arguments, require_configured=True)
+    if result.get("is_error"):
+        return {"ok": False, "error": json.dumps(result, ensure_ascii=False)}
+    return {"ok": True, "result": result}
+
+
 async def execute_mcp_tool_async(spec: LlmToolSpec, arguments: dict[str, Any]) -> dict[str, Any]:
     server_id = str(spec.mcp_server_id or "").strip()
     if not server_id:
         return {"ok": False, "error": "missing_mcp_server_id"}
-    for server in get_llm_config().mcp_servers:
-        if server.id == server_id:
-            tool_name = spec.name.removeprefix(f"mcp.{server_id}.")
-            result = await asyncio.to_thread(
-                call_mcp_tool,
-                server,
-                tool_name=tool_name,
-                arguments=arguments,
-            )
-            if result.get("is_error"):
-                return {"ok": False, "error": json.dumps(result, ensure_ascii=False)}
-            return {"ok": True, "result": result}
-    return {"ok": False, "error": f"unknown_mcp_server: {server_id}"}
+    tool_name = spec.name.removeprefix(f"mcp.{server_id}.")
+    return await asyncio.to_thread(_execute_configured_mcp_tool, server_id, tool_name, arguments)
 
 
 def build_mcp_tool_spec(server: LlmMcpServerConfig, tool_row: dict[str, Any]) -> LlmToolSpec:
@@ -590,13 +619,19 @@ def register_mcp_tools() -> int:
     count = 0
     _MCP_REGISTER_ERRORS.clear()
     close_all_mcp_sessions()
-    for server in get_llm_config().mcp_servers:
+    servers = get_llm_config().mcp_servers
+    for server in servers:
+        if not server.enabled:
+            continue
         server_id = str(server.id or "").strip()
         if not server_id:
             _MCP_REGISTER_ERRORS.append({"server_id": "", "error": "missing_server_id"})
             continue
+        if configured_mcp_server(servers, server_id) is None:
+            _MCP_REGISTER_ERRORS.append({"server_id": server_id, "error": "duplicate_server_id"})
+            continue
         try:
-            tools = list_mcp_tools(server)
+            tools = list_mcp_tools(server, require_configured=True)
         except Exception as err:
             msg = str(err).strip() or err.__class__.__name__
             logger.warning("MCP registration failed for server ID [{}]: [{}]", server_id, msg)

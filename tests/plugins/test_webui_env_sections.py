@@ -625,3 +625,28 @@ def test_llm_section_payload_exposes_ui_metadata() -> None:
         "llm_reply_postprocess_enabled": "true",
         "llm_reply_typo_enabled": "true",
     }
+
+
+def test_mcp_server_toggle_roundtrip_and_reload(isolated_webui_settings, monkeypatch):
+    from pallas.console.webui import env_sections
+    from pallas.product.llm.config import clear_llm_config_cache, get_llm_config
+
+    reloads = []
+    monkeypatch.setattr(
+        "pallas.product.llm.tools.bootstrap.ensure_llm_tools_bootstrapped",
+        lambda *, force: reloads.append((force, [server.enabled for server in get_llm_config().mcp_servers])),
+    )
+    clear_llm_config_cache()
+    try:
+        server = {"id": "demo", "transport": "stdio", "command": ["fixture-never-executed"], "enabled_tools": ["ping"]}
+        for toggle in (False, True):
+            result = env_sections.apply_webui_env_section_patch("llm", {"mcp_servers": [{**server, "enabled": toggle}]})
+            assert result["application"]["saved"] is True
+            persisted = json.loads(isolated_webui_settings.read_text())["env"]["LLM_MCP_SERVERS"]
+            assert json.loads(persisted)[0]["enabled"] is toggle
+            current = get_llm_config().mcp_servers[0]
+            assert current.enabled is toggle and current.command == server["command"]
+            assert current.enabled_tools == server["enabled_tools"]
+        assert reloads == [(True, [False]), (True, [True])]
+    finally:
+        clear_llm_config_cache()

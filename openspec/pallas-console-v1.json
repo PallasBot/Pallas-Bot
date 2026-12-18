@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Pallas-Bot 控制台 API",
-    "version": "06c3cab-dirty",
+    "version": "3e5ce3c-dirty",
     "description": "仅包含控制台 API 前缀下的接口。"
   },
   "paths": {
@@ -25423,7 +25423,100 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/_ApiOkResponse_LlmToolsCatalogData_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/pallas/api/llm/tools/mcp/probe": {
+      "post": {
+        "tags": [
+          "Pallas-Bot 控制台"
+        ],
+        "summary": " Llm Mcp Probe",
+        "operationId": "_llm_mcp_probe_pallas_api_llm_tools_mcp_probe_post",
+        "parameters": [
+          {
+            "name": "token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Token"
+            }
+          },
+          {
+            "name": "X-Pallas-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Pallas-Token"
+            }
+          },
+          {
+            "name": "X-Pallas-Api-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Pallas-Api-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/McpProbeRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ApiOkResponse_McpProbeResultData_"
+                }
               }
             }
           },
@@ -25605,7 +25698,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/_ApiOkResponse_LlmToolsCatalogData_"
+                }
               }
             }
           },
@@ -25705,7 +25800,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/_ApiOkResponse_LlmToolsCatalogData_"
+                }
               }
             }
           },
@@ -39254,6 +39351,65 @@
         "type": "object",
         "title": "LlmReplayRunBody"
       },
+      "LlmToolsCatalogData": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/LlmToolsCatalogItemData"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "count": {
+            "type": "integer",
+            "title": "Count"
+          },
+          "policy": {
+            "$ref": "#/components/schemas/LlmToolsCatalogPolicyData"
+          },
+          "overrides": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Overrides"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "items",
+          "count",
+          "policy",
+          "overrides"
+        ],
+        "title": "LlmToolsCatalogData"
+      },
+      "LlmToolsCatalogItemData": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "title": "LlmToolsCatalogItemData"
+      },
+      "LlmToolsCatalogPolicyData": {
+        "properties": {
+          "mcp": {
+            "$ref": "#/components/schemas/McpRegistrationStatusData"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "mcp"
+        ],
+        "title": "LlmToolsCatalogPolicyData"
+      },
       "LlmUiData": {
         "properties": {
           "strategy_areas": {
@@ -39578,6 +39734,211 @@
         },
         "type": "object",
         "title": "LogsData"
+      },
+      "McpProbeRequest": {
+        "properties": {
+          "server_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Server Id"
+          },
+          "confirm_stdio": {
+            "type": "boolean",
+            "title": "Confirm Stdio",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "server_id"
+        ],
+        "title": "McpProbeRequest"
+      },
+      "McpProbeResultData": {
+        "properties": {
+          "server_id": {
+            "type": "string",
+            "title": "Server Id"
+          },
+          "transport": {
+            "type": "string",
+            "title": "Transport"
+          },
+          "server_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Server Enabled"
+          },
+          "ok": {
+            "type": "boolean",
+            "title": "Ok"
+          },
+          "error_code": {
+            "type": "string",
+            "title": "Error Code"
+          },
+          "tools": {
+            "items": {
+              "$ref": "#/components/schemas/McpProbeToolData"
+            },
+            "type": "array",
+            "title": "Tools"
+          },
+          "truncated": {
+            "type": "boolean",
+            "title": "Truncated"
+          },
+          "elapsed_ms": {
+            "type": "integer",
+            "title": "Elapsed Ms"
+          }
+        },
+        "type": "object",
+        "required": [
+          "server_id",
+          "transport",
+          "server_enabled",
+          "ok",
+          "error_code",
+          "tools",
+          "truncated",
+          "elapsed_ms"
+        ],
+        "title": "McpProbeResultData"
+      },
+      "McpProbeToolData": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled"
+          },
+          "read_only_hint": {
+            "type": "boolean",
+            "title": "Read Only Hint"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "enabled",
+          "read_only_hint"
+        ],
+        "title": "McpProbeToolData"
+      },
+      "McpRegistrationStatusData": {
+        "properties": {
+          "server_toggle_supported": {
+            "type": "boolean",
+            "title": "Server Toggle Supported"
+          },
+          "server_probe_supported": {
+            "type": "boolean",
+            "title": "Server Probe Supported"
+          },
+          "servers": {
+            "items": {
+              "$ref": "#/components/schemas/McpServerStatusData"
+            },
+            "type": "array",
+            "title": "Servers"
+          },
+          "registered_tool_names": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Registered Tool Names"
+          },
+          "registered_count": {
+            "type": "integer",
+            "title": "Registered Count"
+          },
+          "errors": {
+            "items": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Errors"
+          },
+          "sessions": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Sessions"
+          }
+        },
+        "type": "object",
+        "required": [
+          "server_toggle_supported",
+          "server_probe_supported",
+          "servers",
+          "registered_tool_names",
+          "registered_count",
+          "errors",
+          "sessions"
+        ],
+        "title": "McpRegistrationStatusData"
+      },
+      "McpServerStatusData": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled",
+            "default": true
+          },
+          "transport": {
+            "type": "string",
+            "title": "Transport"
+          },
+          "command": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Command"
+          },
+          "url": {
+            "type": "string",
+            "title": "Url"
+          },
+          "enabled_tools": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Enabled Tools"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "transport",
+          "command",
+          "url",
+          "enabled_tools"
+        ],
+        "title": "McpServerStatusData"
       },
       "MediaCapabilityReadiness": {
         "properties": {
@@ -43609,6 +43970,28 @@
         ],
         "title": "_ApiOkResponse[LlmOpsConfigData]"
       },
+      "_ApiOkResponse_LlmToolsCatalogData_": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": true,
+            "title": "Ok",
+            "default": true
+          },
+          "data": {
+            "$ref": "#/components/schemas/LlmToolsCatalogData"
+          },
+          "error": {
+            "type": "null",
+            "title": "Error"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "title": "_ApiOkResponse[LlmToolsCatalogData]"
+      },
       "_ApiOkResponse_LogsData_": {
         "properties": {
           "ok": {
@@ -43630,6 +44013,28 @@
           "data"
         ],
         "title": "_ApiOkResponse[LogsData]"
+      },
+      "_ApiOkResponse_McpProbeResultData_": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": true,
+            "title": "Ok",
+            "default": true
+          },
+          "data": {
+            "$ref": "#/components/schemas/McpProbeResultData"
+          },
+          "error": {
+            "type": "null",
+            "title": "Error"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "title": "_ApiOkResponse[McpProbeResultData]"
       },
       "_ApiOkResponse_MediaReadinessData_": {
         "properties": {

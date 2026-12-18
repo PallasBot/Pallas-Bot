@@ -188,10 +188,17 @@ class LlmMcpServerConfig(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True, extra="ignore")
 
     id: str
+    enabled: bool = True
     transport: str = Field(default="stdio")
     command: list[str] = Field(default_factory=list)
     enabled_tools: list[str] = Field(default_factory=list)
     url: str = Field(default="")
+
+
+def configured_mcp_server(servers: list[LlmMcpServerConfig], server_id: str | None) -> LlmMcpServerConfig | None:
+    """唯一匹配；重复 ID 不允许绕过禁用状态。"""
+    matches = [server for server in servers if server.id == server_id]
+    return matches[0] if len(matches) == 1 else None
 
 
 class LlmConfig(BaseModel):

@@ -15,7 +15,7 @@ from nonebot import logger
 
 from pallas.core.platform.ingress.plugin_command_plaintext import is_plugin_command_plaintext
 from pallas.product.arknights_kb.config import get_arknights_kb_config
-from pallas.product.llm.config import get_llm_config
+from pallas.product.llm.config import configured_mcp_server, get_llm_config
 from pallas.product.llm.tools.contracts import (
     ToolAuditInfo,
     ToolCatalogEntry,
@@ -227,6 +227,10 @@ def tool_spec_is_eligible(spec: LlmToolSpec) -> bool:
         return False
     if tool_override_disabled(spec.name):
         return False
+    if spec.source == LlmToolSource.MCP:
+        server = configured_mcp_server(cfg.mcp_servers, spec.mcp_server_id)
+        if server is None or not server.enabled:
+            return False
     blacklist = {item.strip().lower() for item in cfg.llm_tools_blacklist if item.strip()}
     if blacklist and (spec.name.lower() in blacklist or spec.domains.intersection(blacklist)):
         return False
@@ -791,6 +795,10 @@ def build_tools_catalog_ui() -> dict[str, Any]:
             disabled_reason = "override_disabled"
         elif not cfg.llm_tools_enabled:
             disabled_reason = "tools_disabled"
+        elif spec.source == LlmToolSource.MCP and (
+            (server := configured_mcp_server(cfg.mcp_servers, spec.mcp_server_id)) is None or not server.enabled
+        ):
+            disabled_reason = "mcp_server_disabled"
         elif spec.name.lower() in blacklist or spec.domains.intersection(blacklist):
             disabled_reason = "blacklisted"
         elif spec.domains.intersection({"arknights", "prts"}) and not kb.arknights_kb_enabled:

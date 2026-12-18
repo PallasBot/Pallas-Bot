@@ -25,7 +25,7 @@ from pallas.product.llm.ops_api import (
     set_relationship_note_content,
 )
 
-from .console_openapi_models import _ApiOkResponse
+from .console_openapi_models import LlmToolsCatalogData, McpProbeResultData, _ApiOkResponse
 from .extended_common import check_pallas_write_token
 
 if TYPE_CHECKING:
@@ -36,6 +36,13 @@ def _semantic_style():
     from pallas.product.llm import repeater_semantic_style
 
     return repeater_semantic_style
+
+
+class McpProbeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    server_id: str = Field(min_length=1, max_length=128)
+    confirm_stdio: bool = Field(default=False, strict=True)
 
 
 class _SemanticStyleDirectEnabledPatch(BaseModel):
@@ -504,7 +511,7 @@ def register_llm_product_router(
             raise HTTPException(status_code=500, detail=str(e)) from e
         return JSONResponse({"ok": True, "data": {"items": items, "count": len(items)}})
 
-    @router.get(f"{x}/llm/tools", include_in_schema=True)
+    @router.get(f"{x}/llm/tools", include_in_schema=True, response_model=_ApiOkResponse[LlmToolsCatalogData])
     async def _llm_tools_list() -> JSONResponse:
         try:
             from pallas.product.llm.ops_api import build_tools_catalog_ui
@@ -512,6 +519,18 @@ def register_llm_product_router(
             data = build_tools_catalog_ui()
         except Exception as e:  # noqa: BLE001
             raise HTTPException(status_code=500, detail=str(e)) from e
+        return JSONResponse({"ok": True, "data": data})
+
+    @router.post(f"{x}/llm/tools/mcp/probe", include_in_schema=True, response_model=_ApiOkResponse[McpProbeResultData])
+    async def _llm_mcp_probe(
+        body: McpProbeRequest,
+        token: str | None = Query(default=None),
+        x_pallas_token: str | None = Header(default=None, alias="X-Pallas-Token"),
+    ) -> JSONResponse:
+        check_pallas_write_token(plugin_config, x_pallas_token=x_pallas_token, token=token)
+        from pallas.product.llm.tools.mcp_probe import probe_mcp_server
+
+        data = await probe_mcp_server(body.server_id, confirm_stdio=body.confirm_stdio)
         return JSONResponse({"ok": True, "data": data})
 
     @router.post(f"{x}/llm/tools/preview", include_in_schema=True)
@@ -526,7 +545,7 @@ def register_llm_product_router(
             raise HTTPException(status_code=500, detail=str(e)) from e
         return JSONResponse({"ok": True, "data": data})
 
-    @router.put(f"{x}/llm/tools/overrides", include_in_schema=True)
+    @router.put(f"{x}/llm/tools/overrides", include_in_schema=True, response_model=_ApiOkResponse[LlmToolsCatalogData])
     async def _llm_tools_overrides_put(
         body: dict[str, Any],
         token: str | None = Query(default=None),
@@ -548,7 +567,11 @@ def register_llm_product_router(
             raise HTTPException(status_code=500, detail=str(e)) from e
         return JSONResponse({"ok": True, "data": data})
 
-    @router.patch(f"{x}/llm/tools/overrides/{{tool_name}}", include_in_schema=True)
+    @router.patch(
+        f"{x}/llm/tools/overrides/{{tool_name}}",
+        include_in_schema=True,
+        response_model=_ApiOkResponse[LlmToolsCatalogData],
+    )
     async def _llm_tools_override_patch(
         tool_name: str,
         body: dict[str, Any],
