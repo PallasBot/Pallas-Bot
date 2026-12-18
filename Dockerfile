@@ -2,6 +2,9 @@
 #   docker build --build-arg BASE_IMAGE=docker.m.daocloud.io/library/python:3.12.15-slim -t pallasbot:local .
 #（镜像站域名以当时可用为准；部署说明见 docs/deploy/docker.md）
 ARG BASE_IMAGE=python:3.12.15-slim
+# 只取与默认 Compose 服务端同一主版本的客户端，避免备份能生成但无法恢复到 PG16。
+ARG POSTGRES_CLIENT_IMAGE=postgres:16-trixie
+FROM ${POSTGRES_CLIENT_IMAGE} AS postgres-client
 FROM ${BASE_IMAGE}
 
 WORKDIR /app
@@ -49,6 +52,18 @@ RUN if [ -n "$UV_DEFAULT_INDEX" ]; then \
     apt-get purge -y build-essential && \
     apt-get autoremove -y && \
     rm -rf /root/.cache/pip
+
+# htmlrender 默认会改用自己的存储目录；与 Playwright 指向同一镜像路径，
+# 避免被 /app/data 挂载遮挡，也不依赖首次运行时下载。
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/pallas-playwright \
+    RENDER_STORAGE_PATH=/opt/pallas-playwright
+ARG PLAYWRIGHT_DOWNLOAD_HOST
+RUN python -m playwright install --with-deps chromium && \
+    apt-get install -y --no-install-recommends fonts-noto-cjk git ffmpeg \
+        libpq5 libreadline8t64 liblz4-1 libzstd1 zlib1g && \
+    rm -rf /var/lib/apt/lists/*
+
+COPY --from=postgres-client /usr/lib/postgresql/16/bin/pg_dump /usr/lib/postgresql/16/bin/pg_restore /usr/lib/postgresql/16/bin/psql /usr/lib/postgresql/16/bin/pg_isready /usr/local/bin/
 
 COPY . .
 

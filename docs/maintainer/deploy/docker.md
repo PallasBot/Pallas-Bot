@@ -169,6 +169,18 @@ Bot 启动后可在控制台的 **更新 → 镜像源** 或 **插件商店 → 
 
 该配置**不影响** `docker pull`、Dockerfile 基础镜像或 uv/PyPI 依赖下载；这些仍使用上面对应的 Docker 与 Python 配置。
 
+### 「牛牛帮助」只出 Pillow 版
+
+新版官方镜像内置 Chromium、运行库和中文字体，默认使用 HTML，不需要在容器启动后下载浏览器。旧镜像请拉取更新并重建容器；仅重启不会更换镜像。自建镜像访问 Chromium 下载站失败时，可在构建时用 `--build-arg PLAYWRIGHT_DOWNLOAD_HOST=...` 指定可信的 Playwright 下载镜像。
+
+若仍回退 Pillow，先确认「牛牛帮助」插件选中 HTML，再查看 Bot 日志中 `HTML help menu rendering failed; falling back to Pillow` 后的异常。不要把整个宿主机 `resource/` 挂到 `/app/resource`，以免盖住镜像内的素材。
+
+### 镜像内置运维工具
+
+官方 Bot 镜像内置 PostgreSQL 16 客户端（`psql`、`pg_isready`、`pg_dump`、`pg_restore`），用于默认 PostgreSQL 16 部署的控制台备份与恢复。如果外接其他主版本的 PostgreSQL，请使用与服务端主版本匹配的客户端。MongoDB 的备份工具不包含在内。
+
+镜像也带 Git 和 FFmpeg，可供社区插件安装和需要本地音频处理的功能使用。镜像仍不带 Bot 源码的 `.git` 工作副本；Git 不会改变 Bot 镜像的升级方式。唱歌、TTS 等仍按需部署独立 AI Runtime。自建镜像如需使用镜像源，还可通过 `--build-arg POSTGRES_CLIENT_IMAGE=...` 指定可信镜像源中的 `postgres:16-trixie`。
+
 ## 容器内更新与 Docker 权限
 
 控制台可以更新 Bot 正式 Release、WebUI 和插件。Bot Release 会覆盖当前容器，普通 `docker compose restart` 不会丢失；容器重建后会恢复为镜像版本。持久更新仍使用上面的 `pull` + `up -d`。

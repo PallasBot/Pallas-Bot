@@ -119,3 +119,35 @@ jobs:
           LABEL="$(git describe --tags --always --dirty 2>/dev/null || true)"
           if [ -z "${LABEL}" ]; then LABEL="sha-${GITHUB_SHA:0:7}"; fi
           docker build --build-arg "PALLAS_BOT_VERSION=${LABEL}" --build-arg "PALLAS_BOT_COMMIT=${GITHUB_SHA}" -t test-build .
+
+      - name: Render Docker help menu with Chromium
+        # 使用成品镜像、空数据目录和无外网环境，不能靠首次启动下载浏览器。
+        run: |
+          docker run --rm --network none --tmpfs /app/data test-build python -m tools.check_docker_help_render
+
+      - name: Verify Docker Git, FFmpeg and PostgreSQL backup tools
+        run: |
+          docker run --rm --network none test-build sh -ec '
+            git --version
+            ffmpeg -hide_banner -loglevel error -f lavfi -i anullsrc=r=16000:cl=mono -t 0.1 -f wav - >/dev/null
+          '
+          docker pull postgres:16-alpine
+          docker network create --internal pallas-image-check
+          trap 'docker rm -f pallas-image-pg >/dev/null 2>&1 || true; docker network rm pallas-image-check >/dev/null' EXIT
+          docker run -d --name pallas-image-pg --network pallas-image-check \
+            -e POSTGRES_PASSWORD=image-test-password postgres:16-alpine
+          docker run --rm --network pallas-image-check \
+            -e PGPASSWORD=image-test-password -e PGHOST=pallas-image-pg -e PGUSER=postgres test-build sh -ec '
+              n=0
+              until pg_isready -q; do
+                n=$((n + 1))
+                test "$n" -lt 60
+                sleep 1
+              done
+              psql -X -v ON_ERROR_STOP=1 -d postgres -c "CREATE DATABASE backup_source"
+              psql -X -v ON_ERROR_STOP=1 -d postgres -c "CREATE DATABASE backup_target"
+              psql -X -v ON_ERROR_STOP=1 -d backup_source -c "CREATE TABLE sample (id integer); INSERT INTO sample VALUES (42)"
+              pg_dump -Fc -d backup_source -f /tmp/sample.dump
+              pg_restore --exit-on-error -d backup_target /tmp/sample.dump
+              test "$(psql -XAt -v ON_ERROR_STOP=1 -d backup_target -c "SELECT id FROM sample")" = 42
+            '
