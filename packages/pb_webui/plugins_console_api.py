@@ -149,6 +149,9 @@ class _OfficialExtensionPackageBody(BaseModel):
 
     package: str = Field(min_length=1, max_length=128)
     restart: bool = False
+    version: str | None = Field(default=None, max_length=64)
+    lock_version: bool = False
+    allow_incompatible: bool = False
 
 
 class _CommunityPluginActionBody(BaseModel):
@@ -157,6 +160,28 @@ class _CommunityPluginActionBody(BaseModel):
     plugin_id: str = Field(min_length=1, max_length=64)
     repository_url: str | None = Field(default=None, max_length=512)
     ref: str | None = Field(default=None, max_length=128)
+    version: str | None = Field(default=None, max_length=64)
+    lock_version: bool = False
+    allow_incompatible: bool = False
+    backup: bool = True
+    restart: bool = False
+
+
+class _PluginVersionLockBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: str = Field(pattern="^(official|community)$")
+    target: str = Field(min_length=1, max_length=128)
+    version: str = Field(min_length=1, max_length=64)
+    ref: str | None = Field(default=None, max_length=128)
+    locked: bool = True
+
+
+class _PluginBackupRestoreBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    plugin_id: str = Field(min_length=1, max_length=64)
+    backup_id: str = Field(min_length=1, max_length=80)
     restart: bool = False
 
 
@@ -220,6 +245,8 @@ PluginConfigRawBody = _PluginConfigRawBody
 PluginGovernanceBody = _PluginGovernanceBody
 OfficialExtensionPackageBody = _OfficialExtensionPackageBody
 CommunityPluginActionBody = _CommunityPluginActionBody
+PluginVersionLockBody = _PluginVersionLockBody
+PluginBackupRestoreBody = _PluginBackupRestoreBody
 LocalPluginActionBody = _LocalPluginActionBody
 HelpMenuVisibilityBody = _HelpMenuVisibilityBody
 GlobalPluginDisableBody = _GlobalPluginDisableBody
@@ -282,6 +309,125 @@ def register_plugins_console_router(
             copy_on_read=False,
         )
         return JSONResponse({"ok": True, "data": data})
+
+    @router.get(f"{x}/plugins/versions", include_in_schema=True)
+    async def _plugins_versions(
+        kind: str = Query(..., description="official 或 community"),
+        target_id: str = Query(..., alias="id", description="官方包名或社区 plugin_id"),
+        repository_url: str | None = Query(default=None, description="社区插件仓库地址"),
+        refresh: bool = Query(default=False, description="为 true 时忽略缓存重新读取版本"),
+    ) -> JSONResponse:
+        from pallas.console.webui.plugin_version_control import (
+            PluginVersionError,
+            get_community_versions,
+            get_official_versions,
+        )
+
+        try:
+            if kind == "official":
+                data = await get_official_versions(target_id, refresh=refresh)
+            elif kind == "community":
+                repo = repository_url
+                if not repo:
+                    from pallas.console.webui.community_plugin_index import load_community_plugin_index_safe
+
+                    index = await load_community_plugin_index_safe()
+                    entry = next(
+                        (row for row in index.get("plugins") or [] if str(row.get("plugin_id")) == target_id.strip()),
+                        None,
+                    )
+                    if isinstance(entry, dict):
+                        repo = str(entry.get("repository_url") or "").strip() or None
+                data = await get_community_versions(target_id, repo, refresh=refresh)
+            else:
+                raise PluginVersionError("kind 须为 official 或 community", status_code=400)
+        except PluginVersionError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+        return JSONResponse({"ok": True, "data": data})
+
+    @router.get(f"{x}/plugins/versions/changelog", include_in_schema=True)
+    async def _plugin_version_changelog(
+        kind: str = Query(..., description="official 或 community"),
+        target_id: str = Query(..., alias="id", description="官方包名或社区 plugin_id"),
+        version: str = Query(..., min_length=1, max_length=64),
+        repository_url: str | None = Query(default=None, description="社区插件仓库地址"),
+    ) -> JSONResponse:
+        from pallas.console.webui.plugin_version_control import (
+            PluginVersionError,
+            get_version_changelog,
+        )
+
+        try:
+            data = await get_version_changelog(kind, target_id, version, repository_url)
+        except PluginVersionError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+        return JSONResponse({"ok": True, "data": data})
+
+    @router.post(f"{x}/plugins/versions/lock", include_in_schema=True)
+    async def _plugin_version_lock(
+        body: PluginVersionLockBody,
+        token: str | None = Query(default=None),
+        x_pallas_token: str | None = Header(default=None, alias="X-Pallas-Token"),
+    ) -> JSONResponse:
+        check_pallas_write_token(plugin_config, x_pallas_token=x_pallas_token, token=token)
+        from pallas.console.webui.plugin_version_control import PluginVersionError, lock_payload
+
+        try:
+            data = lock_payload(
+                body.kind,
+                body.target,
+                body.version,
+                ref=body.ref,
+                lock=body.locked,
+            )
+        except PluginVersionError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+        drop_read_cache(("plugins-community-store", "plugins-official-extensions"))
+        return JSONResponse({"ok": True, "data": data})
+
+    @router.get(f"{x}/plugins/versions/backups", include_in_schema=True)
+    async def _plugin_version_backups(
+        plugin_id: str = Query(..., min_length=1, max_length=64),
+    ) -> JSONResponse:
+        from pallas.console.webui.community_plugin_install import CommunityPluginInstallError
+        from pallas.console.webui.plugin_version_backup import load_backups
+
+        try:
+            backups = load_backups(plugin_id)
+        except CommunityPluginInstallError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+        return JSONResponse({"ok": True, "data": {"plugin_id": plugin_id, "backups": backups}})
+
+    @router.post(f"{x}/plugins/community-plugins/restore", include_in_schema=True)
+    async def _plugins_community_plugins_restore(
+        body: PluginBackupRestoreBody,
+        token: str | None = Query(default=None),
+        x_pallas_token: str | None = Header(default=None, alias="X-Pallas-Token"),
+    ) -> JSONResponse:
+        check_pallas_write_token(plugin_config, x_pallas_token=x_pallas_token, token=token)
+        from pallas.console.cli.community_plugin_activation import (
+            append_community_activation_note,
+            append_community_activation_result,
+        )
+        from pallas.console.webui.community_plugin_install import (
+            CommunityPluginInstallError,
+            extra_plugin_dirs_ready,
+        )
+        from pallas.console.webui.plugin_version_backup import PluginBackupError, restore_plugin_backup
+
+        try:
+            result = await asyncio.to_thread(restore_plugin_backup, body.plugin_id, body.backup_id)
+        except (PluginBackupError, CommunityPluginInstallError) as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+        result["extra_plugin_dirs_ready"] = extra_plugin_dirs_ready()
+        result = append_community_activation_result(result, action="update", restart=bool(body.restart))
+        result["message"] = append_community_activation_note(
+            str(result.get("message") or "已恢复备份"),
+            result,
+            action="update",
+        )
+        drop_read_cache(("plugins", "plugins-community-store"))
+        return JSONResponse({"ok": True, "data": result})
 
     @router.get(f"{x}/plugins/store/readme", include_in_schema=True)
     async def _plugins_store_readme(
@@ -696,6 +842,9 @@ def register_plugins_console_router(
         try:
             data = await install_official_extension_with_options(
                 body.package,
+                version=body.version,
+                allow_incompatible=bool(body.allow_incompatible),
+                lock_version=bool(body.lock_version),
                 restart=bool(body.restart),
             )
             drop_read_cache(("plugins-official-extensions", "plugins"))
@@ -727,6 +876,9 @@ def register_plugins_console_router(
         async def runner(j) -> None:
             data = await install_official_extension_with_options(
                 j.target,
+                version=body.version,
+                allow_incompatible=bool(body.allow_incompatible),
+                lock_version=bool(body.lock_version),
                 restart=bool(body.restart),
                 on_progress=job_progress_reporter(j),
             )
@@ -758,6 +910,9 @@ def register_plugins_console_router(
         async def runner(j) -> None:
             data = await update_official_extension_with_options(
                 j.target,
+                version=body.version,
+                allow_incompatible=bool(body.allow_incompatible),
+                lock_version=bool(body.lock_version),
                 restart=bool(body.restart),
                 on_progress=job_progress_reporter(j),
             )
@@ -897,6 +1052,9 @@ def register_plugins_console_router(
         try:
             data = await update_official_extension_with_options(
                 body.package,
+                version=body.version,
+                allow_incompatible=bool(body.allow_incompatible),
+                lock_version=bool(body.lock_version),
                 restart=bool(body.restart),
             )
             drop_read_cache(("plugins-official-extensions", "plugins"))
@@ -1033,10 +1191,15 @@ def register_plugins_console_router(
 
         try:
             plugin_id, repo_url, ref = await _resolve_community_plugin_target(body)
+            if body.version and not (body.ref or "").strip():
+                ref = f"v{body.version.strip()}" if not body.version.strip().startswith("v") else body.version.strip()
             data = await install_community_plugin_with_options(
                 plugin_id,
                 repository_url=repo_url,
                 ref=ref,
+                version=body.version,
+                allow_incompatible=bool(body.allow_incompatible),
+                lock_version=bool(body.lock_version),
                 restart=bool(body.restart),
             )
             drop_read_cache(("plugins-community-store", "plugins"))
@@ -1064,6 +1227,8 @@ def register_plugins_console_router(
 
         check_pallas_write_token(plugin_config, x_pallas_token=x_pallas_token, token=token)
         plugin_id, repo_url, ref = await _resolve_community_plugin_target(body)
+        if body.version and not (body.ref or "").strip():
+            ref = f"v{body.version.strip()}" if not body.version.strip().startswith("v") else body.version.strip()
         job = await create_plugin_store_job(kind="community", target=plugin_id, action="install")
 
         async def runner(j) -> None:
@@ -1071,6 +1236,9 @@ def register_plugins_console_router(
                 j.target,
                 repository_url=repo_url,
                 ref=ref,
+                version=body.version,
+                allow_incompatible=bool(body.allow_incompatible),
+                lock_version=bool(body.lock_version),
                 restart=bool(body.restart),
                 on_progress=job_progress_reporter(j),
             )
@@ -1118,11 +1286,14 @@ def register_plugins_console_router(
         check_pallas_write_token(plugin_config, x_pallas_token=x_pallas_token, token=token)
         ref = (body.ref or "main").strip() or "main"
         if not (body.ref or "").strip():
-            index = await load_community_plugin_index_safe()
-            for entry in index.get("plugins") or []:
-                if str(entry.get("plugin_id")) == body.plugin_id.strip():
-                    ref = str(entry.get("ref") or ref).strip() or "main"
-                    break
+            if body.version:
+                ref = f"v{body.version.strip()}" if not body.version.strip().startswith("v") else body.version.strip()
+            else:
+                index = await load_community_plugin_index_safe()
+                for entry in index.get("plugins") or []:
+                    if str(entry.get("plugin_id")) == body.plugin_id.strip():
+                        ref = str(entry.get("ref") or ref).strip() or "main"
+                        break
         job = await create_plugin_store_job(
             kind="community",
             target=body.plugin_id.strip(),
@@ -1133,6 +1304,10 @@ def register_plugins_console_router(
             data = await update_community_plugin_with_options(
                 j.target,
                 ref=ref,
+                version=body.version,
+                allow_incompatible=bool(body.allow_incompatible),
+                lock_version=bool(body.lock_version),
+                backup=bool(body.backup),
                 restart=bool(body.restart),
                 on_progress=job_progress_reporter(j),
             )
@@ -1220,15 +1395,22 @@ def register_plugins_console_router(
 
         ref = (body.ref or "main").strip() or "main"
         if not (body.ref or "").strip():
-            index = await load_community_plugin_index_safe()
-            for entry in index.get("plugins") or []:
-                if str(entry.get("plugin_id")) == body.plugin_id.strip():
-                    ref = str(entry.get("ref") or ref).strip() or "main"
-                    break
+            if body.version:
+                ref = f"v{body.version.strip()}" if not body.version.strip().startswith("v") else body.version.strip()
+            else:
+                index = await load_community_plugin_index_safe()
+                for entry in index.get("plugins") or []:
+                    if str(entry.get("plugin_id")) == body.plugin_id.strip():
+                        ref = str(entry.get("ref") or ref).strip() or "main"
+                        break
         try:
             data = await update_community_plugin_with_options(
                 body.plugin_id,
                 ref=ref,
+                version=body.version,
+                allow_incompatible=bool(body.allow_incompatible),
+                lock_version=bool(body.lock_version),
+                backup=bool(body.backup),
                 restart=bool(body.restart),
             )
             drop_read_cache(("plugins-community-store", "plugins"))

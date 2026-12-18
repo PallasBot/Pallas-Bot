@@ -234,6 +234,9 @@ def auto_update_status_payload(config: Any | None = None) -> dict[str, Any]:
         },
         "plugins": {
             "enabled": bool(getattr(cfg, "pallas_plugins_auto_update_enabled", False)),
+            "policy": str(getattr(cfg, "pallas_plugins_auto_update_policy", "compatible") or "compatible"),
+            "skip_locked": bool(getattr(cfg, "pallas_plugins_auto_update_skip_locked", True)),
+            "backup": bool(getattr(cfg, "pallas_plugins_auto_update_backup", True)),
             **plugins,
         },
         "last_run_at": state.get("last_run_at"),
@@ -509,6 +512,11 @@ async def _run_plugins_target(*, config: Any | None = None, force: bool = False)
 
     cfg = config if config is not None else get_pallas_webui_config()
     enabled = bool(getattr(cfg, "pallas_plugins_auto_update_enabled", False))
+    policy = str(getattr(cfg, "pallas_plugins_auto_update_policy", "compatible") or "compatible").strip().lower()
+    if policy not in ("compatible", "patch", "notify"):
+        policy = "compatible"
+    skip_locked = bool(getattr(cfg, "pallas_plugins_auto_update_skip_locked", True))
+    backup_enabled = bool(getattr(cfg, "pallas_plugins_auto_update_backup", True))
     now = time.time()
 
     if not enabled and not force:
@@ -557,12 +565,74 @@ async def _run_plugins_target(*, config: Any | None = None, force: bool = False)
         )
         return {"result": "up_to_date", "updated": [], "failed": []}
 
+    if policy == "notify":
+        available = len(official_todo) + len(community_todo)
+        _patch_target(
+            "plugins",
+            {
+                "last_check_at": now,
+                "last_check_result": "skipped",
+                "last_error": None,
+                "updated": [],
+                "failed": [],
+                "skip_reason": "notify_only",
+            },
+        )
+        return {"result": "skipped", "reason": "notify_only", "available": available}
+
+    from pallas.console.webui.plugin_version_control import get_version_lock, is_patch_update
+
+    official_todo = [
+        pkg
+        for pkg in official_todo
+        if not (skip_locked and get_version_lock("official", pkg) is not None)
+        and (
+            policy != "patch"
+            or is_patch_update(
+                (official.get(pkg) or {}).get("installed_version"),
+                (official.get(pkg) or {}).get("latest_version"),
+            )
+        )
+    ]
+    community_todo = [
+        pid
+        for pid in community_todo
+        if not (skip_locked and get_version_lock("community", pid) is not None)
+        and (
+            policy != "patch"
+            or is_patch_update(
+                (community.get(pid) or {}).get("installed_version"),
+                (community.get(pid) or {}).get("latest_version"),
+            )
+        )
+    ]
+    if not official_todo and not community_todo:
+        _patch_target(
+            "plugins",
+            {
+                "last_check_at": now,
+                "last_check_result": "skipped",
+                "last_error": None,
+                "updated": [],
+                "failed": [],
+                "skip_reason": "locked_or_policy",
+            },
+        )
+        return {"result": "skipped", "reason": "locked_or_policy", "updated": [], "failed": []}
+
     updated: list[dict[str, str]] = []
     failed: list[dict[str, str]] = []
     for pkg in official_todo:
         try:
-            await update_official_extension_with_options(pkg, restart=False)
             entry = official.get(pkg) or {}
+            options: dict[str, Any] = {}
+            if get_version_lock("official", pkg) is not None:
+                target_version = str(entry.get("latest_version") or "").strip()
+                if not target_version:
+                    failed.append({"id": pkg, "error": "缺少可锁定的目标版本"})
+                    continue
+                options = {"version": target_version, "lock_version": True}
+            await update_official_extension_with_options(pkg, restart=False, **options)
             updated.append({
                 "id": pkg,
                 "source": "official",
@@ -578,9 +648,16 @@ async def _run_plugins_target(*, config: Any | None = None, force: bool = False)
     for pid in community_todo:
         try:
             before_version = _community_plugin_version(pid)
-            await update_community_plugin(pid)
-            after_version = _community_plugin_version(pid)
             entry = community.get(pid) or {}
+            options: dict[str, Any] = {"backup": backup_enabled}
+            if get_version_lock("community", pid) is not None:
+                target_version = str(entry.get("latest_version") or "").strip()
+                if not target_version:
+                    failed.append({"id": pid, "error": "缺少可锁定的目标版本"})
+                    continue
+                options.update({"version": target_version, "lock_version": True})
+            await update_community_plugin(pid, **options)
+            after_version = _community_plugin_version(pid)
             if before_version and after_version and before_version != after_version:
                 from_ref, to_ref, ref_kind = before_version, after_version, "version"
             else:

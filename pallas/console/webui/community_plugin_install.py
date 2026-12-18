@@ -7,7 +7,7 @@ import json
 import re
 import shutil
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from nonebot import logger
 from packaging.version import InvalidVersion, Version
@@ -33,6 +33,7 @@ COMMUNITY_PLUGINS_DIR = "local/plugins"
 INSTALL_TIMEOUT_S = 300.0
 UNINSTALL_TIMEOUT_S = 60.0
 PLUGIN_ID_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+GIT_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$")
 ALLOWED_GIT_HOSTS = ("github.com", "gitlab.com", "gitee.com", "codeberg.org")
 # 子目录插件包布局的安装元数据（放仓库壳外，避免被 git clean 误删）
 _INSTALL_META_DIR = ".pallas-install"
@@ -79,6 +80,15 @@ def validate_git_repository(url: str) -> str:
     if ".." in repo or "\0" in repo:
         raise CommunityPluginInstallError("非法仓库地址")
     return repo
+
+
+def validate_git_ref(ref: str) -> str:
+    value = (ref or "").strip()
+    if not value:
+        return "main"
+    if not GIT_REF_RE.fullmatch(value) or ".." in value or "/." in value or value.endswith((".", "/")) or "@{" in value:
+        raise CommunityPluginInstallError(f"非法 Git 版本引用：{ref}")
+    return value
 
 
 async def ensure_community_plugin_compatible(plugin_id: str) -> str | None:
@@ -328,11 +338,18 @@ async def install_community_plugin(
     *,
     repository_url: str,
     ref: str = "main",
+    version: str | None = None,
+    allow_incompatible: bool = False,
+    lock_version: bool = False,
     on_progress: ProgressReporter | None = None,
 ) -> dict[str, str | bool]:
     pid = validate_plugin_id(plugin_id)
     repo = validate_git_repository(repository_url)
-    branch = (ref or "main").strip() or "main"
+    explicit_version = (version or "").strip() or None
+    raw_ref = (ref or "main").strip() or "main"
+    if explicit_version and raw_ref == "main":
+        raw_ref = f"v{explicit_version}"
+    branch = validate_git_ref(raw_ref)
     dest = plugin_install_path(pid)
     _report(on_progress, 5, "准备安装…")
     if dest.exists():
@@ -340,7 +357,48 @@ async def install_community_plugin(
             f"local/plugins/{pid} 已存在，请先卸载或手工更新",
             status_code=409,
         )
-    compatibility_warning = await ensure_community_plugin_compatible(pid)
+    from pallas.console.webui.plugin_version_control import (
+        PluginVersionError,
+        ensure_community_version_compatible,
+        get_version_lock,
+        recommended_community_version,
+        set_version_lock,
+    )
+
+    selected_by_platform = False
+    recommended: dict[str, Any] | None = None
+    if explicit_version is None:
+        locked = get_version_lock("community", pid)
+        if locked:
+            explicit_version = str(locked.get("version") or "").strip() or None
+            branch = validate_git_ref(str(locked.get("ref") or branch))
+        else:
+            try:
+                recommended, _repo = await recommended_community_version(pid, repo)
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Community plugin recommended version check failed for [{}]: [{}]", pid, exc)
+            if recommended:
+                explicit_version = str(recommended.get("version") or "").strip() or None
+                branch = validate_git_ref(str(recommended.get("tag") or f"v{explicit_version}"))
+                selected_by_platform = True
+    compatibility_warning = ""
+    if explicit_version and not selected_by_platform:
+        try:
+            compatibility_warning = await ensure_community_version_compatible(
+                pid,
+                repo,
+                explicit_version,
+                ref=branch,
+                allow_incompatible=allow_incompatible,
+            )
+        except PluginVersionError as exc:
+            raise CommunityPluginInstallError(exc.detail, status_code=exc.status_code) from exc
+    elif explicit_version and selected_by_platform:
+        recommended_entry = recommended or {}
+        if recommended_entry.get("compatibility") == "unknown":
+            compatibility_warning = f"版本 {explicit_version} 未声明最低 Pallas-Bot 版本，兼容性未验证。"
+    else:
+        compatibility_warning = await ensure_community_plugin_compatible(pid) or ""
     _clear_install_meta(pid)
     dest.parent.mkdir(parents=True, exist_ok=True)
     logger.info(
@@ -415,6 +473,8 @@ async def install_community_plugin(
     if not dirs_ready:
         msg += ' 请在 config/pallas.toml 的 [bootstrap].extra_plugin_dirs 加入 "local/plugins"。'
     _report(on_progress, 95, "安装完成")
+    if (version or "").strip():
+        set_version_lock("community", pid, explicit_version or "", ref=branch, lock=lock_version)
     return {
         "plugin_id": pid,
         "local_path": f"{COMMUNITY_PLUGINS_DIR}/{pid}/",
@@ -424,6 +484,8 @@ async def install_community_plugin(
         "restart_available": bot_lifecycle_available(),
         "deps_installed": installed_deps,
         "deps_missing": still_missing,
+        "version": explicit_version,
+        "ref": branch,
         "message": msg,
         "stdout_tail": tail_output(out),
     }
@@ -433,16 +495,44 @@ async def update_community_plugin(
     plugin_id: str,
     *,
     ref: str = "main",
+    version: str | None = None,
+    allow_incompatible: bool = False,
+    lock_version: bool = False,
+    backup: bool = True,
     on_progress: ProgressReporter | None = None,
 ) -> dict[str, str | bool]:
     pid = validate_plugin_id(plugin_id)
-    branch = (ref or "main").strip() or "main"
+    explicit_version = (version or "").strip() or None
+    raw_ref = (ref or "main").strip() or "main"
+    if explicit_version and raw_ref == "main":
+        raw_ref = f"v{explicit_version}"
+    branch = validate_git_ref(raw_ref)
     dest = plugin_install_path(pid)
     _report(on_progress, 5, "准备更新…")
     if not local_plugin_installed(pid):
         raise CommunityPluginInstallError(f"local/plugins/{pid} 未安装，无法更新")
-    compatibility_warning = await ensure_community_plugin_compatible(pid)
-    logger.info("Community plugin [{}] is being updated to ref [{}]", pid, branch)
+    from pallas.console.webui.plugin_version_backup import (
+        PluginBackupError,
+        create_plugin_backup,
+        restore_plugin_backup,
+    )
+    from pallas.console.webui.plugin_version_control import (
+        PluginVersionError,
+        ensure_community_version_compatible,
+        get_version_lock,
+        recommended_community_version,
+        set_version_lock,
+    )
+
+    user_version = explicit_version
+    target_version = explicit_version
+    if user_version is None:
+        locked = get_version_lock("community", pid)
+        if locked:
+            raise CommunityPluginInstallError(
+                f"插件 {pid} 已锁定版本 {locked.get('version')}，请先解除锁定或明确选择目标版本",
+                status_code=409,
+            )
     code, remote_url, err = await run_git_command(
         INSTALL_TIMEOUT_S,
         "remote",
@@ -455,6 +545,33 @@ async def update_community_plugin(
             f"无法读取 git origin：{tail_output(err or '无 remote')}",
             status_code=502,
         )
+    compatibility_warning = ""
+    if user_version:
+        try:
+            compatibility_warning = await ensure_community_version_compatible(
+                pid,
+                remote_url,
+                user_version,
+                ref=branch,
+                allow_incompatible=allow_incompatible,
+            )
+        except PluginVersionError as exc:
+            raise CommunityPluginInstallError(exc.detail, status_code=exc.status_code) from exc
+    else:
+        recommended = None
+        try:
+            recommended, _repo = await recommended_community_version(pid, remote_url)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Community plugin recommended version check failed for [{}]: [{}]", pid, exc)
+        if recommended:
+            target_version = str(recommended.get("version") or "").strip() or None
+            branch = validate_git_ref(str(recommended.get("tag") or f"v{target_version}"))
+            compatibility = recommended.get("compatibility")
+            if compatibility == "unknown":
+                compatibility_warning = f"版本 {target_version} 未声明最低 Pallas-Bot 版本，兼容性未验证。"
+        else:
+            compatibility_warning = await ensure_community_plugin_compatible(pid) or ""
+    logger.info("Community plugin [{}] is being updated to ref [{}]", pid, branch)
     canonical = canonical_github_https_url(remote_url)
     # origin 可能是镜像 URL（WebUI 镜像切换改写），git insteadOf 无法把它还原；
     # 统一 canonical 化后逐镜像生成显式 fetch URL，保证 failover 对任意形态 origin 都生效。
@@ -466,80 +583,111 @@ async def update_community_plugin(
     last_detail = ""
     update_ok = False
     out = ""
-    for mirror in mirrors:
-        fetch_url = rewrite_github_url(canonical or remote_url, mirror)
-        _report(on_progress, 25, "git fetch…")
-        code, out, err = await run_git_command(
-            INSTALL_TIMEOUT_S,
-            "fetch",
-            fetch_url,
-            branch,
-            cwd=str(dest),
-        )
-        if code != 0:
-            last_detail = err or out or "(无输出)"
-            continue
-        _report(on_progress, 55, "同步到最新提交…")
-        code, out, err = await run_git_command(
-            INSTALL_TIMEOUT_S,
-            "reset",
-            "--hard",
-            "FETCH_HEAD",
-            cwd=str(dest),
-        )
-        if code != 0:
-            last_detail = err or out or "(无输出)"
-            continue
-        update_ok = True
-        break
-    if not update_ok:
-        raise CommunityPluginInstallError(
-            f"git fetch 失败：{tail_output(last_detail)}",
-            status_code=502,
-        )
-    _report(on_progress, 85, "校验插件包…")
-    meta = _read_install_meta(pid)
-    if meta and meta.get("layout") == "subdir":
-        code, clean_out, clean_err = await run_git_command(
-            INSTALL_TIMEOUT_S,
-            "clean",
-            "-fdx",
-            cwd=str(dest),
-        )
-        if code != 0:
+    backup_meta: dict[str, object] | None = None
+    try:
+        for mirror in mirrors:
+            fetch_url = rewrite_github_url(canonical or remote_url, mirror)
+            _report(on_progress, 25, "git fetch…")
+            code, out, err = await run_git_command(
+                INSTALL_TIMEOUT_S,
+                "fetch",
+                fetch_url,
+                branch,
+                cwd=str(dest),
+            )
+            if code != 0:
+                last_detail = err or out or "(无输出)"
+                continue
+            if backup and backup_meta is None:
+                _report(on_progress, 45, "备份当前版本…")
+                try:
+                    backup_meta = await asyncio.to_thread(create_plugin_backup, pid, dest)
+                except PluginBackupError as exc:
+                    raise CommunityPluginInstallError(exc.detail, status_code=exc.status_code) from exc
+            _report(on_progress, 55, "同步到所选版本…")
+            code, out, err = await run_git_command(
+                INSTALL_TIMEOUT_S,
+                "reset",
+                "--hard",
+                "FETCH_HEAD",
+                cwd=str(dest),
+            )
+            if code != 0:
+                last_detail = err or out or "(无输出)"
+                continue
+            update_ok = True
+            break
+        if not update_ok:
             raise CommunityPluginInstallError(
-                f"更新后清理旧插件包失败：{tail_output(clean_err or clean_out or '无输出')}",
+                f"git fetch 失败：{tail_output(last_detail)}",
                 status_code=502,
             )
-    _clear_install_meta(pid)
-    package = find_plugin_package(dest)
-    if package is None:
-        raise CommunityPluginInstallError(
-            "未找到唯一且安全的插件包，请检查 __init__.py 和 pyproject.toml 声明（不是有效 NoneBot 插件包）",
-            status_code=502,
-        )
-    if package != dest:
-        package_meta = {
-            "layout": "subdir",
-            "subdir": package.relative_to(dest.resolve()).as_posix(),
-            "plugin_id": pid,
-        }
-        _promote_subdir_plugin(dest, package)
-        _write_install_meta(pid, package_meta)
-    _report(on_progress, 90, "安装依赖…")
-    installed_deps, still_missing, deps_error = await install_missing_dependencies(dest, on_progress=on_progress)
-    if still_missing:
-        raise CommunityPluginInstallError(
-            f"依赖安装失败：{deps_error}。请手动执行：uv pip install {' '.join(still_missing)}",
-            status_code=502,
-        )
+        _report(on_progress, 85, "校验插件包…")
+        meta = _read_install_meta(pid)
+        if meta and meta.get("layout") == "subdir":
+            code, clean_out, clean_err = await run_git_command(
+                INSTALL_TIMEOUT_S,
+                "clean",
+                "-fdx",
+                cwd=str(dest),
+            )
+            if code != 0:
+                raise CommunityPluginInstallError(
+                    f"更新后清理旧插件包失败：{tail_output(clean_err or clean_out or '无输出')}",
+                    status_code=502,
+                )
+        _clear_install_meta(pid)
+        package = find_plugin_package(dest)
+        if package is None:
+            raise CommunityPluginInstallError(
+                "未找到唯一且安全的插件包，请检查 __init__.py 和 pyproject.toml 声明（不是有效 NoneBot 插件包）",
+                status_code=502,
+            )
+        if package != dest:
+            package_meta = {
+                "layout": "subdir",
+                "subdir": package.relative_to(dest.resolve()).as_posix(),
+                "plugin_id": pid,
+            }
+            _promote_subdir_plugin(dest, package)
+            _write_install_meta(pid, package_meta)
+        _report(on_progress, 90, "安装依赖…")
+        installed_deps, still_missing, deps_error = await install_missing_dependencies(dest, on_progress=on_progress)
+        if still_missing:
+            raise CommunityPluginInstallError(
+                f"依赖安装失败：{deps_error}。请手动执行：uv pip install {' '.join(still_missing)}",
+                status_code=502,
+            )
+    except Exception as exc:  # noqa: BLE001
+        if backup_meta is not None:
+            try:
+                await asyncio.to_thread(restore_plugin_backup, pid, str(backup_meta["backup_id"]))
+            except Exception as restore_exc:  # noqa: BLE001
+                logger.error("恢复社区插件 [{}] 备份失败：[{}]", pid, restore_exc)
+                detail = exc.detail if isinstance(exc, CommunityPluginInstallError) else str(exc)
+                raise CommunityPluginInstallError(
+                    f"更新失败（{detail}），且恢复备份失败：{restore_exc}",
+                    status_code=502,
+                ) from exc
+            detail = exc.detail if isinstance(exc, CommunityPluginInstallError) else str(exc)
+            raise CommunityPluginInstallError(
+                f"更新失败，已恢复到更新前版本：{detail}",
+                status_code=exc.status_code if isinstance(exc, CommunityPluginInstallError) else 502,
+            ) from exc
+        raise
     _report(on_progress, 94, "依赖安装完成")
     dirs_ready = extra_plugin_dirs_ready()
     msg = f"已更新 local/plugins/{pid}/。"
+    if target_version:
+        msg = f"已将 local/plugins/{pid}/ 切换到 {target_version}。"
     if compatibility_warning:
         msg += f" {compatibility_warning}。"
+    if backup_meta is not None:
+        msg += " 更新前备份已保留。"
     if not dirs_ready:
         msg += ' 请在 config/pallas.toml 的 [bootstrap].extra_plugin_dirs 加入 "local/plugins"。'
+    if (version or "").strip():
+        set_version_lock("community", pid, target_version or "", ref=branch, lock=lock_version)
     _report(on_progress, 95, "更新完成")
     return {
         "plugin_id": pid,
@@ -550,6 +698,9 @@ async def update_community_plugin(
         "restart_available": bot_lifecycle_available(),
         "deps_installed": installed_deps,
         "deps_missing": still_missing,
+        "version": target_version,
+        "ref": branch,
+        "backup_id": str(backup_meta["backup_id"]) if backup_meta else None,
         "message": msg,
         "stdout_tail": tail_output(out),
     }

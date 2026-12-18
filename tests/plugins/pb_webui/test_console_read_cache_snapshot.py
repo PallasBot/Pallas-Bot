@@ -272,3 +272,48 @@ def test_container_metrics_are_scoped_and_unknown_is_not_unlimited(tmp_path, mon
     assert not metrics["memory_unlimited"] and metrics["memory_limit"] is None
     monkeypatch.setattr(cm, "running_in_docker", lambda: False)
     assert cm.docker_runtime_metrics() is None
+
+
+@pytest.mark.asyncio
+async def test_plugin_auto_update_policy_skips_notify_and_locked(tmp_path, monkeypatch) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from packages.pb_webui import webui_auto_update as au
+    from pallas.console.webui import plugin_update_snapshot as pus
+    from pallas.console.webui import plugin_version_control as vc
+
+    monkeypatch.setattr(vc, "preferences_path", lambda: tmp_path / "preferences.json")
+    monkeypatch.setattr(au, "auto_update_state_path", lambda: tmp_path / "auto_update_state.json")
+    snap = {
+        "official": {
+            "pallas-plugin-duel": {
+                "has_update": True,
+                "installed_ref": "4.0.30",
+                "latest_ref": "4.1.0",
+                "installed_version": "4.0.30",
+                "latest_version": "4.1.0",
+            }
+        },
+        "community": {},
+    }
+    monkeypatch.setattr(pus, "refresh_plugin_update_snapshot", AsyncMock(return_value=snap))
+    update_mock = AsyncMock()
+    monkeypatch.setattr(
+        "pallas.console.cli.extension_ops.update_official_extension_with_options",
+        update_mock,
+    )
+    cfg = SimpleNamespace(
+        pallas_plugins_auto_update_enabled=True,
+        pallas_plugins_auto_update_policy="notify",
+        pallas_plugins_auto_update_skip_locked=True,
+        pallas_plugins_auto_update_backup=True,
+    )
+    assert (await au._run_plugins_target(config=cfg))["reason"] == "notify_only"
+    cfg.pallas_plugins_auto_update_policy = "compatible"
+    vc.set_version_lock("official", "pallas-plugin-duel", "4.0.30")
+    assert (await au._run_plugins_target(config=cfg))["reason"] == "locked_or_policy"
+    vc.set_version_lock("official", "pallas-plugin-duel", "", lock=False)
+    cfg.pallas_plugins_auto_update_policy = "patch"
+    assert (await au._run_plugins_target(config=cfg))["reason"] == "locked_or_policy"
+    update_mock.assert_not_awaited()

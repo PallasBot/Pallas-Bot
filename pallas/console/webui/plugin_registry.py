@@ -71,6 +71,7 @@ def loaded_extra_reload_policies(plugin_ids: list[str]) -> dict[str, str]:
 def build_official_extension_rows() -> list[dict[str, Any]]:
     """按 pip 包聚合 extra 插件。"""
     from pallas.console.webui.plugin_update_snapshot import load_snapshot
+    from pallas.console.webui.plugin_version_control import get_version_lock
 
     update_snapshot = load_snapshot()
     official_updates = update_snapshot.get("official") or {}
@@ -111,6 +112,7 @@ def build_official_extension_rows() -> list[dict[str, Any]]:
         has_update = snap_entry.get("has_update") if isinstance(snap_entry, dict) else None
         installed_ref = snap_entry.get("installed_ref") if isinstance(snap_entry, dict) else None
         latest_ref = snap_entry.get("latest_ref") if isinstance(snap_entry, dict) else None
+        lock = get_version_lock("official", package)
         rows.append({
             "package": package,
             "plugin_ids": plugin_ids,
@@ -142,6 +144,8 @@ def build_official_extension_rows() -> list[dict[str, Any]]:
             "has_update": has_update,
             "installed_ref": installed_ref,
             "latest_ref": latest_ref,
+            "locked": lock is not None,
+            "locked_version": str(lock.get("version") or "") if lock else None,
             "status": status,
         })
     from pallas.console.webui.plugin_store_assets import apply_asset_snapshot_to_rows

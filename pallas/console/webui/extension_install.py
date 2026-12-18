@@ -8,9 +8,16 @@ import shutil
 from typing import TYPE_CHECKING
 
 from nonebot import logger
-from packaging.version import InvalidVersion, Version
 
-from pallas.console.webui.plugin_update_snapshot import release_info
+from pallas.console.webui.plugin_version_control import (
+    PluginVersionError,
+    compatibility_for_min,
+    fetch_official_release_info,
+    get_official_versions,
+    get_version_lock,
+    parse_min_pallas_version,
+    set_version_lock,
+)
 from pallas.core.foundation.paths import PROJECT_ROOT
 from pallas.core.platform.bot_runtime.plugin_matrix import (
     EXTRA_PACKAGE_MODULES,
@@ -102,39 +109,65 @@ def tail_output(text: str, *, limit: int = 2000) -> str:
     return t[-limit:]
 
 
-async def checked_requirement(pkg: str) -> tuple[str, str]:
+async def checked_requirement(
+    pkg: str,
+    *,
+    version: str | None = None,
+    allow_incompatible: bool = False,
+) -> tuple[str, str, str]:
     from pallas import __version__
 
-    info = await release_info(pkg)
-    if not info or not info.get("version"):
-        raise ExtensionInstallError(f"无法获取 {pkg} 的 PyPI 版本信息，请稍后重试", status_code=502)
-    keywords = info.get("keywords") or ""
-    if not isinstance(keywords, str):
-        raise ExtensionInstallError(f"{pkg} 的 PyPI 关键词格式无效")
-    minima = []
-    for keyword in keywords.split(","):
-        key, _, value = keyword.partition("=")
-        if key.strip() == "min_pallas_version":
-            minima.append(value.strip())
-    try:
-        version = Version(str(info["version"]))
-        current = Version(__version__)
-        minimum = max(map(Version, minima), default=None)
-    except InvalidVersion as exc:
-        raise ExtensionInstallError(f"{pkg} 或 Pallas-Bot 的版本声明无效：{exc}") from exc
-    requirement = f"{pkg}=={version}"
-    if minimum is None:
+    if version:
+        info = await fetch_official_release_info(pkg, version)
+        if not info:
+            raise ExtensionInstallError(f"无法获取 {pkg} {version} 的 PyPI 版本信息", status_code=404)
+        target_version = str(info.get("version") or version).strip()
+        minimum = parse_min_pallas_version(info.get("keywords"))
+    else:
+        info = await fetch_official_release_info(pkg)
+        target_version = str((info or {}).get("version") or "").strip()
+        if not target_version:
+            raise ExtensionInstallError(f"无法获取 {pkg} 的 PyPI 版本信息，请稍后重试", status_code=502)
+        minimum = parse_min_pallas_version((info or {}).get("keywords"))
+        compatibility = compatibility_for_min(minimum)
+        if compatibility == "invalid":
+            raise ExtensionInstallError(f"{pkg}=={target_version} 的最低 Pallas-Bot 版本声明无效：{minimum}")
+        if compatibility == "incompatible":
+            try:
+                payload = await get_official_versions(pkg, refresh=True)
+            except PluginVersionError as exc:
+                raise ExtensionInstallError(exc.detail, status_code=exc.status_code) from exc
+            recommended = next((item for item in payload["versions"] if item["recommended"]), None)
+            if recommended is None:
+                raise ExtensionInstallError(
+                    f"{pkg} 没有适用于当前 Pallas-Bot {__version__} 的兼容版本",
+                    status_code=409,
+                )
+            target_version = str(recommended["version"])
+            minimum = recommended.get("min_pallas_version")
+    requirement = f"{pkg}=={target_version}"
+    compatibility = compatibility_for_min(minimum)
+    if compatibility == "invalid":
+        raise ExtensionInstallError(f"{requirement} 的最低 Pallas-Bot 版本声明无效：{minimum}")
+    if compatibility == "incompatible" and not allow_incompatible:
+        raise ExtensionInstallError(
+            f"{requirement} 需要 Pallas-Bot >= {minimum}，当前版本为 {__version__}",
+        )
+    if compatibility == "unknown":
         warning = "该版本未声明最低 Pallas-Bot 版本，兼容性未验证。"
         logger.warning("安装前检查 [{}]：{}", requirement, warning)
-        return requirement, warning
-    if current < minimum:
-        raise ExtensionInstallError(f"{requirement} 需要 Pallas-Bot >= {minimum}，当前版本为 {current}")
-    return requirement, ""
+        return requirement, warning, target_version
+    if compatibility == "incompatible":
+        return requirement, f"已忽略 {requirement} 的兼容性限制。", target_version
+    return requirement, "", target_version
 
 
 async def install_official_extension(
     package: str,
     *,
+    version: str | None = None,
+    allow_incompatible: bool = False,
+    lock_version: bool = False,
     on_progress: ProgressReporter | None = None,
 ) -> dict[str, str | bool]:
     pkg = resolve_official_extension_package(package)
@@ -148,7 +181,17 @@ async def install_official_extension(
             "already_installed": True,
             "message": "扩展包已在当前环境中。",
         }
-    requirement, warning = await checked_requirement(pkg)
+    requested_version = (version or "").strip() or None
+    explicit_version = requested_version
+    if explicit_version is None:
+        locked = get_version_lock("official", pkg)
+        if locked:
+            explicit_version = str(locked.get("version") or "").strip() or None
+    requirement, warning, target_version = await checked_requirement(
+        pkg,
+        version=explicit_version,
+        allow_incompatible=allow_incompatible,
+    )
     logger.info("[WebUI] 安装官方插件，package [{}]", pkg)
     _report(on_progress, 20, "执行 uv pip install…")
     code, out, err = await run_uv_command(
@@ -169,12 +212,15 @@ async def install_official_extension(
             status_code=502,
         )
     _report(on_progress, 95, "安装完成")
+    if requested_version is not None:
+        set_version_lock("official", pkg, target_version, lock=lock_version)
     logger.info("[WebUI] 官方插件安装完成，package [{}]", pkg)
     return {
         "package": pkg,
         "pip_installed": True,
         "needs_restart": True,
         "already_installed": False,
+        "version": target_version,
         "message": "安装完成。" + warning,
         "stdout_tail": tail_output(out),
     }
@@ -183,13 +229,28 @@ async def install_official_extension(
 async def update_official_extension(
     package: str,
     *,
+    version: str | None = None,
+    allow_incompatible: bool = False,
+    lock_version: bool = False,
     on_progress: ProgressReporter | None = None,
 ) -> dict[str, str | bool]:
     pkg = resolve_official_extension_package(package)
     _report(on_progress, 5, "准备更新…")
     if not pip_package_installed(pkg):
         raise ExtensionInstallError("扩展未安装，请先安装后再更新")
-    requirement, warning = await checked_requirement(pkg)
+    explicit_version = (version or "").strip() or None
+    if explicit_version is None:
+        locked = get_version_lock("official", pkg)
+        if locked:
+            raise ExtensionInstallError(
+                f"{pkg} 已锁定版本 {locked.get('version')}，请先解除锁定或明确选择目标版本",
+                status_code=409,
+            )
+    requirement, warning, target_version = await checked_requirement(
+        pkg,
+        version=explicit_version,
+        allow_incompatible=allow_incompatible,
+    )
     logger.info("[WebUI] 更新官方插件，package [{}]", pkg)
     _report(on_progress, 20, "执行 uv pip install --upgrade…")
     code, out, err = await run_uv_command(
@@ -212,11 +273,14 @@ async def update_official_extension(
             status_code=502,
         )
     _report(on_progress, 95, "更新完成")
+    if explicit_version is not None:
+        set_version_lock("official", pkg, target_version, lock=lock_version)
     logger.info("[WebUI] 官方插件更新完成，package [{}]", pkg)
     return {
         "package": pkg,
         "pip_installed": True,
         "needs_restart": True,
+        "version": target_version,
         "message": "更新完成。" + warning,
         "stdout_tail": tail_output(out),
     }

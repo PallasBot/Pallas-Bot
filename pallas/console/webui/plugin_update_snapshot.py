@@ -153,6 +153,18 @@ async def _check_community(entry: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     repo = str(entry.get("repository_url") or "").strip()
     result: dict[str, Any] = {"has_update": None, "installed_ref": None, "latest_ref": None, "error": None}
 
+    from pallas.console.webui.community_plugin_install import plugin_install_path
+    from pallas.console.webui.plugin_catalog.version import local_plugin_declared_version
+    from pallas.console.webui.plugin_version_control import (
+        get_version_lock,
+        recommended_community_version,
+    )
+
+    result["locked"] = get_version_lock("community", plugin_id) is not None
+    installed_version = local_plugin_declared_version(plugin_install_path(plugin_id))
+    if installed_version:
+        result["installed_version"] = installed_version
+    result["latest_version"] = str(entry.get("version") or "").strip() or None
     local_head = await _community_local_head(plugin_id)
     if local_head is None:
         result["error"] = "本地非 git 仓库或未安装"
@@ -164,7 +176,19 @@ async def _check_community(entry: dict[str, Any]) -> tuple[str, dict[str, Any]]:
         result["error"] = "无远端仓库地址"
         return plugin_id, result
 
-    remote_head = await _community_remote_head(repo, ref)
+    remote_head = None
+    try:
+        recommended, _repo = await recommended_community_version(plugin_id, repo)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Community plugin recommended version check failed for [{}]: [{}]", plugin_id, exc)
+        recommended = None
+    if recommended:
+        remote_head = str(recommended.get("commit") or "").strip() or None
+        result["latest_version"] = str(recommended.get("version") or "").strip() or result["latest_version"]
+        result["min_pallas_version"] = recommended.get("min_pallas_version")
+        result["compatibility"] = recommended.get("compatibility")
+    if not remote_head:
+        remote_head = await _community_remote_head(repo, ref)
     if remote_head is None:
         result["error"] = "远端版本获取失败"
         return plugin_id, result
@@ -218,19 +242,43 @@ async def release_info(package: str) -> dict[str, Any] | None:
 
 
 async def _check_official(package: str) -> tuple[str, dict[str, Any]]:
-    result: dict[str, Any] = {"has_update": None, "installed_ref": None, "latest_ref": None, "error": None}
+    from pallas.console.webui.plugin_version_control import (
+        get_version_lock,
+        recommended_official_version,
+    )
+
+    result: dict[str, Any] = {
+        "has_update": None,
+        "installed_ref": None,
+        "latest_ref": None,
+        "installed_version": None,
+        "latest_version": None,
+        "min_pallas_version": None,
+        "compatibility": None,
+        "locked": False,
+        "error": None,
+    }
     installed = _installed_package_version(package)
     if not installed:
         result["error"] = "未通过 pip 安装"
         return package, result
     result["installed_ref"] = installed
+    result["installed_version"] = installed
+    result["locked"] = get_version_lock("official", package) is not None
 
-    info = await release_info(package)
-    latest = str((info or {}).get("version") or "").strip()
-    if not latest:
-        result["error"] = "PyPI 版本获取失败"
+    try:
+        entry = await recommended_official_version(package)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Official plugin recommended version check failed for [{}]: [{}]", package, exc)
+        entry = None
+    if not entry or not entry.get("version"):
+        result["error"] = "没有适用于当前 Pallas-Bot 的兼容版本"
         return package, result
+    latest = str(entry["version"]).strip()
     result["latest_ref"] = latest
+    result["latest_version"] = latest
+    result["min_pallas_version"] = entry.get("min_pallas_version")
+    result["compatibility"] = entry.get("compatibility")
     result["has_update"] = _version_is_newer(latest, installed)
     return package, result
 
@@ -251,11 +299,20 @@ async def _gather_limited(coros: list) -> list:
 
 async def refresh_plugin_update_snapshot() -> dict[str, Any]:
     """重新比对全部商店插件的版本，落盘并返回新快照。"""
-    from pallas.console.webui.community_plugin_index import load_community_plugin_index_safe
+    from pallas.console.webui.community_plugin_index import (
+        is_official_community_index,
+        load_community_plugin_index_safe,
+    )
+    from pallas.console.webui.community_plugin_releases import (
+        apply_latest_release_versions,
+        load_cached_latest_releases,
+    )
     from pallas.core.platform.bot_runtime.plugin_matrix import OFFICIAL_EXTENSION_REPOS
 
     index = await load_community_plugin_index_safe()
     community_entries = [e for e in (index.get("plugins") or []) if isinstance(e, dict) and e.get("plugin_id")]
+    if is_official_community_index(index):
+        community_entries = apply_latest_release_versions(community_entries, load_cached_latest_releases())
     packages = sorted(OFFICIAL_EXTENSION_REPOS)
 
     community_results, official_results = await asyncio.gather(
