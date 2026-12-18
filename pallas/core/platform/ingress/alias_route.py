@@ -61,6 +61,19 @@ def speak_exclusive_aliases_for_bot_sync(bot_id: int) -> list[str]:
     )
 
 
+def message_addresses_bot(bot_id: int, plain_text: str, *, min_alias_len: int = 2) -> bool:
+    """消息正文是否点名了这只牛的通用/专属别名。"""
+    from pallas.product.llm.speak_perception import text_mentions_aliases
+    from pallas.product.persona.self_identity import extract_generic_self_aliases
+
+    return text_mentions_aliases(
+        plain_text,
+        speak_aliases_for_bot_sync(bot_id),
+        min_alias_len=min_alias_len,
+        generic_aliases=extract_generic_self_aliases(),
+    )
+
+
 def fleet_bots_matching_plain(plain_text: str, *, min_alias_len: int = 2) -> frozenset[int]:
     from pallas.core.platform.multi_bot.fleet import get_fleet_bot_ids
     from pallas.product.llm.speak_perception import text_mentions_aliases

@@ -88,6 +88,7 @@ _TRACE_COUNTERS = frozenset({
     "proposed_tool_call_count",
     "successful_query_call_count",
     "successful_side_effect_call_count",
+    "successful_delivery_call_count",
     "failed_tool_call_count",
     "query_tool_failed_count",
     "query_tool_empty_count",

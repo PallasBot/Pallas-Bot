@@ -114,3 +114,13 @@ class ToolResultEnvelope(BaseModel):
     error: str = ""
     source: str = ""
     audit: ToolAuditInfo = Field(default_factory=ToolAuditInfo)
+
+
+def tool_result_delivered(result: object) -> bool:
+    """工具结果是否明确回传已向用户投递可见内容；副作用成功本身不算投递。"""
+    if not isinstance(result, dict) or not bool(result.get("ok", True)):
+        return False
+    payload = result.get("result")
+    if isinstance(payload, dict):
+        return payload.get("delivered") is True
+    return result.get("delivered") is True

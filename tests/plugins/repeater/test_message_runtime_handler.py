@@ -7,14 +7,14 @@ import pytest
 from pallas.core.platform.message_runtime.models import HandlingOutcome, MessageContext
 
 
-def _context(*, is_to_me: bool = False) -> MessageContext:
+def _context(*, is_to_me: bool = False, plain_text: str = "闲聊") -> MessageContext:
     return MessageContext(
         ingress_id="i-1",
         bot_id=1,
         group_id=2,
         message_id=3,
-        plain_text="闲聊",
-        raw_text="闲聊",
+        plain_text=plain_text,
+        raw_text=plain_text,
         is_to_me=is_to_me,
         command_traffic=False,
         route_modules=frozenset(),
@@ -522,4 +522,7 @@ async def test_repeater_native_handler_keeps_legacy_execution_for_non_fanout(mon
 def test_repeater_native_handler_does_not_compete_with_direct_llm_chat() -> None:
     from packages.repeater.message_runtime_handler import RepeaterDirectHandler
 
-    assert RepeaterDirectHandler().accepts(_context(is_to_me=True)) is False
+    handler = RepeaterDirectHandler()
+    assert handler.accepts(_context(is_to_me=True)) is False
+    assert handler.accepts(_context(plain_text="牛牛检查更新")) is False
+    assert handler.accepts(_context(plain_text="闲聊")) is True

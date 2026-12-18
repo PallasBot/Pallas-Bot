@@ -16,6 +16,7 @@ from pallas.product.llm.tools.arguments import (
     parse_tool_arguments_strict,
 )
 from pallas.product.llm.tools.context import ToolInvokeContext
+from pallas.product.llm.tools.contracts import tool_result_delivered
 from pallas.product.llm.tools.registry import execute_tool_async
 from pallas.product.llm.tools.retry_history import retry_skip_reason
 from pallas.product.llm.turn_budget import (
@@ -244,20 +245,23 @@ def resolve_visible_reply_after_tools(
     freeform_content: str,
     reply_texts: list[str],
     side_effect_ok: bool,
+    visible_delivery_ok: bool = False,
     tool_call_count: int,
 ) -> tuple[str, str]:
-    """动作与开口拆分：有 chat.reply 用其文本；仅副作用成功则静默丢掉自由文本。"""
+    """动作与开口拆分：有 chat.reply 用其文本；仅明确投递用户后才抑制自由文本。"""
     if tool_call_count <= 0:
         return freeform_content, "generate"
     if reply_texts:
         # 最后一次 chat.reply；空串表示显式静默。
         text = str(reply_texts[-1] or "").strip()
         if not text:
-            if side_effect_ok:
+            if visible_delivery_ok or side_effect_ok:
                 return "", "silence_after_side_effect"
             return "", "chat.reply"
         return text, "chat.reply"
-    if side_effect_ok:
+    if visible_delivery_ok:
+        return "", "silence_after_side_effect"
+    if side_effect_ok and not str(freeform_content or "").strip():
         return "", "silence_after_side_effect"
     return freeform_content, "generate"
 
@@ -574,6 +578,7 @@ async def complete_with_tool_loop(
         "tool_selection": tool_selection,
         "successful_query_call_count": 0,
         "successful_side_effect_call_count": 0,
+        "successful_delivery_call_count": 0,
         "failed_tool_call_count": 0,
         "query_tool_failed_count": 0,
         "query_tool_empty_count": 0,
@@ -587,6 +592,7 @@ async def complete_with_tool_loop(
     }
     reply_texts: list[str] = []
     side_effect_ok = False
+    visible_delivery_ok = False
     chat_reply_injected = False
     social_tool_succeeded = False
     tool_call_signatures: set[str] = set()
@@ -618,6 +624,7 @@ async def complete_with_tool_loop(
                 freeform_content="",
                 reply_texts=reply_texts,
                 side_effect_ok=side_effect_ok,
+                visible_delivery_ok=visible_delivery_ok,
                 tool_call_count=int(agent_trace.get("tool_call_count") or 0),
             )
         else:
@@ -657,6 +664,7 @@ async def complete_with_tool_loop(
             freeform_content=freeform,
             reply_texts=reply_texts,
             side_effect_ok=side_effect_ok,
+            visible_delivery_ok=visible_delivery_ok,
             tool_call_count=int(agent_trace.get("tool_call_count") or 0),
         )
         agent_trace["rounds"].append(final_round)
@@ -721,6 +729,7 @@ async def complete_with_tool_loop(
                 freeform_content=freeform,
                 reply_texts=reply_texts,
                 side_effect_ok=side_effect_ok,
+                visible_delivery_ok=visible_delivery_ok,
                 tool_call_count=int(agent_trace.get("tool_call_count") or 0),
             )
             agent_trace["reply_source"] = reply_source
@@ -964,6 +973,11 @@ async def complete_with_tool_loop(
                 "execution_mode": "background" if run_in_background else "inline",
             })
             if summary["ok"]:
+                if tool_result_delivered(result_dict):
+                    visible_delivery_ok = True
+                    agent_trace["successful_delivery_call_count"] = (
+                        int(agent_trace.get("successful_delivery_call_count") or 0) + 1
+                    )
                 record_bot_llm_task(task, "tool_call_ok")
                 if context is not None:
                     from pallas.product.llm.tools.pending_args import clear_pending_tool_draft
@@ -1162,6 +1176,7 @@ async def complete_with_tool_loop(
         freeform_content=freeform,
         reply_texts=reply_texts,
         side_effect_ok=side_effect_ok,
+        visible_delivery_ok=visible_delivery_ok,
         tool_call_count=int(agent_trace.get("tool_call_count") or 0),
     )
     if not content and reply_source == "generate" and not freeform:

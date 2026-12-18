@@ -290,13 +290,13 @@ async def test_no_output_retry_does_not_repeat_prior_side_effecting_tool(
     )
 
     assert budget.used_http_attempts == 3
-    assert result == ""
-    assert assistant["content"] == ""
+    assert result == "完成了"
+    assert assistant["content"] == "完成了"
     assert side_effects == 1
     assert len(provider_calls) == 3
     assert provider_calls[1] == provider_calls[2]
     assert sum(message["role"] == "tool" for message in provider_calls[1]) == 1
-    assert assistant["_agent_trace"]["reply_source"] == "silence_after_side_effect"
+    assert assistant["_agent_trace"]["reply_source"] == "generate"
 
 
 @pytest.mark.asyncio
@@ -813,3 +813,28 @@ async def test_kernel_delivery_survives_session_history_write_failure(
     history_logs = [entry for entry in logged if len(entry) > 5 and entry[4] == request_id]
     assert history_logs
     assert history_logs[0][5] == "RuntimeError"
+
+
+def test_tool_delivery_contract_separates_action_and_visible_delivery() -> None:
+    from pallas.product.llm.tool_loop import resolve_visible_reply_after_tools
+    from pallas.product.llm.tools.contracts import tool_result_delivered
+
+    assert tool_result_delivered({"ok": True, "result": {"delivered": True}})
+    assert not tool_result_delivered({"ok": True, "result": {"summary": "written"}})
+    assert not tool_result_delivered({"ok": False, "result": {"delivered": True}})
+    content, source = resolve_visible_reply_after_tools(
+        freeform_content="记下啦",
+        reply_texts=[],
+        side_effect_ok=True,
+        visible_delivery_ok=False,
+        tool_call_count=1,
+    )
+    assert (content, source) == ("记下啦", "generate")
+    content, source = resolve_visible_reply_after_tools(
+        freeform_content="重复说明",
+        reply_texts=[],
+        side_effect_ok=True,
+        visible_delivery_ok=True,
+        tool_call_count=1,
+    )
+    assert (content, source) == ("", "silence_after_side_effect")

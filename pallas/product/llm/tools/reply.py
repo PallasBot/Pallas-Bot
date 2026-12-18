@@ -17,8 +17,8 @@ def register_reply_tools() -> None:
         LlmToolSpec(
             name=CHAT_REPLY_NAME,
             description=(
-                "向群友发送一条可见口语对白。动作类工具成功后默认不调用（沉默）；"
-                "仅当必须补充工具未直接给出的信息（如命令、缺素材）才调用。"
+                "向群友发送一条可见口语对白。工具已明确把可见内容投递给用户时无需调用；"
+                "其他工具成功后可直接用正文回答，仅在需要单独补一句或显式静默时调用。"
             ),
             parameters={
                 "type": "object",

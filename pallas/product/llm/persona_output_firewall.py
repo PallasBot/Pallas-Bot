@@ -439,6 +439,7 @@ def redact_agent_trace_for_firewall(agent_trace: object) -> dict[str, object] | 
         "proposed_tool_call_count": int(agent_trace.get("proposed_tool_call_count") or 0),
         "successful_query_call_count": int(agent_trace.get("successful_query_call_count") or 0),
         "successful_side_effect_call_count": int(agent_trace.get("successful_side_effect_call_count") or 0),
+        "successful_delivery_call_count": int(agent_trace.get("successful_delivery_call_count") or 0),
         "failed_tool_call_count": int(agent_trace.get("failed_tool_call_count") or 0),
         "query_tool_failed_count": int(agent_trace.get("query_tool_failed_count") or 0),
         "query_tool_empty_count": int(agent_trace.get("query_tool_empty_count") or 0),

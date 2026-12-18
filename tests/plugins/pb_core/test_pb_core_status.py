@@ -6,16 +6,20 @@ async def test_update_tool_only_prompts_actual_superuser(monkeypatch):
 
     from pallas.product.llm.tools import bot_update
     from pallas.product.llm.tools.context import ToolInvokeContext
+    from pallas.product.llm.tools.contracts import tool_result_delivered
 
     bot = AsyncMock()
     monkeypatch.setattr(bot_update, "runtime_superuser_ids", lambda: [42])
     monkeypatch.setattr(bot_update, "_bot_for", AsyncMock(return_value=bot))
+    assert not (await bot_update.handle_bot_info({"action": "version"}, ToolInvokeContext(1, 2, 3)))["ok"]
+    assert (await bot_update.handle_bot_info({"action": "version"}, ToolInvokeContext(1, 2, 42)))["ok"]
     invoke = bot_update.handle_bot_update
-    assert not (await invoke({"action": "bot", "user_id": 42}, ToolInvokeContext(1, 2, 3)))["ok"]
+    assert not (await invoke({"action": "bot"}, ToolInvokeContext(1, 2, 3)))["ok"]
     assert not (await invoke({"action": "plugins"}, ToolInvokeContext(1, 2, 42)))["ok"]
     bot.send_private_msg.assert_not_awaited()
     result = await invoke({"action": "all"}, ToolInvokeContext(1, 2, 42))
-    assert result["confirmation_required"]
+    assert result["result"]["confirmation_required"]
+    assert tool_result_delivered(result)
     assert bot.send_private_msg.await_args.kwargs["user_id"] == 42
 
 

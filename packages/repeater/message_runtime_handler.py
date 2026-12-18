@@ -83,7 +83,11 @@ class RepeaterDirectHandler:
     fallback_on_error = False
 
     def accepts(self, context: MessageContext) -> bool:
-        return not context.is_to_me
+        if context.is_to_me:
+            return False
+        from pallas.core.platform.ingress.alias_route import message_addresses_bot
+
+        return not message_addresses_bot(context.bot_id, context.plain_text)
 
     async def build_fanout_plan(
         self,

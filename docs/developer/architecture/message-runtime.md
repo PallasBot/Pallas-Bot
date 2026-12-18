@@ -29,7 +29,7 @@ flowchart LR
     B --> H[Telemetry]
 ```
 
-入口位于现有 OneBot / NoneBot 入站门控之后。它保留协议适配、插件加载和 NoneBot 生命周期，只将适合的消息提前交给受约束的 direct handler。`ActionCommitter` 负责 direct 的结构化结果；matcher 仍按 NoneBot 语义执行，二者随后共用发送队列等既有设施。
+入口位于现有 OneBot / NoneBot 入站门控之后。它保留协议适配、插件加载和 NoneBot 生命周期，只将适合的消息提前交给受约束的 direct handler。`ActionCommitter` 负责 direct 的结构化结果；matcher 仍按 NoneBot 语义执行，二者随后共用发送队列等既有设施。复读 direct handler 不接管正文已点名本牛通用或专属别名的消息，交回后续链路处理。
 
 入站门控中的主持活动判定保留同步规则与原执行顺序；可能访问 Redis 的联邦决策经 `fast_path.run_gate_blocking` 在专用线程池执行，避免 socket 等待阻塞消息事件循环，也不与默认 executor 的 DB / 文件调用争抢线程。该池有 6 个 worker、最多 12 个排队任务；最多 64 个调用等待准入。250ms 初始 deadline 从调用开始计时，覆盖准入等待和 executor 排队；到期时任务尚未开始则跳过并返回未开始结果。联邦 claim 另从 Redis 操作实际开始时计运行超时；到期即保守拒绝，但同步操作仍可能在后台完成。因此池满、排队超时或运行超时都不会套用 Redis 错误的 fail-open 策略，过载时可能丢弃本条消息。gate 池归属首个使用它的 event loop，其他 loop 会保守拒绝，且不会因关闭而转移或重建。黑名单快照轮询的远端世代 GET 与变更通知 INCR 也在工作线程执行；本地快照 patch 仍先立即生效。
 
