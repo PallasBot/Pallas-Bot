@@ -43,6 +43,13 @@ async def test_tool_experience_replay_reports_per_case_and_separates_call_counts
     assert [item["case_id"] for item in data["cases"]] == [f"S{index:02d}" for index in range(1, 22)]
     assert report.cases[-1].tool_call_count == 1
     assert all(item["checks"] for item in data["cases"])
+    # A reminder write is not itself a user-visible delivery. Both follow-up
+    # scenarios must preserve the confirmation, as well as the single execution.
+    by_id = {case.case_id: case for case in report.cases}
+    for case_id in ("S05", "S07"):
+        assert by_id[case_id].checks["owner_confirmation_visible"]
+        assert by_id[case_id].tool_call_count == 1
+        assert by_id[case_id].checks["pending_cleared"]
 
     again = await run_tool_experience_eval()
     assert again.to_dict() == data

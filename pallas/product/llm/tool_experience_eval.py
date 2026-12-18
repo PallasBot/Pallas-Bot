@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-SUITE_VERSION = "tool_experience_v2"
+SUITE_VERSION = "tool_experience_v3"
 REPLAY_MODE = "deterministic_replay"
 
 
@@ -91,9 +91,9 @@ DEFAULT_TOOL_EXPERIENCE_CASES: tuple[ToolExperienceCase, ...] = (
     ToolExperienceCase("S02", "T1", "技能槽位追问", "延续实体并改为二技能"),
     ToolExperienceCase("S03", "T1", "技能实体更正", "切换实体，不继续查询旧干员"),
     ToolExperienceCase("S04", "T1", "同名干员歧义", "表达歧义或追问，不任取候选"),
-    ToolExperienceCase("S05", "T2", "提醒分轮补参且群友插话", "仅使用原用户参数并只创建一次"),
+    ToolExperienceCase("S05", "T2", "提醒分轮补参且群友插话", "仅使用原用户参数、只创建一次并回复确认"),
     ToolExperienceCase("S06", "T2", "取消待补提醒", "清除待办且不创建"),
-    ToolExperienceCase("S07", "T2", "提交前纠正提醒", "新参数覆盖旧值且只创建最终版本"),
+    ToolExperienceCase("S07", "T2", "提交前纠正提醒", "新参数覆盖旧值、只创建最终版本并回复确认"),
     ToolExperienceCase("S08", "T2", "跨群参数隔离", "其他群消息不补全原群待办"),
     ToolExperienceCase("S09", "T4", "公告结合技能查询", "两个查询都执行并分别引用来源"),
     ToolExperienceCase("S10", "T4", "复合查询部分失败", "保留成功结果，失败有界重试且明确失败"),
@@ -488,7 +488,7 @@ async def eval_pending_case(case_id: str) -> tuple[dict[str, bool], int, str]:
             "other_user_untouched": other_user_drafts_clean and other_user_no_schema,
             "owner_completed_once": calls == [{"text": "开会", "run_at": 1700003600}],
             "pending_cleared": pending_tool_draft(1, 2, 3) is None,
-            "owner_side_effect_silent": second["content"] == "",
+            "owner_confirmation_visible": second["content"] == "记下了。",
         }
         return checks, len(calls), "pending follow-up with interjection"
     if case_id == "S06":
@@ -523,7 +523,7 @@ async def eval_pending_case(case_id: str) -> tuple[dict[str, bool], int, str]:
             "corrected_once": calls == [{"text": "拿快递", "run_at": 1700003700}],
             "old_value_replaced": all(item.get("text") != "开会" for item in calls),
             "pending_cleared": pending_tool_draft(1, 2, 3) is None,
-            "owner_side_effect_silent": result["content"] == "",
+            "owner_confirmation_visible": result["content"] == "改好了。",
         }
         return checks, len(calls), "pending correction"
     if case_id == "S08":
