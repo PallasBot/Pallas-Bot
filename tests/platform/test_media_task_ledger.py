@@ -1087,4 +1087,66 @@ async def test_local_draw_file_io_does_not_block_event_loop(monkeypatch):
     await finish_local_draw_observation("local-draw-thread", **ident, succeeded=False, failure_class="timeout")
     assert len(observed) == 2 and all(worker != event_thread for worker in observed)
     assert ledger.get_media_task("local-draw-thread")["failure_class"] == "timeout"
-    assert ledger.get_media_task("local-draw-thread")["state"] == "failed"
+    assert ledger.get_media_task("local-draw-thread")["state"] == "timeout"
+
+
+@pytest.mark.asyncio
+async def test_local_draw_total_timeout_filter_and_legacy_history(monkeypatch, isolate_media_task_ledger):
+    import json
+
+    from pallas.api.platform import begin_local_draw_observation, finish_local_draw_observation
+
+    clock = {"time": 1000.0}
+    monkeypatch.setattr(ledger.time, "time", lambda: clock["time"])
+    ident = dict(bot_id="1", group_id=2, user_id=3, start_time=1000.0, timeout_sec=30)
+    await begin_local_draw_observation("total-timeout", **ident)
+    await begin_local_draw_observation("ordinary-failure", **ident)
+    await begin_local_draw_observation("legacy-timeout", **ident)
+    remote = make_task("callback-timeout", "draw")
+    ledger.record_media_task_submitted("callback-timeout", remote)
+    ledger.record_media_task_callback_received("callback-timeout", remote)
+    clock["time"] = 1030.0
+    await finish_local_draw_observation("total-timeout", **ident, succeeded=False, failure_class="timeout")
+    await finish_local_draw_observation("ordinary-failure", **ident, succeeded=False, failure_class="task_failed")
+    await finish_local_draw_observation("legacy-timeout", **ident, succeeded=False, failure_class="task_failed")
+    ledger.record_media_task_outcome("callback-timeout", succeeded=False, task_status=remote, failure_class="timeout")
+
+    # Older local records retained the failed state even for a total timeout.
+    raw = json.loads(isolate_media_task_ledger.read_text())
+    legacy = next(row for row in raw if row["request_id"] == "legacy-timeout")
+    legacy.update(failure_class="timeout", error="timeout")
+    legacy["stages"][-1]["detail"] = "timeout"
+    isolate_media_task_ledger.write_text(json.dumps(raw))
+    before = isolate_media_task_ledger.read_bytes()
+
+    app = FastAPI()
+    router = APIRouter()
+    register_media_tasks_router(router, x="/pallas/api", plugin_config=object())
+    app.include_router(router)
+    params = {"bot_id": 1, "group_id": 2, "capability": "draw"}
+    with TestClient(app) as client:
+        base = "/pallas/api/llm/media-tasks"
+        data = client.get(base, params={**params, "state": "timeout"}).json()["data"]
+        assert data["counts"]["timeout"] == 1 and data["counts"]["failed"] == 3
+        assert data["total"] == 1
+        row = data["items"][0]
+        assert row["request_id"] == "total-timeout"
+        assert row["state"] == row["failure_class"] == row["error"] == "timeout"
+        assert row["finished_at"] == row["updated_at"] == 1030.0
+        assert row["duration_ms"] == 30_000
+        assert not row["callback_binding_expired"]
+        assert all(
+            row[key] is None
+            for key in ("callback_received_at", "callback_wait_ms", "delivery_ms", "queue_wait_ms", "task_runtime_ms")
+        )
+        assert [stage["event"] for stage in row["stages"]] == ["submitted", "timeout"]
+        assert row["stages"][-1]["at"] == 1030.0
+        assert client.get(base + "/total-timeout", params=params).json()["data"] == row
+        failed = client.get(base, params={**params, "state": "failed"}).json()["data"]["items"]
+        assert {item["request_id"] for item in failed} == {"ordinary-failure", "legacy-timeout", "callback-timeout"}
+        assert next(item for item in failed if item["request_id"] == "legacy-timeout")["failure_class"] == "timeout"
+    clock["time"] = 1040.0
+    await finish_local_draw_observation("total-timeout", **ident, succeeded=True)
+    await finish_local_draw_observation("total-timeout", **ident, succeeded=False, failure_class="timeout")
+    assert ledger.get_media_task("total-timeout")["finished_at"] == 1030.0
+    assert isolate_media_task_ledger.read_bytes() == before
