@@ -437,11 +437,23 @@ def test_prepared_bootstrap_config_journal_and_old_ai_guard(managed, monkeypatch
     assert not (root / ".env").exists() and not sync.token_recovery_path(extension).exists()
     script.write_text("PALLAS_MANAGED_CONFIG_PREPARED_PROTOCOL=1\n")
     monkeypatch.setattr(sync, "default_bot_callback_port", lambda: 8765)
-    sync.align_managed_media_token(recovery_id="fixture", prepare_bootstrap_config=True)
+    broker = "redis://:private-broker-fixture@127.0.0.1:17777/0"
+    sync.align_managed_media_token(recovery_id="fixture", prepare_bootstrap_config=True, redis_url=broker)
     content = (root / ".env").read_text()
+    from pallas.console.cli.media_redis_install import configured_ai_redis
+
+    assert configured_ai_redis(root) == broker
+    assert "REDIS_URL" not in json.loads(managed[2].read_text())["env"]
+    assert os.environ.get("REDIS_URL") != broker
     assert "CALLBACK_PORT=8765" in content
     assert "CALLBACK_HOST=127.0.0.1" in content
     assert "CELERY_TASK_PACKAGES=all" in content
+    # A human Redis config edit happens after transaction; recovery must not overwrite.
+    (root / ".env").write_text(content.replace("private-broker-fixture", "manual-edit"))
+    with pytest.raises(sync.MediaTokenSyncError):
+        sync.recover_media_token_sync(recovery_id="fixture")
+    assert "manual-edit" in (root / ".env").read_text()
+    (root / ".env").write_text(content)
     sync.recover_media_token_sync(recovery_id="fixture")
     assert not (root / ".env").exists()
 

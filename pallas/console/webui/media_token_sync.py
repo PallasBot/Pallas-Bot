@@ -204,6 +204,31 @@ def prepare_bootstrap_dotenv(text: str) -> str:
     return result
 
 
+def prepare_redis_dotenv(text: str, url: str, *, new: bool) -> str:
+    """Keep explicit AI Redis; only fill an absent value or the first template."""
+    from pallas.console.cli.media_redis_install import checked_url
+
+    value = checked_url(url)
+    if not value:
+        raise MediaTokenSyncError("媒体队列配置无效")
+    bindings = list(parse_stream(StringIO(text)))
+    found = [binding for binding in bindings if (binding.key or "").upper() == "REDIS_URL"]
+    if len(found) > 1 or any(binding.error for binding in bindings):
+        raise MediaTokenSyncError("媒体队列配置不明确")
+    if not new and found and checked_url(found[0].value or "") not in {"", value}:
+        raise MediaTokenSyncError("媒体队列配置已有其它修改；未覆盖")
+    if not new and found and checked_url(found[0].value or "") == value:
+        return text
+    # Dotenv single quotes keep URL data literal. The prepared bootstrap uses
+    # dotenv and the effective child environment rather than shell expansion.
+    escaped = value.replace(chr(92), chr(92) * 2).replace("'", chr(92) + "'")
+    line = f"REDIS_URL='{escaped}'\n"
+    result = "".join(line if binding in found else binding.original.string for binding in bindings)
+    if not found:
+        result = result.rstrip("\n") + "\n" + line
+    return result
+
+
 def legacy_tokens() -> set[str]:
     """Include shadowed legacy values to avoid silently changing the operator's intent."""
     path = repo_settings.repo_config_path()
@@ -644,6 +669,7 @@ def align_managed_media_token(
     ai_root: Path | None = None,
     recovery_id: str | None = None,
     prepare_bootstrap_config: bool = False,
+    redis_url: str | None = None,
 ) -> MediaTokenSyncResult:
     """Explicit local operation: never rotate existing values or start/stop processes."""
     root = ai_root or resolve_ai_repo_root()
@@ -676,6 +702,18 @@ def align_managed_media_token(
                         as_token(pending["process_after"]),
                         generated=bool(pending["generated"]),
                     )
+                    if redis_url is not None:
+                        from pallas.console.cli.media_redis_install import checked_url
+
+                        for entry in pending["files"]:
+                            if entry["target"] == "ai_env":
+                                after = decode_bytes(entry["after"])
+                                if after is None or not any(
+                                    (binding.key or "").upper() == "REDIS_URL"
+                                    and checked_url(binding.value or "") == redis_url
+                                    for binding in parse_stream(StringIO(after.decode("utf-8")))
+                                ):
+                                    raise MediaTokenSyncError("媒体队列配置已有其它修改；请先核对")
                     changed = apply_token_recovery(root, port, pending)
                     if recovery_id is None:
                         clear_token_recovery(recovery_path, pending)
@@ -718,6 +756,8 @@ def align_managed_media_token(
             ai_text = fill_ai_dotenv(ai_text, token)
             if prepare_bootstrap_config:
                 ai_text = prepare_bootstrap_dotenv(ai_text)
+            if redis_url is not None:
+                ai_text = prepare_redis_dotenv(ai_text, redis_url, new=sidecar.content is None)
             ai_payload = ai_text.encode("utf-8")
             ext_payload = extension.content
             if not ext_token or not ext.get("base_url"):

@@ -58,6 +58,11 @@ class RedisBinary:
 
     path: Path
     sha256: str
+    # Redis 7 remains the generic foundation. A separately pinned release may
+    # supply its exact tested version and private dependency (Debian 13 Redis 8).
+    version: str | None = None
+    liblzf: Path | None = None
+    liblzf_sha256: str | None = None
 
 
 @dataclass(frozen=True)
@@ -65,6 +70,9 @@ class MediaRedisInspection:
     connection: MediaRedisConnection | None
     running: bool
     revision: tuple[str, ...]
+    phase: str | None = None
+    binary_version: str | None = None
+    dependency_sha256: str | None = None
 
 
 def native_supported() -> bool:
@@ -203,11 +211,11 @@ class MediaRedisRuntime:
         self.binaries = self.root / "bin"
 
     @contextmanager
-    def _lock(self) -> Generator[None]:
+    def _lock(self, name: str = "lifecycle.lock") -> Generator[None]:
         import fcntl
 
         _private_dir(self.root)
-        path = self.root / "lifecycle.lock"
+        path = self.root / name
         fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
         try:
             _private_path(path, directory=False)
@@ -218,6 +226,10 @@ class MediaRedisRuntime:
             yield
         finally:
             os.close(fd)
+
+    def install_lock(self):
+        """Serialize confirmed install/start/stop coordination across processes."""
+        return self._lock("install.lock")
 
     def _read_state(self) -> dict[str, Any] | None:
         if not (self.state.exists() or self.state.is_symlink()):
@@ -232,6 +244,14 @@ class MediaRedisRuntime:
                 or not _SHA256.fullmatch(state.get("password", ""))
                 or not _SHA256.fullmatch(state.get("binary_sha256", ""))
                 or state.get("phase") not in {"stopped", "starting", "running"}
+            ):
+                raise ValueError
+            version = state.get("binary_version")
+            dependency = state.get("liblzf_sha256")
+            if version is not None and version != "8.0.2":
+                raise ValueError
+            if (version is None) != (dependency is None) or (
+                dependency is not None and not _SHA256.fullmatch(dependency)
             ):
                 raise ValueError
             identity = state.get("identity")
@@ -293,8 +313,57 @@ class MediaRedisRuntime:
         finally:
             temp.unlink(missing_ok=True)
 
-    @staticmethod
-    def _verify_version(target: Path) -> None:
+    def _dependency_path(self, digest: str) -> Path:
+        if not _SHA256.fullmatch(digest):
+            raise MediaRedisError("unverified_redis_binary")
+        return self.binaries / f"liblzf-{digest}" / "liblzf.so.1"
+
+    def _verify_dependency(self, digest: str) -> Path:
+        path = self._dependency_path(digest)
+        _private_path(path.parent, directory=True)
+        _private_path(path, directory=False)
+        if list(path.parent.iterdir()) != [path] or _digest(path) != digest:
+            raise MediaRedisError("unverified_redis_binary")
+        return path
+
+    def _stage_dependency(self, binary: RedisBinary) -> None:
+        digest = binary.liblzf_sha256
+        if binary.version is None:
+            if digest is not None or binary.liblzf is not None:
+                raise MediaRedisError("unverified_redis_binary")
+            return
+        if binary.version != "8.0.2" or digest is None:
+            raise MediaRedisError("unsupported_redis_binary")
+        target = self._dependency_path(digest)
+        _private_dir(target.parent)
+        if not target.exists():
+            if binary.liblzf is None or not binary.liblzf.is_file():
+                raise MediaRedisError("unverified_redis_binary")
+            fd, name = tempfile.mkstemp(dir=self.binaries, prefix=".liblzf-")
+            temp = Path(name)
+            try:
+                with os.fdopen(fd, "wb") as stream, binary.liblzf.open("rb") as source:
+                    shutil.copyfileobj(source, stream)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                if _digest(temp) != digest:
+                    raise MediaRedisError("unverified_redis_binary")
+                temp.replace(target)
+                _fsync_directory(target.parent)
+            finally:
+                temp.unlink(missing_ok=True)
+        self._verify_dependency(digest)
+
+    def _exec_env(self, digest: str | None) -> dict[str, str]:
+        env = dict(_REDIS_EXEC_ENV)
+        if digest is not None:
+            path = str(self._verify_dependency(digest).parent)
+            if ":" in path or ";" in path or "$" in path:
+                raise MediaRedisError("invalid_runtime_path")
+            env["LD_LIBRARY_PATH"] = path
+        return env
+
+    def _verify_version(self, target: Path, binary: RedisBinary) -> None:
         try:
             result = subprocess.run(  # noqa: S603
                 [str(target), "--version"],
@@ -302,12 +371,14 @@ class MediaRedisRuntime:
                 text=True,
                 timeout=5,
                 check=False,
-                env=_REDIS_EXEC_ENV,
+                env=self._exec_env(binary.liblzf_sha256),
             )
         except (OSError, subprocess.TimeoutExpired):
             raise MediaRedisError("unsupported_redis_binary") from None
-        # This implementation uses Redis 7's multi-part AOF manifest and config protocol.
-        if result.returncode != 0 or re.search(r"\bv=7\.\d+\.\d+\b", result.stdout) is None:
+        # Redis 8 support is restricted to the exact release exercised by the
+        # installer manifest; arbitrary Redis 8 versions are not accepted.
+        version = re.escape(binary.version) if binary.version is not None else r"7\.\d+\.\d+"
+        if result.returncode != 0 or re.search(r"\bv=" + version + r"\b", result.stdout) is None:
             raise MediaRedisError("unsupported_redis_binary")
 
     @contextmanager
@@ -364,6 +435,10 @@ class MediaRedisRuntime:
         if not (self.root.exists() or self.root.is_symlink()):
             return MediaRedisInspection(None, False, ())
         _private_path(self.root, directory=True)
+        if not (self.state.exists() or self.state.is_symlink()):
+            if all(path.name in {"install.lock", "lifecycle.lock"} for path in self.root.iterdir()):
+                return MediaRedisInspection(None, False, ())
+            raise MediaRedisError("redis_start_recovery_required")
         _private_path(self.state, directory=False)
         before = _digest(self.state)
         state = self._read_state()
@@ -375,16 +450,25 @@ class MediaRedisRuntime:
                 raise MediaRedisError("redis_configuration_changed")
         connection = MediaRedisConnection("managed", self._url(state))
         running = state["phase"] == "running" and _process_identity(state["identity"]["pid"]) == state["identity"]
+        binary = self._binary_path(state["binary_sha256"])
+        _private_path(binary, directory=False)
+        if _digest(binary) != state["binary_sha256"]:
+            raise MediaRedisError("unverified_redis_binary")
+        if state.get("liblzf_sha256"):
+            self._verify_dependency(state["liblzf_sha256"])
         if running:
-            binary = self._binary_path(state["binary_sha256"])
-            _private_path(binary, directory=False)
-            if _digest(binary) != state["binary_sha256"]:
-                raise MediaRedisError("unverified_redis_binary")
             with self._client(state) as client:
                 self._verify(state, client)
         if self._read_state() != state or before != _digest(self.state):
             raise MediaRedisError("redis_configuration_changed")
-        return MediaRedisInspection(connection, running, (before, state["binary_sha256"]))
+        return MediaRedisInspection(
+            connection,
+            running,
+            (before, state["binary_sha256"]),
+            state["phase"],
+            state.get("binary_version"),
+            state.get("liblzf_sha256"),
+        )
 
     def start(self, binary: RedisBinary, *, configured_url: str = "", inherited_url: str = "") -> MediaRedisConnection:
         """Start only a dedicated instance, or retain an explicit external choice.
@@ -407,14 +491,19 @@ class MediaRedisRuntime:
             state = self._read_state()
             if explicit and (state is None or explicit != self._url(state)):
                 return MediaRedisConnection("external", explicit)
-            if state and state["binary_sha256"] != binary.sha256:
+            if state and (
+                state["binary_sha256"] != binary.sha256
+                or state.get("binary_version") != binary.version
+                or state.get("liblzf_sha256") != binary.liblzf_sha256
+            ):
                 raise MediaRedisError("redis_upgrade_requires_offline_backup")
             if state and state.get("config_sha256"):
                 _private_path(self.config, directory=False)
                 if _digest(self.config) != state["config_sha256"]:
                     raise MediaRedisError("redis_configuration_changed")
             target = self._stage_binary(binary)
-            self._verify_version(target)
+            self._stage_dependency(binary)
+            self._verify_version(target, binary)
             if state and state["phase"] != "stopped":
                 identity = state.get("identity")
                 if not identity or _process_identity(identity["pid"]) == identity:
@@ -446,6 +535,8 @@ class MediaRedisRuntime:
                     "port": _allocate_port(),
                     "password": secrets.token_hex(32),
                     "binary_sha256": binary.sha256,
+                    "binary_version": binary.version,
+                    "liblzf_sha256": binary.liblzf_sha256,
                 }
             if _port_reachable(state["port"]):
                 raise MediaRedisError("redis_port_in_use")
@@ -484,7 +575,7 @@ class MediaRedisRuntime:
                     stderr=fd,
                     start_new_session=True,
                     umask=0o077,
-                    env=_REDIS_EXEC_ENV,
+                    env=self._exec_env(binary.liblzf_sha256),
                 )
                 identity = _process_identity(process.pid)
                 if identity is None:
@@ -522,11 +613,11 @@ class MediaRedisRuntime:
                 os.close(fd)
             return MediaRedisConnection("managed", self._url(state))
 
-    def _verify_drained(self, client: redis.Redis) -> None:
+    def _verify_drained(self, client: redis.Redis, *, check_clients: bool = True) -> None:
         """Conservatively check current AI's Celery, ledger and GPU key contract."""
         try:
             own_id = client.client_id()
-            if any(str(item.get("id")) != str(own_id) for item in client.client_list()):
+            if check_clients and any(str(item.get("id")) != str(own_id) for item in client.client_list()):
                 raise MediaRedisError("redis_clients_active")
             if client.hlen("unacked") or client.zcard("unacked_index"):
                 raise MediaRedisError("redis_tasks_pending")
@@ -556,7 +647,7 @@ class MediaRedisRuntime:
                             raise MediaRedisError("redis_tasks_pending")
                 if cursor == 0:
                     break
-            if any(str(item.get("id")) != str(own_id) for item in client.client_list()):
+            if check_clients and any(str(item.get("id")) != str(own_id) for item in client.client_list()):
                 raise MediaRedisError("redis_clients_active")
         except MediaRedisError:
             raise
@@ -584,6 +675,12 @@ class MediaRedisRuntime:
             _private_path(self.config, directory=False)
             if _digest(self.config) != state.get("config_sha256"):
                 raise MediaRedisError("redis_configuration_changed")
+            binary_path = self._binary_path(state["binary_sha256"])
+            _private_path(binary_path, directory=False)
+            if _digest(binary_path) != state["binary_sha256"]:
+                raise MediaRedisError("unverified_redis_binary")
+            if state.get("liblzf_sha256"):
+                self._verify_dependency(state["liblzf_sha256"])
             with self._client(state) as client:
                 self._verify(state, client)
                 self._verify_drained(client)

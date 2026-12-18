@@ -15,7 +15,6 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, Field
 
-from pallas.console.cli.ai_callback_settings import read_ai_env_key
 from pallas.console.cli.ai_ops import managed_ai_root, resolve_ai_repo_root
 from pallas.console.cli.ai_supervisor import (
     ai_runtime_status,
@@ -246,21 +245,19 @@ def plugin_snapshot() -> tuple[dict[str, MediaReadinessCheck], str | None]:
 
 
 def redis_snapshot(root: Path | None) -> MediaReadinessCheck:
-    if root is None or not (root / ".env").is_file():
+    if root is None:
         return check("redis", "任务队列", "unknown", "尚无本地队列连接配置，或由远端部署维护", "configure_runtime")
-    # Only this configured runtime's broker is probed; never expose URL or auth errors.
-    try:
-        import redis
+    from pallas.console.cli.media_redis_install import local_media_redis
 
-        url = read_ai_env_key(root, "REDIS_URL", "redis://127.0.0.1:6379/0")
-        with redis.Redis.from_url(url, socket_connect_timeout=1, socket_timeout=1) as client:
-            ok = client.ping() is True
+    try:
+        choice = local_media_redis(root)
+        reason = choice.public.reason_code
+        if reason in {"redis_managed_verified", "redis_external_configured"}:
+            return check("redis", "任务队列", "ok", "队列响应正常", "configure_runtime", reason_code=reason)
+        if reason in {"redis_external_required", "redis_package_unavailable", "redis_managed_create"}:
+            return check("redis", "任务队列", "unknown", "尚未配置媒体 Redis", "configure_runtime", reason_code=reason)
         return check(
-            "redis",
-            "任务队列",
-            "ok" if ok else "failed",
-            "队列响应正常" if ok else "队列未返回预期响应",
-            "configure_runtime",
+            "redis", "任务队列", "failed", "媒体 Redis 连接或归属需复检", "configure_runtime", reason_code=reason
         )
     except Exception:
         return check("redis", "任务队列", "failed", "队列连接检查失败", "configure_runtime")

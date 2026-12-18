@@ -1,12 +1,11 @@
 from __future__ import annotations
 
 import os
-import subprocess
 import sys
 import tomllib
 from pathlib import Path
 
-from pallas.console.cli.process_util import bash_missing_message, bash_script_cmd, env_for_nested_project
+from pallas.console.cli.process_util import env_for_nested_project
 from pallas.core.foundation.config.repo_settings import repo_config_path
 from pallas.core.foundation.paths import DATA_ROOT, PROJECT_ROOT
 
@@ -98,38 +97,185 @@ def run_ai_bootstrap(
     use_gpu: bool = False,
     bot_host: str | None = None,
     bot_port: int | None = None,
+    managed_redis: bool = False,
 ) -> int:
     """调用 AI 仓 bootstrap（默认媒体栈）。
 
     ``with_media`` / ``remote_only`` 保留兼容，不再传给脚本。
     """
     del with_media, remote_only
-    script = ai_root / _AI_BOOTSTRAP
-    if not script.is_file():
-        print(f"未找到 {script}", file=sys.stderr)
-        return 1
+    from contextlib import ExitStack
 
-    cmd = bash_script_cmd(script)
-    if cmd is None:
-        print(bash_missing_message(purpose="AI Runtime bootstrap"), file=sys.stderr)
-        return 1
+    from pallas.console.cli.ai_install import run_ai_bootstrap_captured
+    from pallas.console.cli.media_redis_install import (
+        configured_ai_redis,
+        local_media_redis,
+        media_redis_coordination,
+        prepare_install_redis,
+    )
+    from pallas.console.cli.media_redis_runtime import MediaRedisError
+    from pallas.console.webui.ai_install_progress import (
+        InstallJournalError,
+        create_ai_install_job,
+        get_active_ai_install_job,
+    )
+    from pallas.console.webui.media_token_sync import (
+        align_managed_media_token,
+        finish_media_token_sync,
+        media_token_recovery_status,
+        recover_media_token_sync,
+    )
 
+    decision = local_media_redis(ai_root)
     if check_only:
-        cmd.append("--check-only")
-    if no_start:
-        cmd.append("--no-start")
-    cmd.extend(["--bot-host", bot_host or default_bot_callback_host()])
-    cmd.extend(["--bot-port", str(bot_port if bot_port is not None else default_bot_callback_port())])
+        import shutil
 
-    env = ai_runtime_process_env()
-    if use_gpu:
-        env["PALLAS_GPU"] = "1"
+        from pallas.console.cli.ai_supervisor import probe_ai_health_sync
 
-    print(f"执行: {' '.join(cmd)}")
-    print(f"AI 仓: {ai_root}")
-    try:
-        completed = subprocess.run(cmd, cwd=ai_root, env=env, check=False)
-    except OSError as err:
-        print(f"无法执行 bootstrap: {err}", file=sys.stderr)
+        print(f"媒体 Redis: {decision.public.source} ({decision.public.reason_code})")
+        print(f"ffmpeg: {'可用' if shutil.which('ffmpeg') else '未检测到'}")
+        print(f"AI API: {'正常' if probe_ai_health_sync(ai_root=ai_root).get('ok') else '未就绪'}")
+        return 0 if decision.public.reason_code in {"redis_external_configured", "redis_managed_verified"} else 1
+    if not decision.ready or (decision.public.source == "will_create" and (not managed_redis or no_start)):
+        print("请配置明确的 AI 外部 Redis，或在受支持本机环境确认 --managed-redis（需要启动）", file=sys.stderr)
         return 1
-    return int(completed.returncode)
+    if decision.public.source == "external" and not configured_ai_redis(ai_root):
+        print("请先将 AI 的显式外部 Redis 写入 AI .env，避免重新启动后误连其它服务", file=sys.stderr)
+        return 1
+    if get_active_ai_install_job() is not None or media_token_recovery_status(recovery_id="")["pending"]:
+        print("已有媒体安装或配置恢复任务，请先复检", file=sys.stderr)
+        return 1
+    new = decision.public.source == "will_create"
+    native = decision.public.source in {"managed", "will_create"}
+    if native and (not supports_managed_bootstrap_config(ai_root)):
+        print("AI 源码尚不支持受管配置；请先核对版本", file=sys.stderr)
+        return 1
+    if native and not new and (decision.connection is None or configured_ai_redis(ai_root) != decision.connection.url):
+        print("专用 Redis 的 AI 配置尚未恢复，请先核对", file=sys.stderr)
+        return 1
+    job = None
+    prepared = None
+    pending = False
+    redis_coordination = ExitStack()
+    try:
+        if native:
+            from pallas.console.cli.ai_install import AI_REPO_GIT_URL
+            from pallas.console.webui.media_install_preflight import git_read
+
+            version = git_read(ai_root, "rev-parse", "HEAD")
+            origin = git_read(ai_root, "remote", "get-url", "origin")
+            if (
+                not version
+                or len(version) != 40
+                or origin not in {AI_REPO_GIT_URL, AI_REPO_GIT_URL.removesuffix(".git")}
+                or git_read(ai_root, "status", "--porcelain", "--untracked-files=no") != ""
+            ):
+                raise MediaRedisError("redis_not_confirmed")
+            job = create_ai_install_job(
+                "bootstrap",
+                target_version=version,
+                requested_options={
+                    "no_start": no_start,
+                    "use_gpu": use_gpu,
+                    "prepare_media_token": new,
+                },
+            )
+            job.redis_plan = decision.public.model_dump()
+            job.push("running", "核对媒体 Redis 来源", step="redis", progress_percent=41)
+        redis_coordination.enter_context(media_redis_coordination(ai_root, decision))
+        prepared = prepare_install_redis(
+            ai_root,
+            expected=decision,
+            confirmed_creation=managed_redis,
+            allow_start=not no_start,
+            coordinator_locked=True,
+        )
+        if job is not None:
+            job.redis_plan = prepared.decision.model_dump()
+            job.record_step_evidence(evidence={"redis_verified": True})
+        if new:
+            assert job is not None
+            job.push("running", "准备媒体凭据", step="token", progress_percent=42)
+            align_managed_media_token(
+                ai_root=ai_root,
+                recovery_id=job.job_id,
+                prepare_bootstrap_config=True,
+                redis_url=prepared.connection.url,
+            )
+            pending = True
+        if job is not None:
+            job.push("running", "安装运行时", step="bootstrap", progress_percent=45)
+        code, _ = run_ai_bootstrap_captured(
+            ai_root=ai_root,
+            no_start=no_start,
+            use_gpu=use_gpu,
+            bot_host=bot_host,
+            bot_port=bot_port,
+            managed_config_prepared=native,
+            redis_connection=prepared.connection,
+            on_process_started=job.mark_child_process if job is not None else None,
+        )
+        if job is not None:
+            job.clear_child_process()
+            job.record_step_evidence(evidence={"script_completed": code == 0, "exit_code": code})
+        if code != 0:
+            raise MediaRedisError("bootstrap_failed")
+        if job is not None:
+            job.push("running", "核对运行与队列", step="verify", progress_percent=96)
+            if not no_start:
+                import asyncio
+                import time
+
+                from pallas.console.cli.ai_supervisor import ai_runtime_status
+                from pallas.console.webui.media_capability_prepare import managed_endpoint_verified
+                from pallas.console.webui.media_probe_client import fetch_probe
+                from pallas.product.llm.media_assets import ai_media_assets_base
+
+                state = ai_runtime_status(ai_root=ai_root)
+                if not state.get("running") or not (state.get("health") or {}).get("ok"):
+                    raise MediaRedisError("runtime_not_ready")
+                if not managed_endpoint_verified(ai_root, ai_media_assets_base()):
+                    raise MediaRedisError("runtime_not_ready")
+                evidence = asyncio.run(fetch_probe(selected=["tts", "play"], explicit=True))
+                rows = evidence.get("capabilities", {})
+                if (
+                    not isinstance(evidence.get("expires_at"), (int, float))
+                    or evidence["expires_at"] <= time.time()
+                    or not all(
+                        (rows.get(cap) or {}).get(key) == "passed"
+                        for cap in ("tts", "play")
+                        for key in ("api_auth", "queue_consumer", "callback")
+                    )
+                ):
+                    raise MediaRedisError("runtime_not_ready")
+            if pending:
+                finish_media_token_sync(ai_root=ai_root, recovery_id=job.job_id)
+                pending = False
+            job.push("done", "安装运行时已核对；请查看能力就绪", progress_percent=100)
+        print("安装脚本已完成；请核对媒体能力就绪", file=sys.stdout)
+        return 0
+    except (MediaRedisError, InstallJournalError, OSError, RuntimeError):
+        if job is not None:
+            try:
+                job.push("failed", error="媒体安装需要复检")
+            except InstallJournalError:
+                pass
+        print("媒体安装需要复检；未自动切换 Redis", file=sys.stderr)
+        return 1
+    finally:
+        try:
+            if pending and job is not None:
+                try:
+                    recover_media_token_sync(ai_root=ai_root, recovery_id=job.job_id)
+                except RuntimeError:
+                    pass
+            if job is not None and job.phase != "done" and prepared is not None and prepared.created:
+                from pallas.console.cli.media_redis_supervisor import rollback_created_redis
+
+                stopped = rollback_created_redis(ai_root, prepared.connection, coordinator_locked=True)
+                try:
+                    job.record_step_evidence(evidence={"redis_rollback_stopped": stopped})
+                except InstallJournalError:
+                    pass
+        finally:
+            redis_coordination.close()

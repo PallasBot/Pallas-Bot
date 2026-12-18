@@ -23,6 +23,8 @@ from pallas.console.cli.ai_ops import (
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from pallas.console.cli.media_redis_runtime import MediaRedisConnection
+
 _AI_BOOTSTRAP = "scripts/ai_bootstrap.sh"
 AI_REPO_GIT_URL = "https://github.com/PallasBot/Pallas-Bot-AI.git"
 AI_REPO_DIR_NAME = "Pallas-Bot-AI"
@@ -447,6 +449,7 @@ def run_ai_bootstrap_captured(
     on_output_line: Callable[[str], None] | None = None,
     on_process_started: Callable[[int], None] | None = None,
     managed_config_prepared: bool = False,
+    redis_connection: MediaRedisConnection | None = None,
 ) -> tuple[int, str]:
     """运行 bootstrap，返回 (exit_code, combined_output)。默认媒体栈。
 
@@ -464,6 +467,12 @@ def run_ai_bootstrap_captured(
     if cmd is None:
         return 1, bash_missing_message(purpose="AI Runtime bootstrap")
 
+    if not check_only:
+        try:
+            if "PALLAS_SKIP_REDIS" not in script.read_text(encoding="utf-8"):
+                return 1, "媒体源码不支持禁止宿主 Redis 自动启动；请更新源码或手工安装"
+        except (OSError, UnicodeError):
+            return 1, "无法核对媒体安装脚本"
     if managed_config_prepared:
         if not supports_managed_bootstrap_config(ai_root):
             return 1, "当前媒体源码不支持受控配置安装"
@@ -490,7 +499,9 @@ def run_ai_bootstrap_captured(
     cmd.extend(["--bot-host", bot_host or default_bot_callback_host()])
     cmd.extend(["--bot-port", str(bot_port if bot_port is not None else default_bot_callback_port())])
 
-    env = ai_runtime_process_env()
+    from pallas.console.cli.media_redis_install import ai_redis_environment
+
+    env = ai_redis_environment(ai_runtime_process_env(), redis_connection)
     if use_gpu:
         env["PALLAS_GPU"] = "1"
 
@@ -514,24 +525,21 @@ def run_ai_bootstrap_captured(
     except OSError as err:
         return 1, f"无法执行 bootstrap: {err}"
 
-    chunks: list[str] = []
     try:
         if on_process_started is not None:
             on_process_started(proc.pid)
         assert proc.stdout is not None
-        for raw in proc.stdout:
-            chunks.append(raw)
+        for _raw in proc.stdout:
             if on_output_line is not None:
-                on_output_line(raw.rstrip("\n"))
+                on_output_line("安装依赖与运行时")
         code = int(proc.wait())
-    except Exception as err:  # noqa: BLE001
+    except Exception:  # noqa: BLE001
         try:
             proc.kill()
         except OSError:
             pass
-        return 1, header + "".join(chunks) + f"\nbootstrap 读取失败: {err}"
+        return 1, header + "\nbootstrap 读取失败"
 
-    out = "".join(chunks)
     if code == 0 and is_managed_ai_root(ai_root):
         mark_ai_root_managed(ai_root)
-    return code, header + out
+    return code, header + f"bootstrap 退出码 {code}"

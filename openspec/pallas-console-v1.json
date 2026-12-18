@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Pallas-Bot 控制台 API",
-    "version": "8ec7fa62-dirty",
+    "version": "c27c3a5d-dirty",
     "description": "仅包含控制台 API 前缀下的接口。"
   },
   "paths": {
@@ -36661,6 +36661,7 @@
               "clone",
               "update",
               "token",
+              "redis",
               "bootstrap",
               "writeback",
               "verify",
@@ -36868,6 +36869,7 @@
               "clone",
               "update",
               "token",
+              "redis",
               "bootstrap",
               "writeback",
               "verify",

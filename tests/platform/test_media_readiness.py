@@ -670,6 +670,7 @@ def test_prepared_bootstrap_requires_explicit_ai_redis_not_inherited(monkeypatch
     assert run().redis.source == "external"
     (tmp_path / ".env").unlink()
     assert run().redis.source == "external"
+    (tmp_path / ".pallas-managed").write_text("managed-by=pallas-bot\n")
     monkeypatch.delenv("PALLAS_REDIS_URL")
     result = run()
     assert result.redis.source == "external_required"

@@ -8,11 +8,14 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pallas.console.cli.ai_ops import ai_runtime_process_env, managed_ai_root, resolve_ai_repo_root
 from pallas.console.cli.process_util import pid_alive
 from pallas.console.webui.ai_install_writeback import DEFAULT_AI_SERVER_PORT
+
+if TYPE_CHECKING:
+    from pallas.console.cli.media_redis_runtime import MediaRedisConnection
 
 MANAGED_MARKER_NAME = ".pallas-managed"
 _CTL = "scripts/ctl.sh"
@@ -258,16 +261,52 @@ def ai_runtime_status(*, ai_root: Path | None = None) -> dict[str, Any]:
     }
 
 
-def run_ctl(ai_root: Path, *args: str, timeout_sec: float = 120.0) -> tuple[int, str]:
+def run_ctl(
+    ai_root: Path,
+    *args: str,
+    timeout_sec: float = 120.0,
+    connection: MediaRedisConnection | None = None,
+) -> tuple[int, str]:
+    from pallas.console.cli.media_redis_install import (
+        ai_redis_environment,
+        configured_ai_redis,
+        local_media_redis,
+        media_redis_coordination,
+        prepare_install_redis,
+    )
+    from pallas.console.cli.media_redis_runtime import MediaRedisError
     from pallas.console.cli.process_util import bash_missing_message, bash_script_cmd
 
     script = ai_root / _CTL
     if not script.is_file():
-        return 1, f"未找到 {script}"
+        return 1, "未找到媒体运行时脚本"
     cmd = bash_script_cmd(script, *args)
     if cmd is None:
         return 1, bash_missing_message(purpose="AI Runtime ctl")
-    env = ai_runtime_process_env()
+    if args and args[0] in {"start", "restart"}:
+        try:
+            live = local_media_redis(ai_root)
+            if (
+                not live.ready
+                or live.public.source == "will_create"
+                or live.connection is None
+                or (live.public.source == "managed" and configured_ai_redis(ai_root) != live.connection.url)
+                or (args[0] == "restart" and live.public.source == "managed")
+            ):
+                raise MediaRedisError("redis_not_confirmed")
+            if connection is None:
+                # Hold the same cross-process stop lock through the actual
+                # child launch (including the callback settings restart entry).
+                with media_redis_coordination(ai_root, live):
+                    prepared = prepare_install_redis(
+                        ai_root, expected=live, confirmed_creation=False, allow_start=True, coordinator_locked=True
+                    )
+                    return run_ctl(ai_root, *args, timeout_sec=timeout_sec, connection=prepared.connection)
+            if live.connection != connection:
+                raise MediaRedisError("redis_plan_stale")
+        except (MediaRedisError, OSError):
+            return 1, "无法核对媒体 Redis；请复检受管安装或显式外部连接"
+    env = ai_redis_environment(ai_runtime_process_env(), connection)
     try:
         completed = subprocess.run(
             cmd,
@@ -280,11 +319,11 @@ def run_ctl(ai_root: Path, *args: str, timeout_sec: float = 120.0) -> tuple[int,
             errors="replace",
             timeout=timeout_sec,
         )
-    except OSError as err:
-        return 1, f"无法执行 {script}: {err}"
-    out = (completed.stdout or "") + (completed.stderr or "")
-    header = f"执行: {' '.join(cmd)}\n"
-    return int(completed.returncode), header + out
+    except (OSError, subprocess.TimeoutExpired):
+        return 1, "媒体运行时操作失败；请核对进程状态"
+    # Child control scripts can contain arbitrary connection diagnostics. API
+    # status is the authority; never expose raw broker credentials.
+    return int(completed.returncode), f"媒体运行时操作退出码 {completed.returncode}"
 
 
 def poll_ai_runtime_status(
@@ -330,47 +369,91 @@ def start_ai_runtime(*, ai_root: Path | None = None, with_media: bool = True) ->
     root = ai_root or resolve_ai_repo_root()
     if root is None:
         return {"ok": False, "error": "未检测到本地 AI Runtime，Docker 请在宿主机启停容器", "output_tail": ""}
+    from pallas.console.cli.media_redis_install import (
+        configured_ai_redis,
+        local_media_redis,
+        media_redis_coordination,
+        prepare_install_redis,
+    )
+    from pallas.console.cli.media_redis_runtime import MediaRedisError
+
+    choice = local_media_redis(root)
+    if (
+        not choice.ready
+        or choice.public.source == "will_create"
+        or choice.connection is None
+        or (choice.public.source == "managed" and configured_ai_redis(root) != choice.connection.url)
+    ):
+        return {"ok": False, "error": "无法核对媒体 Redis；请先确认安装配置", "output_tail": ""}
     outputs: list[str] = []
     healed = False
-    pre = ai_runtime_status(ai_root=root)
-    health_ok = bool((pre.get("health") or {}).get("ok"))
-    if _local_services_claim_running(pre) and not health_ok:
-        healed = True
-        _code, out = run_ctl(root, "stop", "all")
-        outputs.append(out)
-    for target in _SERVICES:
-        code, out = run_ctl(root, "start", target)
-        outputs.append(out)
-        if code != 0:
+    try:
+        with media_redis_coordination(root, choice):
+            prepared = prepare_install_redis(
+                root, expected=choice, confirmed_creation=False, allow_start=True, coordinator_locked=True
+            )
+            pre = ai_runtime_status(ai_root=root)
+            health_ok = bool((pre.get("health") or {}).get("ok"))
+            if _local_services_claim_running(pre) and not health_ok:
+                if prepared.connection.source == "managed":
+                    return {"ok": False, "error": "媒体服务运行状态需要复检；先安全停机再启动", "output_tail": ""}
+                healed = True
+                _code, out = run_ctl(root, "stop", "all")
+                outputs.append(out)
+            for target in _SERVICES:
+                code, out = run_ctl(root, "start", target, connection=prepared.connection)
+                outputs.append(out)
+                if code != 0:
+                    return {
+                        "ok": False,
+                        "error": f"ctl start {target} 退出码 {code}",
+                        "output_tail": "\n".join(outputs)[-8000:],
+                        "healed": healed,
+                    }
+            if is_managed_ai_root(root):
+                mark_ai_root_managed(root)
+            status = poll_ai_runtime_status(
+                ai_root=root,
+                want_running=True,
+                want_healthy=True,
+                timeout_sec=20.0,
+                interval_sec=1.0,
+            )
+            ok = bool(status.get("running")) and bool((status.get("health") or {}).get("ok"))
             return {
-                "ok": False,
-                "error": f"ctl start {target} 退出码 {code}",
+                "ok": ok,
+                "error": None if ok else "媒体服务尚未通过运行状态检查",
                 "output_tail": "\n".join(outputs)[-8000:],
                 "healed": healed,
+                "runtime": status,
             }
-    if is_managed_ai_root(root):
-        mark_ai_root_managed(root)
-    # media 冷启动（尤其 Windows+torch）常需数十秒；此处只短等，前端继续轮询
-    status = poll_ai_runtime_status(
-        ai_root=root,
-        want_running=True,
-        want_healthy=True,
-        timeout_sec=20.0,
-        interval_sec=1.0,
-    )
-    return {
-        "ok": True,
-        "error": None,
-        "output_tail": "\n".join(outputs)[-8000:],
-        "healed": healed,
-        "runtime": status,
-    }
+    except (MediaRedisError, OSError):
+        return {"ok": False, "error": "媒体 Redis 状态需要复检；未自动切换连接", "output_tail": ""}
 
 
 def stop_ai_runtime(*, ai_root: Path | None = None) -> dict[str, Any]:
     root = ai_root or resolve_ai_repo_root()
     if root is None:
         return {"ok": False, "error": "未检测到本地 AI Runtime", "output_tail": ""}
+    from pallas.console.cli.media_redis_install import local_media_redis
+    from pallas.console.cli.media_redis_runtime import MediaRedisError
+    from pallas.console.cli.media_redis_supervisor import stop_managed_media_redis
+
+    choice = local_media_redis(root)
+    if choice.public.source == "managed":
+        try:
+            if choice.connection is None:
+                raise MediaRedisError("redis_managed_recheck")
+            stop_managed_media_redis(root, choice.connection)
+            return {"ok": True, "error": None, "output_tail": "", "runtime": ai_runtime_status(ai_root=root)}
+        except (MediaRedisError, OSError):
+            return {
+                "ok": False,
+                "error": "无法确认专用 Redis 与媒体进程已安全排空；保留数据，请复检",
+                "output_tail": "",
+            }
+    if choice.public.source == "needs_recheck":
+        return {"ok": False, "error": "媒体 Redis 配置或归属需要复检；未停止未知进程", "output_tail": ""}
     code, out = run_ctl(root, "stop", "all")
     status = (
         poll_ai_runtime_status(ai_root=root, want_running=False, timeout_sec=12.0, interval_sec=0.8)

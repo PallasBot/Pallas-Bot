@@ -9,6 +9,7 @@ import shutil
 import socket
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -42,7 +43,9 @@ def test_explicit_external_is_read_only(managed):
     assert not service.root.exists()
 
 
-@pytest.mark.parametrize("host,docker,supported", [("127.0.0.1", True, True), ("example.invalid", False, True), ("127.0.0.1", False, False)])
+@pytest.mark.parametrize(
+    "host,docker,supported", [("127.0.0.1", True, True), ("example.invalid", False, True), ("127.0.0.1", False, False)]
+)
 def test_remote_or_unsupported_has_no_side_effects(managed, monkeypatch, host, docker, supported):
     monkeypatch.setattr(runtime, "native_supported", lambda: supported)
     with pytest.raises(runtime.MediaRedisError, match="external_redis_required"):
@@ -67,18 +70,28 @@ def test_unverified_binary_and_unmanaged_directory_rejected(managed):
     assert not service.config.exists()
 
 
-@pytest.fixture
-def isolated_native(managed):
+def native_test_pin():
     binary_path = os.environ.get("PALLAS_TEST_REDIS_SERVER") or shutil.which("redis-server")
     if not runtime.native_supported() or not binary_path:
         pytest.skip("isolated native Redis executable unavailable")
-    binary = Path(binary_path)
-    info = subprocess.run([str(binary), "--version"], capture_output=True, text=True, timeout=5, check=False)
-    if "v=7." not in info.stdout:
-        pytest.skip("native lifecycle requires Redis 7")
+    binary = Path(binary_path).resolve()
     digest = hashlib.sha256(binary.read_bytes()).hexdigest()
+    library_path = os.environ.get("PALLAS_TEST_REDIS_LIBRARY")
+    if library_path:
+        library = Path(library_path).resolve()
+        pin = runtime.RedisBinary(binary, digest, "8.0.2", library, hashlib.sha256(library.read_bytes()).hexdigest())
+    else:
+        info = subprocess.run([str(binary), "--version"], capture_output=True, text=True, timeout=5, check=False)
+        if "v=7." not in info.stdout:
+            pytest.skip("native lifecycle requires Redis 7 or explicit validated Redis 8 package")
+        pin = runtime.RedisBinary(binary, digest)
+    return pin
+
+
+@pytest.fixture
+def isolated_native(managed):
+    pin = native_test_pin()
     service = runtime.MediaRedisRuntime(managed, host="localhost", docker=False)
-    pin = runtime.RedisBinary(binary, digest)
     result = service.start(pin)
     assert result.source == "managed"
     try:
@@ -146,7 +159,7 @@ def test_native_auth_ownership_drain_and_persistence(isolated_native):
     assert not service.inspect().running
     assert service.inspect().connection == result
     assert service.data.exists()
-    assert service.start(runtime.RedisBinary(Path("/missing-original-artifact"), pin.sha256)).url == result.url
+    assert service.start(replace(pin, path=Path("/missing-original-artifact"), liblzf=None)).url == result.url
     with redis.Redis.from_url(result.url, decode_responses=True) as client:
         assert json.loads(client.get("celery-task-meta-example"))["result"] == 42
         assert json.loads(client.get("media:task:example"))["state"] == "succeeded"
@@ -172,6 +185,7 @@ def test_private_lifecycle_lock_cross_process(managed):
     service = runtime.MediaRedisRuntime(managed, host="localhost", docker=False)
     code = """
 import sys
+from dataclasses import replace
 from pathlib import Path
 from pallas.console.cli.media_redis_runtime import MediaRedisError, MediaRedisRuntime
 service = MediaRedisRuntime(Path(sys.argv[1]), host='localhost', docker=False)
@@ -202,7 +216,7 @@ def test_native_does_not_take_over_occupied_port_or_upgrade(isolated_native):
             pass
         foreign.accept()[0].close()
     with pytest.raises(runtime.MediaRedisError, match="redis_upgrade_requires_offline_backup"):
-        service.start(runtime.RedisBinary(pin.path, "0" * 64))
+        service.start(replace(pin, sha256="0" * 64))
     assert service.state.read_bytes() == before
     manifest = service.data / "appendonlydir" / "appendonly.aof.manifest"
     saved = manifest.with_suffix(".saved")
@@ -233,32 +247,149 @@ def test_native_manual_config_changes_do_not_get_overwritten(isolated_native):
 
 
 def test_native_reuses_instance_after_coordinator_process_exits(managed):
-    binary_path = os.environ.get("PALLAS_TEST_REDIS_SERVER") or shutil.which("redis-server")
-    if not runtime.native_supported() or not binary_path:
-        pytest.skip("isolated native Redis executable unavailable")
-    binary = Path(binary_path).resolve()
-    info = subprocess.run([str(binary), "--version"], capture_output=True, text=True, timeout=5, check=False)
-    if "v=7." not in info.stdout:
-        pytest.skip("native lifecycle requires Redis 7")
-    digest = hashlib.sha256(binary.read_bytes()).hexdigest()
+    pin = native_test_pin()
     service = runtime.MediaRedisRuntime(managed, host="localhost", docker=False)
     code = """
 import os, sys
 from pathlib import Path
 from pallas.console.cli.media_redis_runtime import MediaRedisRuntime, RedisBinary
 service = MediaRedisRuntime(Path(sys.argv[1]), host='localhost', docker=False)
-service.start(RedisBinary(Path(sys.argv[2]), sys.argv[3]))
+service.start(RedisBinary(
+    Path(sys.argv[2]), sys.argv[3], sys.argv[4] or None,
+    Path(sys.argv[5]) if sys.argv[5] else None, sys.argv[6] or None,
+))
 os._exit(7)
 """
-    result = subprocess.run([sys.executable, "-c", code, str(managed), str(binary), digest], timeout=15, check=False)
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            code,
+            str(managed),
+            str(pin.path),
+            pin.sha256,
+            pin.version or "",
+            str(pin.liblzf) if pin.liblzf else "",
+            pin.liblzf_sha256 or "",
+        ],
+        timeout=15,
+        check=False,
+    )
     try:
         assert result.returncode == 7
         before = service._read_state()
-        service.start(runtime.RedisBinary(binary, digest))
+        service.start(pin)
         assert service._read_state()["identity"] == before["identity"]
         assert service._read_state()["run_id"] == before["run_id"]
         service.stop(quiesced=lambda: True)
         assert service._read_state()["phase"] == "stopped"
+    finally:
+        state = service._read_state()
+        if state and state["phase"] == "running":
+            with service._client(state) as client:
+                service._verify(state, client)
+                client.shutdown(save=True)
+
+
+def test_redis_install_package_and_target_confirmation_are_fail_closed(managed, monkeypatch, tmp_path):
+    from pallas.console.cli import media_redis_install as install, media_redis_package as package
+
+    monkeypatch.delenv("REDIS_URL", raising=False)
+    monkeypatch.delenv("PALLAS_REDIS_URL", raising=False)
+    monkeypatch.setattr(install, "verified_platform_package", lambda: None)
+    decision = install.select_media_redis(managed, target=managed, allow_managed=True)
+    assert decision.public.source == "external_required"
+    assert not (managed / ".pallas-media-redis").exists()
+    monkeypatch.setattr(package.platform, "machine", lambda: "aarch64")
+    assert package.verified_platform_package() is None
+    archive = package._DEBIAN_13_AMD64.redis
+    tampered = tmp_path / "tampered.deb"
+    tampered.write_bytes(b"not a trusted deb")
+    with pytest.raises(runtime.MediaRedisError, match="redis_package_verification_failed"):
+        package.extract_archive(archive, tampered, tmp_path / "extract")
+    assert not (tmp_path / "extract").exists()
+    # Same visible external choice does not excuse changes to target identity or
+    # private dotenv contents. Never emit the actual connection in decision repr.
+    monkeypatch.setattr(install, "ping_external", lambda _url: True)
+    env = managed / ".env"
+    env.write_text("REDIS_URL=redis://:private-test@127.0.0.1:6379/0\nNOTE=before\n")
+    reviewed = install.select_media_redis(managed, target=managed, allow_managed=True)
+    assert reviewed.public.source == "external" and "private-test" not in repr(reviewed)
+    env.write_text(env.read_text().replace("before", "after"))
+    changed = install.select_media_redis(managed, target=managed, allow_managed=True)
+    assert reviewed.public == changed.public and not install.same_selection(reviewed, changed)
+
+
+def test_validated_native_install_reuse_and_failed_ownership_stop(managed, monkeypatch):
+    from contextlib import contextmanager
+
+    from pallas.console.cli import ai_ops, ai_supervisor
+    from pallas.console.cli import media_redis_install as install, media_redis_package as package
+    from pallas.console.cli import media_redis_supervisor as supervisor
+
+    pin = native_test_pin()
+    manifest = package.verified_platform_package()
+    if manifest is None or pin.version != manifest.server_version or pin.sha256 != manifest.redis.member_sha256:
+        pytest.skip("requires isolated authenticated Debian 13 Redis 8 executable and dependency")
+    monkeypatch.delenv("REDIS_URL", raising=False)
+    monkeypatch.delenv("PALLAS_REDIS_URL", raising=False)
+    monkeypatch.setattr(ai_ops, "managed_ai_root", lambda: managed)
+    monkeypatch.setattr(ai_supervisor, "running_in_docker", lambda: False)
+    monkeypatch.setattr(supervisor, "running_in_docker", lambda: False)
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    monkeypatch.setattr(ai_supervisor, "resolve_configured_ai_endpoint", lambda **_kwargs: ("127.0.0.1", port))
+    monkeypatch.setattr(supervisor, "resolve_configured_ai_endpoint", lambda **_kwargs: ("127.0.0.1", port))
+    monkeypatch.setattr(supervisor, "resolve_ai_listen_port", lambda _root: port)
+
+    @contextmanager
+    def extracted(verified, *, target):
+        assert verified == manifest and target == managed
+        yield pin
+
+    monkeypatch.setattr(install, "materialize_redis_binary", extracted)
+    decision = install.local_media_redis(managed)
+    assert decision.public.source == "will_create"
+    assert not (managed / ".pallas-media-redis").exists()
+    with pytest.raises(runtime.MediaRedisError, match="redis_not_confirmed"):
+        install.prepare_install_redis(managed, expected=decision, confirmed_creation=False, allow_start=True)
+    assert not (managed / ".pallas-media-redis").exists()
+    service = runtime.MediaRedisRuntime(managed, host="localhost", docker=False)
+    try:
+        with install.media_redis_coordination(managed, decision):
+            result = install.prepare_install_redis(
+                managed,
+                expected=decision,
+                confirmed_creation=True,
+                allow_start=True,
+                coordinator_locked=True,
+            )
+            assert result.created and result.connection.source == "managed"
+            # Concurrent stop cannot acquire this same launch lock.
+            with pytest.raises(runtime.MediaRedisError, match="lifecycle_busy"):
+                supervisor.stop_managed_media_redis(managed, result.connection)
+        (managed / ".env").write_text(f"REDIS_URL={result.connection.url}\n")
+        observed = install.local_media_redis(managed)
+        assert observed.public.source == "managed"
+        previous = service._read_state()["identity"]
+        repeat = install.prepare_install_redis(managed, expected=observed, confirmed_creation=False, allow_start=True)
+        assert not repeat.created and service._read_state()["identity"] == previous
+        (managed / "logs").mkdir()
+        foreign = managed / "logs" / "api.pid"
+        foreign.write_text(str(os.getpid()))
+        assert not supervisor.rollback_created_redis(managed, result.connection)
+        with pytest.raises(runtime.MediaRedisError, match="ai_process_ownership_unknown"):
+            supervisor.stop_managed_media_redis(managed, result.connection)
+        assert service.inspect().running
+        foreign.unlink()
+        supervisor.stop_managed_media_redis(managed, result.connection)
+        assert not service.inspect().running
+        stopped = install.local_media_redis(managed)
+        assert stopped.public.reason_code == "redis_managed_restart"
+        resumed = install.prepare_install_redis(managed, expected=stopped, confirmed_creation=False, allow_start=True)
+        assert resumed.connection == result.connection and service.inspect().running
+        supervisor.stop_managed_media_redis(managed, result.connection)
     finally:
         state = service._read_state()
         if state and state["phase"] == "running":

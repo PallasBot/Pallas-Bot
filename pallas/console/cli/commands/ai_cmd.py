@@ -13,6 +13,7 @@ def register(sub: argparse._SubParsersAction) -> None:
 
     setup = ai_sub.add_parser("setup", help="调用 AI 仓 ai_bootstrap.sh（媒体依赖、Redis、启停）")
     setup.add_argument("--check-only", action="store_true", help="仅体检")
+    setup.add_argument("--managed-redis", action="store_true", help="确认创建专用媒体 Redis（仅已验证本机组合）")
     setup.add_argument("--no-start", action="store_true", help="安装配置但不启动服务")
     setup.add_argument(
         "--with-media",
@@ -74,6 +75,7 @@ def run_setup(args: argparse.Namespace) -> int:
         use_gpu=bool(args.gpu),
         bot_host=args.bot_host,
         bot_port=args.bot_port,
+        managed_redis=bool(args.managed_redis),
     )
 
 

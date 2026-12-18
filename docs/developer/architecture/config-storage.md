@@ -138,7 +138,17 @@ uv run python tools/migrate_env_to_pallas.py
 
 ## 媒体专用 Redis 生命周期与安装预检
 
-AI 的专用本机 Redis 仅面向经确认的受管 AI 源码目录。`pallas.console.cli.media_redis_runtime` 将实例归属、配置和 AOF 数据保存在该目录的 `.pallas-media-redis/` 内（受当前安装用户权限约束），与 Bot 全局 `REDIS_URL` 和安装任务快照隔离。连接值及凭据不进入 WebUI 公共契约；安装计划只公开来源、稳定原因码及已验证包版本。显式外部 Redis 优先；不凭回环端口接管、不清库、不使用内存派发兜底。安装预检读取 AI 自己的 .env、实际继承的环境以及专用私有状态，拒绝冲突；只有 Bot 通用 Redis 值时必须显式配置 AI 连接。现有专用实例须验证进程身份、配置及持久化。未完成平台包验证及 AI 实际排空/自检、配置恢复联动前，不自动接线或启动。
+AI 的专用本机 Redis 仅面向经确认的受管 AI 源码目录。`pallas.console.cli.media_redis_runtime` 将实例归属、配置和 AOF 数据保存在该目录的 `.pallas-media-redis/` 内（受当前安装用户权限约束），与 Bot 全局 `REDIS_URL` 和安装任务快照隔离。连接值及凭据不进入 WebUI 公共契约；安装计划只公开来源、稳定原因码及已验证包版本。显式外部 Redis 优先；不凭回环端口接管、不清库、不使用内存派发兜底。安装预检读取 AI 自己的 .env、实际继承的环境以及专用私有状态，拒绝冲突；只有 Bot 通用 Redis 值时必须显式配置 AI 连接。现有专用实例须验证进程身份、配置及持久化。Debian 13 amd64（64 位、非 root、所需系统共享库可用）是当前唯一允许确认创建本机专用实例的组合；其它平台只连接显式外部 Redis。控制台先确认安装/凭据计划，CLI 使用 `pallas ai setup --managed-redis`；`--check-only` 不写配置、不下载、不启动。专用连接仅通过 AI 子进程环境和既有受限 AI .env 配置恢复事务传递，不修改 Bot 全局 Redis。正常启停使用同一私有协调锁；无计划不能新建实例，先停止 AI API 接单、等待账本/队列/GPU 锁排空、正常终止 Worker 后才验证无客户端并停止 Redis。未知归属、排空超时、进程或配置漂移时保留现场，不强杀、不清库。
+
+### Debian 平台包信任与维护
+
+发行定稿时从 Debian 官方 trixie 主归档、trixie-security 安全归档核对 `InRelease → Packages.xz → .deb → 选定普通文件`。2026-12-18 使用 Debian 系统 archive keyring 与 `sqv --cleartext` 实际核验：
+- 主归档 Release 日期 2026-11-21；签名主钥 `04B54C3CDCA79751B16BC6B5225629DF75B188BD`（自动归档）和 `41587F7DB8C774BCCF131416762F67A0B2C39DE4`（stable）。索引 SHA256 `be3d7d96a040eda0505c1808cccc67f183bbc05dff0842c50f88e6c396557412`。
+- 安全归档 Release 日期 2026-12-17；签名主钥 `5E04A1E3223A19A20706E20F9904613D4CCE68C6`，有效期至 2026-12-24。索引 SHA256 `8239a8f862b79cc034eeae947d39b69c2de51f44492df5b976b98e4979cde439`。两归档的 Redis 包 SHA 一致。
+- Redis 版本 `8.0.2-3+deb13u3`（Debian epoch 5），包 `redis-tools_8.0.2-3+deb13u3_amd64.deb` SHA256 `ca91969383b5e9ea7f278dde513e2bc444914961e19e7d94cda7745a95f6686a`。经认证的 redis-server 同版包 SHA256 `16b5435d05745503f29c8b4ced5bdce3e800ae5370d5f70e6519664d7515cb0f`，其 `redis-server` 链接至 redis-tools 的 `usr/bin/redis-check-rdb`，该 ELF SHA256 `b747f74364ce61350ce4d2cd0e38ca2eacbfa7fe6f3a2560483ab6403a2e8573`。仅此 ELF 以私有 Redis server 名运行，不执行包脚本。
+- 私有依赖 `liblzf1_3.6-4+b3_amd64.deb` SHA256 `1f7677f1098f9f643806d64a2ed54d14bcd5954e71b63c2aa1e9bb7bcd84d783`，其中 `liblzf.so.1.5` SHA256 `d8289e285ff229271f7b402d71b4cf8021711775d98112abfdce25ae1e3a57a2`，仅在本进程私有、固定 SHA 路径加载。
+- Debian redis-tools 版权许可允许 AGPLv3（另有 RSALv2/SSPLv1 选择），本方案使用 Debian 分发的 AGPLv3 选项；私有 liblzf 采用 BSD 许可。包不打入 Bot 发行物、不执行系统包安装/maintainer scripts，原始来源及许可证见 [Debian redis-tools](https://packages.debian.org/trixie/redis-tools)、[liblzf1](https://packages.debian.org/trixie/liblzf1)，对应源码 [redis](https://sources.debian.org/src/redis/) 与 [liblzf](https://sources.debian.org/src/liblzf/)。
+- 固定清单 `media_redis_package.py` 来自上述已认证索引；运行时只从固定官方 HTTPS URL（禁止重定向）下载长度/SHA 匹配的包，解包后再校验选定 ELF；不信任客户端自填路径、URL、摘要或任意系统 redis-server。工具/包/校验失败就不启动。发行维护者需持续跟踪 Debian 安全更新，更新 pin 前重复验签、核对许可与实际隔离用例；不自动升级 Redis 版本，不降级、不替换既有实例的二进制。升级前必须停止 AI 接单、排空、离线备份并保留原私有 AOF/配置，另行演练恢复；回退安装器不删除实例数据目录。
 
 ### 媒体安装配置恢复
 
