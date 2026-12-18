@@ -5,7 +5,10 @@ from __future__ import annotations
 import json
 import os
 import stat
-from typing import TYPE_CHECKING
+import subprocess
+import sys
+import textwrap
+from pathlib import Path
 
 import pytest
 from fastapi import APIRouter, FastAPI
@@ -13,8 +16,42 @@ from fastapi.testclient import TestClient
 
 from pallas.console.webui import media_token_sync as sync
 
-if TYPE_CHECKING:
-    from pathlib import Path
+
+def test_cli_can_read_recovery_and_migrate_legacy_data_without_loading_nonebot_plugins(tmp_path):
+    root = tmp_path / "bot"
+    scripts = root / "scripts"
+    scripts.mkdir(parents=True)
+    (root / "bot.py").touch()
+    (scripts / "run_unified_bot.sh").touch()
+    (root / "pyproject.toml").write_text('[project]\nname = "pallas-bot"\n', encoding="utf-8")
+    source = Path(__file__).resolve().parents[2]
+    snippet = textwrap.dedent("""
+        import sys
+        from pallas.console.webui.ai_install_writeback import ai_extension_config_path
+        from pallas.console.webui.media_token_sync import media_token_recovery_status
+
+        old = ai_extension_config_path(read_only=True).parent.with_name("pallas_webui")
+        old.mkdir(parents=True)
+        (old / "ai_extension.json").write_text("{}", encoding="utf-8")
+        assert ai_extension_config_path(read_only=True).parent == old
+        assert old.is_dir()
+        assert not media_token_recovery_status(recovery_id="")["pending"]
+        new = ai_extension_config_path()
+        assert new.parent.name == "pb_webui"
+        assert new.read_text(encoding="utf-8") == "{}"
+        assert not old.exists()
+        assert "packages.pb_webui" not in sys.modules
+    """)
+    result = subprocess.run(
+        [sys.executable, "-c", snippet],
+        cwd=root,
+        env={**os.environ, "PYTHONPATH": str(source)},
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
 
 
 @pytest.fixture

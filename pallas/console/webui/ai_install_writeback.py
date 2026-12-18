@@ -48,7 +48,7 @@ def ai_extension_config_path(*, read_only: bool = False) -> Path:
         current = plugin_data_dir("pb_webui", create=False)
         legacy = plugin_data_dir("pallas_webui", create=False)
         return (legacy if not current.exists() and legacy.is_dir() else current) / "ai_extension.json"
-    from packages.pb_webui.data_dir import pb_webui_data_dir
+    from pallas.console.webui.data_dir import pb_webui_data_dir
 
     return pb_webui_data_dir() / "ai_extension.json"
 

@@ -136,6 +136,10 @@ uv run python tools/migrate_env_to_pallas.py
 
 启用知识库和自动同步后，控制台保存启用状态或语料范围变更时，`env_sections` 调度 `arknights_kb.prepare`。同一进程复用运行中的任务，依次补齐结构化资料、更新已启用的 PRTS 语料并检查检索索引。控制台可读取本地统计，写权限用户可手动准备或重试。启动和查询不触发 PRTS 下载。
 
+## 媒体配置目录
+
+媒体安装 CLI 与 WebUI 插件共用 `pallas.console.webui.data_dir` 解析 `data/pb_webui/`，读取凭据恢复状态无需启动插件。只读查询可直接读取旧目录 `data/pallas_webui/`；首次访问可写配置时，若新目录不存在，则将旧目录迁移到新位置。
+
 ## 媒体运行日志
 
 `ai_extension.json` 的 `celery_fast_log_file` 指定 Bot 可读的快速队列日志，独立于旧 `celery_log_file`。默认探测受管或同级 AI 的 `logs/celery-fast.log` 以及共享挂载 `/ai-logs/fast/app.log`。历史和实时读取共用路径白名单与部署探测；显式合法路径优先，路径留空时按当前本机 Runtime 或官方 Docker 共享卷探测。远端部署不自动读取无关本机历史日志；本机缺少文件时通过 AI 鉴权接口按 `kind=celery-fast` 读取。旧客户端不提交快速队列日志字段时保留已保存值。
