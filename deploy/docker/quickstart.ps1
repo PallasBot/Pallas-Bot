@@ -5,6 +5,7 @@ param(
     [int]$Port = 8088,
     [string]$BindHost = "127.0.0.1",
     [switch]$NoStart,
+    [switch]$AutoUpdate,
     [switch]$Help
 )
 
@@ -26,6 +27,7 @@ if ($Help) {
   -Port PORT             宿主机控制台端口，默认 8088
   -BindHost ADDR         宿主机监听地址，默认 127.0.0.1（仅本机）
   -NoStart               只生成配置，不拉取或启动容器
+  -AutoUpdate            部署完成后安装每天 04:00 的 Windows 计划任务
   -Help                  显示本帮助
 "@
     exit 0
@@ -33,6 +35,9 @@ if ($Help) {
 
 if ((Test-Path .\bot.py -PathType Leaf) -and (Test-Path .\pyproject.toml -PathType Leaf) -and (Test-Path .\packages -PathType Container)) {
     Stop-WithError "请在空的部署目录运行本脚本，不要在 Pallas-Bot 源码仓库根目录运行"
+}
+if ($NoStart -and $AutoUpdate) {
+    Stop-WithError "-AutoUpdate 不能与 -NoStart 同时使用"
 }
 
 if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
@@ -55,7 +60,7 @@ if ((Test-Path $pallasToml -PathType Container) -or (Test-Path $composeEnv -Path
     Stop-WithError "检测到配置路径是目录而非文件，请先移除错误目录：$configDir"
 }
 if ((Test-Path $pallasToml -PathType Leaf) -or (Test-Path $composeEnv -PathType Leaf)) {
-    Stop-WithError "检测到已有配置（$configDir），为避免覆盖数据库密码与超管，请勿重复初始化；升级请在原目录执行 docker compose --env-file ./pallas-bot/config/compose.env pull 与 up -d"
+    Stop-WithError "检测到已有配置（$configDir），为避免覆盖数据库密码与超管，请勿重复初始化；升级请在原目录执行 .\update.ps1（或 docker compose --env-file ./pallas-bot/config/compose.env pull 与 up -d）"
 }
 
 if ([string]::IsNullOrWhiteSpace($Superusers)) {
@@ -117,12 +122,13 @@ foreach ($dir in $dirs) {
 
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $repoRoot = Split-Path -Parent (Split-Path -Parent $scriptDir)
+$base = if ($env:PALLAS_DOCKER_RAW_BASE) { $env:PALLAS_DOCKER_RAW_BASE } else { "https://raw.githubusercontent.com/PallasBot/Pallas-Bot/main" }
+$useLocalRepo = (Test-Path (Join-Path $repoRoot "docker-compose.yml") -PathType Leaf) -and (Test-Path (Join-Path $repoRoot "deploy/docker/quickstart.ps1") -PathType Leaf)
 $tmpCompose = "$composeFile.tmp.$PID"
 try {
-    if ((Test-Path (Join-Path $repoRoot "docker-compose.yml") -PathType Leaf) -and (Test-Path (Join-Path $repoRoot "deploy/docker/quickstart.ps1") -PathType Leaf)) {
+    if ($useLocalRepo) {
         Copy-Item (Join-Path $repoRoot "docker-compose.yml") $tmpCompose -Force
     } else {
-        $base = if ($env:PALLAS_DOCKER_RAW_BASE) { $env:PALLAS_DOCKER_RAW_BASE } else { "https://raw.githubusercontent.com/PallasBot/Pallas-Bot/main" }
         try {
             Invoke-WebRequest -UseBasicParsing -Uri "$base/docker-compose.yml" -OutFile $tmpCompose
         } catch {
@@ -133,6 +139,25 @@ try {
 } finally {
     if (Test-Path $tmpCompose) {
         Remove-Item -Force $tmpCompose -ErrorAction SilentlyContinue
+    }
+}
+
+$updateScript = "update.ps1"
+$tmpUpdate = "$updateScript.tmp.$PID"
+try {
+    if ($useLocalRepo) {
+        Copy-Item (Join-Path $repoRoot "deploy/docker/update.ps1") $tmpUpdate -Force
+    } else {
+        try {
+            Invoke-WebRequest -UseBasicParsing -Uri "$base/deploy/docker/update.ps1" -OutFile $tmpUpdate
+        } catch {
+            Stop-WithError "下载 update.ps1 失败，请检查网络或镜像源"
+        }
+    }
+    Move-Item -Force $tmpUpdate $updateScript
+} finally {
+    if (Test-Path $tmpUpdate) {
+        Remove-Item -Force $tmpUpdate -ErrorAction SilentlyContinue
     }
 }
 
@@ -176,6 +201,7 @@ if ($NoStart) {
   编排文件：./$composeFile
   Bot 配置：./pallas-bot/config/pallas.toml
   编排环境：./pallas-bot/config/compose.env
+  更新脚本：./$updateScript
 
 启动命令：
   docker compose --env-file ./pallas-bot/config/compose.env up -d
@@ -254,6 +280,26 @@ if ($consoleKey) {
 } else {
     Write-Host "未找到默认密钥（可能已修改），请使用你设置的控制台密钥登录。"
 }
+if ($AutoUpdate) {
+    $psExe = (Get-Process -Id $PID).Path
+    $updatePath = Join-Path (Get-Location).Path $updateScript
+    $autoCode = 1
+    try {
+        if ($env:OS -eq "Windows_NT") {
+            & $psExe -NoProfile -ExecutionPolicy Bypass -File $updatePath -InstallAuto
+        } else {
+            & $psExe -NoProfile -File $updatePath -InstallAuto
+        }
+        $autoCode = $LASTEXITCODE
+    } catch {
+        $autoCode = 1
+    }
+    if ($autoCode -eq 0) {
+        Write-Host "自动更新任务已安装。"
+    } else {
+        Write-Host "警告：自动更新任务安装失败，可稍后执行 .\update.ps1 -InstallAuto 重试。"
+    }
+}
 @"
 
 下一步：
@@ -262,8 +308,8 @@ if ($consoleKey) {
   3. 详细说明：https://PallasBot.github.io/Pallas-Bot-Docs/maintainer/deploy/docker
 
 常用命令：
+  .\update.ps1
+  .\update.ps1 -InstallAuto
   docker compose --env-file ./pallas-bot/config/compose.env ps
   docker compose --env-file ./pallas-bot/config/compose.env logs -f pallasbot
-  docker compose --env-file ./pallas-bot/config/compose.env pull
-  docker compose --env-file ./pallas-bot/config/compose.env up -d
 "@

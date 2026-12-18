@@ -16,7 +16,7 @@ docker compose version
 
 ## 快速开始
 
-准备一个**空的部署目录**。初始化脚本会询问你的 QQ 号（超级用户），自动生成随机数据库密码、最小配置和数据目录，然后拉取镜像、启动服务并等待健康检查；首次登录密钥会打印在结尾。
+准备一个**空的部署目录**。初始化脚本会询问你的 QQ 号（超级用户），自动生成随机数据库密码、最小配置、数据目录和更新脚本，然后拉取镜像、启动服务并等待健康检查；首次登录密钥会打印在结尾。
 
 ::: code-group
 
@@ -37,8 +37,8 @@ powershell -ExecutionPolicy Bypass -File .\quickstart.ps1
 
 脚本默认只把控制台和 OneBot 入口发布到宿主机 **`127.0.0.1:8088`**，不会暴露到公网。常用选项：
 
-- Linux/macOS：`bash quickstart.sh --superusers 123456789` 非交互指定超管；`--port 18088` 更换宿主机端口；`--bind-host 0.0.0.0` 允许跨主机协议端访问；`--no-start` 只生成配置不启动。
-- Windows：对应 `-Superusers`、`-Port`、`-BindHost`、`-NoStart`。
+- Linux/macOS：`bash quickstart.sh --superusers 123456789` 非交互指定超管；`--port 18088` 更换宿主机端口；`--bind-host 0.0.0.0` 允许跨主机协议端访问；`--auto-update` 部署完成后安装每天 04:00 的自动更新；`--no-start` 只生成配置不启动。
+- Windows：对应 `-Superusers`、`-Port`、`-BindHost`、`-AutoUpdate`、`-NoStart`。
 
 脚本拒绝覆盖已有配置。升级已有部署时，在部署目录执行下面「日常命令」中的 `pull` 和 `up -d` 即可。
 
@@ -78,7 +78,51 @@ docker compose --env-file ./pallas-bot/config/compose.env up -d
 docker compose --env-file ./pallas-bot/config/compose.env down
 ```
 
-`ps` 中 `pallasbot` 和 `pallasbot_postgres` 显示 `healthy` 表示服务与数据库都已就绪。持久升级使用 `pull` + `up -d`；在控制台内更新的 Bot Release 只覆盖当前容器，重建容器后会恢复为镜像版本。
+`ps` 中 `pallasbot` 和 `pallasbot_postgres` 显示 `healthy` 表示服务与数据库都已就绪。控制台更新页会显示运行版、镜像版和容器覆盖提示；控制台内更新只覆盖当前容器，重建容器后会恢复为镜像版本。持久升级使用下面的更新脚本。
+
+## 持久更新与自动更新
+
+快速开始会在部署目录放置 `update.sh`（Windows 为 `update.ps1`）。它会在宿主机拉取 `pallasbot` 镜像并通过 Compose 重建受影响的服务，等待 Bot 健康检查，保留配置、数据与本地插件，同时清除容器内的覆盖版本：
+
+```bash
+bash update.sh
+```
+
+```powershell
+.\update.ps1
+```
+
+已有旧部署可单独下载更新脚本后放到部署目录：
+
+```bash
+curl -fsSL -o update.sh https://raw.githubusercontent.com/PallasBot/Pallas-Bot/main/deploy/docker/update.sh
+chmod +x update.sh
+```
+
+Windows 可下载 [`update.ps1`](https://raw.githubusercontent.com/PallasBot/Pallas-Bot/main/deploy/docker/update.ps1)。
+
+### 定时自动更新
+
+在宿主机侧安装每日任务，不向 Bot 容器挂载 `docker.sock`：
+
+```bash
+# Linux / macOS：写入当前用户 crontab，默认每天 04:00
+bash update.sh --install-auto
+bash update.sh --install-auto --time 04:30
+bash update.sh --uninstall-auto
+```
+
+```powershell
+# Windows：创建当前用户的计划任务，默认每天 04:00
+.\update.ps1 -InstallAuto
+.\update.ps1 -InstallAuto -Time "04:30"
+.\update.ps1 -UninstallAuto
+```
+
+- 自动更新只拉取 `pallasbot` 服务镜像；默认 `:latest` 会跟随最新正式版。若在 `compose.env` 固定了 `PALLAS_BOT_IMAGE` 的版本 tag 或 digest，需要先修改 tag，脚本不会跨 tag 升级。
+- 任务运行时宿主机需开机且 Docker 正在运行；Windows 计划任务使用当前登录用户，需保持 Docker Desktop 已启动。
+- 自动更新不代替备份。开启前按[更新前确认备份覆盖业务库](../../guide/update.md#更新前确认备份覆盖业务库)配置可恢复的数据库备份；Linux/macOS 的 cron 日志在部署目录的 `update.log`，Windows 可在任务计划程序查看运行结果。
+- 控制台的“Bot 自动更新”仍只覆盖容器内的当前版本，不拉取镜像；需要持久自动更新请使用本节脚本。
 
 ## 下载慢与镜像源
 
@@ -150,7 +194,7 @@ Bot 启动后可在控制台的 **更新 → 镜像源** 或 **插件商店 → 
 
 ## 容器内更新与 Docker 权限
 
-控制台可以更新 Bot 正式 Release、WebUI 和插件。Bot Release 会覆盖当前容器，普通 `docker compose restart` 不会丢失；容器重建后会恢复为镜像版本。持久更新仍使用上面的 `pull` + `up -d`。
+控制台可以更新 Bot 正式 Release、WebUI 和插件。Bot Release 会覆盖当前容器，普通 `docker compose restart` 不会丢失；容器重建后会恢复为镜像版本。持久更新请使用上面的 `update.sh` / `update.ps1`（或手动 `pull` + `up -d`）。
 
 官方镜像默认包含 Docker CLI。新部署无需挂载 `/var/run/docker.sock`；若仍按 `docker-compose.yml` 注释挂载，该 socket 接近宿主机 root 权限，不用于管理 Bot 自身、AI、数据库、Redis 或 Ollama。自建镜像可用 `--build-arg INSTALL_DOCKER_CLI=0` 移除 CLI。
 

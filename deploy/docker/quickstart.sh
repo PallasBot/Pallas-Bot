@@ -12,6 +12,7 @@ SUPERUSERS="${PALLAS_SUPERUSERS:-}"
 BIND_HOST="127.0.0.1"
 BOT_PORT="8088"
 START=1
+AUTO_UPDATE=0
 
 usage() {
   cat <<'EOF'
@@ -24,6 +25,7 @@ usage() {
   --port PORT              宿主机控制台端口，默认 8088
   --bind-host ADDR         宿主机监听地址，默认 127.0.0.1（仅本机）
   --no-start               只生成配置，不拉取或启动容器
+  --auto-update            部署完成后安装每天 04:00 的宿主机自动更新任务
   -h, --help               显示本帮助
 
 示例：
@@ -75,6 +77,10 @@ while [ "$#" -gt 0 ]; do
       START=0
       shift
       ;;
+    --auto-update)
+      AUTO_UPDATE=1
+      shift
+      ;;
     -h|--help)
       usage
       exit 0
@@ -88,6 +94,9 @@ done
 if [ -f ./bot.py ] && [ -f ./pyproject.toml ] && [ -d ./packages ]; then
   die "请在空的部署目录运行本脚本，不要在 Pallas-Bot 源码仓库根目录运行"
 fi
+if [ "$START" -eq 0 ] && [ "$AUTO_UPDATE" -eq 1 ]; then
+  die "--auto-update 不能与 --no-start 同时使用"
+fi
 
 command -v docker >/dev/null 2>&1 || die "未找到 docker，请先安装 Docker Desktop 或 Docker Engine"
 docker compose version >/dev/null 2>&1 || die "需要 Docker Compose v2（docker compose version 无法运行）"
@@ -96,7 +105,7 @@ if [ -d "$CONFIG_DIR/pallas.toml" ] || [ -d "$COMPOSE_ENV" ]; then
   die "检测到配置路径是目录而非文件，请先移除错误目录：$CONFIG_DIR"
 fi
 if [ -e "$PALLAS_TOML" ] || [ -e "$COMPOSE_ENV" ]; then
-  die "检测到已有配置（$CONFIG_DIR），为避免覆盖数据库密码与超管，请勿重复初始化；升级请在原目录执行 docker compose --env-file ./$COMPOSE_ENV pull && docker compose --env-file ./$COMPOSE_ENV up -d"
+  die "检测到已有配置（$CONFIG_DIR），为避免覆盖数据库密码与超管，请勿重复初始化；升级请在原目录执行 bash update.sh（或 docker compose --env-file ./$COMPOSE_ENV pull && docker compose --env-file ./$COMPOSE_ENV up -d）"
 fi
 
 if [ -z "$SUPERUSERS" ]; then
@@ -160,6 +169,20 @@ else
 fi
 mv "$TMP_COMPOSE" "$COMPOSE_FILE"
 
+UPDATE_SCRIPT="update.sh"
+TMP_UPDATE="${UPDATE_SCRIPT}.tmp.$$"
+if [ -n "$REPO_ROOT" ] && [ -f "$REPO_ROOT/deploy/docker/update.sh" ] && [ -f "$REPO_ROOT/deploy/docker/quickstart.sh" ]; then
+  cp "$REPO_ROOT/deploy/docker/update.sh" "$TMP_UPDATE"
+else
+  command -v curl >/dev/null 2>&1 || die "未找到 curl，无法下载 update.sh"
+  if ! curl -fsSL "$BASE/deploy/docker/update.sh" -o "$TMP_UPDATE"; then
+    rm -f "$TMP_UPDATE"
+    die "下载 update.sh 失败，请检查网络或镜像源"
+  fi
+fi
+mv "$TMP_UPDATE" "$UPDATE_SCRIPT"
+chmod 755 "$UPDATE_SCRIPT"
+
 cat > "$COMPOSE_ENV" <<EOF
 # 由 deploy/docker/quickstart.sh 生成；包含数据库密码，请勿分享或提交到 Git。
 PG_USER=pallas
@@ -190,6 +213,7 @@ if [ "$START" -eq 0 ]; then
   编排文件：./$COMPOSE_FILE
   Bot 配置：./$PALLAS_TOML
   编排环境：./$COMPOSE_ENV（权限 600）
+  更新脚本：./$UPDATE_SCRIPT
 
 启动命令：
   docker compose --env-file ./$COMPOSE_ENV up -d
@@ -241,6 +265,13 @@ EOF
 else
   info "未找到默认密钥（可能已修改），请使用你设置的控制台密钥登录。"
 fi
+if [ "$AUTO_UPDATE" -eq 1 ]; then
+  if bash ./"$UPDATE_SCRIPT" --install-auto; then
+    info "自动更新任务已安装。"
+  else
+    info "警告：自动更新任务安装失败，可稍后在部署目录执行 bash update.sh --install-auto 重试。"
+  fi
+fi
 cat <<EOF
 
 下一步：
@@ -249,8 +280,8 @@ cat <<EOF
   3. 详细说明：https://PallasBot.github.io/Pallas-Bot-Docs/maintainer/deploy/docker
 
 常用命令：
+  bash ./$UPDATE_SCRIPT
+  bash ./$UPDATE_SCRIPT --install-auto
   docker compose --env-file ./$COMPOSE_ENV ps
   docker compose --env-file ./$COMPOSE_ENV logs -f pallasbot
-  docker compose --env-file ./$COMPOSE_ENV pull
-  docker compose --env-file ./$COMPOSE_ENV up -d
 EOF
