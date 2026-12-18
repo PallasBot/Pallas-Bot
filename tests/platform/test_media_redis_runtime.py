@@ -27,15 +27,16 @@ def managed(tmp_path):
 
 
 @pytest.mark.skipif(not runtime.native_supported() or not shutil.which("uv"), reason="requires Linux and uv")
-def test_uv_launcher_only_allowed_for_registered_service(managed):
+def test_uv_launcher_only_allowed_for_registered_service(managed, monkeypatch):
     (managed / "logs").mkdir()
     (managed / "app").mkdir()
     (managed / "app/__init__.py").touch()
     for role in ("api", "media"):
-        check_uv_launcher(managed, role)
+        with monkeypatch.context() as patch:
+            check_uv_launcher(managed, role, patch)
 
 
-def check_uv_launcher(managed, role):
+def check_uv_launcher(managed, role, patch):
     from pallas.console.cli import media_redis_supervisor as supervisor
 
     script = managed / ("app/run_api_with_pid.py" if role == "api" else "celery")
@@ -56,6 +57,10 @@ def check_uv_launcher(managed, role):
         try:
             assert launcher.stdout.readline() == b"ready\n"
             known = supervisor._owned_services(managed)
+            # Keep the real process tree but exclude unrelated, inaccessible CI processes.
+            process_iter = supervisor.psutil.process_iter
+            pids = {launcher.pid, known[role].pid}
+            patch.setattr(supervisor.psutil, "process_iter", lambda attrs: (p for p in process_iter(attrs) if p.pid in pids))
             assert supervisor._untracked_ai_processes(managed, {})
             assert not supervisor._untracked_ai_processes(managed, known)
             supervisor._graceful_exit(managed, role, known[role])
