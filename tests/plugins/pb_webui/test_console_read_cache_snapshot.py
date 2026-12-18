@@ -285,6 +285,10 @@ async def test_plugin_auto_update_policy_skips_notify_and_locked(tmp_path, monke
 
     monkeypatch.setattr(vc, "preferences_path", lambda: tmp_path / "preferences.json")
     monkeypatch.setattr(au, "auto_update_state_path", lambda: tmp_path / "auto_update_state.json")
+    monkeypatch.setattr(
+        "pallas.console.webui.community_plugin_install.local_plugin_installed",
+        lambda plugin_id: plugin_id == "interact",
+    )
     snap = {
         "official": {
             "pallas-plugin-duel": {
