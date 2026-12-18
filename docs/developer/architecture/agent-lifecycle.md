@@ -171,7 +171,7 @@ Agent 主动跟进出口 `emit_group_proactive` 按群独立计数，`LLM_AGENT_
 
 唱歌、牛牛说（TTS）、点歌、播放与画画异步任务由 Bot 侧账本统一记录，供控制台「AI 观测 → 任务 → 媒体任务」查询。任务在 `TaskManager.add_task` 成功后登记，回调领取后记录收到结果，投递结果、取消和超时更新终态；回调失败记为 `failed`（`task_failed`），媒体文件明确投递失败记为 `failed`（`delivery_failed`）；已领取但无明确发送结果记为 `interrupted`（`delivery_unknown`），无第二次自动发送。工作辅进程提交的任务通过内部 AI 任务登记接口落到 Bot 主进程后入账，不在辅进程重复写入。
 
-直接网关画画由 Bot 主进程插件在实际执行边界调用 `pallas.api.platform.begin_local_draw_observation` 与 `finish_local_draw_observation`，只写观测账本，不登记 TaskManager、Redis 或 AI Runtime 回调。已有回调画画仍走原路径。仅明确发送成功记作 succeeded；取消或进程退出后由本地画画专用截止时间收尾，不推算回调、排队或投递耗时，也不将超时视为回调绑定过期。写入失败不影响画画业务；如果开始记录失败，结束时能按原始身份补建，但不保证存储故障期间存在记录。工作辅进程不支持该本地观测接口。
+直接网关画画由 Bot 主进程插件在实际执行边界调用 `pallas.api.platform.begin_local_draw_observation` 与 `finish_local_draw_observation`，只写观测账本，不登记 TaskManager、Redis 或 AI Runtime 回调。已有回调画画仍走原路径。仅明确发送成功记作 `succeeded`；插件确认的总超时与本地画画专用截止清理均记为 `timeout`，前者使用实际结束时间；单次网关请求超时仍可按原策略重试，普通失败仍记为 `failed`。取消或进程退出后仍由本地截止时间收尾。终态不接受重复结束或迟到成功，历史 `failed/timeout` 记录不迁移；不推算回调、排队或投递耗时，也不将本地超时视为回调绑定过期。写入失败不影响画画业务；如果开始记录失败，结束时能按原始身份补建，但不保证存储故障期间存在记录。工作辅进程不支持该本地观测接口。
 
 账本位于 `data/pb_webui/pallas_llm/media_tasks.json`，读写使用跨进程文件锁与原子替换；终态记录默认保留 7 天、最多 500 条，活动任务超 1 小时无更新按超时处理，可用 `PALLAS_MEDIA_TASK_RETENTION_SEC`、`PALLAS_MEDIA_TASK_MAX_RECORDS`、`PALLAS_MEDIA_TASK_TIMEOUT_SEC` 覆盖。记录只保存白名单参数（歌曲 ID、音色、片段、音调、字数、结果大小等）与阶段事件，不保存 TTS 正文、Prompt 原文、鉴权信息或音频二进制。
 

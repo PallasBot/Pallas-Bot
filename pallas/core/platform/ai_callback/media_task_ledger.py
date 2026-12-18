@@ -618,6 +618,15 @@ def record_media_task_outcome(
         _log_ledger_failure("outcome", task_id, exc)
 
 
+def _finish_local_draw_timeout(record: dict[str, Any], now: float) -> None:
+    record["state"] = "timeout"
+    record["finished_at"] = now
+    record["updated_at"] = now
+    record["failure_class"] = "timeout"
+    record["error"] = "timeout"
+    _append_stage(record, "timeout", now)
+
+
 def _record_outcome(
     task_id: str,
     *,
@@ -669,6 +678,9 @@ def _record_outcome(
                 return
             if not succeeded and failure_class == "delivery_unknown":
                 return
+        if local_draw_deadline is not None and not succeeded and failure_class == "timeout":
+            _finish_local_draw_timeout(record, current)
+            return
         if result:
             details = record.setdefault("details", {})
             if isinstance(details, dict):
@@ -943,12 +955,7 @@ def _expire_unlocked(records: list[dict[str, Any]], now: float, *, soft: bool = 
         local_deadline = record.get("local_draw_deadline")
         if local_deadline is not None:
             if record.get("state") in _ACTIVE_STATES and now >= local_deadline:
-                record["state"] = "timeout"
-                record["finished_at"] = now
-                record["updated_at"] = now
-                record["failure_class"] = "timeout"
-                record["error"] = "timeout"
-                _append_stage(record, "timeout", now)
+                _finish_local_draw_timeout(record, now)
                 changed += 1
             # Local observations never have an expiring callback binding.
             continue
