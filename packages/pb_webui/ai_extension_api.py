@@ -7,6 +7,7 @@ import hashlib
 import json
 import time
 import uuid
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -91,24 +92,37 @@ def _normalize_ai_extension_config(raw: dict[str, Any] | None) -> dict[str, Any]
     }
 
 
-def _load_ai_extension_config() -> dict[str, Any]:
+def load_raw_ai_extension_config() -> dict[str, Any]:
     path = _ai_extension_config_path()
-    if not path.exists():
-        return _normalize_ai_extension_config(None)
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
-    except Exception:  # noqa: BLE001
-        return _normalize_ai_extension_config(None)
-    if not isinstance(raw, dict):
-        return _normalize_ai_extension_config(None)
-    return _normalize_ai_extension_config(raw)
+    except (OSError, json.JSONDecodeError, UnicodeError):
+        return {}
+    return raw if isinstance(raw, dict) else {}
 
 
-def _save_ai_extension_config(data: dict[str, Any]) -> dict[str, Any]:
+def _load_ai_extension_config() -> dict[str, Any]:
+    return _normalize_ai_extension_config(load_raw_ai_extension_config())
+
+
+def _save_ai_extension_config(data: dict[str, Any], *, supplied: set[str] | None = None) -> dict[str, Any]:
+    from pallas.console.web.ai_extension_logs import LOG_FIELDS
+
+    old = load_raw_ai_extension_config()
+    old_normalized = _normalize_ai_extension_config(old)
     clean = _normalize_ai_extension_config(data)
+    for field in LOG_FIELDS.values():
+        old_explicit = str(old.get(field, "")).strip()
+        value = str(data.get(field, "")).strip()
+        if supplied is not None and field not in supplied:
+            value = old_explicit
+        elif not old_explicit and value == old_normalized[field]:
+            # UI 会原样提交 GET 中的默认探测值；不要将其冻结为显式配置。
+            value = ""
+        clean[field] = value
     path = _ai_extension_config_path()
     path.write_text(json.dumps(clean, ensure_ascii=False, indent=2), encoding="utf-8")
-    return clean
+    return _normalize_ai_extension_config(clean)
 
 
 def _same_origin(url_a: str, url_b: str) -> bool:
@@ -142,11 +156,13 @@ async def ai_extension_http_json(
     method: Literal["GET", "POST"],
     path: str,
     body: dict[str, Any] | None = None,
+    cfg: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     import urllib.error
     import urllib.request
 
-    cfg = _load_ai_extension_config()
+    if cfg is None:
+        cfg = _load_ai_extension_config()
     base = str(cfg["base_url"]).rstrip("/")
     api_prefix = str(cfg.get("api_prefix", "/api")).strip() or "/api"
     if not api_prefix.startswith("/"):
@@ -163,8 +179,14 @@ async def ai_extension_http_json(
     def _do() -> tuple[int, str]:
         with build_same_origin_opener(base).open(req, timeout=float(cfg["timeout_sec"])) as resp:
             status_code = int(getattr(resp, "status", 200) or 200)
-            txt = resp.read().decode("utf-8", errors="ignore")
-            return status_code, txt
+            if path.startswith("ops/logs?"):
+                # AI 端日志尾部最多 256 KiB；JSON 可能转义控制字符。
+                raw = resp.read(2 * 1024 * 1024 + 1)
+                if len(raw) > 2 * 1024 * 1024:
+                    raise ValueError("AI log response too large")
+            else:
+                raw = resp.read()
+            return status_code, raw.decode("utf-8", errors="ignore")
 
     try:
         status_code, txt = await asyncio.to_thread(_do)
@@ -201,6 +223,26 @@ class _AiExtensionConfigBody(BaseModel):
     celery_media_log_file: str = Field(default="", max_length=500)
     celery_fast_log_file: str = Field(default="", max_length=500)
     timeout_sec: int = Field(default=8, ge=2, le=30)
+
+
+class AiExtensionLogData(BaseModel):
+    kind: Literal["uvicorn", "celery", "celery-media", "celery-fast"]
+    path: str
+    lines: list[str]
+    error: str | None
+    source: Literal["local", "remote", "none"]
+    code: (
+        Literal[
+            "auth_failed",
+            "unsupported_source",
+            "remote_unavailable",
+            "log_missing",
+            "path_denied",
+            "log_unreadable",
+        ]
+        | None
+    ) = None
+    retryable: bool | None = None
 
 
 class _AiNcmSendSmsBody(BaseModel):
@@ -396,7 +438,7 @@ def register_ai_extension_router(
         from pallas.console.webui.media_token_sync import media_token_config_lock
 
         with media_token_config_lock():
-            clean = _save_ai_extension_config(body.model_dump())
+            clean = _save_ai_extension_config(body.model_dump(), supplied=body.model_fields_set)
             synced = sync_ai_server_from_extension_base_url(str(clean.get("base_url") or ""))
             synced_token = sync_tts_token_from_extension_token(str(clean.get("token") or ""))
         drop_read_cache(("ai_extension_readiness",))
@@ -622,7 +664,11 @@ def register_ai_extension_router(
         except Exception as e:  # noqa: BLE001
             return {"ok": False, "status_code": None, "url": url, "data": {}, "error": str(e)}
 
-    @router.get(f"{x}/ai-extension/logs", include_in_schema=True)
+    @router.get(
+        f"{x}/ai-extension/logs",
+        include_in_schema=True,
+        response_model=_ApiOkResponse[AiExtensionLogData],
+    )
     async def _ai_extension_logs(
         kind: Literal["uvicorn", "celery", "celery-media", "celery-fast"] = Query(default="uvicorn"),
         n: int = Query(default=200, ge=1, le=2000),
@@ -635,7 +681,7 @@ def register_ai_extension_router(
             cfg,
             kind,
             n,
-            http_json=ai_extension_http_json,
+            http_json=partial(ai_extension_http_json, cfg=cfg),
             is_allowed_log_path=_is_allowed_log_path,
         )
         return JSONResponse({"ok": True, "data": data})
@@ -650,50 +696,34 @@ def register_ai_extension_router(
         last_event_id_header: int | None = Header(default=None, alias="Last-Event-ID"),
     ) -> StreamingResponse:
         from packages.pb_webui import extended_api as ext
-        from pallas.console.web.ai_extension_log_remote import iter_remote_ai_extension_logs_sse
+        from pallas.console.web.ai_extension_log_remote import iter_remote_ai_extension_logs_sse, log_error
         from pallas.console.web.ai_extension_logs import (
-            ai_extension_log_missing_message,
             resolve_log_path_for_kind,
         )
-        from pallas.console.web.ai_log_sse import iter_ai_log_file_sse
+        from pallas.console.web.ai_log_sse import _sse_data, iter_ai_log_file_sse, log_path_present
 
         cfg = ext._load_ai_extension_config()
         path_s = resolve_log_path_for_kind(cfg, kind)
-        if not _is_allowed_log_path(path_s):
+        resume_id = last_event_id if last_event_id is not None else last_event_id_header
+        if path_s and not _is_allowed_log_path(path_s):
 
             async def _denied() -> Any:
-                payload = {
-                    "type": "error",
-                    "kind": kind,
-                    "path": path_s,
-                    "error": "日志路径越界，已拒绝",
-                }
-                yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+                error = log_error(kind, path_s, "local", "path_denied")
+                yield _sse_data({"type": "error", **{k: v for k, v in error.items() if k != "lines"}})
 
-            return StreamingResponse(
-                _denied(),
-                media_type="text/event-stream",
-                headers={
-                    "Cache-Control": "no-cache",
-                    "Connection": "keep-alive",
-                    "X-Accel-Buffering": "no",
-                },
-            )
-        p = Path(path_s)
-        use_local = await asyncio.to_thread(p.is_file)
-        resume_id = last_event_id if last_event_id is not None else last_event_id_header
-        if use_local:
+            stream = _denied()
+        elif path_s and await asyncio.to_thread(log_path_present, Path(path_s)):
             stream = iter_ai_log_file_sse(
-                p,
+                Path(path_s),
                 kind=kind,
                 last_event_id=resume_id,
-                missing_message=ai_extension_log_missing_message(cfg, path_s=path_s),
+                allowed=_is_allowed_log_path,
             )
         else:
             stream = iter_remote_ai_extension_logs_sse(
                 cfg,
                 kind,
-                http_json=ai_extension_http_json,
+                http_json=partial(ai_extension_http_json, cfg=cfg),
             )
         return StreamingResponse(
             stream,

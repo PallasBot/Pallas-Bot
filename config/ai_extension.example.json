@@ -6,5 +6,6 @@
   "uvicorn_log_file": "",
   "celery_log_file": "",
   "celery_media_log_file": "",
+  "celery_fast_log_file": "",
   "timeout_sec": 8
 }

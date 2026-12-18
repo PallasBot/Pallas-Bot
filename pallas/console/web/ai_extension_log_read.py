@@ -9,11 +9,9 @@ from typing import Any
 from pallas.console.web.ai_extension_log_remote import (
     AiExtensionHttpJson,
     fetch_remote_ai_extension_logs,
+    log_error,
 )
-from pallas.console.web.ai_extension_logs import (
-    ai_extension_log_missing_message,
-    resolve_log_path_for_kind,
-)
+from pallas.console.web.ai_extension_logs import resolve_log_path_for_kind
 from pallas.console.web.ai_log_sse import read_ai_log_chunk
 
 
@@ -27,53 +25,26 @@ async def read_ai_extension_logs_payload(
 ) -> dict[str, Any]:
     limit = max(1, min(int(n), 2000))
     path_s = resolve_log_path_for_kind(cfg, kind)
-    if path_s and is_allowed_log_path(path_s):
-        p = Path(path_s)
+    if path_s:
+        if not is_allowed_log_path(path_s):
+            return log_error(kind, path_s, "local", "path_denied")
         try:
-            exists = await asyncio.to_thread(p.is_file)
-        except OSError:
-            exists = False
-        if exists:
-            try:
-                _, lines = await asyncio.to_thread(
-                    read_ai_log_chunk,
-                    p,
-                    offset=0,
-                    initial_tail_bytes=256_000,
-                )
-                return {
-                    "kind": kind,
-                    "path": path_s,
-                    "lines": lines[-limit:],
-                    "error": None,
-                    "source": "local",
-                }
-            except OSError as e:
-                return {
-                    "kind": kind,
-                    "path": path_s,
-                    "lines": [],
-                    "error": str(e),
-                    "source": "local",
-                }
+            _, lines = await asyncio.to_thread(
+                read_ai_log_chunk,
+                Path(path_s),
+                offset=0,
+                initial_tail_bytes=256_000,
+                allowed=is_allowed_log_path,
+            )
+            return {"kind": kind, "path": path_s, "lines": lines[-limit:], "error": None, "source": "local"}
+        except FileNotFoundError:
+            pass
+        except (OSError, RuntimeError, ValueError) as exc:
+            code = (
+                "path_denied"
+                if isinstance(exc, PermissionError) and not is_allowed_log_path(path_s)
+                else "log_unreadable"
+            )
+            return log_error(kind, path_s, "local", code)
 
-    remote = await fetch_remote_ai_extension_logs(cfg, kind, limit, http_json=http_json)
-    if remote is not None:
-        return remote
-
-    if path_s and not is_allowed_log_path(path_s):
-        return {
-            "kind": kind,
-            "path": path_s,
-            "lines": [],
-            "error": "日志路径越界，已拒绝",
-            "source": "local",
-        }
-
-    return {
-        "kind": kind,
-        "path": path_s,
-        "lines": [],
-        "error": ai_extension_log_missing_message(cfg, path_s=path_s, remote_tried=True),
-        "source": "none",
-    }
+    return await fetch_remote_ai_extension_logs(cfg, kind, limit, http_json=http_json)

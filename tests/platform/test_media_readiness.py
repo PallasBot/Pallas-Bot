@@ -176,25 +176,229 @@ def test_readiness_route_returns_typed_data(monkeypatch, facts):
 
 @pytest.mark.asyncio
 async def test_fast_worker_logs_local_and_rolling_remote_tail(tmp_path, monkeypatch):
-    from pallas.console.web import ai_extension_logs as logs
-    from pallas.console.web.ai_extension_log_remote import iter_remote_ai_extension_logs_sse
+    import json
 
-    monkeypatch.setattr(logs, "DOCKER_AI_LOGS_MOUNT", tmp_path / "mount")
+    from packages.pb_webui import ai_extension_api, extended_api
+    from packages.pb_webui.config import Config
+    from pallas.console.cli import ai_supervisor
+    from pallas.console.web import ai_extension_logs as logs
+    from pallas.console.web.ai_extension_log_read import read_ai_extension_logs_payload
+    from pallas.console.web.ai_extension_log_remote import iter_remote_ai_extension_logs_sse
+    from pallas.console.web.ai_log_sse import iter_ai_log_file_sse
+    from pallas.console.webui.ai_install_writeback import writeback_ai_extension_if_empty
+
+    def event(chunk):
+        return json.loads(chunk.split("data: ", 1)[1]) if "data: " in chunk else {}
+
+    mount = tmp_path / "mount"
+    monkeypatch.setattr(logs, "DOCKER_AI_LOGS_MOUNT", mount)
+    monkeypatch.delenv("PALLAS_AI_ROOT", raising=False)
+    monkeypatch.setattr(ai_supervisor, "running_in_docker", lambda: False)
     root = tmp_path / "bot"
     ai = root / "data/runtimes/pallas-bot-ai"
     (ai / "logs").mkdir(parents=True)
     (ai / ".pallas-managed").touch()
+    sibling = root.parent / "Pallas-Bot-AI" / "logs"
+    sibling.mkdir(parents=True)
+    mount.mkdir()
     fast = ai / "logs/celery-fast.log"
     fast.write_text("play\n")
+    (sibling / "celery-fast.log").write_text("wrong-host\n")
+    (mount / "celery-fast.log").write_text("wrong-deployment\n")
+    (ai / "logs/uvicorn.log").write_text("api\n")
+    (ai / "logs/celery-media.log").write_text("media\n")
+    (ai / "logs/celery.log").write_text("legacy\n")
     paths = logs.normalize_ai_extension_log_paths({}, bot_repo_root=root)
     assert logs.resolve_log_path_for_kind(paths, "celery-fast") == str(fast)
     assert logs.resolve_log_path_for_kind(paths, "celery-media") != str(fast)
-    fetch = AsyncMock(side_effect=[{"ok": True, "data": {"lines": rows}} for rows in (["a", "b"], ["b", "c"])])
+    assert logs.resolve_log_path_for_kind(paths, "uvicorn").endswith("logs/uvicorn.log")
+    assert logs.resolve_log_path_for_kind(paths, "celery").endswith("logs/celery.log")
+    assert not any(
+        logs.normalize_ai_extension_log_paths({"base_url": "https://remote.test"}, bot_repo_root=root).values()
+    )
+    # Local explicit selection is legal and beats auto-discovery; a missing explicit
+    # file must never silently fall back to a different deployment's file.
+    explicit = sibling / "celery-fast.log"
+    custom = logs.normalize_ai_extension_log_paths({"celery_fast_log_file": str(explicit)}, bot_repo_root=root)
+    assert custom["celery_fast_log_file"] == str(explicit)
+    absent = ai / "logs/absent.log"
+    assert logs.normalize_ai_extension_log_paths({"celery_fast_log_file": str(absent)}, bot_repo_root=root)[
+        "celery_fast_log_file"
+    ] == str(absent)
+
+    monkeypatch.setattr(ai_supervisor, "running_in_docker", lambda: True)
+    compose = {"base_url": "http://pallasbot-ai:9099"}
+    assert logs.normalize_ai_extension_log_paths(compose, bot_repo_root=root)["celery_fast_log_file"] == str(
+        mount / "celery-fast.log"
+    )
+    for name in ("api", "media", "fast"):
+        (mount / name).mkdir()
+        (mount / name / "app.log").write_text(name + "\n")
+    docker_paths = logs.normalize_ai_extension_log_paths(compose, bot_repo_root=root)
+    assert docker_paths["uvicorn_log_file"] == str(mount / "api/app.log")
+    assert docker_paths["celery_media_log_file"] == str(mount / "media/app.log")
+    assert docker_paths["celery_fast_log_file"] == str(mount / "fast/app.log")
+    (mount / "fast/app.log").unlink()
+    assert logs.normalize_ai_extension_log_paths(compose, bot_repo_root=root)["celery_fast_log_file"] == str(
+        mount / "fast/app.log"
+    )
+    monkeypatch.setattr(ai_supervisor, "running_in_docker", lambda: False)
+
+    roots = logs.ai_extension_log_roots(root)
+    allowed = lambda path: logs.is_allowed_log_path(path, roots)
+    fetch = AsyncMock(
+        return_value={
+            "ok": True,
+            "data": {"kind": "celery-fast", "path": "/remote/fast.log", "lines": ["remote"], "error": None},
+        }
+    )
+    local = await read_ai_extension_logs_payload(paths, "celery-fast", 2, http_json=fetch, is_allowed_log_path=allowed)
+    assert local["lines"] == ["play"] and local["source"] == "local"
+    fetch.assert_not_awaited()
+    fallback = await read_ai_extension_logs_payload(
+        {"celery_fast_log_file": str(absent)}, "celery-fast", 2, http_json=fetch, is_allowed_log_path=allowed
+    )
+    assert fallback["lines"] == ["remote"] and fallback["source"] == "remote"
+    secret = tmp_path / "outside-secret"
+    secret.write_text("not-for-console\n")
+    link = ai / "logs/unsafe.log"
+    link.symlink_to(secret)
+    blocked = await read_ai_extension_logs_payload(
+        {"celery_fast_log_file": str(link)}, "celery-fast", 2, http_json=fetch, is_allowed_log_path=allowed
+    )
+    assert blocked["code"] == "path_denied" and not blocked["lines"]
+    fetch.assert_awaited_once()
+    # Resume ids must reflect real UTF-8 bytes and CRLF, not decoded lengths.
+    fast.write_bytes("一\r\n二\n".encode())
+    live = iter_ai_log_file_sse(fast, kind="celery-fast", allowed=allowed, poll_interval_sec=0)
+    assert event(await anext(live))["source"] == "local"
+    first = await anext(live)
+    second = await anext(live)
+    assert first.startswith("id: 5\n") and second.startswith("id: 9\n")
+    assert event(second)["line"] == "二"
+    with fast.open("ab") as fh:
+        fh.write(b"next")
+    assert await anext(live) == ": heartbeat\n\n"
+    with fast.open("ab") as fh:
+        fh.write(b"\n")
+    assert (await anext(live)).startswith("id: 14\n")
+    fast.rename(fast.with_suffix(".rotated"))
+    fast.write_text("fresh after rotation, larger than old offset\n")
+    assert event(await anext(live))["line"].startswith("fresh after rotation")
+    fast.write_text("truncated\n")
+    assert (await anext(live)).startswith("id: 10\n")
+    fast.unlink()
+    fast.symlink_to(secret)
+    assert event(await anext(live))["code"] == "path_denied"
+    with pytest.raises(StopAsyncIteration):
+        await anext(live)
+    fast.unlink()
+    fast.write_text("play\n")
+    resume = iter_ai_log_file_sse(fast, kind="celery-fast", last_event_id=5, allowed=allowed, poll_interval_sec=0)
+    assert event(await anext(resume))["type"] == "ready"
+    assert await anext(resume) == ": heartbeat\n\n"
+    await resume.aclose()
+
+    with fast.open("ab") as fh:
+        fh.write(b"a" * 140_000 + b"\n" + b"b" * 140_000 + b"\n")
+    burst = iter_ai_log_file_sse(fast, kind="celery-fast", last_event_id=5, allowed=allowed, poll_interval_sec=0)
+    assert event(await anext(burst))["type"] == "ready"
+    assert event(await anext(burst))["line"] == "a" * 140_000
+    assert event(await anext(burst))["line"] == "b" * 140_000
+    with fast.open("ab") as fh:
+        fh.write(b"oversized" * 40_000 + b"\ncomplete\n")
+    assert event(await anext(burst))["code"] == "window_gap"
+    assert event(await anext(burst))["line"] == "complete"
+    await burst.aclose()
+    fast.write_text("play\n")
+
+    # Verify full rolling, overlap, disjoint, repeated, empty and recovery windows.
+    fetch = AsyncMock(
+        side_effect=[
+            {"ok": True, "data": {"lines": rows}}
+            for rows in (
+                ["a", "b"],
+                ["b", "c"],
+                ["d", "e"],
+                ["d", "e"],
+                [],
+                ["new"],
+            )
+        ]
+        + [{"ok": False, "status_code": 401, "error": "secret"}]
+    )
     stream = iter_remote_ai_extension_logs_sse({}, "celery-fast", http_json=fetch, poll_interval_sec=0, poll_lines=2)
-    events = [await anext(stream) for _ in range(4)]
-    await stream.aclose()
-    assert '"line": "c"' in events[-1]
+    events = [event(await anext(stream)) for _ in range(11)]
+    with pytest.raises(StopAsyncIteration):
+        await anext(stream)
+    assert [item.get("line") for item in events if item.get("type") == "line"] == ["a", "b", "c", "d", "e", "new"]
+    assert events[4]["type"] == "warning" and events[4]["code"] == "window_gap"
+    assert events[-1]["code"] == "auth_failed" and events[-1]["retryable"] is False
     assert "kind=celery-fast" in fetch.await_args.kwargs["path"]
+    for response, code, retryable in [
+        ({"ok": False, "status_code": 422}, "unsupported_source", False),
+        ({"ok": False, "error": "private upstream"}, "remote_unavailable", True),
+        ({"ok": True, "data": {"lines": [], "error": "日志文件不存在"}}, "log_missing", False),
+        ({"ok": True, "data": {"lines": [], "error": "private upstream", "code": "path_denied"}}, "path_denied", False),
+    ]:
+        remote = AsyncMock(return_value=response)
+        payload = await read_ai_extension_logs_payload(
+            {}, "celery-fast", 2, http_json=remote, is_allowed_log_path=allowed
+        )
+        assert (
+            payload["code"] == code and payload["retryable"] is retryable and "private upstream" not in payload["error"]
+        )
+        flow = iter_remote_ai_extension_logs_sse({}, "celery-fast", http_json=remote, poll_interval_sec=0)
+        assert event(await anext(flow))["code"] == code
+        with pytest.raises(StopAsyncIteration):
+            await anext(flow)
+
+    # Through real HTTP history endpoint and config save: older clients omit fast.
+    cfg_file = tmp_path / "ai_extension.json"
+    monkeypatch.setattr(ai_extension_api, "_ai_extension_config_path", lambda: cfg_file)
+    monkeypatch.setattr(ai_extension_api, "pallas_bot_repo_root", lambda: root)
+    monkeypatch.setattr(ai_extension_api, "check_pallas_write_token", lambda *_a, **_kw: None)
+    from pallas.console.webui import ai_install_writeback
+
+    monkeypatch.setattr(ai_install_writeback, "sync_ai_server_from_extension_base_url", lambda *_a: True)
+    monkeypatch.setattr(ai_install_writeback, "sync_tts_token_from_extension_token", lambda *_a: True)
+    cfg_file.write_text(json.dumps({"celery_fast_log_file": str(fast)}))
+    assert writeback_ai_extension_if_empty(path=cfg_file)
+    assert json.loads(cfg_file.read_text())["celery_fast_log_file"] == str(fast)
+    monkeypatch.setattr(extended_api, "_load_ai_extension_config", ai_extension_api._load_ai_extension_config)
+    app = FastAPI()
+    router = APIRouter()
+    register_ai_extension_router(router, x="/api", plugin_config=Config())
+    app.include_router(router)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        saved = await client.put("/api/ai-extension/config", json={"base_url": "http://127.0.0.1:9099"})
+        assert saved.status_code == 200
+        assert saved.json()["data"]["celery_fast_log_file"] == str(fast)
+        history = await client.get("/api/ai-extension/logs", params={"kind": "celery-fast"})
+        assert history.status_code == 200 and history.json()["data"]["lines"] == ["play"]
+        invalid = await client.get("/api/ai-extension/logs", params={"kind": "../secret"})
+        assert invalid.status_code == 422
+        cfg_file.write_text(json.dumps({"celery_fast_log_file": str(link)}))
+        denied = await client.get("/api/ai-extension/logs/stream", params={"kind": "celery-fast"})
+        assert event(denied.text)["code"] == "path_denied"
+
+        cfg_file.write_text(json.dumps({"base_url": "https://remote.test", "token": "fixture-token"}))
+        http = AsyncMock(return_value={"ok": False, "status_code": 401, "error": "private upstream"})
+        monkeypatch.setattr(ai_extension_api, "ai_extension_http_json", http)
+        failure = await client.get("/api/ai-extension/logs", params={"kind": "celery-fast"})
+        assert failure.json()["data"]["code"] == "auth_failed"
+        failure_stream = await client.get("/api/ai-extension/logs/stream", params={"kind": "celery-fast"})
+        assert event(failure_stream.text)["code"] == "auth_failed" and '"type": "ready"' not in failure_stream.text
+        assert all(call.kwargs["cfg"]["token"] == "fixture-token" for call in http.await_args_list)
+
+    # Config GET's automatic paths remain automatic after an unchanged save; changing
+    # connection address must not freeze an unrelated local log path.
+    cfg_file.write_text("{}")
+    automatic = ai_extension_api._load_ai_extension_config()
+    assert automatic["celery_fast_log_file"] == str(fast)
+    switched = ai_extension_api._save_ai_extension_config({**automatic, "base_url": "https://remote.test"})
+    assert not switched["celery_fast_log_file"]
+    assert not json.loads(cfg_file.read_text())["celery_fast_log_file"]
 
 
 @pytest.mark.asyncio
@@ -215,17 +419,16 @@ async def test_install_job_sse_has_structured_failed_step():
         ai_install_progress._JOBS.pop(job.job_id, None)
 
 
-def test_install_preflight_checks_only_needed_tools(monkeypatch, tmp_path):
-    monkeypatch.setattr(readiness, "resolve_ai_repo_root", lambda: None)
-    monkeypatch.setattr(readiness.shutil, "which", lambda name: "/fixture/git" if name == "git" else None)
-    monkeypatch.setattr(readiness, "resolve_bash", lambda: None)
-    clone_checks = readiness.installation_prerequisites("clone")
-    assert [(item.id, item.status) for item in clone_checks] == [("git", "ok")]
-    bootstrap_checks = readiness.installation_prerequisites("clone_and_bootstrap")
-    assert {item.id for item in bootstrap_checks if item.status == "missing"} == {"uv", "bash"}
-
-
 def test_install_preflight_failure_and_remote_guard_via_api(monkeypatch, tmp_path):
+    with monkeypatch.context() as patch:
+        patch.setattr(readiness, "resolve_ai_repo_root", lambda: None)
+        patch.setattr(readiness.shutil, "which", lambda name: "/fixture/git" if name == "git" else None)
+        patch.setattr(readiness, "resolve_bash", lambda: None)
+        clone_checks = readiness.installation_prerequisites("clone")
+        assert [(item.id, item.status) for item in clone_checks] == [("git", "ok")]
+        bootstrap_checks = readiness.installation_prerequisites("clone_and_bootstrap")
+        assert {item.id for item in bootstrap_checks if item.status == "missing"} == {"uv", "bash"}
+
     from packages.pb_webui import ai_extension_api
     from packages.pb_webui.config import Config
     from pallas.console.cli import ai_install
