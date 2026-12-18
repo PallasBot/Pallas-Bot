@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Pallas-Bot 控制台 API",
-    "version": "dde8e11-dirty",
+    "version": "68553d3-dirty",
     "description": "仅包含控制台 API 前缀下的接口。"
   },
   "paths": {
@@ -42721,6 +42721,23 @@
             "pattern": "^#[0-9A-Fa-f]{6}$",
             "title": "Customaccent",
             "default": "#A78BFA"
+          },
+          "fontMode": {
+            "type": "string",
+            "enum": [
+              "misans",
+              "system",
+              "custom"
+            ],
+            "title": "Fontmode",
+            "default": "misans"
+          },
+          "customFontFamily": {
+            "type": "string",
+            "maxLength": 80,
+            "pattern": "^[\\p{L}\\p{M}\\p{N} ._+&'()\\-]*$",
+            "title": "Customfontfamily",
+            "default": ""
           },
           "uiPreset": {
             "type": "string",

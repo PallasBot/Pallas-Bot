@@ -175,6 +175,9 @@ Commit 推荐：`feat(webui): 中文说明` / `fix(webui): …`
 新版客户端明确切换强调色时应同时提交这两个字段；旧客户端未提交 `customAccent` 时不会覆盖已保存的
 自定义强调色，其他设置照常合并。预览只在客户端进行，保存仍须符合 revision 校验。
 
+字体偏好 `fontMode` 支持 `misans`（默认）、`system`、`custom`；`customFontFamily` 为单一本机字体名称（最多 80 字符），不保存字体文件、外部地址或 CSS。
+客户端应同时提交字体模式与名称；各客户端自行检测字体，缺失时使用系统后备字体。历史设置缺字段时读取默认值，不改写原记录。
+
 自定义背景仅存私有文件，不能使用远程地址或嵌入配置。上传 `POST /preferences/wallpaper` 为 multipart
 （`file` 和 `revision`，初始 revision 用空字符串）；文件上限 20 MiB，像素上限 1600 万，支持
 PNG/JPEG/WebP/AVIF/BMP/GIF 的静态首帧，实际解码后重新编码为 WebP。反向代理的请求体上限需略大于

@@ -53,6 +53,8 @@ class UiPrefs(_StrictModel):
     motionPreference: Literal["standard", "gentle", "off"] = "standard"
     accentPreset: Literal["sky", "indigo", "emerald", "rose", "amber", "violet", "custom"] = "violet"
     customAccent: str = Field(default="#A78BFA", pattern=r"^#[0-9A-Fa-f]{6}$")
+    fontMode: Literal["misans", "system", "custom"] = "misans"
+    customFontFamily: str = Field(default="", max_length=80, pattern=r"^[\p{L}\p{M}\p{N} ._+&'()\-]*$")
     uiPreset: Literal["gs", "shadcn"] = "shadcn"
     sidebarCollapsed: bool = False
     sidebarLayout: Literal["docked", "floating", "line"] = "docked"
@@ -69,6 +71,11 @@ class UiPrefs(_StrictModel):
     @classmethod
     def normalize_custom_accent(cls, color: str) -> str:
         return color.upper()
+
+    @field_validator("customFontFamily")
+    @classmethod
+    def normalize_font_family(cls, family: str) -> str:
+        return family.strip()
 
 
 class WallpaperPrefs(_StrictModel):
@@ -199,6 +206,10 @@ def _mutate(
                 values["radius"] = "tight" if px <= 8 else "round" if px >= 16 else "default"
             elif "radius" in values and "controlRadius" not in values:
                 values["controlRadius"] = {"tight": 6, "default": 10, "round": 16}[values["radius"]]
+            font_mode = values.get("fontMode", state.prefs.fontMode)
+            font_family = values.get("customFontFamily", state.prefs.customFontFamily)
+            if font_mode == "custom" and not font_family:
+                raise HTTPException(422, detail="Custom font family is required")
             state.prefs = state.prefs.model_copy(update=values)
         if patch and patch.wallpaper is not None:
             values = patch.wallpaper.model_dump(exclude_unset=True)

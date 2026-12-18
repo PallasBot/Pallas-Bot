@@ -306,3 +306,66 @@ def test_custom_accent_rejects_invalid_values_and_stale_patch(client):
         == 409
     )
     assert get(client) == saved
+
+
+def test_font_preferences_persist_and_legacy_clients_preserve_selection(client, tmp_path):
+    import json
+
+    state = get(client)
+    root = tmp_path / "ui-preferences"
+    root.mkdir()
+    path = root / "prefs.json"
+    state["prefs"].pop("fontMode")
+    state["prefs"].pop("customFontFamily")
+    state.update(initialized=True, revision="0" * 32)
+    path.write_text(json.dumps(state), encoding="utf-8")
+    legacy = path.read_bytes()
+    migrated = get(client)
+    assert migrated["prefs"]["fontMode"] == "misans"
+    assert migrated["prefs"]["customFontFamily"] == ""
+    assert path.read_bytes() == legacy
+
+    saved = client.patch(
+        f"{BASE}/ui",
+        headers=HEADERS,
+        json={"revision": state["revision"], "prefs": {"fontMode": "custom", "customFontFamily": " 思源黑体 "}},
+    )
+    assert saved.status_code == 200
+    current = saved.json()["data"]
+    assert current["prefs"]["customFontFamily"] == "思源黑体"
+    assert current["prefs"]["fontMode"] == "custom"
+    assert get(client) == current
+    older = client.patch(
+        f"{BASE}/ui", headers=HEADERS, json={"revision": current["revision"], "prefs": {"theme": "dark"}}
+    ).json()["data"]
+    assert older["prefs"]["customFontFamily"] == "思源黑体"
+    assert older["prefs"]["fontMode"] == "custom"
+    restored = client.patch(
+        f"{BASE}/ui",
+        headers=HEADERS,
+        json={"revision": older["revision"], "prefs": {"fontMode": "misans", "customFontFamily": ""}},
+    ).json()["data"]
+    assert restored["prefs"]["fontMode"] == "misans"
+    assert restored["prefs"]["customFontFamily"] == ""
+
+
+def test_font_preferences_validate_single_local_name_and_revision(client):
+    initial = get(client)
+    for family in ("", " ", "name; color:red", "a,b", "https://example.com/font", 'x"y', "a\n", "a" * 81, 123):
+        response = client.patch(
+            f"{BASE}/ui",
+            headers=HEADERS,
+            json={"revision": initial["revision"], "prefs": {"fontMode": "custom", "customFontFamily": family}},
+        )
+        assert response.status_code == 422, response.text
+    assert get(client) == initial
+    saved = client.patch(
+        f"{BASE}/ui",
+        headers=HEADERS,
+        json={"revision": initial["revision"], "prefs": {"fontMode": "custom", "customFontFamily": "Noto Sans CJK SC"}},
+    )
+    assert saved.status_code == 200
+    assert client.patch(
+        f"{BASE}/ui", headers=HEADERS, json={"revision": None, "prefs": {"fontMode": "system", "customFontFamily": ""}}
+    ).status_code == 409
+    assert get(client) == saved.json()["data"]
