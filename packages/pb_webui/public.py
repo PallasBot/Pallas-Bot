@@ -5,15 +5,18 @@ from __future__ import annotations
 import posixpath
 import re
 from pathlib import Path
+from stat import S_ISREG
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
+import anyio
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from nonebot import logger
 from starlette import status
 
+from packages.pb_webui.asset_thumbnails import AssetThumbnailCache, requested_thumbnail_size
 from packages.pb_webui.data_dir import pb_webui_data_dir
 from packages.pb_webui.static_encoding import dist_file_response, is_sidecar
 from pallas.console.webui.console_login import (
@@ -39,6 +42,37 @@ class _CachedStaticFiles(StaticFiles):
         if response.status_code < 400:
             response.headers.setdefault("Cache-Control", self.cache_control)
         return response
+
+
+class _ThumbnailStaticFiles(_CachedStaticFiles):
+    def __init__(self, *args: Any, thumbnails: AssetThumbnailCache, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.thumbnails = thumbnails
+
+    async def get_response(self, path: str, scope: Any) -> Any:
+        request = Request(scope)
+        size = requested_thumbnail_size(request)
+        # 只在现有视觉资源范围内走同一 StaticFiles 安全路径解析；其他请求不受影响。
+        if (
+            size is not None
+            and request.method in {"GET", "HEAD"}
+            and Path(path).parts[:1]
+            in {
+                ("cover",),
+                ("icon",),
+                ("avatar",),
+            }
+        ):
+            try:
+                full_path, info = await anyio.to_thread.run_sync(self.lookup_path, path)
+            except (OSError, ValueError):
+                # 由原 StaticFiles 处理相同的路径和异常。
+                return await super().get_response(path, scope)
+            if info is not None and S_ISREG(info.st_mode):
+                response = await self.thumbnails.response(request, Path(full_path), size)
+                if response is not None:
+                    return response
+        return await super().get_response(path, scope)
 
 
 def _static_file_response(request: Request, path: Path, *, request_path: str) -> Response:
@@ -145,7 +179,9 @@ def register_routes(
 
     shared_pallas_ui_dir = Path(__file__).resolve().parent.parent / "pb_protocol" / "web" / "static" / "pallas_ui"
     # 须在 warm_plugin_store_assets 之前挂载：目录可能尚未存在，否则 SPA catch-all 会吞掉图片 URL。
-    plugin_store_assets_dir = pb_webui_data_dir(create=True) / "store-assets"
+    data_dir = pb_webui_data_dir(create=True)
+    plugin_store_assets_dir = data_dir / "store-assets"
+    thumbnails = AssetThumbnailCache(data_dir / "asset-thumbnails")
     plugin_store_assets_dir.mkdir(parents=True, exist_ok=True)
     use_priest_avatar = shared_pallas_ui_dir.is_dir()
 
@@ -183,12 +219,16 @@ def register_routes(
         return response
 
     @router.get(f"{base}/plugin-assets/{{plugin_id}}/{{asset_path:path}}", include_in_schema=False, response_model=None)
-    async def _plugin_package_asset(plugin_id: str, asset_path: str) -> FileResponse:
+    async def _plugin_package_asset(request: Request, plugin_id: str, asset_path: str) -> Response:
         from pallas.console.webui.plugin_package_assets import resolve_plugin_package_asset_file
 
-        path = resolve_plugin_package_asset_file(plugin_id, asset_path)
+        path = await anyio.to_thread.run_sync(resolve_plugin_package_asset_file, plugin_id, asset_path)
         if path is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="asset not found")
+        if (size := requested_thumbnail_size(request)) is not None:
+            thumbnail = await thumbnails.response(request, path, size)
+            if thumbnail is not None:
+                return thumbnail
         response = FileResponse(path)
         response.headers.setdefault("Cache-Control", "public, max-age=3600")
         return response
@@ -306,7 +346,7 @@ def register_routes(
 
     app.mount(
         f"{base}/store-assets",
-        _CachedStaticFiles(directory=str(plugin_store_assets_dir)),
+        _ThumbnailStaticFiles(directory=str(plugin_store_assets_dir), thumbnails=thumbnails),
         name="pallas_webui_store_assets",
     )
 

@@ -145,6 +145,7 @@ PR 仍建议**单一主题**：前后端分拆为两个 PR 时，在描述中互
 - API 字段 `cover` / `icon` / `avatar` 按 **包内 → 商店缓存 → 远程** 合并后返回 `/pallas/plugin-assets/…` 或 `/pallas/store-assets/…`
 - 前端 `resolvePluginIconForRow()` **优先**使用上述 API 字段，再回退商店远程 URL 或品牌 mascot
 - bundled README 中相对路径 `assets/…` 会改写为同前缀 URL（`normalizeBundledReadmeMarkdown`）
+- 插件列表及商店视觉资源可附加 `pb_thumb=128` 或 `pb_thumb=384`，获取等比且不放大的 PNG 缩略图；无参数、其他尺寸、SVG/GIF/动画或不可生成时保留原图。README 仍使用无参数原 URL。缩略图缓存独立存于 `data/pb_webui/asset-thumbnails/`，最多 256 项、48 MiB，源文件更新后失效；磁盘不可写时仍可直接返回生成的小图。
 
 ## 提交
 
