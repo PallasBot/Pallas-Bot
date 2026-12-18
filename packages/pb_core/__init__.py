@@ -101,7 +101,7 @@ __plugin_meta__ = PluginMetadata(
                 "command_permission": "pb_core.update_check",
                 "brief_des": "检查 / 应用更新；可开关自动更新与汇报",
                 "detail_des": (
-                    "仅超管私聊。发「牛牛更新」检查；"
+                    "仅超管私聊。发「牛牛更新」检查，「更新牛牛」更新本体；"
                     "「应用」或 bot/webui/插件 应用更新；"
                     "「自动 … 开|关」「汇报 开|关」「汇报号 QQ」改配置。"
                     "完整用法发「牛牛更新 帮助」。"
@@ -140,7 +140,7 @@ __plugin_meta__ = PluginMetadata(
 status_cmd = message_command("pb_core.status", "#pallas", cd_sec=10)
 console_cmd = message_command("pb_core.console", "牛牛控制台", cd_sec=10)
 plugins_cmd = message_command("pb_core.plugins", "牛牛插件", cd_sec=15)
-update_cmd = message_command("pb_core.update_check", "牛牛更新", cd_sec=0, scene="private")
+update_cmd = message_command("pb_core.update_check", "牛牛更新", aliases=("更新牛牛",), cd_sec=0, scene="private")
 restart_cmd = message_command("pb_core.restart", "牛牛重启", cd_sec=120)
 add_bot_admin_cmd = message_command("pb_core.add_bot_admin", "牛牛添加号主", cd_sec=30, scene="private")
 

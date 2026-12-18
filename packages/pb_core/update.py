@@ -7,12 +7,12 @@ from typing import Any, Literal
 
 from nonebot import logger
 
-from pallas.core.foundation.command_prefix import extract_command_tail
+from pallas.core.foundation.command_prefix import extract_command_tail, strip_leading_command_marks
 from pallas.core.foundation.config.repo_settings import merged_repo_settings_upper
 from pallas.core.shared.utils.format_exception import format_exception_for_log
 
 UPDATE_COMMAND = "牛牛更新"
-UpdateAction = Literal["check", "help", "bot", "webui", "plugins", "all"]
+UpdateAction = Literal["check", "help", "bot", "webui", "plugins", "all", "both"]
 AutoTarget = Literal["bot", "webui", "plugins"]
 
 _AUTO_KEY: dict[AutoTarget, str] = {
@@ -24,6 +24,8 @@ _AUTO_KEY: dict[AutoTarget, str] = {
 _USAGE = (
     "用法（仅超管私聊）\n"
     f"{UPDATE_COMMAND} — 检查\n"
+    "更新牛牛 — 更新本体\n"
+    f"{UPDATE_COMMAND} 本体和控制台 — 不更新插件\n"
     f"{UPDATE_COMMAND} 应用|bot|webui|插件 — 应用更新\n"
     f"{UPDATE_COMMAND} 自动 bot|webui|插件 开|关\n"
     f"{UPDATE_COMMAND} 汇报 开|关 · 汇报号 QQ|0"
@@ -114,6 +116,11 @@ def parse_update_config_command(plain_text: str) -> UpdateConfigCommand | None:
 
 def parse_update_action(plain_text: str) -> UpdateAction | None:
     """解析「牛牛更新」应用类参数；无法识别时返回 None。"""
+    text = strip_leading_command_marks(plain_text)
+    if text == "更新牛牛":
+        return "bot"
+    if not text.startswith(UPDATE_COMMAND):
+        return None
     if parse_update_config_command(plain_text) is not None:
         return None
     tail = extract_command_tail(plain_text or "", UPDATE_COMMAND).strip().casefold()
@@ -123,7 +130,9 @@ def parse_update_action(plain_text: str) -> UpdateAction | None:
         return "help"
     if tail in {"应用", "全部", "all", "apply", "update"}:
         return "all"
-    if tail in {"bot", "本体", "仓库"}:
+    if tail == "本体和控制台":
+        return "both"
+    if tail in {"bot", "本体", "仓库", "自己"}:
         return "bot"
     if tail in {"webui", "控制台", "前端", "dist"}:
         return "webui"
@@ -177,17 +186,36 @@ def _summarize_target(label: str, row: dict[str, Any] | None) -> str:
     return f"{label}：{result}"
 
 
+async def format_bot_check() -> str:
+    from packages.pb_webui.webui_auto_update import _load_bot_check, get_pallas_webui_config
+
+    try:
+        row = await _load_bot_check(get_pallas_webui_config())
+    except Exception as exc:
+        logger.warning("Bot 更新检查失败，原因 [{}]", format_exception_for_log(exc))
+        return "Bot 检查失败，请稍后重试"
+    current = row.get("current_tag") or row.get("current_commit") or "未知"
+    bits = [f"当前 {current}"]
+    if row.get("error"):
+        bits.append("检查失败，请稍后重试")
+    elif row.get("update_track") == "branch":
+        bits.append(f"{row['upstream_ref']} · 落后 {row['commits_behind']} 个提交")
+    else:
+        status = "开发构建" if row.get("development_build") else "已是最新"
+        bits.extend([f"最新 {row.get('latest_tag') or '未知'}", "有更新" if row.get("has_update") else status])
+    if row.get("dirty"):
+        bits.append("本地有未提交修改，无法更新")
+    if row.get("has_update") and row.get("release_notes") and row.get("update_track") != "branch":
+        bits.append(str(row["release_notes"])[:400])
+    return " · ".join(bits)
+
+
 async def format_update_check_text() -> str:
     from packages.pb_webui.config import get_pallas_webui_config
     from packages.pb_webui.manager import (
         DEFAULT_WEBUI_DIST_ZIP_ASSET,
         DEFAULT_WEBUI_DIST_ZIP_REPO,
-        bot_has_release_update,
-        bot_is_development_build,
-        fetch_latest_bot_release,
-        get_bot_current_version,
         get_installed_webui_version,
-        inspect_bot_deployment,
         normalize_webui_dist_zip_repo,
         resolve_compatible_webui_release,
         webui_has_release_update,
@@ -198,42 +226,7 @@ async def format_update_check_text() -> str:
 
     token = _github_token()
     cfg = get_pallas_webui_config()
-    lines: list[str] = []
-
-    current = get_bot_current_version()
-    current_tag = str(current.get("tag") or "").strip()
-    current_commit = str(current.get("commit") or "").strip()
-    bot_now = current_tag or current_commit or "unknown"
-    bot_bits = [f"当前 {bot_now}"]
-    try:
-        latest = await fetch_latest_bot_release("PallasBot/Pallas-Bot", token=token)
-        latest_tag = str(latest.get("tag") or "").strip()
-        if latest_tag:
-            bot_bits.append(f"最新 {latest_tag}")
-        has_update = bot_has_release_update(
-            latest_tag=latest_tag,
-            current_tag=current_tag,
-            current_commit=current_commit,
-        )
-        dev_build = bot_is_development_build(
-            latest_tag=latest_tag,
-            current_tag=current_tag,
-            current_commit=current_commit,
-        )
-        if has_update:
-            bot_bits.append("有更新")
-        elif dev_build:
-            bot_bits.append("开发构建")
-        else:
-            bot_bits.append("已是最新")
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("Bot 更新检查失败，原因 [{}]", format_exception_for_log(exc))
-        bot_bits.append("检查失败，请稍后重试")
-
-    deploy = inspect_bot_deployment()
-    mode = str(deploy.get("deployment_mode") or "").strip() or "unknown"
-    bot_bits.append(mode if mode == "release_tag" else f"{mode}不可自动apply")
-    lines.append("【Bot】" + " · ".join(bot_bits))
+    lines = ["【Bot】" + await format_bot_check()]
 
     installed = get_installed_webui_version()
     webui_current = str(installed.get("tag") or "").strip() or "unknown"
@@ -383,9 +376,28 @@ def apply_update_config_command(cmd: UpdateConfigCommand) -> str:
         return "配置失败，请稍后重试或查看日志。"
 
 
-async def apply_update_action(action: UpdateAction) -> str:
+def bot_tree_dirty() -> bool:
+    from packages.pb_webui.manager import inspect_bot_deployment
+
+    return bool(inspect_bot_deployment()["dirty"])
+
+
+def restart_note(out: dict[str, Any], user_id: int, bot_id: int) -> str:
+    from .restart_notify import record_restart_notify
+
+    if not out.get("restart_scheduled"):
+        return "\n未安排自动重启，请手动重启。" if out.get("result") == "applied" else ""
+    try:
+        record_restart_notify(user_id=user_id, bot_id=bot_id, mode="update")
+        return "\n已安排重启，上线后会私聊通知。"
+    except OSError:
+        logger.exception("更新后上线通知保存失败")
+        return "\n已安排重启，但无法保存上线通知。"
+
+
+async def apply_update_action(action: UpdateAction, *, user_id: int, bot_id: int) -> str:
     """应用或检查更新。"""
-    from pallas.console.webui.update_apply_progress import has_active_update_apply_job
+    from pallas.console.webui.update_apply_progress import create_update_apply_job, has_active_update_apply_job
 
     if action == "help":
         return update_usage_text()
@@ -396,28 +408,36 @@ async def apply_update_action(action: UpdateAction) -> str:
     if has_active_update_apply_job():
         return "已有更新任务在进行，请稍后再试（或到 WebUI 查看进度）。"
 
+    if action not in {"all", "both", "bot", "webui", "plugins"}:
+        return update_usage_text()
+    job = await create_update_apply_job("auto")
+    job.push("running", "正在执行私聊更新")
+    rows: list[tuple[str, dict[str, Any]]] = []
     try:
-        if action == "all":
-            webui = await _apply_webui()
-            plugins = await _apply_plugins()
-            bot = await _apply_bot()
-            lines = [
-                "全部更新结束",
-                _summarize_target("WebUI", webui),
-                _summarize_target("插件", plugins) + _plugins_extra(plugins),
-                _summarize_target("Bot", bot),
-            ]
-            return "\n".join(lines)
-
-        if action == "webui":
-            return _summarize_target("WebUI", await _apply_webui())
-
-        if action == "plugins":
-            out = await _apply_plugins()
-            return "【插件更新】\n" + _summarize_target("插件", out) + _plugins_extra(out)
-
-        out = await _apply_bot()
-        return _summarize_target("Bot", out)
+        if action in {"all", "both", "bot"} and bot_tree_dirty():
+            job.push("failed", error="本地有未提交修改")
+            return "本地有未提交修改，已取消更新。"
+        if action in {"all", "both", "webui"}:
+            rows.append(("WebUI", await _apply_webui()))
+        if action in {"all", "plugins"}:
+            rows.append(("插件", await _apply_plugins()))
+        note = ""
+        if action in {"all", "both", "bot"}:
+            out = await _apply_bot()
+            rows.append(("Bot", out))
+            note = restart_note(out, user_id, bot_id)
+        lines = [
+            _summarize_target(label, row) + (_plugins_extra(row) if label == "插件" else "") for label, row in rows
+        ]
+        result = "\n".join(lines) + note
+        if any(row.get("result") == "failed" for _, row in rows):
+            job.push("failed", error=result)
+        else:
+            job.push("done", result, progress_percent=100)
+        return result
     except Exception as exc:  # noqa: BLE001
         logger.warning("更新应用失败，操作 [{}]，原因 [{}]", action, format_exception_for_log(exc))
         return "更新失败，请稍后重试或查看日志。"
+    finally:
+        if job.phase == "running":
+            job.push("failed", error="更新中断")

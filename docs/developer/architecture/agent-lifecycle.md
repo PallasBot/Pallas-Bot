@@ -16,6 +16,8 @@ Pallas-Bot 的普通 LLM 聊天在 Bot 进程内完成。本文说明维护者�
 | 工具装配 | 按场景选择工具，携带已激活的延迟工具 | `pallas/product/llm/assembler/tools.py`、`tools/registry.py` |
 | 工具循环 | 执行 tool call，将结果回填给模型继续生成 | `pallas/product/llm/tool_loop.py` |
 | 投递与追踪 | 发送结果，并记录状态、工具调用和拒绝原因 | `pallas/product/llm/delivery.py`、`kernel_runner.py`、`runtime_debug.py` |
+
+`bot.update` 依据本轮发送者和运行时超级管理员列表鉴权。模型只能查询版本、检查更新或向本人私聊发送确认命令。实际更新由 `pb_core` 收到私聊命令后再次校验超级管理员身份，按 WebUI 配置执行，并在本体安排重启后记录上线通知。`更新牛牛` 可直接使用，无需模型参与。
 | 回复后沉淀 | 异步写入会话、表达与记忆数据 | `pallas/product/llm/memory/`、`pallas/product/persona/` |
 
 `Pallas-Bot-AI` 不参与这条普通聊天路径。它负责媒体任务和遗留 RWKV；不要为普通 `@` 聊天增加 AI Runtime callback。

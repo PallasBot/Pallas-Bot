@@ -88,7 +88,10 @@ def load_restart_notify_pending() -> RestartNotifyPending | None:
 
 
 def format_restart_online_message(*, bot_id: int, mode: str) -> str:
-    del mode
+    if mode == "update":
+        from pallas.core.foundation.bot_version import get_pallas_bot_version_for_reporting
+
+        return f"【牛牛更新后已上线】\n账号：{bot_id}\n当前版本：{get_pallas_bot_version_for_reporting()}"
     return "\n".join(["【牛牛重启完成】", f"账号：{bot_id}"])
 
 

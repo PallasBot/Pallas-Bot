@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from nonebot import get_loaded_plugins, logger
+from nonebot.permission import SUPERUSER
 
 from pallas.api.logging import format_plugin_event
 from pallas.console.cli.bot_process import bot_lifecycle_available, schedule_bot_restart
@@ -31,7 +32,7 @@ from .update import (
     update_usage_text,
 )
 
-_UPDATE_APPLY_ACTIONS = frozenset({"all", "bot", "webui", "plugins"})
+_UPDATE_APPLY_ACTIONS = frozenset({"all", "both", "bot", "webui", "plugins"})
 _UPDATE_APPLY_CD_SEC = 60
 
 
@@ -49,6 +50,8 @@ async def handle_plugins(ctx: PluginHandlerContext) -> None:
 
 
 async def handle_update_check(ctx: PluginHandlerContext) -> None:
+    if not ctx.is_private or not await SUPERUSER(ctx.bot, ctx.event):
+        return
     config_cmd = parse_update_config_command(ctx.plain_text)
     if config_cmd is not None:
         result = apply_update_config_command(config_cmd)
@@ -79,7 +82,7 @@ async def handle_update_check(ctx: PluginHandlerContext) -> None:
             default_cd_sec=_UPDATE_APPLY_CD_SEC,
         )
         await ctx.matcher.send(f"开始更新（{action}）…")
-    result = await apply_update_action(action)
+    result = await apply_update_action(action, user_id=int(ctx.user_id), bot_id=int(ctx.event.self_id))
     if action == "check":
         logger.info(format_plugin_event("check_update", f"Bot [{ctx.event.self_id}] checked available updates"))
     elif action in _UPDATE_APPLY_ACTIONS:

@@ -11,6 +11,8 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from nonebot import logger
 from pydantic import BaseModel, ConfigDict, Field
 
+from pallas.console.webui.update_apply_progress import has_active_update_apply_job
+
 from .console_read_cache import cached_read, drop_read_cache
 from .extended_common import check_pallas_write_token
 from .manager import DEFAULT_WEBUI_DIST_ZIP_REPO
@@ -527,6 +529,8 @@ def register_update_router(
         target_ref = (body.ref or "").strip()
         restart = bool(body.restart)
 
+        if has_active_update_apply_job():
+            raise HTTPException(status_code=409, detail="update_busy")
         job = await create_update_apply_job("bot", restart=restart)
         logger.info(
             "[WebUI] Bot git update job [{}] queued with mode [{}], strategy [{}], reference [{}], restart [{}]",
@@ -616,6 +620,8 @@ def register_update_router(
         from pallas.core.shared.utils.format_exception import format_exception_for_log
 
         github_token = str(getattr(plugin_config, "pallas_protocol_github_token", "") or "").strip()
+        if has_active_update_apply_job():
+            raise HTTPException(status_code=409, detail="update_busy")
         job = await create_update_apply_job("bot", restart=restart)
         logger.info(
             "[WebUI] Bot repository update job [{}] queued with restart [{}]",
@@ -664,6 +670,8 @@ def register_update_router(
         asset = str(getattr(plugin_config, "pallas_webui_dist_zip_asset", "") or "dist.zip")
         tag = (tag or "").strip() or str(getattr(plugin_config, "pallas_webui_dist_zip_tag", "") or "")
         github_token = str(getattr(plugin_config, "pallas_protocol_github_token", "") or "").strip()
+        if has_active_update_apply_job():
+            raise HTTPException(status_code=409, detail="update_busy")
         job = await create_update_apply_job("webui")
 
         async def _runner(j: Any) -> None:
@@ -716,7 +724,6 @@ def register_update_router(
         check_pallas_write_token(plugin_config, x_pallas_token=x_pallas_token, token=token)
         from pallas.console.webui.update_apply_progress import (
             create_update_apply_job,
-            has_active_update_apply_job,
             run_update_apply_job,
         )
         from pallas.core.shared.utils.format_exception import format_exception_for_log

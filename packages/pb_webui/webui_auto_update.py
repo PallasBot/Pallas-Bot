@@ -1005,10 +1005,19 @@ def reschedule_webui_auto_update_job(config: Any | None = None) -> None:
         mode = "interval"
 
     async def _job() -> None:
+        from pallas.console.webui.update_apply_progress import create_update_apply_job
+
+        if has_active_update_apply_job():
+            return
+        job = await create_update_apply_job("auto")
         try:
-            await run_auto_update_tick()
+            result = await run_auto_update_tick(progress_job_id=job.job_id)
+            job.push("done", "定时更新结束", progress_percent=100, result=result)
         except Exception:  # noqa: BLE001
             logger.exception("[WebUI] 自动更新调度执行失败")
+        finally:
+            if job.phase == "queued":
+                job.push("failed", error="定时更新中断")
 
     if mode == "cron":
         hour = max(0, min(23, int(getattr(cfg, "pallas_webui_auto_update_cron_hour", 4) or 0)))

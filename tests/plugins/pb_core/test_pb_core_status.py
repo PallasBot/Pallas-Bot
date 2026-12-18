@@ -1,6 +1,54 @@
 from packages.pb_core.status import _format_uptime, format_runtime_status_text
 
 
+async def test_update_tool_only_prompts_actual_superuser(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from pallas.product.llm.tools import bot_update
+    from pallas.product.llm.tools.context import ToolInvokeContext
+
+    bot = AsyncMock()
+    monkeypatch.setattr(bot_update, "runtime_superuser_ids", lambda: [42])
+    monkeypatch.setattr(bot_update, "_bot_for", AsyncMock(return_value=bot))
+    invoke = bot_update.handle_bot_update
+    assert not (await invoke({"action": "bot", "user_id": 42}, ToolInvokeContext(1, 2, 3)))["ok"]
+    assert not (await invoke({"action": "plugins"}, ToolInvokeContext(1, 2, 42)))["ok"]
+    bot.send_private_msg.assert_not_awaited()
+    result = await invoke({"action": "all"}, ToolInvokeContext(1, 2, 42))
+    assert result["confirmation_required"]
+    assert bot.send_private_msg.await_args.kwargs["user_id"] == 42
+
+
+async def test_chat_update_blocks_dirty_tree_and_overlapping_requests(monkeypatch, tmp_path):
+    from functools import partial
+    from unittest.mock import AsyncMock
+
+    from packages.pb_core import restart_notify, update
+
+    run = partial(update.apply_update_action, user_id=42, bot_id=1)
+
+    monkeypatch.setattr(restart_notify, "restart_notify_path", lambda: tmp_path / "pending.json")
+    apply = AsyncMock(return_value={"result": "applied", "restart_scheduled": True})
+    monkeypatch.setattr(update, "_apply_bot", apply)
+    monkeypatch.setattr(update, "_apply_webui", apply)
+    monkeypatch.setattr(update, "bot_tree_dirty", lambda: True)
+    assert update.parse_update_action("/更新牛牛") == "bot"
+    assert update.parse_update_action("更新牛牛吗") is None
+    await run("both")
+    apply.assert_not_awaited()
+    monkeypatch.setattr(update, "bot_tree_dirty", lambda: False)
+
+    async def overlap():
+        await run("bot")
+        return {"result": "up_to_date"}
+
+    monkeypatch.setattr(update, "_apply_webui", overlap)
+    await run("both")
+    apply.assert_awaited_once()
+    pending = restart_notify.load_restart_notify_pending()
+    assert (pending.user_id, pending.bot_id, pending.mode) == (42, 1, "update")
+
+
 def test_format_runtime_status_text_includes_version_line(monkeypatch):
     monkeypatch.setattr("packages.pb_core.status.platform.system", lambda: "Linux")
     monkeypatch.setattr("packages.pb_core.status.platform.freedesktop_os_release", lambda: {"NAME": "Ubuntu"})
