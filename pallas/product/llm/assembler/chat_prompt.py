@@ -139,18 +139,28 @@ class ChatPromptAssembler:
 
     @staticmethod
     def _turn_policy_block(policy: TurnPolicy) -> str:
-        lines = [
-            "【本轮策略】",
-            f"- 回复目标：{policy.reply_target}。",
-            f"- 严肃度：{policy.seriousness}；社交动作：{policy.social_action}。",
-        ]
+        if policy.reply_target == "silent":
+            return "【本轮策略】\n这轮不接话，只输出 PASS。"
         if policy.needs_tool:
-            lines.append("- 需要工具或查证时，优先准确完成当前任务，不用玩笑替代答案。")
-        elif policy.needs_grounding:
-            lines.append("- 当前信息不确定，谨慎陈述，不要编造。")
-        elif not policy.allow_teasing:
-            lines.append("- 不以调侃抢话；先直接回应当前问题。")
-        return "\n".join(lines)
+            return "【本轮策略】\n先处理对方委托的事，缺少必要信息就先问清楚。"
+        intent = "接着对方刚说的内容聊。"
+        if policy.seriousness == "conflict":
+            intent = "平静说清自己的立场，别升级争执。"
+        elif policy.reply_target == "fact":
+            intent = "就对方说的具体事情回应，不添油加醋。"
+        elif policy.reply_target == "emotion":
+            intent = "回应对方此刻的感受，没被问到时不急着出主意。"
+        elif policy.social_action == "STANCE":
+            intent = "说说你自己的看法，和对方意见不同也没关系。"
+        elif policy.allow_teasing and (policy.reply_target == "short_tease" or policy.social_action == "JOKE"):
+            intent = "顺着眼前这个梗接一句，见好就收。"
+        elif policy.social_action == "ANSWER" or policy.needs_grounding:
+            intent = "直接回答对方的问题，给出能用的帮助。"
+        if policy.social_action == "ASK_ONE":
+            intent += "只追问最关键的一点。"
+        if policy.needs_grounding:
+            intent += "缺少依据的地方直说不确定。"
+        return f"【本轮策略】\n{intent}"
 
     @staticmethod
     def _group_expression_block(expression: ResolvedGroupExpression | None) -> str:
@@ -210,33 +220,14 @@ class ChatPromptAssembler:
 
     @staticmethod
     def reply_shape_block(policy: ReplyShapePolicy) -> str:
-        lines = [
-            "【回复形状与输出契约】",
-            (
-                f"- 最多 {min(5, max(1, policy.max_bubbles))} 段；"
-                f"推荐 {policy.preferred_bubbles} 段，节奏偏 {policy.rhythm}。"
-            ),
-            (
-                f"- 单段建议 {policy.target_chars_min}-{policy.target_chars_max} 字；"
-                f"总长度取向：{policy.total_length_band}。"
-            ),
-            "- 直接输出一条或多条可见对白；多条时用换行分隔成短气泡。不要输出 JSON、代码块、括号旁白或 Markdown。",
-            "- 想要跟一张表情包时，优先调用 sticker.send 工具并用情绪或画面描述选图；"
-            "工具不可用时可在回复末尾另起一行写 [表情：得意]（得意/开心/无奈/难过/生气等），这一行不会被发送。",
-        ]
-        if policy.total_length_band == "short":
-            lines.extend([
-                "- 先发即时反应；有第二个独立意思才另起一行。",
-                "- 需要多段时按独立意思自然分行，不为凑段数硬拆一句话。",
-            ])
-        elif policy.total_length_band == "complete":
-            lines.append("- 回答要清楚，但语气别收干：保持口语，可带一个轻快词，别写成书面语或客服腔。")
-        lines.extend([
-            "- 不该接话时直接输出 PASS。",
-            "- 引用只决定回复哪条消息，不改变本轮段数、单段字数或总长度；不要因引用把话一次说完。",
-            "- 不要用「行啊」「好呀」这类无信息软答应起手；先接具体人、事、情绪或结论。",
-        ])
-        return "\n".join(lines)
+        limit = min(5, max(1, policy.max_bubbles))
+        layout = "只发一段。" if limit == 1 else f"有独立的意思才换行，最多 {limit} 段。"
+        return (
+            "【回复形状与输出契约】\n"
+            "- 别人在互聊、只有噪声或无需接话时，只输出 PASS。\n"
+            f"- 回复只写中文对白。{layout}不用 JSON、Markdown、旁白、动作描写或 emoji。\n"
+            "- 想配表情包时优先用 sticker.send 按情绪或画面选图；工具不可用时可在末尾另起一行写 [表情：得意]。"
+        )
 
     @classmethod
     def with_tool_context(cls, system_prompt: str, tool_context: ToolPromptContext | None) -> str:
@@ -254,8 +245,8 @@ class ChatPromptAssembler:
             if not lines:
                 lines.append("【工具上下文】")
             lines.extend([
-                "- 用户明确要求动作时先调用对应 function；不要假装已执行。",
-                "- 动作成功后默认保持沉默；查询类工具可按结果直接作答。",
+                "- 用户明确要求动作且参数齐全时，先调用对应工具。",
+                "- 动作成功后默认只输出 PASS；查询类工具按结果作答。",
             ])
         if context.ask_before_call:
             if not lines:

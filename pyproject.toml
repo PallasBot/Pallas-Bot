@@ -131,4 +131,4 @@ addopts = ["--import-mode=importlib"]
 # 测试总量预算（CI 由 tools/check_test_budget.py 检查）；超限需在同一 PR 调整并说明原因。
 [tool.test_budget]
 max_files = 140
-max_collected = 2486  # 增加聊天更新鉴权与并发、工作区保护回归用例
+max_collected = 2487  # 增加回复分段上限与采样节奏解耦的回归用例

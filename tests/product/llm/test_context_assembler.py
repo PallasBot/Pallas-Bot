@@ -140,6 +140,14 @@ def seed_group_references(monkeypatch, tmp_path, profile, recall):
     )
 
 
+def test_reply_contract_ignores_sampled_rhythm_but_keeps_delivery_limit():
+    render = ChatPromptAssembler.reply_shape_block
+    single = render(ReplyShapePolicy(1, 3, 1, 20, "short", "single", 64))
+    multi = render(ReplyShapePolicy(2, 3, 4, 30, "short", "multi", 96))
+    assert single == multi
+    assert single != render(ReplyShapePolicy(1, 1, 1, 20, "short", "single", 64))
+
+
 def assemble_group_prompt(context):
     assembler = ChatPromptAssembler()
     inputs = dict(
