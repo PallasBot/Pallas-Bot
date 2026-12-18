@@ -132,6 +132,25 @@ def masked_endpoint(url: str | None) -> RedisEndpoint | None:
         return None
 
 
+def local_directory_trusted(path: Path) -> bool:
+    """当前用户拥有目录；POSIX 下共享可写目标须有不可被他人穿越的父目录。"""
+    if os.name != "posix":
+        return True
+    try:
+        info = path.stat()
+        if info.st_uid != os.geteuid():
+            return False
+        if not (info.st_mode & 0o022):
+            return True
+        for parent in path.parents:
+            parent_info = parent.stat()
+            if parent_info.st_uid == os.geteuid() and (parent_info.st_mode & 0o011) == 0:
+                return True
+    except OSError:
+        return False
+    return False
+
+
 def local_settings_root() -> tuple[Path | None, str]:
     root = resolve_ai_repo_root()
     host, port = resolve_configured_ai_endpoint(read_only=True)
@@ -148,8 +167,7 @@ def local_settings_root() -> tuple[Path | None, str]:
     try:
         if trusted.is_symlink() or trusted.resolve(strict=True) != trusted or not trusted.is_dir():
             return None, "redis_target_untrusted"
-        info = trusted.stat()
-        if os.name == "posix" and (info.st_uid != os.geteuid() or info.st_mode & 0o022):
+        if not local_directory_trusted(trusted):
             return None, "redis_target_untrusted"
         if not (root / "scripts" / "ctl.sh").is_file() or resolve_ai_listen_port(root) != port:
             return None, "redis_target_untrusted"
@@ -186,7 +204,7 @@ def read_settings(*, probe: bool = False) -> Settings:
     if root is None:
         return Settings(
             RedisSettingsSnapshot(
-                source="unconfigured" if why == "redis_external_required" else "remote",
+                source="remote" if why == "redis_deployment_managed" else "unconfigured",
                 reason_code=why,
                 readonly_reason=why,
             )

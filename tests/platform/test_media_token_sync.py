@@ -585,6 +585,25 @@ def test_redis_save_rechecks_and_writes_only_ai_file(managed, monkeypatch, tmp_p
         assert stat.S_IMODE(path.stat().st_mode) == 0o640
     with pytest.raises(media_redis_runtime.MediaRedisError, match="redis_revision_stale"):
         settings.save_connection(new_url, current.revision)
+    if os.name == "posix":
+        import shutil
+        import tempfile
+        from pathlib import Path
+
+        base = Path(tempfile.mkdtemp(dir="/tmp"))
+        shared = base / "Pallas-Bot-AI"
+        try:
+            shared.mkdir()
+            shared.chmod(0o777)
+            base.chmod(0o755)
+            assert not settings.local_directory_trusted(shared)
+            base.chmod(0o700)
+            assert settings.local_directory_trusted(shared)
+            shared.chmod(0o755)
+            assert settings.local_directory_trusted(shared)
+        finally:
+            base.chmod(0o700)
+            shutil.rmtree(base, ignore_errors=True)
 
 
 @pytest.mark.parametrize("url", [
