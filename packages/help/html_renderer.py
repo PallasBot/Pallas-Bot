@@ -19,6 +19,7 @@ from .help_constants import (
     HELP_PAGE_TITLE_ACCENT,
     HELP_PAGE_TITLE_HEAD,
     HELP_PAGE_TITLE_SUPERUSER,
+    help_title_note,
 )
 from .help_draw_common import strip_help_markdown
 from .help_tags import group_rows_by_help_tag, help_tag_label
@@ -248,7 +249,7 @@ def build_menu_context(
     context.update({
         "title_head": HELP_PAGE_TITLE_HEAD,
         "title_accent": HELP_PAGE_TITLE_ACCENT,
-        "title_note": HELP_PAGE_TITLE_SUPERUSER if show_ignored else "",
+        "title_note": help_title_note(show_ignored),
     })
     first_open = next(
         (row["display_name"] for group in groups for row in group["rows"] if row["enabled"]),

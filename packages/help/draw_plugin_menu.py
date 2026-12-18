@@ -10,7 +10,7 @@ if TYPE_CHECKING:
     from .menu_rows import HelpMenuRow
 
 from . import help_theme as ht
-from .help_constants import HELP_PAGE_TITLE_ACCENT, HELP_PAGE_TITLE_HEAD, HELP_PAGE_TITLE_SUPERUSER
+from .help_constants import HELP_PAGE_TITLE_ACCENT, HELP_PAGE_TITLE_HEAD, help_title_note
 from .help_draw_assets import (
     draw_page_footer_bar,
     draw_page_header_band,
@@ -79,7 +79,7 @@ def draw_plugin_menu_image(
         x2=x2,
         title=HELP_PAGE_TITLE_HEAD,
         accent=HELP_PAGE_TITLE_ACCENT,
-        note=HELP_PAGE_TITLE_SUPERUSER if show_ignored else "",
+        note=help_title_note(show_ignored),
         right=right,
         scale=hc.scale,
     )
