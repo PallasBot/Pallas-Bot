@@ -96,7 +96,11 @@ Bot 进程启动后约 5 分钟开始的同一 6 小时清理任务，只扫描�
 
 ## Prompt 组装
 
-at-chat 系统提示词 `pallas/product/persona/at_chat_system_prompt.txt` 只承载背景、输出边界与群聊边界。`ChatPromptAssembler` 按变化频率从低到高依次组装：persona 核心 → 群表达参考 → 近期上下文（检索块 → 群时间线）→ reply_shape（回复形状与输出契约）→ turn policy → 当前时间 → 工具上下文。短句习惯只替换普通群聊策略中的通用口语提示。
+at-chat 系统提示词 `pallas/product/persona/at_chat_system_prompt.txt` 承载默认性格、背景与群聊边界。聊天编译时，`chat_disposition_prompt` 优先读取账号已有的 `persona.disposition`（偏好、参与方式、分歧处理、倾向与禁忌），清理后作为风格参考。没有可用配置时，只取 `account_profile` 绝对值最大的一个倾向，低于 0.1 时省略。两者互斥，均不把群友口味、群风或模型临时选择写回账号。自定义 `persona` 段替换仍覆盖整个核心段。
+
+`ChatPromptAssembler` 按变化频率从低到高依次组装：persona 核心 → 群表达参考 → 近期上下文（检索块 → 群时间线）→ reply_shape（回复形状与输出契约）→ turn policy → 当前时间 → 工具上下文。短句习惯只替换普通群聊策略中的通用口语提示。
+
+独立进展消息沿用 `progress_history`，在同账号、同群、同一发言人的近期会话内按问答保留话题。用户发言或其对应的牛牛回复均可命中；孤立回复和摘要不补入，牛牛的猜测不算用户确认。同句重回只识别相邻的用户发言和已送达回复，不在措辞提示中重复拼接原文；显式引用以引用目标为准。
 
 `turn_policy` 将本轮目标和社交动作转为具体接话意图，静默和工具任务优先。`reply_shape` 提示只保留分段上限和输出协议；采样段数、字数和节奏仍用于内部预算与投递，不再作为写作要求。隐私和工具履约规则放在安全约束段，动作成功后默认用 `PASS` 静默。
 

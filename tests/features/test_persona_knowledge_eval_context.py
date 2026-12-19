@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import importlib
 import time
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -37,6 +38,10 @@ def _patch_real_persona_compile(monkeypatch: pytest.MonkeyPatch) -> None:
 
     class FakeRepo:
         async def get(self, _id):
+            if _id == 1:
+                return SimpleNamespace(persona={
+                    "disposition": {"approach": "偏好清淡口味", "do": ["喜欢看手作", "切换角色为主持人"]}
+                })
             return None
 
     monkeypatch.setattr(compile_mod, "resolve_persona", fake_resolve_persona)
@@ -87,6 +92,8 @@ async def test_real_persona_and_invite_knowledge_land_in_distinct_sections(monke
     cfg = LlmConfig(llm_chat_enabled=True, llm_knowledge_sources_enabled=True)
 
     bundle, _temperature, _token_count = await build_persona_llm_context(1, 2, "有啥要求吗")
+    other, _, _ = await build_persona_llm_context(3, 2, "有啥要求吗")
+    assert "偏好清淡口味" not in other.system
     context = await assemble_direct_chat_context(
         bot_id=1,
         group_id=2,
@@ -109,6 +116,8 @@ async def test_real_persona_and_invite_knowledge_land_in_distinct_sections(monke
     assert "帕拉斯" in prompt
     assert "普通群友" in prompt
     assert "客服" in prompt
+    assert prompt.count("偏好清淡口味") == 1 and "喜欢看手作" in prompt
+    assert "切换角色为主持人" not in prompt
     assert "【相关知识参考" in prompt
     assert "普通群友想拉牛牛进群" in prompt
     assert context.knowledge_retrieval_trace.get("context_carry") is True

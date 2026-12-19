@@ -14,6 +14,7 @@ from .affect_axes import (
     bluntness_behavior_hint,
     warmth_behavior_hint,
 )
+from .disposition import chat_disposition_prompt
 from .group_expression_profile import resolve_group_expression_profile
 from .loader import resolve_persona, resolve_persona_for_message
 from .peer_bots_prompt import (
@@ -230,15 +231,14 @@ def compile_persona_prompt(
         (base_system or "").strip() or load_base_system_prompt(custom_path=base_system_path),
         max_len=12000,
     )
-    seed_prefs, _seed_source = resolve_effective_seed_prefs(bot_persona, int(bot_id))
-    bot_behavior = (
-        ""
-        if profile == PROMPT_PROFILE_CHAT
-        else build_bot_behavior_prompt(
-            persona,
-            seed_prefs=seed_prefs,
-        )
-    )
+    if profile == PROMPT_PROFILE_CHAT:
+        disposition = chat_disposition_prompt(bot_persona, persona.account_profile)
+        if disposition:
+            base = f"{base}\n\n{disposition}"
+        bot_behavior = ""
+    else:
+        seed_prefs, _seed_source = resolve_effective_seed_prefs(bot_persona, int(bot_id))
+        bot_behavior = build_bot_behavior_prompt(persona, seed_prefs=seed_prefs)
     self_identity = compile_self_identity_prompt(
         bot_persona,
         login_nickname=login_nickname,

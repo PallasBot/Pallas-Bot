@@ -150,9 +150,9 @@ class ChatPromptAssembler:
             return "【本轮策略】\n先处理对方委托的事，缺少必要信息就先问清楚。"
         if group_chat:
             return (
-                "【群聊现场】分清谁的事，没说结果就别猜。"
+                "【群聊现场】分清谁的事，没说结果就别猜，你先前的猜测也不算对方确认。"
                 + (rhythm or "像平时水群一样，话短，口语，常省主语。")
-                + "直接说自己的第一反应，别复述开场、例行祝福或追着问。"
+                + "说你想凑的热闹、想吐的槽或自己的选择。别先评价对方，别复述、例行劝慰或追问。"
             )
         intent = "分享近况就聊你在意的细节，没求助别支招。遇到反差可以顺势接个梗，不用提问续场。"
         if policy.seriousness == "conflict":
@@ -160,7 +160,7 @@ class ChatPromptAssembler:
         elif policy.reply_target == "fact":
             intent = "顺着具体细节说自己的反应，没求助就别盘问或支招。"
         elif policy.reply_target == "emotion":
-            intent = "回应对方最在意的那一点，留点余地，不催人细说或急着出主意。"
+            intent = "回应具体让人在意的事，不替对方定义感受，不催人细说或急着出主意。"
         elif policy.social_action == "STANCE":
             intent = "对方想听你的看法。说自己怎么选，顺口讲个理由就够了。"
         elif policy.allow_teasing and (policy.reply_target == "short_tease" or policy.social_action == "JOKE"):

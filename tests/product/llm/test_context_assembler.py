@@ -72,6 +72,19 @@ def test_quote_distinguishes_own_message_from_another_speaker():
 
     cup = [LlmChatTurn(role="user", content="我在做陶杯", user_id=7, created_at=101)]
     assert progress_history("我的陶杯出窑了", old + cup) == cup
+    pair = [
+        LlmChatTurn(role="user", content="猜我在做什么", user_id=7, created_at=102),
+        LlmChatTurn(role="assistant", content="上次说的陶杯？我想看釉色", user_id=7, created_at=103),
+    ]
+    assert progress_history("我的陶杯出窑了", old + pair) == pair
+    assert progress_history("我的陶杯出窑了", pair[1:]) == []
+    assert progress_history("我的陶杯出窑了", pair + old) == pair
+    assert progress_history("服务器上线了", pair) == []
+    assert progress_history("我的陶杯出窑了", [pair[0], pair[1].model_copy(update={"user_id": 8})]) == []
+    from pallas.product.llm.turn_style_layers import has_previous_exchange
+
+    assert has_previous_exchange(pair[0].content, pair)
+    assert not has_previous_exchange(old[0].content, old + pair)
     assert progress_history("我也考完了", old) is None
     assert progress_history("我也考完驾照了", old) is None
 

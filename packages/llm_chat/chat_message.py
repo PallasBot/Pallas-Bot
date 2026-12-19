@@ -120,9 +120,8 @@ from pallas.product.llm.task_metrics import record_bot_llm_task
 from pallas.product.llm.tools.time_now import current_time_text
 from pallas.product.llm.turn_policy import resolve_turn_policy
 from pallas.product.llm.turn_style_layers import (
-    build_same_utterance_redup_hint,
     build_scene_tone_hint,
-    find_previous_reply_for_utterance,
+    has_previous_exchange,
     merge_style_hints_before_last_user,
 )
 from pallas.product.llm.turn_telemetry import new_turn_id, record_turn_event
@@ -1850,16 +1849,8 @@ async def prepare_and_submit_llm_chat_turn(
             variation_hint = build_recent_reply_variation_hint(recent_turns, current_text=llm_user_text)
             if variation_hint:
                 style_user_hints.append(variation_hint)
-            previous_reply = find_previous_reply_for_utterance(
-                llm_user_text,
-                recent_turns=recent_turns,
-            )
-            same_utterance_hint = build_same_utterance_redup_hint(
-                user_text=llm_user_text,
-                previous_reply=previous_reply,
-            )
-            if same_utterance_hint:
-                style_user_hints.append(same_utterance_hint)
+            if not replied_message_id and has_previous_exchange(llm_user_text, recent_turns):
+                style_user_hints.append("【同句重回】有新情况就接着聊，不必为换说法改口，也别照搬原话。")
         scene_tone_hint = build_scene_tone_hint(
             llm_user_text,
             stance=infer_expression_affect_stance(llm_user_text),

@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import re
-from typing import Any
+from itertools import pairwise
+from typing import TYPE_CHECKING, Any
 
 from pallas.product.persona.occasion import OccasionTag
-from pallas.product.persona.prompt_guard import sanitize_prompt_literal
+
+if TYPE_CHECKING:
+    from pallas.product.llm.session_models import LlmChatTurn
 
 _WS_RE = re.compile(r"\s+")
 
@@ -16,50 +19,23 @@ def normalize_utterance_key(text: str, *, max_len: int = 80) -> str:
     return plain[: max(8, int(max_len))]
 
 
-def find_previous_reply_for_utterance(
-    user_text: str,
-    *,
-    recent_turns: list[Any] | None = None,
-    behavior_runs: list[Any] | None = None,
-) -> str:
-    """若近期已对同一（或极近）用户句回过，返回上次回复正文。"""
+def has_previous_exchange(user_text: str, recent_turns: list[LlmChatTurn]) -> bool:
+    """只认当前会话内相邻且已回复的问答，正文由历史消息提供。"""
     key = normalize_utterance_key(user_text)
     if len(key) < 2:
-        return ""
-
-    for run in reversed(list(behavior_runs or [])):
-        run_key = normalize_utterance_key(str(getattr(run, "user_text", "") or ""))
-        reply = str(getattr(run, "reply_text", "") or "").strip()
-        if not reply or len(run_key) < 2:
+        return False
+    for turn, reply in pairwise(recent_turns):
+        if (
+            turn.role != "user"
+            or reply.role != "assistant"
+            or turn.user_id != reply.user_id
+            or not reply.content.strip()
+        ):
             continue
-        if run_key == key or (len(key) >= 6 and (key in run_key or run_key in key)):
-            return sanitize_prompt_literal(reply, max_len=120)
-
-    turns = list(recent_turns or [])
-    for index in range(len(turns) - 1, -1, -1):
-        turn = turns[index]
-        if str(getattr(turn, "role", "") or "").strip() != "user":
-            continue
-        turn_key = normalize_utterance_key(str(getattr(turn, "content", "") or ""))
-        if not turn_key or not (turn_key == key or (len(key) >= 6 and (key in turn_key or turn_key in key))):
-            continue
-        for follow in turns[index + 1 :]:
-            if str(getattr(follow, "role", "") or "").strip() != "assistant":
-                continue
-            reply = str(getattr(follow, "content", "") or "").strip()
-            if reply:
-                return sanitize_prompt_literal(reply, max_len=120)
-            break
-    return ""
-
-
-def build_same_utterance_redup_hint(*, user_text: str, previous_reply: str) -> str:
-    prev = sanitize_prompt_literal(str(previous_reply or "").strip(), max_len=120)
-    if not prev:
-        return ""
-    trigger = sanitize_prompt_literal(str(user_text or "").strip(), max_len=40)
-    prefix = f"用户又提了类似「{trigger}」。" if trigger else "用户又提了类似内容。"
-    return f"【同句重回】{prefix}你上次回过：「{prev}」。这次换说法，不要复述上一句，也不要用同一套起手。"
+        previous = normalize_utterance_key(turn.content)
+        if previous == key or (min(len(previous), len(key)) >= 6 and (key in previous or previous in key)):
+            return True
+    return False
 
 
 _SCENE_TONE_HINTS: dict[str, str] = {

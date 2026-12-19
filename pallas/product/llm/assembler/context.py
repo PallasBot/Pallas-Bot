@@ -64,13 +64,16 @@ def progress_history(text: str, recent_turns: Sequence[LlmChatTurn]) -> list[Llm
     topics = tokenize_for_memory(subject)
     if not topics:
         return None
-    selected = []
-    keep = False
+    exchanges: list[list[LlmChatTurn]] = []
     for turn in recent_turns:
         if turn.role == "user":
-            keep = not is_session_summary_turn(turn) and bool(topics & tokenize_for_memory(turn.content))
-        if keep:
-            selected.append(turn)
+            exchanges.append([] if is_session_summary_turn(turn) else [turn])
+        elif exchanges and exchanges[-1] and turn.user_id == exchanges[-1][0].user_id:
+            exchanges[-1].append(turn)
+    selected = []
+    for exchange in exchanges:
+        if any(topics & tokenize_for_memory(turn.content) for turn in exchange):
+            selected.extend(exchange)
     return selected
 
 

@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from .prompt_guard import sanitize_prompt_literal
+from .prompt_guard import sanitize_prompt_literal, wrap_stats_block
+
+if TYPE_CHECKING:
+    from .account_profile import AccountPersonaProfile
 
 
 class PersonaDisposition(BaseModel):
@@ -51,3 +54,35 @@ def resolve_persona_disposition(bot_persona: dict[str, Any] | None) -> PersonaDi
         )
     except (TypeError, ValueError):
         return PersonaDisposition()
+
+
+def chat_disposition_prompt(bot_persona: dict[str, Any] | None, account: AccountPersonaProfile) -> str:
+    """有明确设定时以账号配置为准，否则只取最突出的一个倾向。"""
+    from pallas.product.llm.message_guard import contains_likely_prompt_injection
+
+    style = resolve_persona_disposition(bot_persona)
+    fields = [
+        ("偏好", style.approach),
+        ("参与方式", style.initiative),
+        ("有分歧时", style.conflict),
+        *(("倾向", item) for item in style.do),
+        *(("避免", item) for item in style.dont),
+    ]
+    lines = [
+        f"{label}：{value}"
+        for label, value in fields
+        if value and "<<" not in value and not contains_likely_prompt_injection(value)
+    ]
+    if lines:
+        return wrap_stats_block("disposition", "你自己的倾向，仅在相关时体现。" + "；".join(lines))
+
+    tendencies = (
+        (account.energy, "喜欢凑热闹", "喜欢安静"),
+        (account.warmth, "很惦记朋友在意的事", "关心人也不爱说肉麻话"),
+        (account.mischief, "爱留意事情里好笑的反差", "更爱直说自己的看法"),
+        (account.restraint, "不爱把话说满", "喜欢什么就直说"),
+    )
+    value, positive, negative = max(tendencies, key=lambda item: abs(item[0]))
+    if abs(value) < 0.1:
+        return ""
+    return f"你平时{positive if value > 0 else negative}。"
