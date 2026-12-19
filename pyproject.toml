@@ -36,6 +36,8 @@ dependencies = [
     "aiosqlite>=0.21.0",
     "nonebot-plugin-localstore>=0.7",
     "nonebot-plugin-htmlrender>=0.7,<0.8",
+    # 1.66.1 在 arm64 QEMU 构建中安装 Chromium 161 会崩溃，待上游修复后移除上限
+    "playwright<1.66.1",
     "githubkit>=0.13,<0.14",
     "mdit-py-emoji>=0.1",
     "packaging>=24.0",
