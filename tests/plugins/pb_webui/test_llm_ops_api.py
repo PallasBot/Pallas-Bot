@@ -413,3 +413,42 @@ def test_base_prompt_content_returns_original_separately_and_requires_token(monk
     assert "builtin_text" not in client.get(path, headers=headers).json()["data"]
     original.unlink()
     assert client.post(f"{path}/content", headers=headers).json()["data"]["builtin_text"] is None
+
+
+def test_memory_changes_filters_before_limit_without_rebuilding_snapshots(monkeypatch) -> None:
+    from pallas.product.llm.memory import timeline
+
+    seen = []
+
+    def event(id_, group, time, source):
+        return {
+            "id": id_,
+            "bot_id": 10001,
+            "group_id": group,
+            "time": time,
+            "category": "memory",
+            "action": "updated",
+            "source": source,
+        }
+
+    async def snapshots(*, bot_id, group_id):
+        seen.append((bot_id, group_id))
+        return [event("current", 12, 5, "state")]
+
+    monkeypatch.setattr(timeline, "_collect_state_events", snapshots)
+    monkeypatch.setattr(
+        timeline,
+        "_read_events",
+        lambda: [event("other-group", 34, 4, "audit"), event("change", 12, 3, "audit")],
+    )
+    client = _build_client(monkeypatch)
+    path = "/pallas/api/llm/conversation-kernel/memory/timeline"
+    params = {"bot_id": 10001, "group_id": 12, "limit": 1}
+
+    changes = client.get(path, params={**params, "changes_only": True}).json()["data"]
+    assert changes["changes_only"] is True
+    assert [row["id"] for row in changes["items"]] == ["change"]
+    assert seen == []
+    mixed = client.get(path, params=params).json()["data"]
+    assert [row["id"] for row in mixed["items"]] == ["current"]
+    assert seen == [(10001, 12)]

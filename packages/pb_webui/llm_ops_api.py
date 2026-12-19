@@ -557,6 +557,7 @@ def register_llm_ops_router(
         category: str = Query(default="", max_length=32),
         query: str = Query(default="", max_length=160),
         limit: int = Query(default=100, ge=1, le=300),
+        changes_only: bool = Query(default=False),
     ) -> JSONResponse:
         from pallas.product.llm.memory.timeline import build_memory_timeline
 
@@ -567,6 +568,7 @@ def register_llm_ops_router(
                 category=category.strip(),
                 query=query.strip(),
                 limit=limit,
+                changes_only=changes_only,
             )
         except Exception as e:  # noqa: BLE001
             raise HTTPException(status_code=500, detail=str(e)) from e
