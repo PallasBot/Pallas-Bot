@@ -177,6 +177,8 @@ promote_bot() {
     return 0
   fi
   if [[ $publish == true ]]; then
+    [[ ${GITHUB_ACTIONS:-} == true && -n ${BOT_WRITE_TOKEN:-} ]] ||
+      fail "请通过 Joint Release 工作流创建 Bot 标签，避免触发独立发布"
     update_branch "$bot" main "$bot_main_sha" "$bot_dev_sha"
     create_tag "$bot" "$BOT" "$bot_dev_sha"
   else

@@ -35,15 +35,11 @@ jobs:
             MESSAGE="$(git log -1 --format=%s HEAD^2 2>/dev/null || true)"
           fi
           echo "release_message=${MESSAGE}"
-          if ! [[ "${MESSAGE}" =~ ^chore\(release\):[[:space:]]*v[0-9]+\.[0-9]+\.[0-9]+ ]]; then
+          if ! [[ "${MESSAGE}" =~ ^chore\(release\):[[:space:]]*(v[0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
             echo "::notice::main 本次 push 未含 chore(release) 提交，跳过自动打 tag"
             exit 0
           fi
-          VERSION="$(sed -E 's/^chore\(release\):[[:space:]]*//' <<<"${MESSAGE}" | cut -d' ' -f1)"
-          if [[ "$MESSAGE" == *" [joint]" ]]; then
-            echo "::notice::联合发版由 Joint Release 创建标签并发布，跳过自动打 tag"
-            exit 0
-          fi
+          VERSION="${BASH_REMATCH[1]}"
           if git rev-parse -q --verify "refs/tags/${VERSION}" >/dev/null 2>&1; then
             echo "::notice::tag ${VERSION} 已存在，跳过"
             exit 0

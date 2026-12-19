@@ -6,7 +6,7 @@
 
   <p>
     <b>每个群都能养出一只不一样的牛牛。</b><br>
-    一只靠群友带大的 QQ 机器人。群风决定牛品，群友决定牛生。
+    一只靠群友带大的 QQ 机器人；群风决定牛品，群友决定牛生。
   </p>
 
 [![最新版本](https://img.shields.io/github/v/release/PallasBot/Pallas-Bot)](https://github.com/PallasBot/Pallas-Bot/releases/latest)
