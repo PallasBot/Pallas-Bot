@@ -211,7 +211,8 @@ async def build_sticker_label_overview() -> dict[str, object]:
         "jobs": jobs,
         "lazy_labels_paused": lazy_sticker_labels_paused(),
         "label_circuit_open": float(sticker_label_runtime_snapshot()["circuit_until"]) > time.time(),
-        "vlm_refine_avoided": int(vision.get("skipped") or 0) + int(vision.get("no_match") or 0),
+        "vision": {key: int(vision.get(key) or 0) for key in ("requests", "selected", "no_match", "skipped", "failed")},
+        "vlm_refine_avoided": int(vision.get("skipped") or 0),
         "vlm_refine_actual": int(vision.get("requests") or 0),
         "send_hits": int(vision.get("sent") or 0),
     }

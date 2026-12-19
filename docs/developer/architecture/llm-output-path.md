@@ -57,6 +57,8 @@ LLM 回调的文本发送会用异步上下文标记来源，供 `BaseBot.on_cal
 
 独立表情库（`pallas/product/llm/sticker_library.py`）复用统一仓储协议：元数据、使用次数与标签快照（含语义向量）存数据库 `sticker_library` 表/集合，图片按内容哈希落 `data/sticker_library/blobs/`；SQLite 已有库通过 schema v2 → v3 迁移自动补表，PostgreSQL 启动 `create_all` 建表，MongoDB 注册 Beanie 文档。标签任务识别为表情后自动入库（可关），启动时从已有高置信标签回填，图片缓存清理不影响库内表情。数据库生命周期新增「表情库」数据集（默认清理 180 天未使用的自动条目，手动收藏保留，同时清理缺图记录）和「表情库文件」数据集（清理数据库无引用的孤儿 blob），随 WebUI 数据库生命周期每日任务执行。模型工具 `sticker.send` 支持情绪/画面匹配、按 `sticker_id` 指定或引用当前/被引用消息里的图片，选中的表情经 `sticker_pending` 暂存，在文字回复投递后由 `deliver_llm_callback_success` 统一过出口门禁、冷却与每小时上限再发送；`sticker.search` 检索库内表情，`sticker.collect` 将消息图片手动收进表情库。文字回复末尾的 `[表情：XX]` 标记仍作为工具不可用时的回退，且优先使用库里匹配结果（无匹配继续沿用 Repeater 缓存候选）。
 
+表情标注页的「今日表情选取」按服务端当日创建的最近 500 条 `sticker_vision.select` 任务统计。`vision.requests` 按尝试调用模型的任务计数，单个任务的内部重试不重复计数；旧记录按选中、未匹配或有模型和耗时的失败记录推断。`selected`、`no_match`、`skipped`、`failed` 表示选取结果，`send_hits` 单独统计投递成功。`labels.current_version` 是使用当前提示词版本的标签条数。
+
 ## LLM turn telemetry
 
 LLM turn telemetry 从消息进入 `llm_chat` handler 后开始，以随机 `turn_id` 关联 `ingress`、speak perception、reply gate、necessity、submit、Provider、output 和 delivery 各阶段。Provider 保持空可用输出校验，并仅按协议结构把失败归为固定类别；拒绝、纯思考、截断、失败、无输出及未知原因不会把上游正文写入事件或作为 Bot 答复。仅 CPA 的 Chat Completions `no_output` 失败可额外记录固定 `no_output_shape`：`sse_no_usable_output`、`json_empty_choices` 或 `json_no_usable_message`，仅描述 Pallas 收到的响应结构，不归因 CPA 或其上游；非 CPA、其他失败和没有 Provider 响应时该字段缺失。事件构建与直接写入都严格校验枚举，非法值不经代码清洗后保留。首期不覆盖完全未匹配 `llm_chat` rule 的入站消息，也不改变任何门控、生成或投递决策。

@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Pallas-Bot 控制台 API",
-    "version": "81e13bc-dirty",
+    "version": "v4.6.1-11-g77051ac7-dirty",
     "description": "仅包含控制台 API 前缀下的接口。"
   },
   "paths": {
@@ -50010,6 +50010,16 @@
           "jobs": {
             "$ref": "#/components/schemas/_StickerLabelJobStatsData"
           },
+          "vision": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/_StickerSelectionStats"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "lazy_labels_paused": {
             "type": "boolean",
             "title": "Lazy Labels Paused",
@@ -50147,6 +50157,39 @@
         },
         "type": "object",
         "title": "_StickerLabelStatsData"
+      },
+      "_StickerSelectionStats": {
+        "properties": {
+          "requests": {
+            "type": "integer",
+            "title": "Requests"
+          },
+          "selected": {
+            "type": "integer",
+            "title": "Selected"
+          },
+          "no_match": {
+            "type": "integer",
+            "title": "No Match"
+          },
+          "skipped": {
+            "type": "integer",
+            "title": "Skipped"
+          },
+          "failed": {
+            "type": "integer",
+            "title": "Failed"
+          }
+        },
+        "type": "object",
+        "required": [
+          "requests",
+          "selected",
+          "no_match",
+          "skipped",
+          "failed"
+        ],
+        "title": "_StickerSelectionStats"
       },
       "_SystemRestartBody": {
         "properties": {

@@ -81,7 +81,13 @@ def build_sticker_vision_stats(records: list[dict[str, object]], *, recent_limit
         observation = payload.get("vision_observation") if isinstance(payload.get("vision_observation"), dict) else {}
         delivery = payload.get("delivery") if isinstance(payload.get("delivery"), dict) else {}
         state = str(observation.get("state") or "queued")
-        if state != "queued":
+        # Older tasks only recorded model and duration on provider failures.
+        called = observation.get("model_attempted")
+        if called is None:
+            called = state in {"selected", "no_match"} or (
+                state == "failed" and observation.get("model") and observation.get("duration_ms") is not None
+            )
+        if called:
             requests += 1
         if state == "selected":
             selected += 1
@@ -207,6 +213,7 @@ async def choose_sticker_with_vision(
     group_id: int = 0,
 ) -> str | None:
     details = observation if observation is not None else {}
+    details["model_attempted"] = False
     details["candidate_count"] = len(candidates)
     if len(candidates) < 3:
         details["state"] = "skipped"
@@ -248,6 +255,7 @@ async def choose_sticker_with_vision(
     completion_kwargs = {"exit_gate": ensure_exit_gate} if llm_origin else {}
     try:
         record_bot_llm_task("sticker_vision", "submit_ok")
+        details["model_attempted"] = True
         result = await asyncio.wait_for(
             complete_chat_message(
                 [
@@ -270,6 +278,7 @@ async def choose_sticker_with_vision(
             timeout=max(1.0, float(timeout_sec)),
         )
     except LlmChatExitGateError as exc:
+        details["model_attempted"] = False
         details["state"] = "skipped"
         details["duration_ms"] = int((time.monotonic() - started) * 1000)
         details["finished_at"] = time.time()
@@ -393,7 +402,7 @@ async def handle_sticker_vision_select(payload: dict[str, object]) -> None:
     group_id = int(delivery.get("group_id") or 0)
     candidate_codes = [str(item) for item in list(payload.get("candidate_cq_codes") or []) if str(item).strip()]
     observation = dict(payload.get("vision_observation") or {})
-    observation.update({"job_id": job_id, "candidate_count": len(candidate_codes)})
+    observation.update({"job_id": job_id, "candidate_count": len(candidate_codes), "model_attempted": False})
 
     async def skip_if_gate_closed() -> bool:
         if not llm_origin:

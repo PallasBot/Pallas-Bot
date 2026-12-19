@@ -39,9 +39,18 @@ class _StickerLabelJobStatsData(BaseModel):
     recent_errors: list[_StickerLabelJobErrorData] = Field(default_factory=list)
 
 
+class _StickerSelectionStats(BaseModel):
+    requests: int
+    selected: int
+    no_match: int
+    skipped: int
+    failed: int
+
+
 class _StickerLabelOverviewData(BaseModel):
     labels: _StickerLabelStatsData
     jobs: _StickerLabelJobStatsData
+    vision: _StickerSelectionStats | None = None
     lazy_labels_paused: bool = False
     label_circuit_open: bool = False
     vlm_refine_avoided: int = 0

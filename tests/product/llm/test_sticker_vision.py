@@ -95,6 +95,13 @@ def test_build_sticker_vision_stats_exposes_result_delivery_and_recent_error() -
     assert stats["recent_error"] == "TimeoutError: request timed out"
     assert stats["recent"][0]["job_id"] == "job-fail"
 
+    mixed = build_sticker_vision_stats([
+        {"payload": {"vision_observation": {"state": state}}}
+        for state in ("queued", "running", "skipped", "no_match", "selected", "failed")
+    ])
+    assert mixed["requests"] == 2
+    assert mixed["skipped"] == mixed["no_match"] == mixed["selected"] == 1
+
 
 @pytest.mark.asyncio
 async def test_choose_sticker_with_vision_skips_when_fewer_than_three_candidates() -> None:
@@ -160,6 +167,7 @@ async def test_choose_sticker_with_vision_falls_back_to_none_on_provider_timeout
     assert selected is None
     assert observation["state"] == "failed"
     assert "TimeoutError" in str(observation["error"])
+    assert build_sticker_vision_stats([{"payload": {"vision_observation": observation}}])["requests"] == 1
     metric.assert_any_call("sticker_vision", "submit_ok")
     metric.assert_any_call("sticker_vision", "callback_fail")
 
