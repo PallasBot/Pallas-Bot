@@ -577,6 +577,11 @@ def test_llm_search_policy_patch_roundtrip(isolated_webui_settings) -> None:
     assert fields["web_search_provider"]["current"] == "deepseek"
     assert fields["web_search_strategy"]["current"] == "primary_only"
     assert fields["web_search_fallback_order"]["current"] == ["tavily", "keenable"]
+    assert payload["application"]["runtime_status"] == "applied"
+    key_only = apply_webui_env_section_patch("llm", {"keenable_api_key": "test-key"})
+    assert key_only["application"]["runtime_status"] == "applied"
+    mixed = apply_webui_env_section_patch("llm", {"keenable_api_key": "", "llm_runtime_snapshot_enabled": True})
+    assert mixed["application"]["runtime_status"] == "unknown"
 
 
 def test_runtime_snapshot_webui_opt_in_roundtrip(isolated_webui_settings) -> None:

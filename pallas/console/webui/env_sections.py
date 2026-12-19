@@ -835,9 +835,14 @@ def apply_webui_env_section_patch(section_id: str, patch: dict[str, Any]) -> dic
             logger.warning("配置保存后 ingress_dispatch 缓存刷新失败: {}", e)
     elif section_id == "llm":
         try:
+            from pallas.core.foundation.config.repo_settings import repo_env_raw_value
             from pallas.product.llm.config import clear_llm_config_cache
+            from pallas.product.llm.webui_ui import SEARCH_FIELD_NAMES
 
             clear_llm_config_cache()
+            if patch and set(patch).issubset(SEARCH_FIELD_NAMES):
+                if all(repo_env_raw_value(key) == value for key, value in items.items()):
+                    runtime_status = "applied"
             if any(
                 key in patch and current.get(key) != validated[key]
                 for key in ("llm_embedding_provider", "llm_embedding_model")
