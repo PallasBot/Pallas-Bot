@@ -14,9 +14,10 @@ from pallas.product.llm.config import LlmConfig, get_llm_config
 from pallas.product.llm.inference_params import task_token_budget
 from pallas.product.llm.kernel.memory_governance import can_read_persistent_memory
 from pallas.product.llm.memory import auto_state
-from pallas.product.llm.memory.followup_guard import allows_topic_followup
+from pallas.product.llm.memory.followup_guard import REPLY_MARKER, allows_topic_followup
 from pallas.product.llm.memory.observation import NOISE, classify, key
 from pallas.product.llm.memory.policy import (
+    SCHEDULED_PLAN,
     classify_memory_candidate,
     has_event_signal,
     has_transient_signal,
@@ -69,13 +70,33 @@ _PERSONAL_PLAN = re.compile(
 )
 
 
-def personal_episode_subject(text: str, user_id: int | None) -> int | None:
+def is_personal_plan(text: str) -> bool:
+    return bool(_PERSONAL_PLAN.match(text) or SCHEDULED_PLAN.match(text))
+
+
+def personal_episode_subject(text: str, user_id: int | None, *, addressed: bool = False) -> int | None:
     """只给直接自述的个人计划绑定当事人，转述和群体事件不绑定。"""
-    if not user_id or user_id <= 0 or not _PERSONAL_PLAN.match(text):
+    if not user_id or user_id <= 0 or not is_personal_plan(text) or REPLY_MARKER in text:
         return None
-    if re.search(r"帮|替|听说|转述|我们|大家|什么|要不要|是否|[他她你？?：:“”「」@]|\[CQ:", text):
+    if addressed:
+        text = re.sub(r"(?:送|留|分)(?:给)?你一[个只份块杯张件][啦哦啊！!。]*$", "", text)
+    if re.search(r"帮|替|听说|转述|我们|大家|什么|要不要|是否|吗|没法|不去|[他她你？?：:“”「」@]|\[CQ:", text):
         return None
     return user_id
+
+
+def with_delivered_choice(plan: str, reply: str, limit: int) -> str:
+    """只保留牛牛实际说出的短选择，不把提问或建议写成约定。"""
+    for line in re.split(r"[，,。！!；;\n]", reply):
+        choice = line.strip()
+        if not re.fullmatch(r"(?:那|好呀)?我(?:要|想要|选|喜欢|想看|期待)[\u4e00-\u9fff]{1,16}", choice):
+            continue
+        if re.search(r"你|他|她|吗|呢|不|如果|要是|还是|或者|要去", choice) or not allows_topic_followup(choice):
+            continue
+        joint = plan + REPLY_MARKER + choice
+        if len(joint) <= limit:
+            return joint
+    return plan
 
 
 async def _save_auto_episode(
@@ -125,6 +146,8 @@ async def maybe_auto_save_episode(
     group_id: int | None,
     user_text: str,
     user_id: int | None = None,
+    addressed: bool = False,
+    delivered_reply: str = "",
     cfg: LlmConfig | None = None,
 ) -> bool:
     """若本轮用户话含明确事件信号，写入 memory（source=auto_episode）。"""
@@ -136,10 +159,10 @@ async def maybe_auto_save_episode(
     if group_id is None:
         return False
     raw = (user_text or "").strip()
-    if not raw or NOISE.search(raw) or classify_memory_candidate(raw) != "episode_note":
+    subject = personal_episode_subject(raw, user_id, addressed=addressed)
+    if not raw or NOISE.search(raw) or classify_memory_candidate(raw, personal=bool(subject)) != "episode_note":
         return False
-    subject = personal_episode_subject(raw, user_id)
-    if _PERSONAL_PLAN.match(raw):
+    if is_personal_plan(raw):
         if not subject or not allows_topic_followup(raw) or has_transient_signal(raw, allow_time=True):
             return False
     elif not has_event_signal(raw):
@@ -153,7 +176,7 @@ async def maybe_auto_save_episode(
     return await _save_auto_episode(
         bot_id=int(bot_id),
         group_id=int(group_id),
-        content=raw,
+        content=with_delivered_choice(raw, delivered_reply, c.llm_memory_content_max_len) if subject else raw,
         source="auto_episode",
         cfg=c,
         subject_user_id=subject,

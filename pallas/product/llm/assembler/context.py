@@ -219,7 +219,14 @@ async def assemble_group_experience_context(
     explicit_memory_recall: bool,
     max_len: int,
 ) -> tuple[str, str, int]:
-    can_recall_shared = _allow_shared_experiences(query_text, group_timeline)
+    from pallas.product.llm.memory.followup_guard import closed_followup_ids
+
+    closed = closed_followup_ids(
+        query_text, memory_result.shared_experiences, bot_id=bot_id, group_id=group_id, user_id=user_id
+    )
+    if closed:
+        memory_result.trace["closed_followup_ids"] = closed
+    can_recall_shared = not closed and _allow_shared_experiences(query_text, group_timeline)
     followup_entry_ids: list[str] = []
     selected = (
         _select_group_experiences(

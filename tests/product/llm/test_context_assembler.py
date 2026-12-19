@@ -860,7 +860,7 @@ async def test_personal_followup_memory_is_scoped_recent_and_topic_matched(monke
     )
     from pallas.product.llm.memory import auto_episode
     from pallas.product.llm.memory.auto_episode import personal_episode_subject
-    from pallas.product.llm.memory.followup_guard import asked_about_episode
+    from pallas.product.llm.memory.followup_guard import asked_about_episode, reports_completion
 
     saved = AsyncMock(return_value=True)
     monkeypatch.setattr(auto_episode, "is_llm_memory_store_available", lambda: True)
@@ -868,11 +868,47 @@ async def test_personal_followup_memory_is_scoped_recent_and_topic_matched(monke
     monkeypatch.setattr(auto_episode, "_mark_written", lambda *args, **kwargs: None)
     monkeypatch.setattr(auto_episode, "save_memory_entry", saved)
     cfg = LlmConfig(llm_chat_enabled=True, llm_memory_rag_enabled=True, llm_memory_auto_episode_enabled=True)
-    for plan in ("我最近在学做蛋糕", "我在准备驾照考试", "我在组一把机械键盘", "我最近在做陶杯，试了海蓝釉"):
+    for plan in (
+        "我最近在学做蛋糕", "我在准备驾照考试", "我在组一把机械键盘",
+        "我最近在做陶杯，试了海蓝釉", "我明天考科二", "我下周去面试",
+    ):
         assert await auto_episode.maybe_auto_save_episode(bot_id=1, group_id=42, user_id=7, user_text=plan, cfg=cfg)
         assert saved.await_args.kwargs["subject_user_id"] == 7
     for unsafe in ("我最近在医院检查病情", "我在帮朋友准备驾照考试", "我在想要不要换电脑", "我正在做什么呢"):
         assert not await auto_episode.maybe_auto_save_episode(bot_id=1, group_id=42, user_id=7, user_text=unsafe, cfg=cfg)
+
+    offer = "我准备做两个杯子，成功了送你一个"
+    args = dict(bot_id=1, group_id=42, user_id=7, user_text=offer, cfg=cfg)
+    assert not await auto_episode.maybe_auto_save_episode(**args)
+    assert await auto_episode.maybe_auto_save_episode(**args, addressed=True, delivered_reply="那我要蓝色的！")
+    joint = saved.await_args.args[2]
+    assert saved.await_args.kwargs["subject_user_id"] == 7 and "我要蓝色的" in joint
+    assert personal_episode_subject("我准备替你做杯子", 7, addressed=True) is None
+    assert personal_episode_subject("我明天考科二吗", 7) is None
+    assert await auto_episode.maybe_auto_save_episode(**args, addressed=True, delivered_reply="你喜欢红色吗？")
+    assert "红色" not in saved.await_args.args[2]
+    joint_item = {**base, "subject_user_id": 7, "content": joint}
+    from pallas.product.llm.memory.followup_guard import confirm_plan_history
+    from pallas.product.llm.session_models import LlmChatTurn
+
+    pair = [
+        LlmChatTurn(role="user", user_id=7, content=offer, created_at=now - 3601),
+        LlmChatTurn(role="assistant", user_id=7, content="那我要蓝色的！", created_at=now - 3600),
+    ]
+    lookup = AsyncMock(return_value={**joint_item, "expires_at": 0})
+    monkeypatch.setattr("pallas.product.llm.memory.store.get_memory_entry", lookup)
+    assert await confirm_plan_history(joint_item, pair)
+    assert not await confirm_plan_history(joint_item, [pair[0].model_copy(update={"content": "说点别的"}), pair[1]])
+    lookup.return_value = None
+    assert not await confirm_plan_history(joint_item, pair)
+    assert "我要蓝色的" in (await run("我的杯子出窑了", joint_item))[0]
+    assert reports_completion("我的杯子出窑了")
+    assert not reports_completion("如果我的杯子出窑了呢？")
+    assert not (await run("我买了蓝色的背包", joint_item))[0]
+    for correction in ("杯子不是我做的", "我的杯子已经取消了", "杯子别再问了"):
+        text, closed = await run(correction, joint_item)
+        assert not text and closed.trace["closed_followup_ids"] == ["501"]
+    assert not (await run("朋友的杯子已经取消了", joint_item))[1].trace.get("closed_followup_ids")
 
     kiln = {**base, "subject_user_id": 7, "content": "我正在做陶杯，明天入窑烧制，担心会裂", "embedding_score": 58}
     linked, _ = await run("今天又炸窑了", kiln)

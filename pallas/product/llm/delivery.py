@@ -887,9 +887,15 @@ async def deliver_llm_callback_success(
                     trigger=str(task.get("speak_trigger") or ""),
                 )
             if task_type == LLM_CHAT_TASK_TYPE and task.get("followup_memory_entry_ids"):
-                from pallas.product.llm.memory.followup_guard import asked_about_episode, mark_followup_memory_asked
+                from pallas.product.llm.memory.followup_guard import (
+                    asked_about_episode,
+                    mark_followup_memory_asked,
+                    reports_completion,
+                )
 
-                if asked_about_episode(str(segment), str(task.get("followup_content") or "")):
+                if reports_completion(str(task.get("user_text") or "")) or asked_about_episode(
+                    str(segment), str(task.get("followup_content") or "")
+                ):
                     mark_followup_memory_asked(
                         _safe_int(task.get("bot_id") or bot_id),
                         _safe_int(group_id),
@@ -964,6 +970,22 @@ async def deliver_llm_callback_success(
                 type(exc).__name__,
             )
     if learned_reply_text and text_delivered:
+        if task_type == LLM_CHAT_TASK_TYPE and task.get("personal_plan") and group_id:
+            from pallas.product.llm.memory.auto_episode import maybe_auto_save_episode
+
+            try:
+                await maybe_auto_save_episode(
+                    bot_id=int(bot_id),
+                    group_id=int(group_id),
+                    user_id=_safe_int(task.get("user_id")),
+                    user_text=str(task.get("user_text") or ""),
+                    addressed=bool(task.get("plan_addressed")),
+                    delivered_reply=learned_reply_text,
+                )
+            except Exception as exc:
+                log_rate_limited(
+                    logger, "warning", "llm.delivery.plan", "Personal episode save failed [{}]", type(exc).__name__
+                )
         semantic_source_bound = semantic_source_matches_delivery(
             task,
             reply_segments=delivery_segments,

@@ -36,6 +36,11 @@ class _GroupActivity:
 _ACTIVITY: OrderedDict[int, _GroupActivity] = OrderedDict()
 
 
+def recent_delivery_count(timestamps: list[int], *, now: float | None = None) -> int:
+    ts = time.time() if now is None else now
+    return sum(ts - _WINDOW_SEC <= stamp <= ts for stamp in timestamps)
+
+
 def clear_group_activity_for_tests() -> None:
     _ACTIVITY.clear()
 

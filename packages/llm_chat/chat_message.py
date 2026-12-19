@@ -66,7 +66,7 @@ from pallas.product.llm.followup_window import (
     note_hard_speak_trigger,
 )
 from pallas.product.llm.governance import check_llm_chat_gate, refresh_llm_chat_cooldown
-from pallas.product.llm.group_activity import has_interleaved_speakers, observe_human_message
+from pallas.product.llm.group_activity import has_interleaved_speakers, observe_human_message, recent_delivery_count
 from pallas.product.llm.group_timeline import (
     GroupTimelineContext,
     ambient_snapshot_from_timeline,
@@ -90,9 +90,15 @@ from pallas.product.llm.memory import (
     save_relationship_note,
     schedule_persist_relationship_from_utterance,
 )
-from pallas.product.llm.memory.auto_episode import maybe_auto_save_episode
+from pallas.product.llm.memory.auto_episode import is_personal_plan, maybe_auto_save_episode
 from pallas.product.llm.memory.auto_ip_knowledge import schedule_auto_save_ip_knowledge
 from pallas.product.llm.memory.auto_person_facts import schedule_auto_save_person_facts
+from pallas.product.llm.memory.followup_guard import (
+    confirm_plan_history,
+    is_bare_result,
+    plan_for_turn,
+    stop_matching_plan,
+)
 from pallas.product.llm.message_guard import normalize_llm_chat_user_text
 from pallas.product.llm.models import ChatCompletionMessage
 from pallas.product.llm.persona_context import (
@@ -338,7 +344,7 @@ def trim_prepared_messages_for_snapshot(
     return trimmed, list(ambient_turns) if has_ambient else []
 
 
-async def load_recent_bot_plain_replies(bot_id: int, group_id: int, *, limit: int = 6) -> list[str]:
+async def load_recent_bot_plain_replies(bot_id: int, group_id: int, *, limit: int = 6) -> list[tuple[int, str]]:
     from pallas.core.foundation.db import make_message_repository
 
     self_id = int(bot_id)
@@ -354,7 +360,7 @@ async def load_recent_bot_plain_replies(bot_id: int, group_id: int, *, limit: in
         return []
 
     max_count = max(1, int(limit))
-    out: list[str] = []
+    out: list[tuple[int, str]] = []
     seen_message_ids: set[int] = set()
     for msg in reversed(messages):
         user_id = int(getattr(msg, "user_id", 0) or 0)
@@ -371,7 +377,7 @@ async def load_recent_bot_plain_replies(bot_id: int, group_id: int, *, limit: in
             if message_id in seen_message_ids:
                 continue
             seen_message_ids.add(message_id)
-        out.append(plain)
+        out.append((int(msg.time), plain))
         if len(out) >= max_count:
             break
     out.reverse()
@@ -601,6 +607,15 @@ async def handle_llm_chat(
             stop_request=stop_requested,
             addressed_elsewhere=addressed_elsewhere,
         )
+        can_match_plan = (
+            group_id is not None
+            and not addressed_elsewhere
+            and reply is None
+            and not replied_message_id
+            and llm_cfg.llm_memory_rag_enabled
+        )
+        if can_match_plan:
+            stop_matching_plan((bot_id, group_id, user_id), plain or msg)
         if stop_requested:
             for metric in ("speak_skip", "speak_skip_stop_request"):
                 record_bot_llm_task(LLM_CHAT_TASK_TYPE, metric)
@@ -681,9 +696,12 @@ async def handle_llm_chat(
             persona_speak_bias = float((await resolve_persona(bot_id, group_id)).speak_bias)
         except Exception:
             logger.debug("resolve persona speak bias skipped for bot [{}] in group [{}]", bot_id, group_id)
+        interest = has_topic_interest(bot_id, group_id, user_id, plain or msg)
+        if not interest and can_match_plan:
+            interest = bool(plan_for_turn((bot_id, group_id, user_id), plain or msg, llm_cfg))
         decision = evaluate_speak_perception(
             plain_text=plain or msg,
-            topic_interest=has_topic_interest(bot_id, group_id, user_id, plain or msg),
+            topic_interest=interest,
             aliases=speak_aliases,
             is_to_me=False,
             bot_id=bot_id,
@@ -723,6 +741,8 @@ async def handle_llm_chat(
             score=int(decision.score),
         )
         if not decision.should_speak:
+            if can_match_plan:
+                stop_matching_plan((bot_id, group_id, user_id), plain or msg, skipped=True)
             if decision.reason == "ambient_low_score":
                 note_unscored_ambient(bot_id, group_id, user_id, message_id)
             return
@@ -1204,16 +1224,17 @@ async def prepare_and_submit_llm_chat_turn(
         request_id = str(ULID())
         history_started = time.perf_counter()
         recent_turns = await list_user_llm_messages(int(bot.self_id), group_id, user_id, limit=6)
-        recent_reply_texts: list[str] = []
+        recent_replies: list[tuple[int, str]] = []
         if group_id is not None:
             try:
-                recent_reply_texts = await load_recent_bot_plain_replies(
+                recent_replies = await load_recent_bot_plain_replies(
                     int(bot.self_id),
                     int(group_id),
                     limit=6,
                 )
             except Exception:
-                recent_reply_texts = []
+                recent_replies = []
+        recent_reply_texts = [text for _, text in recent_replies]
         pre_submit_stage_durations_ms["history"] = int((time.perf_counter() - history_started) * 1000)
         context_started = time.perf_counter()
         focus_text = plain or msg
@@ -1300,9 +1321,12 @@ async def prepare_and_submit_llm_chat_turn(
             has_multi_party_overlap=has_multi_party,
         )
         conversation_scene = behavior_scene_to_conversation_scene(behavior_scene)
-        recent_bot_reply_count = len(recent_reply_texts)
-        if not recent_bot_reply_count:
-            recent_bot_reply_count = sum(1 for turn in recent_turns if str(getattr(turn, "role", "")) == "assistant")
+        reply_times = [stamp for stamp, _ in recent_replies]
+        session_times = [turn.created_at for turn in recent_turns if turn.role == "assistant"]
+        if speak_trigger == "ambient":
+            recent_bot_reply_count = max(recent_delivery_count(reply_times), recent_delivery_count(session_times))
+        else:
+            recent_bot_reply_count = len(reply_times or session_times)
         from pallas.product.llm.tools.pending_args import (
             clear_pending_tool_draft_for_text,
             is_confirm_followup_text,
@@ -1354,6 +1378,13 @@ async def prepare_and_submit_llm_chat_turn(
         topic_interest = speak_trigger == "ambient" and has_topic_interest(
             int(bot.self_id), group_id, user_id, focus_text
         )
+        plan = None
+        if speak_trigger == "ambient" and group_id and not topic_interest and not replied_message_id:
+            plan = plan_for_turn((int(bot.self_id), group_id, user_id), focus_text, llm_cfg)
+            if plan and (has_multi_party or protocol_reply is not None):
+                record_event_stage("reply_gate", "skipped", reason="plan_ambiguous")
+                return
+            topic_interest = bool(plan)
         necessity = evaluate_reply_necessity_gate(
             text=focus_text,
             topic_interest=topic_interest,
@@ -1688,6 +1719,17 @@ async def prepare_and_submit_llm_chat_turn(
                 stage_durations_ms=dict(getattr(assembled_context, "stage_durations_ms", {}) or {}),
             )
         context_injection_counts = actual_context_injection_counts(chat_context, section_overrides)
+        plan_ids = chat_context.followup_memory_entry_ids
+        if plan:
+            plan_id = str(plan["id"])
+            if section_overrides.get("memory", {}).get("mode") in {"disable", "replace"}:
+                record_event_stage("reply_gate", "skipped", reason="plan_memory_disabled")
+                return
+            if is_bare_result(focus_text) or plan_id not in plan_ids:
+                if plan_ids or not await confirm_plan_history(plan, recent_turns):
+                    record_event_stage("reply_gate", "skipped", reason="plan_unconfirmed")
+                    return
+                plan_ids = (plan_id,)
         knowledge_retrieval_trace = chat_context.knowledge_retrieval_trace
         hybrid_retrieval_trace = chat_context.hybrid_retrieval_trace
         direct_decision = decide_direct_chat_action(
@@ -1933,6 +1975,8 @@ async def prepare_and_submit_llm_chat_turn(
         if force_quote_message_id:
             resolved_delivery_style = CurrentTurnDeliveryStyle.QUOTE
             resolved_reply_message_id = force_quote_message_id
+        personal_plan = bool(group_id and is_personal_plan(llm_user_text))
+        unquoted = not replied_message_id and protocol_reply is None
         task_registration_started = time.perf_counter()
         await TaskManager.add_task(
             request_id,
@@ -1942,6 +1986,8 @@ async def prepare_and_submit_llm_chat_turn(
                 "user_id": user_id,
                 "task_type": LLM_CHAT_TASK_TYPE,
                 "user_text": llm_user_text,
+                "personal_plan": personal_plan and unquoted,
+                "plan_addressed": bool(is_to_me and not has_multi_party),
                 "fallback_text": corpus_fallback,
                 "llm_route": llm_route,
                 "agent_loop_enabled": bool(tool_meta.get("tools_enabled")),
@@ -1975,8 +2021,8 @@ async def prepare_and_submit_llm_chat_turn(
                 "reply_total_length_band": reply_shape.total_length_band,
                 "start_time": time.time(),
                 "self_aliases": self_aliases[:8],
-                "followup_memory_entry_ids": list(getattr(chat_context, "followup_memory_entry_ids", ()) or ()),
-                "followup_content": getattr(chat_context, "followup_content", ""),
+                "followup_memory_entry_ids": list(plan_ids),
+                "followup_content": chat_context.followup_content or (plan["content"] if plan else ""),
                 "is_to_me": bool(is_to_me),
                 "speak_trigger": speak_trigger or "to_me",
                 "followup_token": followup_token or None,
@@ -2103,13 +2149,15 @@ async def prepare_and_submit_llm_chat_turn(
 
         if group_id is not None:
             try:
-                await maybe_auto_save_episode(
-                    bot_id=int(bot.self_id),
-                    group_id=int(group_id),
-                    user_id=user_id if not replied_message_id and protocol_reply is None else None,
-                    user_text=plain or msg,
-                    cfg=llm_cfg,
-                )
+                closed = (hybrid_retrieval_trace.get("memory") or {}).get("closed_followup_ids")
+                if closed and unquoted:
+                    from pallas.product.llm.memory.followup_guard import mark_followup_memory_asked
+
+                    mark_followup_memory_asked(int(bot.self_id), group_id, user_id, closed)
+                elif not personal_plan:
+                    await maybe_auto_save_episode(
+                        bot_id=int(bot.self_id), group_id=int(group_id), user_text=plain or msg, cfg=llm_cfg
+                    )
             except Exception as exc:
                 logger.debug("llm chat auto_episode skipped: {}", exc)
             try:

@@ -244,6 +244,8 @@ async def test_delivery_registers_each_successful_text_bubble_for_reply_context(
         return_value=type("Receipt", (), {"delivered": True, "message_id": 70001})(),
     )
     recorder = Mock()
+    save_plan = AsyncMock()
+    monkeypatch.setattr("pallas.product.llm.memory.auto_episode.maybe_auto_save_episode", save_plan)
     monkeypatch.setattr(
         "pallas.core.platform.ai_callback.delivery.send_group_message_with_receipt",
         sender,
@@ -261,6 +263,8 @@ async def test_delivery_registers_each_successful_text_bubble_for_reply_context(
     await llm_delivery.deliver_llm_callback_success(
         "task-context-bubbles",
         {
+            "personal_plan": True,
+            "user_text": "我明天考科二",
             "task_type": "llm_chat",
             "bot_id": 10001,
             "group_id": 20002,
@@ -278,6 +282,8 @@ async def test_delivery_registers_each_successful_text_bubble_for_reply_context(
         sleeper=lambda _delay: None,
     )
 
+    save_plan.assert_awaited_once()
+    assert save_plan.await_args.kwargs["delivered_reply"] == "第一句。第二句。"
     assert recorder.call_args_list == [
         call(group_id=20002, bot_id=10001, message_id=70001, text="第一句。第二句。"),
     ]
@@ -640,6 +646,8 @@ async def test_failed_bubble_does_not_write_incomplete_logical_turn(monkeypatch:
 
 @pytest.mark.asyncio
 async def test_llm_delivery_stops_after_gate_closes_between_bubbles(monkeypatch: pytest.MonkeyPatch) -> None:
+    save_plan = AsyncMock()
+    monkeypatch.setattr("pallas.product.llm.memory.auto_episode.maybe_auto_save_episode", save_plan)
     live_cfg = {"value": LlmConfig(llm_chat_enabled=True, llm_reply_postprocess_enabled=False)}
     sent: list[str] = []
     telemetry: list[dict] = []
@@ -668,6 +676,7 @@ async def test_llm_delivery_stops_after_gate_closes_between_bubbles(monkeypatch:
     outcome = await llm_delivery.deliver_llm_callback_success(
         "gate-between-bubbles",
         {
+            "personal_plan": True,
             "task_type": "llm_chat",
             "bot_id": 99,
             "group_id": 42,
@@ -687,6 +696,7 @@ async def test_llm_delivery_stops_after_gate_closes_between_bubbles(monkeypatch:
     )
 
     assert sent == ["第一泡"]
+    save_plan.assert_not_awaited()
     assert outcome.status == "partial"
     assert outcome.sent_bubble_count == 1
     history.assert_not_awaited()

@@ -124,7 +124,7 @@ def test_reply_to_other_and_stop_request_override_followup_and_ambient() -> None
     assert stopped.reason == "stop_request"
 
 
-def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open_turns(monkeypatch) -> None:
+def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open_turns(monkeypatch, tmp_path) -> None:
     class ZeroRandom:
         def random(self) -> float:
             return 0.0
@@ -266,6 +266,43 @@ def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open
     assert behavior_feedback.has_topic_interest(9, 47, 7, text)
     assert not behavior_feedback.has_topic_interest(9, 47, 8, text)
     assert not behavior_feedback.has_topic_interest(9, 47, 7, "键盘上有我的密码")
+    from pallas.product.llm.memory import followup_guard as guard
+
+    monkeypatch.setenv("PALLAS_FOLLOWUP_STATE_PATH", str(tmp_path / "asked.json"))
+    from pallas.product.llm.group_activity import recent_delivery_count
+
+    assert recent_delivery_count([100, 200, 319], now=320) == 2
+    assert recent_delivery_count([100], now=90200) == 0
+    exam = dict(
+        id=3, bot_id=9, group_id=47, subject_user_id=7, source="auto_episode",
+        created_at=90100, content="我明天考科二", visibility="group",
+    )
+    key = (9, 47, 7)
+    plans = guard.build_plan_index([exam], 90200)
+    monkeypatch.setattr(guard, "_plans", plans)
+    assert guard.ambient_plan(key, "科二又挂了", now=90200) == exam
+    assert guard.ambient_plan(key, "过了！！！", now=90200) == exam
+    for progress in ("过了！！！", "科二又挂了"):
+        matched = bool(guard.ambient_plan(key, progress, now=90200))
+        decision = evaluate_speak_perception(
+            plain_text=progress, aliases=(), is_to_me=False, bot_id=9, group_id=47,
+            topic_interest=matched, rng=ZeroRandom(), record_ambient=False,
+        )
+        assert decision.should_speak
+        assert evaluate_reply_necessity_gate(text=progress, ambient_selected=True, topic_interest=matched).decision == "proceed"
+        assert decide_current_turn_by_rule(CurrentTurnDecisionInput(text=progress, topic_interest=matched)).action.value == "REPLY"
+    assert not guard.ambient_plan(key, "过了！！！", now=90100 + 3 * 86400)
+    assert not guard.ambient_plan(key, "科二又挂了", now=90100 + 8 * 86400)
+    for unrelated in ("朋友科二又挂了", "科二取消了", "我明天去吃饭了", "我的科二还没开始", "我科二不是过了吗"):
+        assert not guard.ambient_plan(key, unrelated, now=90200)
+    assert not guard.ambient_plan((9, 47, 8), "过了", now=90200)
+    second = dict(exam, id=4, content="我下周去面试")
+    monkeypatch.setattr(guard, "_plans", guard.build_plan_index([exam, second], 90200))
+    assert not guard.ambient_plan(key, "过了", now=90200)
+    guard.stop_matching_plan(key, "科二取消了")
+    assert not guard.ambient_plan(key, "科二又挂了", now=90200)
+    guard.stop_matching_plan(key, "面试结束了", skipped=True)
+    assert not guard.build_plan_index([exam, second], 90200)
     assert evaluate_speak_perception(
         plain_text=text,
         aliases=(),

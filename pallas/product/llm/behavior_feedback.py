@@ -128,6 +128,9 @@ async def settle_pending_behavior_runs(*, now: int | None = None) -> int:
             runs[index] = updated
             settled += 1
     _interests = build_topic_interests(runs, now)
+    from pallas.product.llm.memory.followup_guard import refresh_plan_index
+
+    await refresh_plan_index(now)
     return settled
 
 

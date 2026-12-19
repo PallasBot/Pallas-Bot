@@ -73,6 +73,10 @@ def _save_lifecycle_state(state: dict[str, Any]) -> None:
     _write_json(_lifecycle_path(), state)
 
 
+def frozen_memory_ids() -> set[str]:
+    return {key for key, item in _lifecycle_state().items() if isinstance(item, dict) and item.get("frozen")}
+
+
 def memory_lifecycle_overlay(entry_id: int) -> dict[str, Any]:
     item = _lifecycle_state().get(str(int(entry_id))) or {}
     if not isinstance(item, dict):

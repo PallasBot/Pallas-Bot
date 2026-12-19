@@ -238,7 +238,7 @@ async def save_memory_entry(
     safe_content, _secret_hit = redact_secrets(safe_content)
     normalized_source = (source or "").strip()
     if normalized_source in ("teach", "auto_episode", "auto_episode_summary", ""):
-        kind = classify_memory_candidate(safe_content)
+        kind = classify_memory_candidate(safe_content, personal=subject_user_id is not None)
         if normalized_source == "":
             normalized_source = "teach"
         safe_content = normalize_episode_note(safe_content, max_len=c.llm_memory_content_max_len)
@@ -680,18 +680,42 @@ async def find_memory_entry_id(bot_id: int, group_id: int | None, content: str) 
     return int(row_id) if row_id is not None else None
 
 
-async def get_memory_entry(entry_id: int, *, bot_id: int | None = None) -> dict[str, Any] | None:
+async def recent_personal_plans(since: int) -> list[dict[str, Any]]:
+    """随行为结算批量读取，群聊消息热路径不查库。"""
+    if not is_llm_memory_store_available():
+        return []
+    if _use_mongodb_backend():
+        from pallas.product.llm.memory.store_mongo import recent_personal_plans_mongo
+
+        return await recent_personal_plans_mongo(since)
+    row = LlmMemoryEntryRow
+    stmt = (
+        select(row)
+        .where(row.source == "auto_episode", row.subject_user_id > 0, row.created_at >= since)
+        .order_by(row.created_at.desc())
+        .limit(2000)
+    )
+    async with get_session(read_only=True) as session:
+        rows = (await session.execute(stmt)).scalars().all()
+        return [dict(memory_entry_dict_from_row(item), subject_user_id=item.subject_user_id) for item in rows]
+
+
+async def get_memory_entry(
+    entry_id: int, *, bot_id: int | None = None, subject_user_id: int | None = None
+) -> dict[str, Any] | None:
     if not is_llm_memory_store_available() or int(entry_id) <= 0:
         return None
     if _use_mongodb_backend():
         from pallas.product.llm.memory.store_mongo import get_memory_entry_mongo
 
-        return await get_memory_entry_mongo(int(entry_id), bot_id=bot_id)
+        return await get_memory_entry_mongo(int(entry_id), bot_id=bot_id, subject_user_id=subject_user_id)
     if not _use_sqlalchemy_backend():
         return None
     async with get_session(read_only=True) as session:
         row = await session.get(LlmMemoryEntryRow, int(entry_id))
     if row is None:
+        return None
+    if subject_user_id is not None and row.subject_user_id != subject_user_id:
         return None
     if bot_id is not None and int(row.bot_id or 0) != int(bot_id):
         return None

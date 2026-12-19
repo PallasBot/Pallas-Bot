@@ -8,6 +8,7 @@ from pallas.product.persona.prompt_guard import sanitize_prompt_block
 
 _EPISODE_NOTE_KIND = "episode_note"
 _MIN_VALUE_LEN = 4
+SCHEDULED_PLAN = re.compile(r"^我(?:明天|后天|下周|周末)(?:要|去)?(?:考|面试|答辩|参赛|练|学|做|参加|准备)")
 _REJECT_SUBSTRINGS = ("今天烦", "好烦", "烦死", "不开心", "难受", "emo")
 _MEMORY_INSTRUCTION_RE = (
     "以后叫",
@@ -151,7 +152,7 @@ def has_transient_signal(text: str, *, allow_time: bool = False) -> bool:
     return any(token in body for token in (_UNCERTAIN_WORDS if allow_time else _TRANSIENT_WORDS))
 
 
-def episode_note_has_group_value(text: str) -> bool:
+def episode_note_has_group_value(text: str, *, personal: bool = False) -> bool:
     body = strip_teach_prefix(text)
     if len(body) < _MIN_VALUE_LEN:
         return False
@@ -164,7 +165,7 @@ def episode_note_has_group_value(text: str) -> bool:
         return False
     if _is_bare_remember_variant(text, body):
         return False
-    if body.startswith("我") and len(body) <= 6:
+    if body.startswith("我") and len(body) <= 6 and not (personal and SCHEDULED_PLAN.match(body)):
         return False
     if lowered in {"记一下", "这个", "那个"}:
         return False
@@ -173,11 +174,11 @@ def episode_note_has_group_value(text: str) -> bool:
     return True
 
 
-def classify_memory_candidate(text: str) -> str | None:
+def classify_memory_candidate(text: str, *, personal: bool = False) -> str | None:
     body = strip_teach_prefix(text)
     if body == "这个梗":
         return _EPISODE_NOTE_KIND
-    if not episode_note_has_group_value(text):
+    if not episode_note_has_group_value(text, personal=personal):
         return None
     return _EPISODE_NOTE_KIND
 

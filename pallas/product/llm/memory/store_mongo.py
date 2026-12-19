@@ -116,7 +116,7 @@ async def save_memory_entry_mongo(
     safe_content, _secret_hit = redact_secrets(safe_content)
     normalized_source = (source or "").strip()
     if normalized_source in ("teach", "auto_episode", "auto_episode_summary", ""):
-        kind = classify_memory_candidate(safe_content)
+        kind = classify_memory_candidate(safe_content, personal=subject_user_id is not None)
         if normalized_source == "":
             normalized_source = "teach"
         safe_content = normalize_episode_note(safe_content, max_len=c.llm_memory_content_max_len)
@@ -442,9 +442,24 @@ async def find_memory_entry_id_mongo(bot_id: int, group_id: int, content: str) -
     return int(row.entry_id) if row is not None else None
 
 
-async def get_memory_entry_mongo(entry_id: int, *, bot_id: int | None = None) -> dict[str, Any] | None:
+async def recent_personal_plans_mongo(since: int) -> list[dict[str, Any]]:
+    rows = await (
+        LlmMemoryEntry
+        .find({"source": "auto_episode", "subject_user_id": {"$gt": 0}, "created_at": {"$gte": since}})
+        .sort([("created_at", SortDirection.DESCENDING)])
+        .limit(2000)
+        .to_list()
+    )
+    return [dict(memory_entry_dict_mongo(row), subject_user_id=row.subject_user_id) for row in rows]
+
+
+async def get_memory_entry_mongo(
+    entry_id: int, *, bot_id: int | None = None, subject_user_id: int | None = None
+) -> dict[str, Any] | None:
     row = await LlmMemoryEntry.find_one({"entry_id": int(entry_id)})
     if row is None:
+        return None
+    if subject_user_id is not None and row.subject_user_id != subject_user_id:
         return None
     if bot_id is not None and int(row.bot_id or 0) != int(bot_id):
         return None
