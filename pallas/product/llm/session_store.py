@@ -391,6 +391,7 @@ async def build_llm_chat_messages(
     include_history: bool = True,
     history_limit: int | None = None,
     selected_history: list[LlmChatTurn] | None = None,
+    group_target: bool = False,
     include_group_ambient: bool = True,
     ambient_turns_out: list[dict[str, object]] | None = None,
     ambient_message_token_out: list[str] | None = None,
@@ -398,8 +399,8 @@ async def build_llm_chat_messages(
     c = cfg or get_llm_config()
     messages: list[ChatCompletionMessage] = []
 
+    current = format_user_turn(current_user_text, max_len=c.user_message_max_len, group_target=group_target)
     if not can_read_runtime_state(c):
-        current = format_user_turn(current_user_text, max_len=c.user_message_max_len)
         if not current:
             return messages
         messages.append(ChatCompletionMessage(role="user", content=current))
@@ -453,7 +454,6 @@ async def build_llm_chat_messages(
             if item is not None:
                 messages.append(item)
 
-    current = format_user_turn(current_user_text, max_len=c.user_message_max_len)
     if not current:
         return messages
     messages.append(ChatCompletionMessage(role="user", content=current))

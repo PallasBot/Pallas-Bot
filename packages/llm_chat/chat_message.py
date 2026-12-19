@@ -1794,7 +1794,18 @@ async def prepare_and_submit_llm_chat_turn(
                 managed_display_name=resolve_managed_display_name(int(bot.self_id)) or None,
             )
 
+        referenced_message = _referenced_vision_metadata(source) if source is not None else None
+        casual_group = (
+            group_id is not None
+            and turn_policy.seriousness == "casual"
+            and turn_policy.social_action in {"ANSWER", "ACK", "JOKE"}
+            and not turn_policy.needs_grounding
+            and not group_timeline_images
+            and not user_message_has_vision_content(msg)
+            and not referenced_message
+        )
         system_prompt = ChatPromptAssembler().assemble(
+            group_chat=casual_group,
             core_persona=core_persona,
             self_identity=self_identity,
             turn_policy=turn_policy,
@@ -1866,6 +1877,7 @@ async def prepare_and_submit_llm_chat_turn(
             include_history=include_history,
             history_limit=None,
             selected_history=selected_history,
+            group_target=casual_group,
             include_group_ambient=include_group_ambient,
             ambient_turns_out=ambient_turns,
             ambient_message_token_out=ambient_message_tokens,
@@ -1987,7 +1999,7 @@ async def prepare_and_submit_llm_chat_turn(
                 # resolved_reply_message_id 会因此为 None；replied_message_id 才稳定携带用户引用目标。
                 reply_to_message_id=replied_message_id,
                 # 优先用 event.reply.message 预提取的引用图，避免消息库 id 匹配失败/未入库而丢图。
-                referenced_message=_referenced_vision_metadata(source) if source is not None else None,
+                referenced_message=referenced_message,
                 llm_rewrite_metadata={
                     "task": "llm_chat",
                     "current_turn_action": current_turn_decision.action,

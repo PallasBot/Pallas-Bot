@@ -74,6 +74,7 @@ class ChatPromptAssembler:
         context: ChatContextBundle,
         group_expression: ResolvedGroupExpression | None,
         reply_shape: ReplyShapePolicy,
+        group_chat: bool = False,
         current_time: str = "",
         tool_context: ToolPromptContext | None = None,
         section_overrides: Mapping[str, Mapping[str, Any]] | None = None,
@@ -86,6 +87,7 @@ class ChatPromptAssembler:
                 context=context,
                 group_expression=group_expression,
                 reply_shape=reply_shape,
+                group_chat=group_chat,
                 current_time=current_time,
                 tool_context=tool_context,
                 section_overrides=section_overrides,
@@ -101,6 +103,7 @@ class ChatPromptAssembler:
         context: ChatContextBundle,
         group_expression: ResolvedGroupExpression | None,
         reply_shape: ReplyShapePolicy,
+        group_chat: bool = False,
         current_time: str = "",
         tool_context: ToolPromptContext | None = None,
         section_overrides: Mapping[str, Mapping[str, Any]] | None = None,
@@ -113,7 +116,7 @@ class ChatPromptAssembler:
             self._group_behavior_reference_block(group_expression),
             *context.blocks(),
             self.reply_shape_block(reply_shape),
-            self._turn_policy_block(turn_policy),
+            self._turn_policy_block(turn_policy, group_chat=group_chat),
             self.current_time_block(current_time),
             self._tool_context_block(tool_context),
         ]
@@ -138,11 +141,16 @@ class ChatPromptAssembler:
         return "\n\n".join(out)
 
     @staticmethod
-    def _turn_policy_block(policy: TurnPolicy) -> str:
+    def _turn_policy_block(policy: TurnPolicy, *, group_chat: bool = False) -> str:
         if policy.reply_target == "silent":
             return "【本轮策略】\n这轮不接话，只输出 PASS。"
         if policy.needs_tool:
             return "【本轮策略】\n先处理对方委托的事，缺少必要信息就先问清楚。"
+        if group_chat:
+            return (
+                "【群聊现场】分清谁的事，没说结果就别猜。像平时水群一样，话短，口语，常省主语。"
+                "直接说自己的第一反应，别复述开场、例行祝福或追着问。"
+            )
         intent = "分享近况就聊你在意的细节，没求助别支招。遇到反差可以顺势接个梗，不用提问续场。"
         if policy.seriousness == "conflict":
             intent = "平静说清自己的立场，别升级争执。"
@@ -234,7 +242,10 @@ class ChatPromptAssembler:
 
     @classmethod
     def with_tool_context(cls, system_prompt: str, tool_context: ToolPromptContext | None) -> str:
-        return cls._join_unique([system_prompt, cls._tool_context_block(tool_context)])
+        block = cls._tool_context_block(tool_context)
+        if block and system_prompt.endswith("\n\n" + block):
+            return system_prompt
+        return cls._join_unique([system_prompt, block])
 
     @staticmethod
     def _tool_context_block(context: ToolPromptContext | None) -> str:

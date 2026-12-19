@@ -56,6 +56,13 @@ async def test_tool_loop_keeps_one_system_message_when_background_events_arrive(
     assert len(systems) == 1
     assert "【工具上下文】" in systems[0]["content"]
     assert "demo.lookup" in systems[0]["content"]
+    from pallas.product.llm.assembler import ChatPromptAssembler, ToolPromptContext
+
+    attach = ChatPromptAssembler.with_tool_context
+    tools = ToolPromptContext(action_tools_enabled=True)
+    assembled = attach("基础人格", tools)
+    assert attach(assembled, tools) == assembled
+    assert "demo.lookup" in attach(assembled, ToolPromptContext(background_events=["demo.lookup"]))
     if system_prompt:
         assert "基础人格" in systems[0]["content"]
 
