@@ -256,14 +256,7 @@ def _preference_events(items: list[dict[str, Any]], *, bot_id: int) -> list[dict
     return out
 
 
-async def build_memory_timeline(
-    *,
-    bot_id: int,
-    group_id: int | None = None,
-    category: str = "",
-    query: str = "",
-    limit: int = 100,
-) -> dict[str, Any]:
+async def _collect_state_events(*, bot_id: int, group_id: int | None) -> list[dict[str, Any]]:
     events: list[dict[str, Any]] = []
     from pallas.product.llm.memory import ops, person_facts, relationship_store
     from pallas.product.llm.memory.mid_term import list_mid_term_summaries
@@ -313,6 +306,19 @@ async def build_memory_timeline(
         events.extend(_preference_events(prefs, bot_id=int(bot_id)))
     except Exception as exc:  # noqa: BLE001
         logger.debug("Memory timeline preference read failed: [{}]", exc)
+    return events
+
+
+async def build_memory_timeline(
+    *,
+    bot_id: int,
+    group_id: int | None = None,
+    category: str = "",
+    query: str = "",
+    limit: int = 100,
+    changes_only: bool = False,
+) -> dict[str, Any]:
+    events = [] if changes_only else await _collect_state_events(bot_id=bot_id, group_id=group_id)
     events.extend(_read_events())
 
     filtered = [
@@ -323,4 +329,9 @@ async def build_memory_timeline(
     filtered.sort(key=lambda item: int(item.get("time") or 0), reverse=True)
     max_limit = max(1, min(int(limit), 300))
     items = filtered[:max_limit]
-    return {"items": items, "count": len(items), "limit": max_limit}
+    return {
+        "items": items,
+        "count": len(items),
+        "limit": max_limit,
+        **({"changes_only": True} if changes_only else {}),
+    }
