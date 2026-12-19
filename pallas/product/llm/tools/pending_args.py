@@ -73,36 +73,47 @@ class PendingToolDraft:
 
 
 _drafts: dict[tuple[int, int, int], PendingToolDraft] = {}
-_media_dispatches: dict[tuple[int, int, int], tuple[float, str, str]] = {}
+_recent_inputs: dict[tuple[int, int, int], tuple[float, str, str]] = {}
 _MEDIA_CORRECTION = re.compile(r"^\s*(?:牛牛[，,\s]*)?(?:不对[，,\s]*)?(?:换成|改成|换一首|换首|换一张|换张|改为)")
+_QUERY_FOLLOWUP = re.compile(r"^\s*(?:那|那么|再查查|再查一下|换成)[^，,。！？!?]{1,32}(?:呢|[?？])\s*[?？]*$")
+_ASK_LOCATION = re.compile(r"(?:哪[个座里儿省市区]|什么地方|所在城市|告诉我.{0,6}(?:城市|地点|地区))")
 
 
-def remember_media_dispatch(context: Any, name: str, arguments: dict[str, Any]) -> None:
+def remember_weather_question(context: Any, request: str, reply: str) -> None:
+    scope = chat_scope_for_context(context)
+    if scope and _ASK_LOCATION.search(reply) and not pending_tool_draft(*scope):
+        remember_pending_tool_draft(context, "web.search", {}, missing_required=("query",), source_text=request)
+
+
+def remember_tool_input(context: Any, name: str, value: str) -> None:
+    scope = chat_scope_for_context(context)
+    if not scope:
+        return
+    value = value.strip()
+    with _lock:
+        _recent_inputs.pop(scope, None)
+        if value and len(value) <= 512:
+            if len(_recent_inputs) >= _MAX_DRAFTS:
+                _recent_inputs.pop(next(iter(_recent_inputs)))
+            _recent_inputs[scope] = (time.monotonic() + 120, name, value)
+
+
+def tool_followup(bot_id: int, group_id: int | None, user_id: int, text: str) -> dict[str, str] | None:
     from pallas.product.llm.tools.patterns import MEDIA_REQUESTS
 
-    scope = chat_scope_for_context(context)
-    if not scope or name not in MEDIA_REQUESTS:
-        return
-    value = str(arguments.get("prompt" if name == "draw.image" else "song") or "").strip()
-    with _lock:
-        _media_dispatches.pop(scope, None)
-        if value and len(value) <= 512:
-            if len(_media_dispatches) >= _MAX_DRAFTS:
-                _media_dispatches.pop(next(iter(_media_dispatches)))
-            _media_dispatches[scope] = (time.monotonic() + 120, name, value)
-
-
-def media_correction(bot_id: int, group_id: int | None, user_id: int, text: str) -> dict[str, str] | None:
     scope = chat_scope(bot_id, group_id, user_id)
-    correction = _MEDIA_CORRECTION.match(text)
-    if not scope or not correction:
+    if not scope:
         return None
     with _lock:
-        row = _media_dispatches.get(scope)
+        row = _recent_inputs.get(scope)
         if not row or row[0] <= time.monotonic():
-            _media_dispatches.pop(scope, None)
+            _recent_inputs.pop(scope, None)
             return None
-        if correction[0].endswith("首" if row[1] == "draw.image" else "张"):
+        if row[1] in MEDIA_REQUESTS:
+            correction = _MEDIA_CORRECTION.match(text)
+            if not correction or correction[0].endswith("首" if row[1] == "draw.image" else "张"):
+                return None
+        elif not _QUERY_FOLLOWUP.match(text):
             return None
         return {"tool": row[1], "previous": row[2]}
 
@@ -255,9 +266,9 @@ def clear_pending_tool_draft_for_text(bot_id: int, group_id: int | None, user_id
     scope = chat_scope(bot_id, group_id, user_id)
     if scope and (stopped or cancel):
         with _lock:
-            previous = _media_dispatches.get(scope)
+            previous = _recent_inputs.get(scope)
             if previous and (cancel or previous[1].startswith(f"{stopped}.")):
-                _media_dispatches.pop(scope)
+                _recent_inputs.pop(scope)
     if stopped:
         draft = pending_tool_draft(bot_id, group_id, user_id)
         if draft and draft.tool_name.startswith(f"{stopped}."):
@@ -314,4 +325,4 @@ def _expire_and_trim_locked(now: float) -> None:
 def clear_pending_tool_drafts_for_tests() -> None:
     with _lock:
         _drafts.clear()
-        _media_dispatches.clear()
+        _recent_inputs.clear()

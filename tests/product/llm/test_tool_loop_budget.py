@@ -30,7 +30,7 @@ def reset_tools() -> None:
 @pytest.mark.asyncio
 async def test_duplicate_query_call_forces_final_answer_without_third_tool_call(monkeypatch) -> None:
     async def search(_args, _ctx=None):
-        return {"ok": True, "result": {"count": 1, "items": [{"title": "命中"}]}}
+        return {"ok": True, "result": {"count": 0, "items": []}}
 
     register_tool(
         LlmToolSpec(
@@ -46,8 +46,9 @@ async def test_duplicate_query_call_forces_final_answer_without_third_tool_call(
     calls: list[object] = []
 
     async def fake_complete(messages, *, tools=None, **_kwargs):
-        del messages
         calls.append(tools)
+        if len(calls) == 2:
+            assert "user_hint" in messages[-1]["content"]
         if len(calls) <= 2:
             return {
                 "role": "assistant",

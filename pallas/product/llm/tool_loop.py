@@ -522,6 +522,7 @@ async def complete_with_tool_loop(
     max_rounds = max(1, int(c.llm_tools_max_rounds))
     last_message: dict[str, Any] = {}
     from pallas.product.llm.tools.patterns import MEDIA_REQUESTS
+    from pallas.product.llm.tools.pending_args import remember_tool_input
 
     schema_names = tool_names_from_schemas(tool_schemas)
     prefer_required = str(meta.get("tool_choice_prefer") or "").strip().lower() == "required"
@@ -557,6 +558,8 @@ async def complete_with_tool_loop(
                     mention_tokens_enabled=mention_tokens_enabled,
                     pending_tool_call=pending_payload,
                     media_correction=meta.get("media_correction"),
+                    query_followup=meta.get("query_followup"),
+                    implicit_query=selection_source == "implicit_query",
                     stored_tool_results=stored_summaries,
                 ),
             ),
@@ -732,6 +735,10 @@ async def complete_with_tool_loop(
                 record_bot_llm_task(task, "tool_session_no_call")
                 return content, assistant_message
             freeform = str(last_message.get("content", "") or "").strip()
+            if round_idx == 0 and selection_source == "implicit_query" and "web.search" in round_offered_names:
+                from pallas.product.llm.tools.pending_args import remember_weather_question
+
+                remember_weather_question(context, user_text, freeform)
             content, reply_source = resolve_visible_reply_after_tools(
                 freeform_content=freeform,
                 reply_texts=reply_texts,
@@ -1001,6 +1008,22 @@ async def complete_with_tool_loop(
                         int(agent_trace.get("successful_query_call_count") or 0) + 1
                     )
                     has_hits, is_empty = _query_result_stats(result_dict)
+                    query = effective_args.get("query")
+                    if (
+                        isinstance(query, str)
+                        and resolved_name != "tools.find"
+                        and tool_spec is not None
+                        and "read_only" in tool_spec.capabilities
+                        and not tool_spec.approval_required
+                        and not run_in_background
+                    ):
+                        if has_hits:
+                            remember_tool_input(context, resolved_name, query)
+                        elif is_empty and query_count == 0 and sum(query_call_counts.values()) < 3:
+                            result_dict = {
+                                **result_dict,
+                                "user_hint": "本次没有结果。可保留关键条件换个关键词再查一次，仍无结果就如实说明。",
+                            }
                     if has_hits:
                         agent_trace["query_tool_hit_count"] = int(agent_trace.get("query_tool_hit_count") or 0) + 1
                     if is_empty:
@@ -1019,11 +1042,11 @@ async def complete_with_tool_loop(
                 elif (
                     is_side_effect and not delivered and isinstance(payload, dict) and payload.get("dispatched") is True
                 ):
-                    from pallas.product.llm.tools.pending_args import remember_media_dispatch
-
                     agent_trace["dispatched_command_count"] += 1
                     turn_action_ambiguous = True
-                    remember_media_dispatch(context, resolved_name, effective_args)
+                    if resolved_name in MEDIA_REQUESTS:
+                        field = "prompt" if resolved_name == "draw.image" else "song"
+                        remember_tool_input(context, resolved_name, str(effective_args.get(field) or ""))
                 elif is_side_effect and run_in_background:
                     # 后台受理 ≠ 动作完成：保守标记，不用 side_effect_ok / 成功计数声称完成。
                     turn_action_ambiguous = True
@@ -1110,7 +1133,7 @@ async def complete_with_tool_loop(
                                 source_text=user_text,
                                 last_error=summary["error"] or "tool_call_failed",
                             )
-            context_result: Any = tool_result
+            context_result: Any = result_dict
             stored_record = None
             if context is not None:
                 from pallas.product.llm.tools.result_store import prepare_tool_result_context

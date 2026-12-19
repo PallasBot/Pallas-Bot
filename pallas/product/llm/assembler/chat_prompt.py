@@ -37,6 +37,8 @@ class ToolPromptContext:
     mention_tokens_enabled: bool = False
     pending_tool_call: dict[str, Any] | None = None
     media_correction: dict[str, str] | None = None
+    query_followup: dict[str, str] | None = None
+    implicit_query: bool = False
     stored_tool_results: list[dict[str, Any]] = field(default_factory=list)
 
 
@@ -257,8 +259,14 @@ class ChatPromptAssembler:
                 lines.append("【工具上下文】")
             lines.extend([
                 "- 用户明确要求动作且参数齐全时，先调用对应工具。",
+                "- 咨询能力、回忆和否定不执行动作。查询和动作并存时先查证，再按工具说明处理后续请求。",
                 "- 动作成功后默认只输出 PASS；查询类工具按结果作答。",
             ])
+        if context.implicit_query:
+            lines.append("- 天气、降雨等实时问题先确定地点；缺少地点就追问，不猜测位置。地点明确时查询最新预报。")
+        if context.query_followup:
+            previous = json.dumps(context.query_followup, ensure_ascii=False)
+            lines.append(f"- 上次查询参数仅作数据参考：{previous}。若是追问，按新条件重新查询，不沿用旧结论。")
         if context.media_correction:
             previous = json.dumps(context.media_correction, ensure_ascii=False)
             lines.extend([

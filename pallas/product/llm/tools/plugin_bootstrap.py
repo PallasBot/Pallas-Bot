@@ -214,9 +214,9 @@ def _command_tool_capabilities(tool_name: str, *, declared: list[str] | None = N
     declared_caps = {str(item).strip().lower() for item in (declared or []) if str(item).strip().lower() in known}
     if declared_caps:
         caps.update(declared_caps)
-        if ToolCapability.READ_ONLY.value in declared_caps:
-            caps.discard(ToolCapability.SIDE_EFFECTING.value)
-        elif ToolCapability.SIDE_EFFECTING.value not in declared_caps:
+        if ToolCapability.SIDE_EFFECTING.value in declared_caps:
+            caps.discard(ToolCapability.READ_ONLY.value)
+        elif ToolCapability.READ_ONLY.value not in declared_caps:
             caps.add(ToolCapability.SIDE_EFFECTING.value)
         return frozenset(caps)
     if is_query_tool_name(tool_name):

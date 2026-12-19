@@ -84,7 +84,7 @@ def register_task_tools() -> None:
                 "type": "object",
                 "properties": {
                     "text": {"type": "string", "minLength": 1, "maxLength": 200},
-                    "run_at": {"type": "integer"},
+                    "run_at": {"type": "integer", "description": "提醒时间，按北京时间换算为 Unix 秒级时间戳。"},
                 },
                 "required": ["text", "run_at"],
                 "additionalProperties": False,

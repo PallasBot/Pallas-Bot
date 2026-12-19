@@ -17,8 +17,12 @@ from pallas.product.llm.tools.registry import (
 
 @pytest.fixture(autouse=True)
 def reset_tools() -> None:
+    from pallas.product.llm.tools.pending_args import clear_pending_tool_drafts_for_tests
+
     clear_tool_registry()
+    clear_pending_tool_drafts_for_tests()
     yield
+    clear_pending_tool_drafts_for_tests()
     clear_tool_registry()
 
 
@@ -80,7 +84,7 @@ async def test_parallel_queries_keep_success_and_failure_results(monkeypatch: py
 
     async def skill_handler(_args, _ctx=None):
         executed.append("skill")
-        return {"ok": True, "result": {"skill": "技能甲", "summary": "技能甲是群攻。"}}
+        return {"ok": True, "result": {"items": ["技能甲"], "summary": "技能甲是群攻。"}}
 
     async def announce_handler(_args, _ctx=None):
         executed.append("announce")
@@ -100,7 +104,7 @@ async def test_parallel_queries_keep_success_and_failure_results(monkeypatch: py
                     {
                         "id": "skill-1",
                         "type": "function",
-                        "function": {"name": "demo__skill", "arguments": "{}"},
+                        "function": {"name": "demo__skill", "arguments": '{"query":"技能甲"}'},
                     },
                     {
                         "id": "announce-1",
@@ -122,6 +126,14 @@ async def test_parallel_queries_keep_success_and_failure_results(monkeypatch: py
     second_prompt = str(captured[1])
     assert "技能甲是群攻" in second_prompt
     assert "source_unavailable" in second_prompt
+    from pallas.product.llm.assembler import assemble_tool_bundle
+
+    scope = {"task": "llm_chat", "bot_id": 1, "group_id": 3, "user_id": 2}
+    followup = assemble_tool_bundle(user_text="那技能乙呢？", **scope)
+    assert followup["query_followup"] == {"tool": "demo.skill", "previous": "技能甲"}
+    assert "demo__skill" in {item["function"]["name"] for item in followup["tool_schemas"]}
+    assert not followup.get("tool_choice_prefer")
+    assert not assemble_tool_bundle(user_text="那技能乙呢？", **{**scope, "user_id": 9}).get("query_followup")
 
 
 @pytest.mark.asyncio

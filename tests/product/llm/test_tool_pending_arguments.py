@@ -291,6 +291,61 @@ def test_cancel_followup_text_ignores_sentences_with_new_requests() -> None:
         assert is_cancel_followup_text(text) is False, text
 
 
+@pytest.mark.asyncio
+async def test_tool_choice_uses_capabilities_and_request_intent(monkeypatch):
+    from pallas.product.llm.tools.tasks import register_task_tools
+    from pallas.product.llm.tools.web import register_web_tools
+
+    register_web_tools()
+    register_task_tools()
+    for name, hint, capability in (
+        ("demo.draw", "算命", "side_effecting"),
+        ("demo.lookup", "查运势", "read_only"),
+    ):
+        register_tool(
+            LlmToolSpec(
+                name=name,
+                description=hint,
+                parameters={"type": "object", "properties": {}},
+                domains=frozenset({"demo"}),
+                handler=lambda args: {},
+                source=LlmToolSource.PLUGIN_COMMAND,
+                capabilities=frozenset({capability}),
+                hints=frozenset({hint}),
+            )
+        )
+
+    def select(text):
+        return assemble_tool_bundle(task="llm_chat", user_text=text)
+
+    for text in ("你会算命吗", "他昨天算命了", "你会搜索吗", "你会提醒我吗", "明天出门要带伞吗"):
+        meta = select(text)
+        assert not meta.get("tool_choice_prefer"), text
+        assert not meta.get("missing_required_params"), text
+    assert not select("别给我算命")["tool_schema_count"]
+    assert select("请帮我算命")["tool_choice_prefer"] == "required"
+    assert select("查运势")["tool_choice_prefer"] == "required"
+    assert "web__search" in {s["function"]["name"] for s in select("明天出门要带伞吗")["tool_schemas"]}
+    mixed = select("查一下北京明天天气，再提醒我带伞")
+    assert {"web__search", "task__create"} <= {s["function"]["name"] for s in mixed["tool_schemas"]}
+    assert not mixed.get("tool_choice_prefer")
+    explicit = select("帮我搜一下北京的天气，再提醒我带伞")
+    assert {"web__search", "task__create"} <= {s["function"]["name"] for s in explicit["tool_schemas"]}
+    assert not explicit.get("tool_choice_prefer")
+    weather = "明天出门要带伞吗"
+    await run_tool_turn(
+        monkeypatch,
+        select(weather),
+        make_responses({"role": "assistant", "content": "你在哪个城市？"}),
+        prompt_text=weather,
+    )
+    scope = {"task": "llm_chat", "bot_id": 1, "group_id": 2}
+    city = assemble_tool_bundle(user_text="北京", user_id=3, **scope)
+    assert city["pending_tool_call"]["tool"] == "web.search"
+    assert "web__search" in {s["function"]["name"] for s in city["tool_schemas"]}
+    assert not assemble_tool_bundle(user_text="北京", user_id=4, **scope).get("pending_tool_call")
+
+
 def register_media_tools(handler=lambda args: {"ok": True}):
     for name, hint in (("sing.sing", "唱一首"), ("sing.request_song", "点歌"), ("draw.image", "画图")):
         param = "prompt" if name == "draw.image" else "song"
@@ -350,13 +405,13 @@ async def test_dispatched_media_is_not_delivery_and_correction_is_scoped(monkeyp
     assert not assemble_tool_bundle(user_text="今天好热", **scope).get("tool_schemas")
     pending_args.clear_pending_tool_draft_for_text(1, 2, 3, "别唱了")
     assert not assemble_tool_bundle(user_text=correction, **scope).get("tool_schemas")
-    pending_args.remember_media_dispatch(SimpleNamespace(**scope), "draw.image", {"prompt": "红猫"})
-    assert not pending_args.media_correction(1, 2, 3, "换首晴天")
-    assert pending_args.media_correction(1, 2, 3, "换成蓝色的")["previous"] == "红猫"
+    pending_args.remember_tool_input(SimpleNamespace(**scope), "draw.image", "红猫")
+    assert not pending_args.tool_followup(1, 2, 3, "换首晴天")
+    assert pending_args.tool_followup(1, 2, 3, "换成蓝色的")["previous"] == "红猫"
     with monkeypatch.context() as clock:
         later = pending_args.time.monotonic() + 121
         clock.setattr(pending_args.time, "monotonic", lambda: later)
-        assert pending_args.media_correction(1, 2, 3, "换成蓝色的") is None
+        assert pending_args.tool_followup(1, 2, 3, "换成蓝色的") is None
     responses = iter([{"role": "assistant", "content": "已经唱好了！"}])
     content, assistant = await complete_with_tool_loop(
         system_prompt="sys",
@@ -565,6 +620,8 @@ async def test_approval_tool_creates_pending_confirmation_then_executes_once(
     assert draft.arguments == {"job": "整理"}
     assert draft.requires_confirmation is True
 
+    unrelated = assemble_tool_bundle(task="llm_chat", user_text="今天好热", bot_id=1, group_id=2, user_id=3)
+    assert not unrelated.get("tool_choice_prefer")
     followup = assemble_tool_bundle(task="llm_chat", user_text="确认", bot_id=1, group_id=2, user_id=3)
     assert "demo__approved_action" in {item["function"]["name"] for item in followup["tool_schemas"]}
     assert followup["tool_choice_prefer"] == "required"

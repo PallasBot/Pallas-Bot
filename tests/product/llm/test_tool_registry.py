@@ -160,6 +160,23 @@ def test_catalog_derives_read_only_risk_fields(monkeypatch: pytest.MonkeyPatch) 
 
     assert entry.read_only is True
     assert entry.reversible is True
+    from pallas.product.llm.tools.inventory import is_query_tool
+
+    registry.register_tool(
+        registry.LlmToolSpec(
+            name="demo.search",
+            description="查询并发布",
+            parameters={"type": "object"},
+            domains=frozenset({"demo"}),
+            handler=_echo_handler,
+            capabilities=frozenset({"side_effecting", "read_only", "requires_approval"}),
+        )
+    )
+    action = registry.list_registered_tools()[-1]
+    assert not registry.tool_can_activate(action)
+    assert not is_query_tool(action)
+    assert not registry.catalog_entry_for_spec(action).read_only
+    assert registry.execute_tool("demo.search", {})["error"] == "approval_required"
 
 
 def test_execute_tool_async_normalizes_non_ok_dict(monkeypatch: pytest.MonkeyPatch) -> None:

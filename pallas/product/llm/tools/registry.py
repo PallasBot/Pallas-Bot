@@ -7,7 +7,7 @@ import inspect
 import json
 import operator
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
@@ -18,6 +18,7 @@ from pallas.product.arknights_kb.config import get_arknights_kb_config
 from pallas.product.llm.config import configured_mcp_server, get_llm_config
 from pallas.product.llm.tools.contracts import (
     ToolAuditInfo,
+    ToolCapability,
     ToolCatalogEntry,
     ToolCatalogSelection,
     ToolCatalogSnapshot,
@@ -30,7 +31,16 @@ from pallas.product.llm.tools.overrides import (
     load_tool_overrides,
     tool_override_disabled,
 )
-from pallas.product.llm.tools.patterns import MEDIA_REQUESTS, media_request_argument, stopped_media_domain
+from pallas.product.llm.tools.patterns import (
+    MEDIA_REQUESTS,
+    asks_about_weather,
+    is_capability_question,
+    is_direct_request,
+    media_request_argument,
+    negates_action,
+    next_request,
+    stopped_media_domain,
+)
 from pallas.product.llm.tools.select import infer_tool_domains
 from pallas.product.llm.turn_budget import LlmTurnBudgetExceeded
 
@@ -104,6 +114,12 @@ def clear_tool_registry() -> None:
 def register_tool(spec: LlmToolSpec) -> None:
     if spec.name in _REGISTERED_NAMES:
         return
+    if ToolCapability.REQUIRES_APPROVAL in spec.capabilities:
+        spec = replace(spec, approval_required=True)
+    if ToolCapability.SIDE_EFFECTING in spec.capabilities and (spec.read_only or "read_only" in spec.capabilities):
+        spec = replace(spec, read_only=False, capabilities=spec.capabilities - {ToolCapability.READ_ONLY})
+    elif spec.read_only and ToolCapability.READ_ONLY not in spec.capabilities:
+        spec = replace(spec, capabilities=spec.capabilities | {ToolCapability.READ_ONLY.value})
     _REGISTRY.append(spec)
     _REGISTERED_NAMES.add(spec.name)
 
@@ -270,12 +286,13 @@ def catalog_entry_for_spec(spec: LlmToolSpec) -> ToolCatalogEntry:
 
 
 def openai_schemas_from_catalog(catalog: ToolCatalogSnapshot) -> list[dict[str, Any]]:
+    approval_hint = "明确请求且参数齐全时先调用登记，收到 approval_required 后再询问用户，未确认不会执行。"
     return [
         {
             "type": "function",
             "function": {
                 "name": to_provider_tool_name(item.name),
-                "description": item.description,
+                "description": item.description + (approval_hint if item.approval_required else ""),
                 "parameters": item.parameters,
             },
         }
@@ -427,9 +444,7 @@ def tool_catalog_for_chat(
             soft_recall_max_candidates=int(getattr(cfg, "llm_tools_soft_recall_max_candidates", 3) or 3),
         )
         # 盘点口语只留查询类，避免 memes.recommend 直接出图抢答
-        query_only = [spec for spec in specs_list if is_query_tool(spec)]
-        if query_only:
-            specs_list = query_only
+        specs_list = [spec for spec in specs_list if is_query_tool(spec)]
         if selection_source == "selective":
             selection_source = "selective+inventory"
         elif selection_source == "soft_recall":
@@ -463,6 +478,11 @@ def tool_catalog_for_chat(
                 specs_list = _merge_specs_unique([hit.spec for hit in semantic_hits], activated_specs)
                 soft_fields.update(semantic_recall_snapshot_fields(semantic_hits))
                 selection_source = f"{selection_source}+semantic"
+    if cfg.llm_tools_selective and not inventory:
+        extra = complementary_tools(user_text, cfg)
+        if extra:
+            specs_list = _merge_specs_unique([] if selection_source == "discovery" else specs_list, extra)
+            selection_source = "implicit_query" if asks_about_weather(user_text) else "compound"
     if not specs_list and not forced_specs:
         return None
     from pallas.product.llm.tools.soft_recall import missing_required_params_for_text
@@ -505,8 +525,18 @@ def tool_catalog_for_chat(
             existing_names.add(spec.name)
     if stopped := stopped_media_domain(user_text):
         specs_list = [spec for spec in specs_list if stopped not in spec.domains]
-        if not specs_list:
-            return None
+    negated = negates_action(user_text)
+    if negated:
+        specs_list = [
+            spec
+            for spec in specs_list
+            if spec.name != "tools.find" and is_query_tool(spec) and not spec.approval_required
+        ]
+    if not specs_list:
+        return None
+    if is_capability_question(user_text) or negated:
+        soft_fields["missing_required_params"] = {}
+        soft_fields["ask_before_call"] = False
     entries = [catalog_entry_for_spec(spec) for spec in specs_list]
     return ToolCatalogSnapshot(
         tools=entries,
@@ -653,6 +683,50 @@ def execute_tool(name: str, arguments: dict[str, Any] | None) -> dict[str, Any]:
 _NO_TOOL_TASKS = frozenset({"drunk"})
 
 
+def complementary_tools(text: str, cfg) -> list[LlmToolSpec]:
+    from pallas.product.llm.tools.soft_recall import select_soft_recall_hits
+
+    extra = []
+    if asks_about_weather(text):
+        extra = [spec for spec in iter_eligible_tool_specs() if spec.name == "web.search" and tool_can_activate(spec)]
+    if getattr(cfg, "llm_tools_soft_recall_enabled", True) and (request := next_request(text)):
+        hits = select_soft_recall_hits(
+            request,
+            min_score=getattr(cfg, "llm_tools_soft_recall_min_score", 6),
+            max_candidates=1,
+        )
+        extra.extend(hit.spec for hit in hits)
+    return extra
+
+
+def prefer_required_tool(catalog: ToolCatalogSnapshot, text: str) -> bool:
+    selection = catalog.selection
+    if not catalog.tools or selection.ask_before_call:
+        return False
+    if selection.selection_source in {"activated", "implicit_query", "compound"}:
+        return False
+    if is_capability_question(text) or negates_action(text):
+        return False
+    if any(item.approval_required for item in catalog.tools):
+        return False
+    if selection.inventory_intent:
+        return all(item.read_only for item in catalog.tools)
+    if not selection.selective_enabled:
+        return False
+    plugins = {LlmToolSource.PLUGIN.value, LlmToolSource.PLUGIN_COMMAND.value}
+    only_plugins = all(item.source in plugins for item in catalog.tools)
+    if all(item.read_only for item in catalog.tools):
+        return only_plugins or any({"web", "social"}.intersection(item.domains) for item in catalog.tools)
+    if not only_plugins or len(catalog.tools) != 1 or selection.selection_source.endswith("+semantic"):
+        return False
+    name = catalog.tools[0].name
+    if name in MEDIA_REQUESTS:
+        return bool(media_request_argument(name, text))
+    return any(
+        spec.name == name and is_direct_request(text, effective_tool_hints(spec)) for spec in list_registered_tools()
+    )
+
+
 def tool_metadata_for_chat(
     *,
     task: str | None = None,
@@ -674,7 +748,7 @@ def tool_metadata_for_chat(
     recall_names = frozenset()
     if bot_id is not None and user_id is not None:
         from pallas.product.llm.tools.activation_cache import activated_tool_names
-        from pallas.product.llm.tools.pending_args import media_correction, pending_tool_draft, pending_tool_payload
+        from pallas.product.llm.tools.pending_args import pending_tool_draft, pending_tool_payload, tool_followup
         from pallas.product.llm.tools.result_store import result_recall_tool_names
 
         cached = activated_tool_names(bot_id, group_id, user_id)
@@ -686,7 +760,7 @@ def tool_metadata_for_chat(
         if pending_payload is not None:
             pending_names = frozenset({str(pending_payload["tool"])})
         elif normalized == "llm_chat" and not wake_tool:
-            correction = media_correction(bot_id, group_id, user_id, user_text)
+            correction = tool_followup(bot_id, group_id, user_id, user_text)
             if correction and any(
                 spec.name == correction["tool"] and tool_can_activate(spec) for spec in iter_registered_tools()
             ):
@@ -753,38 +827,24 @@ def tool_metadata_for_chat(
         "inventory_intent": bool(catalog.selection.inventory_intent),
     }
     if correction and any(item.name == correction["tool"] for item in catalog.tools):
-        payload["media_correction"] = correction
+        key = "media_correction" if correction["tool"] in MEDIA_REQUESTS else "query_followup"
+        payload[key] = correction
         return payload
-    # 选择性命中 / 软召回材料齐全 / 盘点：首轮要求必须调工具，避免只口头答应。
-    # 软召回缺参时不强制，便于自然追问。
+    from pallas.product.llm.tools.pending_args import is_confirm_followup_text
+
     if (
         source == "activated"
         and isinstance(pending_payload, dict)
         and bool(pending_payload.get("requires_confirmation"))
-        and catalog.tools
+        and is_confirm_followup_text(user_text)
+        and len(catalog.tools) == 1
+        and catalog.tools[0].name == pending_payload["tool"]
     ):
         payload["tool_choice_prefer"] = "required"
-    elif (source == "wake" or catalog.selection.inventory_intent) and catalog.tools:
+    elif source == "wake":
         payload["tool_choice_prefer"] = "required"
-    elif catalog.tools and not catalog.selection.ask_before_call:
-        sources = {str(item.source or "") for item in catalog.tools}
-        tool_names = {str(item.name or "") for item in catalog.tools}
-        domains = {str(d) for item in catalog.tools for d in (item.domains or [])}
-        prefer_plugin = bool(sources) and sources <= {
-            LlmToolSource.PLUGIN.value,
-            LlmToolSource.PLUGIN_COMMAND.value,
-        }
-        prefer_web = "web" in domains or bool(tool_names.intersection({"web.search", "web.fetch"}))
-        prefer_social = "social" in domains
-        force_selective = catalog.selection.selective_enabled and source != "activated"
-        # 媒体工具命中也可能只是咨询或回忆，只有明确请求且候选唯一才强制。
-        if tool_names.intersection(MEDIA_REQUESTS):
-            if len(tool_names) != 1 or not media_request_argument(catalog.tools[0].name, user_text):
-                return payload
-        if (force_selective and (prefer_plugin or prefer_web or prefer_social)) or (
-            source.startswith("soft_recall") and prefer_plugin
-        ):
-            payload["tool_choice_prefer"] = "required"
+    elif pending_payload is None and prefer_required_tool(catalog, user_text):
+        payload["tool_choice_prefer"] = "required"
     return payload
 
 

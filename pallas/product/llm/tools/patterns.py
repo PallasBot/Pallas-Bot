@@ -5,6 +5,42 @@ from __future__ import annotations
 import re
 
 _ADDRESS = r"^\s*(?:牛牛|你)?[，,\s]*(?:能不能|能|可以|请)?(?:给我|帮我)?"
+_REQUEST_PREFIX = re.compile(_ADDRESS + r"\s*")
+_CAPABILITY_QUESTION = re.compile(
+    r"^\s*(?:牛牛[，,\s]*)?(?:你)?(?:(?:会不会|有没有能力)|(?:会|支持|擅长).{1,36}(?:吗|么|嘛|[?？])\s*[?？。!！]*$)"
+)
+_NEGATED_ACTION = re.compile(_ADDRESS + r"(?:别(?!人)|不要|不用|不需要|禁止)")
+_WEATHER_QUESTION = re.compile(
+    r"(?:要|用不用|该不该|得)带伞|带伞[吗么？?]|(?:会不会|会|要)下雨|天气(?:预报|如何|怎么样|[?？]|$)"
+)
+_NEXT_REQUEST = re.compile(r"(?:[，,；;]\s*(?:再|然后|顺便|并且|并)|然后再?|顺便)\s*(.+)")
+
+
+def next_request(text: str) -> str:
+    match = _NEXT_REQUEST.search(text)
+    return match[1] if match else ""
+
+
+def is_capability_question(text: str) -> bool:
+    return bool(_CAPABILITY_QUESTION.match(text))
+
+
+def negates_action(text: str) -> bool:
+    return bool(_NEGATED_ACTION.match(text))
+
+
+def is_direct_request(text: str, hints: frozenset[str]) -> bool:
+    normalized = text.lower().strip(" 。！!~～")
+    body = _REQUEST_PREFIX.sub("", normalized)
+    return any(hint.lower() in {normalized, body, body.removesuffix("一下")} for hint in hints if len(hint) >= 2)
+
+
+def asks_about_weather(text: str) -> bool:
+    return bool(_WEATHER_QUESTION.search(text)) or (
+        "天气" in text and any(word in text for word in ("今天", "明天", "后天", "查", "搜"))
+    )
+
+
 _SING_VERB = r"唱\s*一?\s*[个首]"
 SING_REQUEST = re.compile(_ADDRESS + _SING_VERB)
 MEDIA_REQUESTS = {

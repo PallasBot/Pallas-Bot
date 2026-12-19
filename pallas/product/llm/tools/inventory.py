@@ -55,6 +55,8 @@ def tool_name_action(name: str) -> str:
 
 
 def is_query_tool(spec: LlmToolSpec) -> bool:
+    if ToolCapability.SIDE_EFFECTING in spec.capabilities:
+        return False
     if spec.name == TOOLS_FIND_NAME:
         return True
     caps = spec.capabilities or frozenset()
