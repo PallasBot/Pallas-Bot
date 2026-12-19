@@ -100,12 +100,15 @@ verify_compatibility() {
 }
 
 verify_bot_dev() {
-  local ver=${BOT#v}
-  raw_file "$bot" pyproject.toml dev | grep -Fx "version = \"$ver\"" >/dev/null ||
+  local ver=${BOT#v} content
+  content=$(raw_file "$bot" pyproject.toml dev)
+  grep -Fx "version = \"$ver\"" <<<"$content" >/dev/null ||
     fail "Bot dev 的 pyproject.toml 版本不是 $ver"
-  raw_file "$bot" pallas/__init__.py dev | grep -Fx "__version__ = \"$ver\"" >/dev/null ||
+  content=$(raw_file "$bot" pallas/__init__.py dev)
+  grep -Fx "__version__ = \"$ver\"" <<<"$content" >/dev/null ||
     fail "Bot dev 的 pallas/__init__.py 版本不是 $ver"
-  raw_file "$bot" CHANGELOG.md dev | grep -Fq "## [$ver]" ||
+  content=$(raw_file "$bot" CHANGELOG.md dev)
+  grep -Fq "## [$ver]" <<<"$content" ||
     fail "Bot dev 的 CHANGELOG.md 缺少正式段 [$ver]"
 }
 
@@ -133,13 +136,14 @@ next_webui_tag() {
 }
 
 verify_webui_dev() {
-  local actual
+  local actual content
   actual=$(next_webui_tag)
   [[ $actual == "$WEBUI" ]] ||
     fail "WebUI 版本预检失败：按 $bump 计算应为 $actual，输入为 $WEBUI"
-  raw_file "$web" CHANGELOG.md dev | grep -Fq "## [Unreleased]" ||
+  content=$(raw_file "$web" CHANGELOG.md dev)
+  grep -Fq "## [Unreleased]" <<<"$content" ||
     fail "WebUI dev 的 CHANGELOG.md 缺少 [Unreleased]"
-  raw_file "$web" CHANGELOG.md dev | grep -Fq "### 更新公告" ||
+  grep -Fq "### 更新公告" <<<"$content" ||
     fail "WebUI dev 的 CHANGELOG.md 缺少更新公告"
   verify_compatibility "$web" dev "$bot_target_sha"
 }
@@ -210,8 +214,10 @@ sync_web_dev() {
 }
 
 verify_bot_release() {
+  local body
   verify_release "$bot" "$BOT" "pallas-bot-$BOT.tar.gz"
-  api "repos/$bot/releases/tags/$BOT" --jq .body | grep -F "[WebUI $WEBUI]" >/dev/null ||
+  body=$(api "repos/$bot/releases/tags/$BOT" --jq .body)
+  grep -Fq "[WebUI $WEBUI]" <<<"$body" ||
     fail "Bot $BOT 的发布说明未捆绑 WebUI $WEBUI"
 }
 
@@ -252,7 +258,8 @@ else
 fi
 
 if [[ -n ${AI:-} ]]; then
-  raw_file "$ai" pyproject.toml main | grep -Fx "version = \"${AI#v}\"" >/dev/null ||
+  ai_pyproject=$(raw_file "$ai" pyproject.toml main)
+  grep -Fx "version = \"${AI#v}\"" <<<"$ai_pyproject" >/dev/null ||
     fail "AI main 的 pyproject.toml 版本不是 ${AI#v}"
   verify_compatibility "$ai" main "$bot_target_sha"
 fi
