@@ -187,30 +187,13 @@ promote_bot() {
   fi
 }
 
-promote_web() {
-  if [[ $web_main_sha == "$web_dev_sha" ]]; then
-    echo "[$web] main 已与 dev 一致"
-  elif [[ $publish == true ]]; then
-    update_branch "$web" main "$web_main_sha" "$web_dev_sha"
-  else
-    echo "[$web] 预检：将快进 main：${web_main_sha:0:8} → ${web_dev_sha:0:8}"
-  fi
-}
-
-sync_web_dev() {
-  local release_sha current_dev
+verify_web_release_branches() {
+  local release_sha dev main
   release_sha=$(tag_commit "$web" "$WEBUI")
-  current_dev=$(branch_sha "$web" dev)
-  [[ $current_dev == "$release_sha" ]] && return 0
-  if [[ $(api "repos/$web/compare/$release_sha...$current_dev" --jq .behind_by) == 0 ]]; then
-    echo "[$web] dev 已包含发版提交 ${release_sha:0:8}"
-    return 0
-  fi
-  if [[ $(api "repos/$web/compare/$current_dev...$release_sha" --jq .behind_by) == 0 ]]; then
-    update_branch "$web" dev "$current_dev" "$release_sha"
-    return 0
-  fi
-  fail "WebUI dev 在发版期间有新提交，无法快进到发版提交 $release_sha；请手动合并后再继续"
+  dev=$(branch_sha "$web" dev)
+  main=$(branch_sha "$web" main)
+  [[ $dev == "$release_sha" && $main == "$release_sha" ]] ||
+    fail "WebUI 发版提交未同时快进 dev 与 main（tag=${release_sha:0:8}, dev=${dev:0:8}, main=${main:0:8}）"
 }
 
 verify_bot_release() {
@@ -272,11 +255,13 @@ echo "预检通过：Bot $BOT @ ${bot_target_sha:0:8}，WebUI $WEBUI，WebUI bum
 
 promote_bot
 if [[ $start == webui && $bump != existing ]]; then
-  promote_web
-  dispatch "$web" main release.yml "{\"expected_tag\":\"$WEBUI\",\"bot_tag\":\"$BOT\",\"bump\":\"$bump\"}"
+  if [[ $publish != true ]]; then
+    echo "[$web] 预检：Release 将基于 dev ${web_dev_sha:0:8} 发版并快进 main（${web_main_sha:0:8} → 发版提交）"
+  fi
+  dispatch "$web" dev release.yml "{\"expected_tag\":\"$WEBUI\",\"bot_tag\":\"$BOT\",\"bump\":\"$bump\"}"
   if [[ $publish == true ]]; then
     verify_release "$web" "$WEBUI" dist.zip
-    sync_web_dev
+    verify_web_release_branches
   fi
 fi
 

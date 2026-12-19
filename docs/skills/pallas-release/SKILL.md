@@ -36,9 +36,9 @@ description: >
 
 1. 先确保工作流变更已进入 Bot `main`。准备待发布分支，不要提前推 `main` 或打标签：Bot `dev` 写好正式版本号、CHANGELOG 与更新公告（`chore(release)` 可选，提交形态弹性；标题带 `[joint]` 时 Auto Tag Release 会跳过，由联合发布创建标签）；WebUI `dev` 已合并 `main` 历史并写好 Unreleased、更新公告和 manifest（最低提交由本版 Bot 包含，不要手改 `package.json` 版本）；AI 若参与，`main` 的 `pyproject.toml`、`uv.lock`、公告版本须就绪。推进后先等两仓 `dev` 的 CI 通过。
 2. 在 Bot `main` 运行 **Joint Release**，填 Bot、WebUI 目标版本，`bump` 选 patch/minor/major 或已有正式版 existing，AI 留空即跳过。默认只预检：核对版本、更新公告、`main` 可快进、CI 成功与 manifest 兼容性，并拒绝已占用标签或分叉分支。
-3. 确认后勾选 publish 一次完成：Bot `main` 快进到 `dev` 并创建标签（Actions 用内置 token 更新 Bot 引用，避免 Auto Tag 抢先触发）→ WebUI `main` 快进到 `dev` → WebUI Release（CI、递增版本、提交、打标并发布）→ 将 WebUI 发版提交快进同步回 `dev` → Bot Release（固定 WebUI 标签）→ PyPI → 可选 AI。不要并行重复触发。
-4. Actions 需要 Bot 仓 secret `PALLAS_RELEASE_TOKEN`（目标仓 Actions 读写、Contents 读写）；workflow 自身 `contents: write` 用于更新 Bot 引用。也可在 Bot 仓用已授权的 `gh`、`jq` 运行 `BOT=vX.Y.Z WEBUI=vA.B.C BUMP=patch AI=vD.E.F bash tools/joint_release.sh`，默认预检，确认后加 `PUBLISH=true`。本地用 PAT 执行时，若 Bot `dev` tip 是不带 `[joint]` 的 `chore(release)` 提交，Auto Tag 会按独立发版处理，联合发版优先经 Actions 执行。
-5. 失败先看子任务链接；超时或取消协调器不会取消子任务。优先重跑失败的子任务，成功后用 `start` / `START=bot|pypi|ai` 接续（`webui` 失败后若尚未创建标签可原步重试）。WebUI 已创建标签时禁止再次 bump；必要时选原标签重建。若 WebUI `dev` 在发版期间又有新提交，自动同步会停止并提示手动合并。PyPI 成功后不要重复上传。发布完成后核对附件、镜像与 PyPI。
+3. 确认后勾选 publish 一次完成：Bot `main` 快进到 `dev` 并创建标签（Actions 用内置 token 更新 Bot 引用，避免 Auto Tag 抢先触发）→ 以 `dev` 运行 WebUI Release（CI、递增版本、提交、同时将发版提交推送到 `main` 与 `dev`、打标并发布）→ Bot Release（固定 WebUI 标签）→ PyPI → 可选 AI。不要并行重复触发。
+4. Actions 需要 Bot 仓 secret `PALLAS_RELEASE_TOKEN`（目标仓 Actions 读写、Contents 读）；Bot 仓 workflow 自身 `contents: write` 用于更新 Bot 引用，WebUI workflow 自身 `contents: write` 用于发版提交与分支同步。也可在 Bot 仓用已授权的 `gh`、`jq` 运行 `BOT=vX.Y.Z WEBUI=vA.B.C BUMP=patch AI=vD.E.F bash tools/joint_release.sh`，默认预检，确认后加 `PUBLISH=true`。本地用 PAT 执行时，若 Bot `dev` tip 是不带 `[joint]` 的 `chore(release)` 提交，Auto Tag 会按独立发版处理，联合发版优先经 Actions 执行。
+5. 失败先看子任务链接；超时或取消协调器不会取消子任务。优先重跑失败的子任务，成功后用 `start` / `START=bot|pypi|ai` 接续（`webui` 失败后若尚未创建标签可原步重试）。WebUI 已创建标签时禁止再次 bump；必要时选原标签重建。WebUI 发版期间 `dev` 若有新提交会阻止推送，需手动同步后再继续。PyPI 成功后不要重复上传。发布完成后核对附件、镜像与 PyPI。
 
 ## 重建与公告刷新
 
