@@ -131,4 +131,4 @@ addopts = ["--import-mode=importlib"]
 # 测试总量预算（CI 由 tools/check_test_budget.py 检查）；超限需在同一 PR 调整并说明原因。
 [tool.test_budget]
 max_files = 140
-max_collected = 2503  # 计入主动接话、续聊确认、关系与记忆准入回归 10 例
+max_collected = 2504  # 计入仪表盘性能接口首次采样与共享缓存回归 1 例

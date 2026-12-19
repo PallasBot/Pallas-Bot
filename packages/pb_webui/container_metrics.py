@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import platform
-import threading
 import time
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -14,8 +13,6 @@ from pallas.console.cli.ai_supervisor import running_in_docker
 from pallas.core.foundation.bot_version import get_bot_image_version, get_runtime_overlay_version
 
 _CGROUP = Path("/sys/fs/cgroup")
-_SAMPLE_LOCK = threading.Lock()
-_sample: tuple[Path, float, int] | None = None
 
 
 def read_text(path: Path) -> str:
@@ -56,17 +53,28 @@ def nonnegative(raw: str) -> int | None:
         return None
 
 
-def cpu_sample(directory: Path, usage: int | None) -> float | None:
-    global _sample
-    if usage is None:
+def read_cpu_usage(directory: Path) -> int | None:
+    return next(
+        (
+            nonnegative(line.split()[1])
+            for line in read_text(directory / "cpu.stat").splitlines()
+            if line.startswith("usage_usec ") and len(line.split()) == 2
+        ),
+        None,
+    )
+
+
+def cpu_sample(directory: Path) -> float | None:
+    started = time.monotonic()
+    initial = read_cpu_usage(directory)
+    if initial is None:
         return None
-    with _SAMPLE_LOCK:
-        now = time.monotonic()
-        previous = _sample
-        _sample = (directory, now, usage)
-        if previous is None or previous[0] != directory or usage < previous[2] or now <= previous[1]:
-            return None
-        return round((usage - previous[2]) / (now - previous[1]) / 1_000_000, 3)
+    time.sleep(0.2)
+    final = read_cpu_usage(directory)
+    elapsed = time.monotonic() - started
+    if final is None or final < initial or elapsed <= 0:
+        return None
+    return round((final - initial) / elapsed / 1_000_000, 3)
 
 
 def read_cgroup_metrics(directory: Path) -> dict[str, Any]:
@@ -77,15 +85,7 @@ def read_cgroup_metrics(directory: Path) -> dict[str, Any]:
         amount, period = map(nonnegative, cpu_max)
         if amount and period:
             quota = amount / period
-    usage = next(
-        (
-            nonnegative(line.split()[1])
-            for line in read_text(directory / "cpu.stat").splitlines()
-            if line.startswith("usage_usec ") and len(line.split()) == 2
-        ),
-        None,
-    )
-    cores = cpu_sample(directory, usage)
+    cores = cpu_sample(directory)
     memory_used = nonnegative(read_text(directory / "memory.current"))
     memory_limit = nonnegative(memory_max)
     return {

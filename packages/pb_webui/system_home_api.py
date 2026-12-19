@@ -245,9 +245,25 @@ async def load_plugins(*, background: bool = False) -> list[dict[str, Any]]:
     )
 
 
+async def load_runtime_snapshot() -> dict[str, Any]:
+    # Shared by dashboard clients and the full system response; only sample on demand.
+    return await cached_read(
+        key="system-runtime",
+        loader=lambda: asyncio.to_thread(_runtime_metrics),
+        ttl_sec=2.0,
+        stale_sec=8.0,
+        copy_on_read=False,
+    )
+
+
 async def build_system_snapshot(*, background: bool = False) -> dict[str, Any]:
-    plugins, bots = await asyncio.gather(load_plugins(background=background), load_bots())
-    return await asyncio.to_thread(_system_dict, plugins, bots)
+    plugins, bots, runtime, gpu = await asyncio.gather(
+        load_plugins(background=background),
+        load_bots(),
+        load_runtime_snapshot(),
+        asyncio.to_thread(_gpu_metrics),
+    )
+    return await asyncio.to_thread(_system_dict, plugins, bots, {**runtime, "gpu": gpu})
 
 
 async def _home_overview_payload(*, compact: bool = False, fresh: bool = False) -> dict[str, Any]:
@@ -362,7 +378,9 @@ async def _home_overview_payload(*, compact: bool = False, fresh: bool = False) 
 
 
 def _system_dict(
-    plugins: list[dict[str, Any]] | None = None, bots: list[dict[str, Any]] | None = None
+    plugins: list[dict[str, Any]] | None = None,
+    bots: list[dict[str, Any]] | None = None,
+    runtime: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     d = get_driver().config
     sup = getattr(d, "superusers", None) or set()
@@ -398,7 +416,7 @@ def _system_dict(
         ),
         "bot_count": len(bots if bots is not None else _list_bots_dict()),
         "console": console,
-        "runtime": _runtime_metrics(),
+        "runtime": runtime if runtime is not None else {**_runtime_metrics(), "gpu": _gpu_metrics()},
     }
 
 
@@ -410,12 +428,12 @@ def _runtime_metrics() -> dict[str, Any]:
     try:
         import psutil  # type: ignore
 
-        percpu = psutil.cpu_percent(interval=None, percpu=True)
+        percpu = psutil.cpu_percent(interval=0.2, percpu=True)
         if isinstance(percpu, (list, tuple)) and len(percpu) > 0:
             cpu_per_core = [round(float(min(100.0, max(0.0, float(x)))), 2) for x in percpu]
             cpu_percent = round(sum(cpu_per_core) / len(cpu_per_core), 2)
         else:
-            cpu_percent = float(psutil.cpu_percent(interval=None))
+            cpu_percent = float(psutil.cpu_percent(interval=0.2))
         vm = psutil.virtual_memory()
         mem = {
             "total": int(getattr(vm, "total", 0) or 0),
@@ -490,6 +508,7 @@ def _runtime_metrics() -> dict[str, Any]:
             logger.debug("[WebUI] Windows GetTickCount64 failed to estimate boot time: [{}]", e)
 
     return {
+        "sampled_at": time.time(),
         "docker": docker_runtime_metrics(),
         "platform": platform.platform(),
         "python": platform.python_version(),
@@ -501,7 +520,6 @@ def _runtime_metrics() -> dict[str, Any]:
         "cpu_load_avg": cpu_load_avg,
         "memory": mem,
         "disk": disk,
-        "gpu": _gpu_metrics(),
     }
 
 
@@ -570,6 +588,14 @@ def register_system_home_router(
             copy_on_read=False,
         )
         return JSONResponse({"ok": True, "data": data})
+
+    @router.get(
+        f"{x}/system/runtime",
+        include_in_schema=True,
+        response_model=_ApiOkResponse[dict[str, Any]],
+    )
+    async def _system_runtime() -> dict[str, Any]:
+        return {"ok": True, "data": await load_runtime_snapshot()}
 
     @router.get(f"{x}/home/overview", include_in_schema=True)
     async def _home_overview(compact: bool = False, fresh: bool = False) -> JSONResponse:

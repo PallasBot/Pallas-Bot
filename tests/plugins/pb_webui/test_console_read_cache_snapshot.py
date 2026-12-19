@@ -257,11 +257,11 @@ def test_container_metrics_are_scoped_and_unknown_is_not_unlimited(tmp_path, mon
     (group / "cpu.stat").write_text("usage_usec 1000000")
     (group / "memory.current").write_text("1024")
     (group / "memory.max").write_text("4096")
-    monkeypatch.setattr(cm, "_sample", None)
-    times = iter([1.0, 2.0, 3.0])
-    monkeypatch.setattr(cm.time, "monotonic", lambda: next(times))
-    assert cm.read_cgroup_metrics(group)["cpu_percent"] is None
-    (group / "cpu.stat").write_text("usage_usec 1500000")
+    # A fixed sampling window produces a valid value on the very first read.
+    clock = iter([1.0, 2.0, 10.0, 11.0, 20.0, 21.0])
+    monkeypatch.setattr(cm.time, "monotonic", lambda: next(clock))
+    increments = iter([1500000, 2000000, 1500000])
+    monkeypatch.setattr(cm.time, "sleep", lambda _: (group / "cpu.stat").write_text(f"usage_usec {next(increments)}"))
     metrics = cm.read_cgroup_metrics(group)
     assert metrics["cpu_percent"] == 25
     assert metrics["memory_percent"] == 25
@@ -269,9 +269,64 @@ def test_container_metrics_are_scoped_and_unknown_is_not_unlimited(tmp_path, mon
     (group / "memory.max").unlink()
     metrics = cm.read_cgroup_metrics(group)
     assert metrics["cpu_unlimited"] and metrics["cpu_percent"] is None
+    assert metrics["cpu_used_cores"] == 0.5
     assert not metrics["memory_unlimited"] and metrics["memory_limit"] is None
+    # Counter resets are unavailable, never a negative or fabricated zero.
+    assert cm.read_cgroup_metrics(group)["cpu_used_cores"] is None
     monkeypatch.setattr(cm, "running_in_docker", lambda: False)
     assert cm.docker_runtime_metrics() is None
+
+
+@pytest.mark.asyncio
+async def test_runtime_endpoint_samples_first_request_and_shares_system_snapshot(monkeypatch) -> None:
+    from fastapi import APIRouter, FastAPI
+    from httpx import ASGITransport, AsyncClient
+    import psutil
+    from unittest.mock import AsyncMock, Mock
+
+    from packages.pb_webui import system_home_api as home
+    from packages.pb_webui.config import Config
+
+    clear_extended_read_cache()
+    calls = []
+    def sample(*, interval, percpu=False):
+        calls.append((interval, percpu))
+        return [20.0, 40.0] if percpu else 30.0
+
+    monkeypatch.setattr(psutil, "cpu_percent", sample)
+    monkeypatch.setattr(home, "docker_runtime_metrics", lambda: None)
+    gpu = Mock(return_value={"available": False, "devices": []})
+    monkeypatch.setattr(home, "_gpu_metrics", gpu)
+    plugins = AsyncMock(return_value=[])
+    bots = AsyncMock(return_value=[])
+    monkeypatch.setattr(home, "load_plugins", plugins)
+    monkeypatch.setattr(home, "load_bots", bots)
+    router = APIRouter()
+    home.register_system_home_router(router, x="/pallas/api", plugin_config=Config())
+    app = FastAPI()
+    app.include_router(router)
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            a, b = await asyncio.gather(
+                client.get("/pallas/api/system/runtime"),
+                client.get("/pallas/api/system/runtime"),
+            )
+            assert a.status_code == b.status_code == 200
+            runtime = a.json()["data"]
+            assert runtime == b.json()["data"]
+            assert runtime["cpu_percent"] == 30.0 and runtime["cpu_per_core"] == [20.0, 40.0]
+            assert runtime["sampled_at"] > 0
+            assert calls == [(0.2, True)]
+            plugins.assert_not_awaited()
+            bots.assert_not_awaited()
+            gpu.assert_not_called()
+            full = await client.get("/pallas/api/system")
+            assert full.status_code == 200
+            assert full.json()["data"]["runtime"] == {**runtime, "gpu": gpu.return_value}
+            gpu.assert_called_once()
+            assert calls == [(0.2, True)]
+    finally:
+        clear_extended_read_cache()
 
 
 @pytest.mark.asyncio
