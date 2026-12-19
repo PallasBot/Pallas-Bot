@@ -128,7 +128,6 @@ from pallas.product.llm.turn_style_layers import (
 )
 from pallas.product.llm.turn_telemetry import new_turn_id, record_turn_event
 from pallas.product.llm.vision_content import user_message_has_vision_content, vision_payload_from_segments
-from pallas.product.persona.corpus_expression_habits import infer_expression_affect_stance
 from pallas.product.persona.peer_bots_prompt import save_peer_alias_from_teach
 from pallas.product.persona.prompt_guard import sanitize_prompt_block, sanitize_prompt_literal
 from pallas.product.persona.self_identity import (
@@ -1868,15 +1867,14 @@ async def prepare_and_submit_llm_chat_turn(
         # assistant 轮本身重复。
         style_user_hints: list[str] = []
         if recent_turns:
-            variation_hint = build_recent_reply_variation_hint(recent_turns, current_text=llm_user_text)
+            variation_hint = build_recent_reply_variation_hint(
+                recent_turns, current_text=llm_user_text, check_actions=casual_group and not exchange_tone
+            )
             if variation_hint:
                 style_user_hints.append(variation_hint)
             if not replied_message_id and has_previous_exchange(llm_user_text, recent_turns):
                 style_user_hints.append("【同句重回】有新情况就接着聊，不必为换说法改口，也别照搬原话。")
-        scene_tone_hint = exchange_tone or build_scene_tone_hint(
-            llm_user_text,
-            stance=infer_expression_affect_stance(llm_user_text),
-        )
+        scene_tone_hint = exchange_tone or build_scene_tone_hint(llm_user_text)
         if scene_tone_hint:
             style_user_hints.append(scene_tone_hint)
         ambient_turns: list[dict[str, object]] = []

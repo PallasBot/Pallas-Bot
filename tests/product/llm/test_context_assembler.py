@@ -81,7 +81,11 @@ def test_quote_distinguishes_own_message_from_another_speaker():
     assert progress_history("我的陶杯出窑了", pair + old) == pair
     assert progress_history("服务器上线了", pair) == []
     assert progress_history("我的陶杯出窑了", [pair[0], pair[1].model_copy(update={"user_id": 8})]) == []
-    from pallas.product.llm.turn_style_layers import has_previous_exchange, recent_exchange_tone
+    from pallas.product.llm.turn_style_layers import build_scene_tone_hint, has_previous_exchange, recent_exchange_tone
+
+    assert not build_scene_tone_hint("晚上来点轻松的，猫片还是喜剧？")
+    assert not build_scene_tone_hint("裂的是高的，矮的好好的")
+    assert build_scene_tone_hint("面试结束了")
 
     assert has_previous_exchange(pair[0].content, pair)
     assert not has_previous_exchange(old[0].content, old + pair)
@@ -117,6 +121,15 @@ def test_quote_distinguishes_own_message_from_another_speaker():
     hint = build_recent_reply_variation_hint(cup + replies, current_text="蓝色陶杯")
     assert "陶杯" not in hint and "蓝色" not in hint
     assert hint.count("这下稳了") == 1
+    photo = pair[1].model_copy(update={"content": "快给我看看成品！"})
+    assert build_recent_reply_variation_hint([photo], current_text="高的试了雾蓝釉")
+    assert not build_recent_reply_variation_hint([photo], current_text="你要看照片吗？")
+    questions = [photo.model_copy(update={"content": text}) for text in ("什么口味？", "留了几块？")]
+    assert build_recent_reply_variation_hint(questions, current_text="最大的给你")
+    assert not build_recent_reply_variation_hint(questions, current_text="你再问我一个问题")
+    praise = [photo.model_copy(update={"content": text}) for text in ("真棒！", "好厉害")]
+    assert build_recent_reply_variation_hint(praise, current_text="我还做了别的")
+    assert not build_recent_reply_variation_hint(praise, current_text="快夸我")
 
 
 def test_assembler_package_omits_retired_repeater_context() -> None:

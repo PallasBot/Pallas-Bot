@@ -236,8 +236,29 @@ def repeated_attitude_skeletons(texts: list[str]) -> list[str]:
     return picked
 
 
-def build_recent_reply_variation_hint(turns: list[LlmChatTurn], *, current_text: str = "") -> str:
+def recent_action_hint(replies: list[str], current: str) -> str:
+    from pallas.product.llm.reply_necessity import has_reply_obligation
+
+    if not replies or not current or has_reply_obligation(current):
+        return ""
+    if re.search(r"想看|给我看|让我看|发(?:个|张)?图|晒一下", replies[-1]):
+        return "刚才已经说过想看了，这次接新细节，不再催图或重复表达期待。"
+    if len(replies) >= 2:
+        if all(text.endswith(("?", "？")) for text in replies[-2:]):
+            return "已经连问两轮了，这次说自己的反应就收住。"
+        if all(re.search(r"厉害|真棒|太棒|好强|牛啊|了不起", text) for text in replies[-2:]):
+            return "刚才连着夸过了，这次聊具体的事。"
+    return ""
+
+
+def build_recent_reply_variation_hint(
+    turns: list[LlmChatTurn], *, current_text: str = "", check_actions: bool = True
+) -> str:
+    if check_actions and re.search(r"问我|夸我|给你看|要不要看", current_text):
+        return ""
     assistant_texts = [str(turn.content or "").strip() for turn in turns if turn.role == "assistant" and turn.content]
+    if check_actions and (hint := recent_action_hint(assistant_texts, current_text)):
+        return hint
     user_texts = [turn.content for turn in turns if turn.role == "user" and turn.content]
     return build_variation_hint_from_recent_texts(
         assistant_texts, user_text="\n".join([*user_texts[-_MOTIF_WINDOW:], current_text])

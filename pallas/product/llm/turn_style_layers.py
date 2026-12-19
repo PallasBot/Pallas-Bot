@@ -6,8 +6,6 @@ import re
 from itertools import pairwise
 from typing import TYPE_CHECKING, Any
 
-from pallas.product.persona.occasion import OccasionTag
-
 if TYPE_CHECKING:
     from pallas.product.llm.session_models import LlmChatTurn
 
@@ -36,13 +34,6 @@ def has_previous_exchange(user_text: str, recent_turns: list[LlmChatTurn]) -> bo
         if previous == key or (min(len(previous), len(key)) >= 6 and (key in previous or previous in key)):
             return True
     return False
-
-
-_SCENE_TONE_HINTS: dict[str, str] = {
-    OccasionTag.GREETING.value: "这轮是日常问候，保持温柔平和，不要太跳脱。",
-    OccasionTag.WARM_REPLY.value: "对方在示好/夸奖，认真接住这份好意，语气真诚一点。",
-    OccasionTag.AGREEMENT.value: "对方在附和，自然顺着应一声就好，别反驳也别调侃。",
-}
 
 
 def recent_exchange_tone(
@@ -90,17 +81,10 @@ def recent_exchange_tone(
     return "【本轮场景】接着你刚才那股劲儿，顺着对方现在想做的事聊。情绪留在语气里，别再安慰、追问或安排活动。"
 
 
-def build_scene_tone_hint(text: str, *, stance: str) -> str | None:
-    """对温和场景生成一轮软语气提示；尖锐/中性闲聊返回 None。"""
-    from pallas.product.persona.occasion import infer_expression_occasion
-
-    if re.search(r"考完|面试完|答辩完|刚提交|投完简历", text):
+def build_scene_tone_hint(text: str) -> str | None:
+    if re.search(r"考完|(?:考试|面试|答辩)(?:完|结束)|刚提交|投完简历", text):
         return "【本轮场景】区分事情结束和结果揭晓。没说结果时只聊过程或感受，别道贺、预设通过或拿证。"
-    occasion = str(infer_expression_occasion(text, stance) or "").strip()
-    hint = _SCENE_TONE_HINTS.get(occasion)
-    if not hint:
-        return None
-    return f"【本轮场景】{hint}"
+    return None
 
 
 def build_turn_behavior_block(*parts: str) -> str:
