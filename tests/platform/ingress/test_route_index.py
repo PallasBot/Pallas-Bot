@@ -63,13 +63,19 @@ def _fake_plugin(
 
 @pytest.fixture(autouse=True)
 def reset_route_index() -> None:
-    route_index.clear_route_index_cache()
-    activation.matcher_is_command_only.cache_clear()
-    activation.matcher_module_key.cache_clear()
-    yield
-    route_index.clear_route_index_cache()
-    activation.matcher_is_command_only.cache_clear()
-    activation.matcher_module_key.cache_clear()
+    # Capture the real cache clear methods before tests replace matchers.
+    clear_caches = (
+        route_index.clear_route_index_cache,
+        activation.matcher_is_command_only.cache_clear,
+        activation.matcher_module_key.cache_clear,
+    )
+    for clear in clear_caches:
+        clear()
+    try:
+        yield
+    finally:
+        for clear in clear_caches:
+            clear()
 
 
 def test_build_route_index_from_menu_and_fanout(monkeypatch: pytest.MonkeyPatch) -> None:
