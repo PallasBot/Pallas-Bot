@@ -292,6 +292,35 @@ def test_cancel_followup_text_ignores_sentences_with_new_requests(text: str) -> 
 
 
 @pytest.mark.asyncio
+async def test_singing_request_keeps_song_slot_for_next_turn(monkeypatch):
+    for name, hint in (("sing.sing", "唱一首"), ("sing.request_song", "点歌")):
+        register_tool(
+            LlmToolSpec(
+                name=name,
+                description=hint,
+                parameters={"type": "object", "properties": {"song": {"type": "string"}}, "required": ["song"]},
+                domains=frozenset({"sing"}),
+                handler=lambda args: {"ok": True},
+                source=LlmToolSource.PLUGIN_COMMAND,
+                hints=frozenset({hint}),
+            )
+        )
+    scope = dict(task="llm_chat", bot_id=1, group_id=2, user_id=3)
+    first = assemble_tool_bundle(user_text="你唱一个", **scope)
+    assert first.get("missing_required_params") == {"sing.sing": ["song"]}
+    assert "tool_choice_prefer" not in first
+    await run_tool_turn(
+        monkeypatch, first, make_responses({"role": "assistant", "content": "想听什么？"}), prompt_text="你唱一个"
+    )
+    followup = assemble_tool_bundle(user_text="青花瓷", **scope)
+    assert followup["pending_tool_call"]["tool"] == "sing.sing"
+    assert [item["function"]["name"] for item in followup["tool_schemas"]] == ["sing__sing"]
+    direct = assemble_tool_bundle(task="llm_chat", user_text="牛牛唱个体面")
+    assert direct["tool_choice_prefer"] == "required"
+    assert assemble_tool_bundle(task="llm_chat", user_text="他唱一个就走了")["tool_schema_count"] == 0
+
+
+@pytest.mark.asyncio
 async def test_reminder_selection_records_missing_time_without_tool_call(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

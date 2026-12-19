@@ -6,6 +6,7 @@ import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from pallas.product.llm.tools.patterns import SING_REQUEST
 from pallas.product.llm.tools.score import score_tool_text
 
 if TYPE_CHECKING:
@@ -62,6 +63,7 @@ def missing_required_params_for_text(spec: LlmToolSpec, user_text: str) -> tuple
 
     cues = effective_tool_hints(spec)
     if "song" in required and "sing" in spec.domains:
+        user_text = SING_REQUEST.sub("", user_text)
         cues |= _SING_SONG_REQUEST_CUES
     residual = residual_after_cues(user_text, cues)
     if len(residual) < 2:
@@ -92,7 +94,7 @@ def select_soft_recall_hits(
         if not hints and not (spec.description or "").strip():
             continue
         score = score_tool_text(
-            text,
+            SING_REQUEST.sub("唱一首", text) if spec.name == "sing.sing" else text,
             name=spec.name,
             description=spec.description,
             hints=hints,

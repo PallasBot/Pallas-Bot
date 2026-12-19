@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import re
 
+SING_REQUEST = re.compile(r"^\s*(?:牛牛|你)?[，,\s]*(?:能不能|能|可以|请)?(?:给我|帮我)?唱\s*一?\s*[个首]")
+
 # (regex, domain)；用 search，不要求整句匹配
 # 原则：匹配「怎么说」的祈使结构，不写死具体作品/模板名（如某张举牌）。
 _STRUCTURE_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     # 点歌/放歌：放首铁花飞、来一首、播一下歌
     (re.compile(r"(放|来|播|唱|点|整)\s*一?\s*首"), "sing"),
+    (SING_REQUEST, "sing"),
     (re.compile(r"(放|播|听)\s*一?\s*(下|个)?\s*.{0,16}?(歌|曲)"), "sing"),
     # 喝酒：来杯、干一杯（醒酒仍走关键词）
     (re.compile(r"(来|干|喝)\s*一?\s*(杯|口|瓶)"), "drink"),
