@@ -248,6 +248,14 @@ def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open
     interests = build_topic_interests([later, run], 90200)
     assert set(interests) == {(9, 47, 7)}
     assert "键盘" in interests[9, 47, 7]
+    familiar = run.model_copy(update={"reply_text": "键盘是蓝色的吗？"})
+    assert not build_topic_interests([familiar, later], 90200)
+    enthusiastic = later.model_copy(update={"reply_text": "我想看看！"})
+    assert "键盘" in build_topic_interests([familiar, enthusiastic], 90200)[9, 47, 7]
+    from pallas.product.llm.behavior import confirmed_topics
+
+    media = "[CQ:image,file=example.jpg,url=https://example.org/test]"
+    assert not confirmed_topics(run.model_copy(update={"user_text": media}), media)
     correction = later.model_copy(update={"created_at": 91000, "final_outcome": "derailed", "score_delta": -3})
     assert not build_topic_interests([later, run, correction], 92000)
     assert not build_topic_interests([later, run], 90200 + 15 * 86400)

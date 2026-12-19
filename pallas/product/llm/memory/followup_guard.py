@@ -22,7 +22,8 @@ _SENSITIVE_RE = re.compile(
     r"病情|医院|住院|吃药|抑郁|焦虑症|工资|收入|欠款|借钱|借条|身份证|住址|手机号|电话|密码|"
     r"私聊|秘密|分手|离婚|怀孕|流产|报警|诉讼|官司|自杀|自残|体检查出"
 )
-_RESOLVED_RE = re.compile(r"已经好了|早解决了|不用再问|已经结束|已经完成|已经取消|不再继续|已经没事了")
+_RESOLVED_RE = re.compile(r"已经好了|早解决了|(?:不用|别|不要)再问|已经结束|已经完成|已经取消|不再继续|已经没事了")
+_OTHER_SUBJECT_RE = re.compile(r"不是我|(?:^|是|[，,。])(?:我的?)?(?:朋友|同事|同学|别人|他|她|你|大家|我们)")
 _STOP_TOKENS = frozenset({
     "今天",
     "昨天",
@@ -193,11 +194,33 @@ def allows_topic_followup(text: str) -> bool:
 
 
 def episode_topics(text: str) -> set[str]:
-    from pallas.product.llm.memory.retrieve import tokenize_for_memory
+    from pallas.product.llm.memory.retrieve import strip_memory_template_noise, tokenize_for_memory
 
     # 先去掉常见句首，避免「我正」「我准」等跨词二元组造成误命中。
-    body = re.sub(r"^[我你](?:的|在|正在|准备|打算|计划|最近在|这几天在|明天要|下周要)?", "", text.strip())
+    body = re.sub(
+        r"^[我你](?:的|在|正在|准备|打算|计划|最近在|这几天在|明天要|下周要)?", "", strip_memory_template_noise(text)
+    )
     return tokenize_for_memory(body) - _STOP_TOKENS
+
+
+def matches_episode_progress(query: str, content: str, embedding_score: int) -> bool:
+    """只有本人续述或以原话题开头才沿用词面命中；换措辞还需进展和向量证据。"""
+    from pallas.product.llm.reply_necessity import looks_like_shared_achievement
+
+    body = re.sub(r"^(?:今天|昨天|刚刚?|这次|终于|最近|又)+", "", query)
+    if not allows_topic_followup(query) or _OTHER_SUBJECT_RE.search(body):
+        return False
+    shared = episode_topics(query) & episode_topics(content)
+    if shared and (
+        body.startswith("我") or looks_like_shared_achievement(query) or body.lower().startswith(tuple(shared))
+    ):
+        return True
+    if embedding_score < 55 or not re.fullmatch(
+        r"[\u4e00-\u9fff]{0,12}(?:又|终于|这次|刚刚?)[\u4e00-\u9fff]{1,12}了[！!。～~]*", query
+    ):
+        return False
+    progress = re.sub(r"终于|这次|刚刚?|又", "", body.rstrip("！!。～~"))
+    return bool(set(progress) & set(content) - set("我的了是在有个就不去做要好来过"))
 
 
 def is_personal_followup_eligible(
@@ -250,9 +273,7 @@ def is_personal_followup_eligible(
     if _followup_asked(item, bot_id=bot_id, group_id=group_id, user_id=user_id):
         return False
     query = str(query_text or "").strip()
-    if not query:
-        return False
-    return bool(episode_topics(query) & episode_topics(content))
+    return matches_episode_progress(query, content, int(item.get("embedding_score") or 0))
 
 
 def asked_about_episode(reply: str, content: str) -> bool:

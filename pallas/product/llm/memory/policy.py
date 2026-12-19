@@ -92,7 +92,7 @@ _EPHEMERAL_MARKERS = (
 )
 
 # 临时 / 不确定 / 玩笑 / 猜测信号：命中则降级，不当作稳定事件
-_TRANSIENT_WORDS = (
+_UNCERTAIN_WORDS = (
     "可能",
     "大概",
     "似乎",
@@ -104,16 +104,13 @@ _TRANSIENT_WORDS = (
     "也许",
     "可能吧",
     "应该是",
-    "今晚",
-    "明天",
-    "今天",
-    "最近",
     "临时",
     "暂时",
     "开玩笑",
     "只是说说",
     "随便说说",
 )
+_TRANSIENT_WORDS = (*_UNCERTAIN_WORDS, "今晚", "明天", "今天", "最近")
 
 # 实体 / 事件信号：命中才认为「可能有记忆价值」
 # 聚焦明确事件/承诺/安排/人物变化，避免宽泛单字误伤
@@ -148,10 +145,10 @@ def has_event_signal(text: str) -> bool:
     return bool(_HIGH_SIGNAL_RE.search(body))
 
 
-def has_transient_signal(text: str) -> bool:
+def has_transient_signal(text: str, *, allow_time: bool = False) -> bool:
     """是否含临时 / 不确定 / 玩笑信号。"""
     body = strip_teach_prefix(text)
-    return any(token in body for token in _TRANSIENT_WORDS)
+    return any(token in body for token in (_UNCERTAIN_WORDS if allow_time else _TRANSIENT_WORDS))
 
 
 def episode_note_has_group_value(text: str) -> bool:

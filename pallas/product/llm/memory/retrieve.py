@@ -332,6 +332,8 @@ def rank_memory_candidates(
             continue
         query_pos = auto_event_query_pos if idx in auto_event_embedding_texts else 0
         emb_score = embedding_relevance_score(vectors[query_pos], vec)
+        if item.get("subject_user_id") and expected_model != "stub":
+            item["embedding_score"] = emb_score
         if active_mode == "hybrid":
             item["score"] = blend_hybrid_score(embedding_score=emb_score, keyword_score=kw_score)
         else:

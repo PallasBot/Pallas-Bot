@@ -61,11 +61,18 @@ def build_topic_interests(runs: list[BehaviorRun], now: int) -> dict[tuple[int, 
         if not topics or run.final_outcome not in (BehaviorOutcome.NEUTRAL, BehaviorOutcome.ENGAGED):
             continue
         initiated = expresses_interest(run.reply_text)
+        history = first_seen.setdefault(key, {})
         for term in topics:
+            mentioned = term in run.reply_text.lower()
+            evidence = history.setdefault(term, {})
+            if mentioned:
+                evidence.setdefault("mentioned", run.created_at)
             if initiated:
-                first_seen.setdefault(key, {}).setdefault(term, run.created_at)
-            first = first_seen.get(key, {}).get(term)
-            if first and run.created_at - first >= 86400 and term in run.reply_text.lower():
+                evidence.setdefault("interested", run.created_at)
+            cutoff = run.created_at - 86400
+            if (initiated and evidence.get("mentioned", now) <= cutoff) or (
+                mentioned and evidence.get("interested", now) <= cutoff
+            ):
                 interests.setdefault(key, set()).add(term)
     return {key: terms for key, terms in interests.items() if terms}
 

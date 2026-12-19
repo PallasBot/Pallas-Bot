@@ -14,6 +14,7 @@ from pallas.product.llm.config import LlmConfig, get_llm_config
 from pallas.product.llm.inference_params import task_token_budget
 from pallas.product.llm.kernel.memory_governance import can_read_persistent_memory
 from pallas.product.llm.memory import auto_state
+from pallas.product.llm.memory.followup_guard import allows_topic_followup
 from pallas.product.llm.memory.observation import NOISE, classify, key
 from pallas.product.llm.memory.policy import (
     classify_memory_candidate,
@@ -63,11 +64,16 @@ def _transcript_signature(transcript: str) -> str:
     return hashlib.sha256(transcript.encode("utf-8")).hexdigest()
 
 
+_PERSONAL_PLAN = re.compile(
+    r"^我(?:正在|打算|准备|计划|最近在|这几天在|明天要|下周要|在(?=准备|做|学|练|组|研究|尝试))"
+)
+
+
 def personal_episode_subject(text: str, user_id: int | None) -> int | None:
     """只给直接自述的个人计划绑定当事人，转述和群体事件不绑定。"""
-    if not user_id or user_id <= 0 or not re.match(r"^我(?:正在|打算|准备|计划|最近在|这几天在|明天要|下周要)", text):
+    if not user_id or user_id <= 0 or not _PERSONAL_PLAN.match(text):
         return None
-    if re.search(r"帮|替|听说|转述|我们|大家|[他她你？?：:“”「」@]|\[CQ:", text):
+    if re.search(r"帮|替|听说|转述|我们|大家|什么|要不要|是否|[他她你？?：:“”「」@]|\[CQ:", text):
         return None
     return user_id
 
@@ -132,10 +138,13 @@ async def maybe_auto_save_episode(
     raw = (user_text or "").strip()
     if not raw or NOISE.search(raw) or classify_memory_candidate(raw) != "episode_note":
         return False
-    if not has_event_signal(raw) or await asyncio.to_thread(classify, int(group_id), 0, raw, event=True) in (
-        "jargon",
-        "joke",
-    ):
+    subject = personal_episode_subject(raw, user_id)
+    if _PERSONAL_PLAN.match(raw):
+        if not subject or not allows_topic_followup(raw) or has_transient_signal(raw, allow_time=True):
+            return False
+    elif not has_event_signal(raw):
+        return False
+    if await asyncio.to_thread(classify, int(group_id), 0, raw, event=True) in ("jargon", "joke"):
         return False
     if not _cooldown_ok(
         int(bot_id), int(group_id), cooldown_sec=c.llm_memory_auto_episode_cooldown_sec, scope="episode"
@@ -147,7 +156,7 @@ async def maybe_auto_save_episode(
         content=raw,
         source="auto_episode",
         cfg=c,
-        subject_user_id=personal_episode_subject(raw, user_id),
+        subject_user_id=subject,
     )
 
 

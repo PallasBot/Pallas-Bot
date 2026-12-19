@@ -826,8 +826,38 @@ async def test_personal_followup_memory_is_scoped_recent_and_topic_matched(monke
     assert not filter_memory_candidates_for_scope(
         same_text, bot_id=1, group_id=43, user_id=7, shared_group_ids={42}, now=now
     )
+    from pallas.product.llm.memory import auto_episode
     from pallas.product.llm.memory.auto_episode import personal_episode_subject
     from pallas.product.llm.memory.followup_guard import asked_about_episode
+
+    saved = AsyncMock(return_value=True)
+    monkeypatch.setattr(auto_episode, "is_llm_memory_store_available", lambda: True)
+    monkeypatch.setattr(auto_episode, "_cooldown_ok", lambda *args, **kwargs: True)
+    monkeypatch.setattr(auto_episode, "_mark_written", lambda *args, **kwargs: None)
+    monkeypatch.setattr(auto_episode, "save_memory_entry", saved)
+    cfg = LlmConfig(llm_chat_enabled=True, llm_memory_rag_enabled=True, llm_memory_auto_episode_enabled=True)
+    for plan in ("我最近在学做蛋糕", "我在准备驾照考试", "我在组一把机械键盘", "我最近在做陶杯，试了海蓝釉"):
+        assert await auto_episode.maybe_auto_save_episode(bot_id=1, group_id=42, user_id=7, user_text=plan, cfg=cfg)
+        assert saved.await_args.kwargs["subject_user_id"] == 7
+    for unsafe in ("我最近在医院检查病情", "我在帮朋友准备驾照考试", "我在想要不要换电脑", "我正在做什么呢"):
+        assert not await auto_episode.maybe_auto_save_episode(bot_id=1, group_id=42, user_id=7, user_text=unsafe, cfg=cfg)
+
+    kiln = {**base, "subject_user_id": 7, "content": "我正在做陶杯，明天入窑烧制，担心会裂", "embedding_score": 58}
+    linked, _ = await run("今天又炸窑了", kiln)
+    assert "入窑烧制" in linked
+    exam = {**kiln, "content": "我在准备驾照考试，正在练习科目二", "embedding_score": 63}
+    assert "科目二" in (await run("今天科二终于过了", exam))[0]
+    assert not (await run("楼下蛋糕店关门了", {**kiln, "content": "我最近在学做蛋糕"}))[0]
+    for query, item in (
+        ("今天又炸窑了", {**kiln, "embedding_score": 30}),
+        ("今天又炸窑了", {**kiln, "subject_user_id": 8}),
+        ("朋友今天炸窑了", kiln),
+        ("陶杯是朋友的，我没做", kiln),
+        ("陶杯不是我做的", kiln),
+        ("陶杯别再问了", kiln),
+        ("我买了个蓝色杯子", {**kiln, "embedding_score": 85}),
+    ):
+        assert not (await run(query, item))[0]
 
     assert personal_episode_subject("我正在做陶杯，准备周末拿去烧制", 7) == 7
     for text in ("我朋友正在做陶杯", "我听说小李要做陶杯", "我在帮他做陶杯", "我们要做陶杯", "小李说我在做陶杯"):

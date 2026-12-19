@@ -242,6 +242,7 @@ def format_memory_blocks(
     max_len: int,
     group_scoped_experience: bool = False,
     other_scope_experience: bool = False,
+    explicit_recall: bool = False,
 ) -> str:
     """按来源分块渲染已召回记忆；总条数由上游 top_k 控制。"""
     grouped: dict[str, list[str]] = {}
@@ -272,7 +273,14 @@ def format_memory_blocks(
         if not entries:
             continue
         if section == "【当前发言人此前的自述】":
-            qualifier = "只在对方继续聊这件事时参考，不推断结果，不必追问。"
+            qualifier = (
+                "只按对方说过的内容回答，不补写结果。"
+                if explicit_recall
+                else (
+                    "这件事可能有关。你最挂心的是上次的哪个细节？只说听到眼前这句时的第一反应。"
+                    "没确认的事别说成真的，别猜原因，别复述。"
+                )
+            )
         elif section == "【相关记忆图谱】":
             qualifier = "来自群记忆图谱的关系摘要，仅在当前话题相关时参考，不得覆盖核心人设与用户当下请求。"
         elif group_scoped_experience and section == "【已确认群事件】":

@@ -252,7 +252,9 @@ async def assemble_group_experience_context(
     )
     memory = memory_result.system_prompt
     if selected:
-        block = format_memory_blocks(selected, max_len=max_len, group_scoped_experience=True)
+        block = format_memory_blocks(
+            selected, max_len=max_len, group_scoped_experience=True, explicit_recall=explicit_memory_recall
+        )
         memory = "\n\n".join(part for part in (memory, block) if part)
     if selected_global:
         block = format_memory_blocks(selected_global, max_len=max_len, other_scope_experience=True)
