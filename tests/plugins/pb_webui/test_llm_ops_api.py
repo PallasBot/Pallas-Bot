@@ -380,3 +380,36 @@ def test_memory_ops_covers_all_memory_panel_fields() -> None:
     from pallas.product.llm.webui_ui import MEMORY_FIELD_NAMES as UI_FIELDS
 
     assert set(UI_FIELDS) <= set(MEMORY_FIELD_NAMES)
+
+
+def test_base_prompt_content_returns_original_separately_and_requires_token(monkeypatch, tmp_path) -> None:
+    from importlib import import_module
+
+    from fastapi import HTTPException
+
+    from pallas.product.persona import base_prompt_override
+
+    compile_persona_prompt = import_module("pallas.product.persona.compile_persona_prompt")
+
+    original = tmp_path / "builtin.md"
+    original.write_text("内置正文\n第二行\n", encoding="utf-8")
+    monkeypatch.setattr(compile_persona_prompt, "resolve_base_system_prompt_path", lambda: original)
+    monkeypatch.setattr(base_prompt_override, "base_prompt_override_path", lambda: tmp_path / "override.json")
+    client = _build_client(monkeypatch)
+    path = "/pallas/api/common-config/llm/persona/base-prompt"
+
+    def check_token(_config, *, x_pallas_token, token):
+        if (x_pallas_token or token) != "test-token":
+            raise HTTPException(status_code=401, detail="Invalid token")
+
+    monkeypatch.setattr(mod, "_check_pallas_write_token", check_token)
+    headers = {"X-Pallas-Token": "test-token"}
+    assert client.post(f"{path}/content").status_code == 401
+    saved = client.post(f"{path}/save", json={"mode": "replace", "text": "自定义正文"}, headers=headers)
+    assert saved.status_code == 200, saved.text
+    content = client.post(f"{path}/content", headers=headers).json()["data"]
+    assert content["builtin_text"] == "内置正文\n第二行"
+    assert content["text"] == "自定义正文"
+    assert "builtin_text" not in client.get(path, headers=headers).json()["data"]
+    original.unlink()
+    assert client.post(f"{path}/content", headers=headers).json()["data"]["builtin_text"] is None

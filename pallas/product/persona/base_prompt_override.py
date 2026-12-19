@@ -52,14 +52,19 @@ def _sha256_text(text: str) -> str:
     return hashlib.sha256((text or "").strip().encode("utf-8")).hexdigest()
 
 
-def _current_builtin_sha256() -> str:
+def _read_builtin_text() -> str | None:
     from pallas.product.persona.compile_persona_prompt import resolve_base_system_prompt_path
 
     path = resolve_base_system_prompt_path()
     try:
-        return _sha256_text(path.read_text(encoding="utf-8"))
-    except OSError:
-        return ""
+        return path.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeError):
+        return None
+
+
+def _current_builtin_sha256() -> str:
+    text = _read_builtin_text()
+    return _sha256_text(text) if text is not None else ""
 
 
 def load_base_prompt_override() -> BasePromptOverride | None:
@@ -76,11 +81,14 @@ def load_base_prompt_override() -> BasePromptOverride | None:
         return None
 
 
-def base_prompt_override_status() -> dict:
+def base_prompt_override_status(*, include_builtin: bool = False) -> dict:
     asset = load_base_prompt_override()
-    current_sha = _current_builtin_sha256()
+    builtin_text = _read_builtin_text()
+    current_sha = _sha256_text(builtin_text) if builtin_text is not None else ""
+    builtin = {"builtin_text": builtin_text} if include_builtin else {}
     if asset is None:
         return {
+            **builtin,
             "enabled": False,
             "mode": _APPEND,
             "text": "",
@@ -92,6 +100,7 @@ def base_prompt_override_status() -> dict:
     stored = (asset.builtin_sha256 or "").strip()
     builtin_updated = (not stored) or stored != current_sha
     return {
+        **builtin,
         "enabled": asset.enabled,
         "mode": asset.mode,
         "text": asset.text,

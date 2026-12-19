@@ -1183,7 +1183,7 @@ def register_llm_ops_router(
         from pallas.product.persona.base_prompt_override import base_prompt_override_status
 
         try:
-            data = base_prompt_override_status()
+            data = base_prompt_override_status(include_builtin=True)
         except Exception as e:  # noqa: BLE001
             raise HTTPException(status_code=500, detail=str(e)) from e
         return JSONResponse({"ok": True, "data": data})
