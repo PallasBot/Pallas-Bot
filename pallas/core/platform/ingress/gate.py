@@ -10,6 +10,7 @@ from nonebot import get_bots, logger
 from nonebot.adapters.onebot.v11 import GroupMessageEvent, NoticeEvent
 from nonebot.exception import IgnoredException
 
+from pallas.core.foundation.logging import log_rate_limited
 from pallas.core.platform.federate.config import federate_ingress_bypass_unified
 from pallas.core.platform.federate.ingress import claim_federate_group_message_ingress
 from pallas.core.platform.federate.peer_bots import (
@@ -367,7 +368,7 @@ async def ingress_group_message_gate(bot, event) -> None:
                 candidate_wait=candidate_wait and candidate_capability is None,
                 command_traffic=command_lane,
             ):
-                outcome = "federate_lost"
+                outcome = getattr(event, "_pallas_federate_rejection", "federate_lost")
                 if metrics:
                     record_ingress_early_discard("federate")
                 raise IgnoredException("federate ingress claim lost")
@@ -377,6 +378,20 @@ async def ingress_group_message_gate(bot, event) -> None:
 
         if metrics:
             record_ingress_claim(won=True)
+    except IgnoredException:
+        if outcome not in {"self_sent_discard", "fleet_discard", "pass"} and command_lane_traffic(plain):
+            log_rate_limited(
+                logger,
+                "info",
+                f"ingress.command_skip.{event.group_id}.{outcome}",
+                "Bot [{}] skipped command copy [{}] in group [{}] at ingress because of [{}].",
+                self_id,
+                event.message_id,
+                event.group_id,
+                outcome,
+                interval_sec=5,
+            )
+        raise
     finally:
         timer.finish(
             outcome=outcome,

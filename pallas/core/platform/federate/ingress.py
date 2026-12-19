@@ -181,6 +181,11 @@ async def claim_federate_group_message_ingress(
     body = body if body is not None else (plain or event.raw_message)
     from pallas.core.platform.federate import candidates
 
+    def rejected(reason: str) -> bool:
+        if command_traffic:
+            event._pallas_federate_rejection = f"federate_{reason}"
+        return False
+
     if candidate_capability and candidate_bot_id is not None:
         record_federate_ingress_audit(capability=candidate_capability, outcome="eligible")
         registered = await run_gate_blocking(
@@ -199,7 +204,7 @@ async def claim_federate_group_message_ingress(
                 group_id=int(event.group_id),
                 user_id=int(event.user_id),
             )
-            return False
+            return rejected("registration_capacity_reject")
         if not registered:
             record_federate_ingress_audit(capability=candidate_capability, outcome="candidate_registration_failed")
             timer.finish(
@@ -207,7 +212,7 @@ async def claim_federate_group_message_ingress(
                 group_id=int(event.group_id),
                 user_id=int(event.user_id),
             )
-            return False
+            return rejected("candidate_registration_failed")
         record_federate_ingress_audit(capability=candidate_capability, outcome="candidate_registered")
         await asyncio.sleep(_CANDIDATE_WAIT_SEC)
         candidate_ids = await run_gate_blocking(
@@ -225,11 +230,11 @@ async def claim_federate_group_message_ingress(
                 group_id=int(event.group_id),
                 user_id=int(event.user_id),
             )
-            return False
+            return rejected("candidate_read_capacity_reject")
         if candidate_ids and int(candidate_bot_id) != min(candidate_ids):
             record_federate_ingress_audit(capability=candidate_capability, outcome="candidate_yield")
             timer.finish(outcome="candidate_yield", group_id=int(event.group_id), user_id=int(event.user_id))
-            return False
+            return rejected("candidate_yield")
         plugin = FEDERATE_INGRESS_V2_CLAIM_PLUGIN
     elif candidate_wait:
         candidate_ids = await run_gate_blocking(
@@ -247,15 +252,15 @@ async def claim_federate_group_message_ingress(
                 group_id=int(event.group_id),
                 user_id=int(event.user_id),
             )
-            return False
+            return rejected("candidate_read_capacity_reject")
         if candidate_ids:
             record_federate_ingress_audit(capability=None, outcome="candidate_yield")
             timer.finish(outcome="candidate_yield", group_id=int(event.group_id), user_id=int(event.user_id))
-            return False
+            return rejected("candidate_yield")
     deployment_id = load_or_create_deployment_id().strip().lower()
     if not deployment_id:
         timer.finish(outcome="missing_deployment_id", group_id=int(event.group_id), user_id=int(event.user_id))
-        return False
+        return rejected("missing_deployment_id")
     sig = cross_bot_message_signature(
         int(event.group_id),
         int(event.user_id),
@@ -273,7 +278,7 @@ async def claim_federate_group_message_ingress(
             group_id=int(event.group_id),
             user_id=int(event.user_id),
         )
-        return cached_decision
+        return cached_decision or rejected("cached_rejection")
     now = time.monotonic()
     wait_for: asyncio.Future[bool] | None = None
     claim_owner = False
@@ -309,7 +314,7 @@ async def claim_federate_group_message_ingress(
                 user_id=int(event.user_id),
             )
             record_federate_ingress_audit(capability=candidate_capability, outcome="claim_timeout")
-            return False
+            return rejected("shared_claim_timeout")
         timer.mark("inflight_wait")
         timer.finish(
             outcome="won" if won else "lost",
@@ -318,7 +323,7 @@ async def claim_federate_group_message_ingress(
             group_id=int(event.group_id),
             user_id=int(event.user_id),
         )
-        return bool(won)
+        return bool(won) or rejected("shared_claim_lost")
 
     try:
         won = await try_claim_cross_federate_message(
@@ -351,7 +356,7 @@ async def claim_federate_group_message_ingress(
             capability=candidate_capability,
             outcome="claim_timeout_open" if fail_open else "claim_timeout",
         )
-        return fail_open
+        return fail_open or rejected("claim_timeout")
     except BaseException as exc:
         async with _win_lock:
             if _inflight_claims.get(cache_key) is wait_for:
@@ -379,7 +384,7 @@ async def claim_federate_group_message_ingress(
             user_id=int(event.user_id),
         )
         record_federate_ingress_audit(capability=candidate_capability, outcome=outcome)
-        return False
+        return rejected(outcome)
 
     if won is None:
         # 协调端明确报错（不是竞争失败）：命令默认拒绝，闲聊默认放行。
@@ -408,7 +413,7 @@ async def claim_federate_group_message_ingress(
             "fail-open" if fail_open else "fail-closed",
             int(event.group_id),
         )
-        return fail_open
+        return fail_open or rejected("claim_error")
 
     timer.mark("redis_claim")
     async with _win_lock:
