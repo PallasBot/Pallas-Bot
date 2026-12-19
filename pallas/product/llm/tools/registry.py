@@ -30,6 +30,7 @@ from pallas.product.llm.tools.overrides import (
     load_tool_overrides,
     tool_override_disabled,
 )
+from pallas.product.llm.tools.patterns import MEDIA_REQUESTS, media_request_argument, stopped_media_domain
 from pallas.product.llm.tools.select import infer_tool_domains
 from pallas.product.llm.turn_budget import LlmTurnBudgetExceeded
 
@@ -502,6 +503,10 @@ def tool_catalog_for_chat(
         if spec.name not in existing_names:
             specs_list.append(spec)
             existing_names.add(spec.name)
+    if stopped := stopped_media_domain(user_text):
+        specs_list = [spec for spec in specs_list if stopped not in spec.domains]
+        if not specs_list:
+            return None
     entries = [catalog_entry_for_spec(spec) for spec in specs_list]
     return ToolCatalogSnapshot(
         tools=entries,
@@ -760,15 +765,13 @@ def tool_metadata_for_chat(
         prefer_web = "web" in domains or bool(tool_names.intersection({"web.search", "web.fetch"}))
         prefer_social = "social" in domains
         force_selective = catalog.selection.selective_enabled and source != "activated"
-        if force_selective and prefer_plugin:
-            payload["tool_choice_prefer"] = "required"
-        elif force_selective and prefer_web:
-            payload["tool_choice_prefer"] = "required"
-        elif force_selective and prefer_social:
-            # 群内社交：避免 LLM 凭直觉答「没有主人/没这个人」而不调工具
-            payload["tool_choice_prefer"] = "required"
-        elif source.startswith("soft_recall") and prefer_plugin:
-            # 与硬域同等：软召回已命中且参数可填时，禁止空口答应
+        # 媒体工具命中也可能只是咨询或回忆，只有明确请求且候选唯一才强制。
+        if tool_names.intersection(MEDIA_REQUESTS):
+            if len(tool_names) != 1 or not media_request_argument(catalog.tools[0].name, user_text):
+                return payload
+        if (force_selective and (prefer_plugin or prefer_web or prefer_social)) or (
+            source.startswith("soft_recall") and prefer_plugin
+        ):
             payload["tool_choice_prefer"] = "required"
     return payload
 

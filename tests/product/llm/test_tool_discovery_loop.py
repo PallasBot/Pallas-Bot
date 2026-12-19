@@ -75,6 +75,71 @@ async def test_find_gap_status_distinguishes_failure(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_discovery_semantic_fallback_respects_approval_and_keyword_mode(monkeypatch):
+    from pallas.product.llm.knowledge import embedding_client
+    from pallas.product.llm.tools import registry
+
+    monkeypatch.setattr(registry, "ensure_tools_loaded", lambda: None)
+    clear_tool_registry()
+    register_discovery_tools()
+    for name in ("demo.sing", "demo.private", "demo.other"):
+        register_tool(
+            LlmToolSpec(
+                name=name,
+                description="发送一条消息" if name == "demo.other" else name,
+                parameters={"type": "object", "properties": {}},
+                domains=frozenset({"demo"}),
+                handler=lambda args: {},
+                hints=frozenset({"翻唱"}) if name == "demo.sing" else frozenset(),
+                approval_required=name == "demo.private",
+            )
+        )
+    find = next(spec.handler for spec in registry.list_registered_tools() if spec.name == TOOLS_FIND_NAME)
+    batches = []
+
+    def vectors(texts, **kwargs):
+        batches.append(texts)
+        return [[0, 1] if "demo.other" in text else [1, 0] for text in texts]
+
+    monkeypatch.setattr(embedding_client, "fetch_embeddings_sync", vectors)
+    monkeypatch.setattr(embedding_client, "embedding_capability_trace", lambda cfg: {"semantic_available": True})
+    monkeypatch.setattr("pallas.product.llm.config.resolve_llm_vector_retrieve", lambda: "hybrid")
+    assert (await find({"query": "翻唱"}, None))["activate"] == ["demo.sing"]
+    assert not batches
+
+    async def complete(messages, *, tools, **kwargs):
+        if batches:
+            assert "demo__sing" in tool_names_from_schemas(tools)
+            return {"role": "assistant", "content": "想听哪首？"}
+        return {
+            "role": "assistant",
+            "tool_calls": [
+                {"id": "find", "function": {"name": TOOLS_FIND_NAME, "arguments": {"query": "发送一段歌声"}}}
+            ],
+        }
+
+    monkeypatch.setattr("pallas.product.llm.tool_loop.complete_chat_message", complete)
+    _, assistant = await complete_with_tool_loop(
+        system_prompt="sys",
+        messages=[{"role": "user", "content": "献唱一曲"}],
+        metadata={
+            "tools_enabled": True,
+            "tool_schemas": [{"type": "function", "function": {"name": TOOLS_FIND_NAME}}],
+            "bot_id": 1,
+            "group_id": 2,
+            "user_id": 3,
+        },
+        cfg=LlmConfig(llm_base_url="http://example.test/v1", llm_model="demo", llm_tools_enabled=True),
+    )
+    assert assistant["_agent_trace"]["activated_tools"] == ["demo.sing"]
+    assert not activated_tool_names(1, 2, 3)
+    assert len(batches) == 1 and "private" not in str(batches)
+    monkeypatch.setattr("pallas.product.llm.config.resolve_llm_vector_retrieve", lambda: "keyword")
+    assert not (await find({"query": "献唱一曲"}, None))["activate"]
+    assert len(batches) == 1
+
+
+@pytest.mark.asyncio
 async def test_tools_find_activates_deferred_tool_for_next_round(monkeypatch: pytest.MonkeyPatch) -> None:
     clear_tool_registry()
     register_discovery_tools()

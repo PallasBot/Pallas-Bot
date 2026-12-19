@@ -1107,6 +1107,7 @@ async def complete_with_tool_loop(
                 )
             working.append(tool_result_message(call_id, resolved_name, context_result))
             activated = _activate_names_from_tool_result(resolved_name, result_dict, context)
+            find_payload = {}
             if resolved_name == "tools.find":
                 record_bot_llm_task(task, "tools_find_call")
                 find_payload = result_dict.get("result") if isinstance(result_dict.get("result"), dict) else {}
@@ -1116,7 +1117,7 @@ async def complete_with_tool_loop(
                     record_bot_llm_task(task, "tools_find_empty")
             if activated:
                 record_bot_llm_task(task, "tool_activate")
-                if context is not None:
+                if context is not None and find_payload.get("match_source") != "semantic":
                     from pallas.product.llm.tools.activation_cache import remember_activated_tools
 
                     remember_activated_tools(context.bot_id, context.group_id, context.user_id, activated)

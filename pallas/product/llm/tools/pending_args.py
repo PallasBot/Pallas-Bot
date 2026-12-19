@@ -216,6 +216,13 @@ def is_confirm_followup_text(text: str) -> bool:
 
 
 def clear_pending_tool_draft_for_text(bot_id: int, group_id: int | None, user_id: int, text: str) -> bool:
+    from pallas.product.llm.tools.patterns import stopped_media_domain
+
+    if stopped := stopped_media_domain(text):
+        draft = pending_tool_draft(bot_id, group_id, user_id)
+        if draft and draft.tool_name.startswith(f"{stopped}."):
+            return clear_pending_tool_draft(bot_id, group_id, user_id, tool_name=draft.tool_name)
+        return False
     if not is_cancel_followup_text(text):
         return False
     return clear_pending_tool_draft(bot_id, group_id, user_id)

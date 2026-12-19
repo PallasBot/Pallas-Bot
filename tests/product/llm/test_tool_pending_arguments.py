@@ -277,11 +277,11 @@ def test_pending_draft_scope_cancel_and_expiry(monkeypatch: pytest.MonkeyPatch) 
     assert not expired.get("tool_schemas")
 
 
-@pytest.mark.parametrize("text", ["算了", "取消", "取消提醒。", "不用了", "别提醒了"])
-def test_cancel_followup_text_accepts_short_cancel_phrases(text: str) -> None:
+def test_cancel_followup_text_accepts_short_cancel_phrases() -> None:
     from pallas.product.llm.tools.pending_args import is_cancel_followup_text
 
-    assert is_cancel_followup_text(text) is True
+    for text in ("算了", "取消", "取消提醒。", "不用了", "别提醒了"):
+        assert is_cancel_followup_text(text) is True, text
 
 
 @pytest.mark.parametrize("text", ["算了，明天下午三点提醒我开会", "好的", "取消这个提醒后重新提醒我"])
@@ -291,20 +291,27 @@ def test_cancel_followup_text_ignores_sentences_with_new_requests(text: str) -> 
     assert is_cancel_followup_text(text) is False
 
 
-@pytest.mark.asyncio
-async def test_singing_request_keeps_song_slot_for_next_turn(monkeypatch):
-    for name, hint in (("sing.sing", "唱一首"), ("sing.request_song", "点歌")):
+def register_media_tools():
+    for name, hint in (("sing.sing", "唱一首"), ("sing.request_song", "点歌"), ("draw.image", "画图")):
+        param = "prompt" if name == "draw.image" else "song"
         register_tool(
             LlmToolSpec(
                 name=name,
                 description=hint,
-                parameters={"type": "object", "properties": {"song": {"type": "string"}}, "required": ["song"]},
-                domains=frozenset({"sing"}),
+                parameters={"type": "object", "properties": {param: {"type": "string"}}, "required": [param]},
+                domains=frozenset({name.split(".")[0]}),
                 handler=lambda args: {"ok": True},
                 source=LlmToolSource.PLUGIN_COMMAND,
-                hints=frozenset({hint}),
+                hints=frozenset({hint, "唱歌"}) if name == "sing.sing" else frozenset({hint}),
             )
         )
+
+
+@pytest.mark.asyncio
+async def test_singing_request_keeps_song_slot_for_next_turn(monkeypatch):
+    from pallas.product.llm.tools.pending_args import clear_pending_tool_draft_for_text, pending_tool_draft
+
+    register_media_tools()
     scope = dict(task="llm_chat", bot_id=1, group_id=2, user_id=3)
     first = assemble_tool_bundle(user_text="你唱一个", **scope)
     assert first.get("missing_required_params") == {"sing.sing": ["song"]}
@@ -315,9 +322,28 @@ async def test_singing_request_keeps_song_slot_for_next_turn(monkeypatch):
     followup = assemble_tool_bundle(user_text="青花瓷", **scope)
     assert followup["pending_tool_call"]["tool"] == "sing.sing"
     assert [item["function"]["name"] for item in followup["tool_schemas"]] == ["sing__sing"]
+    assert not clear_pending_tool_draft_for_text(1, 2, 4, "别唱了")
+    assert not clear_pending_tool_draft_for_text(1, 2, 3, "别画了")
+    assert clear_pending_tool_draft_for_text(1, 2, 3, "别唱了")
+    assert pending_tool_draft(1, 2, 3) is None
+
+
+def test_media_choice_distinguishes_request_from_discussion():
+    register_media_tools()
     direct = assemble_tool_bundle(task="llm_chat", user_text="牛牛唱个体面")
     assert direct["tool_choice_prefer"] == "required"
     assert assemble_tool_bundle(task="llm_chat", user_text="他唱一个就走了")["tool_schema_count"] == 0
+    for text in ("你会唱歌吗", "昨天听牛牛唱歌了", "你会画图吗", "昨天有人点歌了", "画图怎么用", "唱歌好听吗"):
+        meta = assemble_tool_bundle(task="llm_chat", user_text=text)
+        assert meta["tool_schema_count"] > 0
+        assert not meta.get("tool_choice_prefer"), text
+        assert not meta.get("missing_required_params"), text
+    for text in ("唱首歌给我听", "牛牛唱一首歌吧"):
+        meta = assemble_tool_bundle(task="llm_chat", user_text=text)
+        assert meta["missing_required_params"] == {"sing.sing": ["song"]}, text
+        assert not meta.get("tool_choice_prefer")
+    for text in ("别唱一首青花瓷", "不要画图了", "不用点歌了"):
+        assert assemble_tool_bundle(task="llm_chat", user_text=text)["tool_schema_count"] == 0
 
 
 @pytest.mark.asyncio

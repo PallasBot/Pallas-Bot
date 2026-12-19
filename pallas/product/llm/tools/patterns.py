@@ -4,7 +4,34 @@ from __future__ import annotations
 
 import re
 
-SING_REQUEST = re.compile(r"^\s*(?:牛牛|你)?[，,\s]*(?:能不能|能|可以|请)?(?:给我|帮我)?唱\s*一?\s*[个首]")
+_ADDRESS = r"^\s*(?:牛牛|你)?[，,\s]*(?:能不能|能|可以|请)?(?:给我|帮我)?"
+_SING_VERB = r"唱\s*一?\s*[个首]"
+SING_REQUEST = re.compile(_ADDRESS + _SING_VERB)
+MEDIA_REQUESTS = {
+    "sing.sing": re.compile(_ADDRESS + rf"(?:{_SING_VERB}|翻唱|唱歌)"),
+    "sing.request_song": re.compile(_ADDRESS + r"(?:点歌|放歌|放首|播放|点一首|播一首)"),
+    "draw.image": re.compile(_ADDRESS + r"(?:画一?[张个幅]|画图|画画|绘制|生图)"),
+}
+_MEDIA_STOP = re.compile(_ADDRESS + r"(?:别|不要|不用|停止|取消)(?:再)?(翻唱|唱|点歌|放歌|播放|画|绘制|生图)")
+
+
+def media_request_argument(name: str, text: str) -> str | None:
+    """None 表示意图不明确，空串表示已提出请求但未给参数。"""
+    match = MEDIA_REQUESTS[name].match(text)
+    if not match:
+        return None
+    argument = text[match.end() :].strip()
+    if argument.startswith(("怎么", "如何", "为什么")) or argument.endswith(("吗", "么", "?", "？")):
+        return None
+    return argument
+
+
+def stopped_media_domain(text: str) -> str:
+    match = _MEDIA_STOP.match(text)
+    if not match:
+        return ""
+    return "draw" if match[1] in {"画", "绘制", "生图"} else "sing"
+
 
 # (regex, domain)；用 search，不要求整句匹配
 # 原则：匹配「怎么说」的祈使结构，不写死具体作品/模板名（如某张举牌）。

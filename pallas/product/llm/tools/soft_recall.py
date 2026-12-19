@@ -6,7 +6,7 @@ import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from pallas.product.llm.tools.patterns import SING_REQUEST
+from pallas.product.llm.tools.patterns import MEDIA_REQUESTS, SING_REQUEST, media_request_argument
 from pallas.product.llm.tools.score import score_tool_text
 
 if TYPE_CHECKING:
@@ -62,8 +62,14 @@ def missing_required_params_for_text(spec: LlmToolSpec, user_text: str) -> tuple
     from pallas.product.llm.tools.overrides import effective_tool_hints
 
     cues = effective_tool_hints(spec)
+    if spec.name in MEDIA_REQUESTS:
+        argument = media_request_argument(spec.name, user_text)
+        if argument is None:
+            return ()
+        user_text = argument
+        if "song" in required and re.fullmatch(r"歌(?:曲)?(?:给我听|听听)?[吧呀啊吗嘛]?[。！？!?]*", user_text):
+            return required
     if "song" in required and "sing" in spec.domains:
-        user_text = SING_REQUEST.sub("", user_text)
         cues |= _SING_SONG_REQUEST_CUES
     residual = residual_after_cues(user_text, cues)
     if len(residual) < 2:

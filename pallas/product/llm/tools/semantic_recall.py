@@ -14,10 +14,13 @@ if TYPE_CHECKING:
 DEFAULT_SEMANTIC_RECALL_MIN_SCORE = 40
 
 
-def semantic_tool_descriptor(spec: LlmToolSpec) -> str:
+def semantic_tool_descriptor(spec: LlmToolSpec, *, discovery: bool = False) -> str:
     from pallas.product.llm.tools.overrides import effective_tool_hints
 
     hints = "、".join(sorted(effective_tool_hints(spec)))
+    if discovery and hints:
+        # 跨域对比用户说法，避免插件描述中的禁止项、示例和通用指令干扰排序。
+        return hints
     return "\n".join(item for item in (spec.name, spec.description, hints) if item)
 
 
@@ -28,6 +31,7 @@ def select_semantic_recall_hits(
     cfg: LlmConfig | None = None,
     min_score: int = DEFAULT_SEMANTIC_RECALL_MIN_SCORE,
     max_candidates: int = 3,
+    discovery: bool = False,
 ) -> list[SoftRecallHit]:
     """返回语义相近的候选；embedding 不可用时不改变既有选型。"""
     query = str(user_text or "").strip()
@@ -41,8 +45,8 @@ def select_semantic_recall_hits(
     capability = embedding_capability_trace(cfg)
     if not capability.get("semantic_available"):
         return []
-    descriptors = [semantic_tool_descriptor(spec) for spec in eligible_specs]
-    vectors = fetch_embeddings_sync([query, *descriptors], cfg=cfg, timeout_sec=0.8)
+    descriptors = [semantic_tool_descriptor(spec, discovery=discovery) for spec in eligible_specs]
+    vectors = fetch_embeddings_sync([query, *descriptors], cfg=cfg, timeout_sec=0.8, fallback_stub=False)
     if not vectors or len(vectors) != len(descriptors) + 1:
         return []
     if embedding_capability_trace(cfg).get("embedding_fallback"):
