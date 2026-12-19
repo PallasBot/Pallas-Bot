@@ -379,6 +379,9 @@ def test_llm_quote_delivery_uses_validated_candidate_id() -> None:
         group_id=123,
         mention_cooldown_sec=900,
     ) == (None, None)
+    assert llm_delivery.resolve_llm_reply_delivery(
+        {**task, "reply_anchor_ids": [87]}, group_id=123, mention_cooldown_sec=900
+    ) == (None, None)
 
 
 def test_llm_quote_delivery_accepts_negative_candidate_id_but_not_zero_or_boolean() -> None:
@@ -537,6 +540,11 @@ async def test_llm_callback_confirms_followup_only_after_visible_delivery(
     clear_followup_window_state()
     clear_group_activity_for_tests()
     token = note_hard_speak_trigger(99, 42, 7, window_seconds=45, max_total_seconds=180)
+    asked = []
+    monkeypatch.setattr(
+        "pallas.product.llm.memory.followup_guard.mark_followup_memory_asked",
+        lambda *_args: asked.append(True),
+    )
     sent: list[str] = []
 
     async def fake_send_with_receipt(_bot, _group_id, reply, **_kwargs):
@@ -569,6 +577,8 @@ async def test_llm_callback_confirms_followup_only_after_visible_delivery(
             "is_to_me": True,
             "speak_trigger": "to_me",
             "followup_token": token,
+            "followup_content": "我准备去吃番茄锅",
+            "followup_memory_entry_ids": ["42"],
         },
         bot=SimpleNamespace(self_id="99"),
         group_id=42,
@@ -581,6 +591,7 @@ async def test_llm_callback_confirms_followup_only_after_visible_delivery(
         sleeper=lambda _delay: None,
     )
 
+    assert bool(asked) == ("番茄锅" in text and expected_window)
     assert (
         in_followup_window(
             99,

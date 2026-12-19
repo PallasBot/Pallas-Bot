@@ -97,6 +97,28 @@ def observe_human_message(
     return snapshot
 
 
+def has_interleaved_speakers(group_id: int, message_id: int, user_id: int, bot_id: int) -> bool:
+    """仅用当前消息之前的真人发言确认 A→B→A，排除排队期间的新消息。"""
+    from pallas.product.llm.sender_identity import sender_kind
+
+    state = _ACTIVITY.get(group_id)
+    if not state or not message_id:
+        return False
+    anchor = state.message_seq.get(message_id)
+    current = next((ts for ts, uid, seq in state.humans if seq == anchor and uid == user_id), None)
+    if current is None:
+        return False
+    other = False
+    for ts, uid, seq in reversed(state.humans):
+        if seq >= anchor or current - ts > _DIALOGUE_WINDOW_SEC:
+            continue
+        if uid == user_id:
+            return other
+        if uid > 0 and sender_kind(uid, self_bot_id=bot_id) == "human":
+            other = True
+    return False
+
+
 def note_bot_delivery(
     group_id: int | None,
     *,

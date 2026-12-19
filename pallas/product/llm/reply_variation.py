@@ -44,7 +44,7 @@ _ATTITUDE_SKELETON_PATTERNS = (
 _ATTITUDE_SKELETON_MIN_OCCURRENCES = 2
 _ATTITUDE_SKELETON_WINDOW = 6
 
-_USER_WAIT_SUFFIXES = ("?", "？", "...", "…", "、")
+_USER_WAIT_SUFFIXES = ("...", "…", "、")
 _USER_WAIT_TOKENS = ("等等", "等下", "先别", "我补一句", "还有", "然后")
 _STRUCTURE_MARKERS = ("先", "别", "可以", "不用", "慢慢", "一下", "这事", "你先")
 _GENERIC_PREFIX_MIN_LEN = 3
@@ -113,6 +113,12 @@ def should_wait_for_more(user_text: str, *, is_to_me: bool = False, is_followup:
     text = str(user_text or "").strip()
     if not text:
         return False
+    if text.endswith(("?", "？")):
+        from pallas.product.llm.reply_necessity import looks_like_open_group_question
+
+        return not looks_like_open_group_question(text) or any(
+            token in text for token in ("等等", "等下", "先别", "我补一句")
+        )
     if any(text.endswith(token) for token in _USER_WAIT_SUFFIXES):
         return True
     return any(token in text[-8:] for token in _USER_WAIT_TOKENS)
@@ -137,7 +143,7 @@ def _motif_ngrams_for_text(text: str) -> set[str]:
     return grams
 
 
-def extract_recent_motifs(texts: list[str]) -> list[str]:
+def extract_recent_motifs(texts: list[str], *, user_text: str = "") -> list[str]:
     """从近窗 assistant 回复里统计重复中文片段，自动当成本轮母题（无需手维黑名单）。"""
     recent_texts = [str(item or "").strip() for item in texts[-_MOTIF_WINDOW:] if str(item or "").strip()]
     if len(recent_texts) < _MOTIF_MIN_DOCS:
@@ -148,7 +154,9 @@ def extract_recent_motifs(texts: list[str]) -> list[str]:
         for gram in _motif_ngrams_for_text(text):
             doc_freq[gram] += 1
 
-    candidates = [(gram, count) for gram, count in doc_freq.items() if count >= _MOTIF_MIN_DOCS]
+    candidates = [
+        (gram, count) for gram, count in doc_freq.items() if count >= _MOTIF_MIN_DOCS and gram not in user_text
+    ]
     # 先高文档频，再偏长，抓住「牛角」这类真正发粘核心
     candidates.sort(key=lambda item: (-item[1], -len(item[0]), item[0]))
     picked: list[str] = []
@@ -163,22 +171,6 @@ def extract_recent_motifs(texts: list[str]) -> list[str]:
 
 def count_echo_question_openers(texts: list[str]) -> int:
     return sum(1 for text in texts if _ECHO_QUESTION_RE.match(str(text or "").strip()))
-
-
-def repeated_assistant_openers(turns: list[LlmChatTurn], *, limit: int = 3) -> list[str]:
-    seen: list[str] = []
-    for turn in reversed(turns):
-        if turn.role != "assistant":
-            continue
-        text = str(turn.content or "").strip()
-        if not text:
-            continue
-        opener = classify_repeated_opener(text)
-        if opener and opener not in seen:
-            seen.append(opener)
-        if len(seen) >= limit:
-            break
-    return seen
 
 
 def classify_repeated_opener(text: str) -> str:
@@ -244,50 +236,35 @@ def repeated_attitude_skeletons(texts: list[str]) -> list[str]:
     return picked
 
 
-def build_recent_reply_variation_hint(turns: list[LlmChatTurn]) -> str:
+def build_recent_reply_variation_hint(turns: list[LlmChatTurn], *, current_text: str = "") -> str:
     assistant_texts = [str(turn.content or "").strip() for turn in turns if turn.role == "assistant" and turn.content]
-    if not assistant_texts:
+    user_texts = [turn.content for turn in turns if turn.role == "user" and turn.content]
+    return build_variation_hint_from_recent_texts(
+        assistant_texts, user_text="\n".join([*user_texts[-_MOTIF_WINDOW:], current_text])
+    )
+
+
+def build_variation_hint_from_recent_texts(recent_texts: list[str], *, user_text: str = "") -> str:
+    assistant_texts = [text.strip() for text in recent_texts if text and text.strip()]
+    if len(assistant_texts) < 2:
         return ""
 
     hints: list[str] = []
-    motifs = extract_recent_motifs(assistant_texts)
+    recent4 = assistant_texts[-4:]
+    counts = Counter(classify_repeated_opener(text) for text in recent4)
+    openers = [word for word, count in counts.items() if word and count >= 2 and word not in user_text]
+    if openers:
+        hints.append("刚才几次都这样开头，这轮换个接法：" + "、".join(openers))
+    motifs = [
+        gram
+        for gram in extract_recent_motifs(assistant_texts, user_text=user_text)
+        if not any(gram in opener for opener in openers)
+    ]
     if motifs:
-        hints.append("最近几轮别老围着这些短窗母题打转：" + "、".join(motifs) + "；换隐喻或直接短怼")
+        hints.append("最近用得多的说法，换个表达：" + "、".join(motifs))
     attitude_skeletons = repeated_attitude_skeletons(assistant_texts)
     if attitude_skeletons:
         hints.append("最近回顶/拒绝句式用太多，换个温和的说法：" + "、".join(attitude_skeletons))
-    openers = repeated_assistant_openers(turns)
-    if openers:
-        hints.append("最近几轮别再用这些开头：" + "、".join(openers))
-        try:
-            from pallas.product.persona.affect_kernel import (
-                build_persona_affect_contract,
-                build_variation_hint_from_contract,
-            )
-
-            affect_hint = build_variation_hint_from_contract(
-                build_persona_affect_contract(repeated_openers=openers),
-            )
-            if affect_hint and affect_hint not in hints:
-                hints.append(affect_hint.removeprefix("【开头去重】"))
-        except Exception:
-            pass
-
-    # 同一开头连用 ≥2 次时加重提示（去重指令常被维护者样本盖过）
-    recent4 = assistant_texts[-4:]
-    opener_counts: dict[str, int] = {}
-    for text in recent4:
-        opener = classify_repeated_opener(text)
-        if not opener:
-            continue
-        opener_counts[opener] = opener_counts.get(opener, 0) + 1
-    sticky = [opener for opener, count in opener_counts.items() if count >= 2]
-    if sticky:
-        hints.insert(0, "严禁再用这些已重复的开头：" + "、".join(sticky) + "；换完全不同的起手")
-        from pallas.product.persona.soft_agree_fillers import SOFT_AGREE_OPENERS
-
-        if any(item in SOFT_AGREE_OPENERS for item in sticky):
-            hints.insert(1, "别用行行行/好好好/还行吧起手，直接接话题")
 
     if count_echo_question_openers(recent4) >= 2:
         hints.insert(0, "最近老用「复读对方词？」起手，这轮直接接话，别再复读反问")
@@ -327,51 +304,9 @@ def build_recent_reply_variation_hint(turns: list[LlmChatTurn]) -> str:
             hints.append("最近句式有点一个模子，少用“先判断一下、再补解释”的答法")
 
     endings = [text[-1] for text in assistant_texts[-3:] if text]
-    if len(endings) >= 3 and len(set(endings)) == 1:
+    if len(endings) >= 3 and len(set(endings)) == 1 and endings[0] not in "。.!！":
         hints.append("最近收尾太像模板，换个自然收口")
 
     if not hints:
         return ""
     return "【本轮表达去重】\n- " + "\n- ".join(hints[:5])
-
-
-def build_variation_hint_from_recent_texts(recent_texts: list[str]) -> str:
-    texts = [str(item or "").strip() for item in recent_texts if str(item or "").strip()]
-    if not texts:
-        return ""
-
-    hints: list[str] = []
-    motifs = extract_recent_motifs(texts)
-    if motifs:
-        hints.append("最近几轮别老围着这些短窗母题打转：" + "、".join(motifs) + "；换隐喻或直接短怼")
-    openers: list[str] = []
-    for text in reversed(texts[-6:]):
-        opener = classify_repeated_opener(text)
-        if opener and opener not in openers:
-            openers.append(opener)
-        if len(openers) >= 3:
-            break
-    if openers:
-        hints.append("最近几轮别再用这些开头：" + "、".join(openers))
-
-    recent = texts[-3:]
-    if count_echo_question_openers(texts[-4:]) >= 2:
-        hints.insert(0, "最近老用「复读对方词？」起手，这轮直接接话，别再复读反问")
-    animal_openers = sum(1 for text in recent if _ANIMAL_OPENER_RE.match(text))
-    if animal_openers >= 2:
-        hints.append("最近开头动物口癖太多，别再用哞~/喵~ 起手")
-
-    kaomoji_count = sum(1 for text in recent if has_kaomoji_suffix(text))
-    if kaomoji_count >= 2:
-        hints.append("最近句尾颜文字太像模板，这轮别加 (*…*) 这类 ASCII 表情")
-
-    if recent and min(len(text) for text in recent) >= 28:
-        hints.append("最近解释偏满，这轮优先短一点，像顺手接一句")
-
-    endings = [text[-1] for text in recent if text]
-    if len(endings) >= 3 and len(set(endings)) == 1:
-        hints.append("最近收尾太像模板，换个自然收口")
-
-    if not hints:
-        return ""
-    return "【本轮表达去重】\n- " + "\n- ".join(hints[:4])

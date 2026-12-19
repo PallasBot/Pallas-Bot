@@ -185,6 +185,11 @@ def is_topic_followup(text: str) -> bool:
     }
 
 
+def is_direct_stop_request(text: str) -> bool:
+    plain = text.strip("。！？!?，,、~～ ")
+    return bool(_STOP_EXACT_RE.fullmatch(plain)) or plain.removeprefix("先") in _STOP_PHRASES or plain in _STOP_PHRASES
+
+
 def is_followup_stop_request(text: str) -> bool:
     plain = str(text or "").strip().strip("。！？!?，,、~～ ")
     if not plain or len(plain) > 24:
@@ -359,6 +364,10 @@ def _continues_previous_reply(previous_reply: str, current_text: str) -> bool:
     ):
         return True
     asked = _looks_like_question(previous)
+    if asked and not current.endswith(("?", "？")):
+        answer = compact.removeprefix("我").removeprefix("不")
+        if len(answer) == 1 and f"{answer}不{answer}" in previous:
+            return True
     if asked and compact in _SHORT_ANSWER_WORDS:
         return True
     if len(compact) <= 12 and _TIME_ANSWER_RE.fullmatch(compact):

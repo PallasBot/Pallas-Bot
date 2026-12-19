@@ -73,6 +73,8 @@ def build_scene_tone_hint(text: str, *, stance: str) -> str | None:
     """对温和场景生成一轮软语气提示；尖锐/中性闲聊返回 None。"""
     from pallas.product.persona.occasion import infer_expression_occasion
 
+    if re.search(r"考完|面试完|答辩完|刚提交|投完简历", text):
+        return "【本轮场景】区分事情结束和结果揭晓。没说结果时只聊过程或感受，别道贺、预设通过或拿证。"
     occasion = str(infer_expression_occasion(text, stance) or "").strip()
     hint = _SCENE_TONE_HINTS.get(occasion)
     if not hint:

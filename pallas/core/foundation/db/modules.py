@@ -462,6 +462,7 @@ class LlmChatMessage(Document):
 
 class LlmMemoryEntry(Document):
     entry_id: int = Field(...)
+    subject_user_id: int | None = None
     bot_id: int = Field(...)
     group_id: int = Field(default=0)
     keywords: str = Field(default="")

@@ -18,8 +18,9 @@ from pallas.product.llm.reply_shape import ReplyShapePolicy
 from pallas.product.llm.turn_policy import TurnPolicy
 
 
-def test_timeline_keeps_latest_complete_messages_and_matching_sources():
-    from pallas.product.llm.group_timeline import format_group_timeline_context
+@pytest.mark.asyncio
+async def test_timeline_keeps_latest_complete_messages_and_matching_sources(monkeypatch):
+    from pallas.product.llm.group_timeline import build_recent_group_timeline_context, format_group_timeline_context
 
     messages = [
         SimpleNamespace(
@@ -36,16 +37,25 @@ def test_timeline_keeps_latest_complete_messages_and_matching_sources():
     context = format_group_timeline_context(messages, current_user_id=16)
     assert "当前发言人" in context.text
     assert "其他群友" in context.text
+    assert len({line.split("：")[0] for line in context.text.splitlines()[1:]}) == len(context.snapshot_sources)
     assert len(context.text) <= 2400
     assert not context.images
     assert context.text.endswith(messages[-1].plain_text)
     assert [text for _, _, text in context.snapshot_sources] == [
         msg.plain_text for msg in messages if msg.plain_text in context.text
     ]
+    messages[1].reply_to_message_id = 1
+    repo = SimpleNamespace(find_recent_in_group=AsyncMock(return_value=messages))
+    monkeypatch.setattr("pallas.product.llm.group_timeline.make_message_repository", lambda: repo)
+    quoted = await build_recent_group_timeline_context(
+        42, current_message_id=17, current_message_time=17, current_user_id=16, quoted_message_id=2
+    )
+    assert [uid for uid, _, _ in quoted.snapshot_sources] == [1, 2]
+    assert len(quoted.images) == 1
 
 
 def test_quote_distinguishes_own_message_from_another_speaker():
-    from pallas.product.llm.assembler.context import starts_new_group_topic
+    from pallas.product.llm.assembler.context import progress_history
     from pallas.product.llm.group_timeline import build_current_reply_context
     from pallas.product.llm.session_models import LlmChatTurn
 
@@ -55,10 +65,26 @@ def test_quote_distinguishes_own_message_from_another_speaker():
     other = build_current_reply_context(**args, current_user_id=33)
     assert own != other and candidate.text in own and candidate.text in other
     old = [LlmChatTurn(role="user", content="我在准备面试", user_id=7, created_at=100)]
-    assert starts_new_group_topic("服务器上线了", old)
-    assert starts_new_group_topic("我刚考完驾照", [])
-    assert not starts_new_group_topic("我面试通过了", old)
-    assert not starts_new_group_topic("通过了", old)
+    assert progress_history("服务器上线了", old) == []
+    assert progress_history("我刚考完驾照", []) == []
+    assert progress_history("我面试通过了", old) == old
+    assert progress_history("通过了", old) is None
+
+    cup = [LlmChatTurn(role="user", content="我在做陶杯", user_id=7, created_at=101)]
+    assert progress_history("我的陶杯出窑了", old + cup) == cup
+    assert progress_history("我也考完了", old) is None
+    assert progress_history("我也考完驾照了", old) is None
+
+    from pallas.product.llm.reply_variation import build_recent_reply_variation_hint
+
+    replies = [
+        LlmChatTurn(role="assistant", content=text, user_id=7, created_at=102)
+        for text in ("蓝色陶杯很漂亮", "蓝色陶杯出窑啦", "这下稳了，真香", "这下稳了，收工")
+    ]
+    assert not build_recent_reply_variation_hint(cup + replies[:1])
+    hint = build_recent_reply_variation_hint(cup + replies, current_text="蓝色陶杯")
+    assert "陶杯" not in hint and "蓝色" not in hint
+    assert hint.count("这下稳了") == 1
 
 
 def test_assembler_package_omits_retired_repeater_context() -> None:
@@ -778,6 +804,28 @@ async def test_personal_followup_memory_is_scoped_recent_and_topic_matched(monke
     text, result = await run("我的陶杯出窑了", base)
     assert "正在做陶杯" in text
     assert result.trace["followup_entry_ids"] == ["501"]
+    from pallas.product.llm.memory.retrieve import filter_memory_candidates_for_scope
+
+    same_text = [{**base, "subject_user_id": uid} for uid in (8, 7)]
+    scope = dict(bot_id=1, group_id=42, now=now)
+    assert filter_memory_candidates_for_scope(same_text, user_id=7, **scope) == same_text[1:]
+    assert not filter_memory_candidates_for_scope(same_text, **scope)
+    assert not filter_memory_candidates_for_scope(
+        same_text, bot_id=1, group_id=43, user_id=7, shared_group_ids={42}, now=now
+    )
+    from pallas.product.llm.memory.auto_episode import personal_episode_subject
+    from pallas.product.llm.memory.followup_guard import asked_about_episode
+
+    assert personal_episode_subject("我正在做陶杯，准备周末拿去烧制", 7) == 7
+    for text in ("我朋友正在做陶杯", "我听说小李要做陶杯", "我在帮他做陶杯", "我们要做陶杯", "小李说我在做陶杯"):
+        assert personal_episode_subject(text, 7) is None
+    assert asked_about_episode("陶杯烧好了吗？", base["content"])
+    assert not asked_about_episode("恭喜呀！", base["content"])
+    assert not asked_about_episode("陶杯真好看", base["content"])
+    assert not asked_about_episode("今天吃什么？", base["content"])
+    assert not asked_about_episode("你准备什么时候出发？", "我准备烧制陶杯")
+    unrelated, _ = await run("我正在准备驾照考试", {**base, "content": "我正在做陶杯"})
+    assert not unrelated
 
     cases = [
         ("我的陶杯出窑了", {**base, "user_id": 8}),

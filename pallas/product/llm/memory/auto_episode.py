@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import re
 from typing import Any
 
 from nonebot import logger
@@ -62,9 +63,20 @@ def _transcript_signature(transcript: str) -> str:
     return hashlib.sha256(transcript.encode("utf-8")).hexdigest()
 
 
-async def _save_auto_episode(*, bot_id: int, group_id: int, content: str, source: str, cfg: LlmConfig) -> bool:
+def personal_episode_subject(text: str, user_id: int | None) -> int | None:
+    """只给直接自述的个人计划绑定当事人，转述和群体事件不绑定。"""
+    if not user_id or user_id <= 0 or not re.match(r"^我(?:正在|打算|准备|计划|最近在|这几天在|明天要|下周要)", text):
+        return None
+    if re.search(r"帮|替|听说|转述|我们|大家|[他她你？?：:“”「」@]|\[CQ:", text):
+        return None
+    return user_id
+
+
+async def _save_auto_episode(
+    *, bot_id: int, group_id: int, content: str, source: str, cfg: LlmConfig, subject_user_id: int | None = None
+) -> bool:
     try:
-        ok = await save_memory_entry(bot_id, group_id, content, source=source, cfg=cfg)
+        ok = await save_memory_entry(bot_id, group_id, content, source=source, cfg=cfg, subject_user_id=subject_user_id)
     except Exception as exc:
         logger.warning("Auto episode save failed for bot [{}] and group [{}]: [{}]", bot_id, group_id, exc)
         return False
@@ -72,6 +84,9 @@ async def _save_auto_episode(*, bot_id: int, group_id: int, content: str, source
         return False
     scope = "summary" if source == "auto_episode_summary" else "episode"
     _mark_written(bot_id, group_id, scope=scope)
+    if subject_user_id is not None:
+        # 群图谱没有个人归属隔离，个人计划只走按当事人召回的路径。
+        return True
     try:
         from pallas.product.llm.memory.graph.extract import schedule_extract_after_episode_write
 
@@ -103,6 +118,7 @@ async def maybe_auto_save_episode(
     bot_id: int,
     group_id: int | None,
     user_text: str,
+    user_id: int | None = None,
     cfg: LlmConfig | None = None,
 ) -> bool:
     """若本轮用户话含明确事件信号，写入 memory（source=auto_episode）。"""
@@ -126,7 +142,12 @@ async def maybe_auto_save_episode(
     ):
         return False
     return await _save_auto_episode(
-        bot_id=int(bot_id), group_id=int(group_id), content=raw, source="auto_episode", cfg=c
+        bot_id=int(bot_id),
+        group_id=int(group_id),
+        content=raw,
+        source="auto_episode",
+        cfg=c,
+        subject_user_id=personal_episode_subject(raw, user_id),
     )
 
 

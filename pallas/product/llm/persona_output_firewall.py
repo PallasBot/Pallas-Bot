@@ -199,7 +199,11 @@ def inspect_persona_output(
         rule_ids.append("roleplay_stage_direction")
     if _MODEL_IDENTITY_RE.search(plain):
         rule_ids.append("self_identity_conflict")
-    if _REPEATED_WEAK_FILLER_RE.search(plain):
+    # 笑声可以引出具体回应；只剩标点时仍按原文检查。
+    filler_text = plain
+    if plain.startswith("哈哈哈") and re.search(r"[^\W嗯呃额哦啊哈好行]", plain):
+        filler_text = plain.lstrip("哈")
+    if _REPEATED_WEAK_FILLER_RE.search(filler_text):
         rule_ids.append("repeated_weak_filler")
     if _ANIMAL_PERSONA_DRIFT_RE.search(plain):
         rule_ids.append("animal_persona_drift")

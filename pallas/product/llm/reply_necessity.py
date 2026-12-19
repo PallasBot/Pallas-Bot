@@ -89,7 +89,13 @@ def is_high_frequency_short_reaction(text: str) -> bool:
 
 def is_low_value_social_turn(text: str) -> bool:
     plain = str(text or "").strip()
-    return bool(plain) and len(plain) <= 24 and not has_reply_obligation(plain)
+    return (
+        bool(plain)
+        and len(plain) <= 24
+        and not (
+            has_reply_obligation(plain) or looks_like_open_group_question(plain) or looks_like_shared_achievement(plain)
+        )
+    )
 
 
 def has_reply_obligation(text: str) -> bool:
@@ -270,6 +276,7 @@ def evaluate_reply_necessity_gate(
     has_candidate_pool: bool = False,
     is_mentioned: bool = False,
     is_followup: bool = False,
+    ambient_selected: bool = False,
     recent_bot_reply_count: int = 0,
     threshold: int = REPLY_NECESSITY_TRIGGER_SCORE,
     user_affinity: float | None = None,
@@ -294,9 +301,18 @@ def evaluate_reply_necessity_gate(
     )
     decision: ReplyNecessityGateDecision = "proceed" if scored.score >= int(threshold) else "skip"
     plain = str(text or "").strip()
+    # 抽样已通过的开放提问和分享只复核感知阶段没有的近期发言与关系信号。
+    accepted_ambient = (
+        ambient_selected
+        and not recent_bot_reply_count
+        and not bot_recently_replied
+        and (user_affinity is None or user_affinity >= affinity_silence_threshold)
+        and (looks_like_open_group_question(plain) or looks_like_shared_achievement(plain))
+        and not is_bystander_plain_text(plain, bot_id=bot_id)
+    )
     if (
         decision == "skip"
-        and (replied_recent_message or is_followup)
+        and (replied_recent_message or is_followup or accepted_ambient)
         and not is_noise_fragment(plain)
         and not looks_like_spam_or_promo(plain)
     ):

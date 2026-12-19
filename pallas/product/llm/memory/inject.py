@@ -77,6 +77,7 @@ class MemoryInjectionResult(BaseModel):
     system_prompt: str
     trace: dict[str, Any] = Field(default_factory=dict)
     shared_experiences: list[dict[str, Any]] = Field(default_factory=list, exclude=True, repr=False)
+    followup_content: str = Field(default="", exclude=True, repr=False)
     other_scope_experiences: list[dict[str, Any]] = Field(default_factory=list, exclude=True, repr=False)
 
 
@@ -254,11 +255,14 @@ def format_memory_blocks(
             continue
         seen.add(content)
         section = memory_source_section(str(item.get("source") or ""))
+        if group_scoped_experience and item.get("subject_user_id"):
+            section = "【当前发言人此前的自述】"
         if other_scope_experience and section == "【已确认群事件】":
             section = "【其他范围旧事】"
         grouped.setdefault(section, []).append(content)
     order = (
         "【用户明确教导】",
+        "【当前发言人此前的自述】",
         "【已确认群事件】",
         "【其他范围旧事】",
         "【相关 IP 知识】",
@@ -270,7 +274,9 @@ def format_memory_blocks(
         entries = grouped.get(section) or []
         if not entries:
             continue
-        if section == "【相关记忆图谱】":
+        if section == "【当前发言人此前的自述】":
+            qualifier = "只在对方继续聊这件事时参考，不推断结果，不必追问。"
+        elif section == "【相关记忆图谱】":
             qualifier = "来自群记忆图谱的关系摘要，仅在当前话题相关时参考，不得覆盖核心人设与用户当下请求。"
         elif group_scoped_experience and section == "【已确认群事件】":
             qualifier = (
@@ -366,6 +372,7 @@ async def enrich_system_with_memory_context(
     bot_id: int,
     group_id: int | None,
     query_text: str,
+    user_id: int | None = None,
     cfg: LlmConfig | None = None,
     allow_persistent_memory: bool = True,
     defer_shared_experiences: bool = False,
@@ -400,6 +407,8 @@ async def enrich_system_with_memory_context(
 
     suppress_auto_group_event_noise = defer_shared_experiences and not include_global_experiences
     retrieve_options: dict[str, Any] = {"cfg": c}
+    if user_id:
+        retrieve_options["user_id"] = user_id
     if suppress_auto_group_event_noise:
         retrieve_options["suppress_auto_group_event_noise"] = True
     hits = await retrieve_memory_hits(bot_id, group_id, query_text, **retrieve_options)

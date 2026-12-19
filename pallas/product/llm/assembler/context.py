@@ -43,23 +43,35 @@ def _is_explicit_memory_recall(query_text: str) -> bool:
     return any(cue in text for cue in _EXPLICIT_RECALL_CUES)
 
 
-def starts_new_group_topic(text: str, recent_turns: Sequence[LlmChatTurn]) -> bool:
-    """独立报进展时，只沿用能从本人发言确认的话题。"""
+def progress_history(text: str, recent_turns: Sequence[LlmChatTurn]) -> list[LlmChatTurn] | None:
+    """独立进展仅保留本人相关问答；None 表示沿用常规上下文。"""
     from pallas.product.llm.memory.retrieve import tokenize_for_memory
     from pallas.product.llm.reply_necessity import looks_like_shared_achievement
+    from pallas.product.llm.session_models import is_session_summary_turn
 
     plain = text.strip().rstrip("。！!~～")
-    if _is_explicit_memory_recall(plain) or plain.endswith(("?", "？")):
-        return False
+    if (
+        _is_explicit_memory_recall(plain)
+        or plain.endswith(("?", "？"))
+        or plain.startswith(("我也", "我还", "他也", "她也", "那我", "刚才", "接着"))
+    ):
+        return None
     if not (looks_like_shared_achievement(plain) or re.search(r"(?:考完|拿到|做完|写完|完成).{2,}$", plain)):
-        return False
+        return None
     subject = re.sub(
         r"我[的们]?|刚刚?|今天|终于|已经|第一次|成功|考完|拿到|做完|写完|完成|通过|上线|出窑|了", " ", plain
     )
     topics = tokenize_for_memory(subject)
-    return bool(topics) and not any(
-        turn.role == "user" and topics.intersection(tokenize_for_memory(turn.content)) for turn in recent_turns
-    )
+    if not topics:
+        return None
+    selected = []
+    keep = False
+    for turn in recent_turns:
+        if turn.role == "user":
+            keep = not is_session_summary_turn(turn) and bool(topics & tokenize_for_memory(turn.content))
+        if keep:
+            selected.append(turn)
+    return selected
 
 
 def _allow_shared_experiences(query_text: str, group_timeline: str) -> bool:
@@ -125,6 +137,8 @@ def _select_group_experiences(
             continue
         is_followup_item = False
         if is_personal_memory_item(item):
+            if item.get("subject_user_id") is not None and item["subject_user_id"] != user_id:
+                continue
             if explicit_memory_recall:
                 is_followup_item = False
             elif user_id and is_personal_followup_eligible(
@@ -222,6 +236,7 @@ async def assemble_group_experience_context(
     )
     if followup_entry_ids:
         memory_result.trace["followup_entry_ids"] = sorted(set(followup_entry_ids))
+        memory_result.followup_content = selected[0]["content"]
     selected_global = (
         _select_global_experiences(
             memory_result.other_scope_experiences,
@@ -278,6 +293,7 @@ class ChatContextBundle:
     auto_person_facts_injected_count: int | None = None
     personal_old_topics_injected_count: int | None = None
     followup_memory_entry_ids: tuple[str, ...] = ()
+    followup_content: str = ""
     stage_durations_ms: dict[str, int] = field(default_factory=dict)
 
     def blocks(self) -> list[str]:
@@ -327,6 +343,7 @@ async def assemble_direct_chat_context(
         "",
         bot_id=bot_id,
         group_id=group_id,
+        user_id=user_id,
         query_text=query_text,
         cfg=cfg,
         allow_persistent_memory=allow_persistent_memory,
@@ -491,6 +508,7 @@ async def assemble_direct_chat_context(
         auto_person_facts_injected_count=auto_person_facts_injected_count,
         personal_old_topics_injected_count=personal_old_topics_injected_count,
         followup_memory_entry_ids=followup_memory_entry_ids,
+        followup_content=memory_result.followup_content,
         stage_durations_ms=stage_durations_ms,
     )
 

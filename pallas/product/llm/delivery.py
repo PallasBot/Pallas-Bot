@@ -450,6 +450,10 @@ def resolve_llm_reply_delivery(
 def _resolve_quote_reply_target(task: dict) -> tuple[int | None, int | None]:
     """Quote only an offered candidate id recorded in the task; unknown ids degrade to plain."""
     selected_id = _parse_nonzero_message_id(task.get("reply_to_message_id"))
+    if "reply_anchor_ids" in task and selected_id not in {
+        _parse_nonzero_message_id(value) for value in task["reply_anchor_ids"] or ()
+    }:
+        return None, None
     candidate_ids = {
         message_id
         for item in list(task.get("reply_candidate_ids") or [])
@@ -864,7 +868,6 @@ async def deliver_llm_callback_success(
             if len(sent_indexes) == 1 and task_type == LLM_CHAT_TASK_TYPE:
                 from pallas.product.llm.followup_window import confirm_hard_speak_delivery
                 from pallas.product.llm.group_activity import note_bot_delivery
-                from pallas.product.llm.memory.followup_guard import mark_followup_memory_asked
 
                 followup_cfg = get_llm_config()
                 followup_token = str(task.get("followup_token") or "").strip()
@@ -883,12 +886,16 @@ async def deliver_llm_callback_success(
                     bot_id=_safe_int(task.get("bot_id") or bot_id),
                     trigger=str(task.get("speak_trigger") or ""),
                 )
-                mark_followup_memory_asked(
-                    _safe_int(task.get("bot_id") or bot_id),
-                    _safe_int(group_id),
-                    _safe_int(task.get("user_id")),
-                    task.get("followup_memory_entry_ids"),
-                )
+            if task_type == LLM_CHAT_TASK_TYPE and task.get("followup_memory_entry_ids"):
+                from pallas.product.llm.memory.followup_guard import asked_about_episode, mark_followup_memory_asked
+
+                if asked_about_episode(str(segment), str(task.get("followup_content") or "")):
+                    mark_followup_memory_asked(
+                        _safe_int(task.get("bot_id") or bot_id),
+                        _safe_int(group_id),
+                        _safe_int(task.get("user_id")),
+                        task.get("followup_memory_entry_ids"),
+                    )
         text_delivered = len(sent_indexes) == len(delivery_segments)
         delivered = text_delivered
     has_delivery_target = group_id is not None and bot is not None

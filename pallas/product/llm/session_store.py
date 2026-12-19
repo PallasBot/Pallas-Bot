@@ -348,9 +348,13 @@ def format_group_ambient_block_with_snapshot(
         return block, []
     snapshot: list[dict[str, object]] = []
     scope = normalize_group_scope(group_id)
+    labels: dict[int, int] = {}
     for turn in turns:
         raw = str(turn.content or "").strip()
-        label = "帕拉斯" if turn.role == "assistant" else "其他群友"
+        if turn.role == "assistant":
+            label = "帕拉斯"
+        else:
+            label = f"其他群友{labels.setdefault(turn.user_id, len(labels) + 1)}"
         line = sanitize_prompt_literal(f"{label}：{raw}", max_len=512)
         if not line:
             continue
@@ -386,6 +390,7 @@ async def build_llm_chat_messages(
     cfg: LlmConfig | None = None,
     include_history: bool = True,
     history_limit: int | None = None,
+    selected_history: list[LlmChatTurn] | None = None,
     include_group_ambient: bool = True,
     ambient_turns_out: list[dict[str, object]] | None = None,
     ambient_message_token_out: list[str] | None = None,
@@ -440,7 +445,9 @@ async def build_llm_chat_messages(
                     ambient_message_token_out.append(ambient_token)
 
     if include_history:
-        history = await list_user_llm_messages(bot_id, group_id, user_id, limit=history_limit, cfg=c)
+        history = selected_history
+        if history is None:
+            history = await list_user_llm_messages(bot_id, group_id, user_id, limit=history_limit, cfg=c)
         for turn in history:
             item = turn_to_completion_message(turn, max_len=c.llm_history_turn_max_len)
             if item is not None:

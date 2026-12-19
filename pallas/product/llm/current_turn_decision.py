@@ -278,8 +278,10 @@ def build_current_turn_decision_prompt(turn: CurrentTurnDecisionInput) -> str:
 def _format_reply_candidates(candidates: list[ReplyTargetCandidate]) -> str:
     if not candidates:
         return "none"
+    labels: dict[int, int] = {}
     return " | ".join(
-        f"id={item.message_id};sender={item.sender_id};current={str(item.is_current).lower()};text={item.text}"
+        f"id={item.message_id};sender=p{labels.setdefault(item.sender_id, len(labels) + 1)};"
+        f"current={str(item.is_current).lower()};text={item.text}"
         for item in candidates
     )
 

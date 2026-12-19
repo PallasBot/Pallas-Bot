@@ -49,6 +49,7 @@ def test_followup_window_requires_matching_delivery_and_relevant_text() -> None:
     assert not is_followup_continuation(1, 2, 3, "小林你到哪了？", window_seconds=45, max_total_seconds=180, now=102)
     assert not is_followup_continuation(1, 2, 3, "今晚有人打游戏吗", window_seconds=45, max_total_seconds=180, now=102)
     assert not is_followup_continuation(1, 2, 3, "明天", window_seconds=45, max_total_seconds=180, now=102)
+    assert not is_followup_continuation(1, 2, 3, "我去", window_seconds=45, max_total_seconds=180, now=102)
     assert not in_followup_window(1, 2, 4, window_seconds=45, max_total_seconds=180, now=102)
     assert not in_followup_window(1, 3, 3, window_seconds=45, max_total_seconds=180, now=102)
     assert not in_followup_window(1, 2, 3, window_seconds=45, max_total_seconds=180, now=150)
@@ -73,6 +74,8 @@ def test_followup_window_requires_matching_delivery_and_relevant_text() -> None:
         ("有线还是蓝牙？", "蓝牙的"),
         ("你几点走？", "明早八点"),
         ("什么时候见？", "明天下午三点半"),
+        ("你去不去？", "我去"),
+        ("你来不来？", "不来"),
     ]:
         token = note_hard_speak_trigger(1, 2, 3, **window)
         assert confirm_hard_speak_delivery(1, 2, 3, token, reply_text=question, **window)
@@ -80,6 +83,8 @@ def test_followup_window_requires_matching_delivery_and_relevant_text() -> None:
         assert evaluate_llm_reply_gate_result(answer, confirmed_followup=True).decision == "proceed"
     assert evaluate_llm_reply_gate_result("蓝牙的").reason == "incomplete"
     assert evaluate_llm_reply_gate_result("然后", confirmed_followup=True).decision == "skip"
+    assert evaluate_llm_reply_gate_result("先别插话").decision == "skip"
+    assert evaluate_llm_reply_gate_result("他说先别插话是什么意思？").decision == "proceed"
 
 
 def test_reply_to_other_and_stop_request_override_followup_and_ambient() -> None:
@@ -150,6 +155,12 @@ def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open
     observe_human_message(43, 11, message_id=11, now=201)
     dialogue = observe_human_message(43, 10, message_id=12, now=202)
     assert dialogue.has_recent_back_and_forth
+    from pallas.product.llm.group_activity import has_interleaved_speakers
+
+    assert has_interleaved_speakers(43, 12, 10, 9)
+    assert not has_interleaved_speakers(43, 11, 11, 9)
+    assert not has_interleaved_speakers(43, 99, 10, 9)
+    assert not has_interleaved_speakers(43, 12, 10, 11)
     quiet = evaluate_speak_perception(
         plain_text="哈哈哈确实",
         aliases=("牛牛",),
@@ -200,6 +211,32 @@ def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open
     )
     assert shared.should_speak
     assert shared.reason == "ambient"
+    from pallas.product.llm.current_turn_decision import CurrentTurnDecisionInput, decide_current_turn_by_rule
+    from pallas.product.llm.reply_necessity import evaluate_reply_necessity_gate
+    from pallas.product.llm.reply_variation import should_wait_for_more
+
+    for text in ("有人知道这个怎么修吗？", "我第一次做蛋糕成功了！"):
+        assert not should_wait_for_more(text)
+        assert evaluate_reply_necessity_gate(text=text, ambient_selected=True).decision == "proceed"
+        assert evaluate_reply_necessity_gate(text=text, ambient_selected=True, user_affinity=-1).decision == "skip"
+        assert decide_current_turn_by_rule(CurrentTurnDecisionInput(text=text)).action.value == "REPLY"
+    assert should_wait_for_more("大家等下，我补一句…")
+    assert evaluate_reply_necessity_gate(text="哈哈", ambient_selected=True).decision == "skip"
+    assert evaluate_reply_necessity_gate(text="我第一次做蛋糕成功了！").decision == "skip"
+    from pallas.product.llm.ambient_turn_window import (
+        clear_ambient_turn_buffers_for_tests,
+        note_ambient_turn_and_should_flush,
+        note_unscored_ambient,
+    )
+
+    clear_ambient_turn_buffers_for_tests()
+    scope = dict(bot_id=9, group_id=47, user_id=10)
+    assert note_ambient_turn_and_should_flush(**scope, text="刚试了个新配方", message_id=21)[0]
+    note_unscored_ambient(9, 47, 10, 21)
+    assert not note_ambient_turn_and_should_flush(**{**scope, "user_id": 11}, text="有人知道怎么修吗？")[0]
+    assert note_ambient_turn_and_should_flush(**scope, text="我第一次做蛋糕成功了！")[0]
+    assert not note_ambient_turn_and_should_flush(**scope, text="大家有什么建议吗？")[0]
+    clear_ambient_turn_buffers_for_tests()
 
     clear_group_activity_for_tests()
     observe_human_message(44, 10, message_id=30, now=300)

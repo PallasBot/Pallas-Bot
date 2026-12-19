@@ -77,10 +77,14 @@ def format_group_timeline_context(
     lines: list[str] = []
     speakers = [speaker_label(m.user_id, m.sender_name, self_bot_id=self_bot_id or 0) for m in messages]
     if current_user_id:
+        labels: dict[int, int] = {}
         for index, message in enumerate(messages):
-            if message.user_id != self_bot_id:
-                role = "当前发言人" if message.user_id == current_user_id else "其他群友"
-                speakers[index] = f"{role}（{speakers[index]}）"
+            if sender_identity.sender_kind(message.user_id, self_bot_id=self_bot_id) != "human":
+                continue
+            role = "当前发言人"
+            if message.user_id != current_user_id:
+                role = f"其他群友{labels.setdefault(message.user_id, len(labels) + 1)}"
+            speakers[index] = f"{role}（{speakers[index]}）"
     speaker_by_id = {m.message_id: name for m, name in zip(messages, speakers, strict=True) if m.message_id}
     snapshot_sources: list[tuple[int, int, str]] = []
     image_items: list[GroupTimelineImage] = []
@@ -180,6 +184,7 @@ async def build_recent_group_timeline_context(
     *,
     current_message_id: int | None,
     current_user_id: int | None = None,
+    quoted_message_id: int | None = None,
     current_message_time: int | None = None,
     limit: int = 8,
     self_bot_id: int | None = None,
@@ -225,6 +230,12 @@ async def build_recent_group_timeline_context(
             seen_message_ids.add(message_id)
         visible.append(message)
     visible.reverse()
+    if quoted_message_id:
+        by_id = {msg.message_id: msg for msg in visible if msg.message_id}
+        target = by_id.get(quoted_message_id)
+        if target:
+            parent = by_id.get(target.reply_to_message_id)
+            visible = [msg for msg in visible if msg is target or msg is parent]
     return format_group_timeline_context(visible[-cap:], self_bot_id=self_bot_id, current_user_id=current_user_id)
 
 

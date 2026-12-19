@@ -26,7 +26,7 @@ from pallas.product.llm.assembler import (
     ToolPromptContext,
     assemble_tool_bundle,
 )
-from pallas.product.llm.assembler.context import ChatContextBundle, assemble_direct_chat_context, starts_new_group_topic
+from pallas.product.llm.assembler.context import ChatContextBundle, assemble_direct_chat_context, progress_history
 from pallas.product.llm.assembler.prompt_overrides import load_prompt_overrides
 from pallas.product.llm.behavior import (
     build_behavior_hint_text,
@@ -65,7 +65,7 @@ from pallas.product.llm.followup_window import (
     note_hard_speak_trigger,
 )
 from pallas.product.llm.governance import check_llm_chat_gate, refresh_llm_chat_cooldown
-from pallas.product.llm.group_activity import observe_human_message
+from pallas.product.llm.group_activity import has_interleaved_speakers, observe_human_message
 from pallas.product.llm.group_timeline import (
     GroupTimelineContext,
     ambient_snapshot_from_timeline,
@@ -547,7 +547,7 @@ async def handle_llm_chat(
         )
 
     if llm_cfg.llm_speak_perception_enabled and not is_to_me:
-        from pallas.product.llm.ambient_turn_window import note_ambient_turn_and_should_flush
+        from pallas.product.llm.ambient_turn_window import note_ambient_turn_and_should_flush, note_unscored_ambient
         from pallas.product.llm.speak_perception import text_mentions_aliases
 
         speak_aliases = await _resolve_speak_aliases(bot_id)
@@ -649,6 +649,7 @@ async def handle_llm_chat(
             bot_id=bot_id,
             group_id=group_id,
             user_id=user_id,
+            message_id=message_id,
             text=plain or msg,
             force=followup_active or mention_force or vision_force,
         )
@@ -717,6 +718,8 @@ async def handle_llm_chat(
             score=int(decision.score),
         )
         if not decision.should_speak:
+            if decision.reason == "ambient_low_score":
+                note_unscored_ambient(bot_id, group_id, user_id, message_id)
             return
         speak_trigger = decision.reason
         if speak_trigger == "mention" and llm_cfg.llm_speak_followup_enabled:
@@ -1234,6 +1237,10 @@ async def prepare_and_submit_llm_chat_turn(
             if source is not None
             else None
         )
+        protocol_reply = getattr(source, "reply", None)
+        protocol_id = getattr(protocol_reply, "message_id", None)
+        if type(protocol_id) is int and protocol_id:
+            replied_message_id = protocol_id
         replied_text = lookup_bot_reply_context(
             group_id=group_id or 0,
             bot_id=int(bot.self_id),
@@ -1281,15 +1288,7 @@ async def prepare_and_submit_llm_chat_turn(
             )
             protocol_nickname_target = alias_hard_trigger or speak_trigger == "mention"
         recent_plain = [str(getattr(turn, "content", "") or "").strip() for turn in recent_turns[-6:]]
-        has_multi_party = (
-            isinstance(event, GroupMessageEvent)
-            and len({
-                int(getattr(turn, "user_id", 0) or 0)
-                for turn in recent_turns[-6:]
-                if int(getattr(turn, "user_id", 0) or 0)
-            })
-            >= 2
-        )
+        has_multi_party = bool(group_id and has_interleaved_speakers(group_id, message_id, user_id, int(bot.self_id)))
         behavior_scene = classify_behavior_scene(
             user_text=focus_text,
             recent_texts=recent_plain,
@@ -1354,6 +1353,7 @@ async def prepare_and_submit_llm_chat_turn(
             has_recent_back_and_forth=bool(recent_turns),
             is_mentioned=speak_trigger == "mention",
             is_followup=speak_trigger == "followup",
+            ambient_selected=speak_trigger == "ambient",
             recent_bot_reply_count=recent_bot_reply_count,
             user_affinity=affinity_value,
             affinity_silence_threshold=float(getattr(llm_cfg, "llm_relationship_affinity_silence_threshold", -0.45)),
@@ -1454,19 +1454,20 @@ async def prepare_and_submit_llm_chat_turn(
             score=int(necessity.score),
             factors=necessity_factors,
         )
-        fresh_topic = (
+        selected_history = None
+        if (
             group_id is not None
             and not replied_message_id
-            and not getattr(source, "reply", None)
+            and protocol_reply is None
             and speak_trigger not in {"followup", "vision"}
             and not required_tool_intent
             and pending_before_turn is None
-            and starts_new_group_topic(focus_text, recent_turns)
-        )
-        if fresh_topic:
+        ):
+            selected_history = progress_history(focus_text, recent_turns)
+        if selected_history is not None:
             reply_candidates = [item for item in reply_candidates if item.message_id == message_id]
-            recent_turns = []
-            recent_plain = []
+            recent_turns = selected_history
+            recent_plain = [turn.content for turn in recent_turns]
         direct_ctx = ConversationContext.for_direct_chat(
             plain_text=focus_text,
             group_id=group_id,
@@ -1582,7 +1583,7 @@ async def prepare_and_submit_llm_chat_turn(
         source_event_time = getattr(source, "time", None) if source is not None else None
         if (
             group_id is not None
-            and not fresh_topic
+            and selected_history is None
             and should_include_group_timeline(
                 is_to_me=is_to_me,
                 speak_trigger=speak_trigger,
@@ -1596,6 +1597,7 @@ async def prepare_and_submit_llm_chat_turn(
                     current_message_time=source_event_time,
                     current_user_id=user_id,
                     self_bot_id=int(bot.self_id),
+                    quoted_message_id=replied_message_id,
                     limit=4 if ambient else 8,
                 )
                 group_timeline = timeline_context.text
@@ -1830,7 +1832,7 @@ async def prepare_and_submit_llm_chat_turn(
         # assistant 轮本身重复。
         style_user_hints: list[str] = []
         if recent_turns:
-            variation_hint = build_recent_reply_variation_hint(recent_turns)
+            variation_hint = build_recent_reply_variation_hint(recent_turns, current_text=llm_user_text)
             if variation_hint:
                 style_user_hints.append(variation_hint)
             previous_reply = find_previous_reply_for_utterance(
@@ -1851,8 +1853,10 @@ async def prepare_and_submit_llm_chat_turn(
             style_user_hints.append(scene_tone_hint)
         ambient_turns: list[dict[str, object]] = []
         ambient_message_tokens: list[str] = []
-        include_history = not fresh_topic and (include_persistent_history or include_recent_pair)
-        include_group_ambient = include_history and not include_recent_pair and not timeline_snapshot
+        include_history = include_persistent_history or include_recent_pair
+        include_group_ambient = (
+            include_history and selected_history is None and not include_recent_pair and not timeline_snapshot
+        )
         prepared_messages = await build_llm_chat_messages(
             int(bot.self_id),
             group_id,
@@ -1861,6 +1865,7 @@ async def prepare_and_submit_llm_chat_turn(
             cfg=llm_cfg,
             include_history=include_history,
             history_limit=None,
+            selected_history=selected_history,
             include_group_ambient=include_group_ambient,
             ambient_turns_out=ambient_turns,
             ambient_message_token_out=ambient_message_tokens,
@@ -1919,6 +1924,7 @@ async def prepare_and_submit_llm_chat_turn(
                 "reply_delivery_style": resolved_delivery_style,
                 "reply_to_message_id": resolved_reply_message_id,
                 "reply_candidate_ids": [item.message_id for item in reply_candidates],
+                "reply_anchor_ids": [message_id, replied_message_id, force_quote_message_id],
                 "message_id": message_id,
                 "has_multi_party_overlap": has_multi_party,
                 "reply_target": reply_target,
@@ -1942,6 +1948,7 @@ async def prepare_and_submit_llm_chat_turn(
                 "start_time": time.time(),
                 "self_aliases": self_aliases[:8],
                 "followup_memory_entry_ids": list(getattr(chat_context, "followup_memory_entry_ids", ()) or ()),
+                "followup_content": getattr(chat_context, "followup_content", ""),
                 "is_to_me": bool(is_to_me),
                 "speak_trigger": speak_trigger or "to_me",
                 "followup_token": followup_token or None,
@@ -2071,6 +2078,7 @@ async def prepare_and_submit_llm_chat_turn(
                 await maybe_auto_save_episode(
                     bot_id=int(bot.self_id),
                     group_id=int(group_id),
+                    user_id=user_id if not replied_message_id and protocol_reply is None else None,
                     user_text=plain or msg,
                     cfg=llm_cfg,
                 )

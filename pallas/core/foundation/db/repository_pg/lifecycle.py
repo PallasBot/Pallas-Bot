@@ -325,6 +325,8 @@ def _ensure_pg_llm_memory_metadata_columns(connection) -> None:
     if not insp.has_table("llm_memory_entry"):
         return
     names = {c["name"] for c in insp.get_columns("llm_memory_entry")}
+    if "subject_user_id" not in names:
+        connection.execute(text("ALTER TABLE llm_memory_entry ADD COLUMN subject_user_id BIGINT"))
     if "importance" not in names:
         connection.execute(
             text("ALTER TABLE llm_memory_entry ADD COLUMN importance DOUBLE PRECISION NOT NULL DEFAULT 0.5")

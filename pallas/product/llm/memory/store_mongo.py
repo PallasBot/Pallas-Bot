@@ -42,18 +42,22 @@ async def find_reusable_memory_entry_mongo(
     group_id: int,
     safe_content: str,
     keywords: str,
+    subject_user_id: int | None = None,
 ) -> LlmMemoryEntry | None:
     exact = await LlmMemoryEntry.find_one({
+        "subject_user_id": subject_user_id,
         "bot_id": bot_id,
         "group_id": group_id,
         "content": safe_content,
     })
     if exact is not None:
         return exact
+    if subject_user_id is not None:
+        return None
 
     rows = (
         await LlmMemoryEntry
-        .find({"bot_id": bot_id, "group_id": group_id})
+        .find({"bot_id": bot_id, "group_id": group_id, "subject_user_id": None})
         .sort([("updated_at", SortDirection.DESCENDING), ("entry_id", SortDirection.DESCENDING)])
         .limit(32)
         .to_list()
@@ -98,6 +102,7 @@ async def save_memory_entry_mongo(
     content: str,
     *,
     source: str = "teach",
+    subject_user_id: int | None = None,
     importance: float | None = None,
     confidence: float | None = None,
     expires_at: int = 0,
@@ -176,6 +181,7 @@ async def save_memory_entry_mongo(
         group_id=scope_gid,
         safe_content=safe_content,
         keywords=keywords,
+        subject_user_id=subject_user_id,
     )
     if existing is not None:
         existing.keywords = keywords
@@ -195,6 +201,7 @@ async def save_memory_entry_mongo(
         for _ in range(_MEMORY_ID_INSERT_RETRIES):
             try:
                 await LlmMemoryEntry(
+                    subject_user_id=subject_user_id,
                     entry_id=await next_memory_entry_id(),
                     bot_id=int(bot_id),
                     group_id=scope_gid,
@@ -231,6 +238,7 @@ async def retrieve_memory_hits_mongo(
     query_text: str,
     *,
     cfg: LlmConfig | None = None,
+    user_id: int | None = None,
     suppress_auto_group_event_noise: bool = False,
 ) -> list[dict[str, Any]]:
     c = cfg or get_llm_config()
@@ -265,6 +273,7 @@ async def retrieve_memory_hits_mongo(
             "content": str(row.content or "").strip(),
             "keywords": str(row.keywords or "").strip(),
             "source": str(row.source or "").strip() or "memory",
+            "subject_user_id": getattr(row, "subject_user_id", None),
             "bot_id": int(row.bot_id),
             "group_id": int(row.group_id or 0),
             "importance": float(getattr(row, "importance", 0.5) or 0.5),
@@ -280,6 +289,7 @@ async def retrieve_memory_hits_mongo(
     ]
     candidates = filter_memory_candidates_for_scope(
         candidates,
+        user_id=user_id,
         bot_id=int(bot_id),
         group_id=group_id,
         now=int(time.time()),
@@ -426,7 +436,7 @@ def memory_entry_dict_mongo(row: LlmMemoryEntry) -> dict[str, Any]:
 
 async def find_memory_entry_id_mongo(bot_id: int, group_id: int, content: str) -> int | None:
     row = await LlmMemoryEntry.find_one(
-        {"bot_id": int(bot_id), "group_id": int(group_id), "content": content},
+        {"bot_id": int(bot_id), "group_id": int(group_id), "content": content, "subject_user_id": None},
         sort=[("entry_id", SortDirection.DESCENDING)],
     )
     return int(row.entry_id) if row is not None else None
@@ -463,6 +473,8 @@ async def update_memory_entry_content_mongo(
 
     if memory_guidance_block_reason(safe_content):
         raise ValueError("memory content blocked")
+    if row.content != safe_content:
+        row.subject_user_id = None
     row.content = safe_content
     row.keywords = derive_memory_keywords(safe_content)
     row.embedding_json = None

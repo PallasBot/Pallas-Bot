@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
 from pallas.product.llm.config import LlmConfig, get_llm_config
+from pallas.product.llm.followup_window import is_direct_stop_request
 from pallas.product.llm.shut_up import is_shut_up_text
 from pallas.product.persona.config import persona_affect_gate_enabled
 
@@ -94,6 +95,8 @@ def evaluate_llm_reply_gate_result(
                 min_sec=int(c.llm_shut_up_silence_min_sec),
                 max_sec=int(c.llm_shut_up_silence_max_sec),
             )
+        return ReplyGateResult("skip", "shut_up")
+    if is_direct_stop_request(plain):
         return ReplyGateResult("skip", "shut_up")
     if not plain and is_mostly_face_or_emoji(user_text):
         return ReplyGateResult("skip", "face")

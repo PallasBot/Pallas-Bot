@@ -70,6 +70,9 @@ def test_detects_obvious_repeated_weak_filler() -> None:
     result = inspect_persona_output("嗯嗯嗯，好的好的。", self_aliases=[])
 
     assert result.rule_ids == ("repeated_weak_filler",)
+    assert not inspect_persona_output("哈哈哈，原来是空心蛋糕！", self_aliases=[]).rule_ids
+    for text in ("哈哈哈哈！", "哈哈哈，嗯嗯嗯"):
+        assert "repeated_weak_filler" in inspect_persona_output(text, self_aliases=[]).rule_ids
 
 
 def test_detects_repeated_xing_acknowledgement() -> None:

@@ -188,6 +188,14 @@ def _followup_asked(item: dict[str, Any], *, bot_id: int, group_id: int, user_id
     return ts is not None and now - ts <= FOLLOWUP_MAX_AGE_SEC
 
 
+def episode_topics(text: str) -> set[str]:
+    from pallas.product.llm.memory.retrieve import tokenize_for_memory
+
+    # 先去掉常见句首，避免「我正」「我准」等跨词二元组造成误命中。
+    body = re.sub(r"^[我你](?:的|在|正在|准备|打算|计划|最近在|这几天在|明天要|下周要)?", "", text.strip())
+    return tokenize_for_memory(body) - _STOP_TOKENS
+
+
 def is_personal_followup_eligible(
     item: dict[str, Any],
     *,
@@ -197,7 +205,7 @@ def is_personal_followup_eligible(
     query_text: str,
     now: float | None = None,
 ) -> bool:
-    from pallas.product.llm.memory.retrieve import canonical_memory_source, tokenize_for_memory
+    from pallas.product.llm.memory.retrieve import canonical_memory_source
 
     if canonical_memory_source(item.get("source")) != "auto_episode":
         return False
@@ -240,8 +248,16 @@ def is_personal_followup_eligible(
     query = str(query_text or "").strip()
     if not query:
         return False
-    overlap = (tokenize_for_memory(query) & tokenize_for_memory(content)) - _STOP_TOKENS
-    return bool(overlap)
+    return bool(episode_topics(query) & episode_topics(content))
+
+
+def asked_about_episode(reply: str, content: str) -> bool:
+    topics = episode_topics(content)
+    return any(
+        re.search(r"[?？]|(?:吗|呢|怎样|怎么样|如何)$", sentence.strip())
+        and topics.intersection(episode_topics(sentence))
+        for sentence in re.split(r"(?<=[。！？!?])|\n", reply)
+    )
 
 
 def mark_followup_memory_asked(

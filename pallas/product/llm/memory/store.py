@@ -154,18 +154,24 @@ async def find_reusable_memory_entry(
     group_id: int,
     safe_content: str,
     keywords: str,
+    subject_user_id: int | None = None,
 ) -> LlmMemoryEntryRow | None:
     exact = (
         await session.execute(
-            select(LlmMemoryEntryRow).where(
+            select(LlmMemoryEntryRow)
+            .where(
                 LlmMemoryEntryRow.bot_id == bot_id,
                 LlmMemoryEntryRow.group_id == group_id,
                 LlmMemoryEntryRow.content == safe_content,
+                LlmMemoryEntryRow.subject_user_id == subject_user_id,
             )
+            .limit(1)
         )
     ).scalar_one_or_none()
     if exact is not None:
         return exact
+    if subject_user_id is not None:
+        return None
 
     rows = (
         (
@@ -174,6 +180,7 @@ async def find_reusable_memory_entry(
                 .where(
                     LlmMemoryEntryRow.bot_id == bot_id,
                     LlmMemoryEntryRow.group_id == group_id,
+                    LlmMemoryEntryRow.subject_user_id.is_(None),
                 )
                 .order_by(LlmMemoryEntryRow.updated_at.desc(), LlmMemoryEntryRow.id.desc())
                 .limit(32)
@@ -198,6 +205,7 @@ async def save_memory_entry(
     content: str,
     *,
     source: str = "teach",
+    subject_user_id: int | None = None,
     importance: float | None = None,
     confidence: float | None = None,
     expires_at: int = 0,
@@ -214,6 +222,7 @@ async def save_memory_entry(
             group_id,
             content,
             source=source,
+            subject_user_id=subject_user_id,
             importance=importance,
             confidence=confidence,
             expires_at=expires_at,
@@ -295,6 +304,7 @@ async def save_memory_entry(
             group_id=scope_gid,
             safe_content=safe_content,
             keywords=keywords,
+            subject_user_id=subject_user_id,
         )
         if existing is not None:
             existing.keywords = keywords
@@ -311,6 +321,7 @@ async def save_memory_entry(
         else:
             session.add(
                 LlmMemoryEntryRow(
+                    subject_user_id=subject_user_id,
                     bot_id=int(bot_id),
                     group_id=scope_gid,
                     keywords=keywords,
@@ -434,6 +445,7 @@ async def retrieve_memory_hits(
     query_text: str,
     *,
     cfg: LlmConfig | None = None,
+    user_id: int | None = None,
     suppress_auto_group_event_noise: bool = False,
 ) -> list[dict[str, Any]]:
     if not is_llm_memory_store_available():
@@ -446,6 +458,7 @@ async def retrieve_memory_hits(
             group_id,
             query_text,
             cfg=cfg,
+            user_id=user_id,
             suppress_auto_group_event_noise=suppress_auto_group_event_noise,
         )
     if not _use_sqlalchemy_backend():
@@ -488,6 +501,7 @@ async def retrieve_memory_hits(
             "content": str(row.content or "").strip(),
             "keywords": str(row.keywords or "").strip(),
             "source": str(row.source or "").strip() or "memory",
+            "subject_user_id": getattr(row, "subject_user_id", None),
             "bot_id": int(row.bot_id),
             "group_id": int(row.group_id or 0),
             "importance": float(getattr(row, "importance", 0.5) or 0.5),
@@ -503,6 +517,7 @@ async def retrieve_memory_hits(
     ]
     candidates = filter_memory_candidates_for_scope(
         candidates,
+        user_id=user_id,
         bot_id=int(bot_id),
         group_id=group_id,
         now=int(time.time()),
@@ -656,6 +671,7 @@ async def find_memory_entry_id(bot_id: int, group_id: int | None, content: str) 
                     LlmMemoryEntryRow.bot_id == int(bot_id),
                     LlmMemoryEntryRow.group_id == scope_gid,
                     LlmMemoryEntryRow.content == safe_content,
+                    LlmMemoryEntryRow.subject_user_id.is_(None),
                 )
                 .order_by(LlmMemoryEntryRow.id.desc())
                 .limit(1)
@@ -711,6 +727,8 @@ async def update_memory_entry_content(
 
         if memory_guidance_block_reason(safe_content):
             raise ValueError("memory content blocked")
+        if row.content != safe_content:
+            row.subject_user_id = None
         row.content = safe_content
         row.keywords = derive_memory_keywords(safe_content)
         row.embedding_json = None

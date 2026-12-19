@@ -361,6 +361,7 @@ class LlmChatMessageRow(Base):
 
 class LlmMemoryEntryRow(Base):
     __tablename__ = "llm_memory_entry"
+    subject_user_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     __table_args__ = (
         Index("ix_llm_memory_entry_bot_group_time", "bot_id", "group_id", "updated_at"),
         {"sqlite_autoincrement": True},

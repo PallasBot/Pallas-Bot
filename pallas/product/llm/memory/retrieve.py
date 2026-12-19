@@ -63,6 +63,7 @@ def filter_memory_candidates_for_scope(
     bot_id: int,
     group_id: int | None,
     now: int,
+    user_id: int | None = None,
     shared_group_ids: set[int] | tuple[int, ...] | list[int] | None = None,
 ) -> list[dict[str, Any]]:
     """在排序前执行账号、范围与过期守卫；历史缺字段按私域处理。"""
@@ -77,6 +78,13 @@ def filter_memory_candidates_for_scope(
             continue
         candidate_group_id = int(item.get("group_id") or 0)
         visibility = str(item.get("visibility") or ("private" if candidate_group_id == 0 else "group"))
+        if item.get("subject_user_id") is not None and (
+            not user_id
+            or item["subject_user_id"] != user_id
+            or candidate_group_id != scope_group_id
+            or visibility != "group"
+        ):
+            continue
         if candidate_group_id == scope_group_id:
             if visibility in {"group", "private", "bot_global"}:
                 out.append(dict(item))
