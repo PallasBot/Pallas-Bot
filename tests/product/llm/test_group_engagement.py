@@ -124,7 +124,7 @@ def test_reply_to_other_and_stop_request_override_followup_and_ambient() -> None
     assert stopped.reason == "stop_request"
 
 
-def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open_turns() -> None:
+def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open_turns(monkeypatch) -> None:
     class ZeroRandom:
         def random(self) -> float:
             return 0.0
@@ -223,6 +223,57 @@ def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open
     assert should_wait_for_more("大家等下，我补一句…")
     assert evaluate_reply_necessity_gate(text="哈哈", ambient_selected=True).decision == "skip"
     assert evaluate_reply_necessity_gate(text="我第一次做蛋糕成功了！").decision == "skip"
+
+    from pallas.product.llm.behavior import BehaviorRun, infer_behavior_feedback
+    from pallas.product.llm.behavior_feedback import build_topic_interests
+    from pallas.product.llm.session_models import LlmChatTurn
+
+    run = BehaviorRun(
+        request_id="a",
+        bot_id=9,
+        group_id=47,
+        user_id=7,
+        created_at=100,
+        scene="smalltalk",
+        user_text="我买了个键盘",
+        reply_text="我想看键盘的配色",
+    )
+    answer = LlmChatTurn(role="user", user_id=7, content="键盘是蓝色的", created_at=120)
+    other = answer.model_copy(update={"user_id": 8, "content": "你别转话题"})
+    outcome, payload = infer_behavior_feedback(run=run, turns=[answer], ambient_turns=[other], now=200)
+    assert outcome.value == "neutral"
+    run.final_outcome, run.auto_feedback_payload = outcome, payload
+    later = run.model_copy(update={"request_id": "b", "created_at": 90100, "reply_text": "键盘换轴了吗？"})
+    assert not build_topic_interests([run], 90200)
+    interests = build_topic_interests([later, run], 90200)
+    assert set(interests) == {(9, 47, 7)}
+    assert "键盘" in interests[9, 47, 7]
+    correction = later.model_copy(update={"created_at": 91000, "final_outcome": "derailed", "score_delta": -3})
+    assert not build_topic_interests([later, run, correction], 92000)
+    assert not build_topic_interests([later, run], 90200 + 15 * 86400)
+    text = "我换了新键盘"
+    from pallas.product.llm import behavior_feedback
+
+    monkeypatch.setattr(behavior_feedback, "_interests", interests)
+    assert behavior_feedback.has_topic_interest(9, 47, 7, text)
+    assert not behavior_feedback.has_topic_interest(9, 47, 8, text)
+    assert not behavior_feedback.has_topic_interest(9, 47, 7, "键盘上有我的密码")
+    assert evaluate_speak_perception(
+        plain_text=text,
+        aliases=(),
+        is_to_me=False,
+        bot_id=9,
+        group_id=47,
+        topic_interest=True,
+        rng=ZeroRandom(),
+        record_ambient=False,
+    ).should_speak
+    assert evaluate_reply_necessity_gate(text=text, ambient_selected=True, topic_interest=True).decision == "proceed"
+    assert (
+        evaluate_reply_necessity_gate(text=text, ambient_selected=True, topic_interest=True, user_affinity=-1).decision
+        == "skip"
+    )
+    assert decide_current_turn_by_rule(CurrentTurnDecisionInput(text=text, topic_interest=True)).action.value == "REPLY"
     from pallas.product.llm.ambient_turn_window import (
         clear_ambient_turn_buffers_for_tests,
         note_ambient_turn_and_should_flush,

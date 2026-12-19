@@ -35,6 +35,7 @@ from pallas.product.llm.behavior import (
     detect_attack_pressure,
     select_behavior_patterns,
 )
+from pallas.product.llm.behavior_feedback import has_topic_interest
 from pallas.product.llm.behavior_store import ensure_default_behavior_patterns
 from pallas.product.llm.bot_reply_context import lookup_bot_reply_context, recent_group_bot_speaker
 from pallas.product.llm.budget import trim_messages_to_char_budget
@@ -682,6 +683,7 @@ async def handle_llm_chat(
             logger.debug("resolve persona speak bias skipped for bot [{}] in group [{}]", bot_id, group_id)
         decision = evaluate_speak_perception(
             plain_text=plain or msg,
+            topic_interest=has_topic_interest(bot_id, group_id, user_id, plain or msg),
             aliases=speak_aliases,
             is_to_me=False,
             bot_id=bot_id,
@@ -1349,8 +1351,12 @@ async def prepare_and_submit_llm_chat_turn(
                 relationship_affinity = _profile.affinity
                 if speak_trigger not in ("to_me", "alias", "mention", "followup"):
                     affinity_value = relationship_affinity
+        topic_interest = speak_trigger == "ambient" and has_topic_interest(
+            int(bot.self_id), group_id, user_id, focus_text
+        )
         necessity = evaluate_reply_necessity_gate(
             text=focus_text,
+            topic_interest=topic_interest,
             is_to_me=is_to_me,
             bot_id=int(bot.self_id),
             has_recent_back_and_forth=bool(recent_turns),
@@ -1487,6 +1493,7 @@ async def prepare_and_submit_llm_chat_turn(
         current_turn_decision = await decide_current_turn_with_model(
             CurrentTurnDecisionInput(
                 text=focus_text,
+                topic_interest=topic_interest,
                 is_to_me=is_to_me,
                 is_explicitly_addressed=speak_trigger in {"alias", "mention", "followup"},
                 group_id=group_id,

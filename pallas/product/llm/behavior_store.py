@@ -174,7 +174,9 @@ def settle_behavior_run_outcome(
     auto_feedback_payload: dict[str, Any] | None = None,
 ) -> BehaviorRun | None:
     outcome = final_outcome if isinstance(final_outcome, BehaviorOutcome) else BehaviorOutcome(str(final_outcome))
-    score_delta = map_behavior_outcome_score(outcome)
+    feedback = auto_feedback_payload or {}
+    insufficient = feedback.get("shadow_feedback") or feedback.get("source") == "ambient"
+    score_delta = 0 if insufficient else map_behavior_outcome_score(outcome)
     from pallas.core.foundation.fs_lock import atomic_write_text, interprocess_file_lock
 
     path = _runs_path()
@@ -199,7 +201,7 @@ def settle_behavior_run_outcome(
             return None
         body = "".join(json.dumps(item.model_dump(mode="json"), ensure_ascii=False) + "\n" for item in rows)
         atomic_write_text(path, body)
-        if updated.selected_pattern_ids and score_delta:
+        if updated.selected_pattern_ids and updated.score_delta:
             patterns = list_behavior_patterns()
             changed = False
             for idx, item in enumerate(patterns):

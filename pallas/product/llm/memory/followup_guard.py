@@ -188,6 +188,10 @@ def _followup_asked(item: dict[str, Any], *, bot_id: int, group_id: int, user_id
     return ts is not None and now - ts <= FOLLOWUP_MAX_AGE_SEC
 
 
+def allows_topic_followup(text: str) -> bool:
+    return bool(text and not _SENSITIVE_RE.search(text) and not _RESOLVED_RE.search(text))
+
+
 def episode_topics(text: str) -> set[str]:
     from pallas.product.llm.memory.retrieve import tokenize_for_memory
 
@@ -228,7 +232,7 @@ def is_personal_followup_eligible(
     if expires_at is not None and expires_at <= ts:
         return False
     content = str(item.get("content") or "").strip()
-    if not content or _SENSITIVE_RE.search(content) or _RESOLVED_RE.search(content):
+    if not allows_topic_followup(content):
         return False
     status = str(item.get("status") or _item_metadata(item).get("status") or "").strip().lower()
     if status in {

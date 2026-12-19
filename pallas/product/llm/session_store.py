@@ -276,6 +276,9 @@ async def get_llm_history_session_detail(
     resolved_runs: list[dict[str, Any]] = []
     now = int(time.time())
     for item in behavior_runs:
+        if now - item.created_at < 90:
+            resolved_runs.append(behavior_run_public_dict(item))
+            continue
         outcome, payload = infer_behavior_feedback(run=item, turns=turns, ambient_turns=ambient_turns, now=now)
         if outcome is not None:
             updated = settle_behavior_run_outcome(

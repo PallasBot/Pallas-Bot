@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import time
 from enum import StrEnum
 from typing import Any
@@ -378,6 +379,22 @@ def infer_behavior_outcome(
     return outcome
 
 
+def confirmed_topics(run: BehaviorRun, followup: str) -> list[str]:
+    from pallas.product.llm.followup_window import is_followup_stop_request
+    from pallas.product.llm.memory.followup_guard import allows_topic_followup, episode_topics
+
+    if run.scene != BehaviorScene.SMALLTALK or not run.group_id or not run.user_id:
+        return []
+    if not allows_topic_followup(f"{run.user_text} {run.reply_text} {followup}") or is_followup_stop_request(followup):
+        return []
+    shared = episode_topics(run.user_text) & episode_topics(followup)
+    return sorted(term for term in shared if term.isalpha() and 2 <= len(term) <= 16)
+
+
+def expresses_interest(reply: str) -> bool:
+    return bool(re.search(r"我(?:也|还|挺|好)?(?:想看|喜欢|好奇|想试|想吃|想听)|给我看看", reply))
+
+
 def infer_behavior_feedback(
     *,
     run: BehaviorRun,
@@ -392,6 +409,7 @@ def infer_behavior_feedback(
         item
         for item in turns
         if str(getattr(item, "role", "")).strip() == "user"
+        and getattr(item, "user_id", run.user_id) == run.user_id
         and int(getattr(item, "created_at", 0) or 0) > int(run.created_at)
     ]
     ambient_later_turns = [
@@ -422,7 +440,7 @@ def infer_behavior_feedback(
     window_session_turns = [item for item in later_user_turns if within_window(item)]
     window_ambient_turns = [item for item in ambient_later_turns if within_window(item)]
     window_turns = sorted(
-        window_session_turns + window_ambient_turns,
+        window_session_turns or window_ambient_turns,
         key=lambda item: int(getattr(item, "created_at", 0) or 0),
     )[:3]
     if not window_turns:
@@ -494,4 +512,7 @@ def infer_behavior_feedback(
     }
     if shadow_feedback is not None:
         payload["shadow_feedback"] = shadow_feedback
+    if window_session_turns and outcome in (BehaviorOutcome.NEUTRAL, BehaviorOutcome.ENGAGED):
+        if topics := confirmed_topics(run, window_turns[0].content):
+            payload["confirmed_topics"] = topics
     return outcome, payload

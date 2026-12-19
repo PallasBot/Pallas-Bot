@@ -446,7 +446,7 @@ def test_settle_behavior_run_outcome_persists_auto_feedback_payload(tmp_path, mo
     ]
 
 
-def test_shadow_feedback_does_not_change_formal_outcome_score_application(tmp_path, monkeypatch) -> None:
+def test_insufficient_feedback_does_not_change_pattern_score(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("PALLAS_DATA_DIR", str(tmp_path))
     save_behavior_patterns([
         BehaviorPattern(
@@ -473,9 +473,16 @@ def test_shadow_feedback_does_not_change_formal_outcome_score_application(tmp_pa
 
     assert updated is not None
     assert updated.final_outcome is BehaviorOutcome.IGNORED
-    assert updated.score_delta == map_behavior_outcome_score(BehaviorOutcome.IGNORED)
+    assert updated.score_delta == 0
     assert updated.auto_feedback_payload["shadow_feedback"]["reason"] == "timeout_without_followup"
-    assert list_behavior_patterns()[0].success_score == 4 + map_behavior_outcome_score(BehaviorOutcome.IGNORED)
+    assert list_behavior_patterns()[0].success_score == 4
+    other = run.model_copy(update={"request_id": "ambient", "user_id": 7})
+    append_behavior_run(other)
+    turn = type("Turn", (), {"role": "user", "user_id": 8, "content": "有人打游戏吗？", "created_at": 110})()
+    outcome, payload = infer_behavior_feedback(run=other, turns=[], ambient_turns=[turn], now=300)
+    updated = settle_behavior_run_outcome(other.request_id, final_outcome=outcome, auto_feedback_payload=payload)
+    assert updated.score_delta == 0
+    assert list_behavior_patterns()[0].success_score == 4
 
 
 def test_behavior_store_round_trip(tmp_path, monkeypatch) -> None:

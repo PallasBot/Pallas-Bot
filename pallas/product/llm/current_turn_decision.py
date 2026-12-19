@@ -106,6 +106,7 @@ class CurrentTurnDecisionInput(BaseModel):
     text: str = Field(max_length=4000)
     is_to_me: bool = False
     is_explicitly_addressed: bool = False
+    topic_interest: bool = False
     group_id: int | None = Field(default=None, gt=0)
     tools_permitted: bool = False
     required_tool_intent: bool = False
@@ -313,7 +314,9 @@ def decide_current_turn_by_rule(turn: CurrentTurnDecisionInput) -> CurrentTurnDe
                 source="rule",
                 reason="rule_reply_quote",
             )
-    if not (turn.is_to_me or turn.is_explicitly_addressed) and should_pass_low_value_social_turn(text):
+    if not (turn.is_to_me or turn.is_explicitly_addressed or turn.topic_interest) and should_pass_low_value_social_turn(
+        text
+    ):
         return _decision(
             CurrentTurnAction.PASS,
             social_action=CurrentTurnSocialAction.ACK,
@@ -372,6 +375,7 @@ def decide_current_turn(
     if (
         parsed.action is CurrentTurnAction.REPLY
         and parsed.social_action in {CurrentTurnSocialAction.ACK, CurrentTurnSocialAction.JOKE}
+        and not turn.topic_interest
         and should_pass_low_value_social_turn(turn.text)
     ):
         reason = "low_value_ack_pass" if parsed.social_action is CurrentTurnSocialAction.ACK else "low_value_joke_pass"

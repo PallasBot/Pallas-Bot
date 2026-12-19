@@ -169,6 +169,7 @@ def is_bystander_plain_text(text: str, *, bot_id: int | None = None) -> bool:
 def score_reply_necessity(
     *,
     text: str,
+    topic_interest: bool = False,
     is_to_me: bool = False,
     bot_id: int | None = None,
     bot_recently_replied: bool = False,
@@ -230,8 +231,8 @@ def score_reply_necessity(
         and not (is_mentioned or is_followup or shared_achievement or open_group_question)
         and not replied_recent_message
     ):
-        score -= 35
-        parts.append("low_social-35")
+        score += 40 if topic_interest else -35
+        parts.append("topic_interest+40" if topic_interest else "low_social-35")
     if has_recent_back_and_forth:
         score += 15
         parts.append("back_forth+15")
@@ -280,6 +281,7 @@ def evaluate_reply_necessity_gate(
     is_mentioned: bool = False,
     is_followup: bool = False,
     ambient_selected: bool = False,
+    topic_interest: bool = False,
     recent_bot_reply_count: int = 0,
     threshold: int = REPLY_NECESSITY_TRIGGER_SCORE,
     user_affinity: float | None = None,
@@ -287,8 +289,15 @@ def evaluate_reply_necessity_gate(
     affinity_silence_max_penalty: int = 40,
     replied_recent_message: bool = False,
 ) -> ReplyNecessityGateResult:
+    ambient_available = (
+        ambient_selected
+        and not recent_bot_reply_count
+        and not bot_recently_replied
+        and (user_affinity is None or user_affinity >= affinity_silence_threshold)
+    )
     scored = score_reply_necessity(
         text=text,
+        topic_interest=ambient_available and topic_interest,
         is_to_me=is_to_me,
         bot_id=bot_id,
         bot_recently_replied=bot_recently_replied,
@@ -306,11 +315,8 @@ def evaluate_reply_necessity_gate(
     plain = str(text or "").strip()
     # 抽样已通过的开放提问和分享只复核感知阶段没有的近期发言与关系信号。
     accepted_ambient = (
-        ambient_selected
-        and not recent_bot_reply_count
-        and not bot_recently_replied
-        and (user_affinity is None or user_affinity >= affinity_silence_threshold)
-        and (looks_like_open_group_question(plain) or looks_like_shared_achievement(plain))
+        ambient_available
+        and (looks_like_open_group_question(plain) or looks_like_shared_achievement(plain) or topic_interest)
         and not is_bystander_plain_text(plain, bot_id=bot_id)
     )
     if (

@@ -300,6 +300,7 @@ def evaluate_speak_perception(
     bot_id: int | None = None,
     mention_enabled: bool = True,
     ambient_enabled: bool = True,
+    topic_interest: bool = False,
     ambient_rate: float = 0.08,
     ambient_min_score: int = 35,
     ambient_cooldown_sec: int = 120,
@@ -395,6 +396,7 @@ def evaluate_speak_perception(
 
     necessity = score_reply_necessity(
         text=plain,
+        topic_interest=topic_interest,
         is_to_me=False,
         bot_id=bot_id,
         bot_recently_replied=bot_recently_replied,

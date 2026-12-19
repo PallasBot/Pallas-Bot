@@ -14,7 +14,7 @@ from typing import Any
 from nonebot import get_driver, logger
 
 from pallas.core.foundation.logging import log_rate_limited
-from pallas.product.llm.behavior import infer_behavior_feedback
+from pallas.product.llm.behavior import BehaviorOutcome, BehaviorRun, expresses_interest, infer_behavior_feedback
 from pallas.product.llm.behavior_store import list_behavior_runs, settle_behavior_run_outcome
 from pallas.product.llm.session_store import (
     is_llm_session_store_available,
@@ -26,11 +26,61 @@ _SETTLE_INTERVAL_SEC = 300
 _SETTLE_WINDOW_SEC = 90
 _SETTLE_RUN_LIMIT = 10_000
 # 每轮最多结算条数：backlog 分多轮消化，避免一次性大批量结算
-# 阻塞事件循环、并让 IGNORED 分数骤降。
+# 阻塞事件循环。
 _SETTLE_MAX_PER_PASS = 300
 
 _startup_bound = False
 _settle_task: asyncio.Task[Any] | None = None
+_interests: dict[tuple[int, int, int], set[str]] = {}
+
+
+def build_topic_interests(runs: list[BehaviorRun], now: int) -> dict[tuple[int, int, int], set[str]]:
+    first_seen = {}
+    interests = {}
+    for run in sorted(runs, key=lambda item: item.created_at):
+        if (
+            run.disabled
+            or not run.bot_id
+            or not run.group_id
+            or not run.user_id
+            or not 0 <= now - run.created_at < 14 * 86400
+        ):
+            continue
+        key = (run.bot_id, run.group_id, run.user_id)
+        if (
+            run.score_delta < 0
+            and run.final_outcome in (BehaviorOutcome.AWKWARD, BehaviorOutcome.DERAILED)
+            and (run.auto_feedback_payload.get("source") != "ambient")
+        ):
+            for term in list(first_seen.get(key, {})):
+                if term in run.user_text.lower() or term in run.reply_text.lower():
+                    del first_seen[key][term]
+                    interests.get(key, set()).discard(term)
+            continue
+        topics = run.auto_feedback_payload.get("confirmed_topics")
+        if not topics or run.final_outcome not in (BehaviorOutcome.NEUTRAL, BehaviorOutcome.ENGAGED):
+            continue
+        initiated = expresses_interest(run.reply_text)
+        for term in topics:
+            if initiated:
+                first_seen.setdefault(key, {}).setdefault(term, run.created_at)
+            first = first_seen.get(key, {}).get(term)
+            if first and run.created_at - first >= 86400 and term in run.reply_text.lower():
+                interests.setdefault(key, set()).add(term)
+    return {key: terms for key, terms in interests.items() if terms}
+
+
+def has_topic_interest(bot_id: int, group_id: int | None, user_id: int, text: str) -> bool:
+    from pallas.product.llm.memory.followup_guard import allows_topic_followup
+    from pallas.product.llm.reply_necessity import is_low_value_social_turn
+
+    topics = _interests.get((bot_id, group_id, user_id))
+    return bool(
+        topics
+        and is_low_value_social_turn(text)
+        and allows_topic_followup(text)
+        and any(term in text.lower() for term in topics)
+    )
 
 
 async def settle_pending_behavior_runs(*, now: int | None = None) -> int:
@@ -38,9 +88,10 @@ async def settle_pending_behavior_runs(*, now: int | None = None) -> int:
     if not is_llm_session_store_available():
         return 0
     now = int(now or time.time())
-    runs = list_behavior_runs(limit=_SETTLE_RUN_LIMIT)
+    global _interests
+    runs = await asyncio.to_thread(list_behavior_runs, limit=_SETTLE_RUN_LIMIT)
     settled = 0
-    for run in runs:
+    for index, run in enumerate(runs):
         if settled >= _SETTLE_MAX_PER_PASS:
             break
         if run.final_outcome is not None or int(run.created_at) <= 0:
@@ -67,7 +118,9 @@ async def settle_pending_behavior_runs(*, now: int | None = None) -> int:
             auto_feedback_payload=payload,
         )
         if updated is not None:
+            runs[index] = updated
             settled += 1
+    _interests = build_topic_interests(runs, now)
     return settled
 
 
