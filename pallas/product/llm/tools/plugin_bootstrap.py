@@ -98,7 +98,7 @@ def command_dispatch_result_summary(command_text: str, *, tool_name: str = "") -
     """命令派发成功后写入 tool result.summary，约束后续确认语气。"""
     text = str(command_text or "").strip() or "（空命令）"
     summary = (
-        f"已执行「{text}」。若需开口：用极短口语 ack 即可，也可不说话（PASS/空）；"
+        f"「{text}」已转交插件，尚未确认完成或送达。不要重复调用，默认静默（PASS/空）；"
         "禁止「已派发/帮你找找/正在生成」等系统腔；禁止编造未发生的结果；"
         "禁止表示尚未执行或引导用户重复执行。"
     )

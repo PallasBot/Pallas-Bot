@@ -521,8 +521,13 @@ async def complete_with_tool_loop(
 
     max_rounds = max(1, int(c.llm_tools_max_rounds))
     last_message: dict[str, Any] = {}
+    from pallas.product.llm.tools.patterns import MEDIA_REQUESTS
+
     schema_names = tool_names_from_schemas(tool_schemas)
     prefer_required = str(meta.get("tool_choice_prefer") or "").strip().lower() == "required"
+    required_media = (
+        prefer_required and len(schema_names) == 1 and from_provider_tool_name(schema_names[0]) in MEDIA_REQUESTS
+    )
     social_tool_required = prefer_required and any(name.startswith(("social.", "social__")) for name in schema_names)
     ask_before_call = bool(meta.get("ask_before_call"))
     selection_source = str(meta.get("selection_source") or "").strip().lower()
@@ -551,6 +556,7 @@ async def complete_with_tool_loop(
                     missing_required_params=dict(meta.get("missing_required_params") or {}),
                     mention_tokens_enabled=mention_tokens_enabled,
                     pending_tool_call=pending_payload,
+                    media_correction=meta.get("media_correction"),
                     stored_tool_results=stored_summaries,
                 ),
             ),
@@ -578,6 +584,7 @@ async def complete_with_tool_loop(
         "tool_selection": tool_selection,
         "successful_query_call_count": 0,
         "successful_side_effect_call_count": 0,
+        "dispatched_command_count": 0,
         "successful_delivery_call_count": 0,
         "failed_tool_call_count": 0,
         "query_tool_failed_count": 0,
@@ -712,8 +719,8 @@ async def complete_with_tool_loop(
         tool_calls = last_message.get("tool_calls")
         round_trace: dict[str, Any] = {"round": round_idx + 1, "tool_calls": [], "calls": []}
         if not isinstance(tool_calls, list) or not tool_calls:
-            if social_tool_required and not social_tool_succeeded:
-                content = "群内信息暂时查不了，稍后再试。"
+            if (social_tool_required and not social_tool_succeeded) or (required_media and round_idx == 0):
+                content = "这次没能启动，稍后再试吧。" if required_media else "群内信息暂时查不了，稍后再试。"
                 agent_trace["status"] = "required_tool_missing"
                 agent_trace["reply_source"] = "required_tool_missing"
                 agent_trace["final_stage"] = "required_tool_missing"
@@ -973,7 +980,8 @@ async def complete_with_tool_loop(
                 "execution_mode": "background" if run_in_background else "inline",
             })
             if summary["ok"]:
-                if tool_result_delivered(result_dict):
+                delivered = tool_result_delivered(result_dict)
+                if delivered:
                     visible_delivery_ok = True
                     agent_trace["successful_delivery_call_count"] = (
                         int(agent_trace.get("successful_delivery_call_count") or 0) + 1
@@ -1008,6 +1016,14 @@ async def complete_with_tool_loop(
                     extracted = extract_chat_reply_text(result_dict)
                     if extracted is not None:
                         reply_texts.append(extracted)
+                elif (
+                    is_side_effect and not delivered and isinstance(payload, dict) and payload.get("dispatched") is True
+                ):
+                    from pallas.product.llm.tools.pending_args import remember_media_dispatch
+
+                    agent_trace["dispatched_command_count"] += 1
+                    turn_action_ambiguous = True
+                    remember_media_dispatch(context, resolved_name, effective_args)
                 elif is_side_effect and run_in_background:
                     # 后台受理 ≠ 动作完成：保守标记，不用 side_effect_ok / 成功计数声称完成。
                     turn_action_ambiguous = True

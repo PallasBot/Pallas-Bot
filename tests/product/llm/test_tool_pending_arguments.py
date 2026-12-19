@@ -284,14 +284,14 @@ def test_cancel_followup_text_accepts_short_cancel_phrases() -> None:
         assert is_cancel_followup_text(text) is True, text
 
 
-@pytest.mark.parametrize("text", ["算了，明天下午三点提醒我开会", "好的", "取消这个提醒后重新提醒我"])
-def test_cancel_followup_text_ignores_sentences_with_new_requests(text: str) -> None:
+def test_cancel_followup_text_ignores_sentences_with_new_requests() -> None:
     from pallas.product.llm.tools.pending_args import is_cancel_followup_text
 
-    assert is_cancel_followup_text(text) is False
+    for text in ("算了，明天下午三点提醒我开会", "好的", "取消这个提醒后重新提醒我"):
+        assert is_cancel_followup_text(text) is False, text
 
 
-def register_media_tools():
+def register_media_tools(handler=lambda args: {"ok": True}):
     for name, hint in (("sing.sing", "唱一首"), ("sing.request_song", "点歌"), ("draw.image", "画图")):
         param = "prompt" if name == "draw.image" else "song"
         register_tool(
@@ -300,11 +300,72 @@ def register_media_tools():
                 description=hint,
                 parameters={"type": "object", "properties": {param: {"type": "string"}}, "required": [param]},
                 domains=frozenset({name.split(".")[0]}),
-                handler=lambda args: {"ok": True},
+                handler=handler,
+                capabilities=frozenset({"side_effecting"}),
                 source=LlmToolSource.PLUGIN_COMMAND,
                 hints=frozenset({hint, "唱歌"}) if name == "sing.sing" else frozenset({hint}),
             )
         )
+
+
+@pytest.mark.asyncio
+async def test_dispatched_media_is_not_delivery_and_correction_is_scoped(monkeypatch):
+    from pallas.product.llm.tools import pending_args
+
+    dispatched = []
+
+    async def handler(args, ctx):
+        dispatched.append(args)
+        return {"ok": True, "result": {"dispatched": True}}
+
+    register_media_tools(handler)
+    scope = dict(task="llm_chat", bot_id=1, group_id=2, user_id=3)
+    text = "牛牛唱一首青花瓷"
+    call = {"name": "sing__sing", "arguments": '{"song":"青花瓷"}'}
+    responses = iter([
+        {"role": "assistant", "tool_calls": [{"id": i, "function": call} for i in ("first", "again")]},
+        {"role": "assistant", "content": "PASS"},
+    ])
+
+    async def complete(*args, **kwargs):
+        return next(responses)
+
+    monkeypatch.setattr("pallas.product.llm.tool_loop.complete_chat_message", complete)
+    _, assistant = await complete_with_tool_loop(
+        system_prompt="sys",
+        messages=[{"role": "user", "content": text}],
+        metadata={**scope, **assemble_tool_bundle(user_text=text, **scope)},
+        cfg=LlmConfig(llm_tools_enabled=True, llm_model="demo"),
+    )
+    trace = assistant["_agent_trace"]
+    assert dispatched == [{"song": "青花瓷"}]
+    assert trace["successful_side_effect_call_count"] == trace["successful_delivery_call_count"] == 0
+    assert trace["dispatched_command_count"] == 1
+    assert trace["duplicate_tool_call_blocked"] == 1
+    correction = "不对，换成晴天"
+    followup = assemble_tool_bundle(user_text=correction, **scope)
+    assert [s["function"]["name"] for s in followup["tool_schemas"]] == ["sing__sing"]
+    assert not followup.get("tool_choice_prefer")
+    assert not assemble_tool_bundle(user_text=correction, **{**scope, "user_id": 4}).get("tool_schemas")
+    assert not assemble_tool_bundle(user_text="今天好热", **scope).get("tool_schemas")
+    pending_args.clear_pending_tool_draft_for_text(1, 2, 3, "别唱了")
+    assert not assemble_tool_bundle(user_text=correction, **scope).get("tool_schemas")
+    pending_args.remember_media_dispatch(SimpleNamespace(**scope), "draw.image", {"prompt": "红猫"})
+    assert not pending_args.media_correction(1, 2, 3, "换首晴天")
+    assert pending_args.media_correction(1, 2, 3, "换成蓝色的")["previous"] == "红猫"
+    with monkeypatch.context() as clock:
+        later = pending_args.time.monotonic() + 121
+        clock.setattr(pending_args.time, "monotonic", lambda: later)
+        assert pending_args.media_correction(1, 2, 3, "换成蓝色的") is None
+    responses = iter([{"role": "assistant", "content": "已经唱好了！"}])
+    content, assistant = await complete_with_tool_loop(
+        system_prompt="sys",
+        messages=[{"role": "user", "content": text}],
+        metadata={**scope, **assemble_tool_bundle(user_text=text, **scope)},
+        cfg=LlmConfig(llm_tools_enabled=True, llm_model="demo"),
+    )
+    assert content and "已经唱好了" not in content
+    assert assistant["_agent_trace"]["status"] == "required_tool_missing"
 
 
 @pytest.mark.asyncio

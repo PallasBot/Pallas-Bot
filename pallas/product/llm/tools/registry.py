@@ -669,11 +669,12 @@ def tool_metadata_for_chat(
     cfg = get_llm_config()
     activated_names = frozenset()
     pending_payload = None
+    correction = None
     pending_names = frozenset()
     recall_names = frozenset()
     if bot_id is not None and user_id is not None:
         from pallas.product.llm.tools.activation_cache import activated_tool_names
-        from pallas.product.llm.tools.pending_args import pending_tool_draft, pending_tool_payload
+        from pallas.product.llm.tools.pending_args import media_correction, pending_tool_draft, pending_tool_payload
         from pallas.product.llm.tools.result_store import result_recall_tool_names
 
         cached = activated_tool_names(bot_id, group_id, user_id)
@@ -684,6 +685,14 @@ def tool_metadata_for_chat(
         pending_payload = pending_tool_payload(pending_tool_draft(bot_id, group_id, user_id))
         if pending_payload is not None:
             pending_names = frozenset({str(pending_payload["tool"])})
+        elif normalized == "llm_chat" and not wake_tool:
+            correction = media_correction(bot_id, group_id, user_id, user_text)
+            if correction and any(
+                spec.name == correction["tool"] and tool_can_activate(spec) for spec in iter_registered_tools()
+            ):
+                activated_names |= {correction["tool"]}
+            else:
+                correction = None
         recall_names = result_recall_tool_names(bot_id, group_id, user_id)
     if group_id and normalized == "llm_chat" and wake_tool in {"task.wait", "task.schedule"}:
         specs = [spec for spec in iter_eligible_tool_specs() if spec.name == wake_tool]
@@ -743,6 +752,9 @@ def tool_metadata_for_chat(
         "result_recall_tools": sorted(recall_names),
         "inventory_intent": bool(catalog.selection.inventory_intent),
     }
+    if correction and any(item.name == correction["tool"] for item in catalog.tools):
+        payload["media_correction"] = correction
+        return payload
     # 选择性命中 / 软召回材料齐全 / 盘点：首轮要求必须调工具，避免只口头答应。
     # 软召回缺参时不强制，便于自然追问。
     if (
