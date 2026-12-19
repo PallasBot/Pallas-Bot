@@ -39,7 +39,7 @@ Repeater 回放入站消息时优先将 OneBot `original_message`（入站结构
 
 | 步骤 | 位置 | 说明 |
 | --- | --- | --- |
-| 群表达直投 | `kernel_runner.py` | 群语义风格 `direct_candidate` 通过去重与配额时直接投递真实语料，跳过 Provider |
+| 群表达直投 | `kernel_runner.py` | 受控动作通过证据检查、去重和配额后仅投递白名单短句，跳过 Provider |
 | 生成 + 工具循环 | `complete_with_tool_loop` | 模型提 tool call → 执行工具 → 结果回填上下文继续补全 |
 | 人设输出防火墙 | `pallas/product/llm/persona_output_firewall.py` | 命中规则可带修正指令重试，或回落 fallback |
 | JSON 契约解析 | `structured_reply.py` `parse_structured_reply` | 期望 `reply_segments` 数组逐条成气泡；纯文本退化单段 |
@@ -89,14 +89,14 @@ Bot 进程启动后约 5 分钟开始的同一 6 小时清理任务，只扫描�
 
 | 数据 | 存储 | 粒度 | 影响 |
 | --- | --- | --- | --- |
-| 表达风格锚点 / 例句 | `repeater_semantic_style.py`（`profiles.json`） | **每 bot × 每群** 独立（key `bot_id:group_id:scene`） | 注入「群表达指导」block；重置命令只清本 bot 本群 |
+| 群表达模式 | `repeater_semantic_style.py`（`profiles.json`） | 按 `bot_id:group_id:scene` 存储，同群合并读取 | v3 每轮最多选一种动作、续句或短句习惯，不注入真人原句 |
 | 回复画像（气泡数 / 节奏 / 长度） | group config `style_profile`（`group_profiler.py`） | **群维度共享** | 决定 `reply_shape` 的段数、节奏与长度取向；其 p50 段长再参与推导 `reply_max_length` 硬上限 |
 
-同群不同 bot 的表达指导互不共享；回复画像是群统计，同群所有 bot 共用。WebUI 管理入口见 `packages/pb_webui/llm_product_api.py`。
+同群不同 bot 共享群表达与回复画像；反馈按账号和群隔离。WebUI 管理入口见 `packages/pb_webui/llm_product_api.py`。
 
 ## Prompt 组装
 
-at-chat 系统提示词 `pallas/product/persona/at_chat_system_prompt.txt` 只承载背景 / 输出边界 / 群聊边界等不变原则，不再内嵌具体对话示范；接话的差异化由语义风格按 **bot × 群** 注入（见上表「群表达指导」「真人接话参考」）。`ChatPromptAssembler`（`pallas/product/llm/assembler/chat_prompt.py`）按变化频率从低到高依次组装：persona 核心 → 群表达指导 / 真人接话参考（随 profile 有数据才注入）→ 近期上下文（检索块 → 群时间线）→ reply_shape（回复形状与输出契约）→ turn policy → 当前时间 → 工具上下文，使支持前缀缓存的 Provider 可命中更长的稳定前缀。
+at-chat 系统提示词 `pallas/product/persona/at_chat_system_prompt.txt` 只承载背景、输出边界与群聊边界。`ChatPromptAssembler` 按变化频率从低到高依次组装：persona 核心 → 群表达参考 → 近期上下文（检索块 → 群时间线）→ reply_shape（回复形状与输出契约）→ turn policy → 当前时间 → 工具上下文。短句习惯只替换普通群聊策略中的通用口语提示。
 
 `turn_policy` 将本轮目标和社交动作转为具体接话意图，静默和工具任务优先。`reply_shape` 提示只保留分段上限和输出协议；采样段数、字数和节奏仍用于内部预算与投递，不再作为写作要求。隐私和工具履约规则放在安全约束段，动作成功后默认用 `PASS` 静默。
 

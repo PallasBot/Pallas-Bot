@@ -238,6 +238,8 @@ def _semantic_injection_types(semantic_style: object) -> list[str]:
         types.append("behavior_strategy")
     if getattr(semantic_style, "continuation_patterns", None):
         types.append("continuation_pattern")
+    if getattr(semantic_style, "baseline_note", "") and getattr(semantic_style, "active_pipeline", "") == "v3":
+        types.append("rhythm")
     if sanitize_prompt_block(_semantic_prompt_block(semantic_style), max_len=240):
         types.append("v2_style")
     return types
@@ -259,7 +261,7 @@ def _semantic_prompt_block(semantic_style: object) -> str:
 
 def _semantic_source_ids(semantic_style: object) -> list[str]:
     """本轮注入样本的稳定 source id，供负反馈归因。"""
-    ids: list[str] = []
+    ids = [pattern.feedback_id for pattern in getattr(semantic_style, "behavior_patterns", [])]
     for pair in list(getattr(semantic_style, "matched_example_sources", None) or [])[:8]:
         source_id = str(getattr(pair, "source_example_id", "") or "").strip()
         if source_id:
@@ -286,7 +288,9 @@ def build_injection_snapshot(
         semantic_style_source_example_id,
     )
 
-    snapshot_semantic_examples: list[dict[str, str]] = []
+    snapshot_semantic_examples = [
+        {"example_id": pattern.feedback_id} for pattern in getattr(semantic_style, "behavior_patterns", [])
+    ]
     sources = list(
         semantic_example_sources
         if semantic_example_sources is not None
@@ -1773,10 +1777,10 @@ async def prepare_and_submit_llm_chat_turn(
             )
         group_expression = ResolvedGroupExpression(
             matched_examples=semantic_examples,
-            baseline_note="",
+            baseline_note=semantic_style.baseline_note if semantic_style.active_pipeline == "v3" else "",
             prompt_block=_semantic_prompt_block(semantic_style),
             behavior_strategies=_semantic_behavior_strategies(semantic_style),
-            behavior_patterns=list(getattr(semantic_style, "behavior_patterns", None) or [])[:2],
+            behavior_patterns=list(getattr(semantic_style, "behavior_patterns", None) or [])[:1],
             continuation_patterns=list(getattr(semantic_style, "continuation_patterns", None) or [])[:1],
         )
         core_persona = system_prompt
@@ -1950,7 +1954,9 @@ async def prepare_and_submit_llm_chat_turn(
                 "behavior_hint": behavior_hint,
                 "semantic_style_source_example_id": getattr(semantic_style, "source_example_id", "") or None,
                 "semantic_style_direct_candidate": semantic_style.direct_candidate or None,
-                "semantic_injection_types": _semantic_injection_types(semantic_style),
+                "semantic_injection_types": [
+                    kind for kind in _semantic_injection_types(semantic_style) if casual_group or kind != "rhythm"
+                ],
                 "semantic_source_ids": _semantic_source_ids(semantic_style),
                 "semantic_bucket": semantic_bucket,
                 "recent_group_bot_speaker": recent_group_bot_speaker(group_id=group_id) if group_id else None,

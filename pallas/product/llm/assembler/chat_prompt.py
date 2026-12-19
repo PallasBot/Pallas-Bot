@@ -116,7 +116,9 @@ class ChatPromptAssembler:
             self._group_behavior_reference_block(group_expression),
             *context.blocks(),
             self.reply_shape_block(reply_shape),
-            self._turn_policy_block(turn_policy, group_chat=group_chat),
+            self._turn_policy_block(
+                turn_policy, group_chat=group_chat, rhythm=group_expression.baseline_note if group_expression else ""
+            ),
             self.current_time_block(current_time),
             self._tool_context_block(tool_context),
         ]
@@ -141,15 +143,16 @@ class ChatPromptAssembler:
         return "\n\n".join(out)
 
     @staticmethod
-    def _turn_policy_block(policy: TurnPolicy, *, group_chat: bool = False) -> str:
+    def _turn_policy_block(policy: TurnPolicy, *, group_chat: bool = False, rhythm: str = "") -> str:
         if policy.reply_target == "silent":
             return "【本轮策略】\n这轮不接话，只输出 PASS。"
         if policy.needs_tool:
             return "【本轮策略】\n先处理对方委托的事，缺少必要信息就先问清楚。"
         if group_chat:
             return (
-                "【群聊现场】分清谁的事，没说结果就别猜。像平时水群一样，话短，口语，常省主语。"
-                "直接说自己的第一反应，别复述开场、例行祝福或追着问。"
+                "【群聊现场】分清谁的事，没说结果就别猜。"
+                + (rhythm or "像平时水群一样，话短，口语，常省主语。")
+                + "直接说自己的第一反应，别复述开场、例行祝福或追着问。"
             )
         intent = "分享近况就聊你在意的细节，没求助别支招。遇到反差可以顺势接个梗，不用提问续场。"
         if policy.seriousness == "conflict":
@@ -197,15 +200,7 @@ class ChatPromptAssembler:
         if expression.behavior_patterns:
             from pallas.product.llm.repeater_semantic_style import behavior_pattern_prompt_line
 
-            lines.extend([
-                "【真人接话模式】",
-                "- 以下是本群真人互动中反复出现的接话方式，只借鉴怎么接，不要复刻原话。",
-            ])
-            for pattern in expression.behavior_patterns[:3]:
-                representative = pattern.representative_triggers[-1] if pattern.representative_triggers else ""
-                if not representative:
-                    continue
-                lines.append(behavior_pattern_prompt_line(pattern, representative))
+            return "【真人接话模式】\n" + behavior_pattern_prompt_line(expression.behavior_patterns[0])
         elif expression.behavior_strategies:
             observed = [
                 strategy

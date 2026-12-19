@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import operator
-import re
 from typing import Any
 
 from nonebot import logger
@@ -34,6 +33,7 @@ from pallas.product.llm.memory.retrieve import (
     strip_memory_template_noise,
 )
 from pallas.product.llm.memory.store import retrieve_memory_hits
+from pallas.product.llm.reply_necessity import SERIOUS_TURN_RE
 from pallas.product.llm.session_store import LlmChatTurn, list_group_ambient_messages
 from pallas.product.persona.prompt_guard import sanitize_prompt_block
 
@@ -48,9 +48,6 @@ _AFFINITY_HINTS = {
     "朋友": "熟悉随意，可不拘客套；互相打趣也要看对方当下状态。",
     "挚友": "熟不拘礼，但仍以对方当下情绪和明确边界为先。",
 }
-_RELATIONSHIP_SERIOUS_RE = re.compile(
-    r"难受|难过|烦|累|崩溃|求助|怎么办|咋办|帮我|倒霉|失败了|没过|生病|哭|停梗|别开玩笑|别调侃|认真点"
-)
 
 
 def affinity_level(affinity: float) -> str:
@@ -625,7 +622,7 @@ async def enrich_system_with_relationship_context(
     if profile is not None and (profile.has_facts or affinity != 0.0):
         level = affinity_level(affinity)
         hint = _AFFINITY_HINTS[level]
-        if _RELATIONSHIP_SERIOUS_RE.search(str(query_text or "")):
+        if SERIOUS_TURN_RE.search(str(query_text or "")):
             hint = "对方现在需要认真回应，先收住玩笑和调侃，别让关系梗盖过当下请求。"
         else:
             hint += "是否调侃只看最近几轮是否真的互相开玩笑；对方认真、低落或叫停时马上收住。"

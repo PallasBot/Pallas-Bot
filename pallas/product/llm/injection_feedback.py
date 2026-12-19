@@ -647,10 +647,16 @@ def effective_source_score(
     *,
     now: int | None = None,
 ) -> float:
-    target_kind = str(kind or "").strip().lower()
     target_source_id = str(source_id or "").strip()
+    return effective_source_scores(bot_id, group_id, kind, {target_source_id}, now=now)[target_source_id]
+
+
+def effective_source_scores(
+    bot_id: int, group_id: int, kind: str, source_ids: set[str], *, now: int | None = None
+) -> dict[str, float]:
+    target_kind = str(kind or "").strip().lower()
     current = int(now) if now is not None else int(time.time())
-    total = 0.0
+    totals = dict.fromkeys(source_ids, 0.0)
     for row in _load_outcomes():
         if not _scope_match(row, bot_id, group_id) or row.get("undo"):
             continue
@@ -664,13 +670,14 @@ def effective_source_score(
                 continue
             if str(decision.get("kind") or "").strip().lower() != target_kind:
                 continue
-            if str(decision.get("source_id") or "") != target_source_id:
+            source_id = str(decision.get("source_id") or "")
+            if source_id not in totals:
                 continue
             try:
-                total += float(decision.get("score") or 0.0) * decay
+                totals[source_id] += float(decision.get("score") or 0.0) * decay
             except (TypeError, ValueError):
                 continue
-    return round(total, 4)
+    return {key: round(total, 4) for key, total in totals.items()}
 
 
 def _ambient_blacklist(bot_id: int, group_id: int) -> list[str]:

@@ -109,7 +109,10 @@ async def build_prompt_preview(
             for example in (getattr(semantic_style, "matched_examples", None) or [])[:2]
             if isinstance(example, (list, tuple)) and len(example) == 2
         ],
-        baseline_note=str(getattr(semantic_style, "baseline_note", "") or ""),
+        baseline_note=semantic_style.baseline_note if getattr(semantic_style, "active_pipeline", "") == "v3" else "",
+        behavior_patterns=list(getattr(semantic_style, "behavior_patterns", []) or [])[:1],
+        continuation_patterns=list(getattr(semantic_style, "continuation_patterns", []) or [])[:1],
+        prompt_block=str(getattr(semantic_style, "prompt_block", "") or ""),
         behavior_strategies=[
             item
             for item in (getattr(semantic_style, "behavior_strategies", None) or [])[:2]

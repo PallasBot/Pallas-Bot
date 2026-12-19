@@ -50,6 +50,9 @@ _SHORT_REACTIONS = frozenset({
     "！",
     "!",
 })
+SERIOUS_TURN_RE = re.compile(
+    r"难受|难过|烦|累|崩溃|求助|怎么办|咋办|帮我|倒霉|失败了|没过|生病|哭|停梗|别开玩笑|别调侃|认真点"
+)
 _NOISE_RE = re.compile(r"^[\W_\d]{1,6}$", re.UNICODE)
 _SHORT_VENT_RE = re.compile(r"(?:烦|唉|累|难受|没绷住|服了|崩溃)[，,。.!！?？~～\s]*$")
 _OPEN_GROUP_RE = re.compile(

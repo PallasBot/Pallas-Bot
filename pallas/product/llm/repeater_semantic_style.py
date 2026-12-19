@@ -231,6 +231,10 @@ class ControlledBehaviorPattern(BaseModel):
     quoted_triggers: list[str] = Field(default_factory=list)
     source_example_ids: list[str] = Field(default_factory=list)
 
+    @property
+    def feedback_id(self) -> str:
+        return f"behavior:{self.interaction_action}:{self.semantic_relation}:{self.form}:{self.intensity}"
+
 
 class ContinuationPattern(BaseModel):
     """同人连续发言的表达结构模式；不作为两个人之间的接话对。"""
@@ -281,18 +285,6 @@ _CONTROLLED_ACTION_ZH = {
     "support": "撑一句",
     "tease": "逗趣",
 }
-_CONTROLLED_RELATION_ZH = {
-    "agree": "表示赞同",
-    "clarify": "澄清疑问",
-    "derail": "顺势带开话题",
-    "disagree": "表示不认同",
-    "echo": "重复接应",
-    "escalate": "把情绪往上抬一层",
-    "follow_up": "追问下去",
-    "joke": "开个玩笑",
-    "nonsense": "说句不着边际的",
-    "topic_shift": "把话题引开",
-}
 _CONTROLLED_FORM_ZH = {
     "call_response": "呼应对答",
     "emoji": "带图/表情",
@@ -336,6 +328,7 @@ class SemanticStyleProfile(BaseModel):
 
 
 class SemanticStyleResolution(BaseModel):
+    active_pipeline: Literal["v3", "v2"] = "v3"
     style_anchor: str = ""
     prompt_block: str = ""
     matched_examples: list[tuple[str, str]] = Field(default_factory=list)
@@ -2402,77 +2395,71 @@ def resolve_cached_semantic_style(
             query_text=query_text,
             recent_assistant_replies=recent_assistant_replies,
         )
-    direct_pairs = filter_semantic_style_pairs_by_feedback(profile.direct_pairs, bot_id=bot_id, group_id=group_id)
-    direct_pair = select_semantic_style_direct_pair(
-        direct_pairs,
-        query_text=query_text,
-        recent_assistant_replies=recent_assistant_replies,
-    )
-    safe_matched = [
-        pair
-        for pair in select_semantic_style_matched_pairs(
-            direct_pairs,
-            query_text=query_text,
-            recent_assistant_replies=recent_assistant_replies,
-            limit=_MATCHED_EXAMPLE_LIMIT,
-        )
-        if prompt_safe_expression_sample(pair.trigger_text) and prompt_safe_expression_sample(pair.reply_text)
-    ]
-    matched_examples = [
-        (_short_text(pair.trigger_text, _MAX_SEED_LEN), _short_text(pair.reply_text, _MAX_SEED_LEN))
-        for pair in safe_matched
-    ]
-    safe_anchor = prompt_safe_expression_sample(profile.style_anchor)
-    behavior_strategies = (
-        []
-        if matched_examples
-        else [
-            strategy
-            for strategy in select_behavior_strategies(profile.behavior_strategies, query_text=query_text)
-            if prompt_safe_expression_sample(strategy.scene) and prompt_safe_expression_sample(strategy.action)
-        ]
-    )
-    matched_patterns: list[tuple[float, ControlledBehaviorPattern]] = []
-    for pattern in profile.behavior_patterns:
-        if not behavioral_pattern_injectable(pattern):
-            continue
-        representative = select_behavior_pattern_representative(pattern, query_text=query_text)
-        if not representative:
-            continue
-        matched_patterns.append((
-            semantic_style_text_similarity(query_text, representative),
-            pattern.model_copy(update={"representative_triggers": [representative]}),
-        ))
-    matched_patterns.sort(key=itemgetter(0), reverse=True)
-    behavior_patterns = [item[1] for item in matched_patterns[:_BEHAVIOR_STRATEGY_MAX_HITS]]
-    continuation_patterns = [
-        pattern for pattern in profile.continuation_patterns if continuation_pattern_injectable(pattern)
-    ][:_CONTINUATION_PATTERN_MAX_HITS]
+    from pallas.product.llm.injection_feedback import effective_source_scores
+    from pallas.product.llm.reply_necessity import SERIOUS_TURN_RE
+
+    result = SemanticStyleResolution(style_profile=semantic_style_profile_summary(profile) or {})
+    serious = bool(SERIOUS_TURN_RE.search(query_text))
+    patterns = profile.behavior_patterns
+    source_ids = {sid for pattern in patterns for sid in [pattern.feedback_id, *pattern.source_example_ids]}
+    if source_ids and group_id:
+        scores = effective_source_scores(bot_id, group_id, "semantic", source_ids)
+        patterns = [p for p in patterns if all(scores[sid] > -4 for sid in [p.feedback_id, *p.source_example_ids])]
+    action = select_group_action(patterns, query_text, serious=serious)
+    if action:
+        result.behavior_patterns = [action]
+    elif not serious:
+        result.continuation_patterns = [
+            pattern for pattern in profile.continuation_patterns if continuation_pattern_injectable(pattern)
+        ][:_CONTINUATION_PATTERN_MAX_HITS]
+        if (
+            not result.continuation_patterns
+            and profile.common_style_sample_count >= _BASELINE_MIN_SAMPLE
+            and len(profile.segment_char_lengths) >= _BASELINE_MIN_SAMPLE
+            and 0 < result.style_profile["segment_char_length_p50"] <= 8
+        ):
+            result.baseline_note = "群里常用几个字接话，能说清就收住。"
+    if serious:
+        return result
     direct_pattern = select_safe_direct_pattern(
-        profile.behavior_patterns,
+        patterns,
         query_text=query_text,
         recent_assistant_replies=recent_assistant_replies,
     )
-    direct_candidate = SAFE_DIRECT_ACTION_TEXT[direct_pattern.interaction_action] if direct_pattern is not None else ""
-    return SemanticStyleResolution(
-        style_anchor=safe_anchor,
-        prompt_block=append_cached_semantic_style_block("", safe_anchor, ""),
-        matched_examples=matched_examples,
-        matched_example_sources=safe_matched,
-        direct_candidate=direct_candidate,
-        source_example_id=(
-            direct_pattern.source_example_ids[-1]
-            if direct_pattern is not None and direct_pattern.source_example_ids
-            else semantic_style_source_example_id(direct_pair)
-            if direct_pair is not None
-            else ""
-        ),
-        baseline_note="",
-        behavior_strategies=behavior_strategies[:_BEHAVIOR_STRATEGY_MAX_HITS],
-        behavior_patterns=behavior_patterns,
-        continuation_patterns=continuation_patterns,
-        style_profile=semantic_style_profile_summary(profile) or {},
-    )
+    if direct_pattern:
+        result.direct_candidate = SAFE_DIRECT_ACTION_TEXT[direct_pattern.interaction_action]
+        if direct_pattern.source_example_ids:
+            result.source_example_id = direct_pattern.source_example_ids[-1]
+    return result
+
+
+def select_group_action(
+    patterns: Iterable[ControlledBehaviorPattern], query_text: str, *, serious: bool
+) -> ControlledBehaviorPattern | None:
+    from pallas.product.llm.reply_necessity import looks_like_shared_achievement
+
+    sharing = not serious and looks_like_shared_achievement(query_text)
+    ranked = []
+    for pattern in patterns:
+        if not behavioral_pattern_injectable(pattern) or pattern.interaction_action not in _CONTROLLED_ACTION_ZH:
+            continue
+        if serious and (
+            pattern.interaction_action not in {"comfort", "support", "agree"}
+            or pattern.semantic_relation not in {"agree", "echo"}
+        ):
+            continue
+        score = max(
+            (semantic_style_text_similarity(query_text, text) for text in pattern.representative_triggers),
+            default=0.0,
+        )
+        if score < _BEHAVIOR_PATTERN_MIN_SIMILARITY:
+            if not sharing or pattern.interaction_action not in {"support", "tease", "question", "echo"}:
+                continue
+            if not any(looks_like_shared_achievement(text) for text in pattern.representative_triggers):
+                continue
+            score = 0.0
+        ranked.append((score, pattern.count, pattern))
+    return max(ranked, key=itemgetter(0, 1))[2] if ranked else None
 
 
 def _resolve_cached_semantic_style_v2(
@@ -2518,6 +2505,7 @@ def _resolve_cached_semantic_style_v2(
     safe_anchor = prompt_safe_expression_sample(profile.style_anchor)
     safe_seed = prompt_safe_expression_sample(rewrite_seed)
     return SemanticStyleResolution(
+        active_pipeline="v2",
         style_anchor=safe_anchor,
         prompt_block=append_cached_semantic_style_block("", safe_anchor, safe_seed),
         matched_examples=matched_examples,
@@ -2592,12 +2580,11 @@ def select_behavior_pattern_representative(
     return best[1] if best is not None else ""
 
 
-def behavior_pattern_prompt_line(pattern: ControlledBehaviorPattern, representative: str) -> str:
+def behavior_pattern_prompt_line(pattern: ControlledBehaviorPattern) -> str:
     """把受控行为模式渲染成一句中文接话指导。"""
-    action_label = _CONTROLLED_ACTION_ZH.get(pattern.interaction_action, pattern.interaction_action or "回应")
-    relation_label = _CONTROLLED_RELATION_ZH.get(pattern.semantic_relation, pattern.semantic_relation or "回应")
-    form_label = _CONTROLLED_FORM_ZH.get(pattern.form, pattern.form or "")
-    line = f"- 类似「{representative}」时，本群真人常用{action_label}的方式{relation_label}"
+    action_label = _CONTROLLED_ACTION_ZH.get(pattern.interaction_action, "回应")
+    form_label = _CONTROLLED_FORM_ZH.get(pattern.form, "")
+    line = f"- 本群遇到类似情况常会{action_label}"
     if form_label:
         line += f"，表述偏{form_label}"
     return f"{line}。"
