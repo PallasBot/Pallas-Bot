@@ -124,6 +124,7 @@ from pallas.product.llm.turn_style_layers import (
     build_scene_tone_hint,
     has_previous_exchange,
     merge_style_hints_before_last_user,
+    recent_exchange_tone,
 )
 from pallas.product.llm.turn_telemetry import new_turn_id, record_turn_event
 from pallas.product.llm.vision_content import user_message_has_vision_content, vision_payload_from_segments
@@ -1570,19 +1571,7 @@ async def prepare_and_submit_llm_chat_turn(
                 str(getattr(turn, "role", "")).strip() == "assistant" for turn in recent_turns
             ),
         )
-        from pallas.product.llm.repeater_semantic_style import SemanticStyleResolution, resolve_cached_semantic_style
-
-        if turn_policy.needs_tool or turn_policy.needs_grounding or not turn_policy.allow_teasing:
-            semantic_style = SemanticStyleResolution()
-        else:
-            semantic_style = resolve_cached_semantic_style(
-                int(bot.self_id),
-                group_id,
-                "group_chat",
-                request_id=request_id,
-                query_text=focus_text,
-                recent_assistant_replies=recent_reply_texts[:6],
-            )
+        source_event_time = getattr(source, "time", None) if source is not None else None
         from pallas.product.llm.semantic_style_experiment import semantic_style_bucket
 
         semantic_bucket = semantic_style_bucket(int(bot.self_id), int(group_id)) if group_id else -1
@@ -1590,7 +1579,6 @@ async def prepare_and_submit_llm_chat_turn(
         group_timeline = ""
         group_timeline_images: list[dict[str, str]] = []
         timeline_context: GroupTimelineContext | None = None
-        source_event_time = getattr(source, "time", None) if source is not None else None
         if (
             group_id is not None
             and selected_history is None
@@ -1771,6 +1759,43 @@ async def prepare_and_submit_llm_chat_turn(
             segment_char_length_p50=int(getattr(reply_shape_hint, "segment_char_length_p50", 0) or 0),
             target_chars_max=reply_shape.target_chars_max if turn_policy.needs_tool else 0,
         )
+        from pallas.product.llm.repeater_semantic_style import SemanticStyleResolution, resolve_cached_semantic_style
+
+        referenced_message = _referenced_vision_metadata(source) if source is not None else None
+        casual_group = (
+            group_id is not None
+            and turn_policy.seriousness == "casual"
+            and turn_policy.social_action in {"ANSWER", "ACK", "JOKE"}
+            and not turn_policy.needs_grounding
+            and not group_timeline_images
+            and not user_message_has_vision_content(msg)
+            and not referenced_message
+        )
+        include_history = include_persistent_history or include_recent_pair
+        exchange_tone = None
+        if (
+            casual_group
+            and include_history
+            and not has_multi_party
+            and not replied_message_id
+            and protocol_reply is None
+            and selected_history is None
+            and not chat_context.followup_content
+        ):
+            exchange_tone = recent_exchange_tone(
+                focus_text, recent_turns, user_id=user_id, event_time=source_event_time
+            )
+        if exchange_tone or turn_policy.needs_tool or turn_policy.needs_grounding or not turn_policy.allow_teasing:
+            semantic_style = SemanticStyleResolution()
+        else:
+            semantic_style = resolve_cached_semantic_style(
+                int(bot.self_id),
+                group_id,
+                "group_chat",
+                request_id=request_id,
+                query_text=focus_text,
+                recent_assistant_replies=recent_reply_texts[:6],
+            )
         semantic_example_sources = list(getattr(semantic_style, "matched_example_sources", []) or [])
         semantic_examples: list[tuple[str, str]] = []
         injected_semantic_sources: list[object] = []
@@ -1804,16 +1829,6 @@ async def prepare_and_submit_llm_chat_turn(
                 managed_display_name=resolve_managed_display_name(int(bot.self_id)) or None,
             )
 
-        referenced_message = _referenced_vision_metadata(source) if source is not None else None
-        casual_group = (
-            group_id is not None
-            and turn_policy.seriousness == "casual"
-            and turn_policy.social_action in {"ANSWER", "ACK", "JOKE"}
-            and not turn_policy.needs_grounding
-            and not group_timeline_images
-            and not user_message_has_vision_content(msg)
-            and not referenced_message
-        )
         system_prompt = ChatPromptAssembler().assemble(
             group_chat=casual_group,
             core_persona=core_persona,
@@ -1858,7 +1873,7 @@ async def prepare_and_submit_llm_chat_turn(
                 style_user_hints.append(variation_hint)
             if not replied_message_id and has_previous_exchange(llm_user_text, recent_turns):
                 style_user_hints.append("【同句重回】有新情况就接着聊，不必为换说法改口，也别照搬原话。")
-        scene_tone_hint = build_scene_tone_hint(
+        scene_tone_hint = exchange_tone or build_scene_tone_hint(
             llm_user_text,
             stance=infer_expression_affect_stance(llm_user_text),
         )
@@ -1866,7 +1881,6 @@ async def prepare_and_submit_llm_chat_turn(
             style_user_hints.append(scene_tone_hint)
         ambient_turns: list[dict[str, object]] = []
         ambient_message_tokens: list[str] = []
-        include_history = include_persistent_history or include_recent_pair
         include_group_ambient = (
             include_history and selected_history is None and not include_recent_pair and not timeline_snapshot
         )

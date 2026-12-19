@@ -81,10 +81,29 @@ def test_quote_distinguishes_own_message_from_another_speaker():
     assert progress_history("我的陶杯出窑了", pair + old) == pair
     assert progress_history("服务器上线了", pair) == []
     assert progress_history("我的陶杯出窑了", [pair[0], pair[1].model_copy(update={"user_id": 8})]) == []
-    from pallas.product.llm.turn_style_layers import has_previous_exchange
+    from pallas.product.llm.turn_style_layers import has_previous_exchange, recent_exchange_tone
 
     assert has_previous_exchange(pair[0].content, pair)
     assert not has_previous_exchange(old[0].content, old + pair)
+
+    setback = [
+        pair[0].model_copy(update={"content": "我面试又没过"}),
+        pair[1].model_copy(update={"content": "准备了那么久，我都替你不甘心"}),
+    ]
+    pivot = "算了，打游戏去"
+    assert recent_exchange_tone(pivot, setback, user_id=7, event_time=120)
+    assert not recent_exchange_tone(pivot, setback, user_id=8, event_time=120)
+    assert not recent_exchange_tone(pivot, setback, user_id=7, event_time=224)
+    assert not recent_exchange_tone(pivot, setback, user_id=7, event_time=103)
+    assert not recent_exchange_tone(pivot, setback, user_id=7, event_time=None)
+    assert not recent_exchange_tone(pivot, setback[:1], user_id=7, event_time=120)
+    for text in ("算了，不想再聊这个", "那帮我查天气", "换个话题", "我买了新键盘", "结果我说错了"):
+        assert not recent_exchange_tone(text, setback, user_id=7, event_time=120)
+    win = [
+        pair[0].model_copy(update={"content": "我驾照终于考过了"}),
+        pair[1].model_copy(update={"content": "好耶！"}),
+    ]
+    assert recent_exchange_tone("那今晚吃顿好的", win, user_id=7, event_time=120)
     assert progress_history("我也考完了", old) is None
     assert progress_history("我也考完驾照了", old) is None
 
