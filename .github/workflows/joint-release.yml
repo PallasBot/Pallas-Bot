@@ -4,17 +4,18 @@ on:
   workflow_dispatch:
     inputs:
       bot:
-        description: '已由 [joint] 创建的 Bot 标签，如 v4.7.0'
+        description: '要发布的 Bot 版本，如 v4.7.0；dev 写好正式版本号与更新公告即可'
         required: true
         type: string
       webui:
-        description: '要捆绑的 WebUI 标签，如 v1.1.0'
+        description: '要捆绑的 WebUI 版本；新版本按 bump 校验，已有正式版选 existing'
         required: true
         type: string
       bump:
-        description: 'WebUI 版本递增方式；已有正式版选 existing'
+        description: 'WebUI 新版本从 dev 递增；复用已发布正式版选 existing'
         type: choice
-        options: [existing, patch, minor, major]
+        default: patch
+        options: [patch, minor, major, existing]
       ai:
         description: '可选：AI main 已准备好的版本，如 v4.2.0'
         type: string
@@ -28,7 +29,7 @@ on:
         default: false
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: joint-release
@@ -46,6 +47,7 @@ jobs:
       - name: Coordinate releases
         env:
           GH_TOKEN: ${{ secrets.PALLAS_RELEASE_TOKEN }}
+          BOT_WRITE_TOKEN: ${{ github.token }}
           BOT: ${{ inputs.bot }}
           WEBUI: ${{ inputs.webui }}
           BUMP: ${{ inputs.bump }}

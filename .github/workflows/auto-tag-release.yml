@@ -40,6 +40,10 @@ jobs:
             exit 0
           fi
           VERSION="$(sed -E 's/^chore\(release\):[[:space:]]*//' <<<"${MESSAGE}" | cut -d' ' -f1)"
+          if [[ "$MESSAGE" == *" [joint]" ]]; then
+            echo "::notice::联合发版由 Joint Release 创建标签并发布，跳过自动打 tag"
+            exit 0
+          fi
           if git rev-parse -q --verify "refs/tags/${VERSION}" >/dev/null 2>&1; then
             echo "::notice::tag ${VERSION} 已存在，跳过"
             exit 0
@@ -50,13 +54,9 @@ jobs:
           git push origin "${VERSION}"
           echo "tag=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "::notice::已自动打 tag ${VERSION}"
-          if [[ "$MESSAGE" == *" [joint]" ]]; then
-            echo "joint=true" >> "$GITHUB_OUTPUT"
-            echo "::notice::联合发版已准备 ${VERSION}，请运行 Joint Release"
-          fi
 
       - name: Trigger Release workflow
-        if: steps.detect.outputs.tag != '' && steps.detect.outputs.joint != 'true'
+        if: steps.detect.outputs.tag != ''
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
