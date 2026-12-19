@@ -223,7 +223,7 @@ def test_arknights_kb_payload_does_not_import_unrelated_special_sections(
     assert "ARKNIGHTS_KB_AUTO_SYNC" in env_keys
 
 
-def test_field_to_env_uppercase_keys_matches_plugin_api():
+def test_field_to_env_uppercase_keys_matches_plugin_api(webui_modules):
     from packages.pb_webui.config import Config
     from pallas.console.webui import field_to_env_uppercase_keys
 

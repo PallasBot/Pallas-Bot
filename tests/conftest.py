@@ -11,6 +11,26 @@ from threading import Lock
 import pytest
 
 
+@pytest.fixture
+def webui_modules(monkeypatch):
+    """只加载被测模块，避免插件入口在测试应用启动后注册中间件。"""
+    import sys
+    from pathlib import Path
+    from types import ModuleType
+
+    package = ModuleType("packages.pb_webui")
+    package.__path__ = [str(Path(__file__).resolve().parents[1] / "packages" / "pb_webui")]
+    if package.__name__ in sys.modules:
+        yield
+        return
+    before = set(sys.modules)
+    monkeypatch.setitem(sys.modules, package.__name__, package)
+    yield
+    for name in set(sys.modules) - before:
+        if name.startswith("packages.pb_webui."):
+            sys.modules.pop(name, None)
+
+
 @pytest.fixture(autouse=True)
 def _reset_embedding_runtime_state() -> None:
     """每个测试后清理 embedding 模块全局状态，避免跨文件顺序污染。"""

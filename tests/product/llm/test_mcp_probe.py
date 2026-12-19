@@ -208,7 +208,7 @@ async def test_probe_stdio_timeout_cleans_up(tmp_path: Path, monkeypatch):
         os.kill(int(pid_file.read_text()), 0)
 
 
-def test_probe_route_rejects_unsaved_payload_and_checks_write_auth(monkeypatch):
+def test_probe_route_rejects_unsaved_payload_and_checks_write_auth(monkeypatch, webui_modules):
     from fastapi import APIRouter, FastAPI, HTTPException
     from fastapi.testclient import TestClient
 
