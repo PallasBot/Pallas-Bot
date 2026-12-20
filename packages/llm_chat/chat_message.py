@@ -810,7 +810,7 @@ async def handle_llm_chat(
 
             window.offer(
                 AmbientCandidate(
-                    rank=(int(bool(participation.topic or participation.plan)), decision.score),
+                    rank=participation.candidate_rank(decision.score),
                     sender=user_id,
                     message_id=message_id,
                     text=plain if mergeable and len(plain) <= 160 else "",

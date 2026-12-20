@@ -117,6 +117,18 @@ def test_quote_distinguishes_own_message_from_another_speaker():
         pair[1].model_copy(update={"content": "才一个啊", "created_at": 114}),
     ]
     assert recent_exchange_tone(pivot, setback + more, user_id=7, event_time=120)
+    detail = [
+        more[0].model_copy(update={"content": "名额上周就定了", "created_at": 118}),
+        more[1].model_copy(update={"content": "那还让人跑一趟", "created_at": 119}),
+    ]
+    thread = setback + more + detail
+    faded = recent_exchange_tone(pivot, thread, user_id=7, event_time=130)
+    assert faded and faded == recent_exchange_tone(pivot, setback, user_id=7, event_time=163)
+    assert faded != recent_exchange_tone(pivot, setback, user_id=7, event_time=162)
+    assert not recent_exchange_tone(pivot, thread, user_id=7, event_time=225)
+    assert not recent_exchange_tone(pivot, setback + detail, user_id=7, event_time=130)
+    assert not recent_exchange_tone("我面试终于通过了", setback, user_id=7, event_time=120)
+    assert not recent_exchange_tone("面试结束了", setback, user_id=7, event_time=120)
     assert not recent_exchange_tone(pivot, setback + more, user_id=7, event_time=225)
     assert not recent_exchange_tone(pivot, setback, user_id=8, event_time=120)
     assert not recent_exchange_tone(pivot, setback, user_id=7, event_time=224)

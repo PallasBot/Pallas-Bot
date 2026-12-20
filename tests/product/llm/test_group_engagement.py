@@ -506,10 +506,24 @@ def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open
         cancel_window((9, 51))
         await asyncio.gather(inflight, return_exceptions=True)
         assert inflight.cancelled() and len(selected) == 2
+        cfg.llm_current_turn_decision_enabled = False
+        for sender, voluntary in ((7, True), (8, False)):
+            interests[9, 53, sender] = {"键盘": behavior_feedback.TopicInterest("键盘", voluntary)}
+        await say(53, 7, 34, "我换了新键盘")
+        await say(53, 8, 35, "我买了新键盘")
+        window_for((9, 53)).finish()
+        assert selected[-1]["message_id"] == 34
+        for sender in (7, 8):
+            interests[9, 54, sender] = {"键盘": behavior_feedback.TopicInterest("键盘", False)}
+        await say(54, 7, 37, "我换了新键盘")
+        await say(54, 8, 38, "我买了新键盘")
+        window_for((9, 54)).finish()
+        assert selected[-1]["message_id"] == 38
+        assert selected[-1]["ambient_score"] == selected[-2]["ambient_score"]
         await say(52, 7, 36, "大家有没有做面包的建议？")
         monkeypatch.setattr(chat_message, "get_llm_config", lambda: cfg.model_copy(update={"llm_ambient_turn_window": False}))
         window_for((9, 52)).finish()
-        assert len(selected) == 2
+        assert len(selected) == 4
 
     asyncio.run(choose())
 

@@ -175,6 +175,9 @@ class Participation:
     checkin: bool = False
     choice: str = ""
 
+    def candidate_rank(self, score: int) -> tuple[int, int, bool]:
+        return int(bool(self.topic or self.plan)), score, bool(self.topic and self.topic.voluntary)
+
     def scores(self, text: str) -> bool:
         from pallas.product.llm.reply_necessity import is_low_value_social_turn
 

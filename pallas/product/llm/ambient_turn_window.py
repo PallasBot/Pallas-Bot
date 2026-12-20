@@ -23,7 +23,7 @@ if TYPE_CHECKING:
 
 @dataclass
 class AmbientCandidate:
-    rank: tuple[int, int]
+    rank: tuple[int, int, bool]
     sender: int
     message_id: int
     text: str

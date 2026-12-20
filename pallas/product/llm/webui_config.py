@@ -314,7 +314,9 @@ class LlmWebuiConfig(BaseModel):
     llm_ambient_turn_window: bool = Field(
         default=True,
         description=field_help(
-            "连发消息共用一次主动接话抽样", "默认开启，点名和续聊不等待", "关闭后逐条判断，不能跨人选题"
+            "同一窗口只抽样一次，点名和续聊不等待",
+            "默认开启，关闭后逐条判断",
+            "规则选题优先熟悉的话题和本人计划，同分时优先牛牛主动加入后对方也接着聊过的话题",
         ),
     )
     llm_ambient_turn_idle_sec: float = Field(
