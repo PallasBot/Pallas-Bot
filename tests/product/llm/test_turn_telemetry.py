@@ -273,11 +273,23 @@ def test_writer_direct_emit_validates_no_output_shape_before_writing(tmp_path) -
     assert "private.example" not in output
 
 
-def test_writer_failure_is_contained(tmp_path, monkeypatch) -> None:
+@pytest.mark.asyncio
+async def test_writer_failure_is_contained(tmp_path, monkeypatch) -> None:
+    import asyncio
+    import threading
+
     writer = TurnTelemetryWriter(tmp_path, instance_id="test")
-    monkeypatch.setattr(writer, "_event_path", lambda: tmp_path / "missing" / "events.jsonl")
-    writer.emit({"schema_version": 1, "turn_id": "turn-1", "stage": "ingress"})
-    assert not (tmp_path / "missing").exists()
+    monkeypatch.setattr(turn_telemetry, "_DEFAULT_WRITER", writer)
+    loop = asyncio.get_running_loop()
+    finished = loop.create_future()
+
+    def fail_append(*args):
+        loop.call_soon_threadsafe(finished.set_result, threading.get_ident())
+        raise OSError("disk full")
+
+    monkeypatch.setattr(turn_telemetry, "append_regular_file", fail_append)
+    turn_telemetry.record_turn_event(turn_id="turn-1", stage="ingress", decision="proceed")
+    assert await asyncio.wait_for(finished, 2) != threading.get_ident()
 
 
 @pytest.mark.parametrize("missing_nofollow", [False, True])

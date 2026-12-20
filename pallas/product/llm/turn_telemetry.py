@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import json
@@ -15,6 +16,7 @@ import time
 import unicodedata
 import uuid
 from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import TYPE_CHECKING
 
@@ -676,12 +678,31 @@ def _build_report(turns: dict[str, list[dict[str, object]]], *, day_key: str) ->
     }
 
 
+_WRITES = ThreadPoolExecutor(max_workers=1, thread_name_prefix="turn-telemetry")
+_WRITE_SLOTS = threading.BoundedSemaphore(256)
+
+
 def record_turn_event(**fields: object) -> None:
     global _DEFAULT_WRITER  # noqa: PLW0603
     try:
         if _DEFAULT_WRITER is None:
             _DEFAULT_WRITER = TurnTelemetryWriter()
-        _DEFAULT_WRITER.record(**fields)
+        writer = _DEFAULT_WRITER
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            writer.record(**fields)
+            return
+        if not _WRITE_SLOTS.acquire(blocking=False):
+            writer._log_failure()
+            return
+        try:
+            event = build_turn_event(hash_key=writer.hash_key, **fields)
+            future = _WRITES.submit(writer.emit, event)
+        except Exception:
+            _WRITE_SLOTS.release()
+            raise
+        future.add_done_callback(lambda _: _WRITE_SLOTS.release())
     except Exception:
         log_rate_limited(
             logger,
