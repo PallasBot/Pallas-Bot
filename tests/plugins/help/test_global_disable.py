@@ -125,8 +125,33 @@ def test_merge_global_disabled_plugin_names(tmp_path, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_collect_disabled_includes_global_without_pg(monkeypatch, tmp_path):
+    import asyncio
+    import threading
+
+    from packages.help import group_fleet_whitelist
+
     monkeypatch.setattr(global_disable, "plugin_data_dir", lambda _name: tmp_path)
     global_disable.save_global_disabled_plugins(["chat"])
 
     merged = await plugin_manager.collect_disabled_plugin_names(1, 2, ignore_cache=True)
     assert "chat" in merged
+
+    reads = []
+
+    class Redis:
+        def get(self, key):
+            reads.append((key, threading.get_ident()))
+            return 0
+
+    monkeypatch.setattr("pallas.core.platform.coord.redis_claim.get_coord_redis_client", Redis)
+    monkeypatch.setattr(plugin_manager, "_pg_not_ready", lambda: False)
+    monkeypatch.setattr(plugin_manager, "_disabled_snapshot_ready", True)
+    monkeypatch.setattr(plugin_manager, "_disabled_snapshot_synced_redis_gen", 0)
+    monkeypatch.setattr(plugin_manager, "_disabled_snapshot_remote_gen_checked_at", 0)
+    for module in (global_disable, group_fleet_whitelist):
+        monkeypatch.setattr(module, "_remote_gen_checked_at", 0)
+        monkeypatch.setattr(module, "_synced_redis_gen", 0)
+    results = await asyncio.gather(*(plugin_manager.collect_disabled_plugin_names(1, 2) for _ in range(8)))
+    assert all("chat" in names for names in results)
+    assert len(reads) == len({key for key, _ in reads}) == 3
+    assert all(thread != threading.get_ident() for _, thread in reads)
