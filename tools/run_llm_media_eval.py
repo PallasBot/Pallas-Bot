@@ -6,6 +6,7 @@ import time
 from importlib.util import find_spec
 from pathlib import Path
 
+from pallas.core.platform.plugin_runtime.resolve import bundled_or_extra_module_prefix
 from pallas.product.llm import token_metrics, tool_loop
 from pallas.product.llm.assembler import assemble_tool_bundle
 from pallas.product.llm.offline_quality_eval import load_offline_base_system_prompt
@@ -28,7 +29,8 @@ CASES = (
 
 def register_media():
     registry.ensure_tools_loaded()
-    for package, title in (("pallas_plugin_sing", "牛牛唱歌"), ("pallas_plugin_draw", "牛牛画画")):
+    for plugin_id, title in (("sing", "牛牛唱歌"), ("draw", "牛牛画画")):
+        package = bundled_or_extra_module_prefix(plugin_id)
         spec = find_spec(package)
         if not spec or not spec.origin:
             raise RuntimeError(f"评测需要安装 {package}")
