@@ -4,6 +4,7 @@ import time
 from collections import defaultdict
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass
+from itertools import islice
 from typing import TYPE_CHECKING
 
 from nonebot import get_bots, logger
@@ -23,6 +24,7 @@ from .ban_manager import BanManager
 from .config import get_repeater_config
 from .message_payload import parse_replayable_message, replay_blocked
 from .opportunity_trace import append_repeater_opportunity_trace
+from .repeat_teach import is_forced_repeat_teaching, recent_human_messages
 from .topic_utils import filtered_recent_topics
 
 if TYPE_CHECKING:
@@ -88,10 +90,9 @@ class Responder:
     def _group_activity_score(group_msgs: list) -> float:
         if not group_msgs:
             return 0.0
-        human_msgs = Responder._human_messages_for_repeat(group_msgs)
-        if not human_msgs:
+        recent = list(islice(recent_human_messages(group_msgs, Responder._repeat_ignore_user_ids()), 12))
+        if not recent:
             return 0.0
-        recent = human_msgs[-12:]
         unique_users = {int(uid) for msg in recent if (uid := getattr(msg, "user_id", None)) is not None}
         activity = min(len(recent), 12) / 12.0
         diversity = min(len(unique_users), 5) / 5.0
@@ -267,11 +268,6 @@ class Responder:
             if group_activity >= Responder.GHOST_PICK_ACTIVITY_THRESHOLD and chaos >= 0.72:
                 return fresh[0], "ghost_pool"
         return random.choice(fresh), "default"
-
-    @staticmethod
-    def _human_messages_for_repeat(group_msgs: list) -> list:
-        ignore = Responder._repeat_ignore_user_ids()
-        return [m for m in group_msgs if (uid := getattr(m, "user_id", None)) is None or uid not in ignore]
 
     @staticmethod
     def evaluate_llm_candidate_text(
@@ -491,12 +487,9 @@ class Responder:
         """判定是否形成复读，返回 (是否命中复读分支, 应发送的 bundle)。"""
         group_id = chat_data.group_id
         raw_message = chat_data.raw_message
-        rt = Responder.REPEAT_THRESHOLD
-        if rt < 2 or group_id not in message_dict:
-            return False, None
-        human_msgs = Responder._human_messages_for_repeat(message_dict[group_id])
-        tail = rt - 1
-        if len(human_msgs) < tail or not all(item.raw_message == raw_message for item in human_msgs[-tail:]):
+        if not is_forced_repeat_teaching(
+            chat_data, message_dict.get(group_id, []), repeat_threshold=Responder.REPEAT_THRESHOLD
+        ):
             return False, None
         group_bot_replies = reply_dict[group_id][chat_data.bot_id]
         if group_bot_replies and group_bot_replies[-1]["reply"] == raw_message:

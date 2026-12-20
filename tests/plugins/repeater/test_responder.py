@@ -106,6 +106,14 @@ async def test_context_find_repeat_detection():
                 assert bundle is not None
                 assert bundle.repeat_hit is True
                 assert bundle.answer_list == [raw_message]
+            chat_data.user_id = 999
+            with patch.object(Responder, "_repeat_ignore_user_ids", return_value={999}):
+                assert Responder.repeat_bundle(chat_data, reply_dict, message_dict) == (False, None)
+                chat_data.user_id = human
+                message_dict[group_id].insert(-1, SimpleNamespace(user_id=999, raw_message="noise"))
+                assert Responder.repeat_bundle(chat_data, reply_dict, message_dict)[0]
+                message_dict[group_id].append(SimpleNamespace(user_id=human, raw_message="noise"))
+                assert Responder.repeat_bundle(chat_data, reply_dict, message_dict) == (False, None)
     finally:
         reply_dict.clear()
         message_dict.clear()
