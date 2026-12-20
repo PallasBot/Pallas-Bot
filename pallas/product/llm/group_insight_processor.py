@@ -11,16 +11,21 @@ import asyncio
 import re
 import time
 from bisect import bisect_left
+from dataclasses import dataclass
 from operator import itemgetter
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from nonebot import get_driver, logger
 
 from pallas.core.foundation.db import make_message_repository
+from pallas.core.foundation.fs_lock import atomic_write_text
 from pallas.core.foundation.logging import log_rate_limited
 from pallas.core.foundation.startup_report import register_startup_scheduled
 from pallas.core.platform.work_jobs.models import WorkJob
 from pallas.core.platform.work_jobs.runtime import build_work_job_store
+
+if TYPE_CHECKING:
+    from pallas.core.platform.work_jobs.store import WorkJobStore
 
 GROUP_INSIGHT_KIND = "group.insight"
 
@@ -99,7 +104,6 @@ async def _produce_semantic_profile(payload: dict[str, Any]) -> None:
     preparation_started = time.monotonic()
     from pallas.product.llm.repeater_semantic_style import (
         SemanticStyleExample,
-        get_semantic_style_group_cursor,
         is_human_semantic_style_pair,
         label_semantic_style_batch_with_llm,
         labeled_semantic_style_reply_ids,
@@ -112,7 +116,7 @@ async def _produce_semantic_profile(payload: dict[str, Any]) -> None:
     if not await semantic_style_collection_allowed(bot_id=bot_id, group_id=group_id):
         return
 
-    await _collect_protocol_observations(bot_id=bot_id, group_id=group_id)
+    window = await _collect_protocol_observations(bot_id=bot_id, group_id=group_id)
 
     from pallas.product.llm.repeater_semantic_style import semantic_label_budget_ok
 
@@ -126,19 +130,20 @@ async def _produce_semantic_profile(payload: dict[str, Any]) -> None:
         )
         return
 
-    cursor_time, cursor_message_id = get_semantic_style_group_cursor(bot_id=bot_id, group_id=group_id)
-    known_bots = await _known_bots_in_group(group_id)
     # 已落库样本的接话 ID 快照在重建前取，交给重建在 limit 截断前剔除；否则已标注的
     # 头部占满候选窗口会让整批空转、后续候选被挡。
-    labeled_ids = labeled_semantic_style_reply_ids(bot_id=bot_id, group_id=group_id)
+    labeled_ids = await asyncio.to_thread(labeled_semantic_style_reply_ids, bot_id=bot_id, group_id=group_id)
+    known_bots = window.known_bots
     pairs = await _rebuild_pairs_from_messages(
         bot_id=bot_id,
         group_id=group_id,
-        after_time=cursor_time,
-        after_message_id=cursor_message_id,
+        after_time=window.cursor[0],
+        after_message_id=window.cursor[1],
         known_bots=known_bots,
+        messages=window.messages,
         excluded_reply_ids=labeled_ids,
     )
+    del window
     if not pairs:
         return
 
@@ -164,8 +169,9 @@ async def _produce_semantic_profile(payload: dict[str, Any]) -> None:
             )
         return
 
-    # 一次 LLM 提交标注多个候选对，降低调用成本；预算中途耗尽时返回长度
-    # 可能短于 pairs，按前缀对齐只处理已尝试部分。
+    # 模型只接收文本和关系；相同输入共用标签，消息身份和游标仍逐条处理。
+    inputs = [(trigger, reply, relation) for trigger, reply, relation, *_ in pairs]
+    unique = list(dict.fromkeys(inputs))
     log_rate_limited(
         logger,
         "info",
@@ -173,17 +179,16 @@ async def _produce_semantic_profile(payload: dict[str, Any]) -> None:
         "Group insight semantic preparation completed in [{}] ms",
         int((time.monotonic() - preparation_started) * 1000),
     )
-    labeled = await label_semantic_style_batch_with_llm([
-        (trigger, reply, pair_relation) for trigger, reply, pair_relation, *_ in pairs
-    ])
-    if not labeled or len(labeled) > len(pairs):
+    results = await label_semantic_style_batch_with_llm(unique)
+    if not results or len(results) > len(unique):
         return
+    labels = dict(zip(unique, results, strict=False))
+    labeled = [labels.get(item) for item in inputs]
     if all(item is None for item in labeled):
         return
-    attempted = pairs[: len(labeled)]
     # 仅当本轮所有候选都已判定（长度一致且无 None）才推进游标；有未判项时
     # 不 mark，避免跨过未判候选。代价：明确负标签下轮可能重标并再消耗预算。
-    complete = len(labeled) == len(pairs) and all(item is not None for item in labeled)
+    complete = all(item is not None for item in labeled)
 
     accepted: list[SemanticStyleExample] = []
     accepted_ids: set[str] = set()
@@ -197,7 +202,7 @@ async def _produce_semantic_profile(payload: dict[str, Any]) -> None:
         message_id,
         created_at,
         is_bot_reply,
-    ), labeled_item in zip(attempted, labeled, strict=True):
+    ), labeled_item in zip(pairs, labeled, strict=True):
         max_processed_key = max(max_processed_key, (int(created_at), int(message_id)))
         if labeled_item is None:
             continue
@@ -255,7 +260,14 @@ async def _produce_semantic_profile(payload: dict[str, Any]) -> None:
     )
 
 
-async def _collect_protocol_observations(*, bot_id: int, group_id: int) -> None:
+@dataclass
+class SemanticWindow:
+    cursor: tuple[int, int]
+    known_bots: set[int]
+    messages: dict[int, object]
+
+
+async def _collect_protocol_observations(*, bot_id: int, group_id: int) -> SemanticWindow:
     """从语义游标窗口里收集「Bot 提示 → 真人短命令」观察，独立于群表达画像。
 
     复用语义游标避免重复扫描；record_protocol_observation 按 observation_id
@@ -264,36 +276,9 @@ async def _collect_protocol_observations(*, bot_id: int, group_id: int) -> None:
     from pallas.product.llm.repeater_semantic_style import get_semantic_style_group_cursor
     from pallas.product.llm.semantic_protocol import extract_protocol_commands, record_protocol_observation
 
-    cursor_time, cursor_message_id = get_semantic_style_group_cursor(bot_id=bot_id, group_id=group_id)
+    cursor = await asyncio.to_thread(get_semantic_style_group_cursor, bot_id=bot_id, group_id=group_id)
     known_bots = await _known_bots_in_group(group_id)
-    repo = make_message_repository()
-    now_ts = int(time.time())
-    before_time = now_ts + 1
-    before_message_id: int | None = None
-    after_key = (int(cursor_time), int(cursor_message_id or 0))
-    unique_map: dict[int, object] = {}
-    for _ in range(_PAIR_PAGE_LIMIT):
-        batch = await repo.find_recent_in_group(
-            group_id, before_time=before_time, before_message_id=before_message_id, limit=32
-        )
-        if not batch:
-            break
-        earliest_key: tuple[int, int] | None = None
-        for item in batch:
-            mid = int(getattr(item, "message_id", 0) or 0)
-            if mid <= 0:
-                continue
-            unique_map.setdefault(mid, item)
-            key = (int(getattr(item, "time", 0) or 0), mid)
-            if earliest_key is None or key < earliest_key:
-                earliest_key = key
-        if earliest_key is None:
-            break
-        if earliest_key <= after_key:
-            break
-        before_time, before_message_id = earliest_key
-
-    by_message_id = {int(getattr(item, "message_id", 0) or 0): item for item in unique_map.values()}
+    unique_map = await load_message_window(group_id, cursor)
 
     # 窗口内 Bot 提示：Bot 发送且含显式命令候选的消息，按 (time, message_id) 升序，
     # 供非 quoted 的「最近提示 → 真人命令」配对（命令一致/风险词校验在 record 端）。
@@ -329,7 +314,7 @@ async def _collect_protocol_observations(*, bot_id: int, group_id: int) -> None:
         # 被引用者非 Bot（真人互引）直接跳过，不回退到最近提示配对。
         replied_id = int(getattr(reply, "reply_to_message_id", 0) or 0)
         if replied_id > 0:
-            trigger = by_message_id.get(replied_id)
+            trigger = unique_map.get(replied_id)
             if trigger is not None:
                 if not _is_bot_sender(
                     user_id=int(getattr(trigger, "user_id", 0) or 0),
@@ -377,6 +362,8 @@ async def _collect_protocol_observations(*, bot_id: int, group_id: int) -> None:
         except Exception as exc:
             logger.warning("群洞察协议观察记录失败，群 [{}]：{}", group_id, exc)
 
+    return SemanticWindow(cursor, known_bots, unique_map)
+
 
 def _is_bot_sender(*, user_id: int, self_bot_id: int, known_bots: set[int]) -> bool:
     """接话端是否为 bot（自身或已知协作 bot）。
@@ -417,6 +404,30 @@ async def _known_bots_in_group(group_id: int) -> set[int]:
     return {int(b) for b in bot_ids if int(b) > 0} | {int(b) for b in catalog_bot_ids if int(b) > 0}
 
 
+async def load_message_window(group_id: int, after_key: tuple[int, int] | None) -> dict[int, object]:
+    repo = make_message_repository()
+    before_time = int(time.time()) + 1
+    before_message_id: int | None = None
+    messages: dict[int, object] = {}
+    for _ in range(_PAIR_PAGE_LIMIT):
+        batch = await repo.find_recent_in_group(
+            group_id, before_time=before_time, before_message_id=before_message_id, limit=32
+        )
+        earliest_key: tuple[int, int] | None = None
+        for item in batch:
+            mid = int(getattr(item, "message_id", 0) or 0)
+            if mid <= 0:
+                continue
+            messages.setdefault(mid, item)
+            key = (int(getattr(item, "time", 0) or 0), mid)
+            if earliest_key is None or key < earliest_key:
+                earliest_key = key
+        if earliest_key is None or (after_key is not None and earliest_key <= after_key):
+            break
+        before_time, before_message_id = earliest_key
+    return messages
+
+
 async def _rebuild_pairs_from_messages(
     *,
     bot_id: int,
@@ -426,6 +437,7 @@ async def _rebuild_pairs_from_messages(
     after_message_id: int | None = None,
     known_bots: set[int] | None = None,
     excluded_reply_ids: set[int] | None = None,
+    messages: dict[int, object] | None = None,
 ) -> list[tuple[str, str, str, int, int, int, int, bool]]:
     """从 message 表重建「前句→接话」对，返回 (trigger, reply, relation, t_uid, r_uid, mid, created_at, is_bot_reply)。
 
@@ -445,40 +457,14 @@ async def _rebuild_pairs_from_messages(
     work aux 进程不连接 QQ，``sender_kind`` 的 peer 判定不可靠，因此以 message 表
     推导的 ``known_bots`` 为准。
     """
-    repo = make_message_repository()
     known_bots = known_bots or set()
-    now_ts = int(time.time())
-    before_time = now_ts + 1
-    before_message_id: int | None = None
     if after_time > 0:
         from pallas.product.llm.repeater_semantic_style import _CURSOR_MID_SENTINEL
 
         after_key = (int(after_time), _CURSOR_MID_SENTINEL if after_message_id is None else int(after_message_id))
     else:
         after_key = None
-    unique_map: dict[int, object] = {}
-    for _ in range(_PAIR_PAGE_LIMIT):
-        batch = await repo.find_recent_in_group(
-            group_id, before_time=before_time, before_message_id=before_message_id, limit=32
-        )
-        if not batch:
-            break
-        earliest_key: tuple[int, int] | None = None
-        for item in batch:
-            mid = int(getattr(item, "message_id", 0) or 0)
-            if mid <= 0:
-                continue
-            unique_map.setdefault(mid, item)
-            key = (int(getattr(item, "time", 0) or 0), mid)
-            if earliest_key is None or key < earliest_key:
-                earliest_key = key
-        if earliest_key is None:
-            break
-        if after_key is not None and earliest_key <= after_key:
-            break
-        # 用批内最小 (time, message_id) 作为下一批复合边界，同秒剩余消息由
-        # find_recent_in_group 的复合条件继续取出，不会因 time 相等被跳过。
-        before_time, before_message_id = earliest_key
+    unique_map = messages if messages is not None else await load_message_window(group_id, after_key)
 
     ordered = sorted(
         unique_map.values(),
@@ -487,7 +473,7 @@ async def _rebuild_pairs_from_messages(
     if not ordered:
         return []
 
-    by_message_id = {int(getattr(item, "message_id", 0) or 0): item for item in ordered}
+    by_message_id = unique_map
     # 真人序列：剔除 bot/状态消息后保留真人前后顺序，用于「跳过 bot 找相邻接话」。
     # adjacent 对的 trigger 端取 reply 之前最近的一条真人消息；reply 端可为真人(接入 direct_pairs)
     # 或 bot(settle self_reflection)，两者都从真人序列里取 trigger。
@@ -721,6 +707,51 @@ async def _produce_jargon_profile(payload: dict[str, Any]) -> None:
         )
 
 
+def submitted_keys(task: str, slot: int) -> set[str]:
+    from pallas.product.llm.repeater_semantic_style import semantic_style_base_dir
+
+    try:
+        path = semantic_style_base_dir() / f"sweep-{task}.keys"
+        return {key for key in path.read_text(encoding="utf-8").splitlines() if key.endswith(f":{slot}")}
+    except FileNotFoundError:
+        return set()
+    except (OSError, UnicodeError) as exc:
+        logger.warning("Could not read insight sweep checkpoint for [{}]: {}", task, exc)
+        return set()
+
+
+def save_submitted_keys(task: str, keys: set[str]) -> None:
+    from pallas.product.llm.repeater_semantic_style import semantic_style_base_dir
+
+    try:
+        atomic_write_text(semantic_style_base_dir() / f"sweep-{task}.keys", "\n".join(sorted(keys)))
+    except OSError as exc:
+        logger.warning("Could not save insight sweep checkpoint for [{}]: {}", task, exc)
+
+
+async def enqueue_insights(store: WorkJobStore, jobs: list[WorkJob], *, task: str, slot: int) -> int:
+    # 完成后队列表会删除任务；同一轮重启时仅补交尚未成功提交的键。
+    keys = await asyncio.to_thread(submitted_keys, task, slot)
+    jobs = [job for job in jobs if job.idempotency_key not in keys]
+    previous = len(keys)
+    for start in range(0, len(jobs), 64):
+        batch = jobs[start : start + 64]
+        try:
+            await store.enqueue_many(batch)
+            keys.update(job.idempotency_key for job in batch)
+        except Exception as exc:
+            logger.warning("Group insight batch failed [{}]; retrying by idempotency key", type(exc).__name__)
+            for job in batch:
+                try:
+                    await store.enqueue(job)
+                    keys.add(job.idempotency_key)
+                except Exception as error:
+                    logger.warning("Group insight submission failed for group [{}]: {}", job.payload["group_id"], error)
+    if len(keys) > previous:
+        await asyncio.to_thread(save_submitted_keys, task, keys)
+    return len(keys) - previous
+
+
 async def _sweep_semantic_groups() -> None:
     """低频扫描当天有新消息、尚未积累语义样本的群，入队 group.insight semantic job。
 
@@ -780,19 +811,18 @@ async def _sweep_semantic_groups() -> None:
     global _sweep_cursor
     selected, _sweep_cursor = rotate_groups(pending, _sweep_cursor)
 
-    enqueued = 0
+    jobs = []
     from pallas.product.llm.availability import llm_plugin_disabled_for_scope
 
     for _sample_count, semantic_bot, group_id in selected:
         try:
             if await llm_plugin_disabled_for_scope(semantic_bot, group_id):
                 continue
-            await store.enqueue(build_semantic_insight_job(bot_id=semantic_bot, group_id=group_id, day=day))
-            enqueued += 1
+            jobs.append(build_semantic_insight_job(bot_id=semantic_bot, group_id=group_id, day=day))
         except Exception as exc:
             logger.warning("群洞察扫描入队语义任务失败，群 [{}]：{}", group_id, exc)
-    if enqueued:
-        logger.info("群洞察扫描已入队 [{}] 个语义任务", enqueued)
+    if submitted := await enqueue_insights(store, jobs, task="semantic", slot=day):
+        logger.info("Submitted [{}] semantic insight jobs for deduplication", submitted)
 
 
 async def _resolve_semantic_bot(group_id: int) -> int:
@@ -897,7 +927,7 @@ async def _sweep_jargon_groups() -> None:
             logger.warning("群洞察黑话扫描无法列出账号 [{}] 的活跃群：{}", bot_id, exc)
             continue
         seen_groups.update(group_ids)
-    enqueued = 0
+    jobs = []
     selected, _jargon_cursor = rotate_groups(sorted(seen_groups), _jargon_cursor)
     for group_id in selected:
         semantic_bot = await _resolve_semantic_bot(group_id)
@@ -906,12 +936,11 @@ async def _sweep_jargon_groups() -> None:
         try:
             if await llm_plugin_disabled_for_scope(semantic_bot, group_id):
                 continue
-            await store.enqueue(build_jargon_insight_job(bot_id=semantic_bot, group_id=group_id, day=day))
-            enqueued += 1
+            jobs.append(build_jargon_insight_job(bot_id=semantic_bot, group_id=group_id, day=day))
         except Exception as exc:
             logger.warning("群洞察黑话扫描入队失败，群 [{}]：{}", group_id, exc)
-    if enqueued:
-        logger.info("群洞察黑话扫描已入队 [{}] 个任务", enqueued)
+    if submitted := await enqueue_insights(store, jobs, task="jargon", slot=day):
+        logger.info("Submitted [{}] jargon insight jobs for deduplication", submitted)
 
 
 async def _sweep_loop() -> None:

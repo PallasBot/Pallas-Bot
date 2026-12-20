@@ -497,12 +497,17 @@ async def test_resolve_semantic_bot_returns_zero_without_catalog_bot(monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_sweep_semantic_groups_dedups_groups_and_skips_needed_check(monkeypatch) -> None:
+async def test_sweep_semantic_groups_dedups_groups_and_skips_needed_check(monkeypatch, tmp_path) -> None:
     from pallas.product.llm import group_insight_processor as mod
+
+    monkeypatch.setattr("pallas.product.llm.repeater_semantic_style.semantic_style_base_dir", lambda: tmp_path)
 
     enqueued = []
 
     class _FakeStore:
+        async def enqueue_many(self, jobs):
+            raise OSError("batch unavailable")
+
         async def enqueue(self, job):
             enqueued.append(job)
 
@@ -534,19 +539,22 @@ async def test_sweep_semantic_groups_dedups_groups_and_skips_needed_check(monkey
 
     await _sweep_semantic_groups()
 
+    await _sweep_semantic_groups()
     assert len(enqueued) == 3
     assert {b.payload["group_id"] for b in enqueued} == {42, 7, 8}
 
 
 @pytest.mark.asyncio
-async def test_sweep_semantic_groups_prioritizes_low_sample_count(monkeypatch) -> None:
+async def test_sweep_semantic_groups_prioritizes_low_sample_count(monkeypatch, tmp_path) -> None:
     from pallas.product.llm import group_insight_processor as mod
+
+    monkeypatch.setattr("pallas.product.llm.repeater_semantic_style.semantic_style_base_dir", lambda: tmp_path)
 
     enqueued = []
 
     class _FakeStore:
-        async def enqueue(self, job):
-            enqueued.append(job)
+        async def enqueue_many(self, jobs):
+            enqueued.extend(jobs)
 
     async def fake_list_group_ids(self, bot_id, *, since_time, limit=32):
         return [42, 7, 8] if bot_id == 100 else []
@@ -580,14 +588,17 @@ async def test_sweep_semantic_groups_prioritizes_low_sample_count(monkeypatch) -
 
 
 @pytest.mark.asyncio
-async def test_sweep_semantic_groups_rotates_cursor_across_rounds(monkeypatch) -> None:
+async def test_sweep_semantic_groups_rotates_cursor_across_rounds(monkeypatch, tmp_path) -> None:
     from pallas.product.llm import group_insight_processor as mod
+
+    monkeypatch.setattr("pallas.product.llm.repeater_semantic_style.semantic_style_base_dir", lambda: tmp_path)
 
     enqueued = []
 
     class _FakeStore:
-        async def enqueue(self, job):
-            enqueued.append(job)
+        async def enqueue_many(self, jobs):
+            assert len(jobs) == 2
+            enqueued.extend(jobs)
 
     async def fake_list_group_ids(self, bot_id, *, since_time, limit=32):
         if since_time == now - mod._JARGON_LOOKBACK_SEC:
@@ -636,6 +647,7 @@ async def test_sweep_semantic_groups_rotates_cursor_across_rounds(monkeypatch) -
 
     enqueued.clear()
     monkeypatch.setattr(mod, "_sweep_cursor", 6)
+    now += mod._SWEEP_INTERVAL_SEC
     await _sweep_semantic_groups()
     third_round = [b.payload["group_id"] for b in enqueued]
     assert third_round == [1, 2]
@@ -644,6 +656,7 @@ async def test_sweep_semantic_groups_rotates_cursor_across_rounds(monkeypatch) -
     monkeypatch.setattr(mod, "_jargon_cursor", 0, raising=False)
     enqueued.clear()
     await mod._sweep_jargon_groups()
+    now += mod._SWEEP_INTERVAL_SEC
     await mod._sweep_jargon_groups()
     assert [job.payload["group_id"] for job in enqueued] == [1, 2, 3, 1]
     monkeypatch.setattr("pallas.product.jargon.daily_jargon_budget_ok", lambda: False)
@@ -669,6 +682,8 @@ async def test_produce_semantic_profile_partial_failure_persists_without_advanci
         ("前句1", "接话1", "adjacent", 11, 12, 101, 1000, False),
         ("前句2", "接话2", "adjacent", 13, 14, 102, 1100, False),
         ("前句3", "接话3", "adjacent", 15, 16, 103, 1200, False),
+        ("前句1", "接话1", "adjacent", 17, 18, 104, 1300, False),
+        ("前句1", "接话1", "quoted", 19, 20, 105, 1400, False),
     ]
     good_label = sem.SemanticStyleLabel(is_reply_pair=True, transferable=True)
     persisted: list[sem.SemanticStyleExample] = []
@@ -699,7 +714,8 @@ async def test_produce_semantic_profile_partial_failure_persists_without_advanci
     monkeypatch.setattr(sem, "labeled_semantic_style_reply_ids", lambda bot_id, group_id: set())
 
     async def fake_batch(items):
-        return [(good_label, None), None, (good_label, None)]
+        assert len(items) == 4 and items[-1][2] == "quoted"
+        return [(good_label, None), None, (good_label, None), None]
 
     monkeypatch.setattr(sem, "label_semantic_style_batch_with_llm", fake_batch)
     monkeypatch.setattr(sem, "is_human_semantic_style_pair", lambda **kwargs: True)
@@ -713,7 +729,7 @@ async def test_produce_semantic_profile_partial_failure_persists_without_advanci
     await mod._produce_semantic_profile({"bot_id": 1, "group_id": 7})
 
     # 部分失败（第 2 对 None）仍落盘成功子集，但因存在未判项不推进游标，避免跨过未判候选。
-    assert [item.example_id for item in persisted] == ["7:101:1", "7:103:1"]
+    assert [item.example_id for item in persisted] == ["7:101:1", "7:103:1", "7:104:1"]
     assert marked == []
     assert len(timing) == 1
     assert "preparation" in timing[0][0].lower()
@@ -878,8 +894,10 @@ async def test_produce_semantic_profile_backfills_past_labeled_head_window(monke
     async def fake_known_bots(group_id):
         return set()
 
-    async def fake_protocol(**kwargs):
-        return None
+    from unittest.mock import AsyncMock
+
+    reads = AsyncMock(wraps=repo.find_recent_in_group)
+    monkeypatch.setattr(repo, "find_recent_in_group", reads)
 
     async def fake_heat(**kwargs):
         return {}
@@ -889,7 +907,6 @@ async def test_produce_semantic_profile_backfills_past_labeled_head_window(monke
         return [(good_label, None) for _ in items]
 
     monkeypatch.setattr(mod, "_known_bots_in_group", fake_known_bots)
-    monkeypatch.setattr(mod, "_collect_protocol_observations", fake_protocol)
     monkeypatch.setattr(mod, "make_message_repository", lambda: repo)
     monkeypatch.setattr(mod, "_repeater_answer_heat", fake_heat)
     monkeypatch.setattr(sem, "semantic_style_collection_enabled", lambda *, bot_id, group_id: True)
@@ -913,6 +930,7 @@ async def test_produce_semantic_profile_backfills_past_labeled_head_window(monke
     await mod._produce_semantic_profile({"bot_id": 1, "group_id": 7})
 
     replies = [reply for _trigger, reply, _relation in received]
+    assert reads.await_count == 3  # 两页消息和一次空页，协议观察与接话共用
     assert len(received) == 24
     assert text(26) in replies
     assert text(25) not in replies

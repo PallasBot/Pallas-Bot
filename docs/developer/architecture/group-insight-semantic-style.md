@@ -72,7 +72,7 @@ Repeater 仍保留 `repeater.message` 的兼容写入路径。`repeater.learn` �
 group.insight:semantic:{bot_id}:{group_id}:{sweep_slot}
 ```
 
-因此同一群同一个 sweep slot 不会重复创建同一个任务。
+语义和黑话任务分别每批最多提交 64 项，批量失败时沿用原键逐条补交。队列删除已完成任务后，主进程靠 `repeater_semantic_style/sweep-{task}.keys` 记录本轮已成功提交的键，重启时只补缺项。下轮提交时替换旧记录。文件不可用或提交后写入前进程退出时，仍可能重复提交已完成任务。该记录只用于调度，不代表标注成功，不推进消息游标。
 
 ### 为什么不是每 20 分钟
 
@@ -81,6 +81,8 @@ group.insight:semantic:{bot_id}:{group_id}:{sweep_slot}
 ## 3. 候选对重建
 
 work aux 消费 `group.insight` 后，按该 `(bot_id, group_id)` 的持久化语义游标读取新区域。当前取数规则为：
+
+协议观察和接话配对共用本次任务的游标、已知账号和消息窗口。同一任务中，前句、接话、关联类型全部相同的输入只标注一次，按原消息分别校验和保存；短返回和未判项仍阻止游标推进。
 
 - 最多回溯 `_PAIR_PAGE_LIMIT=96` 页
 - 每页最多 32 条消息
