@@ -5,7 +5,8 @@ import contextlib
 import sys
 import threading
 import time
-import traceback
+from collections import Counter
+from math import ceil
 
 from nonebot.log import logger
 
@@ -143,8 +144,8 @@ def stalled_task_hints(limit: int = _LOOP_LAG_MAX_TASK_HINTS) -> list[str]:
             continue
         if not stack:
             continue
-        summary = traceback.extract_stack(stack[-1])[-1]
-        hints.append(f"{task.get_name()} @ {summary.filename}:{summary.lineno} in {summary.name}")
+        frame = stack[-1]
+        hints.append(f"{task.get_name()} @ {frame.f_code.co_filename}:{frame.f_lineno} in {frame.f_code.co_name}")
         if len(hints) >= limit:
             break
     return hints
@@ -155,9 +156,35 @@ def loop_thread_stack_hint() -> str:
     frame = sys._current_frames().get(_loop_thread_id or -1)
     if frame is None:
         return "-"
-    entries = traceback.extract_stack(frame, limit=8)
-    frames = [f"{entry.filename}:{entry.lineno} in {entry.name}" for entry in reversed(entries)][:5]
+    frames = []
+    while frame is not None and len(frames) < 32:
+        code = frame.f_code
+        frames.append(f"{code.co_filename}:{frame.f_lineno} in {code.co_name}")
+        frame = frame.f_back
     return " <- ".join(frames)
+
+
+def stall_source(stack: str) -> str:
+    for entry in stack.replace("\\", "/").split(" <- "):
+        if "/site-packages/" in entry:
+            continue
+        for root in ("pallas/", "packages/"):
+            if entry.startswith(root) or "/" + root in entry:
+                return root + entry.rsplit(root, 1)[1].split(":", 1)[0]
+    return "unknown"
+
+
+def stall_summary(samples: list[tuple[int, str]], seconds: float) -> dict:
+    durations = sorted(ms for ms, _ in samples)
+    count = len(samples)
+    return {
+        "count": count,
+        "per_minute": round(count * 60 / seconds, 2),
+        "p50_ms": durations[(count - 1) // 2],
+        "p95_ms": durations[ceil(count * 0.95) - 1],
+        "max_ms": durations[-1],
+        "sources": dict(Counter(source for _, source in samples).most_common(5)),
+    }
 
 
 async def _loop_lag_beat() -> None:
@@ -179,17 +206,33 @@ def _loop_lag_watchdog() -> None:
     global _loop_lag_reports
     threshold = loop_lag_warn_ms() / 1000.0
     reported_beat = -1.0
+    source = ""
+    samples = []
+    start = time.monotonic()
     while not _loop_lag_stop.wait(_LOOP_LAG_SAMPLE_SEC):
         beat = _last_beat
-        stale = time.monotonic() - beat
+        now = time.monotonic()
+        stale = now - beat
+        if source and beat != reported_beat:
+            samples.append((round((beat - reported_beat) * 1000), source))
+            source = ""
+        if now - start >= 60:
+            if samples:
+                logger.info(
+                    "[Loop] Recovered heartbeat gaps in the last interval [{}]", stall_summary(samples, now - start)
+                )
+                samples.clear()
+            start = now
         if stale < threshold or beat == reported_beat:
             continue
         reported_beat = beat
         _loop_lag_reports += 1
+        stack = loop_thread_stack_hint()
+        source = stall_source(stack)
         logger.warning(
             "[Loop] event loop stalled for [{:.0f}ms]; blocked at [{}]; in-flight tasks [{}]",
             stale * 1000.0,
-            loop_thread_stack_hint(),
+            stack,
             _last_task_hints or "-",
         )
 

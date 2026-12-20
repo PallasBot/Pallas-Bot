@@ -19,11 +19,17 @@ from pallas.core.foundation.logging.throttle import log_rate_limited
 from pallas.core.foundation.paths import plugin_data_dir
 from pallas.core.platform.bot_runtime.plugin_package_aliases import canonical_plugin_package
 
-from .global_disable import resolve_global_disabled_plugin_names, sync_global_disable_remote_generation
+from .global_disable import (
+    global_disable_check_due,
+    resolve_global_disabled_plugin_names,
+    sync_global_disable_remote_generation,
+)
 from .group_fleet_whitelist import (
     add_group_fleet_whitelist_plugin,
+    resolve_group_fleet_whitelist_map,
     resolve_group_fleet_whitelist_plugins,
     sync_group_fleet_whitelist_remote_generation,
+    whitelist_check_due,
 )
 from .help_tags import help_tag_sort_rank, resolve_help_tag_overrides, resolve_plugin_help_tag
 from .plugin_availability import is_plugin_help_available
@@ -43,6 +49,7 @@ _DISABLED_GATE_CACHE_TTL_SEC = 45.0
 _DISABLED_GATE_CACHE_MAX = 50_000
 _disabled_gate_cache: dict[tuple[int | None, int | None], tuple[float, frozenset[str]]] = {}
 _disabled_gate_lock = asyncio.Lock()
+_generation_task: asyncio.Task[None] | None = None
 _disabled_bot_scope_cache: dict[int, tuple[float, frozenset[str]]] = {}
 _disabled_group_scope_cache: dict[int, tuple[float, frozenset[str]]] = {}
 _disabled_bot_generation: dict[int, int] = {}
@@ -169,7 +176,8 @@ async def is_plugin_disabled(
         if bot_id or group_id:
             disabled_names = await collect_disabled_plugin_names(bot_id, group_id, ignore_cache=ignore_cache)
             return is_plugin_name_in_set(plugin_name, disabled_names)
-        return is_plugin_name_in_set(plugin_name, merge_global_disabled_plugin_names(frozenset()))
+        await check_generations()
+        return is_plugin_name_in_set(plugin_name, resolve_global_disabled_plugin_names(sync_remote=False))
     except Exception as e:
         logger.error(f"Help plugin disable check failed for plugin [{plugin_name}]: [{e}]")
         return False
@@ -184,11 +192,12 @@ def merge_global_disabled_plugin_names(names: frozenset[str]) -> frozenset[str]:
     return frozenset((*names, *global_names))
 
 
-def apply_group_fleet_whitelist(group_id: int | None, names: frozenset[str]) -> frozenset[str]:
-    """白名单群从 fleet 禁用集合中剔除对应插件。"""
+def merge_disabled_policies(group_id: int | None, scoped: frozenset[str]) -> frozenset[str]:
+    """异步入口完成远端检查后只合并本地规则。"""
+    names = scoped | resolve_global_disabled_plugin_names(sync_remote=False)
     if not group_id or not names:
         return names
-    exempt = resolve_group_fleet_whitelist_plugins(group_id)
+    exempt = resolve_group_fleet_whitelist_map(sync_remote=False).get(int(group_id))
     if not exempt:
         return names
     filtered = names - exempt
@@ -223,9 +232,8 @@ async def load_disabled_plugin_names_from_db(
 ) -> frozenset[str]:
     """合并 Bot 全局、群级与全实例禁用插件名。"""
     scoped = await load_scoped_disabled_plugin_names_from_db(bot_id, group_id, ignore_cache=ignore_cache)
-    if _pg_not_ready():
-        return apply_group_fleet_whitelist(group_id, merge_global_disabled_plugin_names(frozenset()))
-    return apply_group_fleet_whitelist(group_id, merge_global_disabled_plugin_names(scoped))
+    await check_generations()
+    return merge_disabled_policies(group_id, frozenset() if _pg_not_ready() else scoped)
 
 
 async def load_disabled_bot_names_from_db(bot_id: int | None, *, ignore_cache: bool = False) -> frozenset[str]:
@@ -490,6 +498,38 @@ async def _collect_disabled_scope_names(
         return names
 
 
+def sync_file_generations() -> bool:
+    changed = sync_global_disable_remote_generation()
+    return sync_group_fleet_whitelist_remote_generation() or changed
+
+
+async def refresh_generations() -> None:
+    global _disabled_snapshot_remote_gen_checked_at, _disabled_snapshot_synced_redis_gen
+    if await asyncio.to_thread(sync_file_generations):
+        _disabled_gate_cache.clear()
+    if _disabled_snapshot_ready:
+        remote = await asyncio.to_thread(sync_disabled_plugin_snapshot_remote_generation)
+        if remote is not None:
+            if await refresh_disabled_plugin_snapshot():
+                _disabled_snapshot_synced_redis_gen = remote
+            else:
+                _disabled_snapshot_remote_gen_checked_at = 0.0
+
+
+async def check_generations() -> None:
+    global _generation_task
+    if _generation_task is None or _generation_task.done():
+        now = time.monotonic()
+        snapshot_due = _disabled_snapshot_ready and (
+            not _disabled_snapshot_remote_gen_checked_at
+            or now - _disabled_snapshot_remote_gen_checked_at >= _DISABLED_SNAPSHOT_REMOTE_GEN_SYNC_TTL_SEC
+        )
+        if not (snapshot_due or global_disable_check_due(now) or whitelist_check_due(now)):
+            return
+        _generation_task = asyncio.create_task(refresh_generations())
+    await asyncio.shield(_generation_task)
+
+
 async def collect_disabled_plugin_names(
     bot_id: int | None,
     group_id: int | None,
@@ -497,23 +537,16 @@ async def collect_disabled_plugin_names(
     ignore_cache: bool = False,
 ) -> frozenset[str]:
     """合并 Bot 全局与群级的禁用插件名，供批量判断。"""
-    global _disabled_snapshot_remote_gen_checked_at, _disabled_snapshot_synced_redis_gen
+    await check_generations()
     if _pg_not_ready():
-        return apply_group_fleet_whitelist(group_id, merge_global_disabled_plugin_names(frozenset()))
+        return merge_disabled_policies(group_id, frozenset())
     if ignore_cache:
         return await load_disabled_plugin_names_from_db(bot_id, group_id, ignore_cache=True)
     if _disabled_snapshot_ready:
-        remote_generation = sync_disabled_plugin_snapshot_remote_generation()
-        if remote_generation is not None:
-            if await refresh_disabled_plugin_snapshot():
-                _disabled_snapshot_synced_redis_gen = remote_generation
-            else:
-                _disabled_snapshot_remote_gen_checked_at = 0.0
         bot_names = _disabled_bot_snapshot.get(int(bot_id), frozenset()) if bot_id else frozenset()
         group_names = _disabled_group_snapshot.get(int(group_id), frozenset()) if group_id else frozenset()
-        return apply_group_fleet_whitelist(group_id, merge_global_disabled_plugin_names(bot_names | group_names))
+        return merge_disabled_policies(group_id, bot_names | group_names)
 
-    remote_changed = sync_global_disable_remote_generation() or sync_group_fleet_whitelist_remote_generation()
     key = _disabled_gate_key(bot_id, group_id)
     while True:
         now = time.monotonic()
@@ -521,7 +554,7 @@ async def collect_disabled_plugin_names(
             hit = _disabled_gate_cache.get(key)
             if hit is not None:
                 exp, val = hit
-                if now < exp and not remote_changed:
+                if now < exp:
                     return val
                 _disabled_gate_cache.pop(key, None)
             if len(_disabled_gate_cache) > _DISABLED_GATE_CACHE_MAX:
@@ -553,7 +586,8 @@ async def collect_disabled_plugin_names(
             scoped = bot_names
         else:
             scoped = frozenset((*bot_names, *group_names))
-        names = apply_group_fleet_whitelist(group_id, merge_global_disabled_plugin_names(scoped))
+        await check_generations()
+        names = merge_disabled_policies(group_id, scoped)
 
         expire_at = time.monotonic() + _DISABLED_GATE_CACHE_TTL_SEC
         async with _disabled_gate_lock:

@@ -91,11 +91,15 @@ def bump_group_fleet_whitelist_remote_generation() -> None:
         )
 
 
+def whitelist_check_due(now: float) -> bool:
+    return not _remote_gen_checked_at or now - _remote_gen_checked_at >= _REMOTE_GEN_SYNC_TTL_SEC
+
+
 def sync_group_fleet_whitelist_remote_generation() -> bool:
     """对比 Redis 世代；变化时清空进程内缓存。返回是否发生变化。"""
     global _synced_redis_gen, _remote_gen_checked_at
     now = time.monotonic()
-    if _remote_gen_checked_at and now - _remote_gen_checked_at < _REMOTE_GEN_SYNC_TTL_SEC:
+    if not whitelist_check_due(now):
         return False
     try:
         from pallas.core.platform.coord.redis_claim import get_coord_redis_client
@@ -118,9 +122,10 @@ def sync_group_fleet_whitelist_remote_generation() -> bool:
         return False
 
 
-def resolve_group_fleet_whitelist_map() -> dict[int, frozenset[str]]:
+def resolve_group_fleet_whitelist_map(*, sync_remote: bool = True) -> dict[int, frozenset[str]]:
     """进程内缓存 + mtime 校验；热路径仅 stat，文件未变时不读 JSON。"""
-    sync_group_fleet_whitelist_remote_generation()
+    if sync_remote:
+        sync_group_fleet_whitelist_remote_generation()
     global _cache_mtime_ns, _cache_by_group
     path = group_fleet_whitelist_path()
     mtime_ns = file_mtime_ns(path)
