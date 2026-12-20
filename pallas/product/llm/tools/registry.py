@@ -537,6 +537,8 @@ def tool_catalog_for_chat(
     if is_capability_question(user_text) or negated:
         soft_fields["missing_required_params"] = {}
         soft_fields["ask_before_call"] = False
+    if cfg.llm_tools_selective and not (inventory or activated_names or force_tool_names or missing_required):
+        offer_song_alternative(specs_list, user_text)
     entries = [catalog_entry_for_spec(spec) for spec in specs_list]
     return ToolCatalogSnapshot(
         tools=entries,
@@ -555,6 +557,19 @@ def tool_catalog_for_chat(
             inventory_intent=bool(inventory),
         ),
     )
+
+
+def offer_song_alternative(specs: list[LlmToolSpec], text: str) -> None:
+    """口语只命中一种歌曲工具时，让模型区分点播与翻唱。"""
+    if len(specs) != 1 or specs[0].name not in {"sing.sing", "sing.request_song"}:
+        return
+    if is_capability_question(text) or media_request_argument(specs[0].name, text) is not None:
+        return
+    other = "sing.sing" if specs[0].name == "sing.request_song" else "sing.request_song"
+    for spec in iter_registered_tools():
+        if spec.name == other and effective_tool_visibility(spec) == "visible" and tool_can_activate(spec):
+            specs.append(spec)
+            return
 
 
 def tool_openai_schemas(*, domains: frozenset[str] | None = None) -> list[dict[str, Any]]:
@@ -710,7 +725,7 @@ def prefer_required_tool(catalog: ToolCatalogSnapshot, text: str) -> bool:
     if any(item.approval_required for item in catalog.tools):
         return False
     if selection.inventory_intent:
-        return all(item.read_only for item in catalog.tools)
+        return False
     if not selection.selective_enabled:
         return False
     plugins = {LlmToolSource.PLUGIN.value, LlmToolSource.PLUGIN_COMMAND.value}

@@ -24,6 +24,9 @@ CASES = (
     (("昨天听牛牛唱歌了", "", ""),),
     (("你会画图吗", "", ""),),
     (("别唱一首青花瓷", "", ""),),
+    (("你有没有想我", "", ""),),
+    (("有没有人打王者？", "", ""),),
+    (("我想听你唱青花瓷", "sing.sing", "青花瓷"),),
 )
 
 
@@ -40,11 +43,14 @@ def register_media():
 
 async def replay(scope, messages, text, expected, terms):
     calls = []
+    searches = 0
     usage = []
     execute = tool_loop.execute_tool_async
 
     async def capture(name, args, **kwargs):
+        nonlocal searches
         if name == "tools.find":
+            searches += 1
             return await execute(name, args, **kwargs)
         calls.append((name, args))
         if name in {"sing.sing", "sing.request_song", "draw.image"}:
@@ -67,10 +73,13 @@ async def replay(scope, messages, text, expected, terms):
     correct = [name for name, _ in calls] == ([expected] if expected else [])
     if expected:
         correct &= all(term in value for term in terms.split("|")) if expected == "draw.image" else value == terms
+    else:
+        correct &= searches == 0
     trace = assistant.get("_agent_trace", {})
     return {
         "text": text,
         "calls": calls,
+        "searches": searches,
         "reply": reply,
         "pass": correct and not trace.get("duplicate_tool_call_blocked"),
         "ms": round((time.monotonic() - started) * 1000),
