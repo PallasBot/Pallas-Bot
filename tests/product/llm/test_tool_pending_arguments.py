@@ -422,6 +422,20 @@ async def test_dispatched_media_is_not_delivery_and_correction_is_scoped(monkeyp
     assert content and "已经唱好了" not in content
     assert assistant["_agent_trace"]["status"] == "required_tool_missing"
 
+    text = "点歌温青音我恋爱了"
+    call = {"name": "sing__request_song", "arguments": '{"song":"我恋爱了"}'}
+    responses = iter([
+        {"role": "assistant", "tool_calls": [{"id": "song", "function": call}]},
+        {"role": "assistant", "content": "PASS"},
+    ])
+    await complete_with_tool_loop(
+        system_prompt="sys",
+        messages=[{"role": "user", "content": text}],
+        metadata={**scope, **assemble_tool_bundle(user_text=text, **scope)},
+        cfg=LlmConfig(llm_tools_enabled=True, llm_model="demo"),
+    )
+    assert dispatched[-1] == {"song": "温青音我恋爱了"}
+
 
 @pytest.mark.asyncio
 async def test_singing_request_keeps_song_slot_for_next_turn(monkeypatch):

@@ -521,7 +521,7 @@ async def complete_with_tool_loop(
 
     max_rounds = max(1, int(c.llm_tools_max_rounds))
     last_message: dict[str, Any] = {}
-    from pallas.product.llm.tools.patterns import MEDIA_REQUESTS
+    from pallas.product.llm.tools.patterns import MEDIA_REQUESTS, restore_song_qualifier
     from pallas.product.llm.tools.pending_args import remember_tool_input
 
     schema_names = tool_names_from_schemas(tool_schemas)
@@ -809,6 +809,8 @@ async def complete_with_tool_loop(
             tool_spec = _tool_spec_by_name(resolved_name) if not not_offered else None
             validation_errors = {}
             if tool_spec is not None and not args_error and not over_response_limit:
+                if resolved_name == "sing.request_song":
+                    effective_args = restore_song_qualifier(str(meta.get("user_text") or user_text), effective_args)
                 effective_args, validation_errors = normalize_and_validate_tool_arguments(
                     tool_spec.parameters, effective_args
                 )

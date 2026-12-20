@@ -62,6 +62,18 @@ def media_request_argument(name: str, text: str) -> str | None:
     return argument
 
 
+def restore_song_qualifier(text: str, args: dict) -> dict:
+    """只补回紧贴歌名的音色或版本，避免把整句请求拼进点歌命令。"""
+    song = args.get("song")
+    if not isinstance(song, str) or not song.strip():
+        return args
+    query = (media_request_argument("sing.request_song", text) or "").rstrip("。！!")
+    prefix = query.removesuffix(song)
+    if prefix != query and re.fullmatch(r"[\w·-]{1,20}(?:音|版|版本)\s*", prefix):
+        return {**args, "song": query}
+    return args
+
+
 def stopped_media_domain(text: str) -> str:
     match = _MEDIA_STOP.match(text)
     if not match:
