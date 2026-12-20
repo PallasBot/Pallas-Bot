@@ -83,13 +83,24 @@ class MatcherAdapter:
             break_flag = True
             nb_message.logger.debug("Stop event propagation")
 
+        event_type = event.get_type() if hasattr(event, "get_type") else None
         for priority in sorted(matcher_pools.keys()):
             if break_flag:
                 break
             if not (priority_matchers := matcher_pools[priority]):
                 continue
 
-            selected = select_matchers(priority_matchers)
+            # 有过期时间的响应器仍由 NoneBot 检查并销毁。
+            eligible = priority_matchers
+            if event_type:
+                eligible = [
+                    item
+                    for item in priority_matchers
+                    if not (kind := getattr(item, "type", None))
+                    or kind == event_type
+                    or getattr(item, "expire_time", None)
+                ]
+            selected = select_matchers(eligible)
             if llm_command is not None:
                 selected = [item for item in selected if matcher_module_key(item) in llm_command["route_modules"]]
             elif chat_degraded:

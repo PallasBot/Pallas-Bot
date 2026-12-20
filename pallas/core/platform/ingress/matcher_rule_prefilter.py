@@ -268,7 +268,17 @@ def apply_matcher_rule_prefilter(
     if not matchers or event is None:
         return matchers
     kept: list[type[Matcher]] = []
+    original = None
     for matcher in matchers:
+        hint = getattr(matcher, "__pallas_plaintext_prefilter__", None)
+        if hint is not None:
+            try:
+                if original is None:
+                    original = event.get_plaintext()
+                if hint(original) is False:
+                    continue
+            except Exception:
+                pass  # 提示不可用时仍交给完整规则判断。
         if matcher_prefilter_should_skip(matcher, event, plain_text, raw_text):
             continue
         kept.append(matcher)

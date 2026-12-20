@@ -26,6 +26,12 @@ class _PassiveMatcher:
 
 
 def test_dispatch_threshold_changes_between_events_only() -> None:
+    class MessageOnly(_PassiveMatcher):
+        type = "message"
+
+    class Temporary(MessageOnly):
+        expire_time = object()
+
     limits = iter([1, 3])
     sizes = iter([1, 2, 2])
     adapter = MatcherAdapter(batch_size=lambda: next(sizes), threshold=lambda: next(limits))
@@ -37,7 +43,7 @@ def test_dispatch_threshold_changes_between_events_only() -> None:
     async def dispatch(kind="message"):
         return await adapter.execute(
             bot=None,
-            event=SimpleNamespace(group_id=1, post_type=kind),
+            event=SimpleNamespace(group_id=1, post_type=kind, get_type=lambda: kind),
             state={},
             stack=None,
             dependency_cache={},
@@ -45,13 +51,13 @@ def test_dispatch_threshold_changes_between_events_only() -> None:
             llm_command=None,
             chat_degraded=False,
             direct_matcher_exclude_modules=frozenset(),
-            matcher_pools={1: [_PassiveMatcher], 2: [_PassiveMatcher], 3: [_PassiveMatcher]},
+            matcher_pools={1: [MessageOnly], 2: [_PassiveMatcher], 3: [Temporary]},
             matcher_checker=check,
             select_matchers=lambda items: items,
             signal_overload=signals.append if kind == "message" else None,
         )
 
-    assert asyncio.run(dispatch("notice")).matchers_run == 3
+    assert asyncio.run(dispatch("notice")).matchers_run == 2
     assert not signals
     assert asyncio.run(dispatch()).matchers_run == 3
     assert len(signals) == 1
@@ -420,6 +426,12 @@ def test_group_legacy_command_traffic_does_not_use_global_command_trie(
 
 
 def test_select_priority_matchers_filters_chatter_by_index(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Command(_PassiveMatcher):
+        __pallas_plaintext_prefilter__ = staticmethod(lambda text: text.strip().startswith("牛牛决斗"))
+
+    class Broken(_PassiveMatcher):
+        __pallas_plaintext_prefilter__ = staticmethod(lambda text: 1 / 0)
+
     monkeypatch.setattr(activation, "route_index_enabled", lambda: True)
     monkeypatch.setattr(activation, "matcher_is_command_only", lambda matcher: matcher is _CommandMatcher)
 
@@ -444,6 +456,12 @@ def test_select_priority_matchers_filters_chatter_by_index(monkeypatch: pytest.M
     assert _PassiveMatcher in selected
     assert _HelpMatcher not in selected
     assert _DuelMatcher not in selected
+
+    for text, expected in [("闲聊", [Broken]), (" 牛牛决斗 123 ", [Command, Broken])]:
+        event = SimpleNamespace(get_plaintext=lambda: text)
+        assert activation.select_priority_matchers(
+            [Command, Broken], command_traffic=False, resolution=resolution, event=event
+        ) == expected
 
 
 def test_select_priority_matchers_skips_unrelated_block_matchers_on_command(monkeypatch: pytest.MonkeyPatch) -> None:

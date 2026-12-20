@@ -121,7 +121,11 @@ class LaneController:
                     return False, (time.monotonic() - start) * 1000.0
                 try:
                     await asyncio.wait_for(self._cond.wait(), timeout=remaining)
-                except TimeoutError:
+                except (asyncio.CancelledError, TimeoutError) as exc:
+                    if self.in_use < self.effective_limit():
+                        self._cond.notify(1)
+                    if isinstance(exc, asyncio.CancelledError):
+                        raise
                     return False, (time.monotonic() - start) * 1000.0
             self.in_use += 1
             return True, (time.monotonic() - start) * 1000.0

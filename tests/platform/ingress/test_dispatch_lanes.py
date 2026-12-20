@@ -376,6 +376,14 @@ async def test_lane_controller_blocks_when_full() -> None:
     await controller.release()
     ok3, _ = await controller.acquire(0.2)
     assert ok3 is True
+    first = asyncio.create_task(controller.acquire(1))
+    second = asyncio.create_task(controller.acquire(1))
+    await asyncio.sleep(0)
+    await controller.release()
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    assert (await asyncio.wait_for(second, 0.2))[0]
     await controller.release()
 
 
