@@ -23,6 +23,12 @@ def test_is_retryable_classifies_network_and_media_errors() -> None:
     from nonebot.adapters.onebot.v11 import ActionFailed, NetworkError
 
     assert send_queue.is_retryable_send_error("send_group_msg", NetworkError("connection reset")) is True
+    for status in (400, 410):
+        error = ActionFailed(retcode=100, wording=f"HTTP download failed: {status}")
+        assert not send_queue.is_retryable_send_error("send_group_msg", error)
+    for status in (408, 429, 503):
+        error = ActionFailed(retcode=100, wording=f"HTTP download failed: {status}")
+        assert send_queue.is_retryable_send_error("send_group_msg", error)
     assert (
         send_queue.is_retryable_send_error(
             "send_group_msg",
@@ -41,6 +47,9 @@ def test_is_retryable_classifies_network_and_media_errors() -> None:
 
 def test_invalid_message_payload_is_not_retryable_or_risk_limited() -> None:
     from nonebot.adapters.onebot.v11 import ActionFailed
+
+    face = ActionFailed(retcode=100, wording="QQ system face id 526 is absent from the current catalog")
+    assert send_queue.classify_send_queue_error("send_group_msg", face) == "invalid_message_payload"
 
     error = ActionFailed(
         retcode=1400,

@@ -266,6 +266,7 @@ def _classify_message_send_error(api: str, retcode: Any, detail: str, compact: s
         return None
     if (
         'message element "markdown" field "text" must not be empty' in detail
+        or ("qq system face id" in detail and "is absent from the current catalog" in detail)
         or 'message segment "mface" is missing required or usable fields' in detail
         or 'message element "mface" field "emojiid" must be exactly 32 hexadecimal characters' in detail
     ):
@@ -293,6 +294,8 @@ def _classify_message_send_error(api: str, retcode: Any, detail: str, compact: s
     ):
         return "temporary_session_forbidden"
     if "http download failed" in detail:
+        if re.search(r"http download failed:\s*(?:400|410)\b", detail):
+            return "invalid_message_payload"
         return "media_download_failed"
     return None
 
