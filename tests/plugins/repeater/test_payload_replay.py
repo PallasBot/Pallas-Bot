@@ -172,7 +172,12 @@ async def test_answer_from_bundle_skips_bad_items_before_recording_and_keeps_val
     )
 
     assert result is not None
-    sent = [str(message) async for message in result]
+    sent = []
+    async for message in result:
+        if not sent:
+            assert not reply_dict[40][10] and not recent_topics[40]
+        sent.append(str(message))
+        await result.confirm(message)
     assert sent == [
         "plain answer",
         "[CQ:markdown,content=# saved]",

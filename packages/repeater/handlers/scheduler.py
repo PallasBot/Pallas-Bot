@@ -68,6 +68,9 @@ async def speak_up():
         logger.debug("speak_up skip bot [{}] not connected on this worker", bot_id)
         return
 
+    from ..speaker import Speaker
+
+    first = True
     for msg in messages:
         if replay_blocked(msg, bot_id, group_id):
             continue
@@ -89,6 +92,8 @@ async def speak_up():
                     },
                 )
 
+            await Speaker.confirm_speech(group_id, bot_id, msg, Chat._reply_dict, Chat._reply_lock, first=first)
+            first = False
             from ..sticker_followup import maybe_send_repeater_sticker_followup
 
             await maybe_send_repeater_sticker_followup(bot, group_id, str(msg))

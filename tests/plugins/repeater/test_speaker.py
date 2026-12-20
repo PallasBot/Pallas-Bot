@@ -230,5 +230,7 @@ async def test_speak_excludes_invalid_payload_before_selection_and_dedup(monkeyp
 
     assert result is not None
     assert str(result[2][0]) == "allowed-content"
+    assert not Speaker._recent_speak[group_id]
+    await Speaker.confirm_speech(group_id, bot_id, result[2][0], reply_dict, asyncio.Lock())
     assert list(Speaker._recent_speak[group_id]) == ["allowed-content"]
     assert all(record["reply"] != "[CQ:markdown]" for record in reply_dict[group_id][bot_id])

@@ -2,7 +2,6 @@ import asyncio
 import re
 import time
 from collections import defaultdict, deque
-from collections.abc import AsyncGenerator
 from dataclasses import dataclass
 from functools import cached_property, lru_cache
 from typing import cast
@@ -19,7 +18,7 @@ from .ban_manager import BanManager
 from .config import get_repeater_config
 from .learner import Learner
 from .message_store import MessageStore
-from .responder import Responder
+from .responder import PreparedReplies, Responder
 from .topic_utils import filtered_recent_topics
 
 plugin_config = get_repeater_config()
@@ -181,7 +180,7 @@ class Chat:
         """
         return await Learner.learn(self.chat_data, Chat._topics_lock, Chat._recent_topics)
 
-    async def answer(self) -> AsyncGenerator[Message, None] | None:
+    async def answer(self) -> PreparedReplies | None:
         return await Responder.answer(
             self.chat_data,
             self.config,

@@ -40,6 +40,25 @@ class Speaker:
     _recent_speak = defaultdict(lambda: deque(maxlen=Chat.DUPLICATE_REPLY))
 
     @staticmethod
+    async def confirm_speech(group_id, bot_id, message, reply_dict, reply_lock, *, first=True):
+        text = str(message)
+        async with reply_lock:
+            history = reply_dict[group_id][bot_id]
+            base = {"time": int(time.time()), "pre_raw_message": Speaker.SPEAK_FLAG, "pre_keywords": Speaker.SPEAK_FLAG}
+            if first:
+                history.append({**base, "reply": Speaker.REPLY_FLAG, "reply_keywords": Speaker.REPLY_FLAG})
+            history.append({**base, "reply": text, "reply_keywords": Speaker.SPEAK_FLAG})
+            del history[: -Responder.SAVE_RESERVED_SIZE]
+            Speaker._recent_speak[group_id].append(text)
+
+        if first:
+            from pallas.product.llm.proactive_emitter import ProactiveEmitContext, emit_proactive
+
+            await emit_proactive(
+                ProactiveEmitContext(source="repeater.speak", group_id=group_id, metadata={"bot_id": bot_id})
+            )
+
+    @staticmethod
     def _pick_speak_message(
         persona: ResolvedPersona,
         candidate_pool: list[Any],
@@ -121,8 +140,10 @@ class Speaker:
             if not len(group_replies) or len(group_msgs) < basic_msgs_len:
                 continue
 
-            group_replies_front = list(group_replies.values())[0]
-            if not len(group_replies_front) or group_replies_front[-1]["time"] > group_msgs[-1].time:
+            candidate_bot_ids = [bid for bid, rows in group_replies.items() if bid and rows]
+            if not candidate_bot_ids or any(
+                group_replies[bid][-1]["time"] > group_msgs[-1].time for bid in candidate_bot_ids
+            ):
                 continue
 
             msgs_len = len(group_msgs)
@@ -130,9 +151,6 @@ class Speaker:
             duration = latest_time - group_msgs[0].time
             avg_interval = duration / msgs_len
 
-            candidate_bot_ids = [bid for bid in group_replies.keys() if bid]
-            if not candidate_bot_ids:
-                continue
             speak_bias = 1.0
             activity_persona = None
             for bid in candidate_bot_ids:
@@ -180,15 +198,6 @@ class Speaker:
             if not available_messages:
                 continue
 
-            async with reply_lock:
-                group_replies_front.append({
-                    "time": int(cur_time),
-                    "pre_raw_message": Speaker.SPEAK_FLAG,
-                    "pre_keywords": Speaker.SPEAK_FLAG,
-                    "reply": Speaker.SPEAK_FLAG,
-                    "reply_keywords": Speaker.SPEAK_FLAG,
-                })
-
             taken_name = await BotConfig(bot_id, group_id).taken_name()
             pretend_msg = list(filter(lambda msg: msg.user_id == taken_name, available_messages))
             candidate_pool = pretend_msg or available_messages
@@ -202,16 +211,6 @@ class Speaker:
                 reply_shape=reply_shape,
             )
             speak = first_message.raw_message
-            Speaker._recent_speak[group_id].append(speak)
-
-            async with reply_lock:
-                group_replies[bot_id].append({
-                    "time": int(cur_time),
-                    "pre_raw_message": Speaker.SPEAK_FLAG,
-                    "pre_keywords": Speaker.SPEAK_FLAG,
-                    "reply": speak,
-                    "reply_keywords": Speaker.SPEAK_FLAG,
-                })
 
             speak_list = [
                 Message(speak),
@@ -224,8 +223,8 @@ class Speaker:
                 pre_msg = str(speak_list[-1])
 
                 answer_generator = await Responder.answer(
-                    ChatData(group_id, 0, pre_msg, pre_msg, int(cur_time), 0),
-                    BotConfig(0, group_id),
+                    ChatData(group_id, 0, pre_msg, pre_msg, int(cur_time), bot_id),
+                    BotConfig(bot_id, group_id),
                     reply_dict,
                     reply_lock,
                     recent_topics,
@@ -243,16 +242,6 @@ class Speaker:
             target_id = None
             if random.random() < Speaker.SPEAK_POKE_PROBABILITY:
                 target_id = random.choice(group_msgs).user_id
-
-            from pallas.product.llm.proactive_emitter import ProactiveEmitContext, emit_proactive
-
-            await emit_proactive(
-                ProactiveEmitContext(
-                    source="repeater.speak",
-                    group_id=group_id,
-                    metadata={"bot_id": bot_id},
-                )
-            )
 
             return (bot_id, group_id, speak_list, target_id)
 

@@ -10,8 +10,6 @@ from nonebot.exception import ActionFailed
 
 from pallas.core.shared.utils.media_cache import get_image
 
-from ..model import Chat
-
 
 async def is_shutup(self_id: int, group_id: int) -> bool:
     info = await get_bot(str(self_id)).call_api(
@@ -51,10 +49,5 @@ async def post_proc(message: Message, self_id: int, group_id: int) -> Message:
                 new_msg += MessageSegment.image(file=base64_data)
         else:
             new_msg += seg
-
-    if not await Chat.reply_post_proc(str(message), str(new_msg), self_id, group_id):
-        logger.warning(
-            f"bot [{self_id}] post_proc failed in group [{group_id}]: [{str(message)[:30]}] -> [{str(new_msg)[:30]}]"
-        )
 
     return new_msg

@@ -247,13 +247,19 @@ async def test_send_repeater_answers_registers_sent_message_for_reply_context(mo
 
     class FakeBot:
         async def send_group_msg(self, **_kwargs):
+            if str(_kwargs["message"]) == "失败片段":
+                raise ActionFailed(retcode=100, message="HTTP download failed: 400")
             return {"message_id": 70001}
 
-    async def answers():
-        yield "复读回复"
+    from unittest.mock import AsyncMock
+
+    from packages.repeater.responder import PreparedReplies
+
+    confirm = AsyncMock()
+    prepared = PreparedReplies([Message("原句"), Message("失败片段")], confirm, "trigger", "answer")
 
     async def pass_proc(item, *_args):
-        return item
+        return Message("复读回复") if str(item) == "原句" else item
 
     async def no_sleep(_delay):
         return None
@@ -265,7 +271,8 @@ async def test_send_repeater_answers_registers_sent_message_for_reply_context(mo
     monkeypatch.setattr(repeater, "post_proc", pass_proc)
     monkeypatch.setattr("pallas.product.llm.bot_reply_context.record_bot_reply_context", recorder)
 
-    await fanout_reply.send_repeater_answers(10001, 20002, answers())
+    await fanout_reply.send_repeater_answers(10001, 20002, prepared)
+    confirm.assert_awaited_once_with(Message("复读回复"))
 
     recorder.assert_called_once_with(
         group_id=20002,

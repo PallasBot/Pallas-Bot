@@ -25,11 +25,12 @@ from pallas.product.llm.task_metrics import record_bot_llm_route
 
 from .config import get_repeater_config
 from .model import Chat, ChatData
-from .responder import ReplyBundle, Responder
+from .responder import PreparedReplies, ReplyBundle, Responder
 
 _FANOUT_PLUGIN = "repeater_fanout"
 _FANOUT_BOT_IDS_CACHE_TTL = GROUP_ONLINE_TTL_SEC
 _FANOUT_BOT_IDS_CACHE: dict[int, tuple[float, list[int]]] = {}
+_PENDING_REPLIES: set[tuple[int, int, str]] = set()
 # 复读/接话的每群冷却（秒）。比 BotConfig 默认 5s 略长，进一步压一压刷屏感。
 REPEATER_REPLY_COOLDOWN = 8
 
@@ -216,11 +217,24 @@ def dispatch_repeater_reply(bot_id: int, group_id: int, answers) -> None:
 
 
 async def send_repeater_answers(bot_id: int, group_id: int, answers, *, fanout: bool = False) -> None:
+    pending = set()
+    if isinstance(answers, PreparedReplies):
+        pending = {(bot_id, group_id, str(msg).strip()) for msg in answers.messages}
+        if pending & _PENDING_REPLIES:
+            return
+    _PENDING_REPLIES.update(pending)
+    try:
+        await deliver_repeater_answers(bot_id, group_id, answers, fanout=fanout)
+    finally:
+        _PENDING_REPLIES.difference_update(pending)
+
+
+async def deliver_repeater_answers(bot_id: int, group_id: int, answers, *, fanout: bool) -> None:
 
     from packages.repeater import post_proc
 
+    from .ban_manager import BanManager
     from .message_payload import replay_blocked
-    from .model import Chat
 
     log_tag = "fanout" if fanout else "reply"
     send_context = "repeater_fanout" if fanout else "repeater_reply"
@@ -280,6 +294,8 @@ async def send_repeater_answers(bot_id: int, group_id: int, answers, *, fanout: 
             with send_deadline(first_send_deadline), suppress_outgoing_sticker_followup():
                 result = await bot.send_group_msg(group_id=group_id, message=msg)
             first_send_deadline = None
+            if isinstance(answers, PreparedReplies):
+                await answers.confirm(msg)
             from pallas.core.platform.ai_callback.delivery import parse_delivery_message_id
             from pallas.product.llm.bot_reply_context import record_bot_reply_context
 
@@ -296,10 +312,6 @@ async def send_repeater_answers(bot_id: int, group_id: int, answers, *, fanout: 
                 )
             )
             await record_route_once()
-
-            from .sticker_followup import maybe_send_repeater_sticker_followup
-
-            await maybe_send_repeater_sticker_followup(bot, group_id, str(msg))
 
         except SendExpiredError:
             return
@@ -332,9 +344,16 @@ async def send_repeater_answers(bot_id: int, group_id: int, answers, *, fanout: 
             if not shutup:
                 logger.debug("[Repeater] Bot [{}] prepared a [{}] mute in group [{}]", bot_id, log_tag, group_id)
 
-                await Chat.ban(group_id, bot_id, str(item), "ActionFailed")
+                if isinstance(answers, PreparedReplies):
+                    await BanManager.ban_keywords(
+                        group_id, answers.pre_keywords, answers.reply_keywords, "ActionFailed"
+                    )
 
                 break
+        else:
+            from .sticker_followup import maybe_send_repeater_sticker_followup
+
+            await maybe_send_repeater_sticker_followup(bot, group_id, str(msg))
 
         delay = random.randint(1, 3)
 

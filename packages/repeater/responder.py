@@ -2,7 +2,7 @@ import hashlib
 import random
 import time
 from collections import defaultdict
-from collections.abc import AsyncGenerator
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from itertools import islice
 from typing import TYPE_CHECKING
@@ -68,6 +68,18 @@ class ReplyBundle:
     recent_hit: bool = False
     repeat_hit: bool = False
     pick_path: str = "default"
+
+
+@dataclass
+class PreparedReplies:
+    messages: list[Message]
+    confirm: Callable[[Message], Awaitable[None]]
+    pre_keywords: str
+    reply_keywords: str
+
+    async def __aiter__(self):
+        for message in self.messages:
+            yield message
 
 
 class Responder:
@@ -369,7 +381,7 @@ class Responder:
         reply_lock,
         recent_topics,
         topics_lock,
-    ) -> AsyncGenerator[Message, None] | None:
+    ) -> PreparedReplies | None:
         """
         回复这句话，可能会分多次回复，也可能不回复
         """
@@ -427,7 +439,7 @@ class Responder:
         topics_lock,
         *,
         plan: tuple[list[str], str] | None = None,
-    ) -> AsyncGenerator[Message, None] | None:
+    ) -> PreparedReplies | None:
         answer_list, answer_keywords = plan if plan is not None else (bundle.answer_list, bundle.answer_keywords)
         if not answer_list:
             return None
@@ -452,37 +464,26 @@ class Responder:
                 recent = {row["reply"].strip() for row in Responder.recent_reply_history(group_bot_replies)}
                 if any(item.strip() in recent for item, _ in replayable_answers):
                     return None
-            group_bot_replies.append({
-                "time": int(time.time()),
-                "pre_raw_message": raw_message,
-                "pre_keywords": keywords,
-                "reply": Responder.REPLY_FLAG,
-                "reply_keywords": Responder.REPLY_FLAG,
-            })
 
-        async def yield_results() -> AsyncGenerator[Message, None]:
-            group_bot_replies = reply_dict[group_id][bot_id]
-            try:
-                for item, message in replayable_answers:
-                    async with reply_lock:
-                        group_bot_replies.append({
-                            "time": int(time.time()),
-                            "pre_raw_message": raw_message,
-                            "pre_keywords": keywords,
-                            "reply": item,
-                            "reply_keywords": answer_keywords,
-                        })
-                    if "[CQ:" not in item:
-                        async with topics_lock:
-                            recent_topics[group_id] += filtered_recent_topics(answer_keywords.split(" "))
-                    async with topics_lock:
-                        recent_topics[group_id] += filtered_recent_topics(chat_data._keywords_list)
-                    yield message
-            finally:
-                async with reply_lock:
-                    reply_dict[group_id][bot_id][:] = reply_dict[group_id][bot_id][-Responder.SAVE_RESERVED_SIZE :]
+        first = True
 
-        return yield_results()
+        async def confirm(message: Message) -> None:
+            nonlocal first
+            text = str(message)
+            async with reply_lock:
+                history = reply_dict[group_id][bot_id]
+                base = {"time": int(time.time()), "pre_raw_message": raw_message, "pre_keywords": keywords}
+                if first:
+                    history.append({**base, "reply": Responder.REPLY_FLAG, "reply_keywords": Responder.REPLY_FLAG})
+                    first = False
+                history.append({**base, "reply": text, "reply_keywords": answer_keywords})
+                del history[: -Responder.SAVE_RESERVED_SIZE]
+            async with topics_lock:
+                if "[CQ:" not in text:
+                    recent_topics[group_id] += filtered_recent_topics(answer_keywords.split(" "))
+                recent_topics[group_id] += filtered_recent_topics(chat_data._keywords_list)
+
+        return PreparedReplies([msg for _, msg in replayable_answers], confirm, keywords, answer_keywords)
 
     @staticmethod
     async def find_reply_bundle(

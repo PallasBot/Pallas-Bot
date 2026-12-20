@@ -99,8 +99,10 @@ class BanManager:
         if not ban_reply:
             return False
 
-        pre_keywords = ban_reply["pre_keywords"]
-        keywords = ban_reply["reply_keywords"]
+        return await BanManager.ban_keywords(group_id, ban_reply["pre_keywords"], ban_reply["reply_keywords"], reason)
+
+    @staticmethod
+    async def ban_keywords(group_id: int, pre_keywords: str, keywords: str, reason: str) -> bool:
 
         # 通过 append_ban 原子追加
         # Context 不存在时为 no-op
