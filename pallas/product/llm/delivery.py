@@ -479,6 +479,14 @@ def _parse_nonzero_message_id(value: object) -> int | None:
     return message_id or None
 
 
+def claim_ordinary_reply(task: dict, group_id: int, bot_id: int) -> bool:
+    from pallas.core.platform.ingress.reply_coordination import claim_reply
+
+    if task.get("is_to_me") or task.get("speak_trigger") not in {"ambient", "followup", "vision", "mention"}:
+        return True
+    return claim_reply(group_id, _parse_nonzero_message_id(task.get("message_id")), bot_id, "agent")
+
+
 def note_llm_reply_mention_sent(group_id: object, *, now: float | None = None) -> None:
     if str(group_id or "").isdigit():
         _MENTION_LAST_SENT_AT[int(group_id)] = time.monotonic() if now is None else now
@@ -823,6 +831,10 @@ async def deliver_llm_callback_success(
             if index == 0 and llm_origin:
                 from pallas.core.platform.ingress.send_queue import capture_send_queue_wait
 
+                if not claim_ordinary_reply(task, _safe_int(group_id), _safe_int(bot_id)):
+                    ordinary_cancel_reason = "reply_already_claimed"
+                    reply_text = ""
+                    break
                 queue_wait_observation = capture_send_queue_wait(capture_first_send_queue_wait)
             with ownership, origin, queue_wait_observation:
                 receipt = await send_group_message_with_receipt(
@@ -908,10 +920,10 @@ async def deliver_llm_callback_success(
         text_delivered = len(sent_indexes) == len(delivery_segments)
         delivered = text_delivered
     has_delivery_target = group_id is not None and bot is not None
-    if not delivery_segments:
+    if ordinary_cancel_reason or not delivery_segments:
         delivery_status = "silent"
         delivery_decision = "silent"
-        delivery_reason = "no_delivery_segments"
+        delivery_reason = ordinary_cancel_reason or "no_delivery_segments"
     elif not has_delivery_target:
         delivery_status = "failed"
         delivery_decision = "failed"
@@ -928,6 +940,16 @@ async def deliver_llm_callback_success(
         delivery_status = "partial"
         delivery_decision = "partial"
         delivery_reason = gate_skip_reason or "delivery_partial"
+    if task_type == LLM_CHAT_TASK_TYPE:
+        from pallas.core.platform.ingress.reply_coordination import trace_decision
+
+        trace_decision(
+            _safe_int(group_id),
+            _parse_nonzero_message_id(task.get("message_id")),
+            _safe_int(bot_id),
+            "agent_delivery",
+            delivery_reason,
+        )
     emit_turn_delivery_telemetry(
         task_id,
         task,

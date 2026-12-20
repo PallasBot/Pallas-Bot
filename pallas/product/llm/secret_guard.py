@@ -23,6 +23,11 @@ _API_KEY_PATTERNS = (
 _MIN_SECRET_LEN = 8
 
 
+def contains_secret_pattern(text: str) -> bool:
+    """入站快速筛查，不读取 Provider 配置。"""
+    return len(text) >= 19 and any(pattern.search(text) for pattern, _ in _API_KEY_PATTERNS)
+
+
 def _add_secret_value(values: set[str], raw: Any) -> None:
     if isinstance(raw, (list, tuple)):
         for item in raw:

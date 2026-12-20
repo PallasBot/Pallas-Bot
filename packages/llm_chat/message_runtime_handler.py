@@ -42,6 +42,12 @@ class LlmChatDirectHandler:
             "不可以" in plain and (event_reply or (raw_reply_id is not None and raw_reply_id < 0))
         ):
             return HandlingOutcome(handled=False, fallback_to_matcher=True, fallback_reason="ban_reply_command")
+        from pallas.core.perm.check import satisfies_command_permission
+        from pallas.core.platform.ingress.reply_coordination import trace_decision
+
+        if not await satisfies_command_permission(bot, event, "llm_chat.chat"):
+            trace_decision(context.group_id, context.message_id, context.bot_id, "agent", "permission_denied")
+            return HandlingOutcome(handled=True)
         messages: list[object] = []
 
         async def send_message(message: object) -> None:

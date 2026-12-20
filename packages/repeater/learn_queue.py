@@ -223,31 +223,33 @@ def _source_queue_for(job: WorkJob) -> asyncio.Queue[WorkJob]:
 async def enqueue_repeater_learn(chat: Chat, event: GroupMessageEvent) -> bool:
     """抢占成功后先保证 message 落库，再按压力保护入队 learn。"""
     from pallas.core.platform.ingress.hotpath_metrics import record_learn_skip
+    from pallas.core.platform.ingress.reply_coordination import trace_repeater
+
+    def skip(reason: str) -> bool:
+        record_learn_skip(reason)
+        trace_repeater(event, "learn", reason)
+        return False
 
     if not await claim_group_message_event(_LEARN_PLUGIN, event, int(event.self_id)):
-        record_learn_skip("claim")
-        return False
+        return skip("claim")
     observe_quoted_semantic_style_feedback(event)
 
     from .learner import Learner
 
     message_dict = await Learner.capture_message_for_persist(chat.chat_data)
     if message_dict is None:
-        record_learn_skip("ineligible")
-        return False
+        return skip("ineligible")
     enqueue_message_persist_job(message_dict, event)
     from pallas.core.platform.ingress.message_load import chat_shed_reason
 
     under_lane = chat_shed_reason() == "lane"
     if reason := learn_pressure_reason():
-        record_learn_skip(reason)
-        return False
+        return skip(reason)
     from .model import Chat
 
     payload = await Learner.capture_for_work(chat.chat_data, Chat._topics_lock, Chat._recent_topics)
     if payload is None:
-        record_learn_skip("ineligible")
-        return False
+        return skip("ineligible")
     job = WorkJob.create(
         kind="repeater.learn",
         payload=payload.to_dict(),
@@ -256,11 +258,11 @@ async def enqueue_repeater_learn(chat: Chat, event: GroupMessageEvent) -> bool:
     try:
         learn_queue().put_nowait(job)
     except asyncio.QueueFull:
-        record_learn_skip("full")
-        return False
+        return skip("full")
     from pallas.core.platform.ingress.hotpath_metrics import record_learn_buffered, record_learn_enqueued
 
     record_learn_enqueued(under_lane=under_lane)
+    trace_repeater(event, "learn", "enqueued")
     record_learn_buffered()
     return True
 

@@ -35,6 +35,13 @@ async def test_native_llm_handler_collects_direct_reply_without_matcher_send(mon
 
     legacy_handler = AsyncMock(side_effect=legacy_handler)
     monkeypatch.setattr(module, "handle_llm_chat", legacy_handler)
+    permission = AsyncMock(side_effect=[False, True])
+    monkeypatch.setattr("pallas.core.perm.check.satisfies_command_permission", permission)
+
+    denied = await module.LlmChatDirectHandler().handle(_context(), bot="bot", event="event")
+    permission.assert_awaited_once_with("bot", "event", "llm_chat.chat")
+    legacy_handler.assert_not_awaited()
+    assert denied.handled and not denied.actions and not denied.fallback_to_matcher
 
     outcome = await module.LlmChatDirectHandler().handle(_context(), bot="bot", event="event")
 

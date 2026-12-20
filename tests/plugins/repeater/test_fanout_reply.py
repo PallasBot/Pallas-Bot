@@ -281,6 +281,27 @@ async def test_send_repeater_answers_registers_sent_message_for_reply_context(mo
         text="复读回复",
     )
     from packages.repeater import responder
+    from pallas.core.platform.ingress import reply_coordination
+    from pallas.core.platform.ingress.reply_coordination import claim_reply
+
+    from collections import OrderedDict
+
+    monkeypatch.setattr(reply_coordination, "_claims", OrderedDict())
+    monkeypatch.setattr(reply_coordination, "_traces", OrderedDict())
+    blocked = PreparedReplies([Message("原句")], confirm, "trigger", "answer", source_message_id=-701)
+    assert claim_reply(20002, -701, 10002, "agent")
+    await fanout_reply.send_repeater_answers(10001, 20002, blocked)
+    confirm.assert_awaited_once()
+    assert claim_reply(20003, -701, 10001, "fanout")
+    assert claim_reply(20003, -701, 10002, "fanout")
+    assert not claim_reply(20003, -701, 10002, "fanout")
+    assert not claim_reply(20003, -701, 10003, "agent")
+    assert reply_coordination.decision_trace(20002, -701)[10001]["claim"] == "yield_repeater"
+    with monkeypatch.context() as clock:
+        later = reply_coordination.time.monotonic() + 121
+        clock.setattr(reply_coordination, "time", Mock(monotonic=lambda: later))
+        assert not reply_coordination.decision_trace(20002, -701)
+        assert claim_reply(20002, -701, 10001, "repeater")
 
     async def restrict_scope(_delay):
         monkeypatch.setattr(responder.plugin_config, "corpus_share_mode", "sharing_groups")

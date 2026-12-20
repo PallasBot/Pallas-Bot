@@ -157,6 +157,32 @@ async def test_repeater_counts_self_sent_separately(monkeypatch, tmp_path) -> No
         history = ingress_metrics_history.read_ingress_metrics_history(window_sec=60, bucket_sec=15)
         assert history["points"][-1]["repeater_early_self_sent"] == 1
         assert history["points"][-1]["repeater_events"] == 1
+        from pallas.core.foundation.logging import command_traffic_ctx
+        from packages.llm_chat import chat_message
+
+        monkeypatch.setattr(chat_message, "is_llm_chat_service_enabled", lambda: True)
+
+        for text, addressed, reason in (
+            ("普通消息", True, "addressed"),
+            ("别回了", False, "control"),
+            ("记住：明天面试", False, "teaching"),
+            ("sk-abcdefghijklmnop", False, "sensitive"),
+            ("受限操作", False, "plugin_command"),
+        ):
+            event.to_me = addressed
+            event.message = Message(text)
+            event.raw_message = text
+            token = command_traffic_ctx.set(reason == "plugin_command")
+            try:
+                if reason == "plugin_command":
+                    event.to_me = True
+                    assert not chat_message.llm_chat_rule(event)
+                elif addressed:
+                    assert chat_message.llm_chat_rule(event)
+                assert await build_repeater_event_context(event.self_id, event) is None
+            finally:
+                command_traffic_ctx.reset(token)
+            assert metrics.repeater_ingress_metrics_snapshot()[f"early_{reason}"] == 1
     finally:
         metrics.clear_repeater_ingress_metrics_for_tests()
 

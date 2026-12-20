@@ -4,6 +4,7 @@ import time
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
+from pallas.core.platform.ingress.reply_coordination import trace_repeater
 from pallas.core.platform.message_runtime.models import (
     DeferredAction,
     HandlingOutcome,
@@ -83,11 +84,11 @@ class RepeaterDirectHandler:
     fallback_on_error = False
 
     def accepts(self, context: MessageContext) -> bool:
-        if context.is_to_me:
+        if context.command_traffic or context.is_to_me:
             return False
-        from pallas.core.platform.ingress.alias_route import message_addresses_bot
+        from .event_gate import protected_interaction
 
-        return not message_addresses_bot(context.bot_id, context.plain_text)
+        return protected_interaction(context.bot_id, context.plain_text, addressed=False) is None
 
     async def build_fanout_plan(
         self,
@@ -123,6 +124,7 @@ class RepeaterDirectHandler:
             from pallas.core.platform.shard.repeater_ingress_metrics import record_repeater_ingress_early_discard
 
             record_repeater_ingress_early_discard("message_scrub")
+            trace_repeater(event, "gate", "message_scrub")
             return HandlingOutcome(handled=True)
 
         chat = Chat(event)
@@ -162,6 +164,7 @@ class RepeaterDirectHandler:
         finally:
             record_stage_duration("repeater_answer", (time.perf_counter() - answer_started) * 1000.0)
         if answers is None:
+            trace_repeater(event, "answer", "filtered")
             return HandlingOutcome(
                 handled=True,
                 deferred_actions=(capture_action,),

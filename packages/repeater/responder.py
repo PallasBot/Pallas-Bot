@@ -92,6 +92,7 @@ class PreparedReplies:
     pre_keywords: str
     reply_keywords: str
     corpus_token: str | None = "global"
+    source_message_id: int | None = None
 
     async def __aiter__(self):
         for message in self.messages:
@@ -502,7 +503,14 @@ class Responder:
                 recent_topics[group_id] += filtered_recent_topics(chat_data._keywords_list)
 
         token = None if bundle.pick_path == "continuous_repeat" else bundle.corpus_token
-        return PreparedReplies([msg for _, msg in replayable_answers], confirm, keywords, answer_keywords, token)
+        return PreparedReplies(
+            [msg for _, msg in replayable_answers],
+            confirm,
+            keywords,
+            answer_keywords,
+            token,
+            source_message_id=getattr(chat_data, "message_id", None),
+        )
 
     @staticmethod
     async def find_reply_bundle(

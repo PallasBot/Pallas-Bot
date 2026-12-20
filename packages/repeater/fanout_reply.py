@@ -20,6 +20,7 @@ from pallas.api.platform import GROUP_ONLINE_TTL_SEC, SendExpiredError, send_dea
 from pallas.core.foundation.config import BotConfig
 from pallas.core.platform.bot_runtime.send_unavailable import BOT_SEND_UNAVAILABLE_ERRORS, log_bot_send_unavailable
 from pallas.core.platform.ingress.message_payload import event_message_to_cq
+from pallas.core.platform.ingress.reply_coordination import claim_reply, trace_decision
 from pallas.core.platform.multi_bot.dedup import try_claim_group_message_once
 from pallas.product.llm.task_metrics import record_bot_llm_route
 
@@ -83,6 +84,7 @@ def fanout_payload_from_event(
     return {
         "group_id": int(event.group_id),
         "user_id": int(event.user_id),
+        "message_id": getattr(event, "message_id", None),
         "raw_message": event_message_to_cq(event),
         "plain_text": (event.get_plaintext() or "").strip(),
         "time": int(event.time),
@@ -257,6 +259,8 @@ async def deliver_repeater_answers(bot_id: int, group_id: int, answers, *, fanou
         return
 
     route_recorded = False
+    claimed = False
+    source_id = answers.source_message_id if isinstance(answers, PreparedReplies) else None
 
     async def record_route_once() -> None:
         nonlocal route_recorded
@@ -292,6 +296,15 @@ async def deliver_repeater_answers(bot_id: int, group_id: int, answers, *, fanou
 
         if isinstance(answers, PreparedReplies) and answers.corpus_token is not None:
             if answers.corpus_token != scope_token(corpus_scope(group_id)):
+                trace_decision(group_id, source_id, bot_id, "repeater_delivery", "scope_changed")
+                return
+
+        if not claimed and isinstance(answers, PreparedReplies):
+            if first_send_deadline is not None and time.monotonic() >= first_send_deadline:
+                trace_decision(group_id, source_id, bot_id, "repeater_delivery", "expired")
+                return
+            claimed = claim_reply(group_id, source_id, bot_id, "fanout" if fanout else "repeater")
+            if not claimed:
                 return
 
         try:
@@ -300,6 +313,7 @@ async def deliver_repeater_answers(bot_id: int, group_id: int, answers, *, fanou
             with send_deadline(first_send_deadline), suppress_outgoing_sticker_followup():
                 result = await bot.send_group_msg(group_id=group_id, message=msg)
             first_send_deadline = None
+            trace_decision(group_id, source_id, bot_id, "repeater_delivery", "sent")
             if isinstance(answers, PreparedReplies):
                 await answers.confirm(msg)
             from pallas.core.platform.ai_callback.delivery import parse_delivery_message_id
@@ -320,8 +334,10 @@ async def deliver_repeater_answers(bot_id: int, group_id: int, answers, *, fanou
             await record_route_once()
 
         except SendExpiredError:
+            trace_decision(group_id, source_id, bot_id, "repeater_delivery", "expired")
             return
         except BOT_SEND_UNAVAILABLE_ERRORS as e:
+            trace_decision(group_id, source_id, bot_id, "repeater_delivery", "unavailable")
             log_bot_send_unavailable(e, context=send_context, bot=bot_id, group=group_id)
 
             return
@@ -330,6 +346,9 @@ async def deliver_repeater_answers(bot_id: int, group_id: int, answers, *, fanou
             from pallas.api.platform import classify_send_queue_error, forget_group_bot, is_risk_limited_send_error
 
             reason = classify_send_queue_error("send_group_msg", e)
+            trace_decision(
+                group_id, source_id, bot_id, "repeater_delivery", reason if first_send_deadline else "partial"
+            )
             if reason == "bot_not_in_group":
                 forget_group_bot(group_id, bot_id)
                 _FANOUT_BOT_IDS_CACHE.pop(group_id, None)
@@ -384,6 +403,7 @@ async def run_repeater_reply_for_bot(bot_id: int, payload: dict[str, Any]) -> No
     chat_data = ChatData(
         group_id=group_id,
         user_id=int(payload["user_id"]),
+        message_id=int(payload.get("message_id") or 0) or None,
         raw_message=str(payload["raw_message"]),
         plain_text=str(payload["plain_text"]),
         time=int(payload["time"]),

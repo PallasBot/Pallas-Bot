@@ -214,6 +214,10 @@ def emit_turn_telemetry(
     factors: list[str] | None = None,
     **fields: object,
 ) -> None:
+    if stage in {"speak", "reply_gate", "necessity", "submit"}:
+        from pallas.core.platform.ingress.reply_coordination import trace_decision
+
+        trace_decision(group_id, message_id, bot_id, f"agent_{stage}", f"{decision}:{speak_trigger}")
     record_turn_event(
         turn_id=turn_id,
         stage=stage,
@@ -408,6 +412,10 @@ async def load_recent_bot_plain_replies(bot_id: int, group_id: int, *, limit: in
 
 
 def llm_chat_rule(event: Event) -> bool:
+    from pallas.core.foundation.logging import command_traffic_ctx
+
+    if command_traffic_ctx.get():
+        return False
     if not is_llm_chat_service_enabled():
         return False
     # 联邦别名命中器可能传入未实例化为 OneBot Event 的轻量事件对象。

@@ -28,6 +28,14 @@ LEARN_SKIP_COUNTERS = (
     "learn_skipped_full",
 )
 REPLY_DECISIONS = (
+    "reply_claim_agent",
+    "reply_claim_repeater",
+    "reply_claim_fanout",
+    "reply_claim_duplicate",
+    "reply_claim_untracked",
+    "reply_yield_agent",
+    "reply_yield_repeater",
+    "reply_yield_fanout",
     "reply_skip_text",
     "reply_skip_unavailable",
     "reply_skip_fanout",

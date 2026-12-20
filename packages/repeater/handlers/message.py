@@ -9,6 +9,7 @@ from nonebot.adapters import Bot  # noqa: TC002
 from nonebot.adapters.onebot.v11 import GroupMessageEvent, permission
 
 from pallas.core.foundation.config import BotConfig
+from pallas.core.platform.ingress.reply_coordination import trace_repeater
 from pallas.core.platform.shard.repeater_ingress_metrics import record_repeater_ingress_early_discard
 from pallas.core.shared.utils.media_cache import insert_image
 from pallas.product.message_scrub import is_message_scrub_blocked_async
@@ -38,6 +39,7 @@ async def execute_repeater_message(bot: Bot, event: GroupMessageEvent) -> None:
         bot_id=int(bot.self_id),
     ):
         record_repeater_ingress_early_discard("message_scrub")
+        trace_repeater(event, "gate", "message_scrub")
         pv = scrub_intercept_log_preview(ctx.plain_body, ctx.norm_raw)
         logger.info(
             f"bot [{event.self_id}] repeater capture skipped (message_scrub) in group [{event.group_id}] "
@@ -89,6 +91,7 @@ async def execute_repeater_message(bot: Bot, event: GroupMessageEvent) -> None:
 
     answers = await chat.answer_from_bundle(bundle)
     if answers is None:
+        trace_repeater(event, "answer", "filtered")
         return
 
     await config.refresh_cooldown("repeat")

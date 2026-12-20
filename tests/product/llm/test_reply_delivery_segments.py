@@ -508,6 +508,14 @@ async def test_multi_bubble_history_uses_one_logical_assistant_turn(monkeypatch:
 
 @pytest.mark.asyncio
 async def test_multi_bubble_behavior_records_logical_text_and_shape(monkeypatch: pytest.MonkeyPatch) -> None:
+    from collections import OrderedDict
+
+    from pallas.core.platform.ingress import reply_coordination
+    from pallas.core.platform.ingress.reply_coordination import claim_reply, decision_trace
+
+    monkeypatch.setattr(reply_coordination, "_claims", OrderedDict())
+    monkeypatch.setattr(reply_coordination, "_traces", OrderedDict())
+
     sender = AsyncMock(
         side_effect=[
             type("Receipt", (), {"delivered": True, "message_id": 10})(),
@@ -527,6 +535,7 @@ async def test_multi_bubble_behavior_records_logical_text_and_shape(monkeypatch:
         {
             "task_type": "llm_chat",
             "speak_trigger": "ambient",
+            "message_id": -702,
             "bot_id": 99,
             "group_id": 42,
             "user_id": 7,
@@ -548,6 +557,24 @@ async def test_multi_bubble_behavior_records_logical_text_and_shape(monkeypatch:
     assert run.auto_feedback_payload["voluntary_reply"]
     assert run.bubble_count == 2
     assert run.bubble_rhythm == "multi"
+    assert not claim_reply(42, -702, 100, "repeater")
+    assert claim_reply(42, -703, 100, "repeater")
+    outcome = await llm_delivery.deliver_llm_callback_success(
+        "task-already-claimed",
+        {"task_type": "llm_chat", "speak_trigger": "followup", "message_id": -703, "bot_id": 99, "user_id": 7},
+        bot=object(),
+        group_id=42,
+        bot_id=99,
+        bot_id_str="99",
+        text="重复回复",
+        parsed_agent_trace=None,
+        history_summary=None,
+        history_keep_messages=None,
+    )
+    assert sender.await_count == 2
+    assert outcome.status == "silent" and not outcome.reply_text
+    assert decision_trace(42, -703)[99]["claim"] == "yield_agent"
+    assert decision_trace(42, -703)[99]["agent_delivery"] == "reply_already_claimed"
 
 
 @pytest.mark.asyncio

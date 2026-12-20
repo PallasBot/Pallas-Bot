@@ -543,9 +543,15 @@ async def test_repeater_native_handler_keeps_legacy_execution_for_non_fanout(mon
 
 
 def test_repeater_native_handler_does_not_compete_with_direct_llm_chat() -> None:
+    from dataclasses import replace
+
     from packages.repeater.message_runtime_handler import RepeaterDirectHandler
 
     handler = RepeaterDirectHandler()
     assert handler.accepts(_context(is_to_me=True)) is False
     assert handler.accepts(_context(plain_text="牛牛检查更新")) is False
     assert handler.accepts(_context(plain_text="闲聊")) is True
+    assert not handler.accepts(replace(_context(), command_traffic=True))
+    assert not handler.accepts(_context(plain_text="请你记住明天去面试"))
+    assert not handler.accepts(_context(plain_text="别回了"))
+    assert handler.accepts(_context(plain_text="我还记住了那个笑话"))
