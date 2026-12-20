@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import errno
 import json
 import logging
@@ -372,31 +373,40 @@ def repo_settings_disk_revision() -> tuple[tuple[int, int], ...]:
     return tuple(parts)
 
 
-_merged_settings_cache: dict[str, str] | None = None
-_merged_settings_cache_rev: tuple[tuple[int, int], ...] | None = None
+_merged_settings_cache: tuple[tuple[tuple[int, int], ...], dict[str, str]] | None = None
+_loop_settings: dict[asyncio.AbstractEventLoop, dict[str, str]] = {}
 
 
 def clear_merged_repo_settings_cache() -> None:
-    global _merged_settings_cache, _merged_settings_cache_rev
+    global _merged_settings_cache, _loop_settings
+    # 替换容器，避免写入前已开始的读取回填新一轮缓存。
+    _loop_settings = {}
     _merged_settings_cache = None
-    _merged_settings_cache_rev = None
 
 
 def merged_repo_settings_upper() -> dict[str, str]:
     """合并磁盘配置，键名为大写；同进程内按磁盘 revision 缓存，避免热路径反复读盘。"""
-    global _merged_settings_cache, _merged_settings_cache_rev
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return read_merged_settings_by_revision()
+    snapshots = _loop_settings
+    if loop not in snapshots:
+        snapshots[loop] = read_merged_settings_by_revision()
+        loop.call_soon(snapshots.pop, loop, None)
+    return snapshots[loop]
+
+
+def read_merged_settings_by_revision() -> dict[str, str]:
+    global _merged_settings_cache
+    cached = _merged_settings_cache
     rev = repo_settings_disk_revision()
-    if _merged_settings_cache is not None and _merged_settings_cache_rev == rev:
-        return _merged_settings_cache
+    if cached is not None and cached[0] == rev:
+        return cached[1]
     merged: dict[str, str] = {}
-    for part in (
-        _load_pallas_toml_upper,
-        _load_legacy_dotenv_upper,
-        _load_webui_json_upper,
-    ):
+    for part in (_load_pallas_toml_upper, _load_legacy_dotenv_upper, _load_webui_json_upper):
         merged.update(part())
-    _merged_settings_cache = merged
-    _merged_settings_cache_rev = rev
+    _merged_settings_cache = (rev, merged)
     return merged
 
 

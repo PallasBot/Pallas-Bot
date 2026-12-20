@@ -1,3 +1,4 @@
+import asyncio
 import json
 import multiprocessing
 import os
@@ -340,6 +341,28 @@ def test_merged_repo_settings_cache_by_disk_revision(tmp_path: Path, monkeypatch
     third = rs.merged_repo_settings_upper()
     assert third is not first
     assert third["FOO"] == "v2_extra"
+
+    async def check_async_reads():
+        checks = 0
+        revision = rs.repo_settings_disk_revision
+
+        def count_revision():
+            nonlocal checks
+            checks += 1
+            return revision()
+
+        monkeypatch.setattr(rs, "repo_settings_disk_revision", count_revision)
+        for _ in range(20):
+            assert rs.repo_env_raw_value("FOO") == "v2_extra"
+        assert checks == 1
+        webui.write_text('{"env":{"FOO":"external"}}', encoding="utf-8")
+        await asyncio.sleep(0)
+        assert rs.repo_env_raw_value("FOO") == "external"
+        webui.write_text('{"env":{"FOO":"saved"}}', encoding="utf-8")
+        rs.clear_merged_repo_settings_cache()
+        assert rs.repo_env_raw_value("FOO") == "saved"
+
+    asyncio.run(check_async_reads())
 
 
 def test_repo_settings_revision_stats_each_path_once_and_keeps_file_semantics(
