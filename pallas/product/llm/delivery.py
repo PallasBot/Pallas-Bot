@@ -732,8 +732,11 @@ async def deliver_llm_callback_success(
     if not delivery_segments:
         output_decision = "silent"
         output_action = "silent"
-        output_reason = ordinary_cancel_reason or ("empty_after_filter" if had_reply_before_filter else "empty_output")
-        if had_reply_before_filter and not ordinary_cancel_reason:
+        output_reason = "empty_after_filter" if had_reply_before_filter else "empty_output"
+        if structured_reply.model_pass:
+            output_reason = "model_pass"
+        output_reason = ordinary_cancel_reason or output_reason
+        if output_reason == "empty_after_filter":
             record_bot_llm_task(task_type, "output_filter_block")
     else:
         output_decision = "success"

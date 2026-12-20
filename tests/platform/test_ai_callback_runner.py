@@ -689,6 +689,17 @@ async def test_run_ai_callback_chat_output_filter_blocks_service_tone(
     assert result == {"message": "ok"}
     bot.call_api.assert_not_awaited()
 
+    task = ai_callback_runner.TaskManager.claim_task.return_value
+    task.update(speak_trigger="ambient", fallback_text="我也在")
+    outcomes = []
+    monkeypatch.setattr(
+        llm_delivery, "emit_turn_delivery_telemetry", lambda *args, **kw: outcomes.append((kw["stage"], kw["reason"]))
+    )
+    await ai_callback_runner.run_ai_callback("task-chat-pass", status="success", text="PASS")
+    assert ("output", "model_pass") in outcomes
+    assert ("delivery", "no_delivery_segments") in outcomes
+    bot.call_api.assert_not_awaited()
+
 
 @pytest.mark.asyncio
 async def test_run_ai_callback_draw_image_failed_records_runtime_failure(monkeypatch: pytest.MonkeyPatch) -> None:

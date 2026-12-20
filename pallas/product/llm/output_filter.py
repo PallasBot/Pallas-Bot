@@ -362,6 +362,8 @@ def _resolve_filtered_fallback(task: dict, *, profile: OutputFilterProfile, task
 
 def resolve_output_filtered_chat_reply(task: dict, reply: StructuredChatReply) -> StructuredChatReply:
     """过滤已解析的聊天气泡，不重新解释其文本为模型 JSON。"""
+    if reply.model_pass:
+        return reply
     task_type = str(task.get("task_type") or "").strip()
     profile = profile_for_task_type(task_type)
     if profile is None:

@@ -16,6 +16,7 @@ class StructuredChatReply:
     sticker_intent: str = "none"
     reasoning: str = ""
     from_json: bool = False
+    model_pass: bool = False
 
     @property
     def logical_text(self) -> str:

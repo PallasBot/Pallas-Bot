@@ -71,6 +71,7 @@ class ChatPromptAssembler:
     def assemble(
         self,
         *,
+        ambient: bool = False,
         core_persona: str,
         self_identity: str,
         turn_policy: TurnPolicy,
@@ -84,6 +85,7 @@ class ChatPromptAssembler:
     ) -> str:
         return self._join_unique(
             self.section_texts(
+                ambient=ambient,
                 core_persona=core_persona,
                 self_identity=self_identity,
                 turn_policy=turn_policy,
@@ -100,6 +102,7 @@ class ChatPromptAssembler:
     def section_texts(
         self,
         *,
+        ambient: bool = False,
         core_persona: str,
         self_identity: str,
         turn_policy: TurnPolicy,
@@ -118,7 +121,7 @@ class ChatPromptAssembler:
             self._group_expression_block(group_expression),
             self._group_behavior_reference_block(group_expression),
             *context.blocks(),
-            self.reply_shape_block(reply_shape),
+            self.reply_shape_block(reply_shape, ambient=ambient),
             self._turn_policy_block(
                 turn_policy, group_chat=group_chat, rhythm=group_expression.baseline_note if group_expression else ""
             ),
@@ -229,12 +232,17 @@ class ChatPromptAssembler:
         return "\n".join(lines)
 
     @staticmethod
-    def reply_shape_block(policy: ReplyShapePolicy) -> str:
+    def reply_shape_block(policy: ReplyShapePolicy, *, ambient: bool = False) -> str:
         limit = min(5, max(1, policy.max_bubbles))
         layout = "只发一段。" if limit == 1 else f"有独立的意思才换行，最多 {limit} 段。"
+        participation = (
+            "没人点你。看刚才谁在跟谁聊，结合你和对方的关系、共同经历和自己的兴趣决定要不要加入。"
+            "别人在互聊、你只能附和或得靠追问找话时，只输出 PASS。"
+            if ambient
+            else "别人在互聊、只有噪声或无需接话时，只输出 PASS。"
+        )
         return (
-            "【回复形状与输出契约】\n"
-            "- 别人在互聊、只有噪声，或没人问你而你也没什么想说时，只输出 PASS。\n"
+            f"【回复形状与输出契约】\n- {participation}\n"
             f"- 回复只写中文对白。{layout}不用 JSON、Markdown、旁白、动作描写或 emoji。\n"
             "- 想配表情包时优先用 sticker.send 按情绪或画面选图；工具不可用时可在末尾另起一行写 [表情：得意]。"
         )

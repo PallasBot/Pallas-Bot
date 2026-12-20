@@ -118,6 +118,11 @@ def parse_structured_reply(raw: str) -> StructuredChatReply:
                 data = None
     if isinstance(data, dict):
         reply_segments = _segments_from_json(data)
+        if not reply_segments:
+            value = data.get("reply")
+            items = [value] if value is not None else data.get("reply_segments")
+            if isinstance(items, list) and items and all(isinstance(i, str) and _is_pass_reply(i) for i in items):
+                return StructuredChatReply(from_json=True, model_pass=True)
         intent = str(data.get("intent") or "").strip().lower()
         reasoning = str(data.get("reasoning") or "").strip()
         mem_raw = data.get("mem")
@@ -139,7 +144,7 @@ def parse_structured_reply(raw: str) -> StructuredChatReply:
             segments = tuple(item for item in raw_items if item and not _is_pass_reply(item))
             if all(validate_reply_chars(item)[0] for item in segments):
                 if not segments:
-                    return StructuredChatReply()
+                    return StructuredChatReply(model_pass=True)
                 if len(segments) <= 3:
                     return StructuredChatReply(reply_segments=segments)
                 return StructuredChatReply(reply_segments=(*segments[:2], "\n".join(segments[2:])))
@@ -147,7 +152,7 @@ def parse_structured_reply(raw: str) -> StructuredChatReply:
         return StructuredChatReply()
     plain = str(raw).strip()
     if _is_pass_reply(plain):
-        return StructuredChatReply()
+        return StructuredChatReply(model_pass=True)
     if _MODEL_REASONING_PREFIX_RE.match(plain):
         return StructuredChatReply()
     if _REASONING_PREFIX_RE.match(plain):

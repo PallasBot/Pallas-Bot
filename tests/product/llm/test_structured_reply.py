@@ -62,8 +62,14 @@ def test_parse_structured_reply_rejects_non_text_legacy_reply() -> None:
     assert parse_structured_reply('{"reply": ["不应接受"]}').reply_segments == ()
 
 
-def test_parse_structured_reply_pass_has_no_segments() -> None:
-    assert parse_structured_reply('{"reply_segments":["PASS"]}').reply_segments == ()
+def test_parse_structured_reply_pass_has_no_segments(monkeypatch) -> None:
+    monkeypatch.setattr("pallas.product.llm.output_filter.output_filter_enabled", lambda: True)
+    task = {"task_type": "llm_chat", "speak_trigger": "ambient", "fallback_text": "我也在"}
+    for raw in ("PASS", "PASS.", '["PASS"]', '{"reply":"PASS"}', '{"reply_segments":["PASS"]}'):
+        reply = resolve_output_filtered_chat_reply(task, parse_structured_reply(raw))
+        assert reply.reply_segments == ()
+        assert reply.model_pass
+    assert not parse_structured_reply('{"reply":').model_pass
 
 
 def test_parse_structured_reply_accepts_bare_json_array_as_segments() -> None:

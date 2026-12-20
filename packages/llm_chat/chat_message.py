@@ -1425,7 +1425,7 @@ async def prepare_and_submit_llm_chat_turn(
 
             emitted_low_engagement = False
             if (
-                speak_trigger != "vision"
+                speak_trigger not in {"ambient", "vision"}
                 and group_id is not None
                 and can_bubble_low_engagement_on_necessity_skip(
                     text=focus_text,
@@ -1550,7 +1550,11 @@ async def prepare_and_submit_llm_chat_turn(
                 **current_turn_decision.trace.model_dump(mode="json"),
             })
         if current_turn_decision.action is CurrentTurnAction.PASS:
-            if not is_to_me and speak_trigger != "vision" and current_turn_decision.trace.source == "rule":
+            if (
+                not is_to_me
+                and speak_trigger not in {"ambient", "vision"}
+                and current_turn_decision.trace.source == "rule"
+            ):
                 from pallas.product.llm.low_engagement import dispatch_low_engagement
 
                 try:
@@ -1873,6 +1877,7 @@ async def prepare_and_submit_llm_chat_turn(
             )
 
         system_prompt = ChatPromptAssembler().assemble(
+            ambient=speak_trigger == "ambient",
             group_chat=casual_group,
             core_persona=core_persona,
             self_identity=self_identity,
@@ -1979,6 +1984,7 @@ async def prepare_and_submit_llm_chat_turn(
             resolved_reply_message_id = force_quote_message_id
         personal_plan = bool(group_id and is_personal_plan(llm_user_text))
         unquoted = not replied_message_id and protocol_reply is None
+        direct_candidate = None if speak_trigger == "ambient" else semantic_style.direct_candidate or None
         task_registration_started = time.perf_counter()
         await TaskManager.add_task(
             request_id,
@@ -2011,7 +2017,7 @@ async def prepare_and_submit_llm_chat_turn(
                 "behavior_actions": [str(item.action) for item in behavior_patterns],
                 "behavior_hint": behavior_hint,
                 "semantic_style_source_example_id": getattr(semantic_style, "source_example_id", "") or None,
-                "semantic_style_direct_candidate": semantic_style.direct_candidate or None,
+                "semantic_style_direct_candidate": direct_candidate,
                 "semantic_injection_types": [
                     kind for kind in _semantic_injection_types(semantic_style) if casual_group or kind != "rhythm"
                 ],
@@ -2077,7 +2083,7 @@ async def prepare_and_submit_llm_chat_turn(
                     "pre_submit_duration_ms": int((time.perf_counter() - route_started) * 1000),
                     "pre_submit_stage_durations_ms": pre_submit_stage_durations_ms,
                     "pre_submit_context_durations_ms": pre_submit_context_durations_ms,
-                    "semantic_style_direct_candidate": semantic_style.direct_candidate or None,
+                    "semantic_style_direct_candidate": direct_candidate,
                     "semantic_style_source_example_id": getattr(semantic_style, "source_example_id", "") or None,
                     "user_text": llm_user_text,
                     "recent_group_bot_speaker": recent_group_bot_speaker(group_id=group_id) if group_id else None,
