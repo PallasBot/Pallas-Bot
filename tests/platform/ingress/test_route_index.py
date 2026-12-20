@@ -26,6 +26,9 @@ class _PassiveMatcher:
 
 
 def test_dispatch_threshold_changes_between_events_only() -> None:
+    from nonebot_plugin_alconna import on_alconna
+
+    command = on_alconna("pallas_meta_filter_test")
     class MessageOnly(_PassiveMatcher):
         type = "message"
 
@@ -37,7 +40,7 @@ def test_dispatch_threshold_changes_between_events_only() -> None:
         __pallas_notice_types__ = ("group_recall",)
 
     limits = iter([1, 3])
-    sizes = iter([1, 2, 2, 2, 2])
+    sizes = iter([1, 2, 2, 2, 2, 2])
     adapter = MatcherAdapter(batch_size=lambda: next(sizes), threshold=lambda: next(limits))
     signals = []
 
@@ -55,12 +58,20 @@ def test_dispatch_threshold_changes_between_events_only() -> None:
             llm_command=None,
             chat_degraded=False,
             direct_matcher_exclude_modules=frozenset(),
-            matcher_pools={1: [MessageOnly, Recall], 2: [_PassiveMatcher], 3: [Temporary]},
+            matcher_pools={
+                1: [command] if kind == "meta_event" else [MessageOnly, Recall],
+                2: [_PassiveMatcher],
+                3: [Temporary],
+            },
             matcher_checker=check,
             select_matchers=lambda items: items,
             signal_overload=signals.append if kind == "message" else None,
         )
 
+    try:
+        assert asyncio.run(dispatch("meta_event")).matchers_run == 2
+    finally:
+        command.destroy()
     assert asyncio.run(dispatch("notice", "group_msg_emoji_like")).matchers_run == 2
     assert asyncio.run(dispatch("notice", "group_recall")).matchers_run == 3
     assert asyncio.run(dispatch("notice")).matchers_run == 3

@@ -346,6 +346,10 @@ async def maybe_send_lane_busy_reply(
 
 def lane_event_kind(event: Event) -> str:
     post = getattr(event, "post_type", None)
+    if post == "meta_event":
+        kind = getattr(event, "meta_event_type", None)
+        if kind in ("heartbeat", "lifecycle"):
+            return f"meta_event:{kind}"
     if post == "notice":
         notice = getattr(event, "notice_type", None)
         if notice in ("reaction", "group_msg_emoji_like", "group_admin", "group_recall", "notify"):

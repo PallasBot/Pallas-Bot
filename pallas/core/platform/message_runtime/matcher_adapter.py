@@ -28,6 +28,22 @@ def accepts_notice(matcher: type, notice: str) -> bool:
     return not isinstance(kinds, tuple) or not kinds or notice in kinds or bool(getattr(matcher, "expire_time", None))
 
 
+def rejects_meta_event(matcher: type) -> bool:
+    """只提前排除无附加检查的标准 Alconna 命令，保留通配监听与临时会话。"""
+    if getattr(matcher, "expire_time", None) or getattr(getattr(matcher, "permission", None), "checkers", None):
+        return False
+    checks = getattr(getattr(matcher, "rule", None), "checkers", None)
+    if not isinstance(checks, (set, frozenset)) or len(checks) != 1:
+        return False
+    call = getattr(next(iter(checks)), "call", None)
+    cls = type(call)
+    return (
+        cls.__module__ == "nonebot_plugin_alconna.rule"
+        and cls.__name__ == "AlconnaRule"
+        and not getattr(getattr(call, "before_rules", None), "checkers", True)
+    )
+
+
 class MatcherAdapter:
     """Runs the matcher loop with the ingress-owned execution state."""
 
@@ -108,6 +124,8 @@ class MatcherAdapter:
                 ]
             if isinstance(notice, str) and notice:
                 eligible = [item for item in eligible if accepts_notice(item, notice)]
+            elif event_type == "meta_event":
+                eligible = [item for item in eligible if not rejects_meta_event(item)]
             selected = select_matchers(eligible)
             if llm_command is not None:
                 selected = [item for item in selected if matcher_module_key(item) in llm_command["route_modules"]]
