@@ -110,7 +110,11 @@ async def pb_webui_startup() -> None:
         extra_meta={"static_root": str(public), "http_base": base},
     )
     frontend = webui_frontend_stack()
-    webui_version = get_webui_dist_version() or get_installed_webui_version().get("tag", "")
+
+    def current_version() -> str:
+        return get_webui_dist_version() or get_installed_webui_version().get("tag", "")
+
+    webui_version = await asyncio.to_thread(current_version)
     if plugin_config.pallas_webui_dev_mode:
         logger.warning("[WebUI] 当前为开发模式，登录鉴权已关闭")
     logger.info("[WebUI] 前端栈 [{}] | 静态资源 [{}]", frontend, public)
@@ -151,7 +155,7 @@ async def pb_webui_startup() -> None:
             require_compatible_manifest=True,
             token=tok,
         ):
-            webui_ver = get_webui_dist_version()
+            webui_ver = await asyncio.to_thread(get_webui_dist_version)
             set_console_meta({"static_root": str(public), "http_base": base, "version": webui_ver})
             logger.info("[WebUI] 静态资源就绪，请刷新页面")
             return
@@ -205,11 +209,11 @@ async def pb_webui_startup() -> None:
             register_startup_warning("console", "dist-bootstrap-failed")
         elif succeeded_url:
             try:
-                save_installed_webui_version(selected_tag, succeeded_url)
+                await asyncio.to_thread(save_installed_webui_version, selected_tag, succeeded_url)
             except Exception:
                 pass
             logger.info("[WebUI] 静态资源就绪，请刷新页面")
-        webui_ver = get_webui_dist_version() or get_installed_webui_version().get("tag", "")
+        webui_ver = await asyncio.to_thread(current_version)
         set_console_meta({"static_root": str(public), "http_base": base, "version": webui_ver})
 
     async def background_release_checks() -> None:
@@ -218,7 +222,7 @@ async def pb_webui_startup() -> None:
             repo = str(getattr(plugin_config, "pallas_webui_dist_zip_repo", "") or DEFAULT_WEBUI_DIST_ZIP_REPO)
             asset_chk = str(getattr(plugin_config, "pallas_webui_dist_zip_asset", "") or "dist.zip")
             requested_tag = str(getattr(plugin_config, "pallas_webui_dist_zip_tag", "") or "")
-            installed = get_installed_webui_version()
+            installed = await asyncio.to_thread(get_installed_webui_version)
             current_tag = str(installed.get("tag", "") or "").strip()
             latest_info = await resolve_webui_release_for_runtime(repo, asset_chk, requested_tag, token=tok)
             latest_tag = str(latest_info.get("tag", "") or "").strip()
