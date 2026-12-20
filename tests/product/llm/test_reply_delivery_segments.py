@@ -675,6 +675,8 @@ async def test_failed_bubble_does_not_write_incomplete_logical_turn(monkeypatch:
 
 @pytest.mark.asyncio
 async def test_llm_delivery_stops_after_gate_closes_between_bubbles(monkeypatch: pytest.MonkeyPatch) -> None:
+    append_progress = AsyncMock()
+    monkeypatch.setattr("pallas.product.llm.memory.store.append_personal_progress", append_progress)
     save_plan = AsyncMock()
     monkeypatch.setattr("pallas.product.llm.memory.auto_episode.maybe_auto_save_episode", save_plan)
     live_cfg = {"value": LlmConfig(llm_chat_enabled=True, llm_reply_postprocess_enabled=False)}
@@ -705,6 +707,7 @@ async def test_llm_delivery_stops_after_gate_closes_between_bubbles(monkeypatch:
     outcome = await llm_delivery.deliver_llm_callback_success(
         "gate-between-bubbles",
         {
+            "progress_target": (501, "我准备做杯子"),
             "personal_plan": True,
             "task_type": "llm_chat",
             "bot_id": 99,
@@ -725,6 +728,7 @@ async def test_llm_delivery_stops_after_gate_closes_between_bubbles(monkeypatch:
     )
 
     assert sent == ["第一泡"]
+    append_progress.assert_not_awaited()
     save_plan.assert_not_awaited()
     assert outcome.status == "partial"
     assert outcome.sent_bubble_count == 1

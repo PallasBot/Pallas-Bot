@@ -995,7 +995,22 @@ async def deliver_llm_callback_success(
                 type(exc).__name__,
             )
     if learned_reply_text and text_delivered:
-        if task_type == LLM_CHAT_TASK_TYPE and task.get("personal_plan") and group_id:
+        if task_type == LLM_CHAT_TASK_TYPE and group_id and task.get("progress_target"):
+            from pallas.product.llm.memory.store import append_personal_progress
+
+            try:
+                entry_id, original = task["progress_target"]
+                await append_personal_progress(
+                    (int(bot_id), int(group_id), _safe_int(task.get("user_id"))),
+                    int(entry_id),
+                    original,
+                    str(task.get("user_text") or ""),
+                )
+            except Exception as exc:
+                log_rate_limited(
+                    logger, "warning", "llm.delivery.progress", "Personal progress save failed [{}]", type(exc).__name__
+                )
+        elif task_type == LLM_CHAT_TASK_TYPE and task.get("personal_plan") and group_id:
             from pallas.product.llm.memory.auto_episode import maybe_auto_save_episode
 
             try:

@@ -14,7 +14,14 @@ from pallas.product.llm.config import LlmConfig, get_llm_config
 from pallas.product.llm.inference_params import task_token_budget
 from pallas.product.llm.kernel.memory_governance import can_read_persistent_memory
 from pallas.product.llm.memory import auto_state
-from pallas.product.llm.memory.followup_guard import REPLY_MARKER, allows_topic_followup
+from pallas.product.llm.memory.followup_guard import (
+    PROGRESS_MARKER,
+    REPLY_MARKER,
+    RESULT_MARKER,
+    allows_topic_followup,
+    matches_episode_progress,
+    reports_completion,
+)
 from pallas.product.llm.memory.observation import NOISE, classify, key
 from pallas.product.llm.memory.policy import (
     SCHEDULED_PLAN,
@@ -76,7 +83,7 @@ def is_personal_plan(text: str) -> bool:
 
 def personal_episode_subject(text: str, user_id: int | None, *, addressed: bool = False) -> int | None:
     """只给直接自述的个人计划绑定当事人，转述和群体事件不绑定。"""
-    if not user_id or user_id <= 0 or not is_personal_plan(text) or REPLY_MARKER in text:
+    if not user_id or user_id <= 0 or not is_personal_plan(text) or "〔" in text:
         return None
     if addressed:
         text = re.sub(r"(?:送|留|分)(?:给)?你一[个只份块杯张件][啦哦啊！!。]*$", "", text)
@@ -133,6 +140,31 @@ def with_delivered_choice(plan: str, reply: str, limit: int) -> str:
     choice = delivered_choice(reply)
     joint = plan + REPLY_MARKER + choice
     return joint if choice and len(joint) <= limit else plan
+
+
+def extend_episode(content: str, text: str, limit: int) -> str:
+    from pallas.product.llm.message_guard import contains_likely_prompt_injection
+    from pallas.product.llm.secret_guard import redact_secrets
+    from pallas.product.message_scrub.vulgar_lexicon import memory_guidance_block_reason
+
+    body = text.strip().rstrip("！!。~～")
+    if (
+        RESULT_MARKER in content
+        or not re.fullmatch(r"[\u4e00-\u9fff]{2,30}[了啦]", body)
+        or body in content
+        or re.search(r"如果|要是|假如|听说|朋友|同事|同学|别人|我们|大家|[你他她吗]|说错|取消|不是我|别问|别提", body)
+        or is_personal_plan(body)
+        or not matches_episode_progress(body, content, 0)
+        or contains_likely_prompt_injection(body)
+        or redact_secrets(body)[1]
+        or memory_guidance_block_reason(body)
+    ):
+        return ""
+    marker = RESULT_MARKER if reports_completion(body) else PROGRESS_MARKER
+    if marker == PROGRESS_MARKER and (not body.startswith("我") or content.count(marker) >= 2):
+        return ""
+    updated = content + marker + body
+    return updated if len(updated) <= limit else ""
 
 
 async def _save_auto_episode(

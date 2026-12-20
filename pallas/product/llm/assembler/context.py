@@ -236,7 +236,7 @@ async def assemble_group_experience_context(
     explicit_memory_recall: bool,
     max_len: int,
 ) -> tuple[str, str, int]:
-    from pallas.product.llm.memory.followup_guard import closed_followup_ids
+    from pallas.product.llm.memory.followup_guard import closed_followup_ids, progress_target
 
     closed = closed_followup_ids(
         query_text, memory_result.shared_experiences, bot_id=bot_id, group_id=group_id, user_id=user_id
@@ -244,6 +244,10 @@ async def assemble_group_experience_context(
     if closed:
         memory_result.trace["closed_followup_ids"] = closed
     can_recall_shared = not closed and _allow_shared_experiences(query_text, group_timeline)
+    if can_recall_shared and not explicit_memory_recall and user_id:
+        memory_result.progress_target = progress_target(
+            memory_result.shared_experiences, (bot_id, group_id, user_id), query_text
+        )
     followup_entry_ids: list[str] = []
     selected = (
         _select_group_experiences(
@@ -323,16 +327,17 @@ class ChatContextBundle:
     personal_old_topics_injected_count: int | None = None
     followup_memory_entry_ids: tuple[str, ...] = ()
     followup_content: str = ""
+    progress_target: tuple[int, str] | None = None
     stage_durations_ms: dict[str, int] = field(default_factory=dict)
 
     async def with_active_plan(
         self, plan: dict[str, Any], turns: list[LlmChatTurn], text: str, *, checkin: bool, max_len: int
     ) -> ChatContextBundle | None:
         from pallas.product.llm.memory.followup_guard import (
-            REPLY_MARKER,
             checkin_resolved,
             confirm_active_plan,
             confirm_plan_history,
+            episode_origin,
             is_bare_result,
         )
 
@@ -345,7 +350,7 @@ class ChatContextBundle:
         if checkin:
             if checkin_resolved(plan, turns) or not await confirm_active_plan(plan):
                 return None
-            original = plan["content"].partition(REPLY_MARKER)[0]
+            original = episode_origin(plan["content"])
             if original not in memory and not any(original in turn.content for turn in turns):
                 block = format_memory_blocks([plan], max_len=max_len, group_scoped_experience=True)
                 if not block:
@@ -568,6 +573,7 @@ async def assemble_direct_chat_context(
         personal_old_topics_injected_count=personal_old_topics_injected_count,
         followup_memory_entry_ids=followup_memory_entry_ids,
         followup_content=memory_result.followup_content,
+        progress_target=memory_result.progress_target,
         stage_durations_ms=stage_durations_ms,
     )
 

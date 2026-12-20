@@ -342,9 +342,14 @@ def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open
     assert not build_account_choices(build_topic_interests([own, later], 90200))
     assert not build_account_choices(build_topic_interests([own, changed, *other_group], 90200))
     evidence = [own, later, *other_group]
-    assert build_account_choices(build_topic_interests(evidence, 90200 + 30 * 86400, days=90)) == choices
-    assert not build_account_choices(build_topic_interests([*evidence, correction], 92000, days=90))
-    assert not build_account_choices(build_topic_interests(evidence, 90200 + 91 * 86400, days=90))
+    assert build_account_choices(build_topic_interests(evidence, 90200 + 30 * 86400, for_account=True)) == choices
+    assert not build_account_choices(build_topic_interests([*evidence, correction], 92000, for_account=True))
+    assert not build_account_choices(build_topic_interests(evidence, 90200 + 91 * 86400, for_account=True))
+    changed_elsewhere = changed.model_copy(update={"group_id": 49, "user_id": 10, "created_at": 92000})
+    assert not build_account_choices(build_topic_interests([*evidence, changed_elsewhere], 93000, for_account=True))
+    assert not build_account_choices(build_topic_interests([own, other_group[0]], 93000, for_account=True))
+    overlapping = [r.model_copy(update={"auto_feedback_payload": {"confirmed_topics": ["静音", "键盘"]}}) for r in evidence]
+    assert not build_account_choices(build_topic_interests([*overlapping, changed_elsewhere], 93000, for_account=True))
     assert build_topic_interests([implicit, later], 90200)[9, 47, 7]["键盘"].voluntary
     assert not behavior_feedback.matched_interest(9, 47, 8, text)
     assert not behavior_feedback.matched_interest(9, 47, 7, "键盘上有我的密码")
@@ -367,6 +372,10 @@ def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open
     yesterday = dict(exam, created_at=evening - 86400)
     monkeypatch.setattr(guard, "_plans", {key: [yesterday]})
     assert guard.due_checkin(key, "晚上好", now=evening) == yesterday
+    staged = dict(yesterday, content=yesterday["content"] + guard.PROGRESS_MARKER + "我的科二改期了")
+    monkeypatch.setattr(guard, "_plans", {key: [staged]})
+    assert not guard.due_checkin(key, "晚上好", now=evening)
+    monkeypatch.setattr(guard, "_plans", {key: [yesterday]})
     assert guard.reports_completion("科二过了！")
     assert guard.reports_completion("科二又挂了")
     assert not guard.reports_completion("如果科二过了")

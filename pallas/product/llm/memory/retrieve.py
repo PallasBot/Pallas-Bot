@@ -238,6 +238,11 @@ def rank_memory_candidates(
     for item in candidates:
         keywords = str(item.get("keywords") or "")
         content = str(item.get("content") or "")
+        if item.get("subject_user_id") and item.get("source") == "auto_episode" and active_mode == "keyword":
+            from pallas.product.llm.memory.followup_guard import episode_topics
+
+            # 长记录的存储关键词会截断；按原计划的主题匹配，避免回应和进展挤掉主题。
+            keywords = ",".join(sorted(episode_topics(content)))
         if suppress_auto_group_event_noise and _is_auto_group_event(item):
             original_content = content
             content = strip_memory_template_noise(content)

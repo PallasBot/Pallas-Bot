@@ -43,6 +43,7 @@ class TopicInterest:
     term: str
     voluntary: bool
     choice: str = ""
+    confirmed: bool = True
 
     def hint(self) -> str:
         if self.choice:
@@ -64,15 +65,19 @@ def build_account_choices(interests: InterestIndex) -> dict[int, set[str]]:
             option = re.fullmatch(r"(?:那|好呀)?我(?:更|最|比较)?(?:选|喜欢)([\u4e00-\u9fff]{2,12})", topic.choice)
             if option:
                 by_option = observations.setdefault((bot, term), {})
-                by_option.setdefault(option[1], set()).add((group, user))
+                pairs = by_option.setdefault(option[1], set())
+                if topic.confirmed:
+                    pairs.add((group, user))
     choices = {}
+    conflicts = {}
     for (bot, _), by_option in observations.items():
         if len(by_option) != 1:
+            conflicts.setdefault(bot, set()).update(by_option)
             continue
         option, pairs = next(iter(by_option.items()))
         if len({g for g, _ in pairs}) >= 2 and len({u for _, u in pairs}) >= 2:
             choices.setdefault(bot, set()).add(option)
-    return choices
+    return {bot: valid for bot, options in choices.items() if (valid := options - conflicts.get(bot, set()))}
 
 
 def account_choice(choices: dict[int, set[str]], bot_id: int, text: str) -> str:
@@ -87,18 +92,19 @@ def account_choice(choices: dict[int, set[str]], bot_id: int, text: str) -> str:
     return matches.pop() if len(matches) == 1 else ""
 
 
-def build_topic_interests(runs: list[BehaviorRun], now: int, *, days: int = 14) -> InterestIndex:
+def build_topic_interests(runs: list[BehaviorRun], now: int, *, for_account: bool = False) -> InterestIndex:
     from pallas.product.llm.memory.auto_episode import delivered_choice
 
     first_seen = {}
     interests = {}
+    horizon = (90 if for_account else 14) * 86400
     for run in sorted(runs, key=lambda item: item.created_at):
         if (
             run.disabled
             or not run.bot_id
             or not run.group_id
             or not run.user_id
-            or not 0 <= now - run.created_at < days * 86400
+            or not 0 <= now - run.created_at < horizon
         ):
             continue
         key = (run.bot_id, run.group_id, run.user_id)
@@ -129,6 +135,9 @@ def build_topic_interests(runs: list[BehaviorRun], now: int, *, days: int = 14) 
             chose_topic = term in choice
             if chose_topic:
                 evidence["choice"] = choice
+                # 单次改口足以暂停旧偏好，但不能单独证明新偏好。
+                if for_account and not evidence.get("confirmed"):
+                    interests.setdefault(key, {})[term] = TopicInterest(term, voluntary, choice, confirmed=False)
             interested = initiated or chose_topic
             if mentioned:
                 evidence.setdefault("mentioned", run.created_at)
@@ -140,6 +149,7 @@ def build_topic_interests(runs: list[BehaviorRun], now: int, *, days: int = 14) 
             if (interested and evidence.get("mentioned", now) <= cutoff) or (
                 mentioned and evidence.get("interested", now) <= cutoff
             ):
+                evidence["confirmed"] = True
                 interests.setdefault(key, {})[term] = TopicInterest(
                     term, "voluntary" in evidence, evidence.get("choice", "")
                 )
@@ -250,7 +260,7 @@ async def settle_pending_behavior_runs(*, now: int | None = None) -> int:
 
     _interests = build_topic_interests(runs, now)
     if get_llm_config().llm_account_choices_enabled:
-        long_term = await asyncio.to_thread(build_topic_interests, runs, now, days=90)
+        long_term = await asyncio.to_thread(build_topic_interests, runs, now, for_account=True)
         _account_choices = build_account_choices(long_term)
     else:
         _account_choices = {}

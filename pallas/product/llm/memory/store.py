@@ -7,7 +7,7 @@ import time
 from typing import Any
 
 from nonebot import logger
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 
 from pallas.core.foundation.db.repository_pg import LlmMemoryEntryRow
 from pallas.product.llm.config import LlmConfig, get_llm_config
@@ -720,6 +720,54 @@ async def get_memory_entry(
     if bot_id is not None and int(row.bot_id or 0) != int(bot_id):
         return None
     return memory_entry_dict_from_row(row)
+
+
+async def append_personal_progress(scope: tuple[int, int, int], entry_id: int, original: str, text: str) -> bool:
+    from pallas.product.llm.kernel.memory_governance import can_read_persistent_memory
+    from pallas.product.llm.memory.auto_episode import extend_episode
+    from pallas.product.llm.memory.followup_guard import FOLLOWUP_MAX_AGE_SEC
+
+    cfg = get_llm_config()
+    if not all(scope) or not cfg.llm_memory_auto_episode_enabled or not can_read_persistent_memory(cfg):
+        return False
+    if not is_llm_memory_store_available() or memory_lifecycle_overlay(entry_id).get("frozen"):
+        return False
+    content = extend_episode(original, text, cfg.llm_memory_content_max_len)
+    if not content:
+        return False
+    bot, group, user = scope
+    now = int(time.time())
+    match = {
+        "bot_id": bot,
+        "group_id": group,
+        "subject_user_id": user,
+        "source": "auto_episode",
+        "visibility": "group",
+        "content": original,
+    }
+    values = {
+        "content": content,
+        "keywords": derive_memory_keywords(content),
+        "embedding_json": None,
+        "embedding_model": None,
+        "updated_at": now,
+    }
+    since = now - FOLLOWUP_MAX_AGE_SEC
+    if _use_mongodb_backend():
+        from pallas.product.llm.memory.store_mongo import append_personal_progress_mongo
+
+        return await append_personal_progress_mongo(entry_id, match, values, since)
+    row = LlmMemoryEntryRow
+    stmt = (
+        update(row)
+        .filter_by(id=entry_id, **match)
+        .where(row.created_at.between(since, now), (row.expires_at == 0) | (row.expires_at > now))
+        .values(**values)
+    )
+    async with get_session() as session:
+        result = await session.execute(stmt)
+        await session.commit()
+        return result.rowcount == 1
 
 
 async def update_memory_entry_content(

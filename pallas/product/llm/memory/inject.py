@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import operator
 from typing import Any
 
 from nonebot import logger
@@ -75,6 +74,7 @@ class MemoryInjectionResult(BaseModel):
     trace: dict[str, Any] = Field(default_factory=dict)
     shared_experiences: list[dict[str, Any]] = Field(default_factory=list, exclude=True, repr=False)
     followup_content: str = Field(default="", exclude=True, repr=False)
+    progress_target: tuple[int, str] | None = Field(default=None, exclude=True, repr=False)
     other_scope_experiences: list[dict[str, Any]] = Field(default_factory=list, exclude=True, repr=False)
 
 
@@ -91,30 +91,6 @@ class PersonFactsInjectionResult(BaseModel):
 
     system_prompt: str
     trace: dict[str, Any] = Field(default_factory=dict)
-
-
-def derive_episode_note_candidates_from_ambient(
-    turns: list[LlmChatTurn],
-    *,
-    query_text: str,
-    max_len: int,
-) -> list[str]:
-    candidates: list[tuple[int, str]] = []
-    seen: set[str] = set()
-    for turn in turns:
-        if turn.role != "user":
-            continue
-        raw = (turn.content or "").strip()
-        if classify_memory_candidate(raw) != "episode_note":
-            continue
-        note = normalize_episode_note(raw, max_len=max_len)
-        if not note or note in seen:
-            continue
-        seen.add(note)
-        score = memory_relevance_score(query_text, keywords=note, content=note)
-        candidates.append((score, note))
-    candidates.sort(key=operator.itemgetter(0), reverse=True)
-    return [note for _, note in candidates]
 
 
 def summarize_episode_notes(notes: list[str], *, max_items: int = 3) -> list[str]:
@@ -284,7 +260,7 @@ def format_memory_blocks(
             from pallas.product.llm.memory.followup_guard import REPLY_MARKER
 
             if any(REPLY_MARKER in entry for entry in entries):
-                qualifier += f"{REPLY_MARKER}后是你当时说的话，不能当成对方的承诺或已兑现的事。"
+                qualifier += f"{REPLY_MARKER}只标记你当时说的那一句；后续进展和结果是对方自述，别推断承诺已兑现。"
         elif section == "【相关记忆图谱】":
             qualifier = "来自群记忆图谱的关系摘要，仅在当前话题相关时参考，不得覆盖核心人设与用户当下请求。"
         elif group_scoped_experience and section == "【已确认群事件】":
@@ -303,6 +279,7 @@ def format_memory_blocks(
 def _ambient_episode_note_hits(
     turns: list[LlmChatTurn],
     *,
+    user_id: int | None,
     query_text: str,
     max_len: int,
     suppress_template_noise: bool = False,
@@ -316,6 +293,8 @@ def _ambient_episode_note_hits(
         if turn.role != "user":
             continue
         raw = (turn.content or "").strip()
+        if (not user_id or turn.user_id != user_id) and not raw.startswith(("我们", "大家", "本群", "群里")):
+            continue
         if classify_memory_candidate(raw) != "episode_note":
             continue
         note = normalize_episode_note(raw, max_len=max_len)
@@ -438,6 +417,7 @@ async def enrich_system_with_memory_context(
         ambient = await list_group_ambient_messages(bot_id, group_id, limit=12, cfg=c)
         for hit in _ambient_episode_note_hits(
             ambient,
+            user_id=user_id,
             query_text=query_text,
             max_len=c.llm_memory_content_max_len,
             suppress_template_noise=suppress_auto_group_event_noise,

@@ -466,6 +466,19 @@ async def get_memory_entry_mongo(
     return memory_entry_dict_mongo(row)
 
 
+async def append_personal_progress_mongo(
+    entry_id: int, match: dict[str, Any], values: dict[str, Any], since: int
+) -> bool:
+    now = values["updated_at"]
+    result = await LlmMemoryEntry.find_one({
+        **match,
+        "entry_id": entry_id,
+        "created_at": {"$gte": since, "$lte": now},
+        "$or": [{"expires_at": 0}, {"expires_at": {"$gt": now}}],
+    }).update({"$set": values})
+    return bool(result and result.modified_count)
+
+
 async def update_memory_entry_content_mongo(
     entry_id: int,
     content: str,

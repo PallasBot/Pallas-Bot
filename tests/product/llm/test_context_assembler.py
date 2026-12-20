@@ -921,6 +921,32 @@ async def test_personal_followup_memory_is_scoped_recent_and_topic_matched(monke
         assert auto_episode.with_delivered_choice(offer, reply, 120) == offer
     assert "我更喜欢蓝色的" in auto_episode.with_delivered_choice(offer, "我更喜欢蓝色的，看着清爽。", 120)
     joint_item = {**base, "subject_user_id": 7, "content": joint}
+    from pallas.product.llm.memory.auto_episode import extend_episode
+
+    stage = extend_episode(joint, "我的杯子上釉了", 500)
+    from pallas.product.llm.memory.followup_guard import progress_target
+
+    query = "我的杯子上釉了"
+    from pallas.product.llm.memory.retrieve import rank_memory_candidates
+
+    for keywords in ("牛牛,准备", "杯子,蓝色"):
+        ranked = rank_memory_candidates(query, [dict(joint_item, keywords=keywords)], mode="keyword")
+        assert ranked[0]["score"] >= 12
+    assert (await run(query, joint_item))[1].progress_target == (501, joint)
+    assert not progress_target([joint_item], (1, 42, 8), query)
+    assert not progress_target([joint_item], (1, 43, 7), query)
+    assert not progress_target([joint_item, dict(joint_item, id=502)], (1, 42, 7), query)
+    assert stage.startswith(joint) and "上釉了" in stage
+    done = extend_episode(stage, "我的杯子出窑了！", 500)
+    assert done.startswith(stage) and "出窑了" in done
+    assert not extend_episode(stage, "我的杯子上釉了！", 500)
+    assert not extend_episode(done, "我的杯子又出窑了", 500)
+    for unsafe in ("他做的杯子出窑了", "如果我的杯子出窑了", "我朋友的杯子出窑了", "我换键盘了", "过了", "我的杯子出窑了吗"):
+        assert not extend_episode(joint, unsafe, 500)
+    assert not extend_episode(joint, "我的杯子出窑了", len(joint) + 2)
+    finished = dict(joint_item, content=done, created_at=now - 21 * 86400)
+    assert done in (await run("还记得我的杯子吗", finished, explicit=True))[0]
+    assert not (await run("我的杯子出窑了", dict(joint_item, content=done)))[0]
     from pallas.product.llm.memory.followup_guard import confirm_plan_history
     from pallas.product.llm.session_models import LlmChatTurn
 
@@ -1000,6 +1026,13 @@ async def test_personal_followup_memory_is_scoped_recent_and_topic_matched(monke
         assert not blocked_result.trace.get("followup_entry_ids")
 
     mark_followup_memory_asked(1, 42, 7, result.trace["followup_entry_ids"])
+    after_question, update = await run("我的杯子出窑了", joint_item)
+    assert not after_question and update.progress_target == (501, joint)
+    from pallas.product.llm.memory.inject import _ambient_episode_note_hits
+
+    ambient = [LlmChatTurn(role="user", user_id=7, content="我的杯子出窑了", created_at=now)]
+    assert not _ambient_episode_note_hits(ambient, query_text="还记得我的杯子吗", user_id=8, max_len=500)
+    assert _ambient_episode_note_hits(ambient, query_text="还记得我的杯子吗", user_id=7, max_len=500)
     again, _ = await run("我的陶杯出窑了", base)
     assert "正在做陶杯" not in again
 

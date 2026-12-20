@@ -2128,6 +2128,15 @@ async def prepare_and_submit_llm_chat_turn(
             resolved_reply_message_id = force_quote_message_id
         personal_plan = bool(group_id and is_personal_plan(llm_user_text))
         unquoted = not replied_message_id and protocol_reply is None
+        progress_target = (
+            chat_context.progress_target
+            if unquoted
+            and not has_multi_party
+            and not personal_plan
+            and llm_cfg.llm_memory_auto_episode_enabled
+            and section_overrides.get("memory", {}).get("mode") not in {"disable", "replace"}
+            else None
+        )
         direct_candidate = None if speak_trigger == "ambient" else semantic_style.direct_candidate or None
         task_registration_started = time.perf_counter()
         await TaskManager.add_task(
@@ -2139,6 +2148,7 @@ async def prepare_and_submit_llm_chat_turn(
                 "task_type": LLM_CHAT_TASK_TYPE,
                 "user_text": llm_user_text,
                 "personal_plan": personal_plan and unquoted,
+                "progress_target": progress_target,
                 "plan_addressed": bool(is_to_me and not has_multi_party),
                 "fallback_text": corpus_fallback,
                 "llm_route": llm_route,
@@ -2307,7 +2317,7 @@ async def prepare_and_submit_llm_chat_turn(
                     from pallas.product.llm.memory.followup_guard import mark_followup_memory_asked
 
                     mark_followup_memory_asked(int(bot.self_id), group_id, user_id, closed)
-                elif not personal_plan:
+                elif not personal_plan and not progress_target:
                     await maybe_auto_save_episode(
                         bot_id=int(bot.self_id), group_id=int(group_id), user_text=plain or msg, cfg=llm_cfg
                     )

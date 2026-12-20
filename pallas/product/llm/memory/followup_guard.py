@@ -18,6 +18,8 @@ from pallas.core.foundation.fs_lock import atomic_write_text, interprocess_file_
 
 FOLLOWUP_MAX_AGE_SEC = 7 * 86400
 REPLY_MARKER = "〔牛牛当时回应〕"
+PROGRESS_MARKER = "〔本人后续〕"
+RESULT_MARKER = "〔本人结果〕"
 _MAX_ASKED_KEYS = 2048
 
 _SENSITIVE_RE = re.compile(
@@ -207,11 +209,15 @@ def episode_topics(text: str) -> set[str]:
     from pallas.product.llm.memory.retrieve import strip_memory_template_noise, tokenize_for_memory
 
     # 先去掉常见句首，避免「我正」「我准」等跨词二元组造成误命中。
-    text = text.partition(REPLY_MARKER)[0]
+    text = episode_origin(text)
     body = re.sub(
         r"^[我你](?:的|在|正在|准备|打算|计划|最近在|这几天在|明天要|下周要)?", "", strip_memory_template_noise(text)
     )
     return tokenize_for_memory(body) - _STOP_TOKENS
+
+
+def episode_origin(text: str) -> str:
+    return text.partition(REPLY_MARKER)[0].partition(PROGRESS_MARKER)[0].partition(RESULT_MARKER)[0]
 
 
 def closed_followup_ids(
@@ -232,7 +238,7 @@ def closed_followup_ids(
         and item.get("subject_user_id") == user_id
         and item.get("bot_id") == bot_id
         and item.get("group_id") == group_id
-        and subject in item["content"].partition(REPLY_MARKER)[0]
+        and subject in episode_origin(item["content"])
     ]
     return matches if len(matches) == 1 else []
 
@@ -249,7 +255,9 @@ def matches_episode_progress(query: str, content: str, embedding_score: int) -> 
     """只有本人续述或以原话题开头才沿用词面命中；换措辞还需进展和向量证据。"""
     from pallas.product.llm.reply_necessity import looks_like_shared_achievement
 
-    content = content.partition(REPLY_MARKER)[0]
+    if RESULT_MARKER in content:
+        return False
+    content = episode_origin(content)
     body = re.sub(r"^(?:今天|昨天|刚刚?|这次|终于|最近|又)+", "", query)
     if not allows_topic_followup(query) or _OTHER_SUBJECT_RE.search(body):
         return False
@@ -274,6 +282,7 @@ def is_personal_followup_eligible(
     user_id: int,
     query_text: str,
     now: float | None = None,
+    for_update: bool = False,
 ) -> bool:
     from pallas.product.llm.memory.retrieve import canonical_memory_source
 
@@ -313,10 +322,29 @@ def is_personal_followup_eligible(
         "rejected",
     }:
         return False
-    if _followup_asked(item, bot_id=bot_id, group_id=group_id, user_id=user_id):
+    if not for_update and _followup_asked(item, bot_id=bot_id, group_id=group_id, user_id=user_id):
         return False
     query = str(query_text or "").strip()
-    return matches_episode_progress(query, content, int(item.get("embedding_score") or 0))
+    return matches_episode_progress(query, content, 0 if for_update else int(item.get("embedding_score") or 0))
+
+
+def progress_target(candidates: list[dict[str, Any]], scope: PlanKey, query: str) -> tuple[int, str] | None:
+    """本人报进展可以更新已问记录，但不重新开放追问。"""
+    if not query.rstrip("！!。~～").endswith(("了", "啦")):
+        return None
+    bot, group, user = scope
+    matches = [
+        item
+        for item in candidates
+        if item.get("subject_user_id") == user
+        and item.get("id")
+        and is_personal_followup_eligible(
+            item, bot_id=bot, group_id=group, user_id=user, query_text=query, for_update=True
+        )
+    ]
+    if len(matches) != 1:
+        return None
+    return int(matches[0]["id"]), matches[0]["content"]
 
 
 def build_plan_index(rows: list[dict[str, Any]], now: int) -> dict[PlanKey, list[dict[str, Any]]]:
@@ -329,6 +357,8 @@ def build_plan_index(rows: list[dict[str, Any]], now: int) -> dict[PlanKey, list
     for row in rows:
         key = row["bot_id"], row["group_id"], row["subject_user_id"]
         if not all(key) or row.get("visibility") != "group" or not allows_topic_followup(row["content"]):
+            continue
+        if RESULT_MARKER in row["content"]:
             continue
         if _asked_key(*key, followup_entry_id(row)) in asked or str(row["id"]) in frozen:
             continue
@@ -391,10 +421,15 @@ def due_checkin(key: PlanKey, text: str, *, now: int | None = None) -> dict[str,
     if len(active) != 1:
         return None
     plan = active[0]
-    original = plan["content"].partition(REPLY_MARKER)[0]
+    original = episode_origin(plan["content"])
     days = (today.date() - datetime.fromtimestamp(plan["created_at"]).date()).days
     prefix = {1: "我明天", 2: "我后天"}.get(days)
-    if not prefix or not original.startswith(prefix) or not SCHEDULED_PLAN.match(original):
+    if (
+        PROGRESS_MARKER in plan["content"]
+        or not prefix
+        or not original.startswith(prefix)
+        or not SCHEDULED_PLAN.match(original)
+    ):
         return None
     return plan
 
@@ -415,7 +450,7 @@ def ambient_plan(key: PlanKey, text: str, *, now: int | None = None) -> dict[str
     active = active_plans(key, ts)
     if bare:
         if len(active) == 1 and ts - active[0]["created_at"] <= 2 * 86400:
-            if re.search(r"考(?!虑)|面试|答辩", active[0]["content"].partition(REPLY_MARKER)[0]):
+            if re.search(r"考(?!虑)|面试|答辩", episode_origin(active[0]["content"])):
                 return active[0]
         return None
     matches = [row for row in active if matches_episode_progress(text, row["content"], 0)]
@@ -456,7 +491,7 @@ async def confirm_plan_history(plan: dict[str, Any], turns: list[Any]) -> bool:
     if len(turns) < 2:
         return False
     previous, reply = turns[-2:]
-    original = plan["content"].partition(REPLY_MARKER)[0].rstrip("。！？!?；;，,、")
+    original = episode_origin(plan["content"]).rstrip("。！？!?；;，,、")
     if (
         previous.role != "user"
         or reply.role != "assistant"
