@@ -193,6 +193,7 @@ async def ingress_group_message_gate(bot, event) -> None:
     )
     outcome = "pass"
     fanout_bypass = False
+    command_lane: bool | None = None
 
     try:
         plain = (event.get_plaintext() or "").strip()
@@ -252,15 +253,10 @@ async def ingress_group_message_gate(bot, event) -> None:
             raise IgnoredException("federate peer command capability")
 
         # 仅命令走粘性群归属；闲聊 / @LLM 等 chat 车道只靠 claim，避免热群钉死一台。
-        if (
-            not local_only_federate
-            and not pallas_ats
-            and command_lane_traffic(plain)
-            and not should_process_federate_group_on_current_deployment(
-                int(event.group_id),
-                plain=plain,
-            )
-        ):
+        use_federate_owner = not local_only_federate and not pallas_ats
+        if use_federate_owner:
+            command_lane = command_lane_traffic(plain)
+        if command_lane and not should_process_federate_group_on_current_deployment(int(event.group_id), plain=plain):
             outcome = "federate_owner_skip"
             if metrics:
                 record_ingress_early_discard("federate")
@@ -348,9 +344,8 @@ async def ingress_group_message_gate(bot, event) -> None:
         if metrics:
             record_ingress_event()
 
-        if not local_only_federate and not pallas_ats:
+        if command_lane is not None:
             candidate_capability: str | None = None
-            command_lane = command_lane_traffic(plain)
             if alias_target_is_hosted:
                 candidate_capability = "hosted_activity"
             elif self_id in alias_matched_bot_ids:
@@ -379,7 +374,9 @@ async def ingress_group_message_gate(bot, event) -> None:
         if metrics:
             record_ingress_claim(won=True)
     except IgnoredException:
-        if outcome not in {"self_sent_discard", "fleet_discard", "pass"} and command_lane_traffic(plain):
+        if outcome not in {"self_sent_discard", "fleet_discard", "pass"} and (
+            command_lane if command_lane is not None else command_lane_traffic(plain)
+        ):
             log_rate_limited(
                 logger,
                 "info",

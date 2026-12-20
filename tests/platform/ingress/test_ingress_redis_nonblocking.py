@@ -47,7 +47,7 @@ def _event() -> GroupMessageEvent:
 @pytest.mark.asyncio
 async def test_command_owner_skip_logs_reason_without_body(monkeypatch: pytest.MonkeyPatch) -> None:
     _prepare_gate(monkeypatch, BlockingRedis(), "owner")
-    monkeypatch.setattr(gate, "command_lane_traffic", lambda _: True)
+    monkeypatch.setattr(gate, "command_lane_traffic", Mock(side_effect=[True, False]))
     monkeypatch.setattr(gate, "should_process_federate_group_on_current_deployment", lambda *a, **kw: False)
     log = Mock()
     monkeypatch.setattr(gate, "logger", log)
@@ -59,6 +59,16 @@ async def test_command_owner_skip_logs_reason_without_body(monkeypatch: pytest.M
     line = template.format(*args)
     assert all(value in line for value in ("987654", "12345", "111", "federate_owner_skip"))
     assert event.raw_message not in line
+
+
+@pytest.mark.asyncio
+async def test_chat_claim_keeps_original_lane_during_peer_refresh(monkeypatch: pytest.MonkeyPatch) -> None:
+    _prepare_gate(monkeypatch, BlockingRedis(), "owner")
+    monkeypatch.setattr(gate, "command_lane_traffic", Mock(side_effect=[False, True]))
+    await gate.ingress_group_message_gate(Mock(self_id="111"), _event())
+    claim = gate.claim_federate_group_message_ingress.await_args.kwargs
+    assert claim["command_traffic"] is False
+    assert claim["candidate_capability"] is None
 
 
 def _prepare_gate(monkeypatch: pytest.MonkeyPatch, redis: BlockingRedis, decision: str):
