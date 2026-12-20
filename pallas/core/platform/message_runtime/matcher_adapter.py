@@ -23,6 +23,11 @@ class MatcherDispatchResult:
     any_matcher_executed: bool
 
 
+def accepts_notice(matcher: type, notice: str) -> bool:
+    kinds = getattr(matcher, "__pallas_notice_types__", None)
+    return not isinstance(kinds, tuple) or not kinds or notice in kinds or bool(getattr(matcher, "expire_time", None))
+
+
 class MatcherAdapter:
     """Runs the matcher loop with the ingress-owned execution state."""
 
@@ -84,6 +89,7 @@ class MatcherAdapter:
             nb_message.logger.debug("Stop event propagation")
 
         event_type = event.get_type() if hasattr(event, "get_type") else None
+        notice = getattr(event, "notice_type", None) if event_type == "notice" else None
         for priority in sorted(matcher_pools.keys()):
             if break_flag:
                 break
@@ -100,6 +106,8 @@ class MatcherAdapter:
                     or kind == event_type
                     or getattr(item, "expire_time", None)
                 ]
+            if isinstance(notice, str) and notice:
+                eligible = [item for item in eligible if accepts_notice(item, notice)]
             selected = select_matchers(eligible)
             if llm_command is not None:
                 selected = [item for item in selected if matcher_module_key(item) in llm_command["route_modules"]]

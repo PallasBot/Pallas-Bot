@@ -344,6 +344,18 @@ async def maybe_send_lane_busy_reply(
     return True
 
 
+def lane_event_kind(event: Event) -> str:
+    post = getattr(event, "post_type", None)
+    if post == "notice":
+        notice = getattr(event, "notice_type", None)
+        if notice in ("reaction", "group_msg_emoji_like", "group_admin", "group_recall", "notify"):
+            return f"notice:{notice}"
+    if post in ("message", "message_sent"):
+        kind = getattr(event, "message_type", None)
+        return kind if kind in ("group", "private") else "message"
+    return post if post in ("notice", "request", "meta_event") else "other"
+
+
 async def check_and_run_matcher_with_lane(
     matcher: type[Matcher],
     bot: Bot,
@@ -375,7 +387,7 @@ async def check_and_run_matcher_with_lane(
     acquired, wait_ms = await acquire_lane(lane)
     slow = record_lane_wait(wait_ms, busy=not acquired)
     stats = lane_activity(lane)
-    stats.record_wait(plugin, wait_ms, slow=slow, acquired=acquired)
+    stats.record_wait(plugin, wait_ms, slow=slow, acquired=acquired, event_kind=lane_event_kind(event))
     if not acquired:
         return MatcherLaneResult(acquired=False, lane_busy=command_traffic)
     started = time.monotonic_ns()

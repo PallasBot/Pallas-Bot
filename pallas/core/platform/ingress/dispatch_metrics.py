@@ -19,15 +19,22 @@ class LaneActivity:
     timeouts: int = 0
     waits: Counter[str] = field(default_factory=Counter)
     holds: Counter[str] = field(default_factory=Counter)
+    event_attempts: Counter[str] = field(default_factory=Counter)
+    event_timeouts: Counter[str] = field(default_factory=Counter)
 
-    def record_wait(self, plugin: str, wait_ms: float, *, slow: bool, acquired: bool) -> None:
+    def record_wait(self, plugin: str, wait_ms: float, *, slow: bool, acquired: bool, event_kind: str) -> None:
         self.attempts += 1
+        self.event_attempts[event_kind] += 1
+        if not acquired:
+            self.event_timeouts[event_kind] += 1
         self.slow += int(slow)
         self.timeouts += int(not acquired)
         self.waits[plugin] += round(wait_ms * 1000)
 
     def snapshot(self) -> dict[str, Any]:
         result: dict[str, Any] = {"attempts": self.attempts, "slow": self.slow, "timeouts": self.timeouts}
+        result["event_attempts"] = dict(self.event_attempts)
+        result["event_timeouts"] = dict(self.event_timeouts)
         for times, key, role in ((self.waits.copy(), "wait_ms", "waiter"), (self.holds.copy(), "held_ms", "holder")):
             result[key] = times.total() // 1000
             if times:

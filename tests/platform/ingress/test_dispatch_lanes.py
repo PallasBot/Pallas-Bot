@@ -440,7 +440,7 @@ async def test_check_and_run_matcher_with_lane_skips_when_busy(monkeypatch: pyte
     result = await dispatch_lanes.check_and_run_matcher_with_lane(
         _AiMatcher,
         AsyncMock(),
-        MagicMock(),
+        MagicMock(post_type="notice"),
         {},
         MagicMock(),
         {},
@@ -453,6 +453,7 @@ async def test_check_and_run_matcher_with_lane_skips_when_busy(monkeypatch: pyte
         await controller.release()
     stats = dispatch_metrics.dispatch_metrics_snapshot()["lane_activity"]["remote"]
     assert stats["timeouts"] == 1
+    assert stats["event_attempts"] == stats["event_timeouts"] == {"notice": 1}
     assert stats["wait_ms"] > 0
     assert stats["top_waiter"] == "llm_chat"
     assert stats["held_ms"] == 0

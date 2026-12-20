@@ -459,6 +459,7 @@ def _check_reaction_event(event: NoticeEvent) -> bool:
 auto_reaction_add = on_notice(
     rule=Rule(_check_reaction_event),
 )
+auto_reaction_add.__pallas_notice_types__ = ("reaction", "group_msg_emoji_like")
 
 
 @auto_reaction_add.handle()

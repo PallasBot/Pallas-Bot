@@ -28,6 +28,7 @@ set_group_admin = on_notice(
     priority=3,
     block=False,
 )
+set_group_admin.__pallas_notice_types__ = ("group_admin",)
 
 
 @set_group_admin.handle()

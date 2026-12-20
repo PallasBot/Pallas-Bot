@@ -162,6 +162,7 @@ async def roulette(messagae_handle, event: GroupMessageEvent, *, mode_override: 
     )
 
 
+@mark_exact_plaintext_rule(*_ROULETTE_START_EXPLICIT_MODES)
 async def is_roulette_type_msg(bot: Bot, event: GroupMessageEvent) -> bool:
     matched, mode = parse_roulette_start_command(event.get_plaintext())
     if matched and mode is not None:
@@ -170,6 +171,7 @@ async def is_roulette_type_msg(bot: Bot, event: GroupMessageEvent) -> bool:
     return False
 
 
+@mark_exact_plaintext_rule("牛牛轮盘")
 async def is_roulette_msg(bot: Bot, event: GroupMessageEvent) -> bool:
     matched, mode = parse_roulette_start_command(event.get_plaintext())
     if matched and mode is None:

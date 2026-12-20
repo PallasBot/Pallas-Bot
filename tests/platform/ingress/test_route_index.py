@@ -32,18 +32,22 @@ def test_dispatch_threshold_changes_between_events_only() -> None:
     class Temporary(MessageOnly):
         expire_time = object()
 
+    class Recall(_PassiveMatcher):
+        type = "notice"
+        __pallas_notice_types__ = ("group_recall",)
+
     limits = iter([1, 3])
-    sizes = iter([1, 2, 2])
+    sizes = iter([1, 2, 2, 2, 2])
     adapter = MatcherAdapter(batch_size=lambda: next(sizes), threshold=lambda: next(limits))
     signals = []
 
     async def check(*args, **kwargs):
         return SimpleNamespace(acquired=True)
 
-    async def dispatch(kind="message"):
+    async def dispatch(kind="message", notice=None):
         return await adapter.execute(
             bot=None,
-            event=SimpleNamespace(group_id=1, post_type=kind, get_type=lambda: kind),
+            event=SimpleNamespace(group_id=1, post_type=kind, get_type=lambda: kind, notice_type=notice),
             state={},
             stack=None,
             dependency_cache={},
@@ -51,13 +55,15 @@ def test_dispatch_threshold_changes_between_events_only() -> None:
             llm_command=None,
             chat_degraded=False,
             direct_matcher_exclude_modules=frozenset(),
-            matcher_pools={1: [MessageOnly], 2: [_PassiveMatcher], 3: [Temporary]},
+            matcher_pools={1: [MessageOnly, Recall], 2: [_PassiveMatcher], 3: [Temporary]},
             matcher_checker=check,
             select_matchers=lambda items: items,
             signal_overload=signals.append if kind == "message" else None,
         )
 
-    assert asyncio.run(dispatch("notice")).matchers_run == 2
+    assert asyncio.run(dispatch("notice", "group_msg_emoji_like")).matchers_run == 2
+    assert asyncio.run(dispatch("notice", "group_recall")).matchers_run == 3
+    assert asyncio.run(dispatch("notice")).matchers_run == 3
     assert not signals
     assert asyncio.run(dispatch()).matchers_run == 3
     assert len(signals) == 1
@@ -150,6 +156,16 @@ def test_build_route_index_from_menu_and_fanout(monkeypatch: pytest.MonkeyPatch)
     assert "help" in index.indexed_modules
     assert index.prefix_to_modules["牛牛帮助"] == frozenset({"help"})
     assert index.exact_to_modules["牛牛轮盘"] == frozenset({"roulette"})
+    from packages.roulette.commands import roulette_msg, roulette_type_msg
+
+    for text, expected in [
+        ("闲聊", []),
+        ("牛牛轮盘", [roulette_msg]),
+        ("牛牛轮盘踢人", [roulette_type_msg]),
+        ("牛牛禁言轮盘", [roulette_type_msg]),
+    ]:
+        event = SimpleNamespace(get_plaintext=lambda: text)
+        assert activation.apply_matcher_rule_prefilter([roulette_msg, roulette_type_msg], event, text, text) == expected
     assert index.prefix_to_modules["牛牛救一下"] == frozenset({"roulette"})
     assert any(module == "duel" for module, _ in index.regex_entries)
 

@@ -165,6 +165,7 @@ ban_recalled_msg = on_notice(
     priority=5,
     block=True,
 )
+ban_recalled_msg.__pallas_notice_types__ = ("group_recall",)
 
 ban_msg_latest = on_message(
     rule=Rule(is_ban_latest_trigger),
