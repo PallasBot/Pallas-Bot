@@ -3,7 +3,24 @@ from __future__ import annotations
 from pallas.core.platform.ingress import dispatch_metrics
 
 
-def test_record_group_message_and_p95() -> None:
+def test_record_group_message_and_p95(monkeypatch) -> None:
+    import threading
+
+    from pallas.core.platform.ingress import dispatch_stats_logger as probe
+
+    monkeypatch.setattr(probe, "_loop_thread_id", threading.get_ident())
+
+    def nested(depth):
+        return nested(depth - 1) if depth else probe.loop_thread_stack_hint()
+
+    assert "test_record_group_message_and_p95" in nested(12)
+    stack = "/venv/site-packages/redis/client.py:4 in get <- /bot/packages/help/plugin_manager.py:5 in check"
+    assert probe.stall_source(stack) == "packages/help/plugin_manager.py"
+    summary = probe.stall_summary([(1050, "redis"), (2500, "redis"), (1200, "other")], 120)
+    assert summary["per_minute"] == 1.5
+    assert summary["p95_ms"] == 2500
+    assert summary["sources"] == {"redis": 2, "other": 1}
+
     dispatch_metrics.clear_dispatch_metrics_for_tests()
     for ms in range(1, 101):
         dispatch_metrics.record_group_message_ingress(
