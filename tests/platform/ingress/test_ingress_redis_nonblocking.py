@@ -120,6 +120,36 @@ def _prepare_gate(monkeypatch: pytest.MonkeyPatch, redis: BlockingRedis, decisio
 pytestmark = pytest.mark.usefixtures("isolated_gate_pool")
 
 
+def test_gate_discard_metrics_keep_distinct_reasons() -> None:
+    from pallas.core.platform.shard import ingress_metrics as metrics
+
+    metrics.clear_ingress_metrics_for_tests()
+    try:
+        reasons = ("self_sent", "peer_alias", "dream_host", "gate_capacity", "not_at_target", "unknown")
+        for reason in reasons:
+            metrics.record_ingress_early_discard(reason)
+        merged = metrics.merge_ingress_metrics([metrics.ingress_metrics_snapshot(), {"early_not_at_target": 1}])
+        assert merged["early_not_at_target"] == 2
+        assert merged["early_other"] == 1
+        assert all(merged[f"early_{reason}"] == 1 for reason in reasons[:4])
+    finally:
+        metrics.clear_ingress_metrics_for_tests()
+
+
+@pytest.mark.asyncio
+async def test_repeater_counts_self_sent_separately() -> None:
+    from packages.repeater.event_gate import build_repeater_event_context
+    from pallas.core.platform.shard import repeater_ingress_metrics as metrics
+
+    metrics.clear_repeater_ingress_metrics_for_tests()
+    try:
+        event = _event()
+        assert await build_repeater_event_context(event.user_id, event) is None
+        assert metrics.repeater_ingress_metrics_snapshot()["early_self_sent"] == 1
+    finally:
+        metrics.clear_repeater_ingress_metrics_for_tests()
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("decision", ["once", "hosted_claim", "hosted_pass"])
 async def test_ingress_redis_decisions_leave_event_loop_responsive(

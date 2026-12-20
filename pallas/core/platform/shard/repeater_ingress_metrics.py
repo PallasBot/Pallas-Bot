@@ -6,6 +6,7 @@ from typing import Any
 _COUNTERS = (
     "events",
     "early_worker_gate",
+    "early_self_sent",
     "early_plugin_disabled",
     "early_plugin_command",
     "early_fanout_bypass",
@@ -56,20 +57,8 @@ def record_repeater_ingress_event() -> None:
 
 def record_repeater_ingress_early_discard(reason: str) -> None:
     _rollover_if_needed()
-    mapping = {
-        "worker_gate": "early_worker_gate",
-        "plugin_disabled": "early_plugin_disabled",
-        "plugin_command": "early_plugin_command",
-        "fanout_bypass": "early_fanout_bypass",
-        "message_scrub": "early_message_scrub",
-        "message_id_dup": "early_message_id_dup",
-        "group_event_dup": "early_group_event_dup",
-        "federate_claim": "early_federate_claim",
-        "local_claim": "early_local_claim",
-        "cross_bot_claim": "early_cross_bot_claim",
-    }
-    key = mapping.get(reason)
-    if key is not None:
+    key = f"early_{reason}"
+    if key in _state:
         _state[key] += 1
 
 

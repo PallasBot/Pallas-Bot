@@ -281,6 +281,8 @@ async def ingress_group_message_gate(bot, event) -> None:
         )
         if isinstance(host_snapshot, GateNotStarted):
             outcome = "gate_capacity_reject"
+            if metrics:
+                record_ingress_early_discard("gate_capacity")
             raise IgnoredException("ingress gate capacity unavailable")
         safe_before_host_gates = host_snapshot.safe_before_host_gates
         alias_target_is_hosted = host_snapshot.alias_target_is_hosted
@@ -314,6 +316,8 @@ async def ingress_group_message_gate(bot, event) -> None:
         )
         if isinstance(hosted_activity_passes, GateNotStarted):
             outcome = "gate_capacity_reject"
+            if metrics:
+                record_ingress_early_discard("gate_capacity")
             raise IgnoredException("ingress gate capacity unavailable")
         if not hosted_activity_passes:
             outcome = "spy_host_gate"

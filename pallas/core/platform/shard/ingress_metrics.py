@@ -8,6 +8,11 @@ from typing import Any
 _COUNTERS = (
     "events",
     "early_fleet",
+    "early_self_sent",
+    "early_peer_alias",
+    "early_dream_host",
+    "early_gate_capacity",
+    "early_other",
     "early_not_at_target",
     "early_federate",
     "early_spy_host",
@@ -57,15 +62,8 @@ def record_ingress_event() -> None:
 
 def record_ingress_early_discard(reason: str) -> None:
     _rollover_if_needed()
-    if reason == "fleet":
-        key = "early_fleet"
-    elif reason == "federate":
-        key = "early_federate"
-    elif reason == "spy_host":
-        key = "early_spy_host"
-    else:
-        key = "early_not_at_target"
-    _state[key] += 1
+    key = f"early_{reason}"
+    _state[key if key in _state else "early_other"] += 1
 
 
 def record_ingress_fanout_bypass() -> None:
