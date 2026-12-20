@@ -590,8 +590,12 @@ async def test_sweep_semantic_groups_rotates_cursor_across_rounds(monkeypatch) -
             enqueued.append(job)
 
     async def fake_list_group_ids(self, bot_id, *, since_time, limit=32):
+        if since_time == now - mod._JARGON_LOOKBACK_SEC:
+            return [1, 2, 3]
         return [1, 2, 3, 4, 5, 6]
 
+    now = 1_800_000_000
+    monkeypatch.setattr(mod, "time", SimpleNamespace(time=lambda: now))
     repo = type("R", (), {"list_recent_group_ids_for_bot": fake_list_group_ids})()
     monkeypatch.setattr(mod, "make_message_repository", lambda: repo)
 
@@ -635,6 +639,16 @@ async def test_sweep_semantic_groups_rotates_cursor_across_rounds(monkeypatch) -
     await _sweep_semantic_groups()
     third_round = [b.payload["group_id"] for b in enqueued]
     assert third_round == [1, 2]
+    monkeypatch.setattr("pallas.product.llm.availability.llm_calls_enabled", lambda: True)
+    monkeypatch.setattr("pallas.product.jargon.daily_jargon_budget_ok", lambda: True)
+    monkeypatch.setattr(mod, "_jargon_cursor", 0, raising=False)
+    enqueued.clear()
+    await mod._sweep_jargon_groups()
+    await mod._sweep_jargon_groups()
+    assert [job.payload["group_id"] for job in enqueued] == [1, 2, 3, 1]
+    monkeypatch.setattr("pallas.product.jargon.daily_jargon_budget_ok", lambda: False)
+    monkeypatch.setattr(mod, "make_message_repository", lambda: pytest.fail("预算用完后不应再读取消息"))
+    await mod._produce_jargon_profile(enqueued[0].payload)
 
 
 def test_text_replaces_cq_media_with_placeholder() -> None:

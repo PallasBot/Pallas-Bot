@@ -64,6 +64,7 @@ _GROUP_INSIGHT_LIFECYCLE_BOUND = False
 # 候选群列表轮转游标：保留上限以防群数量异常增长，正常部署可在一个六小时周期
 # 内覆盖当前全部活跃群；超过上限时下一轮从上次位置继续，避免固定取头部饿死。
 _sweep_cursor = 0
+_jargon_cursor = 0
 
 
 async def handle_group_insight(payload: dict[str, Any]) -> None:
@@ -678,9 +679,10 @@ async def _produce_jargon_profile(payload: dict[str, Any]) -> None:
     bot_id = int(payload.get("bot_id") or 0)
     if group_id <= 0:
         return
+    from pallas.product.jargon import daily_jargon_budget_ok, learn_jargon_from_messages
     from pallas.product.llm.availability import llm_calls_enabled
 
-    if not llm_calls_enabled():
+    if not llm_calls_enabled() or not daily_jargon_budget_ok():
         return
     now_ts = int(time.time())
     known_bots = await _known_bots_in_group(group_id)
@@ -708,8 +710,6 @@ async def _produce_jargon_profile(payload: dict[str, Any]) -> None:
             break
     if len(messages) < 3:
         return
-    from pallas.product.jargon import learn_jargon_from_messages
-
     stats = await learn_jargon_from_messages(group_id, messages)
     if stats.get("saved"):
         logger.info(
@@ -778,11 +778,7 @@ async def _sweep_semantic_groups() -> None:
         return
 
     global _sweep_cursor
-    count = len(pending)
-    start = _sweep_cursor % count
-    # 从 start 开始跨越末尾续取 batch 个，保证轮转覆盖且不重复。
-    selected = (pending[start:] + pending[:start])[:_SWEEP_BATCH_SIZE]
-    _sweep_cursor = (start + len(selected)) % count
+    selected, _sweep_cursor = rotate_groups(pending, _sweep_cursor)
 
     enqueued = 0
     from pallas.product.llm.availability import llm_plugin_disabled_for_scope
@@ -866,7 +862,16 @@ def _sweep_wake_delay(now_ts: int) -> int:
     return _SWEEP_INTERVAL_SEC - (now_ts % _SWEEP_INTERVAL_SEC)
 
 
+def rotate_groups[T](groups: list[T], cursor: int) -> tuple[list[T], int]:
+    if not groups:
+        return [], 0
+    start = cursor % len(groups)
+    selected = (groups[start:] + groups[:start])[:_SWEEP_BATCH_SIZE]
+    return selected, (start + len(selected)) % len(groups)
+
+
 async def _sweep_jargon_groups() -> None:
+    global _jargon_cursor
     from pallas.product.llm.availability import (
         is_llm_plugin_globally_disabled,
         llm_calls_enabled,
@@ -883,7 +888,7 @@ async def _sweep_jargon_groups() -> None:
     repo = make_message_repository()
     now_ts = int(time.time())
     day = _sweep_slot(now_ts)
-    cutoff = now_ts - _SEMANTIC_LOOKBACK_DAYS * 24 * 60 * 60
+    cutoff = now_ts - _JARGON_LOOKBACK_SEC
     seen_groups: set[int] = set()
     for bot_id in await _local_bot_ids():
         try:
@@ -893,7 +898,8 @@ async def _sweep_jargon_groups() -> None:
             continue
         seen_groups.update(group_ids)
     enqueued = 0
-    for group_id in sorted(seen_groups)[:_SWEEP_BATCH_SIZE]:
+    selected, _jargon_cursor = rotate_groups(sorted(seen_groups), _jargon_cursor)
+    for group_id in selected:
         semantic_bot = await _resolve_semantic_bot(group_id)
         if semantic_bot <= 0:
             continue

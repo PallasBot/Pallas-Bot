@@ -2808,6 +2808,8 @@ def provider_exception_kind(exc: BaseException) -> str:
     if isinstance(exc, LlmProviderError):
         if exc.status in _FATAL_PROVIDER_STATUSES:
             return "fatal_auth"
+        if exc.status == 429:
+            return "rate_limited"
         if exc.failure_class == _TOKEN_LIMIT_FAILURE_CLASS:
             return "token_limit"
     return "retryable"
@@ -2966,8 +2968,7 @@ async def label_semantic_style_with_retry(
             )
         except Exception as exc:
             kind = provider_exception_kind(exc)
-            if kind == "fatal_auth":
-                # 认证类最终失败：窄透传给 batch 终止剩余语义请求，不在单条层吞成 None
+            if kind in {"fatal_auth", "rate_limited"}:
                 raise
             if kind == "token_limit" and propagate_token_limit:
                 raise
@@ -2995,7 +2996,7 @@ async def label_semantic_style_batch_with_llm(
     批量请求一次输出 JSON 数组，显著降低语义风格采集的 LLM 提交次数。
     批量解析为 None/缺尾的下标才回退单对接口
     ``label_semantic_style_with_retry``，已解析项按位置保留、不重标。
-    最终认证失败（401/403）或单条补救再次遇到截断时，终止本批剩余请求。
+    最终认证失败、限流或单条补救再次遇到截断时，终止本批剩余请求。
     """
     from pallas.product.llm.config import get_llm_config
     from pallas.product.llm.provider_client import complete_chat_message
@@ -3041,11 +3042,11 @@ async def label_semantic_style_batch_with_llm(
                         "Repeater semantic style batch failed: kind [{}], status [{}], failure [{}], exc [{}]",
                         *provider_failure_log_args(exc),
                     )
-                    if provider_exception_kind(exc) == "fatal_auth":
-                        # 认证类最终失败：终止本批剩余语义请求，不逐条救援
+                    kind = provider_exception_kind(exc)
+                    if kind in {"fatal_auth", "rate_limited"}:
                         return results
                     # 仅本 chunk 的 typed token-limit 回退降为单条一次；下一 chunk 复位
-                    once_only_fallback = provider_exception_kind(exc) == "token_limit"
+                    once_only_fallback = kind == "token_limit"
                     parsed = []
                 # None / 尾缺下标逐对回退；已解析项按原位置保留，不整批重标。
                 slots: list[tuple[SemanticStyleLabel, BehaviorStrategy | None] | None] = list(parsed) + [None] * (
@@ -3068,8 +3069,7 @@ async def label_semantic_style_batch_with_llm(
                             "Repeater semantic style fallback stopped: kind [{}], status [{}], failure [{}], exc [{}]",
                             *provider_failure_log_args(exc),
                         )
-                        if kind in {"fatal_auth", "token_limit"}:
-                            # fallback 中认证或截断失败：保留当前 chunk 槽，停止后续槽 / chunk
+                        if kind in {"fatal_auth", "rate_limited", "token_limit"}:
                             results.extend(slots)
                             return results
                         raise

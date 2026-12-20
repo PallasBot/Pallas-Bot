@@ -2737,7 +2737,7 @@ async def test_label_semantic_style_batch_accepts_incomplete_labels_when_len_mat
 
 
 @pytest.mark.asyncio
-async def test_batch_fatal_auth_stops_without_single_rescue(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_batch_auth_or_rate_limit_stops_without_single_rescue(monkeypatch: pytest.MonkeyPatch) -> None:
     from pallas.product.llm import repeater_semantic_style as mod
     from pallas.product.llm.provider_client import LlmProviderError
 
@@ -2746,7 +2746,7 @@ async def test_batch_fatal_auth_stops_without_single_rescue(monkeypatch: pytest.
 
     async def fake_complete(messages, *, model=None, options=None, cfg=None, task=None):
         calls.append("batch")
-        raise LlmProviderError("unauthorized body", status=401)
+        raise LlmProviderError("provider error", status=status)
 
     monkeypatch.setattr("pallas.product.llm.provider_client.complete_chat_message", fake_complete)
     monkeypatch.setattr(
@@ -2755,14 +2755,15 @@ async def test_batch_fatal_auth_stops_without_single_rescue(monkeypatch: pytest.
     )
     monkeypatch.setattr(mod, "claim_semantic_label_budget", lambda n=1: claims.append(n) or True)
 
-    results = await mod.label_semantic_style_batch_with_llm(
-        [("前句1", "接话1", "adjacent"), ("前句2", "接话2", "adjacent")], max_batch=2
-    )
-
-    # 最终 401：终止本批，不逐条救援；只预占 1 次预算。
-    assert results == []
-    assert calls == ["batch"]
-    assert claims == [1]
+    for status in (401, 429):
+        calls.clear()
+        claims.clear()
+        results = await mod.label_semantic_style_batch_with_llm(
+            [("前句1", "接话1", "adjacent"), ("前句2", "接话2", "adjacent")], max_batch=2
+        )
+        assert results == []
+        assert calls == ["batch"]
+        assert claims == [1]
 
 
 @pytest.mark.asyncio
@@ -2779,7 +2780,7 @@ async def test_batch_fatal_in_fallback_keeps_parsed_and_stops(monkeypatch: pytes
             # 只返回 1 项合法 → 缺失下标回退单条
             return {"content": '[{"is_reply_pair": true, "transferable": true}]'}
         calls.append("single")
-        raise LlmProviderError("forbidden body", status=403)
+        raise LlmProviderError("provider error", status=status)
 
     monkeypatch.setattr("pallas.product.llm.provider_client.complete_chat_message", fake_complete)
     monkeypatch.setattr(
@@ -2788,16 +2789,16 @@ async def test_batch_fatal_in_fallback_keeps_parsed_and_stops(monkeypatch: pytes
     )
     monkeypatch.setattr(mod, "claim_semantic_label_budget", lambda n=1: True)
 
-    # 3 对、批大小 2：第 2 个 chunk 不应再被请求
-    results = await mod.label_semantic_style_batch_with_llm(
-        [("前句1", "接话1", "adjacent"), ("前句2", "接话2", "adjacent"), ("前句3", "接话3", "adjacent")],
-        max_batch=2,
-    )
-
-    assert calls == ["batch", "single"]
-    assert len(results) == 2
-    assert results[0][0].is_reply_pair is True  # 已解析槽保留原位
-    assert results[1] is None
+    for status in (403, 429):
+        calls.clear()
+        results = await mod.label_semantic_style_batch_with_llm(
+            [("前句1", "接话1", "adjacent"), ("前句2", "接话2", "adjacent"), ("前句3", "接话3", "adjacent")],
+            max_batch=2,
+        )
+        assert calls == ["batch", "single"]
+        assert len(results) == 2
+        assert results[0][0].is_reply_pair is True
+        assert results[1] is None
 
 
 @pytest.mark.asyncio
