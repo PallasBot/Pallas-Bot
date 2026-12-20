@@ -45,7 +45,7 @@ class MatcherAdapter:
         matcher_pools: dict[int, list[type]],
         matcher_checker: Callable[..., Any],
         select_matchers: Callable[[list[type]], list[type]],
-        signal_overload: Callable[[float], None],
+        signal_overload: Callable[[float], None] | None,
     ) -> MatcherDispatchResult:
         total_selected = 0
         total_considered = 0
@@ -104,14 +104,14 @@ class MatcherAdapter:
             selected_matcher_modules.extend(str(getattr(item, "plugin_name", "") or "<unknown>") for item in selected)
             total_considered += len(priority_matchers)
             total_selected += len(selected)
-            # 非群消息（私聊/通知等）select_matchers 会返回全部 matcher，累加值不代表真实派发压力，
-            # 只对群消息用 total_selected 判断过载，避免私聊流量误触发全局降质。
+            # 通知即使带群号也会全量匹配，只有经过群消息路由筛选的事件才统计候选压力。
             if batch_size is None:
                 batch_size = self._batch_size()
-                if getattr(event, "group_id", None) is not None:
+                if signal_overload is not None:
                     threshold = self._threshold()
-            if threshold is not None and total_selected > threshold:
+            if signal_overload is not None and threshold is not None and total_selected > threshold:
                 signal_overload(3.0)
+                threshold = None
 
             with nb_message.catch({
                 nb_message.StopPropagation: handle_stop_propagation,

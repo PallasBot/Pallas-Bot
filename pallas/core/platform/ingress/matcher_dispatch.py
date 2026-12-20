@@ -662,7 +662,7 @@ async def patched_handle_event_now(bot: Bot, event: Event) -> None:
                     matcher_pools=matchers,
                     matcher_checker=check_and_run_matcher_with_lane,
                     select_matchers=select_matchers,
-                    signal_overload=signal_overload,
+                    signal_overload=signal_overload if apply_dispatch else None,
                 )
                 total_selected = matcher_result.total_selected
                 total_considered = matcher_result.total_considered

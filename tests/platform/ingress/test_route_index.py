@@ -26,18 +26,18 @@ class _PassiveMatcher:
 
 
 def test_dispatch_threshold_changes_between_events_only() -> None:
-    limits = iter([1, 2])
-    sizes = iter([1, 2])
+    limits = iter([1, 3])
+    sizes = iter([1, 2, 2])
     adapter = MatcherAdapter(batch_size=lambda: next(sizes), threshold=lambda: next(limits))
     signals = []
 
     async def check(*args, **kwargs):
         return SimpleNamespace(acquired=True)
 
-    async def dispatch():
+    async def dispatch(kind="message"):
         return await adapter.execute(
             bot=None,
-            event=SimpleNamespace(group_id=1),
+            event=SimpleNamespace(group_id=1, post_type=kind),
             state={},
             stack=None,
             dependency_cache={},
@@ -45,15 +45,17 @@ def test_dispatch_threshold_changes_between_events_only() -> None:
             llm_command=None,
             chat_degraded=False,
             direct_matcher_exclude_modules=frozenset(),
-            matcher_pools={1: [_PassiveMatcher], 2: [_PassiveMatcher]},
+            matcher_pools={1: [_PassiveMatcher], 2: [_PassiveMatcher], 3: [_PassiveMatcher]},
             matcher_checker=check,
             select_matchers=lambda items: items,
-            signal_overload=signals.append,
+            signal_overload=signals.append if kind == "message" else None,
         )
 
-    assert asyncio.run(dispatch()).matchers_run == 2
+    assert asyncio.run(dispatch("notice")).matchers_run == 3
+    assert not signals
+    assert asyncio.run(dispatch()).matchers_run == 3
     assert len(signals) == 1
-    assert asyncio.run(dispatch()).matchers_run == 2
+    assert asyncio.run(dispatch()).matchers_run == 3
     assert len(signals) == 1
 
 
