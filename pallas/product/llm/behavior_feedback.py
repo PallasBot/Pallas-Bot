@@ -8,9 +8,10 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from nonebot import get_driver, logger
 
@@ -22,6 +23,9 @@ from pallas.product.llm.session_store import (
     list_group_ambient_messages,
     list_user_llm_messages,
 )
+
+if TYPE_CHECKING:
+    from pallas.product.llm.config import LlmConfig
 
 _SETTLE_INTERVAL_SEC = 300
 _SETTLE_WINDOW_SEC = 90
@@ -49,9 +53,41 @@ class TopicInterest:
 
 InterestIndex = dict[tuple[int, int, int], dict[str, TopicInterest]]
 _interests: InterestIndex = {}
+_account_choices: dict[int, set[str]] = {}
 
 
-def build_topic_interests(runs: list[BehaviorRun], now: int) -> InterestIndex:
+def build_account_choices(interests: InterestIndex) -> dict[int, set[str]]:
+    """不同群、不同人反复印证的同一选择；同一主题有分歧时不跨群。"""
+    observations = {}
+    for (bot, group, user), topics in interests.items():
+        for term, topic in topics.items():
+            option = re.fullmatch(r"(?:那|好呀)?我(?:更|最|比较)?(?:选|喜欢)([\u4e00-\u9fff]{2,12})", topic.choice)
+            if option:
+                by_option = observations.setdefault((bot, term), {})
+                by_option.setdefault(option[1], set()).add((group, user))
+    choices = {}
+    for (bot, _), by_option in observations.items():
+        if len(by_option) != 1:
+            continue
+        option, pairs = next(iter(by_option.items()))
+        if len({g for g, _ in pairs}) >= 2 and len({u for _, u in pairs}) >= 2:
+            choices.setdefault(bot, set()).add(option)
+    return choices
+
+
+def account_choice(choices: dict[int, set[str]], bot_id: int, text: str) -> str:
+    from pallas.product.llm.followup_window import extract_choice_options
+
+    if bot_id not in choices or text.count("还是") != 1:
+        return ""
+    options = extract_choice_options(text)
+    if len(options) != 2:
+        return ""
+    matches = choices[bot_id].intersection(options)
+    return matches.pop() if len(matches) == 1 else ""
+
+
+def build_topic_interests(runs: list[BehaviorRun], now: int, *, days: int = 14) -> InterestIndex:
     from pallas.product.llm.memory.auto_episode import delivered_choice
 
     first_seen = {}
@@ -62,7 +98,7 @@ def build_topic_interests(runs: list[BehaviorRun], now: int) -> InterestIndex:
             or not run.bot_id
             or not run.group_id
             or not run.user_id
-            or not 0 <= now - run.created_at < 14 * 86400
+            or not 0 <= now - run.created_at < days * 86400
         ):
             continue
         key = (run.bot_id, run.group_id, run.user_id)
@@ -121,12 +157,63 @@ def matched_interest(bot_id: int, group_id: int | None, user_id: int, text: str)
     return topics.get(term)
 
 
+@dataclass(frozen=True, slots=True)
+class Participation:
+    topic: TopicInterest | None = None
+    plan: dict[str, Any] | None = None
+    new_plan: bool = False
+    checkin: bool = False
+    choice: str = ""
+
+    def scores(self, text: str) -> bool:
+        from pallas.product.llm.reply_necessity import is_low_value_social_turn
+
+        return bool(self.plan or self.new_plan or (self.topic and is_low_value_social_turn(text)))
+
+    def hint(self, *, ambient: bool, memory: str, recent: list[str], allow_choices: bool) -> str:
+        if self.plan:
+            return ""
+        if self.topic and self.topic.choice and allow_choices:
+            if self.topic.choice in memory or any(self.topic.choice in text for text in recent):
+                return ""
+            return self.topic.hint()
+        if self.choice and allow_choices:
+            return f"这几个选项里，你以前更偏爱「{self.choice}」。按你现在的想法选，不用提过去的对话。"
+        return self.topic.hint() if ambient and self.topic and not self.topic.choice else ""
+
+
+def participation_for_turn(
+    key: tuple[int, int | None, int], text: str, cfg: LlmConfig, *, ambient: bool, unquoted: bool
+) -> Participation:
+    from pallas.product.llm.kernel.memory_governance import can_read_behavioral_learning, can_read_persistent_memory
+    from pallas.product.llm.memory.auto_episode import is_plan_share
+    from pallas.product.llm.memory.followup_guard import allows_topic_followup, ambient_plan, due_checkin
+
+    bot, group, user = key
+    if not group or not user:
+        return Participation()
+    topic = None
+    choice = ""
+    if can_read_behavioral_learning(cfg):
+        topic = matched_interest(bot, group, user, text)
+        if not ambient and unquoted and cfg.llm_account_choices_enabled and allows_topic_followup(text):
+            choice = account_choice(_account_choices, bot, text)
+    if not (ambient and unquoted and cfg.llm_memory_rag_enabled and can_read_persistent_memory(cfg)):
+        return Participation(topic=topic, choice=choice)
+    scope = bot, group, user
+    plan = ambient_plan(scope, text)
+    if not plan and cfg.llm_plan_checkin_enabled and cfg.llm_memory_auto_episode_enabled:
+        if due := due_checkin(scope, text):
+            return Participation(plan=due, checkin=True)
+    return Participation(topic=topic, plan=plan, new_plan=not plan and is_plan_share(text, user, cfg))
+
+
 async def settle_pending_behavior_runs(*, now: int | None = None) -> int:
     """结算观察窗口已过的未结算行为 run；返回本次结算数量。"""
     if not is_llm_session_store_available():
         return 0
     now = int(now or time.time())
-    global _interests
+    global _interests, _account_choices
     runs = await asyncio.to_thread(list_behavior_runs, limit=_SETTLE_RUN_LIMIT)
     settled = 0
     for index, run in enumerate(runs):
@@ -158,9 +245,15 @@ async def settle_pending_behavior_runs(*, now: int | None = None) -> int:
         if updated is not None:
             runs[index] = updated
             settled += 1
-    _interests = build_topic_interests(runs, now)
+    from pallas.product.llm.config import get_llm_config
     from pallas.product.llm.memory.followup_guard import refresh_plan_index
 
+    _interests = build_topic_interests(runs, now)
+    if get_llm_config().llm_account_choices_enabled:
+        long_term = await asyncio.to_thread(build_topic_interests, runs, now, days=90)
+        _account_choices = build_account_choices(long_term)
+    else:
+        _account_choices = {}
     await refresh_plan_index(now)
     return settled
 

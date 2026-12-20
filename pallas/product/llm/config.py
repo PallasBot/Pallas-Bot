@@ -342,6 +342,10 @@ class LlmConfig(BaseModel):
     llm_speak_perception_enabled: bool = Field(default=True)
     llm_speak_mention_enabled: bool = Field(default=True)
     llm_speak_ambient_enabled: bool = Field(default=True)
+    llm_ambient_turn_window: bool = True
+    llm_ambient_turn_idle_sec: float = Field(default=1.5, ge=0.2, le=30)
+    llm_account_choices_enabled: bool = False
+    llm_plan_checkin_enabled: bool = False
     llm_speak_ambient_rate: float = Field(default=0.08, ge=0.0, le=1.0)
     llm_speak_ambient_min_score: int = Field(default=35, ge=0, le=100)
     llm_speak_ambient_cooldown_sec: int = Field(default=120, ge=0, le=3600)
@@ -611,6 +615,10 @@ def get_llm_config() -> LlmConfig:
             llm_speak_perception_enabled=_env_bool("LLM_SPEAK_PERCEPTION_ENABLED", True),
             llm_speak_mention_enabled=_env_bool("LLM_SPEAK_MENTION_ENABLED", True),
             llm_speak_ambient_enabled=_env_bool("LLM_SPEAK_AMBIENT_ENABLED", True),
+            llm_ambient_turn_window=_env_bool("PALLAS_LLM_AMBIENT_TURN_WINDOW", True),
+            llm_ambient_turn_idle_sec=min(30, max(0.2, _env_float("PALLAS_LLM_AMBIENT_TURN_IDLE_SEC", 1.5))),
+            llm_account_choices_enabled=_env_bool("LLM_ACCOUNT_CHOICES_ENABLED"),
+            llm_plan_checkin_enabled=_env_bool("LLM_PLAN_CHECKIN_ENABLED"),
             llm_speak_ambient_rate=_env_float("LLM_SPEAK_AMBIENT_RATE", 0.08),
             llm_speak_ambient_min_score=_env_int("LLM_SPEAK_AMBIENT_MIN_SCORE", 35),
             llm_speak_ambient_cooldown_sec=_env_int("LLM_SPEAK_AMBIENT_COOLDOWN_SEC", 120),

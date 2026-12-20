@@ -595,8 +595,17 @@ def test_runtime_snapshot_webui_opt_in_roundtrip(isolated_webui_settings) -> Non
     assert fields["llm_runtime_snapshot_enabled"]["current"] is True
 
 
-def test_llm_section_payload_exposes_ui_metadata() -> None:
-    from pallas.console.webui.env_sections import webui_env_section_payload
+def test_llm_section_payload_exposes_ui_metadata(isolated_webui_settings) -> None:
+    from pallas.console.webui.env_sections import apply_webui_env_section_patch, webui_env_section_payload
+    from pallas.product.llm.config import get_llm_config
+
+    patch = {
+        "llm_ambient_turn_window": False, "llm_ambient_turn_idle_sec": 2.25,
+        "llm_account_choices_enabled": True, "llm_plan_checkin_enabled": True,
+    }
+    saved = apply_webui_env_section_patch("llm", patch)
+    assert saved["application"]["runtime_status"] == "applied"
+    assert all(getattr(get_llm_config(), key) == value for key, value in patch.items())
 
     data = webui_env_section_payload("llm")
     ui = data["llm_ui"]
@@ -618,6 +627,7 @@ def test_llm_section_payload_exposes_ui_metadata() -> None:
     assert data["field_groups"][0]["area"]
 
     by_name = {field["name"]: field for field in data["fields"]}
+    assert all(by_name[key]["current"] == value for key, value in patch.items())
     assert by_name["llm_chat_char_budget"]["ui_surface"] == "budget"
     assert by_name["llm_chat_enabled"]["ui_surface"] == "internal"
     assert by_name["llm_chat_enabled"]["ui_group"] == ""

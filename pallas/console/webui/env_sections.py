@@ -306,6 +306,10 @@ def _llm_section() -> WebuiEnvSection:
             "llm_speak_perception_enabled": "LLM_SPEAK_PERCEPTION_ENABLED",
             "llm_speak_mention_enabled": "LLM_SPEAK_MENTION_ENABLED",
             "llm_speak_ambient_enabled": "LLM_SPEAK_AMBIENT_ENABLED",
+            "llm_ambient_turn_window": "PALLAS_LLM_AMBIENT_TURN_WINDOW",
+            "llm_ambient_turn_idle_sec": "PALLAS_LLM_AMBIENT_TURN_IDLE_SEC",
+            "llm_account_choices_enabled": "LLM_ACCOUNT_CHOICES_ENABLED",
+            "llm_plan_checkin_enabled": "LLM_PLAN_CHECKIN_ENABLED",
             "llm_speak_ambient_rate": "LLM_SPEAK_AMBIENT_RATE",
             "llm_speak_ambient_min_score": "LLM_SPEAK_AMBIENT_MIN_SCORE",
             "llm_speak_ambient_cooldown_sec": "LLM_SPEAK_AMBIENT_COOLDOWN_SEC",
@@ -840,7 +844,14 @@ def apply_webui_env_section_patch(section_id: str, patch: dict[str, Any]) -> dic
             from pallas.product.llm.webui_ui import SEARCH_FIELD_NAMES
 
             clear_llm_config_cache()
-            if patch and set(patch).issubset(SEARCH_FIELD_NAMES):
+            live_fields = {
+                *SEARCH_FIELD_NAMES,
+                "llm_ambient_turn_window",
+                "llm_ambient_turn_idle_sec",
+                "llm_account_choices_enabled",
+                "llm_plan_checkin_enabled",
+            }
+            if patch and set(patch).issubset(live_fields):
                 if all(repo_env_raw_value(key) == value for key, value in items.items()):
                     runtime_status = "applied"
             if any(

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 from pallas.product.llm.knowledge.inject import enrich_system_with_knowledge_sources, looks_like_invite_topic
@@ -45,6 +45,7 @@ def _is_explicit_memory_recall(query_text: str) -> bool:
 
 def progress_history(text: str, recent_turns: Sequence[LlmChatTurn]) -> list[LlmChatTurn] | None:
     """独立进展仅保留本人相关问答；None 表示沿用常规上下文。"""
+    from pallas.product.llm.memory.followup_guard import allows_topic_followup, episode_topics
     from pallas.product.llm.memory.retrieve import tokenize_for_memory
     from pallas.product.llm.reply_necessity import looks_like_shared_achievement
     from pallas.product.llm.session_models import is_session_summary_turn
@@ -71,9 +72,25 @@ def progress_history(text: str, recent_turns: Sequence[LlmChatTurn]) -> list[Llm
         elif exchanges and exchanges[-1] and turn.user_id == exchanges[-1][0].user_id:
             exchanges[-1].append(turn)
     selected = []
+    previous_reply = None
     for exchange in exchanges:
+        if not exchange:
+            previous_reply = None
+            continue
+        user = exchange[0]
         if any(topics & tokenize_for_memory(turn.content) for turn in exchange):
             selected.extend(exchange)
+            previous_reply = exchange[-1] if exchange[-1].role == "assistant" else None
+            continue
+        if (
+            previous_reply
+            and previous_reply.user_id == user.user_id
+            and 0 <= user.created_at - previous_reply.created_at <= 120
+            and allows_topic_followup(user.content)
+            and episode_topics(previous_reply.content) & episode_topics(user.content)
+        ):
+            selected.extend(exchange)
+        previous_reply = None
     return selected
 
 
@@ -307,6 +324,36 @@ class ChatContextBundle:
     followup_memory_entry_ids: tuple[str, ...] = ()
     followup_content: str = ""
     stage_durations_ms: dict[str, int] = field(default_factory=dict)
+
+    async def with_active_plan(
+        self, plan: dict[str, Any], turns: list[LlmChatTurn], text: str, *, checkin: bool, max_len: int
+    ) -> ChatContextBundle | None:
+        from pallas.product.llm.memory.followup_guard import (
+            REPLY_MARKER,
+            checkin_resolved,
+            confirm_active_plan,
+            confirm_plan_history,
+            is_bare_result,
+        )
+
+        entry_id = str(plan["id"])
+        if self.followup_memory_entry_ids:
+            if checkin or is_bare_result(text) or self.followup_memory_entry_ids != (entry_id,):
+                return None
+            return self
+        memory = self.memory
+        if checkin:
+            if checkin_resolved(plan, turns) or not await confirm_active_plan(plan):
+                return None
+            original = plan["content"].partition(REPLY_MARKER)[0]
+            if original not in memory and not any(original in turn.content for turn in turns):
+                block = format_memory_blocks([plan], max_len=max_len, group_scoped_experience=True)
+                if not block:
+                    return None
+                memory = "\n\n".join(filter(None, (memory, block)))
+        elif not await confirm_plan_history(plan, turns):
+            return None
+        return replace(self, memory=memory, followup_memory_entry_ids=(entry_id,), followup_content=plan["content"])
 
     def blocks(self) -> list[str]:
         # 检索块在前、群时间线在后：时间线随群内新消息变化最频繁，

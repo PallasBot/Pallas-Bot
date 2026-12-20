@@ -98,8 +98,6 @@ def evaluate_llm_reply_gate_result(
         return ReplyGateResult("skip", "shut_up")
     if is_direct_stop_request(plain):
         return ReplyGateResult("skip", "shut_up")
-    if not plain and is_mostly_face_or_emoji(user_text):
-        return ReplyGateResult("skip", "face")
     if is_mostly_face_or_emoji(user_text):
         return ReplyGateResult("skip", "face")
     if is_noise_fragment(plain):

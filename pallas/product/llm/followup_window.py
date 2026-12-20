@@ -324,7 +324,7 @@ def _looks_like_question(text: str) -> bool:
     return bool(plain) and any(cue in plain for cue in _QUESTION_CUES)
 
 
-def _extract_choice_options(previous_reply: str) -> list[str]:
+def extract_choice_options(previous_reply: str) -> list[str]:
     previous = str(previous_reply or "")
     if "还是" not in previous:
         return []
@@ -352,7 +352,7 @@ def answers_choice(previous_reply: str, current_text: str) -> bool:
     answer = compact.removesuffix("的")
     return any(
         option in compact or (len(answer) >= 2 and answer in option)
-        for option in _extract_choice_options(previous_reply)
+        for option in extract_choice_options(previous_reply)
     )
 
 

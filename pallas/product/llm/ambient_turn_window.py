@@ -7,7 +7,6 @@ from contextvars import copy_context
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from pallas.core.foundation.config.repo_settings import repo_env_raw_value
 from pallas.product.llm.current_turn_decision import (
     CurrentTurnAction,
     CurrentTurnDecisionInput,
@@ -20,8 +19,6 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from pallas.product.llm.current_turn_decision import CurrentTurnDecision
-
-_DEFAULT_IDLE_SEC = 1.5
 
 
 @dataclass
@@ -120,26 +117,6 @@ _BUFFERS: dict[tuple[int, int], AmbientWindow] = {}
 _SELECTING: dict[tuple[int, int], asyncio.Task[None]] = {}
 
 
-def ambient_turn_window_enabled() -> bool:
-    raw = repo_env_raw_value("PALLAS_LLM_AMBIENT_TURN_WINDOW")
-    if raw is None:
-        return True
-    text = str(raw).strip().lower()
-    if text in ("0", "false", "no", "off"):
-        return False
-    return True
-
-
-def ambient_turn_idle_sec() -> float:
-    raw = repo_env_raw_value("PALLAS_LLM_AMBIENT_TURN_IDLE_SEC")
-    if raw is None:
-        return _DEFAULT_IDLE_SEC
-    try:
-        return max(0.2, float(str(raw).strip()))
-    except ValueError:
-        return _DEFAULT_IDLE_SEC
-
-
 def cancel_window(key: tuple[int, int]) -> None:
     if task := _SELECTING.pop(key, None):
         task.cancel()
@@ -147,8 +124,8 @@ def cancel_window(key: tuple[int, int]) -> None:
         buf.finish(False)
 
 
-def window_for(key: tuple[int, int]) -> AmbientWindow:
+def window_for(key: tuple[int, int], idle_sec: float = 1.5) -> AmbientWindow:
     if key not in _BUFFERS:
         buf = _BUFFERS[key] = AmbientWindow(key)
-        buf.timer = asyncio.get_running_loop().call_later(ambient_turn_idle_sec(), buf.finish)
+        buf.timer = asyncio.get_running_loop().call_later(idle_sec, buf.finish)
     return _BUFFERS[key]

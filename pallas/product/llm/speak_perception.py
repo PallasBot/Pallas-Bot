@@ -441,7 +441,7 @@ def sample_ambient(
     ):
         return SpeakDecision(False, "ambient_budget", 0)
     roll = (rng or random).random()
-    if roll > max(0.0, min(1.0, float(ambient_rate))):
+    if roll >= max(0.0, min(1.0, float(ambient_rate))):
         return SpeakDecision(False, "ambient_miss", score)
 
     if record_ambient:

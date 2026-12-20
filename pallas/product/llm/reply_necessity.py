@@ -292,6 +292,7 @@ def evaluate_reply_necessity_gate(
     is_mentioned: bool = False,
     is_followup: bool = False,
     ambient_selected: bool = False,
+    ambient_score: int = 0,
     topic_interest: bool = False,
     recent_bot_reply_count: int = 0,
     threshold: int = REPLY_NECESSITY_TRIGGER_SCORE,
@@ -300,19 +301,25 @@ def evaluate_reply_necessity_gate(
     affinity_silence_max_penalty: int = 40,
     replied_recent_message: bool = False,
 ) -> ReplyNecessityGateResult:
-    ambient_available = (
-        ambient_selected
-        and not recent_bot_reply_count
-        and not bot_recently_replied
-        and (user_affinity is None or user_affinity >= affinity_silence_threshold)
-    )
+    plain = str(text or "").strip()
+    if ambient_selected:
+        public = looks_like_open_group_question(plain) or looks_like_shared_achievement(plain)
+        allowed = (
+            not recent_bot_reply_count
+            and not bot_recently_replied
+            and (user_affinity is None or user_affinity >= affinity_silence_threshold)
+            and (public or (not has_recent_back_and_forth and (topic_interest or is_ambient_question(plain))))
+            and not is_bystander_plain_text(plain, bot_id=bot_id)
+            and not is_noise_fragment(plain)
+            and not looks_like_spam_or_promo(plain)
+        )
+        return ReplyNecessityGateResult("proceed" if allowed else "skip", ambient_score, "ambient_review")
     scored = score_reply_necessity(
         text=text,
-        topic_interest=ambient_available and topic_interest,
         is_to_me=is_to_me,
         bot_id=bot_id,
         bot_recently_replied=bot_recently_replied,
-        has_recent_back_and_forth=has_recent_back_and_forth and not ambient_selected,
+        has_recent_back_and_forth=has_recent_back_and_forth,
         has_candidate_pool=has_candidate_pool,
         is_mentioned=is_mentioned,
         is_followup=is_followup,
@@ -323,21 +330,9 @@ def evaluate_reply_necessity_gate(
         replied_recent_message=replied_recent_message,
     )
     decision: ReplyNecessityGateDecision = "proceed" if scored.score >= int(threshold) else "skip"
-    plain = str(text or "").strip()
-    # 普通问句已经通过感知抽样，保留多人对话、近期发言和关系复核。
-    accepted_ambient = (
-        ambient_available
-        and (
-            looks_like_open_group_question(plain)
-            or looks_like_shared_achievement(plain)
-            or topic_interest
-            or (not has_recent_back_and_forth and is_ambient_question(plain))
-        )
-        and not is_bystander_plain_text(plain, bot_id=bot_id)
-    )
     if (
         decision == "skip"
-        and (replied_recent_message or is_followup or accepted_ambient)
+        and (replied_recent_message or is_followup)
         and not is_noise_fragment(plain)
         and not looks_like_spam_or_promo(plain)
     ):

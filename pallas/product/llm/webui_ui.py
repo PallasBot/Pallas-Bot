@@ -47,6 +47,8 @@ STRATEGY_GROUPS: list[dict[str, Any]] = [
             "llm_speak_perception_enabled",
             "llm_speak_mention_enabled",
             "llm_speak_ambient_enabled",
+            "llm_plan_checkin_enabled",
+            "llm_account_choices_enabled",
             "llm_speak_followup_enabled",
             "llm_reply_gate_enabled",
         ),
@@ -105,6 +107,8 @@ STRATEGY_GROUPS: list[dict[str, Any]] = [
         "advanced",
         (
             "llm_speak_ambient_rate",
+            "llm_ambient_turn_window",
+            "llm_ambient_turn_idle_sec",
             "llm_speak_ambient_min_score",
             "llm_speak_ambient_cooldown_sec",
             "llm_speak_ambient_budget_limit",
@@ -952,29 +956,21 @@ FIELD_DEPENDENCIES: list[dict[str, Any]] = [
         "depends_on": {"llm_session_summary_enabled": "true"},
         "effect": "disable",
     },
+    *[
+        {"field": name, "depends_on": {"llm_speak_ambient_enabled": "true"}, "effect": "disable"}
+        for name in (
+            "llm_ambient_turn_window",
+            "llm_plan_checkin_enabled",
+            "llm_speak_ambient_rate",
+            "llm_speak_ambient_min_score",
+            "llm_speak_ambient_cooldown_sec",
+            "llm_speak_ambient_budget_limit",
+            "llm_speak_ambient_budget_window_sec",
+        )
+    ],
     {
-        "field": "llm_speak_ambient_rate",
-        "depends_on": {"llm_speak_ambient_enabled": "true"},
-        "effect": "disable",
-    },
-    {
-        "field": "llm_speak_ambient_min_score",
-        "depends_on": {"llm_speak_ambient_enabled": "true"},
-        "effect": "disable",
-    },
-    {
-        "field": "llm_speak_ambient_cooldown_sec",
-        "depends_on": {"llm_speak_ambient_enabled": "true"},
-        "effect": "disable",
-    },
-    {
-        "field": "llm_speak_ambient_budget_limit",
-        "depends_on": {"llm_speak_ambient_enabled": "true"},
-        "effect": "disable",
-    },
-    {
-        "field": "llm_speak_ambient_budget_window_sec",
-        "depends_on": {"llm_speak_ambient_enabled": "true"},
+        "field": "llm_ambient_turn_idle_sec",
+        "depends_on": {"llm_speak_ambient_enabled": "true", "llm_ambient_turn_window": "true"},
         "effect": "disable",
     },
     {

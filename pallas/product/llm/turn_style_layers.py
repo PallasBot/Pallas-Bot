@@ -39,7 +39,7 @@ def has_previous_exchange(user_text: str, recent_turns: list[LlmChatTurn]) -> bo
 def recent_exchange_tone(
     text: str, recent_turns: list[LlmChatTurn], *, user_id: int, event_time: int | None
 ) -> str | None:
-    """只延续本人刚刚收到的那轮回应，不把情绪写入群或账号状态。"""
+    """只延续本人两分钟内的连续话题，不把情绪写入群或账号状态。"""
     from pallas.product.llm.followup_window import is_followup_stop_request
     from pallas.product.llm.memory.followup_guard import allows_topic_followup, episode_topics
     from pallas.product.llm.reply_necessity import (
@@ -73,7 +73,14 @@ def recent_exchange_tone(
     ):
         return None
     if not (DISTRESS_RE.search(previous.content) or looks_like_shared_achievement(previous.content)):
-        return None
+        if len(recent_turns) < 4 or not episode_topics(previous.content) & episode_topics(recent_turns[-4].content):
+            return None
+        if not recent_exchange_tone(
+            previous.content, recent_turns[-4:-2], user_id=user_id, event_time=previous.created_at
+        ):
+            return None
+        if event_time - recent_turns[-4].created_at > 120:
+            return None
     if not re.match(r"算了[，,、 ]|结果|那(?:我|就|给|今晚)|所以", text) and not (
         episode_topics(text) & episode_topics(previous.content)
     ):

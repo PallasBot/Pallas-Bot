@@ -909,7 +909,7 @@ async def deliver_llm_callback_success(
                 )
 
                 if reports_completion(str(task.get("user_text") or "")) or asked_about_episode(
-                    str(segment), str(task.get("followup_content") or "")
+                    str(segment), str(task.get("followup_content") or ""), checkin=bool(task.get("plan_checkin"))
                 ):
                     mark_followup_memory_asked(
                         _safe_int(task.get("bot_id") or bot_id),

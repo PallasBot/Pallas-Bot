@@ -10,6 +10,7 @@ import re
 import threading
 import time
 from collections import OrderedDict
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -239,7 +240,9 @@ def closed_followup_ids(
 def reports_completion(query: str) -> bool:
     if re.search(r"如果|假如|要是|[吗?？]", query):
         return False
-    return is_bare_result(query) or bool(re.search(r"(?:完成|做完|考完|考过|通过|结束|出窑)了", query))
+    return bool(
+        re.search(r"(?:完成|做完|考完|考过|通过|结束|出窑)了|(?<![错路说听看])(?:过|挂)[了啦][！!。~～]*$", query)
+    )
 
 
 def matches_episode_progress(query: str, content: str, embedding_score: int) -> bool:
@@ -345,6 +348,57 @@ async def refresh_plan_index(now: int) -> None:
     _plans = build_plan_index(rows, now) if rows else {}
 
 
+def active_plans(key: PlanKey, now: int) -> list[dict[str, Any]]:
+    return [
+        row
+        for row in _plans.get(key, ())
+        if 0 <= now - row["created_at"] <= FOLLOWUP_MAX_AGE_SEC
+        and (not row.get("expires_at") or row["expires_at"] > now)
+    ]
+
+
+def checkin_resolved(plan: dict[str, Any], turns: list[Any]) -> bool:
+    """原计划之后本人已聊过该话题或叫停，保守跳过主动问候。"""
+    from pallas.product.llm.followup_window import is_followup_stop_request
+
+    topics = episode_topics(plan["content"])
+    for turn in turns:
+        if turn.user_id != plan["subject_user_id"] or turn.created_at <= plan["created_at"]:
+            continue
+        if turn.role == "assistant":
+            if asked_about_episode(turn.content, plan["content"]):
+                return True
+        elif turn.role == "user" and (
+            is_followup_stop_request(turn.content)
+            or not allows_topic_followup(turn.content)
+            or reports_completion(turn.content)
+            or topics.intersection(episode_topics(turn.content))
+        ):
+            return True
+    return False
+
+
+def due_checkin(key: PlanKey, text: str, *, now: int | None = None) -> dict[str, Any] | None:
+    from pallas.product.llm.memory.policy import SCHEDULED_PLAN
+
+    if key not in _plans or not re.fullmatch(r"(?:大家)?(?:晚上好|晚好|我回来啦|我回来了)[啊呀～~！!。]*", text):
+        return None
+    ts = int(time.time()) if now is None else now
+    today = datetime.fromtimestamp(ts)
+    if today.hour < 18:
+        return None
+    active = active_plans(key, ts)
+    if len(active) != 1:
+        return None
+    plan = active[0]
+    original = plan["content"].partition(REPLY_MARKER)[0]
+    days = (today.date() - datetime.fromtimestamp(plan["created_at"]).date()).days
+    prefix = {1: "我明天", 2: "我后天"}.get(days)
+    if not prefix or not original.startswith(prefix) or not SCHEDULED_PLAN.match(original):
+        return None
+    return plan
+
+
 def ambient_plan(key: PlanKey, text: str, *, now: int | None = None) -> dict[str, Any] | None:
     from pallas.product.llm.reply_necessity import is_low_value_social_turn, looks_like_shared_achievement
 
@@ -358,11 +412,7 @@ def ambient_plan(key: PlanKey, text: str, *, now: int | None = None) -> dict[str
     if re.search(r"不是我|如果|要是|假如|听说|朋友|同事|同学|[他她你]", text):
         return None
     ts = int(time.time()) if now is None else now
-    active = [
-        row
-        for row in _plans[key]
-        if 0 <= ts - row["created_at"] <= FOLLOWUP_MAX_AGE_SEC and (not row.get("expires_at") or row["expires_at"] > ts)
-    ]
+    active = active_plans(key, ts)
     if bare:
         if len(active) == 1 and ts - active[0]["created_at"] <= 2 * 86400:
             if re.search(r"考(?!虑)|面试|答辩", active[0]["content"].partition(REPLY_MARKER)[0]):
@@ -374,14 +424,6 @@ def ambient_plan(key: PlanKey, text: str, *, now: int | None = None) -> dict[str
 
 def is_bare_result(text: str) -> bool:
     return bool(re.fullmatch(r"(?:终于)?过[了啦][！!。~～]*", text.strip()))
-
-
-def plan_for_turn(key: PlanKey, text: str, cfg: Any) -> dict[str, Any] | None:
-    from pallas.product.llm.kernel.memory_governance import can_read_persistent_memory
-
-    if key not in _plans or not cfg.llm_memory_rag_enabled or not can_read_persistent_memory(cfg):
-        return None
-    return ambient_plan(key, text)
 
 
 def stop_matching_plan(key: PlanKey, text: str, *, skipped: bool = False) -> None:
@@ -410,7 +452,6 @@ def stop_matching_plan(key: PlanKey, text: str, *, skipped: bool = False) -> Non
 async def confirm_plan_history(plan: dict[str, Any], turns: list[Any]) -> bool:
     """历史已含原话时不再注入；发言前复查记录仍归本人且未被撤回。"""
     from pallas.product.llm.memory.policy import normalize_episode_note
-    from pallas.product.llm.memory.store import get_memory_entry, memory_lifecycle_overlay
 
     if len(turns) < 2:
         return False
@@ -424,7 +465,14 @@ async def confirm_plan_history(plan: dict[str, Any], turns: list[Any]) -> bool:
         or normalize_episode_note(previous.content, max_len=4000) != original
     ):
         return False
-    current = await get_memory_entry(plan["id"], bot_id=plan["bot_id"], subject_user_id=previous.user_id)
+    return await confirm_active_plan(plan)
+
+
+async def confirm_active_plan(plan: dict[str, Any]) -> bool:
+    from pallas.product.llm.memory.store import get_memory_entry, memory_lifecycle_overlay
+
+    user_id = plan["subject_user_id"]
+    current = await get_memory_entry(plan["id"], bot_id=plan["bot_id"], subject_user_id=user_id)
     return bool(
         current
         and current["group_id"] == plan["group_id"]
@@ -433,15 +481,15 @@ async def confirm_plan_history(plan: dict[str, Any], turns: list[Any]) -> bool:
         and current["source"] == "auto_episode"
         and (not current["expires_at"] or current["expires_at"] > time.time())
         and not memory_lifecycle_overlay(plan["id"]).get("frozen")
-        and not _followup_asked(current, bot_id=plan["bot_id"], group_id=plan["group_id"], user_id=previous.user_id)
+        and not _followup_asked(current, bot_id=plan["bot_id"], group_id=plan["group_id"], user_id=user_id)
     )
 
 
-def asked_about_episode(reply: str, content: str) -> bool:
+def asked_about_episode(reply: str, content: str, *, checkin: bool = False) -> bool:
     topics = episode_topics(content)
     return any(
         re.search(r"[?？]|(?:吗|呢|怎样|怎么样|如何)$", sentence.strip())
-        and topics.intersection(episode_topics(sentence))
+        and (checkin or topics.intersection(episode_topics(sentence)))
         for sentence in re.split(r"(?<=[。！？!?])|\n", reply)
     )
 

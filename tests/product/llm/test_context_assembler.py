@@ -90,6 +90,9 @@ def test_quote_distinguishes_own_message_from_another_speaker():
         LlmChatTurn(role="assistant", content="上次说的陶杯？我想看釉色", user_id=7, created_at=103),
     ]
     assert progress_history("我的陶杯出窑了", old + pair) == pair
+    detail = pair[0].model_copy(update={"content": "釉色我选了海蓝", "created_at": 110})
+    assert progress_history("我的陶杯出窑了", old + pair + [detail]) == pair + [detail]
+    assert progress_history("我的陶杯出窑了", pair + [detail.model_copy(update={"user_id": 8})]) == pair
     assert progress_history("我的陶杯出窑了", pair[1:]) == []
     assert progress_history("我的陶杯出窑了", pair + old) == pair
     assert progress_history("服务器上线了", pair) == []
@@ -109,6 +112,12 @@ def test_quote_distinguishes_own_message_from_another_speaker():
     ]
     pivot = "算了，打游戏去"
     assert recent_exchange_tone(pivot, setback, user_id=7, event_time=120)
+    more = [
+        pair[0].model_copy(update={"content": "面试名额就一个", "created_at": 110}),
+        pair[1].model_copy(update={"content": "才一个啊", "created_at": 114}),
+    ]
+    assert recent_exchange_tone(pivot, setback + more, user_id=7, event_time=120)
+    assert not recent_exchange_tone(pivot, setback + more, user_id=7, event_time=225)
     assert not recent_exchange_tone(pivot, setback, user_id=8, event_time=120)
     assert not recent_exchange_tone(pivot, setback, user_id=7, event_time=224)
     assert not recent_exchange_tone(pivot, setback, user_id=7, event_time=103)
@@ -922,8 +931,16 @@ async def test_personal_followup_memory_is_scoped_recent_and_topic_matched(monke
     lookup = AsyncMock(return_value={**joint_item, "expires_at": 0})
     monkeypatch.setattr("pallas.product.llm.memory.store.get_memory_entry", lookup)
     assert await confirm_plan_history(joint_item, pair)
+    from pallas.product.llm.assembler.context import ChatContextBundle
+
+    context = ChatContextBundle()
+    checked = await context.with_active_plan(joint_item, [], "晚上好", checkin=True, max_len=500)
+    assert checked and checked.followup_memory_entry_ids == (str(joint_item["id"]),)
+    assert checked.memory.count(offer) == 1
+    assert not await checked.with_active_plan(joint_item, [], "晚上好", checkin=True, max_len=500)
     assert not await confirm_plan_history(joint_item, [pair[0].model_copy(update={"content": "说点别的"}), pair[1]])
     lookup.return_value = None
+    assert not await context.with_active_plan(joint_item, [], "晚上好", checkin=True, max_len=500)
     assert not await confirm_plan_history(joint_item, pair)
     assert "我要蓝色的" in (await run("我的杯子出窑了", joint_item))[0]
     assert reports_completion("我的杯子出窑了")

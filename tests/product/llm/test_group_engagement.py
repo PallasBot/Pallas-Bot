@@ -254,6 +254,9 @@ def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open
         assert evaluate_reply_necessity_gate(text=fragment, ambient_selected=True).decision == "skip"
     assert should_wait_for_more("等等，我再补充一句可以吗？", ambient_selected=True)
     assert evaluate_reply_necessity_gate(text="哈哈", ambient_selected=True).decision == "skip"
+    assert evaluate_reply_necessity_gate(
+        text="我的项目终于上线了", ambient_selected=True, recent_bot_reply_count=1
+    ).decision == "skip"
     assert evaluate_reply_necessity_gate(text="我第一次做蛋糕成功了！").decision == "skip"
 
     from pallas.product.llm.behavior import BehaviorRun, infer_behavior_feedback
@@ -327,6 +330,21 @@ def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open
     assert build_topic_interests([own, later], 90200)[9, 47, 7]["键盘"].choice == "我更喜欢静音键盘"
     changed = later.model_copy(update={"reply_text": "我选机械键盘。"})
     assert build_topic_interests([own, changed], 90200)[9, 47, 7]["键盘"].choice == "我选机械键盘"
+    from pallas.product.llm.behavior_feedback import account_choice, build_account_choices
+
+    other_group = [r.model_copy(update={"group_id": 48, "user_id": 8}) for r in (own, later)]
+    choices = build_account_choices(build_topic_interests([own, later, *other_group], 90200))
+    assert account_choice(choices, 9, "静音键盘还是机械键盘？") == "静音键盘"
+    assert not account_choice(choices, 10, "静音键盘还是机械键盘？")
+    assert not account_choice(choices, 9, "键盘怎么修？")
+    assert not account_choice(choices, 9, "静音键盘还是？")
+    assert not account_choice(choices, 9, "静音键盘还是机械键盘还是薄膜键盘？")
+    assert not build_account_choices(build_topic_interests([own, later], 90200))
+    assert not build_account_choices(build_topic_interests([own, changed, *other_group], 90200))
+    evidence = [own, later, *other_group]
+    assert build_account_choices(build_topic_interests(evidence, 90200 + 30 * 86400, days=90)) == choices
+    assert not build_account_choices(build_topic_interests([*evidence, correction], 92000, days=90))
+    assert not build_account_choices(build_topic_interests(evidence, 90200 + 91 * 86400, days=90))
     assert build_topic_interests([implicit, later], 90200)[9, 47, 7]["键盘"].voluntary
     assert not behavior_feedback.matched_interest(9, 47, 8, text)
     assert not behavior_feedback.matched_interest(9, 47, 7, "键盘上有我的密码")
@@ -343,6 +361,28 @@ def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open
     )
     key = (9, 47, 7)
     plans = guard.build_plan_index([exam], 90200)
+    monkeypatch.setattr(guard, "_plans", plans)
+    from datetime import datetime
+    evening = int(datetime(2026, 12, 20, 20).timestamp())
+    yesterday = dict(exam, created_at=evening - 86400)
+    monkeypatch.setattr(guard, "_plans", {key: [yesterday]})
+    assert guard.due_checkin(key, "晚上好", now=evening) == yesterday
+    assert guard.reports_completion("科二过了！")
+    assert guard.reports_completion("科二又挂了")
+    assert not guard.reports_completion("如果科二过了")
+    from types import SimpleNamespace
+
+    result = SimpleNamespace(role="user", content="科二过了", user_id=7, created_at=evening - 200)
+    assert guard.checkin_resolved(yesterday, [result])
+    result.user_id = 8
+    assert not guard.checkin_resolved(yesterday, [result])
+    assert guard.asked_about_episode("今天怎么样？", yesterday["content"], checkin=True)
+    assert not guard.asked_about_episode("今天怎么样？", yesterday["content"])
+    for query in ("我很烦", "晚上好，别问了", "别人回来了", "我在做饭", "科二过了"):
+        assert not guard.due_checkin(key, query, now=evening)
+    assert not guard.due_checkin(key, "晚上好", now=evening - 86400)
+    assert not guard.due_checkin(key, "晚上好", now=evening + 86400)
+    assert not guard.due_checkin((9, 48, 7), "晚上好", now=evening)
     monkeypatch.setattr(guard, "_plans", plans)
     assert guard.ambient_plan(key, "科二又挂了", now=90200) == exam
     assert guard.ambient_plan(key, "我的科二终于考过了！", now=90200) == exam
@@ -457,6 +497,10 @@ def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open
         cancel_window((9, 51))
         await asyncio.gather(inflight, return_exceptions=True)
         assert inflight.cancelled() and len(selected) == 2
+        await say(52, 7, 36, "大家有没有做面包的建议？")
+        monkeypatch.setattr(chat_message, "get_llm_config", lambda: cfg.model_copy(update={"llm_ambient_turn_window": False}))
+        window_for((9, 52)).finish()
+        assert len(selected) == 2
 
     asyncio.run(choose())
 

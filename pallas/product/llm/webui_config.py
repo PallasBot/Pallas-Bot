@@ -311,12 +311,42 @@ class LlmWebuiConfig(BaseModel):
             "须开启发言感知；仍受必要度分、概率与冷却约束，空回复可静默不发",
         ),
     )
+    llm_ambient_turn_window: bool = Field(
+        default=True,
+        description=field_help(
+            "连发消息共用一次主动接话抽样", "默认开启，点名和续聊不等待", "关闭后逐条判断，不能跨人选题"
+        ),
+    )
+    llm_ambient_turn_idle_sec: float = Field(
+        default=1.5,
+        ge=0.2,
+        le=30,
+        description=field_help(
+            "从首条消息开始等待", "默认 1.5 秒，可设 0.2～30 秒", "仅在合并连发消息时生效，后续消息不延长等待"
+        ),
+    )
+    llm_account_choices_enabled: bool = Field(
+        default=False,
+        description=field_help(
+            "同一账号在不同群延续自己的选择",
+            "默认关闭，至少两个群的不同群友有一致证据才生效",
+            "只参考当前问题列出的选项，不带出其他群的聊天记录",
+        ),
+    )
+    llm_plan_checkin_enabled: bool = Field(
+        default=False,
+        description=field_help(
+            "群友晚间打招呼时，牛牛可以关心当天的安排",
+            "默认关闭，只跟进本人在本群明确说过的计划",
+            "需要开启主动接话、记忆检索和自动沉淀；不定时发消息",
+        ),
+    )
     llm_speak_ambient_rate: float = Field(
         default=0.08,
         ge=0.0,
         le=1.0,
         description=field_help(
-            "氛围插嘴在「值得说」之后，真正发出去的概率",
+            "候选话题通过评分和频次限制后，获得接话机会的概率，模型仍可保持沉默",
             "默认 0.08（约 8%）。想更安静填 0.02～0.05；想更活泼可到 0.15，别轻易超过 0.3",
             "先过最低必要度分，再按此比例抽签；调高会更吵、也可能更费模型",
         ),
@@ -663,7 +693,7 @@ class LlmWebuiConfig(BaseModel):
     llm_current_turn_decision_enabled: bool = Field(
         default=False,
         description=field_help(
-            "回复前先想一下「回不回、怎么回、要不要用工具」",
+            "判断是否回复、怎么回复和是否使用工具；合并连发时可从最多三位群友的话题中选一个或全部跳过",
             "开=多加一次模型决策请求再决定动作（多一次耗时与费用）；关=走规则判定后直接生成（默认，省一次模型往返）",
             "开启后请到「接入 → 任务编排」里给「本轮动作决策」选提供方与模型",
         ),
@@ -1421,6 +1451,10 @@ def get_llm_webui_config() -> LlmWebuiConfig:
         llm_speak_perception_enabled=cfg.llm_speak_perception_enabled,
         llm_speak_mention_enabled=cfg.llm_speak_mention_enabled,
         llm_speak_ambient_enabled=cfg.llm_speak_ambient_enabled,
+        llm_ambient_turn_window=cfg.llm_ambient_turn_window,
+        llm_ambient_turn_idle_sec=cfg.llm_ambient_turn_idle_sec,
+        llm_account_choices_enabled=cfg.llm_account_choices_enabled,
+        llm_plan_checkin_enabled=cfg.llm_plan_checkin_enabled,
         llm_speak_ambient_rate=cfg.llm_speak_ambient_rate,
         llm_speak_ambient_min_score=cfg.llm_speak_ambient_min_score,
         llm_speak_ambient_cooldown_sec=cfg.llm_speak_ambient_cooldown_sec,
