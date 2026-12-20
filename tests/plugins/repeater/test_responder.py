@@ -47,6 +47,38 @@ def test_reply_cache_isolates_account_group_and_disabled_entries(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_bundle_lookup_tracks_corpus_scope(monkeypatch):
+    from packages.repeater import bundle_cache, bundle_lookup, responder
+
+    monkeypatch.setattr(bundle_cache, "_CACHE", {})
+    monkeypatch.setattr(bundle_cache, "repeater_bundle_cache_ttl_sec", lambda: 8)
+    monkeypatch.setattr(bundle_cache, "repeater_bundle_negative_cache_ttl_sec", lambda: 20)
+    monkeypatch.setattr(responder.plugin_config, "corpus_share_mode", "global")
+    members = {11}
+    monkeypatch.setattr("pallas.product.sharing_groups.resolve_shared_group_ids", lambda *_: members.copy())
+    data = SimpleNamespace(group_id=11, bot_id=22, raw_message="原话", keywords="关键词")
+    chat = SimpleNamespace(chat_data=data, find_reply_bundle=AsyncMock(side_effect=["全局", None, "互通"]))
+    lookup = bundle_lookup.find_reply_bundle_bounded
+    assert await lookup(chat) == "全局"
+    monkeypatch.setattr(responder.plugin_config, "corpus_share_mode", "sharing_groups")
+    assert await lookup(chat) is None
+    assert await lookup(chat) is None
+    members.add(33)
+    assert await lookup(chat) == "互通"
+    members.remove(33)
+    assert await lookup(chat) is None
+
+    async def revoke():
+        members.remove(44)
+        return "过期"
+
+    members.add(44)
+    chat.find_reply_bundle = revoke
+    assert await lookup(chat) is None
+    assert await lookup(chat) is None
+
+
+@pytest.mark.asyncio
 async def test_context_find_repeat_detection():
     from packages.repeater.responder import Responder
 

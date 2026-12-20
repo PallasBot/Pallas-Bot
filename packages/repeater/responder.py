@@ -34,6 +34,20 @@ if TYPE_CHECKING:
 plugin_config = get_repeater_config()
 
 
+def corpus_scope(group_id: int) -> tuple[int, ...] | None:
+    if plugin_config.corpus_share_mode != "sharing_groups":
+        return None
+    from pallas.product.sharing_groups import resolve_shared_group_ids
+
+    return tuple(sorted(resolve_shared_group_ids(group_id, "corpus")))
+
+
+def scope_token(scope: tuple[int, ...] | None) -> str:
+    if scope is None:
+        return "global"
+    return hashlib.blake2b(repr(scope).encode(), digest_size=16).hexdigest()
+
+
 def eligible_samples(
     answer: Answer, chat_data: "ChatData", recent_message: list[str], recent_sent: list[str]
 ) -> list[str]:
@@ -68,6 +82,7 @@ class ReplyBundle:
     recent_hit: bool = False
     repeat_hit: bool = False
     pick_path: str = "default"
+    corpus_token: str = "global"
 
 
 @dataclass
@@ -76,6 +91,7 @@ class PreparedReplies:
     confirm: Callable[[Message], Awaitable[None]]
     pre_keywords: str
     reply_keywords: str
+    corpus_token: str | None = "global"
 
     async def __aiter__(self):
         for message in self.messages:
@@ -483,7 +499,8 @@ class Responder:
                     recent_topics[group_id] += filtered_recent_topics(answer_keywords.split(" "))
                 recent_topics[group_id] += filtered_recent_topics(chat_data._keywords_list)
 
-        return PreparedReplies([msg for _, msg in replayable_answers], confirm, keywords, answer_keywords)
+        token = None if bundle.pick_path == "continuous_repeat" else bundle.corpus_token
+        return PreparedReplies([msg for _, msg in replayable_answers], confirm, keywords, answer_keywords, token)
 
     @staticmethod
     async def find_reply_bundle(
@@ -671,11 +688,8 @@ class Responder:
         else:
             cross_group_threshold = Responder.CROSS_GROUP_THRESHOLD
 
-        allowed_group_ids: set[int] | None = None
-        if str(getattr(plugin_config, "corpus_share_mode", "global") or "global") == "sharing_groups":
-            from pallas.product.sharing_groups import resolve_shared_group_ids
-
-            allowed_group_ids = resolve_shared_group_ids(group_id, "corpus")
+        scope = corpus_scope(group_id)
+        allowed_group_ids = set(scope) if scope is not None else None
 
         t_ban = time.perf_counter()
         ban_keywords = await BanManager.find_ban_keywords(context=context, group_id=group_id)
@@ -869,6 +883,7 @@ class Responder:
             answer_list=plan[0],
             answer_keywords=plan[1],
             message_pool=message_pool,
+            corpus_token=scope_token(scope),
             reply_mode=reply_mode,
             reply_source=reply_source,
             recent_hit=recent_hit,

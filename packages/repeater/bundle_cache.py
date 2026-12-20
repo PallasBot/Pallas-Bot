@@ -44,17 +44,13 @@ def clear_repeater_bundle_cache_for_tests() -> None:
     _CACHE.clear()
 
 
-def _cache_key(group_id: int, bot_id: int, raw_message: str, keywords: str) -> str:
-    digest = hashlib.blake2b(
-        f"{int(group_id)}|{int(bot_id)}|{raw_message}|{keywords}".encode(),
+def reply_bundle_cache_key(
+    group_id: int, bot_id: int, raw_message: str, keywords: str, scope: tuple[int, ...] | None = None
+) -> str:
+    return hashlib.blake2b(
+        repr((int(group_id), int(bot_id), raw_message, keywords, scope)).encode(),
         digest_size=16,
     ).hexdigest()
-    return digest
-
-
-def reply_bundle_cache_key(group_id: int, bot_id: int, raw_message: str, keywords: str) -> str:
-    """返回同一 bot 候选查询的进程内去重键。"""
-    return _cache_key(group_id, bot_id, raw_message, keywords)
 
 
 def _prune_if_needed() -> None:
@@ -88,6 +84,7 @@ def lookup_cached_reply_bundle(
     bot_id: int,
     raw_message: str,
     keywords: str,
+    scope: tuple[int, ...] | None = None,
 ) -> tuple[bool, bool, Any | None]:
     """查缓存。
 
@@ -97,7 +94,7 @@ def lookup_cached_reply_bundle(
         - hit=True, negative=True, bundle=None: 负缓存（已确认无候选）
         - hit=True, negative=False, bundle=...: 正命中
     """
-    bot_key = _cache_key(group_id, bot_id, raw_message, keywords)
+    bot_key = reply_bundle_cache_key(group_id, bot_id, raw_message, keywords, scope)
     got = _read_entry(bot_key)
     if got is None:
         return False, False, None
@@ -111,7 +108,9 @@ def lookup_cached_reply_bundle(
 
 def get_cached_reply_bundle(group_id: int, bot_id: int, raw_message: str, keywords: str) -> Any | None:
     """兼容旧调用：仅返回正命中的 bundle；负缓存视为未命中。"""
-    hit, negative, bundle = lookup_cached_reply_bundle(group_id, bot_id, raw_message, keywords)
+    from .responder import corpus_scope
+
+    hit, negative, bundle = lookup_cached_reply_bundle(group_id, bot_id, raw_message, keywords, corpus_scope(group_id))
     if hit and not negative:
         return bundle
     return None
@@ -123,13 +122,14 @@ def store_cached_reply_bundle(
     raw_message: str,
     keywords: str,
     bundle: Any,
+    scope: tuple[int, ...] | None = None,
 ) -> None:
     """写入正命中；``bundle is None`` 时请改用 ``store_cached_reply_miss``。"""
     ttl = repeater_bundle_cache_ttl_sec()
     if ttl <= 0 or bundle is None:
         return
     _prune_if_needed()
-    key = _cache_key(group_id, bot_id, raw_message, keywords)
+    key = reply_bundle_cache_key(group_id, bot_id, raw_message, keywords, scope)
     _CACHE[key] = (time.monotonic() + ttl, bundle)
 
 
@@ -138,11 +138,12 @@ def store_cached_reply_miss(
     bot_id: int,
     raw_message: str,
     keywords: str,
+    scope: tuple[int, ...] | None = None,
 ) -> None:
     """仅缓存当前账号的空结果。"""
     ttl = repeater_bundle_negative_cache_ttl_sec()
     if ttl <= 0:
         return
     _prune_if_needed()
-    bot_key = _cache_key(group_id, bot_id, raw_message, keywords)
+    bot_key = reply_bundle_cache_key(group_id, bot_id, raw_message, keywords, scope)
     _CACHE[bot_key] = (time.monotonic() + ttl, _NEGATIVE)

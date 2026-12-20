@@ -25,7 +25,7 @@ from pallas.product.llm.task_metrics import record_bot_llm_route
 
 from .config import get_repeater_config
 from .model import Chat, ChatData
-from .responder import PreparedReplies, ReplyBundle, Responder
+from .responder import PreparedReplies, ReplyBundle, Responder, corpus_scope, scope_token
 
 _FANOUT_PLUGIN = "repeater_fanout"
 _FANOUT_BOT_IDS_CACHE_TTL = GROUP_ONLINE_TTL_SEC
@@ -96,6 +96,7 @@ def fanout_payload_from_event(
             "recent_hit": bundle.recent_hit,
             "repeat_hit": bundle.repeat_hit,
             "pick_path": bundle.pick_path,
+            "corpus_token": getattr(bundle, "corpus_token", "global"),
         },
     }
 
@@ -128,6 +129,7 @@ def bundle_from_payload(payload: dict[str, Any]) -> ReplyBundle | None:
         recent_hit=bool(raw.get("recent_hit")),
         repeat_hit=bool(raw.get("repeat_hit")),
         pick_path=str(raw.get("pick_path") or "default"),
+        corpus_token=str(raw.get("corpus_token") or "global"),
     )
 
 
@@ -287,6 +289,10 @@ async def deliver_repeater_answers(bot_id: int, group_id: int, answers, *, fanou
         if leaked:
             log_secret_leak("group", leak_reason, str(msg or ""))
             continue
+
+        if isinstance(answers, PreparedReplies) and answers.corpus_token is not None:
+            if answers.corpus_token != scope_token(corpus_scope(group_id)):
+                return
 
         try:
             from pallas.product.llm.sticker_followup import suppress_outgoing_sticker_followup

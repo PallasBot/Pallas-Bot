@@ -280,3 +280,12 @@ async def test_send_repeater_answers_registers_sent_message_for_reply_context(mo
         message_id=70001,
         text="复读回复",
     )
+    from packages.repeater import responder
+
+    async def restrict_scope(_delay):
+        monkeypatch.setattr(responder.plugin_config, "corpus_share_mode", "sharing_groups")
+
+    monkeypatch.setattr("pallas.product.sharing_groups.resolve_shared_group_ids", lambda *_: {20002})
+    monkeypatch.setattr(fanout_reply.asyncio, "sleep", restrict_scope)
+    await fanout_reply.send_repeater_answers(10001, 20002, prepared, fanout=True)
+    confirm.assert_awaited_once()

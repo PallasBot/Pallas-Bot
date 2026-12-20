@@ -56,7 +56,11 @@ async def find_reply_bundle_bounded(chat: Chat) -> Any | None:
             )
             return repeat_bundle
 
-    hit, negative, cached = lookup_cached_reply_bundle(group_id, bot_id, raw_message, keywords)
+    from .responder import corpus_scope
+
+    scope = corpus_scope(group_id)
+    key = (group_id, bot_id, raw_message, keywords)
+    hit, negative, cached = lookup_cached_reply_bundle(*key, scope=scope)
     if hit:
         record_bundle_lookup(
             duration_ms=(time.perf_counter() - started) * 1000.0,
@@ -67,7 +71,7 @@ async def find_reply_bundle_bounded(chat: Chat) -> Any | None:
         return None if negative else cached
 
     timeout = repeater_bundle_timeout_sec()
-    lookup_key = reply_bundle_cache_key(group_id, bot_id, raw_message, keywords)
+    lookup_key = reply_bundle_cache_key(*key, scope=scope)
     task = _inflight_bundle_lookups.get(lookup_key)
     if task is None:
         task = asyncio.create_task(
@@ -85,7 +89,7 @@ async def find_reply_bundle_bounded(chat: Chat) -> Any | None:
             error="timeout",
         )
         # 超时也短负缓存，避免热群连环打满 PG
-        store_cached_reply_miss(group_id, bot_id, raw_message, keywords)
+        store_cached_reply_miss(*key, scope=scope)
         logger.debug(
             "repeater.find_reply_bundle timeout bot={} group={} limit_sec={}",
             bot_id,
@@ -101,7 +105,7 @@ async def find_reply_bundle_bounded(chat: Chat) -> Any | None:
             error=error,
         )
         if is_pg_pool_timeout_error(exc):
-            store_cached_reply_miss(group_id, bot_id, raw_message, keywords)
+            store_cached_reply_miss(*key, scope=scope)
             logger.debug(
                 "repeater.find_reply_bundle db_timeout bot={} group={}",
                 bot_id,
@@ -116,6 +120,8 @@ async def find_reply_bundle_bounded(chat: Chat) -> Any | None:
             )
         return None
 
+    if scope != corpus_scope(group_id):
+        return None
     found = bundle is not None
     record_bundle_lookup(
         duration_ms=(time.perf_counter() - started) * 1000.0,
@@ -123,9 +129,9 @@ async def find_reply_bundle_bounded(chat: Chat) -> Any | None:
         found=found,
     )
     if found:
-        store_cached_reply_bundle(group_id, bot_id, raw_message, keywords, bundle)
+        store_cached_reply_bundle(*key, bundle, scope=scope)
     else:
-        store_cached_reply_miss(group_id, bot_id, raw_message, keywords)
+        store_cached_reply_miss(*key, scope=scope)
     return bundle
 
 

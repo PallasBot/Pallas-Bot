@@ -139,6 +139,8 @@ Repeater 接话（bundle_lookup → Responder）
 
 ## 热路径与性能（Repeater 接话）
 
+原始语料快照按关键词复用。普通接话的正负缓存和在途查询另按目标群、账号、原文、关键词及有效互通群集合隔离，全局模式与指定互通组分开。等待查询期间范围变化则丢弃结果；普通接话与联动还在每段调用发送 API 前核对范围摘要，旧联动载荷按全局模式处理。已交给发送队列的消息不追撤，群内连续复读不依赖共享语料。
+
 ```text
 execute_repeater_message (handlers/message.py)
 └─ reply_preparation.find_reply_bundle_bounded → bundle_lookup（PALLAS_REPEATER_BUNDLE_TIMEOUT_SEC 0.8s）
