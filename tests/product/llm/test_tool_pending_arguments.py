@@ -293,6 +293,7 @@ def test_cancel_followup_text_ignores_sentences_with_new_requests() -> None:
 
 @pytest.mark.asyncio
 async def test_tool_choice_uses_capabilities_and_request_intent(monkeypatch):
+    from pallas.product.llm.tools.discovery import register_discovery_tools
     from pallas.product.llm.tools.tasks import register_task_tools
     from pallas.product.llm.tools.web import register_web_tools
 
@@ -344,6 +345,11 @@ async def test_tool_choice_uses_capabilities_and_request_intent(monkeypatch):
     assert city["pending_tool_call"]["tool"] == "web.search"
     assert "web__search" in {s["function"]["name"] for s in city["tool_schemas"]}
     assert not assemble_tool_bundle(user_text="北京", user_id=4, **scope).get("pending_tool_call")
+    register_discovery_tools()
+    for text in ("你有没有想我", "有没有人打王者？"):
+        meta = select(text)
+        assert "tools__find" in {s["function"]["name"] for s in meta["tool_schemas"]}
+        assert not meta.get("tool_choice_prefer"), text
 
 
 def register_media_tools(handler=lambda args: {"ok": True}):
@@ -458,7 +464,7 @@ async def test_singing_request_keeps_song_slot_for_next_turn(monkeypatch):
     assert pending_tool_draft(1, 2, 3) is None
 
 
-def test_media_choice_distinguishes_request_from_discussion():
+def test_media_choice_distinguishes_request_from_discussion(monkeypatch):
     register_media_tools()
     direct = assemble_tool_bundle(task="llm_chat", user_text="牛牛唱个体面")
     assert direct["tool_choice_prefer"] == "required"
@@ -474,6 +480,12 @@ def test_media_choice_distinguishes_request_from_discussion():
         assert not meta.get("tool_choice_prefer")
     for text in ("别唱一首青花瓷", "不要画图了", "不用点歌了"):
         assert assemble_tool_bundle(task="llm_chat", user_text=text)["tool_schema_count"] == 0
+    ambiguous = assemble_tool_bundle(task="llm_chat", user_text="我想听你唱一首青花瓷")
+    assert {s["function"]["name"] for s in ambiguous["tool_schemas"]} == {"sing__sing", "sing__request_song"}
+    assert not ambiguous.get("tool_choice_prefer")
+    monkeypatch.setattr("pallas.product.llm.tools.registry.effective_tool_visibility", lambda spec: "deferred")
+    limited = assemble_tool_bundle(task="llm_chat", user_text="我想听你唱一首青花瓷")
+    assert [s["function"]["name"] for s in limited["tool_schemas"]] == ["sing__sing"]
 
 
 @pytest.mark.asyncio
