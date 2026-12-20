@@ -624,8 +624,14 @@ async def test_send_queue_attributes_exact_interaction_and_message_failures_by_a
         ("send_group_msg", ActionFailed(retcode=100, message="unclassified sentinel"), "other"),
     ]
     pending = iter(failures)
+    from pallas.core.platform.multi_bot import group_online_cache
+
+    calls = []
 
     async def original(_adapter, _bot, api: str, **_data):
+        calls.append(api)
+        if _data.get("message") == "probe":
+            return 1
         next_api, error, _reason = next(pending)
         assert api == next_api
         raise error
@@ -638,7 +644,8 @@ async def test_send_queue_attributes_exact_interaction_and_message_failures_by_a
     try:
         for api, error, _reason in failures:
             with pytest.raises(ActionFailed) as caught:
-                await send_queue.enqueue_call_api(MagicMock(), MagicMock(self_id="123"), api)
+                group = 456 if _reason == "bot_not_in_group" else 457
+                await send_queue.enqueue_call_api(MagicMock(), MagicMock(self_id="123"), api, group_id=group)
             assert caught.value is error
 
         status = send_queue.send_queue_status()
@@ -657,7 +664,21 @@ async def test_send_queue_attributes_exact_interaction_and_message_failures_by_a
         assert status["retries"] == 0
         assert send_queue.is_risk_limited_send_error("send_group_msg", failures[-1][1]) is False
         assert "sentinel" not in str(status)
+
+        async def probe(bot="123", group=456):
+            return await send_queue.enqueue_call_api(
+                MagicMock(), MagicMock(self_id=bot), "send_group_msg", group_id=group, message="probe"
+            )
+
+        with pytest.raises(ActionFailed):
+            await probe()
+        assert len(calls) == len(failures)
+        assert send_queue.send_queue_status()["removed_group_skips"] == 1
+        assert await probe("124") == await probe(group=457) == 1
+        group_online_cache.remember_local_group_bot(456, 123)
+        assert await probe() == 1
     finally:
+        group_online_cache.clear_group_online_cache()
         await send_queue.stop_send_queue_workers()
 
 

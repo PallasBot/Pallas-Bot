@@ -41,6 +41,7 @@ _STOP_TASK: asyncio.Task[None] | None = None
 _GENERATION = 0
 _STOPPING = False
 _STATS = {
+    "removed_group_skips": 0,
     "enqueued": 0,
     "sent": 0,
     "dropped": 0,
@@ -573,6 +574,8 @@ async def _execute_queue_item(item: SendQueueItem) -> None:
         _finish_queue_item(item, error=RuntimeError("send_queue original _call_api missing"))
         return
     bot_self_id = str(getattr(item.bot, "self_id", ""))
+    destination, target = send_destination(item)
+    group_send = destination == "group" and target.isdecimal() and bot_self_id.isdecimal()
     cooldown_left = is_send_bot_in_risk_cooldown(bot_self_id)
     if expire_before_send(item, max(0.0, cooldown_left)):
         return
@@ -587,6 +590,15 @@ async def _execute_queue_item(item: SendQueueItem) -> None:
             return
         if expire_before_send(item):
             return
+        if group_send:
+            from pallas.core.platform.multi_bot.group_online_cache import group_bot_removed
+
+            if group_bot_removed(int(target), int(bot_self_id)):
+                from nonebot.adapters.onebot.v11 import ActionFailed
+
+                _STATS["removed_group_skips"] += 1
+                _finish_queue_item(item, error=ActionFailed(retcode=110, message="Bot removed from the group"))
+                return
         if item.single_send_before is not None:
             await item.single_send_before()
             if item.future.cancelled() or item.completed:
@@ -601,6 +613,10 @@ async def _execute_queue_item(item: SendQueueItem) -> None:
         if item.completed:
             return
         record_send_queue_error(item.api, exc)
+        if group_send and classify_send_queue_error(item.api, exc) == "bot_not_in_group":
+            from pallas.core.platform.multi_bot.group_online_cache import mark_group_bot_removed
+
+            mark_group_bot_removed(int(target), int(bot_self_id))
         retryable = is_retryable_send_error(item.api, exc) or is_risk_limited_send_error(item.api, exc)
         if (
             retryable

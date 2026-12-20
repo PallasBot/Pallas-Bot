@@ -21,6 +21,7 @@ _caches: dict[str, dict[int, tuple[float, tuple[int, ...]]]] = {
     NS_LOCAL_CONNECTED: {},
 }
 _observed_local_group_bots: dict[int, dict[int, float]] = {}
+_removed_until: dict[tuple[int, int], float] = {}
 
 
 def clear_group_online_cache(namespace: str | None = None) -> None:
@@ -28,6 +29,7 @@ def clear_group_online_cache(namespace: str | None = None) -> None:
         for bucket in _caches.values():
             bucket.clear()
         _observed_local_group_bots.clear()
+        _removed_until.clear()
         return
     bucket = _caches.get(namespace)
     if bucket is not None:
@@ -74,6 +76,27 @@ def remember_local_group_bot(group_id: int, bot_id: int) -> None:
         if expires_at <= now:
             observed.pop(old_bot_id, None)
     observed[bid] = now + GROUP_ONLINE_TTL_SEC
+    _removed_until.pop((gid, bid), None)
+
+
+def mark_group_bot_removed(group_id: int, bot_id: int) -> None:
+    forget_group_bot(group_id, bot_id)
+    key = (group_id, bot_id)
+    _removed_until.pop(key, None)
+    if len(_removed_until) >= GROUP_ONLINE_CACHE_MAX:
+        _removed_until.pop(next(iter(_removed_until)))
+    _removed_until[key] = time.monotonic() + GROUP_ONLINE_TTL_SEC
+
+
+def group_bot_removed(group_id: int, bot_id: int) -> bool:
+    key = (group_id, bot_id)
+    until = _removed_until.get(key)
+    if until is None:
+        return False
+    if until > time.monotonic():
+        return True
+    _removed_until.pop(key)
+    return False
 
 
 def forget_group_bot(group_id: int, bot_id: int) -> None:
