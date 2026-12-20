@@ -7,6 +7,7 @@ import time
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 
+from pallas.core.platform.ingress.dispatch_metrics import OVERLOAD_COUNTERS
 from pallas.core.platform.ingress.hotpath_metrics import LEARN_SKIP_COUNTERS
 
 from .data_dir import pb_webui_data_dir
@@ -179,6 +180,7 @@ def _sample(snapshot: dict[str, Any], *, ts: int) -> dict[str, Any]:
         "work_pending": int(work.get("pending") or 0),
         "work_leased": int(work.get("leased") or 0),
         "group_messages": int(snapshot.get("group_messages") or 0),
+        **{key: int(snapshot[key]) for key in OVERLOAD_COUNTERS if key in snapshot},
         "learn_enqueued": int(hotpath.get("learn_enqueued") or 0),
         **{key: int(hotpath[key]) for key in LEARN_SKIP_COUNTERS if key in hotpath},
         "learn_persisted": int(hotpath.get("learn_persisted") or 0),
@@ -536,7 +538,7 @@ def read_ingress_metrics_history(*, window_sec: int, bucket_sec: int, now: int |
         for key in _COUNTER_KEYS:
             delta = _scheduler_counter_delta if key.startswith("scheduler_") else _counter_delta
             point[key] += delta(row, previous, key)
-        for key in LEARN_SKIP_COUNTERS:
+        for key in (*LEARN_SKIP_COUNTERS, *OVERLOAD_COUNTERS):
             if previous is not None and key in previous and key in row:
                 point[key] = point.get(key, 0) + _counter_delta(row, previous, key)
         previous = row

@@ -101,13 +101,19 @@ async def test_enqueue_repeater_learn_skips_capture_under_pressure_but_keeps_mes
     capture = AsyncMock(return_value=None)
     message_capture = AsyncMock(return_value={"message": {"group_id": 42}})
     monkeypatch.setattr(learn_queue, "claim_group_message_event", AsyncMock(return_value=True))
-    monkeypatch.setattr("pallas.core.platform.ingress.message_load.should_shed_chat_sidework", lambda: True)
+    from pallas.core.platform.ingress import message_load
+
+    message_load.reset_message_load_for_tests()
     monkeypatch.setattr("packages.repeater.learner.Learner.capture_for_work", capture)
     monkeypatch.setattr("packages.repeater.learner.Learner.capture_message_for_persist", message_capture)
     learn_queue.clear_repeater_learn_runtime_state()
     hotpath_metrics.clear_hotpath_metrics_for_tests()
 
-    assert await learn_queue.enqueue_repeater_learn(chat, event) is False
+    token = message_load.mark_chat_degraded(source="cold_start")
+    try:
+        assert await learn_queue.enqueue_repeater_learn(chat, event) is False
+    finally:
+        message_load.reset_chat_degraded(token)
 
     message_capture.assert_awaited_once()
     capture.assert_not_awaited()
@@ -115,20 +121,29 @@ async def test_enqueue_repeater_learn_skips_capture_under_pressure_but_keeps_mes
     assert [job.kind for job in jobs] == ["repeater.message"]
     assert hotpath_metrics.hotpath_metrics_snapshot()["learn_skipped_pressure"] == 1
     from packages.pb_webui.ingress_metrics_history import _sample
+    from pallas.core.platform.ingress import dispatch_metrics
 
-    sample = _sample({"hotpath": hotpath_metrics.hotpath_metrics_snapshot()}, ts=1)
-    assert sample["learn_skipped_shed"] == 1
+    dispatch_metrics.clear_dispatch_metrics_for_tests()
+    message_load.signal_overload(3, source="matcher")
+    try:
+        assert not await learn_queue.enqueue_repeater_learn(chat, event)
+        sample = _sample(dispatch_metrics.dispatch_metrics_snapshot(), ts=1)
+    finally:
+        message_load.reset_message_load_for_tests()
+        dispatch_metrics.clear_dispatch_metrics_for_tests()
+    assert sample["overload_matcher"] == sample["learn_skipped_shed_matcher"] == 1
+    assert sample["learn_skipped_shed"] == 2
+    assert sample["learn_skipped_shed_cold_start"] == 1
     assert sample["learn_skipped_pg"] == sample["learn_skipped_queue"] == 0
-    monkeypatch.setattr("pallas.core.platform.ingress.message_load.should_shed_chat_sidework", lambda: False)
     monkeypatch.setattr(learn_queue, "learn_queue_under_pressure", lambda: True)
     for pressure in (True, False):
         monkeypatch.setattr("pallas.core.foundation.db.pool_budget.pg_pool_under_pressure", lambda **kw: pressure)
         assert not await learn_queue.enqueue_repeater_learn(chat, event)
     counters = hotpath_metrics.hotpath_metrics_snapshot()
     assert counters["learn_skipped_pg"] == counters["learn_skipped_queue"] == 1
-    assert counters["learn_skipped_pressure"] == 3
+    assert counters["learn_skipped_pressure"] == 4
     learn_queue.clear_repeater_learn_runtime_state()
-    assert counters["message_persist_buffered"] == 3
+    assert counters["message_persist_buffered"] == 4
 
 
 @pytest.mark.asyncio

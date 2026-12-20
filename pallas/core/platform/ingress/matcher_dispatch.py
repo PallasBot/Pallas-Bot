@@ -41,9 +41,9 @@ from pallas.core.platform.ingress.matcher_activation import (
     select_priority_matchers,
 )
 from pallas.core.platform.ingress.message_load import (
-    is_overloaded,
     mark_activity,
     mark_chat_degraded,
+    overload_source,
     reset_chat_degraded,
     signal_overload,
 )
@@ -588,8 +588,9 @@ async def patched_handle_event_now(bot: Bot, event: Event) -> None:
                     )
                     await nb_message._apply_event_postprocessors(bot, event, state, stack, dependency_cache)
                     return
-                if is_overloaded() or in_cold_start_window():
-                    if is_overloaded() and chat_drop_on_overload_enabled():
+                pressure = overload_source()
+                if pressure or in_cold_start_window():
+                    if pressure and chat_drop_on_overload_enabled():
                         record_chatter_overload_dropped()
                         elapsed_ms = (time.perf_counter() - ingress_started) * 1000.0
                         record_group_message_ingress(
@@ -605,7 +606,7 @@ async def patched_handle_event_now(bot: Bot, event: Event) -> None:
                         return
                     # 默认：继续跑闲聊 matcher，标记降质（停附属、保本地接话）
                     record_chatter_overload_degraded()
-                    chat_degraded_token = mark_chat_degraded(True)
+                    chat_degraded_token = mark_chat_degraded(source=pressure or "cold_start")
 
             try:
                 total_selected = 0

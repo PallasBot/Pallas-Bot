@@ -18,6 +18,11 @@ LEARN_SKIP_COUNTERS = (
     "learn_skipped_ineligible",
     "learn_skipped_pressure",
     "learn_skipped_shed",
+    "learn_skipped_shed_matcher",
+    "learn_skipped_shed_lane",
+    "learn_skipped_shed_send",
+    "learn_skipped_shed_cold_start",
+    "learn_skipped_shed_other",
     "learn_skipped_pg",
     "learn_skipped_queue",
     "learn_skipped_full",
@@ -265,6 +270,10 @@ def record_learn_dropped_shutdown(count: int = 1) -> None:
 
 def record_learn_skip(reason: str) -> None:
     _rollover_if_needed()
+    if reason.startswith("shed_"):
+        key = f"learn_skipped_{reason}"
+        _state[key if key in _state else "learn_skipped_shed_other"] += 1
+        reason = "shed"
     _state[f"learn_skipped_{reason}"] += 1
     if reason in {"shed", "pg", "queue"}:
         _state["learn_skipped_pressure"] += 1

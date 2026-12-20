@@ -381,9 +381,31 @@ async def test_lane_controller_blocks_when_full() -> None:
 
 @pytest.mark.asyncio
 async def test_record_lane_wait_signals_overload() -> None:
+    from pallas.core.platform.ingress import dispatch_metrics
+
+    dispatch_metrics.clear_dispatch_metrics_for_tests()
     message_load.reset_message_load_for_tests()
-    message_load.record_lane_wait(float(message_load.lane_wait_overload_threshold_ms()))
-    assert message_load.should_pause_tasks() is True
+    try:
+        message_load.record_lane_wait(float(message_load.lane_wait_overload_threshold_ms()))
+        assert message_load.should_pause_tasks() is True
+        message_load.record_send_queue_pressure(100, 100)
+        assert message_load.chat_shed_reason() == "lane"
+        token = message_load.mark_chat_degraded()
+        try:
+            message_load.signal_overload(5, source="matcher")
+            assert message_load.chat_shed_reason() == "lane"
+        finally:
+            message_load.reset_chat_degraded(token)
+        assert message_load.chat_shed_reason() == "matcher"
+        message_load.reset_message_load_for_tests()
+        message_load.record_send_queue_pressure(100, 100)
+        assert message_load.chat_shed_reason() == "send"
+        snap = dispatch_metrics.dispatch_metrics_snapshot()
+        assert snap["overload_signals"] == 3
+        assert snap["overload_lane"] == snap["overload_matcher"] == snap["overload_send"] == 1
+    finally:
+        message_load.reset_message_load_for_tests()
+        dispatch_metrics.clear_dispatch_metrics_for_tests()
 
 
 @pytest.mark.asyncio

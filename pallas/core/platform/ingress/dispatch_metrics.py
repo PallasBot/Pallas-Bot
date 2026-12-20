@@ -8,6 +8,7 @@ from pallas.core.foundation.config.repo_settings import repo_env_raw_value
 from pallas.core.platform.ingress.route_candidate_metrics import route_candidate_metrics_snapshot
 from pallas.core.platform.ingress.snapshot_health import ingress_snapshot_health
 
+OVERLOAD_COUNTERS = ("overload_signals", "overload_matcher", "overload_lane", "overload_send")
 _COUNTERS = (
     "group_messages",
     "command_traffic",
@@ -24,7 +25,7 @@ _COUNTERS = (
     "lane_busy",
     "lane_wait_ms_total",
     "lane_wait_count",
-    "overload_signals",
+    *OVERLOAD_COUNTERS,
     "prefetch_paused",
 )
 _state: dict[str, int] = dict.fromkeys(_COUNTERS, 0)
@@ -139,9 +140,10 @@ def record_lane_wait(wait_ms: float, *, busy: bool = False) -> None:
         _state["lane_busy"] += 1
 
 
-def record_overload_signal() -> None:
+def record_overload_signal(source: str) -> None:
     _rollover_if_needed()
     _state["overload_signals"] += 1
+    _state[f"overload_{source}"] += 1
 
 
 def record_prefetch_paused() -> None:

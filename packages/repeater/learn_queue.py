@@ -111,10 +111,10 @@ def learn_queue_under_pressure() -> bool:
 
 def learn_pressure_reason() -> str | None:
     from pallas.core.foundation.db.pool_budget import pg_pool_under_pressure
-    from pallas.core.platform.ingress.message_load import should_shed_chat_sidework
+    from pallas.core.platform.ingress.message_load import chat_shed_reason
 
-    if should_shed_chat_sidework():
-        return "shed"
+    if reason := chat_shed_reason():
+        return f"shed_{reason}"
     if pg_pool_under_pressure(threshold=0.25):
         return "pg"
     return "queue" if learn_queue_under_pressure() else None
