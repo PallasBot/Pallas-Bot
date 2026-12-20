@@ -90,7 +90,7 @@ from pallas.product.llm.memory import (
     save_relationship_note,
     schedule_persist_relationship_from_utterance,
 )
-from pallas.product.llm.memory.auto_episode import is_personal_plan, maybe_auto_save_episode
+from pallas.product.llm.memory.auto_episode import is_personal_plan, is_plan_share, maybe_auto_save_episode
 from pallas.product.llm.memory.auto_ip_knowledge import schedule_auto_save_ip_knowledge
 from pallas.product.llm.memory.auto_person_facts import schedule_auto_save_person_facts
 from pallas.product.llm.memory.followup_guard import (
@@ -699,6 +699,8 @@ async def handle_llm_chat(
         interest = has_topic_interest(bot_id, group_id, user_id, plain or msg)
         if not interest and can_match_plan:
             interest = bool(plan_for_turn((bot_id, group_id, user_id), plain or msg, llm_cfg))
+            if not interest:
+                interest = is_plan_share(plain or msg, user_id, llm_cfg)
         decision = evaluate_speak_perception(
             plain_text=plain or msg,
             topic_interest=interest,
@@ -1381,10 +1383,10 @@ async def prepare_and_submit_llm_chat_turn(
         plan = None
         if speak_trigger == "ambient" and group_id and not topic_interest and not replied_message_id:
             plan = plan_for_turn((int(bot.self_id), group_id, user_id), focus_text, llm_cfg)
-            if plan and (has_multi_party or protocol_reply is not None):
+            topic_interest = bool(plan) or is_plan_share(focus_text, user_id, llm_cfg)
+            if topic_interest and (has_multi_party or protocol_reply is not None):
                 record_event_stage("reply_gate", "skipped", reason="plan_ambiguous")
                 return
-            topic_interest = bool(plan)
         necessity = evaluate_reply_necessity_gate(
             text=focus_text,
             topic_interest=topic_interest,

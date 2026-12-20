@@ -54,12 +54,14 @@ DISTRESS_RE = re.compile(r"难受|难过|烦|累|崩溃|倒霉|失败了|没过|
 SERIOUS_TURN_RE = re.compile(DISTRESS_RE.pattern + r"|求助|怎么办|咋办|帮我|停梗|别开玩笑|别调侃|认真点")
 _NOISE_RE = re.compile(r"^[\W_\d]{1,6}$", re.UNICODE)
 _SHORT_VENT_RE = re.compile(r"(?:烦|唉|累|难受|没绷住|服了|崩溃)[，,。.!！?？~～\s]*$")
+SINGULAR_ADDRESS = re.compile(r"^(?:请问|那)你(?!们)")
 _OPEN_GROUP_RE = re.compile(
     r"^(?:大家|各位|有人|有没有人|谁|你们|群里|请问|求推荐).*(?:吗|么|呢|[?？]|推荐|知道|会|能|怎么|哪|什么|谁|几|多少|帮|建议|想法)"
 )
 _SHARE_ACHIEVEMENT_RE = re.compile(
-    r"(?:(?:终于|第一次|刚刚?|今天).{0,12}(?:成功|做完|写完|做好|完成|出窑|烧好|拿到|考过|通过|上线|做出来)|"
-    r"(?:成功了|做完了|写完了|搞定了|出窑了|烧好了|考过了|通过了|拿到证了|上线了))"
+    r"(?:(?:终于|第一次|刚刚?|今天).{0,12}(?:成功|做完|写完|做好|完成|出窑|烧好|拿到|考过|通过|做出来)|"
+    r"(?:成功了|做完了|写完了|搞定了|出窑了|烧好了|考过了|通过了|拿到证了)|"
+    r"^(?!我(?:刚刚?|今天|终于)?上线).+上线了)"
 )
 
 
@@ -106,7 +108,7 @@ def has_reply_obligation(text: str) -> bool:
 
 def looks_like_open_group_question(text: str) -> bool:
     plain = str(text or "").strip()
-    return bool(plain) and len(plain) >= 5 and bool(_OPEN_GROUP_RE.search(plain))
+    return len(plain) >= 5 and not SINGULAR_ADDRESS.match(plain) and bool(_OPEN_GROUP_RE.search(plain))
 
 
 def looks_like_shared_achievement(text: str) -> bool:

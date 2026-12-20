@@ -215,7 +215,30 @@ def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open
     from pallas.product.llm.reply_necessity import evaluate_reply_necessity_gate
     from pallas.product.llm.reply_variation import should_wait_for_more
 
-    for text in ("有人知道这个怎么修吗？", "我第一次做蛋糕成功了！"):
+    for text in ("请问你是刚才那个人吗", "那你截个图发给我，我看看能不能找到", "我刚上线就看到你在线", "我上线了"):
+        assert not evaluate_speak_perception(
+            plain_text=text, aliases=(), is_to_me=False, bot_id=9, group_id=47,
+            rng=ZeroRandom(), record_ambient=False,
+        ).should_speak
+
+    from pallas.product.llm.config import LlmConfig
+    from pallas.product.llm.memory.auto_episode import is_plan_share
+
+    cfg = LlmConfig(llm_chat_enabled=True, llm_memory_rag_enabled=True, llm_memory_auto_episode_enabled=True)
+    for text in ("我正在思考", "我在学校那会", "我明天不去考试", "我明天要考吗", "我明天要帮他准备考试", "我明天考试取消了"):
+        assert not is_plan_share(text, 8, cfg)
+    for text in ("我准备做两个杯子送他", "我打算做视频，还是算了", "我正在做一期视频"):
+        assert not is_plan_share(text, 8, cfg)
+    for text in ("我明天要考试了", "我下周去面试", "我打算做一期视频", "我准备去跑马拉松了", "我准备做两个杯子"):
+        assert is_plan_share(text, 8, cfg)
+        assert evaluate_speak_perception(
+            plain_text=text, aliases=(), is_to_me=False, bot_id=9, group_id=47,
+            topic_interest=True, rng=ZeroRandom(), record_ambient=False,
+        ).should_speak
+        assert evaluate_reply_necessity_gate(text=text, ambient_selected=True, topic_interest=True).decision == "proceed"
+        assert decide_current_turn_by_rule(CurrentTurnDecisionInput(text=text, topic_interest=True)).action.value == "REPLY"
+
+    for text in ("有人知道这个怎么修吗？", "我第一次做蛋糕成功了！", "我的项目终于上线了"):
         assert not should_wait_for_more(text)
         assert evaluate_reply_necessity_gate(text=text, ambient_selected=True).decision == "proceed"
         assert evaluate_reply_necessity_gate(text=text, ambient_selected=True, user_affinity=-1).decision == "skip"
@@ -282,7 +305,7 @@ def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open
     monkeypatch.setattr(guard, "_plans", plans)
     assert guard.ambient_plan(key, "科二又挂了", now=90200) == exam
     assert guard.ambient_plan(key, "过了！！！", now=90200) == exam
-    for progress in ("过了！！！", "科二又挂了"):
+    for progress in ("过了！！！", "过啦！", "科二又挂了"):
         matched = bool(guard.ambient_plan(key, progress, now=90200))
         decision = evaluate_speak_perception(
             plain_text=progress, aliases=(), is_to_me=False, bot_id=9, group_id=47,
@@ -299,6 +322,7 @@ def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open
     second = dict(exam, id=4, content="我下周去面试")
     monkeypatch.setattr(guard, "_plans", guard.build_plan_index([exam, second], 90200))
     assert not guard.ambient_plan(key, "过了", now=90200)
+    assert not guard.ambient_plan(key, "过啦！", now=90200)
     guard.stop_matching_plan(key, "科二取消了")
     assert not guard.ambient_plan(key, "科二又挂了", now=90200)
     guard.stop_matching_plan(key, "面试结束了", skipped=True)

@@ -350,7 +350,10 @@ def ambient_plan(key: PlanKey, text: str, *, now: int | None = None) -> dict[str
 
     if key not in _plans or not is_low_value_social_turn(text) or not allows_topic_followup(text):
         return None
-    if not re.search(r"了[！!。~～]*$", text) or re.search(r"不是我|如果|要是|假如|听说|朋友|同事|同学|[他她你]", text):
+    bare = is_bare_result(text)
+    if not bare and not re.search(r"了[！!。~～]*$", text):
+        return None
+    if re.search(r"不是我|如果|要是|假如|听说|朋友|同事|同学|[他她你]", text):
         return None
     ts = int(time.time()) if now is None else now
     active = [
@@ -358,7 +361,7 @@ def ambient_plan(key: PlanKey, text: str, *, now: int | None = None) -> dict[str
         for row in _plans[key]
         if 0 <= ts - row["created_at"] <= FOLLOWUP_MAX_AGE_SEC and (not row.get("expires_at") or row["expires_at"] > ts)
     ]
-    if is_bare_result(text):
+    if bare:
         if len(active) == 1 and ts - active[0]["created_at"] <= 2 * 86400:
             if re.search(r"考(?!虑)|面试|答辩", active[0]["content"].partition(REPLY_MARKER)[0]):
                 return active[0]
@@ -368,7 +371,7 @@ def ambient_plan(key: PlanKey, text: str, *, now: int | None = None) -> dict[str
 
 
 def is_bare_result(text: str) -> bool:
-    return bool(re.fullmatch(r"(?:终于)?过了[！!。]*", text))
+    return bool(re.fullmatch(r"(?:终于)?过[了啦][！!。~～]*", text.strip()))
 
 
 def plan_for_turn(key: PlanKey, text: str, cfg: Any) -> dict[str, Any] | None:

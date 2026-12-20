@@ -66,7 +66,7 @@ def _transcript_signature(transcript: str) -> str:
 
 
 _PERSONAL_PLAN = re.compile(
-    r"^我(?:正在|打算|准备|计划|最近在|这几天在|明天要|下周要|在(?=准备|做|学|练|组|研究|尝试))"
+    r"^我(?:(?P<intent>打算|准备|计划)|正在|最近在|这几天在|明天要|下周要|在(?=准备|做|学|练|组|研究|尝试))"
 )
 
 
@@ -83,6 +83,31 @@ def personal_episode_subject(text: str, user_id: int | None, *, addressed: bool 
     if re.search(r"帮|替|听说|转述|我们|大家|什么|要不要|是否|吗|没法|不去|[他她你？?：:“”「」@]|\[CQ:", text):
         return None
     return user_id
+
+
+def eligible_episode(text: str, subject: int | None) -> bool:
+    if not text or NOISE.search(text) or classify_memory_candidate(text, personal=bool(subject)) != "episode_note":
+        return False
+    if is_personal_plan(text):
+        return bool(subject and allows_topic_followup(text) and not has_transient_signal(text, allow_time=True))
+    return has_event_signal(text)
+
+
+def is_plan_share(text: str, user_id: int, cfg: LlmConfig) -> bool:
+    from pallas.product.llm.reply_necessity import is_low_value_social_turn
+
+    text = text.strip()
+    match = _PERSONAL_PLAN.match(text)
+    if not (match and match["intent"] or SCHEDULED_PLAN.match(text)):
+        return False
+    return bool(
+        cfg.llm_memory_rag_enabled
+        and cfg.llm_memory_auto_episode_enabled
+        and can_read_persistent_memory(cfg)
+        and is_low_value_social_turn(text)
+        and not re.search(r"[，,。；;]\S", text)
+        and eligible_episode(text, personal_episode_subject(text, user_id))
+    )
 
 
 def with_delivered_choice(plan: str, reply: str, limit: int) -> str:
@@ -160,12 +185,7 @@ async def maybe_auto_save_episode(
         return False
     raw = (user_text or "").strip()
     subject = personal_episode_subject(raw, user_id, addressed=addressed)
-    if not raw or NOISE.search(raw) or classify_memory_candidate(raw, personal=bool(subject)) != "episode_note":
-        return False
-    if is_personal_plan(raw):
-        if not subject or not allows_topic_followup(raw) or has_transient_signal(raw, allow_time=True):
-            return False
-    elif not has_event_signal(raw):
+    if not eligible_episode(raw, subject):
         return False
     if await asyncio.to_thread(classify, int(group_id), 0, raw, event=True) in ("jargon", "joke"):
         return False

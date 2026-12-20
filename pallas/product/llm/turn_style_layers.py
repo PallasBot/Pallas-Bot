@@ -83,7 +83,7 @@ def recent_exchange_tone(
 
 def build_scene_tone_hint(text: str) -> str | None:
     if re.search(r"考完|(?:考试|面试|答辩)(?:完|结束)|刚提交|投完简历", text):
-        return "【本轮场景】区分事情结束和结果揭晓。没说结果时只聊过程或感受，别道贺、预设通过或拿证。"
+        return "【本轮场景】事情结束和结果揭晓是两回事，只接对方明说的进展。"
     return None
 
 

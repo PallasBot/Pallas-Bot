@@ -11,6 +11,7 @@ from threading import Lock
 from typing import TYPE_CHECKING
 
 from pallas.product.llm.reply_necessity import (
+    SINGULAR_ADDRESS,
     is_bystander_plain_text,
     is_noise_fragment,
     looks_like_open_group_question,
@@ -370,6 +371,9 @@ def evaluate_speak_perception(
 
     if not ambient_enabled:
         return SpeakDecision(False, "ambient_off", 0)
+
+    if SINGULAR_ADDRESS.match(plain):
+        return SpeakDecision(False, "bystander", 0)
 
     if not plain or is_noise_fragment(plain):
         return SpeakDecision(False, "noise", 0)
