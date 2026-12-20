@@ -13,6 +13,7 @@ from nonebot import get_driver, logger
 from pallas.core.foundation.config.repo_settings import repo_env_raw_value
 
 _TICK_SEC_DEFAULT = 300.0
+MIN_SESSION_HOLD_WARN_MS = 50.0
 _diag_task: asyncio.Task[None] | None = None
 _bound = False
 
@@ -28,7 +29,7 @@ def session_hold_warn_ms() -> float:
     raw = repo_env_raw_value("PG_SESSION_HOLD_WARN_MS")
     if raw is not None:
         try:
-            return max(50.0, float(str(raw).strip()))
+            return max(MIN_SESSION_HOLD_WARN_MS, float(str(raw).strip()))
         except ValueError:
             pass
     return 500.0

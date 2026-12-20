@@ -552,6 +552,7 @@ async def get_session(*, read_only: bool = False):
     if _session_factory is None:
         raise RuntimeError("PostgreSQL 尚未初始化，请先调用 init_pg()")
     from pallas.core.foundation.db.pool_diagnostics import (
+        MIN_SESSION_HOLD_WARN_MS,
         note_slow_pg_session,
         pg_session_caller_hint_entry,
         session_hold_warn_ms,
@@ -573,8 +574,6 @@ async def get_session(*, read_only: bool = False):
         raise
     finally:
         held_ms = (time.monotonic() - t0) * 1000.0
-        if held_ms >= session_hold_warn_ms():
-            note_slow_pg_session(held_ms, caller)
         try:
             if not read_only:
                 with contextlib.suppress(BaseException):
@@ -583,6 +582,11 @@ async def get_session(*, read_only: bool = False):
         except BaseException:
             with contextlib.suppress(BaseException):
                 await asyncio.shield(session.invalidate())
+        # 诊断读取异常不能阻止连接归还或覆盖业务异常。
+        if held_ms >= MIN_SESSION_HOLD_WARN_MS:
+            with contextlib.suppress(OSError):
+                if held_ms >= session_hold_warn_ms():
+                    note_slow_pg_session(held_ms, caller)
 
 
 # 启动期 DDL ensure 注册表（step_id 稳定，供控制台与可观测使用）

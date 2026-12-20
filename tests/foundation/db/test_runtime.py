@@ -22,7 +22,6 @@ from pallas.core.foundation.db.runtime import (
         ("pg", "postgresql"),
         ("POSTGRES", "postgresql"),
         ("", "postgresql"),
-        (None, "postgresql"),
     ],
 )
 def test_normalize_db_backend_name(raw: object, expected: str) -> None:
@@ -30,6 +29,7 @@ def test_normalize_db_backend_name(raw: object, expected: str) -> None:
 
 
 def test_get_db_backend_defaults_to_postgresql(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert normalize_db_backend_name(None) == "postgresql"
     monkeypatch.delenv("DB_BACKEND", raising=False)
     monkeypatch.setattr(
         "nonebot.get_driver",
@@ -51,6 +51,26 @@ def test_cfg_bool_parses_common_truthy() -> None:
         assert _cfg_bool("PG_AUTO_CREATE_DB") is True
     with patch("pallas.core.foundation.db._cfg", side_effect=lambda key, default="": "0"):
         assert _cfg_bool("PG_AUTO_CREATE_DB") is False
+
+
+@pytest.mark.asyncio
+async def test_pg_session_diagnostics_do_not_block_cleanup(monkeypatch):
+    from pallas.core.foundation.db import pool_diagnostics
+    from pallas.core.foundation.db.repository_pg import lifecycle
+
+    session = AsyncMock()
+    monkeypatch.setattr(lifecycle, "_session_factory", lambda: session)
+    clock = MagicMock(side_effect=[0, 0.001, 0, 1])
+    monkeypatch.setattr(lifecycle, "time", SimpleNamespace(monotonic=clock))
+    lookup = MagicMock(side_effect=OSError("stat failed"))
+    monkeypatch.setattr(pool_diagnostics, "repo_env_raw_value", lookup)
+    async with lifecycle.get_session():
+        pass
+    lookup.assert_not_called()
+    async with lifecycle.get_session():
+        pass
+    lookup.assert_called_once()
+    assert session.close.await_count == 2
 
 
 @pytest.mark.asyncio
