@@ -354,6 +354,7 @@ async def check_and_run_matcher_with_lane(
 ) -> MatcherLaneResult:
     import nonebot.message as nb_message
 
+    from pallas.core.platform.ingress.dispatch_metrics import lane_activity
     from pallas.core.platform.ingress.message_load import record_lane_wait
 
     if not dispatch_lanes_runtime_enabled():
@@ -366,12 +367,17 @@ async def check_and_run_matcher_with_lane(
         lane = DispatchLane.COMMAND
     else:
         lane = lane_for_matcher(matcher)
+    plugin = matcher_module_key(matcher)
     acquired, wait_ms = await acquire_lane(lane)
-    record_lane_wait(wait_ms, busy=not acquired)
+    slow = record_lane_wait(wait_ms, busy=not acquired)
+    stats = lane_activity(lane)
+    stats.record_wait(plugin, wait_ms, slow=slow, acquired=acquired)
     if not acquired:
         return MatcherLaneResult(acquired=False, lane_busy=command_traffic)
+    started = time.monotonic_ns()
     try:
         await nb_message.check_and_run_matcher(matcher, bot, event, state, stack, dependency_cache)
     finally:
         await release_lane(lane)
+        stats.holds[plugin] += (time.monotonic_ns() - started) // 1000
     return MatcherLaneResult(acquired=True, lane_busy=False)

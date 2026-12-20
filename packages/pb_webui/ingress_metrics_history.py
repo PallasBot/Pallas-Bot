@@ -191,6 +191,9 @@ def _sample(snapshot: dict[str, Any], *, ts: int) -> dict[str, Any]:
         "learn_persisted": int(hotpath.get("learn_persisted") or 0),
         "work_completed": int(work.get("completed_since_start") or 0),
     }
+    if snapshot.get("lane_activity"):
+        row["lane_activity"] = snapshot["lane_activity"]
+        row["lanes"] = snapshot.get("lanes", {})
     day_key = snapshot.get("day_key")
     if isinstance(day_key, str) and day_key:
         row["day_key"] = day_key

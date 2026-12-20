@@ -410,6 +410,9 @@ async def test_record_lane_wait_signals_overload() -> None:
 
 @pytest.mark.asyncio
 async def test_check_and_run_matcher_with_lane_skips_when_busy(monkeypatch: pytest.MonkeyPatch) -> None:
+    from pallas.core.platform.ingress import dispatch_metrics
+
+    dispatch_metrics.clear_dispatch_metrics_for_tests()
     dispatch_lanes.install_dispatch_lanes()
     controller = dispatch_lanes.lane_controller(DispatchLane.REMOTE)
     assert controller is not None
@@ -440,12 +443,21 @@ async def test_check_and_run_matcher_with_lane_skips_when_busy(monkeypatch: pyte
     run_mock.assert_not_awaited()
     for _ in range(4):
         await controller.release()
+    stats = dispatch_metrics.dispatch_metrics_snapshot()["lane_activity"]["remote"]
+    assert stats["timeouts"] == 1
+    assert stats["wait_ms"] > 0
+    assert stats["top_waiter"] == "llm_chat"
+    assert stats["held_ms"] == 0
 
 
 @pytest.mark.asyncio
 async def test_check_and_run_matcher_with_lane_runs_hard_wake_when_remote_is_busy(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from packages.pb_webui.ingress_metrics_history import _sample
+    from pallas.core.platform.ingress import dispatch_metrics
+
+    dispatch_metrics.clear_dispatch_metrics_for_tests()
     dispatch_lanes.install_dispatch_lanes()
     remote = dispatch_lanes.lane_controller(DispatchLane.REMOTE)
     assert remote is not None
@@ -476,6 +488,9 @@ async def test_check_and_run_matcher_with_lane_runs_hard_wake_when_remote_is_bus
     run_mock.assert_awaited_once()
     for _ in range(remote.base_limit):
         await remote.release()
+    row = _sample(dispatch_metrics.dispatch_metrics_snapshot(), ts=1)
+    assert row["lane_activity"]["command"]["top_holder"] == "llm_chat"
+    assert row["lanes"]["command"]["in_use"] == 0
 
 
 @pytest.mark.asyncio

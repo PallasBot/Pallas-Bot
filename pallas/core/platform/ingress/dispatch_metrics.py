@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import time
-from collections import deque
+from collections import Counter, deque
+from dataclasses import dataclass, field
 from typing import Any
 
 from pallas.core.foundation.config.repo_settings import repo_env_raw_value
@@ -9,6 +10,42 @@ from pallas.core.platform.ingress.route_candidate_metrics import route_candidate
 from pallas.core.platform.ingress.snapshot_health import ingress_snapshot_health
 
 OVERLOAD_COUNTERS = ("overload_signals", "overload_matcher", "overload_lane", "overload_send")
+
+
+@dataclass(slots=True)
+class LaneActivity:
+    attempts: int = 0
+    slow: int = 0
+    timeouts: int = 0
+    waits: Counter[str] = field(default_factory=Counter)
+    holds: Counter[str] = field(default_factory=Counter)
+
+    def record_wait(self, plugin: str, wait_ms: float, *, slow: bool, acquired: bool) -> None:
+        self.attempts += 1
+        self.slow += int(slow)
+        self.timeouts += int(not acquired)
+        self.waits[plugin] += round(wait_ms * 1000)
+
+    def snapshot(self) -> dict[str, Any]:
+        result: dict[str, Any] = {"attempts": self.attempts, "slow": self.slow, "timeouts": self.timeouts}
+        for times, key, role in ((self.waits.copy(), "wait_ms", "waiter"), (self.holds.copy(), "held_ms", "holder")):
+            result[key] = times.total() // 1000
+            if times:
+                plugin, duration = times.most_common(1)[0]
+                result[f"top_{role}"] = plugin
+                result[f"top_{role}_ms"] = duration // 1000
+        return result
+
+
+_activity: dict[str, LaneActivity] = {}
+
+
+def lane_activity(lane: str) -> LaneActivity:
+    if lane not in _activity:
+        _activity[lane] = LaneActivity()
+    return _activity[lane]
+
+
 _COUNTERS = (
     "group_messages",
     "command_traffic",
@@ -55,6 +92,7 @@ def _rollover_if_needed() -> None:
     if _day_key == today:
         return
     _day_key = today
+    _activity.clear()
     for key in _COUNTERS:
         _state[key] = 0
     _ingress_ms_samples.clear()
@@ -64,6 +102,7 @@ def _rollover_if_needed() -> None:
 def clear_dispatch_metrics_for_tests() -> None:
     global _day_key
     _day_key = ""
+    _activity.clear()
     for key in _COUNTERS:
         _state[key] = 0
     _ingress_ms_samples.clear()
@@ -219,6 +258,7 @@ def dispatch_metrics_snapshot() -> dict[str, Any]:
     return build_dispatch_metrics_payload(
         day_key=_day_key or _today_key(),
         counters=counters,
+        lane_activity={lane: stats.snapshot() for lane, stats in _activity.copy().items()},
         ingress_duration_ms_p95=p95,
         ingress_full_ms_p95=full_p95,
         send_queue=send_queue_status(),
@@ -235,6 +275,7 @@ def dispatch_metrics_snapshot() -> dict[str, Any]:
 
 def build_dispatch_metrics_payload(
     *,
+    lane_activity: dict[str, Any] | None = None,
     day_key: str,
     counters: dict[str, int],
     ingress_duration_ms_p95: float | None,
@@ -270,6 +311,7 @@ def build_dispatch_metrics_payload(
         "work_aux": work_aux or {},
         "conversation_scheduler": conversation_scheduler or {},
         "lanes": lanes or {},
+        "lane_activity": lane_activity or {},
         "snapshot_health": snapshot_health or {},
         "route_candidates": route_candidates or [],
         "alerts": dispatch_alerts(p95_ms=ingress_duration_ms_p95, pg_util=pg_util, work_aux=work_aux),

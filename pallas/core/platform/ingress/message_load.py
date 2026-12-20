@@ -98,12 +98,14 @@ def lane_wait_overload_threshold_ms() -> int:
     return value
 
 
-def record_lane_wait(wait_ms: float, *, busy: bool = False) -> None:
-    if wait_ms >= lane_wait_overload_threshold_ms():
+def record_lane_wait(wait_ms: float, *, busy: bool = False) -> bool:
+    slow = wait_ms >= lane_wait_overload_threshold_ms()
+    if slow:
         signal_overload(3.0, source="lane")
     from pallas.core.platform.ingress.dispatch_metrics import record_lane_wait as record_lane_wait_metric
 
     record_lane_wait_metric(wait_ms, busy=busy)
+    return slow
 
 
 def record_send_queue_pressure(depth: int, max_depth: int) -> None:
