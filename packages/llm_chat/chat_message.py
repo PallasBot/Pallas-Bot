@@ -21,7 +21,12 @@ from pallas.product.llm import (
     is_llm_chat_service_enabled,
     submit_chat_task,
 )
-from pallas.product.llm.ambient_turn_window import ambient_turn_window_enabled, cancel_window, window_for
+from pallas.product.llm.ambient_turn_window import (
+    AmbientCandidate,
+    ambient_turn_window_enabled,
+    cancel_window,
+    window_for,
+)
 from pallas.product.llm.assembler import (
     ChatPromptAssembler,
     ResolvedGroupExpression,
@@ -54,6 +59,7 @@ from pallas.product.llm.chat_queue import (
 )
 from pallas.product.llm.current_turn_decision import (
     CurrentTurnAction,
+    CurrentTurnDecision,
     CurrentTurnDecisionInput,
     CurrentTurnDeliveryStyle,
     decide_current_turn_with_model,
@@ -526,7 +532,7 @@ async def handle_llm_chat(
     bot_id = int(bot.self_id)
     turn_id = new_turn_id()
 
-    def enqueue(trigger: str) -> None:
+    def enqueue(trigger: str, preselected: CurrentTurnDecision | None = None) -> None:
         enqueue_chat(
             bot,
             event,
@@ -537,6 +543,7 @@ async def handle_llm_chat(
             message_id=message_id,
             is_to_me=is_to_me,
             speak_trigger=trigger,
+            preselected=preselected,
             followup_token=followup_token,
             turn_id=turn_id,
             llm_cfg=llm_cfg,
@@ -786,18 +793,27 @@ async def handle_llm_chat(
 
         if window and decision.reason == "ambient_candidate":
 
-            def submit_selected(selected: bool) -> None:
-                if not selected or should_abandon_ordinary_reply(
+            def submit_selected(result: SpeakDecision, chosen: CurrentTurnDecision | None) -> None:
+                if result.should_speak and should_abandon_ordinary_reply(
                     group_id, source_message_id=message_id, trigger="ambient"
                 ):
                     record_speak(SpeakDecision(False, "ambient_coalesced", decision.score))
                     return
-                result = sample_ambient(decision.score, bot_id, group_id, **sampling)
                 record_speak(result)
                 if result.should_speak:
-                    enqueue("ambient")
+                    enqueue("ambient", chosen)
 
-            window.offer((int(bool(topic or plan)), decision.score), submit_selected)
+            window.offer(
+                AmbientCandidate(
+                    rank=(int(bool(topic or plan)), decision.score),
+                    sender=user_id,
+                    message_id=message_id,
+                    text=plain if mergeable and len(plain) <= 160 else "",
+                    sample=lambda: sample_ambient(decision.score, bot_id, group_id, **sampling),
+                    resolve=submit_selected,
+                ),
+                model_enabled=llm_cfg.llm_current_turn_decision_enabled,
+            )
             return
         record_speak(decision)
         if not decision.should_speak:
@@ -903,8 +919,13 @@ def enqueue_chat(
     turn_id: str,
     llm_cfg: LlmConfig,
     cfg: Config,
+    preselected: CurrentTurnDecision | None = None,
 ) -> None:
+    if preselected and has_pending_chat(int(bot.self_id), group_id, user_id):
+        return
     if not begin_chat_turn(int(bot.self_id), group_id, user_id):
+        if preselected:
+            return
         stash_pending_chat(
             int(bot.self_id),
             group_id,
@@ -994,6 +1015,7 @@ def enqueue_chat(
             llm_cfg=llm_cfg,
             chat_cfg=cfg,
             source_event=source_event,
+            preselected=preselected,
             force_quote_message_id=force_quote_message_id,
         ),
         name=f"llm_chat_prepare:{int(bot.self_id)}:{group_id or 0}:{user_id}",
@@ -1104,6 +1126,7 @@ async def prepare_and_submit_llm_chat_turn(
     llm_cfg: LlmConfig,
     chat_cfg: Config,
     source_event: Event | None | object = _EVENT_CONTEXT_UNSET,
+    preselected: CurrentTurnDecision | None = None,
     force_quote_message_id: int | None = None,
 ) -> None:
     source = event if source_event is _EVENT_CONTEXT_UNSET else source_event
@@ -1456,16 +1479,21 @@ async def prepare_and_submit_llm_chat_turn(
                 if speak_trigger not in ("to_me", "alias", "mention", "followup"):
                     affinity_value = relationship_affinity
         topic = None
-        if speak_trigger == "ambient" and can_read_behavioral_learning(llm_cfg):
+        if (
+            (speak_trigger in {"ambient", "mention", "followup"} or is_to_me)
+            and group_id
+            and can_read_behavioral_learning(llm_cfg)
+        ):
             topic = matched_interest(int(bot.self_id), group_id, user_id, focus_text)
-        topic_interest = bool(topic and is_low_value_social_turn(focus_text))
+        topic_interest = bool(speak_trigger == "ambient" and topic and is_low_value_social_turn(focus_text))
         plan = None
-        if speak_trigger == "ambient" and group_id and not topic_interest and not replied_message_id:
+        if speak_trigger == "ambient" and group_id and not replied_message_id:
             plan = plan_for_turn((int(bot.self_id), group_id, user_id), focus_text, llm_cfg)
-            topic_interest = bool(plan) or is_plan_share(focus_text, user_id, llm_cfg)
-            if topic_interest and (has_multi_party or protocol_reply is not None):
+            plan_related = bool(plan) or is_plan_share(focus_text, user_id, llm_cfg)
+            if plan_related and (has_multi_party or protocol_reply is not None):
                 record_event_stage("reply_gate", "skipped", reason="plan_ambiguous")
                 return
+            topic_interest = topic_interest or plan_related
         necessity = evaluate_reply_necessity_gate(
             text=focus_text,
             topic_interest=topic_interest,
@@ -1604,7 +1632,14 @@ async def prepare_and_submit_llm_chat_turn(
             "before_turn_decision": int((time.perf_counter() - context_started) * 1000),
         }
         turn_decision_started = time.perf_counter()
-        current_turn_decision = await decide_current_turn_with_model(
+        if preselected:
+            if required_tool_intent or not any(
+                item.message_id == preselected.reply_message_id == message_id and item.sender_id == user_id
+                for item in reply_candidates
+            ):
+                record_event_stage("reply_gate", "skipped", reason="ambient_target_unavailable")
+                return
+        current_turn_decision = preselected or await decide_current_turn_with_model(
             CurrentTurnDecisionInput(
                 text=focus_text,
                 topic_interest=topic_interest,
@@ -1993,7 +2028,21 @@ async def prepare_and_submit_llm_chat_turn(
         # 在 client 侧 trim 之后才 merge，逃逸字符预算，且内容与历史里的
         # assistant 轮本身重复。
         style_user_hints: list[str] = []
-        if topic and not has_multi_party and not replied_message_id and not protocol_reply:
+        if (
+            topic
+            and (speak_trigger == "ambient" or topic.choice)
+            and not (has_multi_party or replied_message_id or protocol_reply or plan or chat_context.followup_content)
+            and not turn_policy.needs_tool
+            and section_overrides.get("memory", {}).get("mode") not in {"disable", "replace"}
+            and not (
+                topic.choice
+                and (
+                    not llm_cfg.llm_memory_rag_enabled
+                    or topic.choice in chat_context.memory
+                    or any(topic.choice in text for text in recent_plain)
+                )
+            )
+        ):
             style_user_hints.append(topic.hint())
         if recent_turns or action_replies:
             variation_hint = build_recent_reply_variation_hint(

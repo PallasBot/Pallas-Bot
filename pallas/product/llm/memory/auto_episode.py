@@ -110,18 +110,29 @@ def is_plan_share(text: str, user_id: int, cfg: LlmConfig) -> bool:
     )
 
 
+def delivered_choice(reply: str) -> str:
+    """只采信明确、单一且没有在同一轮撤回的选择。"""
+    from pallas.product.llm.message_guard import contains_likely_prompt_injection
+
+    if not allows_topic_followup(reply) or contains_likely_prompt_injection(reply):
+        return ""
+    if re.search(r"[?？吗呢“”「」]|如果|要是|还是|或者|算了|改口|不选", reply):
+        return ""
+    lines = [part.strip() for part in re.split(r"[，,。！!；;\n]", reply) if part.strip()]
+    choices = [
+        line
+        for line in lines
+        if re.fullmatch(r"(?:那|好呀)?我(?:更|最|比较)?(?:要|想要|选|喜欢|想看|期待)[\u4e00-\u9fff]{1,16}", line)
+    ]
+    if len(choices) != 1 or re.search(r"你|他|她|不|要去", choices[0]):
+        return ""
+    return choices[0]
+
+
 def with_delivered_choice(plan: str, reply: str, limit: int) -> str:
-    """只保留牛牛实际说出的短选择，不把提问或建议写成约定。"""
-    for line in re.split(r"[，,。！!；;\n]", reply):
-        choice = line.strip()
-        if not re.fullmatch(r"(?:那|好呀)?我(?:要|想要|选|喜欢|想看|期待)[\u4e00-\u9fff]{1,16}", choice):
-            continue
-        if re.search(r"你|他|她|吗|呢|不|如果|要是|还是|或者|要去", choice) or not allows_topic_followup(choice):
-            continue
-        joint = plan + REPLY_MARKER + choice
-        if len(joint) <= limit:
-            return joint
-    return plan
+    choice = delivered_choice(reply)
+    joint = plan + REPLY_MARKER + choice
+    return joint if choice and len(joint) <= limit else plan
 
 
 async def _save_auto_episode(

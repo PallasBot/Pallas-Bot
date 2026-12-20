@@ -908,6 +908,9 @@ async def test_personal_followup_memory_is_scoped_recent_and_topic_matched(monke
     assert personal_episode_subject("我明天考科二吗", 7) is None
     assert await auto_episode.maybe_auto_save_episode(**args, addressed=True, delivered_reply="你喜欢红色吗？")
     assert "红色" not in saved.await_args.args[2]
+    for reply in ("我选蓝色的，算了，我选红色的。", "我选红色的，可以吗？", "如果有货，我选红色的。"):
+        assert auto_episode.with_delivered_choice(offer, reply, 120) == offer
+    assert "我更喜欢蓝色的" in auto_episode.with_delivered_choice(offer, "我更喜欢蓝色的，看着清爽。", 120)
     joint_item = {**base, "subject_user_id": 7, "content": joint}
     from pallas.product.llm.memory.followup_guard import confirm_plan_history
     from pallas.product.llm.session_models import LlmChatTurn

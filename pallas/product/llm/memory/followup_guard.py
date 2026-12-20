@@ -346,9 +346,11 @@ async def refresh_plan_index(now: int) -> None:
 
 
 def ambient_plan(key: PlanKey, text: str, *, now: int | None = None) -> dict[str, Any] | None:
-    from pallas.product.llm.reply_necessity import is_low_value_social_turn
+    from pallas.product.llm.reply_necessity import is_low_value_social_turn, looks_like_shared_achievement
 
-    if key not in _plans or not is_low_value_social_turn(text) or not allows_topic_followup(text):
+    if key not in _plans or not allows_topic_followup(text):
+        return None
+    if not (is_low_value_social_turn(text) or (len(text) <= 24 and looks_like_shared_achievement(text))):
         return None
     bare = is_bare_result(text)
     if not bare and not re.search(r"了[！!。~～]*$", text):

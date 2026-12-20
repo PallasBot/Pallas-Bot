@@ -323,6 +323,10 @@ def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open
     assert behavior_feedback.matched_interest(9, 47, 7, text)
     assert behavior_feedback.matched_interest(9, 47, 7, "我的键盘终于组好了！").term == "键盘"
     assert not interests[9, 47, 7]["键盘"].voluntary
+    own = run.model_copy(update={"reply_text": "我更喜欢静音键盘。"})
+    assert build_topic_interests([own, later], 90200)[9, 47, 7]["键盘"].choice == "我更喜欢静音键盘"
+    changed = later.model_copy(update={"reply_text": "我选机械键盘。"})
+    assert build_topic_interests([own, changed], 90200)[9, 47, 7]["键盘"].choice == "我选机械键盘"
     assert build_topic_interests([implicit, later], 90200)[9, 47, 7]["键盘"].voluntary
     assert not behavior_feedback.matched_interest(9, 47, 8, text)
     assert not behavior_feedback.matched_interest(9, 47, 7, "键盘上有我的密码")
@@ -341,6 +345,7 @@ def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open
     plans = guard.build_plan_index([exam], 90200)
     monkeypatch.setattr(guard, "_plans", plans)
     assert guard.ambient_plan(key, "科二又挂了", now=90200) == exam
+    assert guard.ambient_plan(key, "我的科二终于考过了！", now=90200) == exam
     assert guard.ambient_plan(key, "过了！！！", now=90200) == exam
     for progress in ("过了！！！", "过啦！", "科二又挂了"):
         matched = bool(guard.ambient_plan(key, progress, now=90200))
@@ -422,6 +427,36 @@ def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open
         await say(48, 7, 25, "别说了")
         pending.finish()
         assert len(selected) == 1
+
+        from pallas.product.llm import provider_client
+        from unittest.mock import AsyncMock
+
+        cfg.llm_current_turn_decision_enabled = True
+        choose_topic = AsyncMock(return_value={"content": (
+            '{"action":"REPLY","social_action":"ANSWER","delivery_style":"QUOTE","reply_message_id":-27}'
+        )})
+        monkeypatch.setattr(provider_client, "complete_chat_message", choose_topic)
+        await say(49, 7, 26, "大家有没有做面包的建议？")
+        await say(49, 8, -27, "我第一次做陶杯成功了！")
+        job = window_for((9, 49)).finish()
+        assert job is not None
+        await job
+        assert choose_topic.await_count == 1
+        assert (selected[-1]["user_id"], selected[-1]["message_id"]) == (8, -27)
+        assert selected[-1]["plain"] == "我第一次做陶杯成功了！"
+        assert selected[-1]["preselected"].reply_message_id == -27
+        await say(50, 7, 28, "大家有没有做面包的建议？")
+        await say(50, 8, 29, "我第一次做陶杯成功了！")
+        await window_for((9, 50)).finish()
+        assert len(selected) == 2
+        await say(51, 7, 26, "大家有没有做面包的建议？")
+        await say(51, 8, -27, "我第一次做陶杯成功了！")
+        inflight = window_for((9, 51)).finish()
+        from pallas.product.llm.ambient_turn_window import cancel_window
+
+        cancel_window((9, 51))
+        await asyncio.gather(inflight, return_exceptions=True)
+        assert inflight.cancelled() and len(selected) == 2
 
     asyncio.run(choose())
 

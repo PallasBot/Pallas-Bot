@@ -38,8 +38,11 @@ _settle_task: asyncio.Task[Any] | None = None
 class TopicInterest:
     term: str
     voluntary: bool
+    choice: str = ""
 
     def hint(self) -> str:
+        if self.choice:
+            return f"以前和这位群友聊「{self.term}」时，你说过「{self.choice}」。这是你当时的取舍，可以有新想法。"
         reason = "有一次你主动接话，对方也接着聊了" if self.voluntary else "你曾在交流中表达过兴趣"
         return f"你和这位群友在不同日子聊过「{self.term}」，{reason}。别据此猜以前的细节。"
 
@@ -49,6 +52,8 @@ _interests: InterestIndex = {}
 
 
 def build_topic_interests(runs: list[BehaviorRun], now: int) -> InterestIndex:
+    from pallas.product.llm.memory.auto_episode import delivered_choice
+
     first_seen = {}
     interests = {}
     for run in sorted(runs, key=lambda item: item.created_at):
@@ -79,22 +84,29 @@ def build_topic_interests(runs: list[BehaviorRun], now: int) -> InterestIndex:
             and run.auto_feedback_payload.get("source") in {"session", "mixed"}
             and not run.auto_feedback_payload.get("rejection_tone")
         )
+        choice = delivered_choice(run.reply_text) if not run.auto_feedback_payload.get("rejection_tone") else ""
         initiated = voluntary or expresses_interest(run.reply_text)
         history = first_seen.setdefault(key, {})
         for term in topics:
             mentioned = term in run.reply_text.lower()
             evidence = history.setdefault(term, {})
+            chose_topic = term in choice
+            if chose_topic:
+                evidence["choice"] = choice
+            interested = initiated or chose_topic
             if mentioned:
                 evidence.setdefault("mentioned", run.created_at)
-            if initiated:
+            if interested:
                 evidence.setdefault("interested", run.created_at)
             if voluntary:
                 evidence["voluntary"] = True
             cutoff = run.created_at - 86400
-            if (initiated and evidence.get("mentioned", now) <= cutoff) or (
+            if (interested and evidence.get("mentioned", now) <= cutoff) or (
                 mentioned and evidence.get("interested", now) <= cutoff
             ):
-                interests.setdefault(key, {})[term] = TopicInterest(term, "voluntary" in evidence)
+                interests.setdefault(key, {})[term] = TopicInterest(
+                    term, "voluntary" in evidence, evidence.get("choice", "")
+                )
     return {key: terms for key, terms in interests.items() if terms}
 
 
