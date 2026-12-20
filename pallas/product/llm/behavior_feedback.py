@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from dataclasses import dataclass
 from typing import Any
 
 from nonebot import get_driver, logger
@@ -31,10 +32,23 @@ _SETTLE_MAX_PER_PASS = 300
 
 _startup_bound = False
 _settle_task: asyncio.Task[Any] | None = None
-_interests: dict[tuple[int, int, int], set[str]] = {}
 
 
-def build_topic_interests(runs: list[BehaviorRun], now: int) -> dict[tuple[int, int, int], set[str]]:
+@dataclass(frozen=True, slots=True)
+class TopicInterest:
+    term: str
+    voluntary: bool
+
+    def hint(self) -> str:
+        reason = "有一次你主动接话，对方也接着聊了" if self.voluntary else "你曾在交流中表达过兴趣"
+        return f"你和这位群友在不同日子聊过「{self.term}」，{reason}。别据此猜以前的细节。"
+
+
+InterestIndex = dict[tuple[int, int, int], dict[str, TopicInterest]]
+_interests: InterestIndex = {}
+
+
+def build_topic_interests(runs: list[BehaviorRun], now: int) -> InterestIndex:
     first_seen = {}
     interests = {}
     for run in sorted(runs, key=lambda item: item.created_at):
@@ -55,16 +69,17 @@ def build_topic_interests(runs: list[BehaviorRun], now: int) -> dict[tuple[int, 
             for term in list(first_seen.get(key, {})):
                 if term in run.user_text.lower() or term in run.reply_text.lower():
                     del first_seen[key][term]
-                    interests.get(key, set()).discard(term)
+                    interests.get(key, {}).pop(term, None)
             continue
         topics = run.auto_feedback_payload.get("confirmed_topics")
         if not topics or run.final_outcome not in (BehaviorOutcome.NEUTRAL, BehaviorOutcome.ENGAGED):
             continue
-        initiated = expresses_interest(run.reply_text) or (
+        voluntary = (
             run.auto_feedback_payload.get("voluntary_reply") is True
             and run.auto_feedback_payload.get("source") in {"session", "mixed"}
             and not run.auto_feedback_payload.get("rejection_tone")
         )
+        initiated = voluntary or expresses_interest(run.reply_text)
         history = first_seen.setdefault(key, {})
         for term in topics:
             mentioned = term in run.reply_text.lower()
@@ -73,25 +88,25 @@ def build_topic_interests(runs: list[BehaviorRun], now: int) -> dict[tuple[int, 
                 evidence.setdefault("mentioned", run.created_at)
             if initiated:
                 evidence.setdefault("interested", run.created_at)
+            if voluntary:
+                evidence["voluntary"] = True
             cutoff = run.created_at - 86400
             if (initiated and evidence.get("mentioned", now) <= cutoff) or (
                 mentioned and evidence.get("interested", now) <= cutoff
             ):
-                interests.setdefault(key, set()).add(term)
+                interests.setdefault(key, {})[term] = TopicInterest(term, "voluntary" in evidence)
     return {key: terms for key, terms in interests.items() if terms}
 
 
-def has_topic_interest(bot_id: int, group_id: int | None, user_id: int, text: str) -> bool:
+def matched_interest(bot_id: int, group_id: int | None, user_id: int, text: str) -> TopicInterest | None:
     from pallas.product.llm.memory.followup_guard import allows_topic_followup
-    from pallas.product.llm.reply_necessity import is_low_value_social_turn
 
     topics = _interests.get((bot_id, group_id, user_id))
-    return bool(
-        topics
-        and is_low_value_social_turn(text)
-        and allows_topic_followup(text)
-        and any(term in text.lower() for term in topics)
-    )
+    if not topics or not allows_topic_followup(text):
+        return None
+    plain = text.lower()
+    term = min((term for term in topics if term in plain), key=lambda t: (-len(t), plain.index(t)), default="")
+    return topics.get(term)
 
 
 async def settle_pending_behavior_runs(*, now: int | None = None) -> int:

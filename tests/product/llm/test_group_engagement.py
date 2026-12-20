@@ -320,9 +320,12 @@ def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open
     from pallas.product.llm import behavior_feedback
 
     monkeypatch.setattr(behavior_feedback, "_interests", interests)
-    assert behavior_feedback.has_topic_interest(9, 47, 7, text)
-    assert not behavior_feedback.has_topic_interest(9, 47, 8, text)
-    assert not behavior_feedback.has_topic_interest(9, 47, 7, "键盘上有我的密码")
+    assert behavior_feedback.matched_interest(9, 47, 7, text)
+    assert behavior_feedback.matched_interest(9, 47, 7, "我的键盘终于组好了！").term == "键盘"
+    assert not interests[9, 47, 7]["键盘"].voluntary
+    assert build_topic_interests([implicit, later], 90200)[9, 47, 7]["键盘"].voluntary
+    assert not behavior_feedback.matched_interest(9, 47, 8, text)
+    assert not behavior_feedback.matched_interest(9, 47, 7, "键盘上有我的密码")
     from pallas.product.llm.memory import followup_guard as guard
 
     monkeypatch.setenv("PALLAS_FOLLOWUP_STATE_PATH", str(tmp_path / "asked.json"))
@@ -377,20 +380,50 @@ def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open
         == "skip"
     )
     assert decide_current_turn_by_rule(CurrentTurnDecisionInput(text=text, topic_interest=True)).action.value == "REPLY"
-    from pallas.product.llm.ambient_turn_window import (
-        clear_ambient_turn_buffers_for_tests,
-        note_ambient_turn_and_should_flush,
-        note_unscored_ambient,
-    )
+    import asyncio
+    from types import SimpleNamespace
 
-    clear_ambient_turn_buffers_for_tests()
-    scope = dict(bot_id=9, group_id=47, user_id=10)
-    assert note_ambient_turn_and_should_flush(**scope, text="刚试了个新配方", message_id=21)[0]
-    note_unscored_ambient(9, 47, 10, 21)
-    assert not note_ambient_turn_and_should_flush(**{**scope, "user_id": 11}, text="有人知道怎么修吗？")[0]
-    assert note_ambient_turn_and_should_flush(**scope, text="我第一次做蛋糕成功了！")[0]
-    assert not note_ambient_turn_and_should_flush(**scope, text="大家有什么建议吗？")[0]
-    clear_ambient_turn_buffers_for_tests()
+    from packages.llm_chat import chat_message
+    from pallas.product.llm.ambient_turn_window import window_for
+
+    cfg = chat_message.get_llm_config().model_copy(update={
+        "llm_chat_enabled": True,
+        "llm_speak_perception_enabled": True,
+        "llm_speak_ambient_enabled": True,
+        "llm_speak_ambient_rate": 1.0,
+    })
+    selected = []
+    monkeypatch.setattr(chat_message, "get_llm_config", lambda: cfg)
+    monkeypatch.setattr(chat_message, "is_llm_chat_service_enabled", lambda: True)
+    monkeypatch.setattr(chat_message, "enqueue_chat", lambda bot, event, **kw: selected.append(kw))
+    monkeypatch.setattr(chat_message, "emit_turn_telemetry", lambda **kw: None)
+
+    async def say(group, speaker, mid, body):
+        event = SimpleNamespace(
+            group_id=group, user_id=speaker, message_id=mid, get_plaintext=lambda: body, get_message=lambda: body
+        )
+        await chat_message.handle_llm_chat(SimpleNamespace(self_id=9), event)
+
+    async def choose():
+        clear_speak_perception_state()
+        clear_group_activity_for_tests()
+        await say(47, 7, 21, "我的键盘")
+        await say(47, 7, 22, "终于组好了")
+        await say(47, 8, 23, "有人知道怎么修电脑吗？")
+        assert not selected
+        window = window_for((9, 47))
+        window.finish()
+        window.finish()
+        assert len(selected) == 1
+        assert selected[0]["plain"] == "我的键盘\n终于组好了"
+        assert (selected[0]["user_id"], selected[0]["message_id"]) == (7, 22)
+        await say(48, 7, 24, "有人知道怎么修电脑吗？")
+        pending = window_for((9, 48))
+        await say(48, 7, 25, "别说了")
+        pending.finish()
+        assert len(selected) == 1
+
+    asyncio.run(choose())
 
     clear_group_activity_for_tests()
     observe_human_message(44, 10, message_id=30, now=300)

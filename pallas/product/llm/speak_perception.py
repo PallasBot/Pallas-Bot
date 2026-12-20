@@ -320,6 +320,7 @@ def evaluate_speak_perception(
     rng: random.Random | None = None,
     now: float | None = None,
     record_ambient: bool = True,
+    defer_sample: bool = False,
 ) -> SpeakDecision:
     """判定是否应进入 llm_chat。
 
@@ -386,18 +387,6 @@ def evaluate_speak_perception(
     ):
         return SpeakDecision(False, "back_and_forth", 0)
 
-    if not _ambient_cooldown_ok(group_id, cooldown_sec=ambient_cooldown_sec, now=ts):
-        return SpeakDecision(False, "ambient_cooldown", 0)
-
-    if not _ambient_budget_available(
-        bot_id,
-        group_id,
-        limit=ambient_budget_limit,
-        window_sec=ambient_budget_window_sec,
-        now=ts,
-    ):
-        return SpeakDecision(False, "ambient_budget", 0)
-
     necessity = score_reply_necessity(
         text=plain,
         topic_interest=topic_interest,
@@ -415,6 +404,42 @@ def evaluate_speak_perception(
     if score < effective_min_score:
         return SpeakDecision(False, "ambient_low_score", score)
 
+    if defer_sample:
+        return SpeakDecision(False, "ambient_candidate", score)
+    return sample_ambient(
+        score,
+        bot_id,
+        group_id,
+        ambient_rate,
+        ambient_cooldown_sec,
+        ambient_budget_limit,
+        ambient_budget_window_sec,
+        rng=rng,
+        now=ts,
+        record_ambient=record_ambient,
+    )
+
+
+def sample_ambient(
+    score: int,
+    bot_id: int | None,
+    group_id: int | None,
+    ambient_rate: float,
+    ambient_cooldown_sec: int,
+    ambient_budget_limit: int,
+    ambient_budget_window_sec: int,
+    *,
+    rng: random.Random | None = None,
+    now: float | None = None,
+    record_ambient: bool = True,
+) -> SpeakDecision:
+    ts = time.time() if now is None else now
+    if not _ambient_cooldown_ok(group_id, cooldown_sec=ambient_cooldown_sec, now=ts):
+        return SpeakDecision(False, "ambient_cooldown", 0)
+    if not _ambient_budget_available(
+        bot_id, group_id, limit=ambient_budget_limit, window_sec=ambient_budget_window_sec, now=ts
+    ):
+        return SpeakDecision(False, "ambient_budget", 0)
     roll = (rng or random).random()
     if roll > max(0.0, min(1.0, float(ambient_rate))):
         return SpeakDecision(False, "ambient_miss", score)

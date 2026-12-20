@@ -2,22 +2,59 @@
 
 from __future__ import annotations
 
-import time
+import asyncio
+from contextvars import copy_context
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from pallas.core.foundation.config.repo_settings import repo_env_raw_value
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 _DEFAULT_IDLE_SEC = 1.5
 
 
 @dataclass
-class _GroupAmbientBuf:
-    last_mono: float
-    first_message_id: int
-    retry_user_id: int | None = None
+class AmbientWindow:
+    key: tuple[int, int]
+    timer: asyncio.TimerHandle | None = None
+    speaker: int = 0
+    fragments: tuple[str, ...] = ()
+    rank: tuple[int, int] = (-1, 0)
+    resolve: Callable[[bool], None] | None = None
+
+    def add_text(self, user_id: int, text: str) -> str:
+        if not text or user_id != self.speaker or len(text) > 48:
+            self.fragments = ()
+        self.speaker = user_id
+        if text and len(text) <= 48:
+            self.fragments = (*self.fragments[-2:], text)
+            return "\n".join(self.fragments)
+        return text
+
+    def offer(self, rank: tuple[int, int], resolve: Callable[[bool], None]) -> None:
+        if rank < self.rank:
+            resolve(False)
+            return
+        if self.resolve:
+            self.resolve(False)
+        context = copy_context()
+        self.rank = rank
+        self.resolve = lambda selected: context.run(resolve, selected)
+
+    def finish(self, selected: bool = True) -> None:
+        if _BUFFERS.get(self.key) is not self:
+            return
+        del _BUFFERS[self.key]
+        if self.timer:
+            self.timer.cancel()
+        resolve, self.resolve = self.resolve, None
+        if resolve:
+            resolve(selected)
 
 
-_BUFFERS: dict[tuple[int, int], _GroupAmbientBuf] = {}
+_BUFFERS: dict[tuple[int, int], AmbientWindow] = {}
 
 
 def ambient_turn_window_enabled() -> bool:
@@ -40,48 +77,13 @@ def ambient_turn_idle_sec() -> float:
         return _DEFAULT_IDLE_SEC
 
 
-def clear_ambient_turn_buffers_for_tests() -> None:
-    _BUFFERS.clear()
+def cancel_window(key: tuple[int, int]) -> None:
+    if buf := _BUFFERS.get(key):
+        buf.finish(False)
 
 
-def note_unscored_ambient(bot_id: int, group_id: int | None, user_id: int, message_id: int) -> None:
-    """首句未达到抽样分数，允许同一人补全一次；迟到的结果不能重开新窗。"""
-    buf = _BUFFERS.get((bot_id, group_id)) if group_id else None
-    if buf and message_id and buf.first_message_id == message_id:
-        buf.retry_user_id = user_id
-        buf.first_message_id = 0
-
-
-def note_ambient_turn_and_should_flush(
-    *,
-    bot_id: int,
-    group_id: int | None,
-    user_id: int,
-    text: str,
-    message_id: int = 0,
-    force: bool = False,
-) -> tuple[bool, str]:
-    """ambient 是否应进入 speak 评估。
-
-    ``force=True``（@ / mention / followup）立即放行。
-    首句未抽样时，仅允许本人补充的开放提问或成果分享进入评估。
-    """
-    body = (text or "").strip()
-    if force or group_id is None or not ambient_turn_window_enabled():
-        return True, body
-
-    key = (int(bot_id), int(group_id))
-    now = time.monotonic()
-    idle = ambient_turn_idle_sec()
-    buf = _BUFFERS.get(key)
-    if buf is None or (now - buf.last_mono) >= idle:
-        _BUFFERS[key] = _GroupAmbientBuf(now, message_id)
-        return True, body
-    buf.last_mono = now
-    if buf.retry_user_id == user_id:
-        from pallas.product.llm.reply_necessity import looks_like_open_group_question, looks_like_shared_achievement
-
-        if looks_like_open_group_question(body) or looks_like_shared_achievement(body):
-            buf.retry_user_id = None
-            return True, body
-    return False, ""
+def window_for(key: tuple[int, int]) -> AmbientWindow:
+    if key not in _BUFFERS:
+        buf = _BUFFERS[key] = AmbientWindow(key)
+        buf.timer = asyncio.get_running_loop().call_later(ambient_turn_idle_sec(), buf.finish)
+    return _BUFFERS[key]
