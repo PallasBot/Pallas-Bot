@@ -79,6 +79,45 @@ async def test_bundle_lookup_tracks_corpus_scope(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("layer", ["composite", "snapshot"])
+async def test_invalidated_corpus_query_cannot_replace_new_result(layer, monkeypatch):
+    from pallas.core.foundation.db.repository_pg import lifecycle
+    from pallas.product.corpus import find_cache
+
+    monkeypatch.setattr("pallas.core.foundation.db.pool_budget.pg_pool_under_pressure", lambda **_: False)
+    if layer == "snapshot":
+        lookup = lifecycle.cached_reply_query_snapshot
+        invalidate = lifecycle.clear_reply_query_snapshot_cache
+    else:
+        lookup = find_cache.cached_find_by_keywords_for_reply
+        invalidate = find_cache.invalidate_find_cache
+    key = "查询期间更新语料"
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def old_read(_):
+        started.set()
+        await release.wait()
+        return "旧"
+
+    fresh = AsyncMock(return_value="新")
+    await invalidate(key)
+    pending = asyncio.create_task(lookup(key, old_read))
+    try:
+        await asyncio.wait_for(started.wait(), 1)
+        await invalidate(key)
+        assert await asyncio.wait_for(lookup(key, fresh), 1) == "新"
+        release.set()
+        await pending
+        assert await lookup(key, fresh) == "新"
+        fresh.assert_awaited_once()
+    finally:
+        release.set()
+        await pending
+        await invalidate(key)
+
+
+@pytest.mark.asyncio
 async def test_context_find_repeat_detection():
     from packages.repeater.responder import Responder
 

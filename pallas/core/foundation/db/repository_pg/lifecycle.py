@@ -669,6 +669,7 @@ async def clear_reply_query_snapshot_cache(keywords: str | None = None) -> None:
         key = keywords.strip()
         if key:
             _reply_query_snapshot_cache.pop(key, None)
+            _reply_query_snapshot_inflight.pop(key, None)
 
 
 async def cached_reply_query_snapshot(
@@ -732,10 +733,12 @@ async def cached_reply_query_snapshot(
         return None
     except Exception as exc:
         async with _reply_query_snapshot_lock:
-            if _reply_query_snapshot_inflight.get(key) is task:
+            current = _reply_query_snapshot_inflight.get(key) is task
+            if current:
                 _reply_query_snapshot_inflight.pop(key, None)
         if is_pg_pool_timeout_error(exc):
-            mark_reply_db_fail(key)
+            if current:
+                mark_reply_db_fail(key)
             logger.debug(
                 "Reply query snapshot skipped after a database timeout for keyword length [{}].",
                 len(key),
@@ -744,8 +747,9 @@ async def cached_reply_query_snapshot(
         raise
 
     async with _reply_query_snapshot_lock:
-        if _reply_query_snapshot_inflight.get(key) is task:
-            _reply_query_snapshot_inflight.pop(key, None)
+        if _reply_query_snapshot_inflight.get(key) is not task:
+            return ctx
+        _reply_query_snapshot_inflight.pop(key, None)
         _reply_query_snapshot_cache[key] = (time.monotonic() + reply_snapshot_ttl_sec(), ctx)
         _reply_query_snapshot_cache.move_to_end(key)
         while len(_reply_query_snapshot_cache) > reply_snapshot_max_entries():

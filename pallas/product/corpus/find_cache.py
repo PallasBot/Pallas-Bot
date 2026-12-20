@@ -90,10 +90,12 @@ async def _cached_find(
         ctx = await asyncio.shield(task)
     except Exception as exc:
         async with _find_lock:
-            if inflight.get(key) is task:
+            current = inflight.get(key) is task
+            if current:
                 inflight.pop(key, None)
         if is_pg_pool_timeout_error(exc):
-            mark_reply_db_fail(key)
+            if current:
+                mark_reply_db_fail(key)
             if for_reply:
                 logger.debug(
                     "Corpus find reply was skipped after database timeout for keyword length [{}]",
@@ -106,7 +108,7 @@ async def _cached_find(
     async with _find_lock:
         if inflight.get(key) is task:
             inflight.pop(key, None)
-        cache[key] = (expire_at, ctx)
+            cache[key] = (expire_at, ctx)
     return ctx
 
 
@@ -137,6 +139,8 @@ async def invalidate_find_cache(keywords: str | None = None) -> None:
         if key:
             _find_cache.pop(key, None)
             _reply_find_cache.pop(key, None)
+            _find_inflight.pop(key, None)
+            _reply_find_inflight.pop(key, None)
             _reply_db_fail_until.pop(key, None)
 
 

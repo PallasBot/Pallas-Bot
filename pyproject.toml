@@ -133,4 +133,4 @@ addopts = ["--import-mode=importlib"]
 # 测试总量预算（CI 由 tools/check_test_budget.py 检查）；超限需在同一 PR 调整并说明原因。
 [tool.test_budget]
 max_files = 140
-max_collected = 2512  # 增加互通范围变更时的缓存及在途查询回归
+max_collected = 2514  # 增加复合仓库与 PG 快照并发失效回归
