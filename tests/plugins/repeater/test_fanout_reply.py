@@ -175,6 +175,7 @@ async def test_send_repeater_answers_skips_empty_post_processed_message(monkeypa
 
 @pytest.mark.asyncio
 async def test_send_repeater_answers_records_corpus_route_once(monkeypatch):
+    from pallas.core.platform.ingress import send_queue
     from pallas.product import message_scrub
     from pallas.product.message_scrub import group_extra
 
@@ -204,22 +205,31 @@ async def test_send_repeater_answers_records_corpus_route_once(monkeypatch):
     async def pass_proc(item, *_args):
         return Message(item)
 
-    async def no_sleep(_delay):
-        return None
-
     async def no_sticker_followup(*_args, **_kwargs):
         return False
+
+    clock = Mock()
+    clock.monotonic.return_value = 0
+    monkeypatch.setattr(fanout_reply, "time", clock)
+    monkeypatch.setattr(send_queue, "time", clock)
+    elapsed = 5
+
+    async def advance(_delay):
+        clock.monotonic.return_value += elapsed
 
     bot = FakeBot()
     monkeypatch.setattr(fanout_reply, "BotConfig", lambda *_args, **_kwargs: FakeConfig())
     monkeypatch.setattr(fanout_reply, "get_bot", lambda _bot_id: bot)
-    monkeypatch.setattr(fanout_reply.asyncio, "sleep", no_sleep)
+    monkeypatch.setattr(fanout_reply.asyncio, "sleep", advance)
     monkeypatch.setattr(repeater, "post_proc", pass_proc)
     monkeypatch.setattr(sticker_followup, "maybe_send_repeater_sticker_followup", no_sticker_followup)
 
     clear_llm_task_metrics_for_tests()
     try:
         await fanout_reply.send_repeater_answers(111, 222, answers())
+        assert bot.calls == 3
+        elapsed = 9
+        await fanout_reply.send_repeater_answers(111, 222, answers(), fanout=True)
         assert bot.calls == 3
         snap = llm_task_metrics_snapshot()
         assert snap["by_task"]["other"]["route_counts"] == {"corpus_select": 1}

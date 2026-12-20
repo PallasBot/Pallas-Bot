@@ -16,7 +16,7 @@ if TYPE_CHECKING:
 
 
 from pallas.api.logging import format_plugin_event
-from pallas.api.platform import GROUP_ONLINE_TTL_SEC
+from pallas.api.platform import GROUP_ONLINE_TTL_SEC, SendExpiredError, send_deadline
 from pallas.core.foundation.config import BotConfig
 from pallas.core.platform.bot_runtime.send_unavailable import BOT_SEND_UNAVAILABLE_ERRORS, log_bot_send_unavailable
 from pallas.core.platform.ingress.message_payload import event_message_to_cq
@@ -224,6 +224,7 @@ async def send_repeater_answers(bot_id: int, group_id: int, answers, *, fanout: 
 
     log_tag = "fanout" if fanout else "reply"
     send_context = "repeater_fanout" if fanout else "repeater_reply"
+    first_send_deadline = time.monotonic() + REPEATER_REPLY_COOLDOWN
 
     config = BotConfig(bot_id, group_id)
 
@@ -276,8 +277,9 @@ async def send_repeater_answers(bot_id: int, group_id: int, answers, *, fanout: 
         try:
             from pallas.product.llm.sticker_followup import suppress_outgoing_sticker_followup
 
-            with suppress_outgoing_sticker_followup():
+            with send_deadline(first_send_deadline), suppress_outgoing_sticker_followup():
                 result = await bot.send_group_msg(group_id=group_id, message=msg)
+            first_send_deadline = None
             from pallas.core.platform.ai_callback.delivery import parse_delivery_message_id
             from pallas.product.llm.bot_reply_context import record_bot_reply_context
 
@@ -299,6 +301,8 @@ async def send_repeater_answers(bot_id: int, group_id: int, answers, *, fanout: 
 
             await maybe_send_repeater_sticker_followup(bot, group_id, str(msg))
 
+        except SendExpiredError:
+            return
         except BOT_SEND_UNAVAILABLE_ERRORS as e:
             log_bot_send_unavailable(e, context=send_context, bot=bot_id, group=group_id)
 

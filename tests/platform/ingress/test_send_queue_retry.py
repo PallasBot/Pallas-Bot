@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from unittest.mock import MagicMock
 
 import pytest
@@ -144,6 +145,21 @@ async def test_network_error_is_retried_then_succeeds(monkeypatch: pytest.Monkey
         status = send_queue.send_queue_status()
         assert status["retries"] == 1
         assert status["sent"] == 1
+        calls["count"] = 0
+        monkeypatch.setattr(send_queue, "send_queue_retry_backoff_base_sec", lambda: 60.0)
+        with send_queue.send_deadline(time.monotonic() + 5), pytest.raises(send_queue.SendExpiredError):
+            await asyncio.wait_for(
+                send_queue.enqueue_call_api(None, MagicMock(self_id="123"), "send_group_msg"), timeout=1
+            )
+        assert calls["count"] == 1
+        assert send_queue.send_queue_status()["depth"] == 0
+        assert send_queue.send_queue_status()["expired"] == 1
+        assert await send_queue.enqueue_call_api(None, MagicMock(self_id="123"), "send_group_msg") == result
+        monkeypatch.setattr(send_queue, "is_send_bot_in_risk_cooldown", lambda _bot_id: 60)
+        with send_queue.send_deadline(time.monotonic() + 5), pytest.raises(send_queue.SendExpiredError):
+            await asyncio.wait_for(send_queue.enqueue_call_api(None, MagicMock(), "send_group_msg"), timeout=1)
+        assert calls["count"] == 2
+        assert send_queue.send_queue_status()["depth"] == 0
     finally:
         await send_queue.stop_send_queue_workers()
 

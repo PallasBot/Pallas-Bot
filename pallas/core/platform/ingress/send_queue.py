@@ -19,6 +19,7 @@ from pallas.core.platform.ingress.dispatch_runtime_config import get_ingress_dis
 _ORIGINAL_CALL_API = None
 _PATCHED = False
 _BYPASS = contextvars.ContextVar("_ingress_send_queue_bypass", default=False)
+_SEND_DEADLINE: contextvars.ContextVar[float | None] = contextvars.ContextVar("send_deadline", default=None)
 # Explicitly single-attempt media delivery keeps queue rate limiting but never retries.
 SingleSendBefore = Callable[[], Awaitable[None]]
 _SINGLE_SEND_BEFORE: contextvars.ContextVar[SingleSendBefore | None] = contextvars.ContextVar(
@@ -43,6 +44,7 @@ _STATS = {
     "enqueued": 0,
     "sent": 0,
     "dropped": 0,
+    "expired": 0,
     "errors": 0,
     "retries": 0,
     "retry_dropped": 0,
@@ -93,6 +95,7 @@ class SendQueueItem:
     queue_call_started_at: float | None = None
     queue_wait_observed: bool = False
     single_send_before: SingleSendBefore | None = None
+    expires_at: float | None = None
 
 
 def send_queue_enabled() -> bool:
@@ -200,6 +203,26 @@ class FairSendQueue(asyncio.PriorityQueue[tuple[int, int, int, tuple[str, str], 
 
 def should_queue_api(api: str) -> bool:
     return api in _QUEUED_APIS
+
+
+class SendExpiredError(Exception):
+    """发送窗口已结束，未发起本次协议调用。"""
+
+
+def require_send_window(expires_at: float | None) -> None:
+    if expires_at is not None and time.monotonic() >= expires_at:
+        _STATS["expired"] += 1
+        raise SendExpiredError
+
+
+@contextmanager
+def send_deadline(expires_at: float | None) -> Generator[None, None, None]:
+    require_send_window(expires_at)
+    token = _SEND_DEADLINE.set(expires_at)
+    try:
+        yield
+    finally:
+        _SEND_DEADLINE.reset(token)
 
 
 @contextmanager
@@ -508,6 +531,14 @@ async def _requeue_item_with_delay(item: SendQueueItem, delay: float) -> None:
     queue.schedule(item)
 
 
+def expire_before_send(item: SendQueueItem, delay: float = 0.0) -> bool:
+    if item.expires_at is None or time.monotonic() + delay < item.expires_at:
+        return False
+    _STATS["expired"] += 1
+    _finish_queue_item(item, error=SendExpiredError())
+    return True
+
+
 def _schedule_queue_retry(item: SendQueueItem, delay: float) -> None:
     task = asyncio.create_task(_requeue_item_with_delay(item, delay), name="ingress_send_queue_retry")
     item.retry_task = task
@@ -543,6 +574,8 @@ async def _execute_queue_item(item: SendQueueItem) -> None:
         return
     bot_self_id = str(getattr(item.bot, "self_id", ""))
     cooldown_left = is_send_bot_in_risk_cooldown(bot_self_id)
+    if expire_before_send(item, max(0.0, cooldown_left)):
+        return
     if cooldown_left > 0:
         _schedule_queue_retry(item, cooldown_left)
         return
@@ -551,6 +584,8 @@ async def _execute_queue_item(item: SendQueueItem) -> None:
         await _rate_limit_wait(bot_self_id)
         if item.future.cancelled() or item.completed:
             _finish_queue_item(item)
+            return
+        if expire_before_send(item):
             return
         if item.single_send_before is not None:
             await item.single_send_before()
@@ -577,9 +612,11 @@ async def _execute_queue_item(item: SendQueueItem) -> None:
         ):
             item.attempt += 1
             delay = send_error_retry_delay_sec(item.api, exc, item.attempt)
-            _STATS["retries"] += 1
             if is_risk_limited_send_error(item.api, exc):
                 note_send_risk_failure(bot_self_id)
+            if expire_before_send(item, delay):
+                return
+            _STATS["retries"] += 1
             log_rate_limited(
                 logger,
                 "warning",
@@ -632,6 +669,8 @@ async def _send_queue_worker(_worker_id: int) -> None:
 
 
 async def enqueue_call_api(adapter: Any, bot: Any, api: str, **data: Any) -> Any:
+    expires_at = _SEND_DEADLINE.get()
+    require_send_window(expires_at)
     queue_wait_observer = _QUEUE_WAIT_OBSERVER.get()
     queue_call_started_at = time.monotonic() if queue_wait_observer is not None else None
     queue = _QUEUE
@@ -675,17 +714,22 @@ async def enqueue_call_api(adapter: Any, bot: Any, api: str, **data: Any) -> Any
                 raise RuntimeError("send_queue stopped while waiting for capacity")
             changed.clear()
             remaining = deadline - asyncio.get_running_loop().time()
+            if expires_at is not None:
+                remaining = min(remaining, expires_at - time.monotonic())
             if remaining <= 0:
+                require_send_window(expires_at)
                 _STATS["dropped"] += 1
                 raise TimeoutError("send_queue enqueue timed out")
             try:
                 await asyncio.wait_for(changed.wait(), timeout=remaining)
             except TimeoutError as exc:
+                require_send_window(expires_at)
                 _STATS["dropped"] += 1
                 raise TimeoutError("send_queue enqueue timed out") from exc
         if _QUEUE is not queue or _GENERATION != generation or _STOPPING:
             raise RuntimeError("send_queue stopped while waiting for capacity")
 
+    require_send_window(expires_at)
     loop = asyncio.get_running_loop()
     future: asyncio.Future[Any] = loop.create_future()
     item = SendQueueItem(
@@ -698,6 +742,7 @@ async def enqueue_call_api(adapter: Any, bot: Any, api: str, **data: Any) -> Any
         queue_wait_observer=queue_wait_observer,
         queue_call_started_at=queue_call_started_at,
         single_send_before=_SINGLE_SEND_BEFORE.get(),
+        expires_at=expires_at,
     )
     future.add_done_callback(lambda _future: _cancel_item_retry_if_cancelled(item))
     _ACTIVE_ITEMS.add(item)
@@ -714,6 +759,8 @@ async def enqueue_call_api(adapter: Any, bot: Any, api: str, **data: Any) -> Any
 async def patched_call_api(adapter: Any, bot: Any, api: str, **data: Any) -> Any:
     if _BYPASS.get() or not send_queue_enabled() or not should_queue_api(api):
         assert _ORIGINAL_CALL_API is not None
+        if should_queue_api(api):
+            require_send_window(_SEND_DEADLINE.get())
         before = _SINGLE_SEND_BEFORE.get()
         if before is not None:
             await before()
