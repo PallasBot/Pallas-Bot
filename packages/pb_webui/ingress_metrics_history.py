@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 
 from pallas.core.platform.ingress.dispatch_metrics import OVERLOAD_COUNTERS
-from pallas.core.platform.ingress.hotpath_metrics import LEARN_SKIP_COUNTERS
+from pallas.core.platform.ingress.hotpath_metrics import LEARN_SKIP_COUNTERS, REPLY_COUNTERS
 from pallas.core.platform.shard.repeater_ingress_metrics import REPEATER_GATE_COUNTERS
 
 from .data_dir import pb_webui_data_dir
@@ -19,7 +19,11 @@ if TYPE_CHECKING:
 
 INGRESS_HISTORY_RETENTION_SEC = 7 * 24 * 60 * 60
 _GATE_KEYS = {key: f"repeater_{key}" for key in REPEATER_GATE_COUNTERS}
-_OPTIONAL_COUNTER_KEYS = (*LEARN_SKIP_COUNTERS, *OVERLOAD_COUNTERS, *_GATE_KEYS.values())
+_HOTPATH_COUNTERS = (*LEARN_SKIP_COUNTERS, "learn_enqueued_under_lane", *REPLY_COUNTERS)
+_OPTIONAL_COUNTER_KEYS = (*_HOTPATH_COUNTERS, *OVERLOAD_COUNTERS, *_GATE_KEYS.values())
+_REPLY_TIMINGS = tuple(
+    f"{stage}_ms_{pct}" for stage in ("bundle", "db_find", "sql_total", "select") for pct in ("p50", "p95")
+)
 _COUNTER_KEYS = (
     "group_messages",
     "learn_enqueued",
@@ -187,7 +191,8 @@ def _sample(snapshot: dict[str, Any], *, ts: int) -> dict[str, Any]:
         **{key: int(snapshot[key]) for key in OVERLOAD_COUNTERS if key in snapshot},
         **{name: int(gate[key]) for key, name in _GATE_KEYS.items() if key in gate},
         "learn_enqueued": int(hotpath.get("learn_enqueued") or 0),
-        **{key: int(hotpath[key]) for key in LEARN_SKIP_COUNTERS if key in hotpath},
+        **{key: int(hotpath[key]) for key in _HOTPATH_COUNTERS if key in hotpath},
+        **{key: hotpath[key] for key in _REPLY_TIMINGS if hotpath.get(key) is not None},
         "learn_persisted": int(hotpath.get("learn_persisted") or 0),
         "work_completed": int(work.get("completed_since_start") or 0),
     }

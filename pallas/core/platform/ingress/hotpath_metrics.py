@@ -27,9 +27,21 @@ LEARN_SKIP_COUNTERS = (
     "learn_skipped_queue",
     "learn_skipped_full",
 )
-_COUNTERS = (
-    "route_resolve_calls",
-    "keywords_extract_calls",
+REPLY_DECISIONS = (
+    "reply_skip_text",
+    "reply_skip_unavailable",
+    "reply_skip_fanout",
+    "reply_skip_context",
+    "reply_skip_pg",
+    "reply_skip_db_timeout",
+    "reply_skip_scope",
+    "reply_skip_unplayable",
+    "reply_skip_recent",
+    "bundle_coalesced",
+    "bundle_repeat_bypass",
+)
+REPLY_COUNTERS = (
+    *REPLY_DECISIONS,
     "bundle_lookup_calls",
     "bundle_cache_hit",
     "bundle_cache_negative_hit",
@@ -39,6 +51,20 @@ _COUNTERS = (
     "bundle_timeout",
     "bundle_db_error",
     "bundle_other_error",
+    "reply_local_dispatched",
+    "bundle_stage_db_miss",
+    "bundle_stage_db_hit",
+    "bundle_stage_no_candidates",
+    "bundle_stage_found",
+    "reply_snapshot_hit",
+    "reply_snapshot_miss",
+    "reply_snapshot_skip",
+    "reply_query_uncached",
+)
+_COUNTERS = (
+    "route_resolve_calls",
+    "keywords_extract_calls",
+    *REPLY_COUNTERS,
     "learn_enqueued_under_lane",
     "learn_enqueued",
     "learn_buffered",
@@ -49,17 +75,8 @@ _COUNTERS = (
     "message_persist_buffered",
     "message_persist_skipped_full",
     "chat_shed_sidework",
-    "reply_local_dispatched",
     "llm_path_skipped_shed",
     "llm_retained_under_shed",
-    "bundle_stage_db_miss",
-    "bundle_stage_db_hit",
-    "bundle_stage_no_candidates",
-    "bundle_stage_found",
-    "reply_snapshot_hit",
-    "reply_snapshot_miss",
-    "reply_snapshot_skip",
-    "reply_query_uncached",
 )
 _STAGE_KEYS = (
     "repeater_event_gate",
@@ -153,6 +170,11 @@ def record_keywords_extract_ms(duration_ms: float) -> None:
     _state["keywords_extract_calls"] += 1
     if duration_ms >= 0:
         _keywords_ms.append(float(duration_ms))
+
+
+def record_reply_decision(key: str) -> None:
+    _rollover_if_needed()
+    _state[key] += 1
 
 
 def record_bundle_lookup(

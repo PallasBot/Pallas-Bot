@@ -10,7 +10,7 @@ from nonebot import logger
 
 from pallas.core.foundation.config.repo_settings import repo_env_raw_value
 from pallas.core.foundation.db.pool_budget import is_pg_pool_timeout_error
-from pallas.core.platform.ingress.hotpath_metrics import record_bundle_lookup
+from pallas.core.platform.ingress.hotpath_metrics import record_bundle_lookup, record_reply_decision
 
 from .bundle_cache import (
     lookup_cached_reply_bundle,
@@ -49,11 +49,7 @@ async def find_reply_bundle_bounded(chat: Chat) -> Any | None:
     if callable(repeat_decision):
         repeat_hit, repeat_bundle = repeat_decision()
         if repeat_hit:
-            record_bundle_lookup(
-                duration_ms=(time.perf_counter() - started) * 1000.0,
-                cache_hit=False,
-                found=repeat_bundle is not None,
-            )
+            record_reply_decision("bundle_repeat_bypass")
             return repeat_bundle
 
     from .responder import corpus_scope
@@ -80,6 +76,8 @@ async def find_reply_bundle_bounded(chat: Chat) -> Any | None:
         )
         _inflight_bundle_lookups[lookup_key] = task
         task.add_done_callback(lambda completed: _discard_inflight_bundle_lookup(lookup_key, completed))
+    else:
+        record_reply_decision("bundle_coalesced")
     try:
         bundle = await asyncio.shield(task)
     except TimeoutError:
@@ -121,6 +119,8 @@ async def find_reply_bundle_bounded(chat: Chat) -> Any | None:
         return None
 
     if scope != corpus_scope(group_id):
+        record_reply_decision("reply_skip_scope")
+        record_bundle_lookup(duration_ms=(time.perf_counter() - started) * 1000.0, cache_hit=False, found=False)
         return None
     found = bundle is not None
     record_bundle_lookup(

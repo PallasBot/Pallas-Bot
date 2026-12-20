@@ -175,6 +175,17 @@ async def test_context_find_repeat_detection():
 
             # 复读判定必须先于候选缓存/负缓存
             from packages.repeater import bundle_lookup
+            from packages.pb_webui.ingress_metrics_history import _sample
+            from pallas.core.platform.ingress import hotpath_metrics
+
+            hotpath_metrics.clear_hotpath_metrics_for_tests()
+            from packages.repeater import reply_preparation
+
+            with patch.object(reply_preparation, "repeater_can_attempt_reply") as ready:
+                event = SimpleNamespace(self_id=bot_id, group_id=group_id)
+                result = await reply_preparation.prepare_repeater_reply(event, None, plain_body="？")
+                assert result.bundle is None
+                ready.assert_not_awaited()
 
             class _FakeChat:
                 def __init__(self) -> None:
@@ -192,13 +203,15 @@ async def test_context_find_repeat_detection():
                     "lookup_cached_reply_bundle",
                     side_effect=AssertionError("cache must not short-circuit repeat"),
                 ),
-                patch.object(bundle_lookup, "record_bundle_lookup"),
             ):
                 bundle = await bundle_lookup.find_reply_bundle_bounded(cast("Any", _FakeChat()))
                 assert bundle is not None
                 assert bundle.repeat_hit is True
                 assert bundle.pick_path == "continuous_repeat"
                 assert bundle.answer_list == [raw_message]
+                sample = _sample({"hotpath": hotpath_metrics.hotpath_metrics_snapshot()}, ts=1)
+                assert sample["bundle_repeat_bypass"] == 1
+                assert sample["bundle_cache_miss"] == 0
             chat_data.user_id = 999
             with patch.object(Responder, "_repeat_ignore_user_ids", return_value={999}):
                 assert Responder.repeat_bundle(chat_data, reply_dict, message_dict) == (False, None)

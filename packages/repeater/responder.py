@@ -14,7 +14,7 @@ from pallas.core.foundation.config import BotConfig
 from pallas.core.foundation.db import Answer
 from pallas.core.foundation.db.context_repo_access import context_repo
 from pallas.core.foundation.db.pool_budget import is_pg_pool_timeout_error, pg_pool_under_pressure
-from pallas.core.platform.ingress.hotpath_metrics import record_bundle_stages
+from pallas.core.platform.ingress.hotpath_metrics import record_bundle_stages, record_reply_decision
 from pallas.core.platform.shard.repeater_ingress_metrics import record_repeater_reply_selection
 from pallas.product.persona.group_expression_profile import GroupReplyShapeHint
 from pallas.product.persona.model import ResolvedPersona
@@ -466,6 +466,7 @@ class Responder:
             if message is not None and not replay_blocked(message, chat_data.bot_id, chat_data.group_id):
                 replayable_answers.append((item, message))
         if not replayable_answers:
+            record_reply_decision("reply_skip_unplayable")
             return None
 
         group_id = chat_data.group_id
@@ -479,6 +480,7 @@ class Responder:
             if bundle.pick_path != "continuous_repeat":
                 recent = {row["reply"].strip() for row in Responder.recent_reply_history(group_bot_replies)}
                 if any(item.strip() in recent for item, _ in replayable_answers):
+                    record_reply_decision("reply_skip_recent")
                     return None
 
         first = True
@@ -591,12 +593,15 @@ class Responder:
 
         plain_text = str(getattr(chat_data, "plain_text", "") or "").strip()
         if not getattr(chat_data, "is_plain_text", False) and not plain_text:
+            record_reply_decision("reply_skip_context")
             return None
 
         keywords = chat_data.keywords
         if not keywords:
+            record_reply_decision("reply_skip_context")
             return None
         if Responder.should_skip_context_lookup(chat_data, keywords):
+            record_reply_decision("reply_skip_context")
             logger.debug(
                 "repeater.skip_context_lookup group_id={} bot_id={} raw_len={} kw_len={}",
                 group_id,
@@ -607,6 +612,7 @@ class Responder:
             return None
 
         if pg_pool_under_pressure(threshold=0.55):
+            record_reply_decision("reply_skip_pg")
             logger.debug(
                 "repeater.skip_reply_context pg_pool_pressure group_id={} bot_id={} kw_len={}",
                 group_id,
@@ -624,6 +630,7 @@ class Responder:
                 context = await context_repo.find_by_keywords(keywords)
         except Exception as exc:
             if is_pg_pool_timeout_error(exc):
+                record_reply_decision("reply_skip_db_timeout")
                 logger.debug(
                     "repeater.skip_reply_context db_timeout group_id={} bot_id={} kw_len={}",
                     group_id,
