@@ -34,6 +34,28 @@ if TYPE_CHECKING:
 plugin_config = get_repeater_config()
 
 
+def eligible_samples(
+    answer: Answer, chat_data: "ChatData", recent_message: list[str], recent_sent: list[str]
+) -> list[str]:
+    foreign = answer.group_id != chat_data.group_id
+    allowed = []
+    for sample in answer.messages:
+        text = sample.removeprefix("牛牛").strip()
+        if not text or text in recent_sent or "\n" in sample or "[CQ:xml" in sample:
+            continue
+        if foreign and "[CQ:at," in sample:
+            continue
+        if chat_data.is_image and "[CQ:" not in sample:
+            continue
+        if sample.startswith("牛牛") and (not chat_data.to_me or len(sample) <= 6):
+            continue
+        if answer.count < 3 and text in recent_message:
+            continue
+        if not replay_blocked(sample, chat_data.bot_id, chat_data.group_id):
+            allowed.append(sample)
+    return allowed
+
+
 @dataclass(frozen=True)
 class ReplyBundle:
     """一次 context 检索结果；fanout 时各牛从 message_pool 轻量随机，不再重复查库。"""
@@ -635,7 +657,7 @@ class Responder:
 
         candidate_answers: dict[str, Answer] = {}
         other_group_cache = {}
-        answers_count = defaultdict(int)
+        source_groups: dict[str, set[int]] = defaultdict(set)
         recent_replies = [r["reply_keywords"] for r in reply_dict[group_id][bot_id][-Responder.DUPLICATE_REPLY :]]
         recent_message = [m.raw_message for m in message_dict[group_id][-Responder.DUPLICATE_REPLY :]]
         recent_sent = [
@@ -687,48 +709,31 @@ class Responder:
             if answer_key in ban_keywords or answer_key in recent_replies or answer_key == keywords:
                 continue
 
-            allowed = [text for text in answer.messages if not replay_blocked(text, bot_id, group_id)]
+            if (
+                answer.group_id != group_id
+                and allowed_group_ids is not None
+                and answer.group_id not in allowed_group_ids
+            ):
+                continue
+            allowed = eligible_samples(answer, chat_data, recent_message, recent_sent)
             if not allowed:
                 continue
             answer = answer.model_copy(update={"messages": allowed})
 
-            sample_msg = answer.messages[0]
-            if chat_data.is_image and "[CQ:" not in sample_msg:
-                # 图片消息不回复纯文本。图片经常是表情包，后面的纯文本啥都有，很乱
-                continue
-            if sample_msg.startswith("牛牛"):
-                if not chat_data.to_me or len(sample_msg) <= 6:
-                    # 这种一般是学反过来的，比如有人教“牛牛你好”——“你好”
-                    # 然后下次有人发“你好”，突然回个“牛牛你好”，有点莫名其妙的
-                    continue
-            if sample_msg.startswith("[CQ:xml"):
-                continue
-            if "\n" in sample_msg:
-                continue
-            if count < 3 and sample_msg in recent_message:  # 别人刚发的就重复，显得很笨
-                continue
-
             if answer.group_id == group_id:
                 candidate_append(candidate_answers, answer)
                 continue
-            if allowed_group_ids is not None and int(answer.group_id) not in allowed_group_ids:
-                continue
-            # 别的群的 at, 忽略
-            if "[CQ:at,qq=" in sample_msg:
-                continue
             if is_drunk and count > answer_count_threshold:
                 candidate_append(candidate_answers, answer)
-            else:  # 有这么 N 个群都有相同的回复，就作为全局回复
-                answers_count[answer_key] += 1
-                cur_count = answers_count[answer_key]
-                if cur_count < cross_group_threshold:  # 没达到阈值前，先缓存
-                    candidate_append(other_group_cache, answer)
-                elif cur_count == cross_group_threshold:  # 刚达到阈值时，将缓存加入
-                    if cur_count > 1:
-                        candidate_append(candidate_answers, other_group_cache[answer_key])
-                    candidate_append(candidate_answers, answer)
-                else:  # 超过阈值后，加入
-                    candidate_append(candidate_answers, answer)
+                continue
+            sources = source_groups[answer_key]
+            sources.add(answer.group_id)
+            if len(sources) < cross_group_threshold:
+                candidate_append(other_group_cache, answer)
+                continue
+            if pending := other_group_cache.pop(answer_key, None):
+                candidate_append(candidate_answers, pending)
+            candidate_append(candidate_answers, answer)
 
         if not candidate_answers:
             select_ms = (time.perf_counter() - t_select) * 1000.0
@@ -746,7 +751,7 @@ class Responder:
         message_pool: list[str] = []
         for answer in candidate_answers.values():
             for sample in answer.messages:
-                text = sample.removeprefix("牛牛")
+                text = sample.removeprefix("牛牛").strip()
                 if text and text not in message_pool:
                     message_pool.append(text)
 

@@ -25,6 +25,27 @@ def _pick_weighted_max(seq, weights):
     return [seq[weights.index(max(weights))]]
 
 
+def test_reply_cache_isolates_account_group_and_disabled_entries(monkeypatch):
+    from packages.repeater import bundle_cache as cache
+
+    monkeypatch.setattr(cache, "_CACHE", {})
+    monkeypatch.setattr(cache, "repeater_bundle_cache_ttl_sec", lambda: 8)
+    monkeypatch.setattr(cache, "repeater_bundle_negative_cache_ttl_sec", lambda: 20)
+    key = (11, 22, "原话", "关键词")
+    miss = (False, False, None)
+    cache.store_cached_reply_miss(*key)
+    assert cache.lookup_cached_reply_bundle(*key) == (True, True, None)
+    assert cache.lookup_cached_reply_bundle(11, 33, *key[2:]) == miss
+    assert cache.lookup_cached_reply_bundle(12, 22, *key[2:]) == miss
+    monkeypatch.setattr(cache, "repeater_bundle_negative_cache_ttl_sec", lambda: 0)
+    assert cache.lookup_cached_reply_bundle(*key) == miss
+    cache.store_cached_reply_bundle(*key, "回复")
+    assert cache.lookup_cached_reply_bundle(*key) == (True, False, "回复")
+    monkeypatch.setattr(cache, "repeater_bundle_negative_cache_ttl_sec", lambda: 20)
+    monkeypatch.setattr(cache, "repeater_bundle_cache_ttl_sec", lambda: 0)
+    assert cache.lookup_cached_reply_bundle(*key) == miss
+
+
 @pytest.mark.asyncio
 async def test_context_find_repeat_detection():
     from packages.repeater.responder import Responder
@@ -516,8 +537,10 @@ async def test_context_find_threshold_filtering():
                 return_value=[],
             ),
             patch("packages.repeater.activity_gate.group_has_hosted_activity", return_value=False),
-            patch("packages.repeater.responder.random.choices", side_effect=[[3], [high_answer]]),
-            patch("packages.repeater.responder.random.choice", return_value="high_msg"),
+            patch("packages.repeater.responder.random.choices", side_effect=lambda seq, **kw: [seq[-1]]),
+            patch("packages.repeater.responder.random.choice", side_effect=lambda seq: seq[0]),
+            patch.object(Responder, "CROSS_GROUP_THRESHOLD", 2),
+            patch("packages.repeater.responder.plugin_config.corpus_share_mode", "global"),
             patch("packages.repeater.responder.random.random", return_value=1.0),
         ):
             result = await Responder._context_find(
@@ -528,6 +551,24 @@ async def test_context_find_threshold_filtering():
                 recent_topics,
             )
             assert result == (["high_msg"], "ans_high")
+            foreign = high_answer.model_copy(update={"group_id": 80, "messages": ["好呀", "[CQ:at,qq=123]"]})
+            context.answers = [foreign, foreign.model_copy()]
+            args = (chat_data, config, reply_dict, message_dict, recent_topics)
+            assert await Responder.find_reply_bundle(*args) is None
+            context.answers[1] = foreign.model_copy(update={
+                "group_id": 81,
+                "messages": ["[CQ:at,qq=all]", "另一句", "多行\n内容", "刚说过"],
+            })
+            reply_dict[group_id][bot_id].append({"reply": "刚说过", "reply_keywords": "other"})
+            bundle = await Responder.find_reply_bundle(*args)
+            assert bundle is not None
+            assert bundle.message_pool == ["好呀", "另一句"]
+            assert bundle.reply_source == "cross_group"
+            with (
+                patch("packages.repeater.responder.plugin_config.corpus_share_mode", "sharing_groups"),
+                patch("pallas.product.sharing_groups.resolve_shared_group_ids", return_value={group_id, 80}),
+            ):
+                assert await Responder.find_reply_bundle(*args) is None
     finally:
         reply_dict.clear()
         message_dict.clear()

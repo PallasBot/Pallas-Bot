@@ -1,6 +1,6 @@
 """复读候选短缓存：命中结果 + 空结果（负缓存），降低热群重复查库。
 
-空结果占多数时，负缓存跨同群多号共享（不含 bot_id），正命中仍按 bot 隔离。
+候选受账号屏蔽词、近期回复和性格影响，正负结果均按群和账号隔离。
 """
 
 from __future__ import annotations
@@ -57,14 +57,6 @@ def reply_bundle_cache_key(group_id: int, bot_id: int, raw_message: str, keyword
     return _cache_key(group_id, bot_id, raw_message, keywords)
 
 
-def _shared_negative_key(group_id: int, raw_message: str, keywords: str) -> str:
-    digest = hashlib.blake2b(
-        f"neg|{int(group_id)}|{raw_message}|{keywords}".encode(),
-        digest_size=16,
-    ).hexdigest()
-    return digest
-
-
 def _prune_if_needed() -> None:
     if len(_CACHE) < _MAX_ENTRIES:
         return
@@ -105,21 +97,16 @@ def lookup_cached_reply_bundle(
         - hit=True, negative=True, bundle=None: 负缓存（已确认无候选）
         - hit=True, negative=False, bundle=...: 正命中
     """
-    if repeater_bundle_cache_ttl_sec() <= 0 and repeater_bundle_negative_cache_ttl_sec() <= 0:
-        return False, False, None
-
     bot_key = _cache_key(group_id, bot_id, raw_message, keywords)
     got = _read_entry(bot_key)
-    if got is not None:
-        is_neg, bundle = got
-        return True, is_neg, bundle
-
-    if repeater_bundle_negative_cache_ttl_sec() <= 0:
+    if got is None:
         return False, False, None
-    shared = _read_entry(_shared_negative_key(group_id, raw_message, keywords))
-    if shared is not None and shared[0]:
-        return True, True, None
-    return False, False, None
+    is_neg, bundle = got
+    ttl = repeater_bundle_negative_cache_ttl_sec() if is_neg else repeater_bundle_cache_ttl_sec()
+    if ttl <= 0:
+        _CACHE.pop(bot_key, None)
+        return False, False, None
+    return True, is_neg, bundle
 
 
 def get_cached_reply_bundle(group_id: int, bot_id: int, raw_message: str, keywords: str) -> Any | None:
@@ -152,15 +139,10 @@ def store_cached_reply_miss(
     raw_message: str,
     keywords: str,
 ) -> None:
-    """空结果负缓存：同群多号共享，避免每人各打一轮 PG。"""
+    """仅缓存当前账号的空结果。"""
     ttl = repeater_bundle_negative_cache_ttl_sec()
     if ttl <= 0:
         return
     _prune_if_needed()
-    now = time.monotonic()
-    exp = now + ttl
-    shared = _shared_negative_key(group_id, raw_message, keywords)
-    _CACHE[shared] = (exp, _NEGATIVE)
-    # 本号也记一份，避免与旧正键冲突时还去查库
     bot_key = _cache_key(group_id, bot_id, raw_message, keywords)
-    _CACHE[bot_key] = (exp, _NEGATIVE)
+    _CACHE[bot_key] = (time.monotonic() + ttl, _NEGATIVE)
