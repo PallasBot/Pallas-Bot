@@ -28,10 +28,7 @@ def reset_tools() -> None:
 
 @pytest.fixture
 def stub_task_registry(monkeypatch: pytest.MonkeyPatch) -> None:
-    from pallas.core.platform.shard.coord import ai_task_registry
-
-    monkeypatch.setattr(ai_task_registry, "register_ai_task", lambda *_args: None)
-    monkeypatch.setattr(ai_task_registry, "remove_ai_task", lambda *_args: None)
+    monkeypatch.setattr("pallas.core.platform.coord.redis_settings.coord_redis_task_required", lambda: False)
 
 
 @pytest.mark.asyncio

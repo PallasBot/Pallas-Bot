@@ -23,14 +23,17 @@ _DEAD_SOCKET_URL = "unix:///tmp/pallas-coord-redis-does-not-exist.sock"
 
 
 @pytest.fixture(autouse=True)
-def reset_task_state(monkeypatch):
+def reset_task_state(monkeypatch, tmp_path):
     from pallas.core.foundation.config import TaskManager
+    from pallas.core.foundation.config import repo_settings
 
+    monkeypatch.setattr(repo_settings, "merged_repo_settings_upper", lambda: {})
+    monkeypatch.setattr(rs, "repo_root", lambda: tmp_path / "bot")
     monkeypatch.setattr(TaskManager, "_tasks", {})
     monkeypatch.setattr(TaskManager, "_terminal", {})
     monkeypatch.setattr(TaskManager, "_lock", asyncio.Lock())
     monkeypatch.delenv("PALLAS_COORD_REDIS_ENABLED", raising=False)
-    monkeypatch.delenv("PALLAS_COORD_REDIS_URL", raising=False)
+    monkeypatch.delenv("PALLAS_FEDERATE_COORD_REDIS_URL", raising=False)
     monkeypatch.delenv("REDIS_URL", raising=False)
     monkeypatch.delenv("PALLAS_COORD_REDIS_URL", raising=False)
     _clear_caches()
