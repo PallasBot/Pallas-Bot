@@ -288,6 +288,31 @@ def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open
 
     media = "[CQ:image,file=example.jpg,url=https://example.org/test]"
     assert not confirmed_topics(run.model_copy(update={"user_text": media}), media)
+    volunteered = run.model_copy(update={
+        "reply_text": "键盘配色是蓝色还是白色？",
+        "final_outcome": None,
+        "auto_feedback_payload": {"voluntary_reply": True},
+    })
+    short_answer = answer.model_copy(update={"content": "蓝色的"})
+    outcome, evidence = infer_behavior_feedback(run=volunteered, turns=[short_answer], now=200)
+    assert "键盘" in evidence.get("confirmed_topics", [])
+    assert not confirmed_topics(volunteered, "这就下班了")
+    assert not confirmed_topics(volunteered, "别说了")
+    assert not infer_behavior_feedback(run=volunteered, turns=[], ambient_turns=[short_answer], now=200)[1].get("confirmed_topics")
+    volunteered.final_outcome = outcome
+    volunteered.auto_feedback_payload.update(evidence)
+    assert not build_topic_interests([volunteered], 90200)
+    assert "键盘" in build_topic_interests([volunteered, later], 90200)[9, 47, 7]
+    assert not build_topic_interests([volunteered, later.model_copy(update={"user_id": 8})], 90200)
+    assert not build_topic_interests([volunteered, later.model_copy(update={"created_at": 200})], 90200)
+    assert not build_topic_interests([volunteered.model_copy(update={"auto_feedback_payload": evidence}), later], 90200)
+    implicit = volunteered.model_copy(update={"reply_text": "这种配色真合我心意", "final_outcome": None})
+    outcome, payload = infer_behavior_feedback(run=implicit, turns=[answer], now=200)
+    implicit.final_outcome = outcome
+    implicit.auto_feedback_payload = {**payload, "voluntary_reply": True}
+    assert "键盘" in build_topic_interests([implicit, later], 90200)[9, 47, 7]
+    assert not build_topic_interests([implicit, later.model_copy(update={"reply_text": "听着不错"})], 90200)
+    assert not confirmed_topics(implicit, implicit.user_text)
     correction = later.model_copy(update={"created_at": 91000, "final_outcome": "derailed", "score_delta": -3})
     assert not build_topic_interests([later, run, correction], 92000)
     assert not build_topic_interests([later, run], 90200 + 15 * 86400)

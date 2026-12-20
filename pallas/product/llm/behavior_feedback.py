@@ -60,7 +60,11 @@ def build_topic_interests(runs: list[BehaviorRun], now: int) -> dict[tuple[int, 
         topics = run.auto_feedback_payload.get("confirmed_topics")
         if not topics or run.final_outcome not in (BehaviorOutcome.NEUTRAL, BehaviorOutcome.ENGAGED):
             continue
-        initiated = expresses_interest(run.reply_text)
+        initiated = expresses_interest(run.reply_text) or (
+            run.auto_feedback_payload.get("voluntary_reply") is True
+            and run.auto_feedback_payload.get("source") in {"session", "mixed"}
+            and not run.auto_feedback_payload.get("rejection_tone")
+        )
         history = first_seen.setdefault(key, {})
         for term in topics:
             mentioned = term in run.reply_text.lower()

@@ -345,6 +345,17 @@ def _extract_choice_options(previous_reply: str) -> list[str]:
     return options
 
 
+def answers_choice(previous_reply: str, current_text: str) -> bool:
+    compact = current_text.strip().rstrip("。！？!?，,、~～ ")
+    if not compact or len(compact) > 16 or current_text.strip().endswith(("?", "？")):
+        return False
+    answer = compact.removesuffix("的")
+    return any(
+        option in compact or (len(answer) >= 2 and answer in option)
+        for option in _extract_choice_options(previous_reply)
+    )
+
+
 def _continues_previous_reply(previous_reply: str, current_text: str) -> bool:
     current = str(current_text or "").strip()
     previous = str(previous_reply or "").strip()
@@ -355,13 +366,7 @@ def _continues_previous_reply(previous_reply: str, current_text: str) -> bool:
     if is_followup_stop_request(current):
         return False
     compact = current.rstrip("。！？!?，,、~～ ")
-    options = _extract_choice_options(previous)
-    if (
-        options
-        and len(compact) <= 16
-        and not compact.endswith(("?", "？"))
-        and any(option in compact or (len(compact) >= 2 and compact in option) for option in options)
-    ):
+    if answers_choice(previous, current):
         return True
     asked = _looks_like_question(previous)
     if asked and not current.endswith(("?", "？")):

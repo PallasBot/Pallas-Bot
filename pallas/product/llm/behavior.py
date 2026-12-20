@@ -380,14 +380,24 @@ def infer_behavior_outcome(
 
 
 def confirmed_topics(run: BehaviorRun, followup: str) -> list[str]:
-    from pallas.product.llm.followup_window import is_followup_stop_request
+    from pallas.product.llm.followup_window import answers_choice, is_followup_stop_request
     from pallas.product.llm.memory.followup_guard import allows_topic_followup, episode_topics
+    from pallas.product.llm.turn_style_layers import normalize_utterance_key
 
-    if run.scene != BehaviorScene.SMALLTALK or not run.group_id or not run.user_id:
+    voluntary = run.auto_feedback_payload.get("voluntary_reply") is True
+    if not run.group_id or not run.user_id:
+        return []
+    if run.scene != BehaviorScene.SMALLTALK and not (voluntary and run.scene == BehaviorScene.GROUP_THREADING):
         return []
     if not allows_topic_followup(f"{run.user_text} {run.reply_text} {followup}") or is_followup_stop_request(followup):
         return []
-    shared = episode_topics(run.user_text) & episode_topics(followup)
+    if normalize_utterance_key(run.user_text) == normalize_utterance_key(followup):
+        return []
+    original = episode_topics(run.user_text)
+    answer = episode_topics(followup)
+    shared = original & answer
+    if not shared and answer and answers_choice(run.reply_text, followup):
+        shared = original & episode_topics(run.reply_text)
     return sorted(term for term in shared if term.isalpha() and 2 <= len(term) <= 16)
 
 

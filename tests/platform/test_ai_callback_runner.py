@@ -475,6 +475,7 @@ async def test_run_ai_callback_attaches_raw_trace_to_behavior_run(tmp_path, monk
                 "user_id": 333,
                 "task_type": LLM_CHAT_TASK_TYPE,
                 "user_text": "帮我查一下银灰技能",
+                "speak_trigger": "ambient",
                 "behavior_scene": "light_help",
                 "behavior_pattern_ids": ["p1"],
                 "behavior_actions": ["short_help_then_stop"],
@@ -504,6 +505,7 @@ async def test_run_ai_callback_attaches_raw_trace_to_behavior_run(tmp_path, monk
     assert run.auto_feedback_payload["agent_trace"]["tool_call_count"] == 1
     assert run.auto_feedback_payload["agent_trace"]["agent_stage_plan"] == ["plan", "tool_loop", "generate"]
     assert run.auto_feedback_payload["agent_trace"] == raw_trace
+    assert not run.auto_feedback_payload.get("voluntary_reply")
     persisted = _runtime_trace_row(tmp_path, "task-agent-trace-1")
     assert persisted["trace"]["tool_call_count"] == 1
     assert "private provider response" not in json.dumps(persisted)

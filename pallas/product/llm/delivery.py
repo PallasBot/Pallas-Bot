@@ -1080,6 +1080,15 @@ async def deliver_llm_callback_success(
     behavior_scene = str(task.get("behavior_scene") or "").strip()
     if text_delivered and task_type == LLM_CHAT_TASK_TYPE and behavior_scene:
         try:
+            trace = parsed_agent_trace or task.get("agent_trace") or {}
+            voluntary_reply = (
+                task.get("speak_trigger") == "ambient"
+                and not task.get("is_to_me")
+                and not task.get("has_multi_party_overlap")
+                and not task.get("semantic_style_direct_candidate")
+                and isinstance(trace, dict)
+                and not trace.get("tool_call_count")
+            )
             append_behavior_run(
                 BehaviorRun(
                     request_id=task_id,
@@ -1106,6 +1115,7 @@ async def deliver_llm_callback_success(
                         "bubble_count": len(delivery_segments),
                         "bubble_rhythm": "multi" if len(delivery_segments) > 1 else "single",
                         "rejection_tone": has_rejection_tone(learned_reply_text),
+                        **({"voluntary_reply": True} if voluntary_reply else {}),
                     },
                 )
             )
