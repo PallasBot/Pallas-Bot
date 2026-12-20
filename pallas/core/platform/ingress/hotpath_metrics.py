@@ -39,6 +39,7 @@ _COUNTERS = (
     "bundle_timeout",
     "bundle_db_error",
     "bundle_other_error",
+    "learn_enqueued_under_lane",
     "learn_enqueued",
     "learn_buffered",
     "learn_persisted",
@@ -248,9 +249,11 @@ def record_reply_query_stages(
     _append_stage("sql_total", total_ms)
 
 
-def record_learn_enqueued() -> None:
+def record_learn_enqueued(*, under_lane: bool = False) -> None:
     _rollover_if_needed()
     _state["learn_enqueued"] += 1
+    if under_lane:
+        _state["learn_enqueued_under_lane"] += 1
 
 
 def record_learn_buffered() -> None:

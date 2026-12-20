@@ -111,9 +111,9 @@ def learn_queue_under_pressure() -> bool:
 
 def learn_pressure_reason() -> str | None:
     from pallas.core.foundation.db.pool_budget import pg_pool_under_pressure
-    from pallas.core.platform.ingress.message_load import chat_shed_reason
+    from pallas.core.platform.ingress.message_load import learn_shed_reason
 
-    if reason := chat_shed_reason():
+    if reason := learn_shed_reason():
         return f"shed_{reason}"
     if pg_pool_under_pressure(threshold=0.25):
         return "pg"
@@ -236,6 +236,9 @@ async def enqueue_repeater_learn(chat: Chat, event: GroupMessageEvent) -> bool:
         record_learn_skip("ineligible")
         return False
     enqueue_message_persist_job(message_dict, event)
+    from pallas.core.platform.ingress.message_load import chat_shed_reason
+
+    under_lane = chat_shed_reason() == "lane"
     if reason := learn_pressure_reason():
         record_learn_skip(reason)
         return False
@@ -257,7 +260,7 @@ async def enqueue_repeater_learn(chat: Chat, event: GroupMessageEvent) -> bool:
         return False
     from pallas.core.platform.ingress.hotpath_metrics import record_learn_buffered, record_learn_enqueued
 
-    record_learn_enqueued()
+    record_learn_enqueued(under_lane=under_lane)
     record_learn_buffered()
     return True
 

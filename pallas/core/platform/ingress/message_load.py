@@ -7,6 +7,7 @@ from typing import Literal
 OverloadSource = Literal["matcher", "lane", "send"]
 _OVERLOAD_UNTIL = 0.0
 _OVERLOAD_SOURCE: OverloadSource | None = None
+_LEARN_WINDOW: tuple[float, OverloadSource | None] = (0.0, None)
 _LAST_ACTIVITY = time.monotonic()
 _LANE_WAIT_OVERLOAD_MS = 250
 # 阈值属低频变化配置，秒级缓存避免每 matcher 匹配反复读盘（repo_env_raw_value→4 stat）
@@ -27,10 +28,12 @@ def idle_seconds() -> float:
 
 
 def signal_overload(duration: float = 5.0, *, source: OverloadSource = "matcher") -> None:
-    global _OVERLOAD_UNTIL, _OVERLOAD_SOURCE
+    global _OVERLOAD_UNTIL, _OVERLOAD_SOURCE, _LEARN_WINDOW
     if duration <= 0:
         return
     until = time.monotonic() + duration
+    if source != "lane" and until > _LEARN_WINDOW[0]:
+        _LEARN_WINDOW = (until, source)
     if until > _OVERLOAD_UNTIL:
         _OVERLOAD_UNTIL = until
         _OVERLOAD_SOURCE = source
@@ -70,8 +73,17 @@ def chat_shed_reason() -> str | None:
 
 
 def should_shed_chat_sidework() -> bool:
-    """过载或本条已标记降质时：停 learn / LLM 锦上添花，仍可本地接话。"""
+    """聊天侧任务仍遵循全部降级信号，学习另行判断。"""
     return chat_shed_reason() is not None
+
+
+def learn_shed_reason() -> str | None:
+    reason = _CHAT_DEGRADED.get()
+    if reason and reason != "lane":
+        return reason
+    # 较长的通道保护窗口不能遮蔽同时生效的发送或候选保护。
+    until, source = _LEARN_WINDOW
+    return source if time.monotonic() < until else None
 
 
 def lane_wait_overload_threshold_ms() -> int:
@@ -118,6 +130,8 @@ def record_send_queue_pressure(depth: int, max_depth: int) -> None:
 def reset_message_load_for_tests() -> None:
     global _OVERLOAD_UNTIL, _OVERLOAD_SOURCE, _LAST_ACTIVITY, _lane_wait_overload_cache, _lane_wait_overload_cached_at
     _OVERLOAD_UNTIL = 0.0
+    global _LEARN_WINDOW
+    _LEARN_WINDOW = (0.0, None)
     _OVERLOAD_SOURCE = None
     _LAST_ACTIVITY = time.monotonic()
     _lane_wait_overload_cache = None

@@ -52,7 +52,11 @@ async def test_enqueue_repeater_learn_captures_idempotent_work_job(monkeypatch: 
     learn_queue.clear_repeater_learn_runtime_state()
     hotpath_metrics.clear_hotpath_metrics_for_tests()
 
+    from pallas.core.platform.ingress import message_load
+
+    message_load.signal_overload(3, source="lane")
     assert await learn_queue.enqueue_repeater_learn(chat, event) is True
+    assert hotpath_metrics.hotpath_metrics_snapshot()["learn_enqueued_under_lane"] == 1
 
     learn_job = learn_queue.learn_queue().get_nowait()
     assert learn_job.kind == "repeater.learn"
@@ -144,6 +148,18 @@ async def test_enqueue_repeater_learn_skips_capture_under_pressure_but_keeps_mes
     assert counters["learn_skipped_pressure"] == 4
     learn_queue.clear_repeater_learn_runtime_state()
     assert counters["message_persist_buffered"] == 4
+    message_load.signal_overload(3, source="lane")
+    token = message_load.mark_chat_degraded()
+    try:
+        assert learn_queue.learn_pressure_reason() == "queue"
+        monkeypatch.setattr(learn_queue, "learn_queue_under_pressure", lambda: False)
+        assert learn_queue.learn_pressure_reason() is None
+        message_load.signal_overload(1, source="send")
+        assert learn_queue.learn_pressure_reason() == "shed_send"
+        assert message_load.should_shed_chat_sidework()
+    finally:
+        message_load.reset_chat_degraded(token)
+        message_load.reset_message_load_for_tests()
 
 
 @pytest.mark.asyncio
