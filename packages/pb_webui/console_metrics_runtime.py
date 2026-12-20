@@ -607,12 +607,15 @@ async def flush_repeater_metrics_history_async() -> bool:
 def flush_ingress_metrics_history_sync() -> bool:
     """追加当前进程的入站采样。"""
     from pallas.core.platform.ingress.dispatch_metrics import dispatch_metrics_snapshot
+    from pallas.core.platform.shard.repeater_ingress_metrics import repeater_ingress_metrics_snapshot
 
     from .ingress_metrics_history import append_ingress_metrics_history
     from .message_runtime_candidate_api import refresh_message_runtime_candidate_report
 
     snapshot = dispatch_metrics_snapshot()
-    written = append_ingress_metrics_history(snapshot=snapshot)
+    written = append_ingress_metrics_history(
+        snapshot={**snapshot, "repeater_ingress": repeater_ingress_metrics_snapshot()}
+    )
     refresh_message_runtime_candidate_report(ingress_snapshot=snapshot)
     return written
 

@@ -120,6 +120,9 @@ class RepeaterDirectHandler:
         finally:
             record_stage_duration("repeater_scrub", (time.perf_counter() - scrub_started) * 1000.0)
         if scrub_blocked:
+            from pallas.core.platform.shard.repeater_ingress_metrics import record_repeater_ingress_early_discard
+
+            record_repeater_ingress_early_discard("message_scrub")
             return HandlingOutcome(handled=True)
 
         chat = Chat(event)

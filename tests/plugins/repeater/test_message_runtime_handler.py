@@ -109,6 +109,29 @@ async def test_repeater_native_handler_handles_terminal_event_context_gate(monke
 
     assert outcome == HandlingOutcome(handled=True)
 
+    from types import SimpleNamespace
+
+    from packages.repeater.handlers import message
+    from pallas.core.platform.shard import repeater_ingress_metrics as metrics
+
+    context = AsyncMock(return_value=SimpleNamespace(plain_body="测试", norm_raw="测试"))
+    blocked = AsyncMock(return_value=True)
+    monkeypatch.setattr("packages.repeater.event_gate.build_repeater_event_context", context)
+    monkeypatch.setattr(message, "build_repeater_event_context", context)
+    monkeypatch.setattr("pallas.product.message_scrub.is_message_scrub_blocked_async", blocked)
+    monkeypatch.setattr(message, "is_message_scrub_blocked_async", blocked)
+    bot = SimpleNamespace(self_id=10)
+    event = SimpleNamespace(self_id=10, group_id=2, user_id=1, message_id=3)
+    metrics.clear_repeater_ingress_metrics_for_tests()
+    try:
+        outcome = await RepeaterDirectHandler().build_fanout_plan(_context(), bot=bot, event=event)
+        assert outcome == HandlingOutcome(handled=True)
+        assert metrics.repeater_ingress_metrics_snapshot()["early_message_scrub"] == 1
+        await message.execute_repeater_message(bot, event)
+        assert metrics.repeater_ingress_metrics_snapshot()["early_message_scrub"] == 2
+    finally:
+        metrics.clear_repeater_ingress_metrics_for_tests()
+
 
 @pytest.mark.asyncio
 async def test_repeater_native_handler_handles_local_reply_without_llm(monkeypatch) -> None:

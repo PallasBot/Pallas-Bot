@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 
 from pallas.core.platform.ingress.dispatch_metrics import OVERLOAD_COUNTERS
 from pallas.core.platform.ingress.hotpath_metrics import LEARN_SKIP_COUNTERS
+from pallas.core.platform.shard.repeater_ingress_metrics import REPEATER_GATE_COUNTERS
 
 from .data_dir import pb_webui_data_dir
 
@@ -17,6 +18,8 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 INGRESS_HISTORY_RETENTION_SEC = 7 * 24 * 60 * 60
+_GATE_KEYS = {key: f"repeater_{key}" for key in REPEATER_GATE_COUNTERS}
+_OPTIONAL_COUNTER_KEYS = (*LEARN_SKIP_COUNTERS, *OVERLOAD_COUNTERS, *_GATE_KEYS.values())
 _COUNTER_KEYS = (
     "group_messages",
     "learn_enqueued",
@@ -157,6 +160,7 @@ def _sample(snapshot: dict[str, Any], *, ts: int) -> dict[str, Any]:
     scheduler = scheduler if isinstance(scheduler, dict) else {}
     work = snapshot.get("work_aux") if isinstance(snapshot.get("work_aux"), dict) else {}
     hotpath = snapshot.get("hotpath") if isinstance(snapshot.get("hotpath"), dict) else {}
+    gate = snapshot.get("repeater_ingress") or {}
     send_queue = snapshot.get("send_queue") if isinstance(snapshot.get("send_queue"), dict) else {}
     pool = snapshot.get("pool_budget") if isinstance(snapshot.get("pool_budget"), dict) else {}
     row = {
@@ -181,6 +185,7 @@ def _sample(snapshot: dict[str, Any], *, ts: int) -> dict[str, Any]:
         "work_leased": int(work.get("leased") or 0),
         "group_messages": int(snapshot.get("group_messages") or 0),
         **{key: int(snapshot[key]) for key in OVERLOAD_COUNTERS if key in snapshot},
+        **{name: int(gate[key]) for key, name in _GATE_KEYS.items() if key in gate},
         "learn_enqueued": int(hotpath.get("learn_enqueued") or 0),
         **{key: int(hotpath[key]) for key in LEARN_SKIP_COUNTERS if key in hotpath},
         "learn_persisted": int(hotpath.get("learn_persisted") or 0),
@@ -538,7 +543,7 @@ def read_ingress_metrics_history(*, window_sec: int, bucket_sec: int, now: int |
         for key in _COUNTER_KEYS:
             delta = _scheduler_counter_delta if key.startswith("scheduler_") else _counter_delta
             point[key] += delta(row, previous, key)
-        for key in (*LEARN_SKIP_COUNTERS, *OVERLOAD_COUNTERS):
+        for key in _OPTIONAL_COUNTER_KEYS:
             if previous is not None and key in previous and key in row:
                 point[key] = point.get(key, 0) + _counter_delta(row, previous, key)
         previous = row

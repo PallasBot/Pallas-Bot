@@ -137,15 +137,26 @@ def test_gate_discard_metrics_keep_distinct_reasons() -> None:
 
 
 @pytest.mark.asyncio
-async def test_repeater_counts_self_sent_separately() -> None:
+async def test_repeater_counts_self_sent_separately(monkeypatch, tmp_path) -> None:
+    from packages.pb_webui import console_metrics_runtime, ingress_metrics_history, message_runtime_candidate_api
     from packages.repeater.event_gate import build_repeater_event_context
     from pallas.core.platform.shard import repeater_ingress_metrics as metrics
 
+    monkeypatch.setattr(ingress_metrics_history, "ingress_metrics_history_path", lambda: tmp_path / "sample.jsonl")
+    monkeypatch.setattr(ingress_metrics_history, "_ROUTE_HISTORY_CACHE", {})
+    monkeypatch.setattr(ingress_metrics_history, "_ROUTE_HISTORY_CACHE_PATH", "")
+    monkeypatch.setattr(ingress_metrics_history, "_last_prune_at", 0)
+    monkeypatch.setattr(message_runtime_candidate_api, "refresh_message_runtime_candidate_report", lambda **kw: None)
     metrics.clear_repeater_ingress_metrics_for_tests()
     try:
+        assert console_metrics_runtime.flush_ingress_metrics_history_sync()
         event = _event()
         assert await build_repeater_event_context(event.user_id, event) is None
         assert metrics.repeater_ingress_metrics_snapshot()["early_self_sent"] == 1
+        assert console_metrics_runtime.flush_ingress_metrics_history_sync()
+        history = ingress_metrics_history.read_ingress_metrics_history(window_sec=60, bucket_sec=15)
+        assert history["points"][-1]["repeater_early_self_sent"] == 1
+        assert history["points"][-1]["repeater_events"] == 1
     finally:
         metrics.clear_repeater_ingress_metrics_for_tests()
 

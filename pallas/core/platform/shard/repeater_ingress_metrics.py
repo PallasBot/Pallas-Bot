@@ -3,7 +3,7 @@ from __future__ import annotations
 import time
 from typing import Any
 
-_COUNTERS = (
+REPEATER_GATE_COUNTERS = (
     "events",
     "early_worker_gate",
     "early_self_sent",
@@ -16,6 +16,9 @@ _COUNTERS = (
     "early_federate_claim",
     "early_local_claim",
     "early_cross_bot_claim",
+)
+_COUNTERS = (
+    *REPEATER_GATE_COUNTERS,
     "claim_won",
     "claim_lost",
     "reply_total",
