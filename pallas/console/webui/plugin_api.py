@@ -9,7 +9,11 @@ from nonebot import get_loaded_plugins, get_plugin_config, logger
 from pydantic import BaseModel, ValidationError
 from pydantic_core import PydanticUndefined
 
-from pallas.core.foundation.config.repo_settings import env_value_to_str, upsert_repo_settings_items
+from pallas.core.foundation.config.repo_settings import (
+    env_value_to_str,
+    repo_env_setting_sources_upper,
+    upsert_repo_settings_items,
+)
 from pallas.core.platform.plugin_runtime.plugin_identity import canonical_plugin_id
 from pallas.core.platform.plugin_runtime.resolve import import_plugin_submodule
 
@@ -342,6 +346,7 @@ def plugin_config_payload(
     cfg_obj = read_current_plugin_config(module_name, cfg_cls)
     if plugin_name == "draw":
         cfg_obj = maybe_migrate_draw_config(cfg_obj)
+    sources = repo_env_setting_sources_upper()
     fields: list[dict[str, Any]] = []
     for leaf in plugin_nested_field_leaves(cfg_cls):
         name = leaf["name"]
@@ -352,10 +357,12 @@ def plugin_config_payload(
         default_value = None if leaf["field"].default is PydanticUndefined else leaf["field"].default
         from .field_meta import field_meta_for_model_field
 
+        env_key = plugin_field_env_key(plugin_name, name)
         row = field_meta_for_model_field(
             key=name,
             field=leaf["field"],
-            env_key=plugin_field_env_key(plugin_name, name),
+            env_key=env_key,
+            value_source=sources.get(env_key, "default"),
             cur=cur,
             default_value=default_value,
         )

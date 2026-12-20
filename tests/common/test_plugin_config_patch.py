@@ -76,7 +76,7 @@ def test_nested_field_leaves_flattens_nested_model() -> None:
     assert by_name["gacha_render_max"]["env_key"] == "GACHA_RENDER_MAX"
 
 
-def test_nested_plugin_config_payload_expands_nested_model(monkeypatch) -> None:
+def test_nested_plugin_config_payload_expands_nested_model(monkeypatch, tmp_path) -> None:
     """plugin_config_payload 对嵌套 Config 展开为叶字段行。"""
     from pallas.console.webui import plugin_api
 
@@ -90,6 +90,8 @@ def test_nested_plugin_config_payload_expands_nested_model(monkeypatch) -> None:
 
     monkeypatch.setattr(plugin_api, "plugin_config_model_by_name", _fake_model_by_name)
     monkeypatch.setattr(plugin_api, "read_current_plugin_config", _fake_read_current)
+    monkeypatch.setattr("pallas.core.foundation.config.repo_settings._REPO_ROOT", tmp_path)
+    monkeypatch.setenv("SKLAND__GITHUB_PROXY_URL", "http://proxy")
 
     payload = plugin_config_payload("skland")
 
@@ -100,6 +102,7 @@ def test_nested_plugin_config_payload_expands_nested_model(monkeypatch) -> None:
     by_name = {f["name"]: f for f in payload["fields"]}
     # 展开后字段 name 为点路径，env_key 带 __ 前缀
     assert by_name["skland.github_proxy_url"]["env_key"] == "SKLAND__GITHUB_PROXY_URL"
+    assert by_name["skland.github_proxy_url"]["value_source"] == "process_env"
     assert by_name["skland.check_res_update"]["current"] is True
     assert by_name["gacha_render_max"]["current"] == 42
 

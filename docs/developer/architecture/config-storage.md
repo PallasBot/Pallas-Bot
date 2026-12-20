@@ -62,6 +62,10 @@ pallas.toml  →  .env / .env.{ENVIRONMENT}  →  webui.json
 
 ## 通用配置段字段契约
 
+基础配置页 `/settings` 复用 `pb_core` 的插件表单，按 `field_groups` 的段 ID 归类；账号、群和命令权限仍由各自页面管理。核心和复读表单以加载时的草稿为基准，只提交发生修改的字段。切换分区前沿用草稿保护。聚合页一次修改多个分区时仍可能部分写入，以返回的保存状态为准。
+
+字段帮助的 `value_source` 说明配置键的覆盖来源。它不能证明运行时已重载，生效状态以保存响应和实际运行结果为准。
+
 `pallas/console/webui/env_sections.py` 的 `WebuiEnvSection` 负责「通用配置」段的表单与保存映射，字段必须满足：
 
 - `field_to_env` 的键只能来自 `model_cls.model_fields`；模型已删除的旧键要同步移除，不能只留在映射里。

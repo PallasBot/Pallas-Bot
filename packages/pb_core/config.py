@@ -131,6 +131,9 @@ def _merge_current_values(
 
 
 def pb_core_webui_payload(*, current_values: dict[str, Any] | None = None) -> dict[str, Any]:
+    from pallas.core.foundation.config.repo_settings import repo_env_setting_sources_upper
+
+    sources = repo_env_setting_sources_upper()
     fields: list[dict[str, Any]] = []
     field_groups: list[dict[str, Any]] = []
     section_titles = {
@@ -148,8 +151,11 @@ def pb_core_webui_payload(*, current_values: dict[str, Any] | None = None) -> di
             continue
         preview = _section_payload(section_id)
         part_current = _merge_current_values(current_values, section_id, preview) if current_values else None
-        part = _section_payload(section_id, current_values=part_current)
+        part = _section_payload(section_id, current_values=part_current) if part_current else preview
         part_fields = list(part.get("fields") or [])
+        for row in part_fields:
+            if row.get("env_key"):
+                row.setdefault("value_source", sources.get(row["env_key"], "default"))
         fields.extend(part_fields)
         groups = part.get("field_groups")
         if groups:
