@@ -236,8 +236,8 @@ class ChatPromptAssembler:
         limit = min(5, max(1, policy.max_bubbles))
         layout = "只发一段。" if limit == 1 else f"有独立的意思才换行，最多 {limit} 段。"
         participation = (
-            "没人点你。看刚才谁在跟谁聊，结合你和对方的关系、共同经历和自己的兴趣决定要不要加入。"
-            "别人在互聊、你只能附和或得靠追问找话时，只输出 PASS。"
+            "没人点你。先看这句在回答谁。两个人在单独对话且没涉及你，即使你感兴趣也只输出 PASS。"
+            "面向全群或与你有关时，再看关系、共同经历和自己的兴趣。只有附和或追问才接得上就输出 PASS。"
             if ambient
             else "别人在互聊、只有噪声或无需接话时，只输出 PASS。"
         )

@@ -17,7 +17,7 @@ if TYPE_CHECKING:
     from pallas.product.llm.current_turn_decision import ReplyTargetCandidate
 
 _TIMELINE_MAX_IMAGES = 3
-_TIMELINE_SHADOW_WINDOW_SEC = 120
+_TIMELINE_WINDOW_SEC = 120
 _TIMELINE_TRIGGERS = frozenset({"alias", "mention", "followup", "ambient", "vision"})
 
 
@@ -37,7 +37,9 @@ class GroupTimelineContext:
     snapshot_sources: tuple[tuple[int, int, str], ...] = ()
 
 
-def should_include_group_timeline(*, is_to_me: bool, speak_trigger: str) -> bool:
+def should_include_group_timeline(*, is_to_me: bool, speak_trigger: str, isolated_progress: bool = False) -> bool:
+    if isolated_progress:
+        return speak_trigger == "ambient"
     return bool(is_to_me or speak_trigger in _TIMELINE_TRIGGERS)
 
 
@@ -141,7 +143,7 @@ def timeline_other_sender_count_bucket(
     if event_time <= 0 or current_id <= 0 or self_id <= 0:
         return None
 
-    cutoff = event_time - _TIMELINE_SHADOW_WINDOW_SEC
+    cutoff = event_time - _TIMELINE_WINDOW_SEC
     visible_senders: set[int] = set()
     for source in context.snapshot_sources:
         try:
@@ -188,6 +190,7 @@ async def build_recent_group_timeline_context(
     current_message_time: int | None = None,
     limit: int = 8,
     self_bot_id: int | None = None,
+    isolated_progress: bool = False,
 ) -> GroupTimelineContext:
     """读取当前消息之前最近的同群消息及图片上下文。
 
@@ -224,6 +227,8 @@ async def build_recent_group_timeline_context(
             continue
         if int(message.time) >= before_time:
             continue
+        if isolated_progress and int(message.time) < before_time - _TIMELINE_WINDOW_SEC:
+            continue
         if is_integer_message_id and message_id != 0:
             if message_id in seen_message_ids:
                 continue
@@ -236,7 +241,10 @@ async def build_recent_group_timeline_context(
         if target:
             parent = by_id.get(target.reply_to_message_id)
             visible = [msg for msg in visible if msg is target or msg is parent]
-    return format_group_timeline_context(visible[-cap:], self_bot_id=self_bot_id, current_user_id=current_user_id)
+    context = format_group_timeline_context(visible[-cap:], self_bot_id=self_bot_id, current_user_id=current_user_id)
+    if isolated_progress:
+        return GroupTimelineContext(text=context.text, snapshot_sources=context.snapshot_sources)
+    return context
 
 
 async def build_recent_group_timeline(

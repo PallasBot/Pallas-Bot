@@ -111,6 +111,16 @@ def looks_like_open_group_question(text: str) -> bool:
     return len(plain) >= 5 and not SINGULAR_ADDRESS.match(plain) and bool(_OPEN_GROUP_RE.search(plain))
 
 
+def is_ambient_question(text: str) -> bool:
+    plain = text.strip()
+    return (
+        has_reply_obligation(plain)
+        and not SINGULAR_ADDRESS.match(plain)
+        and not is_incomplete_utterance(plain)
+        and sum(char.isalnum() for char in plain) >= 8
+    )
+
+
 def looks_like_shared_achievement(text: str) -> bool:
     plain = str(text or "").strip()
     if not plain or plain.endswith(("?", "？")):
@@ -302,7 +312,7 @@ def evaluate_reply_necessity_gate(
         is_to_me=is_to_me,
         bot_id=bot_id,
         bot_recently_replied=bot_recently_replied,
-        has_recent_back_and_forth=has_recent_back_and_forth,
+        has_recent_back_and_forth=has_recent_back_and_forth and not ambient_selected,
         has_candidate_pool=has_candidate_pool,
         is_mentioned=is_mentioned,
         is_followup=is_followup,
@@ -314,10 +324,15 @@ def evaluate_reply_necessity_gate(
     )
     decision: ReplyNecessityGateDecision = "proceed" if scored.score >= int(threshold) else "skip"
     plain = str(text or "").strip()
-    # 抽样已通过的开放提问和分享只复核感知阶段没有的近期发言与关系信号。
+    # 普通问句已经通过感知抽样，保留多人对话、近期发言和关系复核。
     accepted_ambient = (
         ambient_available
-        and (looks_like_open_group_question(plain) or looks_like_shared_achievement(plain) or topic_interest)
+        and (
+            looks_like_open_group_question(plain)
+            or looks_like_shared_achievement(plain)
+            or topic_interest
+            or (not has_recent_back_and_forth and is_ambient_question(plain))
+        )
         and not is_bystander_plain_text(plain, bot_id=bot_id)
     )
     if (

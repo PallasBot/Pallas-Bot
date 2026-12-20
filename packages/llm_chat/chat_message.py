@@ -1,6 +1,7 @@
 import asyncio
 import time
 from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import replace
 
 from nonebot import logger, on_message
 from nonebot.adapters import Bot, Event
@@ -114,6 +115,7 @@ from pallas.product.llm.reply_target_candidates import (
 )
 from pallas.product.llm.reply_variation import (
     build_recent_reply_variation_hint,
+    recent_action_replies,
     should_wait_for_more,
 )
 from pallas.product.llm.session_store import build_llm_chat_messages, list_user_llm_messages
@@ -1116,7 +1118,12 @@ async def prepare_and_submit_llm_chat_turn(
             )
             record_event_stage("reply_gate", "skipped", reason=str(gate_result.reason))
             return
-        if should_wait_for_more(plain or msg, is_to_me=is_to_me, is_followup=speak_trigger == "followup"):
+        if should_wait_for_more(
+            plain or msg,
+            is_to_me=is_to_me,
+            is_followup=speak_trigger == "followup",
+            ambient_selected=speak_trigger == "ambient",
+        ):
             emit_turn_telemetry(
                 turn_id=turn_id,
                 stage="reply_gate",
@@ -1392,7 +1399,7 @@ async def prepare_and_submit_llm_chat_turn(
             topic_interest=topic_interest,
             is_to_me=is_to_me,
             bot_id=int(bot.self_id),
-            has_recent_back_and_forth=bool(recent_turns),
+            has_recent_back_and_forth=has_multi_party if speak_trigger == "ambient" else bool(recent_turns),
             is_mentioned=speak_trigger == "mention",
             is_followup=speak_trigger == "followup",
             ambient_selected=speak_trigger == "ambient",
@@ -1496,6 +1503,8 @@ async def prepare_and_submit_llm_chat_turn(
             score=int(necessity.score),
             factors=necessity_factors,
         )
+        source_event_time = getattr(source, "time", None) if source is not None else None
+        action_replies = recent_action_replies(recent_turns, user_id=user_id, event_time=source_event_time)
         selected_history = None
         if (
             group_id is not None
@@ -1607,7 +1616,6 @@ async def prepare_and_submit_llm_chat_turn(
                 str(getattr(turn, "role", "")).strip() == "assistant" for turn in recent_turns
             ),
         )
-        source_event_time = getattr(source, "time", None) if source is not None else None
         from pallas.product.llm.semantic_style_experiment import semantic_style_bucket
 
         semantic_bucket = semantic_style_bucket(int(bot.self_id), int(group_id)) if group_id else -1
@@ -1615,13 +1623,9 @@ async def prepare_and_submit_llm_chat_turn(
         group_timeline = ""
         group_timeline_images: list[dict[str, str]] = []
         timeline_context: GroupTimelineContext | None = None
-        if (
-            group_id is not None
-            and selected_history is None
-            and should_include_group_timeline(
-                is_to_me=is_to_me,
-                speak_trigger=speak_trigger,
-            )
+        isolated_progress = selected_history is not None
+        if group_id is not None and should_include_group_timeline(
+            is_to_me=is_to_me, speak_trigger=speak_trigger, isolated_progress=isolated_progress
         ):
             try:
                 ambient = speak_trigger == "ambient"
@@ -1633,6 +1637,7 @@ async def prepare_and_submit_llm_chat_turn(
                     self_bot_id=int(bot.self_id),
                     quoted_message_id=replied_message_id,
                     limit=4 if ambient else 8,
+                    isolated_progress=isolated_progress,
                 )
                 group_timeline = timeline_context.text
                 group_timeline_images = [
@@ -1669,9 +1674,7 @@ async def prepare_and_submit_llm_chat_turn(
         )
         if current_reply_context:
             group_timeline = "\n".join(part for part in (group_timeline, current_reply_context) if part)
-        # 时间线已覆盖最近群聊渲染时跳过群环境摘录，避免同轮注入两份同源
-        # 上下文；注入快照改由时间线消息产出（时间线在 system prompt 内，
-        # 不受消息裁剪影响，快照始终与实际注入一致）。
+        # 独立进展只临时参考群聊，不额外保存群友原文预览。
         timeline_snapshot = (
             ambient_snapshot_from_timeline(
                 timeline_context,
@@ -1679,7 +1682,7 @@ async def prepare_and_submit_llm_chat_turn(
                 group_id=group_id,
                 self_bot_id=int(bot.self_id),
             )
-            if timeline_context is not None and timeline_context.text
+            if timeline_context is not None and timeline_context.text and not isolated_progress
             else []
         )
         quoted_topic = None
@@ -1698,7 +1701,7 @@ async def prepare_and_submit_llm_chat_turn(
             query_text=focus_text,
             cfg=llm_cfg,
             allow_persistent_memory=include_persistent_history,
-            group_timeline=group_timeline,
+            group_timeline="" if isolated_progress else group_timeline,
             recent_user_turns=recent_turns,
             quoted_topic=quoted_topic,
             event_time=source_event_time,
@@ -1710,6 +1713,9 @@ async def prepare_and_submit_llm_chat_turn(
                 pre_submit_context_durations_ms[str(stage)] = max(0, int(duration))
         if isinstance(assembled_context, ChatContextBundle):
             chat_context = assembled_context
+            if isolated_progress and group_timeline:
+                # 仅供本轮判断发言对象，避免旁人的话参与本人记忆检索。
+                chat_context = replace(chat_context, group_timeline=group_timeline)
         else:
             chat_context = ChatContextBundle(
                 memory=str(getattr(assembled_context, "system_prompt", "") or ""),
@@ -1915,9 +1921,12 @@ async def prepare_and_submit_llm_chat_turn(
         # 在 client 侧 trim 之后才 merge，逃逸字符预算，且内容与历史里的
         # assistant 轮本身重复。
         style_user_hints: list[str] = []
-        if recent_turns:
+        if recent_turns or action_replies:
             variation_hint = build_recent_reply_variation_hint(
-                recent_turns, current_text=llm_user_text, check_actions=casual_group and not exchange_tone
+                recent_turns,
+                current_text=llm_user_text,
+                check_actions=casual_group and not exchange_tone,
+                action_replies=action_replies,
             )
             if variation_hint:
                 style_user_hints.append(variation_hint)
@@ -1940,7 +1949,7 @@ async def prepare_and_submit_llm_chat_turn(
             include_history=include_history,
             history_limit=None,
             selected_history=selected_history,
-            group_target=casual_group,
+            group_target=casual_group and speak_trigger != "ambient",
             include_group_ambient=include_group_ambient,
             ambient_turns_out=ambient_turns,
             ambient_message_token_out=ambient_message_tokens,

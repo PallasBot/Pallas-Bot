@@ -53,6 +53,19 @@ async def test_timeline_keeps_latest_complete_messages_and_matching_sources(monk
     assert [uid for uid, _, _ in quoted.snapshot_sources] == [1, 2]
     assert len(quoted.images) == 1
 
+    from pallas.product.llm.group_timeline import should_include_group_timeline
+
+    assert should_include_group_timeline(is_to_me=False, speak_trigger="ambient", isolated_progress=True)
+    assert not should_include_group_timeline(is_to_me=True, speak_trigger="to_me", isolated_progress=True)
+    messages[-2].reply_to_message_id = 14
+    messages[-1].raw_message = messages[0].raw_message
+    progress = await build_recent_group_timeline_context(
+        42, current_message_id=17, current_message_time=134, current_user_id=16, limit=4, isolated_progress=True
+    )
+    assert [uid for uid, _, _ in progress.snapshot_sources] == [14, 15, 16]
+    assert "回其他群友" in progress.text
+    assert not progress.images
+
 
 def test_quote_distinguishes_own_message_from_another_speaker():
     from pallas.product.llm.assembler.context import progress_history
@@ -124,6 +137,14 @@ def test_quote_distinguishes_own_message_from_another_speaker():
     photo = pair[1].model_copy(update={"content": "快给我看看成品！"})
     assert build_recent_reply_variation_hint([photo], current_text="高的试了雾蓝釉")
     assert not build_recent_reply_variation_hint([photo], current_text="你要看照片吗？")
+    from pallas.product.llm.reply_variation import recent_action_replies
+
+    recent = recent_action_replies([photo], user_id=7, event_time=120)
+    assert build_recent_reply_variation_hint([], current_text="我的陶杯出窑了", action_replies=recent)
+    assert not build_recent_reply_variation_hint([], current_text="给你看成品", action_replies=recent)
+    assert not recent_action_replies([photo], user_id=8, event_time=120)
+    assert not recent_action_replies([photo], user_id=7, event_time=224)
+    assert not recent_action_replies([photo], user_id=7, event_time=102)
     questions = [photo.model_copy(update={"content": text}) for text in ("什么口味？", "留了几块？")]
     assert build_recent_reply_variation_hint(questions, current_text="最大的给你")
     assert not build_recent_reply_variation_hint(questions, current_text="你再问我一个问题")

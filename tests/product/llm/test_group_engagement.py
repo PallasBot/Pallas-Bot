@@ -244,6 +244,15 @@ def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open
         assert evaluate_reply_necessity_gate(text=text, ambient_selected=True, user_affinity=-1).decision == "skip"
         assert decide_current_turn_by_rule(CurrentTurnDecisionInput(text=text)).action.value == "REPLY"
     assert should_wait_for_more("大家等下，我补一句…")
+    for question in ("注销账号会自动删除好友吗", "注销账号会自动删除好友吗？"):
+        assert not should_wait_for_more(question, ambient_selected=True)
+        assert evaluate_reply_necessity_gate(text=question, ambient_selected=True).decision == "proceed"
+        assert evaluate_reply_necessity_gate(text=question, ambient_selected=True, recent_bot_reply_count=1).decision == "skip"
+        assert evaluate_reply_necessity_gate(text=question, ambient_selected=True, user_affinity=-1).decision == "skip"
+        assert evaluate_reply_necessity_gate(text=question, ambient_selected=True, has_recent_back_and_forth=True).decision == "skip"
+    for fragment in ("什么鬼", "两三百吗", "你是人吗？？？？？？？"):
+        assert evaluate_reply_necessity_gate(text=fragment, ambient_selected=True).decision == "skip"
+    assert should_wait_for_more("等等，我再补充一句可以吗？", ambient_selected=True)
     assert evaluate_reply_necessity_gate(text="哈哈", ambient_selected=True).decision == "skip"
     assert evaluate_reply_necessity_gate(text="我第一次做蛋糕成功了！").decision == "skip"
 

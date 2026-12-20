@@ -107,18 +107,20 @@ _MOTIF_STOPWORDS = frozenset({
 })
 
 
-def should_wait_for_more(user_text: str, *, is_to_me: bool = False, is_followup: bool = False) -> bool:
+def should_wait_for_more(
+    user_text: str, *, is_to_me: bool = False, is_followup: bool = False, ambient_selected: bool = False
+) -> bool:
     if is_to_me or is_followup:
         return False
     text = str(user_text or "").strip()
     if not text:
         return False
     if text.endswith(("?", "？")):
-        from pallas.product.llm.reply_necessity import looks_like_open_group_question
+        from pallas.product.llm.reply_necessity import is_ambient_question, looks_like_open_group_question
 
-        return not looks_like_open_group_question(text) or any(
-            token in text for token in ("等等", "等下", "先别", "我补一句")
-        )
+        if any(token in text for token in ("等等", "等下", "先别", "我补一句")):
+            return True
+        return not (looks_like_open_group_question(text) or (ambient_selected and is_ambient_question(text)))
     if any(text.endswith(token) for token in _USER_WAIT_SUFFIXES):
         return True
     return any(token in text[-8:] for token in _USER_WAIT_TOKENS)
@@ -236,6 +238,16 @@ def repeated_attitude_skeletons(texts: list[str]) -> list[str]:
     return picked
 
 
+def recent_action_replies(turns: list[LlmChatTurn], *, user_id: int, event_time: int | None) -> list[str]:
+    if type(event_time) is not int or event_time <= 0:
+        return []
+    return [
+        turn.content.strip()
+        for turn in turns
+        if turn.role == "assistant" and turn.user_id == user_id and event_time - 120 <= turn.created_at < event_time
+    ]
+
+
 def recent_action_hint(replies: list[str], current: str) -> str:
     from pallas.product.llm.reply_necessity import has_reply_obligation
 
@@ -252,12 +264,17 @@ def recent_action_hint(replies: list[str], current: str) -> str:
 
 
 def build_recent_reply_variation_hint(
-    turns: list[LlmChatTurn], *, current_text: str = "", check_actions: bool = True
+    turns: list[LlmChatTurn],
+    *,
+    current_text: str = "",
+    check_actions: bool = True,
+    action_replies: list[str] | None = None,
 ) -> str:
     if check_actions and re.search(r"问我|夸我|给你看|要不要看", current_text):
         return ""
     assistant_texts = [str(turn.content or "").strip() for turn in turns if turn.role == "assistant" and turn.content]
-    if check_actions and (hint := recent_action_hint(assistant_texts, current_text)):
+    actions = assistant_texts if action_replies is None else action_replies
+    if check_actions and (hint := recent_action_hint(actions, current_text)):
         return hint
     user_texts = [turn.content for turn in turns if turn.role == "user" and turn.content]
     return build_variation_hint_from_recent_texts(
