@@ -94,14 +94,24 @@ async def test_send_repeater_answers_forgets_bot_removed_from_group(monkeypatch)
             return None
 
         async def security(self) -> bool:
-            return False
+            pytest.fail("媒体故障和退群不应触发语料禁用判断")
 
     class FakeBot:
         async def send_group_msg(self, **_kwargs):
+            if _kwargs["message"] == "limited":
+                raise ActionFailed(retcode=1201, wording="too frequently")
+            if _kwargs["message"] in ("400", "503"):
+                raise ActionFailed(retcode=100, wording=f"HTTP download failed: {_kwargs['message']}")
             raise ActionFailed(retcode=100, message="发送失败，你已被移出该群，请重新加群。")
 
     async def answers():
+        yield "400"
+        yield "503"
         yield "reply"
+
+    async def limited_answers():
+        yield "limited"
+        pytest.fail("限流后应停止发送本轮后续消息")
 
     async def post_proc(item, *_args):
         return item
@@ -118,6 +128,8 @@ async def test_send_repeater_answers_forgets_bot_removed_from_group(monkeypatch)
     monkeypatch.setattr(repeater, "post_proc", post_proc)
 
     try:
+        await fanout_reply.send_repeater_answers(bot_id, group_id, limited_answers())
+        assert group_online_cache.recent_local_group_bot_ids(group_id) == [bot_id]
         await fanout_reply.send_repeater_answers(bot_id, group_id, answers(), fanout=True)
 
         assert group_online_cache.recent_local_group_bot_ids(group_id) == []

@@ -47,7 +47,7 @@ from pallas.core.platform.ingress.dream_host_gate import (
 )
 from pallas.core.platform.ingress.group_admin_owner import group_admin_owner_ingress_route
 from pallas.core.platform.ingress.policy_registry import text_matches_plugin_fanout
-from pallas.core.platform.ingress.send_queue import classify_send_queue_error
+from pallas.core.platform.ingress.send_queue import classify_send_queue_error, is_risk_limited_send_error
 
 # ── 多 Bot 去重与舰队 ──
 from pallas.core.platform.multi_bot.at_targets import message_at_fleet_bot
@@ -171,6 +171,7 @@ __all__ = [
     "claim_group_handler",
     "claim_group_message_event",
     "classify_send_queue_error",
+    "is_risk_limited_send_error",
     "connected_bot_ids",
     "is_process_shutting_down",
     "mark_process_shutting_down",

@@ -305,12 +305,18 @@ async def send_repeater_answers(bot_id: int, group_id: int, answers, *, fanout: 
             return
 
         except ActionFailed as e:
-            from pallas.api.platform import classify_send_queue_error, forget_group_bot
+            from pallas.api.platform import classify_send_queue_error, forget_group_bot, is_risk_limited_send_error
 
-            if classify_send_queue_error("send_group_msg", e) == "bot_not_in_group":
+            reason = classify_send_queue_error("send_group_msg", e)
+            if reason == "bot_not_in_group":
                 forget_group_bot(group_id, bot_id)
                 _FANOUT_BOT_IDS_CACHE.pop(group_id, None)
                 return
+
+            if is_risk_limited_send_error("send_group_msg", e):
+                return
+            if reason in {"media_download_failed", "invalid_message_payload"}:
+                continue
 
             if not await BotConfig(bot_id).security():
                 continue
