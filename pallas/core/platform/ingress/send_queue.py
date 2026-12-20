@@ -30,14 +30,13 @@ _QUEUE_WAIT_OBSERVER: contextvars.ContextVar[SendQueueWaitObserver | None] = con
     default=None,
 )
 
-_QUEUE: asyncio.PriorityQueue[tuple[int, int, SendQueueItem]] | None = None
+_QUEUE: FairSendQueue | None = None
 _WORKERS: list[asyncio.Task[None]] = []
 _RETRY_TASKS: set[asyncio.Task[None]] = set()
 _ACTIVE_ITEMS: set[SendQueueItem] = set()
 _CAPACITY_CHANGED: asyncio.Event | None = None
 _STOP_COMPLETE: asyncio.Event | None = None
 _STOP_TASK: asyncio.Task[None] | None = None
-_SEQ = 0
 _GENERATION = 0
 _STOPPING = False
 _STATS = {
@@ -162,6 +161,43 @@ def api_send_priority(api: str) -> int:
     return 10
 
 
+def send_destination(item: SendQueueItem) -> tuple[str, str]:
+    group = item.data.get("group_id")
+    private = item.api in {"send_private_msg", "send_private_forward_msg"} or (
+        item.api == "send_msg" and item.data.get("message_type") == "private"
+    )
+    if group is not None and not private:
+        return "group", str(group)
+    return "private", str(item.data.get("user_id", ""))
+
+
+class FairSendQueue(asyncio.PriorityQueue[tuple[int, int, int, tuple[str, str], SendQueueItem]]):
+    """同优先级下每个目标每轮取一条；仅保留仍在排队的目标。"""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.sequence = 0
+        self.current_round: dict[int, int] = {}
+        self.last_round: dict[tuple[int, tuple[str, str]], int] = {}
+
+    def schedule(self, item: SendQueueItem) -> None:
+        priority = api_send_priority(item.api)
+        target = send_destination(item)
+        key = priority, target
+        turn = self.last_round.get(key, self.current_round.get(priority, 0)) + 1
+        self.last_round[key] = turn
+        self.sequence += 1
+        self.put_nowait((priority, turn, self.sequence, target, item))
+
+    async def next_item(self) -> SendQueueItem:
+        priority, turn, _, target, item = await self.get()
+        self.current_round[priority] = turn
+        key = priority, target
+        if self.last_round[key] == turn:
+            del self.last_round[key]
+        return item
+
+
 def should_queue_api(api: str) -> bool:
     return api in _QUEUED_APIS
 
@@ -221,8 +257,7 @@ def send_queue_status() -> dict[str, Any]:
 
 
 def reset_send_queue_for_tests() -> None:
-    global _SEQ, _PATCHED, _ORIGINAL_CALL_API, _LAST_ERROR, _LAST_ERROR_AT
-    _SEQ = 0
+    global _PATCHED, _ORIGINAL_CALL_API, _LAST_ERROR, _LAST_ERROR_AT
     _PATCHED = False
     _ORIGINAL_CALL_API = None
     for key in _STATS:
@@ -470,9 +505,7 @@ async def _requeue_item_with_delay(item: SendQueueItem, delay: float) -> None:
     if item.future.cancelled():
         _finish_queue_item(item)
         return
-    global _SEQ
-    _SEQ += 1
-    queue.put_nowait((api_send_priority(item.api), _SEQ, item))
+    queue.schedule(item)
 
 
 def _schedule_queue_retry(item: SendQueueItem, delay: float) -> None:
@@ -591,7 +624,7 @@ async def _send_queue_worker(_worker_id: int) -> None:
     if queue is None:
         return
     while True:
-        _priority, _seq, item = await queue.get()
+        item = await queue.next_item()
         try:
             await _execute_queue_item(item)
         finally:
@@ -599,7 +632,6 @@ async def _send_queue_worker(_worker_id: int) -> None:
 
 
 async def enqueue_call_api(adapter: Any, bot: Any, api: str, **data: Any) -> Any:
-    global _SEQ
     queue_wait_observer = _QUEUE_WAIT_OBSERVER.get()
     queue_call_started_at = time.monotonic() if queue_wait_observer is not None else None
     queue = _QUEUE
@@ -668,11 +700,10 @@ async def enqueue_call_api(adapter: Any, bot: Any, api: str, **data: Any) -> Any
         single_send_before=_SINGLE_SEND_BEFORE.get(),
     )
     future.add_done_callback(lambda _future: _cancel_item_retry_if_cancelled(item))
-    _SEQ += 1
     _ACTIVE_ITEMS.add(item)
     _STATS["enqueued"] += 1
     _STATS["depth"] += 1
-    queue.put_nowait((api_send_priority(api), _SEQ, item))
+    queue.schedule(item)
 
     from pallas.core.platform.ingress.message_load import record_send_queue_pressure
 
@@ -700,7 +731,7 @@ async def start_send_queue_workers() -> None:
     _STOPPING = False
     _CAPACITY_CHANGED = asyncio.Event()
     _STOP_COMPLETE = asyncio.Event()
-    _QUEUE = asyncio.PriorityQueue(maxsize=0)
+    _QUEUE = FairSendQueue()
     worker_count = send_queue_worker_count()
     _WORKERS = [
         asyncio.create_task(_send_queue_worker(idx), name=f"ingress_send_queue_{idx}") for idx in range(worker_count)
@@ -708,7 +739,7 @@ async def start_send_queue_workers() -> None:
 
 
 async def _finish_send_queue_stop(
-    queue: asyncio.PriorityQueue[tuple[int, int, SendQueueItem]] | None,
+    queue: FairSendQueue | None,
     tasks: list[asyncio.Task[None]],
     retry_tasks: list[asyncio.Task[None]],
     complete: asyncio.Event,

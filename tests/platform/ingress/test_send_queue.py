@@ -27,8 +27,32 @@ def test_should_queue_send_apis() -> None:
     assert send_queue.should_queue_api("get_group_list") is False
 
 
-def test_api_send_priority() -> None:
-    assert send_queue.api_send_priority("send_group_msg") < send_queue.api_send_priority("group_poke")
+@pytest.mark.asyncio
+async def test_api_send_priority(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = []
+
+    async def original(_adapter, _bot, _api, **data):
+        calls.append(data["label"])
+
+    monkeypatch.setattr(send_queue, "_ORIGINAL_CALL_API", original)
+    monkeypatch.setattr(send_queue, "send_queue_worker_count", lambda: 1)
+    monkeypatch.setattr(send_queue, "send_queue_max_depth", lambda: 64)
+    monkeypatch.setattr(send_queue, "send_queue_min_interval_sec", lambda: 0.0)
+    bot = SimpleNamespace(self_id="123")
+    await send_queue.start_send_queue_workers()
+    try:
+        await asyncio.gather(
+            send_queue.enqueue_call_api(None, bot, "group_poke", group_id=1, label="poke"),
+            send_queue.enqueue_call_api(None, bot, "send_group_msg", group_id=1, label="a1"),
+            send_queue.enqueue_call_api(None, bot, "send_msg", group_id="1", label="a2"),
+            send_queue.enqueue_call_api(None, bot, "send_group_forward_msg", group_id=1, label="a3"),
+            send_queue.enqueue_call_api(None, bot, "send_group_msg", group_id=2, label="b1"),
+            send_queue.enqueue_call_api(None, bot, "send_group_msg", group_id=2, label="b2"),
+            send_queue.enqueue_call_api(None, bot, "send_private_msg", user_id=1, label="private"),
+        )
+        assert calls == ["a1", "b1", "private", "a2", "b2", "a3", "poke"]
+    finally:
+        await send_queue.stop_send_queue_workers()
 
 
 @pytest.mark.asyncio
