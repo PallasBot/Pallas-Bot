@@ -325,6 +325,18 @@ async def test_runtime_endpoint_samples_first_request_and_shares_system_snapshot
             assert full.json()["data"]["runtime"] == {**runtime, "gpu": gpu.return_value}
             gpu.assert_called_once()
             assert calls == [(0.2, True)]
+            import threading
+
+            readers = []
+
+            def read_history(*, window_sec, bucket_sec):
+                readers.append(threading.get_ident())
+                return {"retention_sec": 604800, "bucket_sec": bucket_sec, "points": []}
+
+            monkeypatch.setattr("packages.pb_webui.ingress_metrics_history.read_ingress_metrics_history", read_history)
+            responses = await asyncio.gather(*(client.get("/pallas/api/ingress-dispatch/history") for _ in range(2)))
+            assert all(response.json()["data"]["bucket_sec"] == 15 for response in responses)
+            assert len(readers) == 1 and readers[0] != threading.get_ident()
     finally:
         clear_extended_read_cache()
 

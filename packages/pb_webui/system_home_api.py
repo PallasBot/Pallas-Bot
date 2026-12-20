@@ -746,7 +746,7 @@ def register_system_home_router(
         )
 
         async def _load() -> dict[str, Any]:
-            return read_ingress_metrics_history(window_sec=window_sec, bucket_sec=bucket_sec)
+            return await asyncio.to_thread(read_ingress_metrics_history, window_sec=window_sec, bucket_sec=bucket_sec)
 
         data = await cached_read(key=f"ingress-dispatch-history:{window_sec}", loader=_load, ttl_sec=2.0, stale_sec=8.0)
         return {"ok": True, "data": data}
