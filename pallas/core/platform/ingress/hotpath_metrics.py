@@ -48,7 +48,9 @@ REPLY_DECISIONS = (
     "bundle_coalesced",
     "bundle_repeat_bypass",
 )
+BUNDLE_REJECTIONS = ("empty", "count", "ban", "recent", "echo", "scope", "samples", "sources", "pick", "plan")
 REPLY_COUNTERS = (
+    *(f"bundle_reject_{reason}" for reason in BUNDLE_REJECTIONS),
     *REPLY_DECISIONS,
     "bundle_lookup_calls",
     "bundle_cache_hit",

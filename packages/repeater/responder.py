@@ -14,7 +14,7 @@ from pallas.core.foundation.config import BotConfig
 from pallas.core.foundation.db import Answer
 from pallas.core.foundation.db.context_repo_access import context_repo
 from pallas.core.foundation.db.pool_budget import is_pg_pool_timeout_error, pg_pool_under_pressure
-from pallas.core.platform.ingress.hotpath_metrics import record_bundle_stages, record_reply_decision
+from pallas.core.platform.ingress.hotpath_metrics import BUNDLE_REJECTIONS, record_bundle_stages, record_reply_decision
 from pallas.core.platform.ingress.repeater_timeline import mark
 from pallas.core.platform.shard.repeater_ingress_metrics import record_repeater_reply_selection
 from pallas.product.persona.group_expression_profile import GroupReplyShapeHint
@@ -726,26 +726,9 @@ class Responder:
         window = Responder.DUPLICATE_REPLY
         recent_message = [m.raw_message for m in group_msgs[-window:]] if window > 0 else []
         recent_sent = [str(r["reply"]).strip() for r in history]
-        trigger_text = str(getattr(chat_data, "plain_text", "") or chat_data.raw_message or "").strip()
-        behavior_scene = ""
-        try:
-            from pallas.product.llm.behavior import classify_behavior_scene
-
-            recent_texts = [str(getattr(item, "raw_message", "") or "") for item in group_msgs[-5:]]
-            recent_users = {int(getattr(item, "user_id", 0) or 0) for item in group_msgs[-5:]}
-            behavior_scene = str(
-                classify_behavior_scene(
-                    user_text=trigger_text,
-                    recent_texts=recent_texts,
-                    has_multi_party_overlap=len(recent_users) > 2,
-                ).value
-            )
-        except Exception as exc:
-            logger.warning("Repeater behavior scene classification failed for group [{}]: [{}]", group_id, exc)
         feedback_ms = 0.0
 
         t_select = time.perf_counter()
-        mark(chat_data, "scene")
 
         def candidate_append(dst: dict[str, Answer], answer: Answer):
             answer_key = answer.keywords
@@ -762,13 +745,22 @@ class Responder:
                 pre_answer.count += answer.count
                 pre_answer.messages += answer.messages
 
+        rejected = set()
         for answer in context.answers:
             count = answer.count
             if not is_drunk and count < answer_count_threshold:
+                rejected.add("count")
                 continue
 
             answer_key = answer.keywords
-            if answer_key in ban_keywords or answer_key in recent_replies or answer_key == keywords:
+            if answer_key in ban_keywords:
+                rejected.add("ban")
+                continue
+            if answer_key in recent_replies:
+                rejected.add("recent")
+                continue
+            if answer_key == keywords:
+                rejected.add("echo")
                 continue
 
             if (
@@ -776,9 +768,11 @@ class Responder:
                 and allowed_group_ids is not None
                 and answer.group_id not in allowed_group_ids
             ):
+                rejected.add("scope")
                 continue
             allowed = eligible_samples(answer, chat_data, recent_message, recent_sent)
             if not allowed:
+                rejected.add("samples")
                 continue
             answer = answer.model_copy(update={"messages": allowed})
 
@@ -791,6 +785,7 @@ class Responder:
             sources = source_groups[answer_key]
             sources.add(answer.group_id)
             if len(sources) < cross_group_threshold:
+                rejected.add("sources")
                 candidate_append(other_group_cache, answer)
                 continue
             if pending := other_group_cache.pop(answer_key, None):
@@ -798,6 +793,9 @@ class Responder:
             candidate_append(candidate_answers, answer)
 
         if not candidate_answers:
+            reason = next((key for key in reversed(BUNDLE_REJECTIONS) if key in rejected), "empty")
+            record_reply_decision(f"bundle_reject_{reason}")
+            mark(chat_data, "select", f"reject_{reason}")
             select_ms = (time.perf_counter() - t_select) * 1000.0
             record_bundle_stages(
                 outcome="no_candidates",
@@ -839,6 +837,8 @@ class Responder:
             persona=persona,
         )
         if not answer_str:
+            record_reply_decision("bundle_reject_pick")
+            mark(chat_data, "select", "reject_pick")
             select_ms = (time.perf_counter() - t_select) * 1000.0
             record_bundle_stages(
                 outcome="no_candidates",
@@ -857,6 +857,8 @@ class Responder:
 
         plan = Responder._plan_from_answer_text(answer_str, answer_keywords)
         if plan is None:
+            record_reply_decision("bundle_reject_plan")
+            mark(chat_data, "select", "reject_plan")
             select_ms = (time.perf_counter() - t_select) * 1000.0
             record_bundle_stages(
                 outcome="no_candidates",
@@ -877,6 +879,25 @@ class Responder:
             repeat_hit=repeat_hit,
             pick_path=pick_path,
         )
+        select_ms = (time.perf_counter() - t_select) * 1000.0
+        mark(chat_data, "select")
+        trigger_text = str(getattr(chat_data, "plain_text", "") or chat_data.raw_message or "").strip()
+        behavior_scene = ""
+        try:
+            from pallas.product.llm.behavior import classify_behavior_scene
+
+            recent_texts = [str(getattr(item, "raw_message", "") or "") for item in group_msgs[-5:]]
+            recent_users = {int(getattr(item, "user_id", 0) or 0) for item in group_msgs[-5:]}
+            behavior_scene = str(
+                classify_behavior_scene(
+                    user_text=trigger_text,
+                    recent_texts=recent_texts,
+                    has_multi_party_overlap=len(recent_users) > 2,
+                ).value
+            )
+        except Exception as exc:
+            logger.warning("Repeater behavior scene classification failed for group [{}]: [{}]", group_id, exc)
+        mark(chat_data, "scene")
         append_repeater_opportunity_trace({
             "kind": "repeater_reply_bundle",
             "group_id": int(group_id),
@@ -893,7 +914,6 @@ class Responder:
             "answer_preview": str(answer_str or "")[:80],
             "behavior_scene": behavior_scene,
         })
-        select_ms = (time.perf_counter() - t_select) * 1000.0
         record_bundle_stages(
             outcome="found",
             db_find_ms=db_find_ms,

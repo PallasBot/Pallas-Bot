@@ -639,7 +639,11 @@ async def test_context_find_threshold_filtering():
             foreign = high_answer.model_copy(update={"group_id": 80, "messages": ["好呀", "[CQ:at,qq=123]"]})
             context.answers = [foreign, foreign.model_copy()]
             args = (chat_data, config, reply_dict, message_dict, recent_topics)
+            from pallas.core.platform.ingress.hotpath_metrics import hotpath_metrics_snapshot
+
+            before = hotpath_metrics_snapshot().get("bundle_reject_sources", 0)
             assert await Responder.find_reply_bundle(*args) is None
+            assert hotpath_metrics_snapshot()["bundle_reject_sources"] == before + 1
             context.answers[1] = foreign.model_copy(update={
                 "group_id": 81,
                 "messages": ["[CQ:at,qq=all]", "另一句", "多行\n内容", "刚说过"],
