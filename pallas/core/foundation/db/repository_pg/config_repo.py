@@ -122,6 +122,12 @@ class PgConfigRepository:
         await self._cache.put(key_id, row)
         return row
 
+    async def list_scrub_extras(self) -> list[Any]:
+        key = getattr(self._row_class, self._pk_field)
+        async with _repo.get_session(read_only=True) as session:
+            result = await session.execute(select(key, self._row_class.message_scrub_extra))
+            return list(result)
+
     async def list_all(self) -> list[Any]:
         async with _repo.get_session(read_only=True) as session:
             rows = list((await session.execute(select(self._row_class))).scalars().all())

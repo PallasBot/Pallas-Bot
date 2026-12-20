@@ -170,13 +170,15 @@ def bot_scrub_extra_hits(*, bot_id: int | None, plain_text: str, raw_message: st
 async def _load_rows() -> list[Any]:
     from pallas.core.foundation.db import make_group_config_repository
 
-    return await make_group_config_repository().list_all()
+    repo = make_group_config_repository()
+    return await getattr(repo, "list_scrub_extras", repo.list_all)()
 
 
 async def _load_bot_rows() -> list[Any]:
     from pallas.core.foundation.db import make_bot_config_repository
 
-    return await make_bot_config_repository().list_all()
+    repo = make_bot_config_repository()
+    return await getattr(repo, "list_scrub_extras", repo.list_all)()
 
 
 async def init_group_scrub_snapshot() -> None:

@@ -100,6 +100,15 @@ async def test_sqlite_file_stores_messages_config_and_jobs_across_restart(sqlite
     assert created is True
     assert row.admins == [3023094357]
     await config.upsert_field(3023094357, "security", True)
+    await config.upsert_field(3023094357, "message_scrub_extra", ["Alpha"])
+    group_config = SqliteConfigRepository("group_config", "group_id")
+    await group_config.get_or_create(42, message_scrub_extra=["Beta"])
+    for repo, key, expected in ((config, "account", 3023094357), (group_config, "group_id", 42)):
+        rows = await repo.list_scrub_extras()
+        assert len(rows) == 1
+        assert getattr(rows[0], key) == expected
+        assert rows[0].message_scrub_extra == (["Alpha"] if repo is config else ["Beta"])
+        assert not hasattr(rows[0], "admins")
 
     store = SqliteWorkJobStore()
     job = WorkJob.create(kind="sqlite_test", payload={"value": "persisted"}, idempotency_key="persisted-job")

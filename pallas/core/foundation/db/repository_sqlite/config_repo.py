@@ -43,6 +43,12 @@ class SqliteConfigRepository:
                 session.expunge(row)
             return row
 
+    async def list_scrub_extras(self) -> list[Any]:
+        key = getattr(self._row_class, self._pk_field)
+        async with get_sqlite_session() as session:
+            result = await session.execute(select(key, self._row_class.message_scrub_extra))
+            return list(result)
+
     async def list_all(self) -> list[Any]:
         async with get_sqlite_session() as session:
             rows = list((await session.execute(select(self._row_class))).scalars().all())
