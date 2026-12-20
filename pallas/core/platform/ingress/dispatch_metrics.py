@@ -241,6 +241,19 @@ def dispatch_alerts(
     return alerts
 
 
+def repeater_dispatch_snapshot() -> dict[str, Any]:
+    """复读页只需要入站分母和通道状态，跳过其它控制台探针。"""
+    from pallas.core.platform.ingress.dispatch_lanes import lane_status
+
+    _rollover_if_needed()
+    lanes = lane_status()
+    return {
+        "day_key": _day_key,
+        "group_messages": _state["group_messages"],
+        "lanes": {lane: {**stats.snapshot(), **lanes.get(lane, {})} for lane, stats in _activity.copy().items()},
+    }
+
+
 def dispatch_metrics_snapshot() -> dict[str, Any]:
     _rollover_if_needed()
     from pallas.core.foundation.db.pool_budget import pool_budget_status

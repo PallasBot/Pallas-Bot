@@ -337,6 +337,25 @@ async def test_runtime_endpoint_samples_first_request_and_shares_system_snapshot
             responses = await asyncio.gather(*(client.get("/pallas/api/ingress-dispatch/history") for _ in range(2)))
             assert all(response.json()["data"]["bucket_sec"] == 15 for response in responses)
             assert len(readers) == 1 and readers[0] != threading.get_ident()
+            from pallas.core.platform.ingress.reply_coordination import trace_decision
+            from pallas.core.platform.multi_bot import group_online_cache
+
+            overview = await client.get("/pallas/api/repeater-metrics")
+            assert overview.status_code == 200
+            assert "learn_enqueued" in overview.json()["data"]["counters"]
+            assert "stages" not in overview.json()["data"]
+            trace_decision(103, -89, 101, "learn", "enqueued")
+            trace_decision(103, -89, 102, "learn", "queue")
+            monkeypatch.setattr(home, "get_bots", lambda: {"101": object(), "102": object()})
+            monkeypatch.setattr(group_online_cache, "recent_local_group_bot_ids", lambda group: [101] if group == 103 else [])
+            path = "/pallas/api/repeater-metrics/trace"
+            params = {"group_id": 103, "bot_id": 101, "message_id": -89}
+            result = await client.get(path, params=params)
+            assert result.json()["data"]["stages"] == {"learn": "enqueued"}
+            assert result.headers["cache-control"] == "no-store"
+            for other in ({"group_id": 104}, {"bot_id": 102}, {"message_id": 89}):
+                assert (await client.get(path, params=params | other)).json()["data"]["stages"] == {}
+            assert (await client.get(path, params=params | {"message_id": 0})).status_code == 422
     finally:
         clear_extended_read_cache()
 

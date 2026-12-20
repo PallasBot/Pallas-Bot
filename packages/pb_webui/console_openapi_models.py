@@ -694,6 +694,30 @@ class SystemRestartAvailabilityData(BaseModel):
     deployment_mode: str = ""
 
 
+class RepeaterLaneActivity(BaseModel):
+    attempts: int
+    slow: int
+    timeouts: int
+    wait_ms: int
+    held_ms: int
+    in_use: int | None = None
+    limit: int | None = None
+    top_waiter: str | None = None
+    top_holder: str | None = None
+
+
+class RepeaterMetricsData(BaseModel):
+    day_key: str
+    group_messages: int
+    counters: dict[str, int]
+    timings: dict[str, float]
+    lanes: dict[str, RepeaterLaneActivity]
+
+
+class RepeaterTraceData(BaseModel):
+    stages: dict[str, str]
+
+
 class IngressDispatchHotpath(BaseModel):
     model_config = ConfigDict(extra="allow")
 

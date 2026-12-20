@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from fastapi import APIRouter, Header, HTTPException, Query
+from fastapi import APIRouter, Header, HTTPException, Query, Response
 from fastapi.responses import JSONResponse
 from nonebot import get_bots, get_driver, logger
 from nonebot.adapters import Bot as BaseBot  # noqa: TC002
@@ -26,13 +26,15 @@ from packages.pb_webui.console_openapi_models import (
     IngressDispatchHistoryData as _IngressDispatchHistoryData,
 )
 from packages.pb_webui.console_openapi_models import (
+    RepeaterMetricsData,
+    RepeaterTraceData,
+    _ApiOkResponse,
+)
+from packages.pb_webui.console_openapi_models import (
     ShardObservabilityData as _ShardObservabilityData,
 )
 from packages.pb_webui.console_openapi_models import (
     SystemRestartAvailabilityData as _SystemRestartAvailabilityData,
-)
-from packages.pb_webui.console_openapi_models import (
-    _ApiOkResponse,
 )
 from pallas.core.shared.utils.format_exception import format_exception_for_log
 
@@ -695,6 +697,52 @@ def register_system_home_router(
 
         data = await cached_read(key="shard-observability", loader=_load, ttl_sec=2.0, stale_sec=8.0)
         return {"ok": True, "data": data}
+
+    @router.get(f"{x}/repeater-metrics", response_model=_ApiOkResponse[RepeaterMetricsData])
+    async def repeater_metrics() -> dict[str, Any]:
+        from pallas.core.platform.ingress.dispatch_metrics import repeater_dispatch_snapshot
+        from pallas.core.platform.ingress.hotpath_metrics import (
+            LEARN_SKIP_COUNTERS,
+            REPLY_COUNTERS,
+            hotpath_metrics_snapshot,
+        )
+        from pallas.core.platform.shard.repeater_ingress_metrics import (
+            REPEATER_GATE_COUNTERS,
+            repeater_ingress_metrics_snapshot,
+        )
+
+        hot = hotpath_metrics_snapshot()
+        gate = repeater_ingress_metrics_snapshot()
+        keys = (*LEARN_SKIP_COUNTERS, *REPLY_COUNTERS, "learn_enqueued", "learn_enqueued_under_lane")
+        counters = {key: hot[key] for key in keys}
+        counters.update({
+            key: gate[key] for key in (*REPEATER_GATE_COUNTERS, "reply_source_cross_group", "reply_total")
+        })
+        timings = {}
+        for stage in ("bundle", "db_find", "sql_total", "select"):
+            for pct in ("p50", "p95"):
+                key = f"{stage}_ms_{pct}"
+                if hot.get(key) is not None:
+                    timings[key] = hot[key]
+        return {"ok": True, "data": {**repeater_dispatch_snapshot(), "counters": counters, "timings": timings}}
+
+    @router.get(f"{x}/repeater-metrics/trace", response_model=_ApiOkResponse[RepeaterTraceData])
+    async def repeater_trace(
+        response: Response,
+        group_id: int = Query(gt=0),
+        bot_id: int = Query(gt=0),
+        message_id: int = Query(),
+    ) -> dict[str, Any]:
+        from pallas.core.platform.ingress.reply_coordination import decision_trace
+        from pallas.core.platform.multi_bot.group_online_cache import recent_local_group_bot_ids
+
+        response.headers["Cache-Control"] = "no-store"
+        if not message_id:
+            raise HTTPException(status_code=422, detail="消息 ID 不能为 0")
+        stages = {}
+        if str(bot_id) in get_bots() and bot_id in recent_local_group_bot_ids(group_id):
+            stages = decision_trace(group_id, message_id).get(bot_id, {})
+        return {"ok": True, "data": {"stages": stages}}
 
     @router.get(f"{x}/repeater-metrics/history", include_in_schema=True)
     async def _repeater_metrics_history(limit: int = Query(default=168, ge=1, le=24 * 30)) -> JSONResponse:
