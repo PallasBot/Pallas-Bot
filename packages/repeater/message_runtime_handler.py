@@ -4,6 +4,7 @@ import time
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
+from pallas.core.platform.ingress.repeater_timeline import mark
 from pallas.core.platform.ingress.reply_coordination import trace_repeater
 from pallas.core.platform.message_runtime.models import (
     DeferredAction,
@@ -120,6 +121,7 @@ class RepeaterDirectHandler:
             )
         finally:
             record_stage_duration("repeater_scrub", (time.perf_counter() - scrub_started) * 1000.0)
+        mark(event, "scrub")
         if scrub_blocked:
             from pallas.core.platform.shard.repeater_ingress_metrics import record_repeater_ingress_early_discard
 
@@ -163,6 +165,8 @@ class RepeaterDirectHandler:
             answers = await chat.answer_from_bundle(prepared.bundle)
         finally:
             record_stage_duration("repeater_answer", (time.perf_counter() - answer_started) * 1000.0)
+        if answers is not None:
+            mark(event, "answer", "accepted")
         if answers is None:
             trace_repeater(event, "answer", "filtered")
             return HandlingOutcome(

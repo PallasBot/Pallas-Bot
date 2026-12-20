@@ -400,6 +400,7 @@ async def patched_handle_event(bot: Bot, event: Event) -> None:
     if isinstance(event, GroupMessageEvent):
         from pallas.core.platform.ingress.message_recorder import capture_group_message
 
+        event._repeat_received = time.monotonic()
         capture_group_message(event, bot)
     if isinstance(event, GroupMessageEvent) and conversation_scheduler_enabled():
         try:
@@ -407,6 +408,7 @@ async def patched_handle_event(bot: Bot, event: Event) -> None:
         except IgnoredException:
             return
         try:
+            event._repeat_queued = time.monotonic()
             await submit_conversation_event(bot, event, lambda: patched_handle_event_now(bot, event))
         finally:
             reset_pre_schedule_ingress_group_message_gate(gate_token)
@@ -424,6 +426,8 @@ async def patched_handle_event_now(bot: Bot, event: Event) -> None:
     )
 
     ingress_started = time.perf_counter()
+    if isinstance(event, GroupMessageEvent):
+        event._repeat_scheduled = time.monotonic()
     mark_activity()
     show_log = True
     event_log = ""

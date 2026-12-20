@@ -569,6 +569,32 @@ def cpu_model() -> str | None:
     return " ".join(platform.processor().split()) or None
 
 
+def recent_repeater_records() -> list[dict[str, Any]]:
+    from pallas.core.platform.ingress.repeater_timeline import records, snapshot
+    from pallas.core.platform.multi_bot.group_online_cache import recent_local_group_bot_ids
+
+    online = get_bots()
+    visible = {}
+    recent = []
+    sent = 0
+    for key in reversed(records):
+        group, _, bot = key
+        if str(bot) not in online:
+            continue
+        if group not in visible:
+            visible[group] = recent_local_group_bot_ids(group)
+        if bot not in visible[group] or not (row := snapshot(key)):
+            continue
+        success = row["outcome"] == "sent"
+        if (success and sent >= 12) or (not success and len(recent) - sent >= 20):
+            continue
+        recent.append(row)
+        sent += int(success)
+        if len(recent) == 32:
+            break
+    return recent
+
+
 def register_system_home_router(
     router: APIRouter,
     *,
@@ -699,7 +725,8 @@ def register_system_home_router(
         return {"ok": True, "data": data}
 
     @router.get(f"{x}/repeater-metrics", response_model=_ApiOkResponse[RepeaterMetricsData])
-    async def repeater_metrics() -> dict[str, Any]:
+    async def repeater_metrics(response: Response) -> dict[str, Any]:
+        from pallas.core.platform.ingress import repeater_timeline
         from pallas.core.platform.ingress.dispatch_metrics import repeater_dispatch_snapshot
         from pallas.core.platform.ingress.hotpath_metrics import (
             LEARN_SKIP_COUNTERS,
@@ -724,7 +751,17 @@ def register_system_home_router(
                 key = f"{stage}_ms_{pct}"
                 if hot.get(key) is not None:
                     timings[key] = hot[key]
-        return {"ok": True, "data": {**repeater_dispatch_snapshot(), "counters": counters, "timings": timings}}
+        response.headers["Cache-Control"] = "no-store"
+        return {
+            "ok": True,
+            "data": {
+                **repeater_dispatch_snapshot(),
+                "counters": counters,
+                "timings": timings,
+                "recent": recent_repeater_records(),
+                "latency": repeater_timeline.percentiles(),
+            },
+        }
 
     @router.get(f"{x}/repeater-metrics/trace", response_model=_ApiOkResponse[RepeaterTraceData])
     async def repeater_trace(
@@ -733,6 +770,7 @@ def register_system_home_router(
         bot_id: int = Query(gt=0),
         message_id: int = Query(),
     ) -> dict[str, Any]:
+        from pallas.core.platform.ingress.repeater_timeline import snapshot
         from pallas.core.platform.ingress.reply_coordination import decision_trace
         from pallas.core.platform.multi_bot.group_online_cache import recent_local_group_bot_ids
 
@@ -740,9 +778,11 @@ def register_system_home_router(
         if not message_id:
             raise HTTPException(status_code=422, detail="消息 ID 不能为 0")
         stages = {}
+        timeline = None
         if str(bot_id) in get_bots() and bot_id in recent_local_group_bot_ids(group_id):
             stages = decision_trace(group_id, message_id).get(bot_id, {})
-        return {"ok": True, "data": {"stages": stages}}
+            timeline = snapshot((group_id, message_id, bot_id))
+        return {"ok": True, "data": {"stages": stages, "timeline": timeline}}
 
     @router.get(f"{x}/repeater-metrics/history", include_in_schema=True)
     async def _repeater_metrics_history(limit: int = Query(default=168, ge=1, le=24 * 30)) -> JSONResponse:

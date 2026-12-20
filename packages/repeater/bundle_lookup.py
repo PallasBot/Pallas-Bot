@@ -38,17 +38,21 @@ def repeater_bundle_timeout_sec() -> float:
 
 
 async def find_reply_bundle_bounded(chat: Chat) -> Any | None:
+    from pallas.core.platform.ingress.repeater_timeline import mark
+
     data = chat.chat_data
     group_id = int(data.group_id)
     bot_id = int(data.bot_id)
     raw_message = str(data.raw_message or "")
     keywords = str(getattr(data, "keywords", "") or "")
+    mark(data, "keywords")
     started = time.perf_counter()
 
     repeat_decision = getattr(chat, "repeat_decision", None)
     if callable(repeat_decision):
         repeat_hit, repeat_bundle = repeat_decision()
         if repeat_hit:
+            mark(data, "repeat")
             record_reply_decision("bundle_repeat_bypass")
             return repeat_bundle
 
@@ -57,6 +61,7 @@ async def find_reply_bundle_bounded(chat: Chat) -> Any | None:
     scope = corpus_scope(group_id)
     key = (group_id, bot_id, raw_message, keywords)
     hit, negative, cached = lookup_cached_reply_bundle(*key, scope=scope)
+    mark(data, "cache", "negative" if negative else "hit" if hit else "miss")
     if hit:
         record_bundle_lookup(
             duration_ms=(time.perf_counter() - started) * 1000.0,
@@ -69,6 +74,7 @@ async def find_reply_bundle_bounded(chat: Chat) -> Any | None:
     timeout = repeater_bundle_timeout_sec()
     lookup_key = reply_bundle_cache_key(*key, scope=scope)
     task = _inflight_bundle_lookups.get(lookup_key)
+    shared = task is not None
     if task is None:
         task = asyncio.create_task(
             _find_reply_bundle(chat, limit_sec=timeout),
@@ -81,6 +87,7 @@ async def find_reply_bundle_bounded(chat: Chat) -> Any | None:
     try:
         bundle = await asyncio.shield(task)
     except TimeoutError:
+        mark(data, "lookup", "timeout")
         record_bundle_lookup(
             duration_ms=(time.perf_counter() - started) * 1000.0,
             cache_hit=False,
@@ -97,6 +104,7 @@ async def find_reply_bundle_bounded(chat: Chat) -> Any | None:
         return None
     except Exception as exc:
         error = "db_timeout" if is_pg_pool_timeout_error(exc) else "other"
+        mark(data, "lookup", error)
         record_bundle_lookup(
             duration_ms=(time.perf_counter() - started) * 1000.0,
             cache_hit=False,
@@ -118,7 +126,10 @@ async def find_reply_bundle_bounded(chat: Chat) -> Any | None:
             )
         return None
 
+    if shared:
+        mark(data, "shared")
     if scope != corpus_scope(group_id):
+        mark(data, "lookup", "scope_changed")
         record_reply_decision("reply_skip_scope")
         record_bundle_lookup(duration_ms=(time.perf_counter() - started) * 1000.0, cache_hit=False, found=False)
         return None

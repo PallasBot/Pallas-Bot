@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Pallas-Bot 控制台 API",
-    "version": "v4.6.1-47-g7b9494b4-dirty",
+    "version": "v4.6.1-48-g28813161-dirty",
     "description": "仅包含控制台 API 前缀下的接口。"
   },
   "paths": {
@@ -42690,8 +42690,50 @@
         ],
         "title": "RepeaterLaneActivity"
       },
+      "RepeaterLatency": {
+        "properties": {
+          "count": {
+            "type": "integer",
+            "title": "Count"
+          },
+          "p50": {
+            "type": "number",
+            "title": "P50"
+          },
+          "p95": {
+            "type": "number",
+            "title": "P95"
+          },
+          "p99": {
+            "type": "number",
+            "title": "P99"
+          }
+        },
+        "type": "object",
+        "required": [
+          "count",
+          "p50",
+          "p95",
+          "p99"
+        ],
+        "title": "RepeaterLatency"
+      },
       "RepeaterMetricsData": {
         "properties": {
+          "recent": {
+            "items": {
+              "$ref": "#/components/schemas/RepeaterTimeline"
+            },
+            "type": "array",
+            "title": "Recent"
+          },
+          "latency": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/RepeaterLatency"
+            },
+            "type": "object",
+            "title": "Latency"
+          },
           "day_key": {
             "type": "string",
             "title": "Day Key"
@@ -42724,6 +42766,8 @@
         },
         "type": "object",
         "required": [
+          "recent",
+          "latency",
           "day_key",
           "group_messages",
           "counters",
@@ -42731,6 +42775,109 @@
           "lanes"
         ],
         "title": "RepeaterMetricsData"
+      },
+      "RepeaterStep": {
+        "properties": {
+          "stage": {
+            "type": "string",
+            "title": "Stage"
+          },
+          "ms": {
+            "type": "number",
+            "title": "Ms"
+          },
+          "end_ms": {
+            "type": "number",
+            "title": "End Ms"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          }
+        },
+        "type": "object",
+        "required": [
+          "stage",
+          "ms",
+          "end_ms",
+          "reason"
+        ],
+        "title": "RepeaterStep"
+      },
+      "RepeaterTimeline": {
+        "properties": {
+          "group_id": {
+            "type": "integer",
+            "title": "Group Id"
+          },
+          "bot_id": {
+            "type": "integer",
+            "title": "Bot Id"
+          },
+          "message_id": {
+            "type": "integer",
+            "title": "Message Id"
+          },
+          "at": {
+            "type": "number",
+            "title": "At"
+          },
+          "total_ms": {
+            "type": "number",
+            "title": "Total Ms"
+          },
+          "complete_origin": {
+            "type": "boolean",
+            "title": "Complete Origin"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/RepeaterStep"
+            },
+            "type": "array",
+            "title": "Steps"
+          },
+          "outcome": {
+            "type": "string",
+            "title": "Outcome"
+          },
+          "learn": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Learn"
+          },
+          "learn_ms": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Learn Ms"
+          }
+        },
+        "type": "object",
+        "required": [
+          "group_id",
+          "bot_id",
+          "message_id",
+          "at",
+          "total_ms",
+          "complete_origin",
+          "steps",
+          "outcome",
+          "learn",
+          "learn_ms"
+        ],
+        "title": "RepeaterTimeline"
       },
       "RepeaterTraceData": {
         "properties": {
@@ -42740,6 +42887,16 @@
             },
             "type": "object",
             "title": "Stages"
+          },
+          "timeline": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RepeaterTimeline"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",

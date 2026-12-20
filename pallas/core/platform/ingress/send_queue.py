@@ -95,6 +95,7 @@ class SendQueueItem:
     queue_wait_observer: SendQueueWaitObserver | None = None
     queue_call_started_at: float | None = None
     queue_wait_observed: bool = False
+    repeater_key: tuple[int, int | None, int] | None = None
     single_send_before: SingleSendBefore | None = None
     expires_at: float | None = None
 
@@ -604,7 +605,15 @@ async def _execute_queue_item(item: SendQueueItem) -> None:
             if item.future.cancelled() or item.completed:
                 _finish_queue_item(item)
                 return
-        result = await _ORIGINAL_CALL_API(item.adapter, item.bot, item.api, **item.data)
+        if item.repeater_key:
+            from .repeater_timeline import step
+
+            step(item.repeater_key, "throttle")
+        try:
+            result = await _ORIGINAL_CALL_API(item.adapter, item.bot, item.api, **item.data)
+        finally:
+            if item.repeater_key:
+                step(item.repeater_key, "protocol")
         if item.completed:
             return
         _STATS["sent"] += 1
@@ -685,6 +694,8 @@ async def _send_queue_worker(_worker_id: int) -> None:
 
 
 async def enqueue_call_api(adapter: Any, bot: Any, api: str, **data: Any) -> Any:
+    from .repeater_timeline import send_key
+
     expires_at = _SEND_DEADLINE.get()
     require_send_window(expires_at)
     queue_wait_observer = _QUEUE_WAIT_OBSERVER.get()
@@ -756,6 +767,7 @@ async def enqueue_call_api(adapter: Any, bot: Any, api: str, **data: Any) -> Any
         future,
         generation=generation,
         queue_wait_observer=queue_wait_observer,
+        repeater_key=send_key.get() if api == "send_group_msg" else None,
         queue_call_started_at=queue_call_started_at,
         single_send_before=_SINGLE_SEND_BEFORE.get(),
         expires_at=expires_at,

@@ -15,6 +15,7 @@ from pallas.core.foundation.db import Answer
 from pallas.core.foundation.db.context_repo_access import context_repo
 from pallas.core.foundation.db.pool_budget import is_pg_pool_timeout_error, pg_pool_under_pressure
 from pallas.core.platform.ingress.hotpath_metrics import record_bundle_stages, record_reply_decision
+from pallas.core.platform.ingress.repeater_timeline import mark
 from pallas.core.platform.shard.repeater_ingress_metrics import record_repeater_reply_selection
 from pallas.product.persona.group_expression_profile import GroupReplyShapeHint
 from pallas.product.persona.model import ResolvedPersona
@@ -601,14 +602,17 @@ class Responder:
 
         plain_text = str(getattr(chat_data, "plain_text", "") or "").strip()
         if not getattr(chat_data, "is_plain_text", False) and not plain_text:
+            mark(chat_data, "lookup", "no_text")
             record_reply_decision("reply_skip_context")
             return None
 
         keywords = chat_data.keywords
         if not keywords:
+            mark(chat_data, "lookup", "no_keywords")
             record_reply_decision("reply_skip_context")
             return None
         if Responder.should_skip_context_lookup(chat_data, keywords):
+            mark(chat_data, "lookup", "context")
             record_reply_decision("reply_skip_context")
             logger.debug(
                 "repeater.skip_context_lookup group_id={} bot_id={} raw_len={} kw_len={}",
@@ -620,6 +624,7 @@ class Responder:
             return None
 
         if pg_pool_under_pressure(threshold=0.55):
+            mark(chat_data, "lookup", "pg")
             record_reply_decision("reply_skip_pg")
             logger.debug(
                 "repeater.skip_reply_context pg_pool_pressure group_id={} bot_id={} kw_len={}",
@@ -639,6 +644,7 @@ class Responder:
         except Exception as exc:
             if is_pg_pool_timeout_error(exc):
                 record_reply_decision("reply_skip_db_timeout")
+                mark(chat_data, "lookup", "db_timeout")
                 logger.debug(
                     "repeater.skip_reply_context db_timeout group_id={} bot_id={} kw_len={}",
                     group_id,
@@ -648,6 +654,7 @@ class Responder:
                 return None
             raise
         db_find_ms = (time.perf_counter() - t_db) * 1000.0
+        mark(chat_data, "db_find", "found" if context else "none")
 
         if not context:
             record_bundle_stages(outcome="db_miss", db_find_ms=db_find_ms)
@@ -709,6 +716,7 @@ class Responder:
         t_ban = time.perf_counter()
         ban_keywords = await BanManager.find_ban_keywords(context=context, group_id=group_id)
         ban_ms = (time.perf_counter() - t_ban) * 1000.0
+        mark(chat_data, "policy")
 
         candidate_answers: dict[str, Answer] = {}
         other_group_cache = {}
@@ -737,6 +745,7 @@ class Responder:
         feedback_ms = 0.0
 
         t_select = time.perf_counter()
+        mark(chat_data, "scene")
 
         def candidate_append(dst: dict[str, Answer], answer: Answer):
             answer_key = answer.keywords

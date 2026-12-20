@@ -20,7 +20,9 @@ from pallas.api.platform import GROUP_ONLINE_TTL_SEC, SendExpiredError, send_dea
 from pallas.core.foundation.config import BotConfig
 from pallas.core.platform.bot_runtime.send_unavailable import BOT_SEND_UNAVAILABLE_ERRORS, log_bot_send_unavailable
 from pallas.core.platform.ingress.message_payload import event_message_to_cq
+from pallas.core.platform.ingress.repeater_timeline import branch, send_key, step
 from pallas.core.platform.ingress.reply_coordination import claim_reply, trace_decision
+from pallas.core.platform.ingress.send_queue import capture_send_queue_wait
 from pallas.core.platform.multi_bot.dedup import try_claim_group_message_once
 from pallas.product.llm.task_metrics import record_bot_llm_route
 
@@ -81,10 +83,17 @@ def fanout_payload_from_event(
     fanout_bot_ids: list[int] | tuple[int, ...] | None = None,
 ) -> dict[str, Any]:
 
+    if fanout_bot_ids and getattr(event, "self_id", None) not in fanout_bot_ids:
+        step(
+            (event.group_id, getattr(event, "message_id", None), getattr(event, "self_id", 0)),
+            "repeater_delivery",
+            "delegated",
+        )
     return {
         "group_id": int(event.group_id),
         "user_id": int(event.user_id),
         "message_id": getattr(event, "message_id", None),
+        "source_bot": getattr(event, "self_id", None),
         "raw_message": event_message_to_cq(event),
         "plain_text": (event.get_plaintext() or "").strip(),
         "time": int(event.time),
@@ -222,13 +231,20 @@ def dispatch_repeater_reply(bot_id: int, group_id: int, answers) -> None:
 
 async def send_repeater_answers(bot_id: int, group_id: int, answers, *, fanout: bool = False) -> None:
     pending = set()
+    key = group_id, getattr(answers, "source_message_id", None), bot_id
+    step(key, "deferred")
     if isinstance(answers, PreparedReplies):
         pending = {(bot_id, group_id, str(msg).strip()) for msg in answers.messages}
         if pending & _PENDING_REPLIES:
+            step(key, "repeater_delivery", "duplicate")
             return
     _PENDING_REPLIES.update(pending)
     try:
         await deliver_repeater_answers(bot_id, group_id, answers, fanout=fanout)
+        step(key, "repeater_delivery", "filtered")
+    except (Exception, asyncio.CancelledError):
+        step(key, "repeater_delivery", "failed")
+        raise
     finally:
         _PENDING_REPLIES.difference_update(pending)
 
@@ -254,6 +270,7 @@ async def deliver_repeater_answers(bot_id: int, group_id: int, answers, *, fanou
         bot = get_bot(str(bot_id))
 
     except ValueError:
+        step((group_id, getattr(answers, "source_message_id", None), bot_id), "repeater_delivery", "offline")
         logger.warning("repeater{}: bot [{}] not connected on this worker", "_fanout" if fanout else "", bot_id)
 
         return
@@ -261,6 +278,7 @@ async def deliver_repeater_answers(bot_id: int, group_id: int, answers, *, fanou
     route_recorded = False
     claimed = False
     source_id = answers.source_message_id if isinstance(answers, PreparedReplies) else None
+    key = group_id, source_id, bot_id
 
     async def record_route_once() -> None:
         nonlocal route_recorded
@@ -281,7 +299,9 @@ async def deliver_repeater_answers(bot_id: int, group_id: int, answers, *, fanou
             group_id,
         )
 
+        step(key, "postprocess")
         await asyncio.sleep(delay)
+        step(key, "typing")
 
         await config.refresh_cooldown("repeat")
 
@@ -303,15 +323,25 @@ async def deliver_repeater_answers(bot_id: int, group_id: int, answers, *, fanou
             if first_send_deadline is not None and time.monotonic() >= first_send_deadline:
                 trace_decision(group_id, source_id, bot_id, "repeater_delivery", "expired")
                 return
+            step(key, "outbound")
             claimed = claim_reply(group_id, source_id, bot_id, "fanout" if fanout else "repeater")
             if not claimed:
+                step(key, "repeater_delivery", "duplicate")
                 return
 
         try:
             from pallas.product.llm.sticker_followup import suppress_outgoing_sticker_followup
 
-            with send_deadline(first_send_deadline), suppress_outgoing_sticker_followup():
-                result = await bot.send_group_msg(group_id=group_id, message=msg)
+            token = send_key.set(key)
+            try:
+                with (
+                    send_deadline(first_send_deadline),
+                    suppress_outgoing_sticker_followup(),
+                    capture_send_queue_wait(lambda _: step(key, "queue")),
+                ):
+                    result = await bot.send_group_msg(group_id=group_id, message=msg)
+            finally:
+                send_key.reset(token)
             first_send_deadline = None
             trace_decision(group_id, source_id, bot_id, "repeater_delivery", "sent")
             if isinstance(answers, PreparedReplies):
@@ -386,18 +416,23 @@ async def deliver_repeater_answers(bot_id: int, group_id: int, answers, *, fanou
 async def run_repeater_reply_for_bot(bot_id: int, payload: dict[str, Any]) -> None:
 
     group_id = int(payload["group_id"])
+    key = group_id, payload.get("message_id"), bot_id
+    step(key, "stagger")
 
     if not await bot_may_repeater_reply(bot_id, group_id):
+        step(key, "candidate", "unavailable")
         return
 
     config = BotConfig(bot_id, group_id, cooldown=REPEATER_REPLY_COOLDOWN)
 
     if not await config.is_cooldown("repeat"):
+        step(key, "candidate", "unavailable")
         return
 
     bundle = bundle_from_payload(payload)
 
     if bundle is None:
+        step(key, "candidate", "none")
         return
 
     chat_data = ChatData(
@@ -417,6 +452,7 @@ async def run_repeater_reply_for_bot(bot_id: int, payload: dict[str, Any]) -> No
     chat = Chat(chat_data)
 
     answers = await chat.answer_from_bundle(bundle, plan=plan)
+    step(key, "answer", "filtered" if answers is None else "accepted")
 
     if answers is None:
         return
@@ -463,6 +499,8 @@ async def dispatch_repeater_fanout_payload(
 
 
 async def _delayed_local_reply(delay: float, bot_id: int, payload: dict[str, Any]) -> None:
+    if payload.get("source_bot"):
+        branch((payload["group_id"], payload.get("message_id"), payload["source_bot"]), bot_id)
     if delay > 0:
         await asyncio.sleep(delay)
 
@@ -470,4 +508,5 @@ async def _delayed_local_reply(delay: float, bot_id: int, payload: dict[str, Any
         await run_repeater_reply_for_bot(bot_id, payload)
 
     except Exception as e:
+        step((payload["group_id"], payload.get("message_id"), bot_id), "repeater_delivery", "failed")
         logger.warning("Repeater fanout local reply failed for bot [{}]: [{}]", bot_id, e)

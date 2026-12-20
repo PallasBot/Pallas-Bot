@@ -706,7 +706,36 @@ class RepeaterLaneActivity(BaseModel):
     top_holder: str | None = None
 
 
+class RepeaterStep(BaseModel):
+    stage: str
+    ms: float
+    end_ms: float
+    reason: str
+
+
+class RepeaterTimeline(BaseModel):
+    group_id: int
+    bot_id: int
+    message_id: int
+    at: float
+    total_ms: float
+    complete_origin: bool
+    steps: list[RepeaterStep]
+    outcome: str
+    learn: str | None
+    learn_ms: float | None
+
+
+class RepeaterLatency(BaseModel):
+    count: int
+    p50: float
+    p95: float
+    p99: float
+
+
 class RepeaterMetricsData(BaseModel):
+    recent: list[RepeaterTimeline]
+    latency: dict[str, RepeaterLatency]
     day_key: str
     group_messages: int
     counters: dict[str, int]
@@ -716,6 +745,7 @@ class RepeaterMetricsData(BaseModel):
 
 class RepeaterTraceData(BaseModel):
     stages: dict[str, str]
+    timeline: RepeaterTimeline | None = None
 
 
 class IngressDispatchHotpath(BaseModel):

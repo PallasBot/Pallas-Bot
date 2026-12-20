@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from pallas.core.platform.ingress.hotpath_metrics import record_reply_decision
+from pallas.core.platform.ingress.repeater_timeline import mark
 from pallas.core.platform.ingress.reply_coordination import trace_repeater
 
 from .bundle_lookup import find_reply_bundle_bounded
@@ -42,6 +43,7 @@ async def prepare_repeater_reply(
         return PreparedRepeaterReply(bundle=None)
 
     fanout_gate = await resolve_fanout_gate(event)
+    mark(event, "eligibility")
     if fanout_gate.lost:
         record_reply_decision("reply_skip_fanout")
         trace_repeater(event, "candidate", "fanout_lost")

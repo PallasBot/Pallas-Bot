@@ -350,6 +350,30 @@ async def test_runtime_endpoint_samples_first_request_and_shares_system_snapshot
             monkeypatch.setattr(group_online_cache, "recent_local_group_bot_ids", lambda group: [101] if group == 103 else [])
             path = "/pallas/api/repeater-metrics/trace"
             params = {"group_id": 103, "bot_id": 101, "message_id": -89}
+            from pallas.core.platform.ingress import repeater_timeline as timeline
+            from types import SimpleNamespace
+            from collections import OrderedDict, deque
+
+            monkeypatch.setattr(timeline, "records", OrderedDict())
+            monkeypatch.setattr(timeline, "samples", deque(maxlen=512))
+            clock = [100.0]
+            monkeypatch.setattr(timeline, "monotonic", lambda: clock[0])
+            event = SimpleNamespace(self_id=101, group_id=103, message_id=-89, _repeat_received=99.0)
+            timeline.begin(event)
+            timeline.mark(event, "gate", "accepted")
+            clock[0] += 1
+            timeline.step((103, -89, 101), "send")
+            clock[0] += 1
+            timeline.step((103, -89, 101), "repeater_delivery", "sent")
+            clock[0] += 1
+            timeline.mark(event, "learn", "enqueued")
+            timeline.step((103, -89, 101), "repeater_delivery", "sent")
+            metrics = (await client.get("/pallas/api/repeater-metrics")).json()["data"]
+            assert metrics["latency"]["total"]["p99"] == 3000
+            assert len(metrics["recent"]) == 1
+            assert metrics["recent"][0]["learn"] == "enqueued"
+            assert metrics["recent"][0]["total_ms"] == 3000
+            assert not (await client.get("/pallas/api/repeater-metrics/trace", params=params | {"bot_id": 102})).json()["data"].get("timeline")
             result = await client.get(path, params=params)
             assert result.json()["data"]["stages"] == {"learn": "enqueued"}
             assert result.headers["cache-control"] == "no-store"

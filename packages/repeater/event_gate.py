@@ -96,6 +96,9 @@ async def build_repeater_event_context(bot_id: int, event: GroupMessageEvent):
         record_repeater_ingress_early_discard(reason)
         trace_repeater(event, "gate", reason)
 
+    from pallas.core.platform.ingress.repeater_timeline import begin
+
+    begin(event)
     record_repeater_ingress_event()
     if int(event.user_id) == int(bot_id):
         discard("self_sent")

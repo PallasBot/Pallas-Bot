@@ -41,6 +41,10 @@ def trace_decision(group_id: int | None, message_id: int | None, bot_id: int, st
             _traces.popitem(last=False)
         _traces[key] = (now + _TTL_SEC, {})
     _traces[key][1].setdefault(bot_id, {})[stage] = reason
+    if stage in {"gate", "learn", "candidate", "answer", "claim", "repeater_delivery"}:
+        from .repeater_timeline import step
+
+        step((group_id, message_id, bot_id), stage, reason)
 
 
 def trace_repeater(event: GroupMessageEvent, stage: str, reason: str) -> None:
