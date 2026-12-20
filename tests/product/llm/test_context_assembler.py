@@ -122,6 +122,15 @@ def test_quote_distinguishes_own_message_from_another_speaker():
         more[1].model_copy(update={"content": "那还让人跑一趟", "created_at": 119}),
     ]
     thread = setback + more + detail
+    again = [more[0].model_copy(update={"content": "面试失败了真难受"}), more[1]]
+    normal = recent_exchange_tone(pivot, again, user_id=7, event_time=130)
+    stronger = recent_exchange_tone(pivot, setback + again, user_id=7, event_time=130)
+    assert normal and stronger and stronger != normal
+    assert recent_exchange_tone(pivot, setback + again, user_id=7, event_time=165) == normal
+    duplicate = [setback[0].model_copy(update={"content": again[0].content}), setback[1]]
+    assert recent_exchange_tone(pivot, duplicate + again, user_id=7, event_time=130) == normal
+    unrelated = [setback[0].model_copy(update={"content": "比赛失败了真难受"}), setback[1]]
+    assert recent_exchange_tone(pivot, unrelated + again, user_id=7, event_time=130) == normal
     faded = recent_exchange_tone(pivot, thread, user_id=7, event_time=130)
     assert faded and faded == recent_exchange_tone(pivot, setback, user_id=7, event_time=163)
     assert faded != recent_exchange_tone(pivot, setback, user_id=7, event_time=162)
@@ -142,6 +151,9 @@ def test_quote_distinguishes_own_message_from_another_speaker():
         pair[1].model_copy(update={"content": "好耶！"}),
     ]
     assert recent_exchange_tone("那今晚吃顿好的", win, user_id=7, event_time=120)
+    license = [more[0].model_copy(update={"content": "我终于拿到驾照了"}), more[1]]
+    assert recent_exchange_tone(pivot, win + license, user_id=7, event_time=130) == stronger
+    assert recent_exchange_tone(pivot, setback + license, user_id=7, event_time=130) == normal
     assert progress_history("我也考完了", old) is None
     assert progress_history("我也考完驾照了", old) is None
 

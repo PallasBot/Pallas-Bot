@@ -485,12 +485,17 @@ def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open
             '{"action":"REPLY","social_action":"ANSWER","delivery_style":"QUOTE","reply_message_id":-27}'
         )})
         monkeypatch.setattr(provider_client, "complete_chat_message", choose_topic)
+        interests[9, 49, 8] = {"陶杯": behavior_feedback.TopicInterest("陶杯", True)}
         await say(49, 7, 26, "大家有没有做面包的建议？")
         await say(49, 8, -27, "我第一次做陶杯成功了！")
         job = window_for((9, 49)).finish()
         assert job is not None
         await job
         assert choose_topic.await_count == 1
+        import json
+
+        options = json.loads(choose_topic.await_args.args[0][-1]["content"])
+        assert [item["id"] for item in options if item.get("mutual")] == [-27]
         assert (selected[-1]["user_id"], selected[-1]["message_id"]) == (8, -27)
         assert selected[-1]["plain"] == "我第一次做陶杯成功了！"
         assert selected[-1]["preselected"].reply_message_id == -27

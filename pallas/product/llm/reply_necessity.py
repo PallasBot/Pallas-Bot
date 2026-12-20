@@ -58,8 +58,11 @@ SINGULAR_ADDRESS = re.compile(r"^(?:请问|那)你(?!们)")
 _OPEN_GROUP_RE = re.compile(
     r"^(?:大家|各位|有人|有没有人|谁|你们|群里|请问|求推荐).*(?:吗|么|呢|[?？]|推荐|知道|会|能|怎么|哪|什么|谁|几|多少|帮|建议|想法)"
 )
+_ACHIEVEMENT_TIME = r"终于|第一次|刚刚?|今天"
+_ACHIEVEMENT_RESULT = r"成功|做完|写完|做好|完成|出窑|烧好|拿到|考过|通过|做出来"
+ACHIEVEMENT_MARKERS = re.compile(rf"(?:{_ACHIEVEMENT_TIME}|{_ACHIEVEMENT_RESULT}|搞定|拿到证|上线)了?")
 _SHARE_ACHIEVEMENT_RE = re.compile(
-    r"(?:(?:终于|第一次|刚刚?|今天).{0,12}(?:成功|做完|写完|做好|完成|出窑|烧好|拿到|考过|通过|做出来)|"
+    rf"(?:(?:{_ACHIEVEMENT_TIME}).{{0,12}}(?:{_ACHIEVEMENT_RESULT})|"
     r"(?:成功了|做完了|写完了|搞定了|出窑了|烧好了|考过了|通过了|拿到证了)|"
     r"^(?!我(?:刚刚?|今天|终于)?上线).+上线了)"
 )
