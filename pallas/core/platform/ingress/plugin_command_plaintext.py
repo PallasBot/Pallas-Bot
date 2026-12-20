@@ -10,6 +10,7 @@ from nonebot import get_loaded_plugins
 from nonebot.rule import TrieRule
 
 from pallas.core.foundation.command_prefix import strip_leading_command_marks
+from pallas.core.perm.metadata_text import SCENE_AUTO, SCENE_PRIVATE
 
 # 别名命令用「 / 」分隔（两侧需空白），避免拆开「图片/文字」这类说明
 _TRIGGER_SPLIT_RE = re.compile(r"\s+/\s+|[、，,]")
@@ -50,9 +51,10 @@ def _extract_literal_prefix(part: str) -> str | None:
 
 
 def menu_item_matches_scene(item: dict[str, Any], *, scene: Literal["all", "group"] = "all") -> bool:
-    if scene == "all":
-        return True
-    return str(item.get("trigger_scene") or "").strip() != "私聊"
+    trigger_scene = str(item.get("trigger_scene") or "").strip()
+    if trigger_scene == SCENE_AUTO or item.get("command_trigger") is False:
+        return False
+    return scene == "all" or trigger_scene != SCENE_PRIVATE
 
 
 def extract_command_prefixes_from_menu_data(

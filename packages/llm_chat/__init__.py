@@ -140,6 +140,7 @@ __plugin_meta__ = PluginMetadata(
                 "trigger_method": "on_message",
                 "trigger_scene": SCENE_GROUP,
                 "trigger_condition": "群内 @牛牛 发消息",
+                "command_trigger": False,
                 "command_permission": "llm_chat.chat",
                 "brief_des": "和牛牛连续聊天。",
                 "detail_des": "像平时发消息一样 @ 它就行；它会记住这轮聊过的话，再顺着接下去。",
@@ -150,6 +151,7 @@ __plugin_meta__ = PluginMetadata(
                 "trigger_method": "on_message",
                 "trigger_scene": SCENE_GROUP,
                 "trigger_condition": "醉酒时 @牛牛 / 牛牛 + 文本",
+                "command_trigger": False,
                 "command_permission": "llm_chat.chat",
                 "brief_des": "醉酒时和牛牛聊天。",
                 "detail_des": (

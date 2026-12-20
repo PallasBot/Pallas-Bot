@@ -161,16 +161,23 @@ def test_group_chatter_defaults_do_not_select_request_handler() -> None:
 
 
 def test_build_route_index_excludes_private_only_menu_rows(monkeypatch: pytest.MonkeyPatch) -> None:
+    from pallas.core.platform.ingress import plugin_command_plaintext as commands
+
+    menu = [
+        {"trigger_condition": "同意", "trigger_scene": "私聊"},
+        {"trigger_condition": "牛牛审批", "trigger_scene": "群内"},
+        {"trigger_condition": "新人入群", "trigger_scene": "自动"},
+        {"trigger_condition": "群内 @牛牛 发消息", "command_trigger": False},
+        {"trigger_condition": "醉酒时 @牛牛 / 牛牛 + 文本", "command_trigger": False},
+        {"trigger_condition": "禁言 @成员", "trigger_method": "on_cmd"},
+    ]
     monkeypatch.setattr(
         route_index,
         "get_loaded_plugins",
         lambda: [
             _fake_plugin(
                 module_name="packages.request_handler",
-                menu_data=[
-                    {"trigger_condition": "同意", "trigger_scene": "私聊"},
-                    {"trigger_condition": "牛牛审批", "trigger_scene": "群内"},
-                ],
+                menu_data=menu,
             )
         ],
     )
@@ -180,6 +187,10 @@ def test_build_route_index_excludes_private_only_menu_rows(monkeypatch: pytest.M
     assert "同意" not in index.prefix_to_modules
     assert "同意" not in index.exact_to_modules
     assert index.prefix_to_modules["牛牛审批"] == frozenset({"request_handler"})
+    assert commands.extract_command_prefixes_from_menu_data(menu) == ("同意", "牛牛审批", "禁言")
+    for word in ("新人入群", "群内", "醉酒时"):
+        assert word not in index.prefix_to_modules
+        assert word not in index.exact_to_modules
 
 
 def test_build_route_index_prefers_explicit_command_prefixes_and_exacts(monkeypatch: pytest.MonkeyPatch) -> None:

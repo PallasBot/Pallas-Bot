@@ -30,6 +30,7 @@ from pallas.core.platform.ingress.plugin_command_plaintext import (
     _extract_literal_prefix,
     _iter_trigger_parts,
     extract_command_prefixes_from_menu_data,
+    menu_item_matches_scene,
 )
 from pallas.core.platform.ingress.route_index import (
     extract_exact_plaintexts_from_menu_data,
@@ -279,6 +280,8 @@ def collect_local_command_plaintext_to_id() -> dict[str, str]:
         if not isinstance(menu_data, list):
             continue
         for item in menu_data:
+            if not menu_item_matches_scene(item):
+                continue
             command_id = str(item.get("command_permission") or item.get("command_id") or "").strip()
             if not command_id:
                 continue
