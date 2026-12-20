@@ -79,6 +79,8 @@ flowchart LR
 
 入站 message_scrub 在全局本地词库之外叠加**群级追加屏蔽词**与**Bot 级追加屏蔽词**：门控只读进程内快照，命中即拦，不查 DB、不发远程请求。群快照与 Bot 快照各自独立（数字 id 相同也不串），保存后当前进程立即 patch；不同部署各自读取本地配置，不会自动同步（加载失败保留旧快照，故障期间不保证硬期限）；加载期间发生的本地 patch 以版本号挡住旧快照回写，清空也增版本以免旧 load 复活。全局总开关 `PALLAS_MESSAGE_SCRUB_ENABLED` 关闭时，群词与 Bot 词一并失效。群内 `添加屏蔽词` / `删除屏蔽词` / `查看屏蔽词` 命令（`packages/blacklist`，默认群管/群主）读写 `group_config.message_scrub_extra`；私聊同命令字读写 `bot_config.message_scrub_extra`，作用于该 Bot 所有群与私聊，仅**当前 Bot 号主**可管理（除可配置命令权限外另有号主硬条件，其它 Bot 号主、未绑定的超管、群管、ACL 与 everyone 覆盖都不能越过；群临时会话不能管理）。两条命令路径写后同样 patch 本进程对应快照，并受每群 / 每 Bot 锁序列化以避免同进程并发丢词；跨部署配置彼此独立，WebUI 整数组保存仍按后写覆盖。严格合法且已授权的命令在入站即被标记，只放行准确目标 matcher（群与私聊同命令字互不串号），并在 run_preprocessor 围栏跳过其余 matcher，避免落入 LLM / 复读 / direct runtime。
 
+刷新追加屏蔽词快照时，PostgreSQL 和 SQLite 只查询群号或 Bot 账号及 `message_scrub_extra`，不构造完整配置对象。未提供专用查询的存储仍使用 `list_all()`。
+
 ## Matcher 候选路由与前缀边界
 
 菜单中 `trigger_scene` 为「自动」或 `command_trigger: False` 的行为说明不生成命令前缀和精确路由。例如「群内 @牛牛 发消息」不占用「群内」开头的闲聊。显式命令、matcher 命令词和原有点名判断独立生效；私聊命令仍受复读学习保护。
