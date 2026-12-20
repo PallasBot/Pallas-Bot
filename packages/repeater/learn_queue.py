@@ -109,15 +109,15 @@ def learn_queue_under_pressure() -> bool:
     return learn_queue().qsize() >= learn_queue_pressure_threshold()
 
 
-def should_skip_repeater_learn_enqueue() -> bool:
+def learn_pressure_reason() -> str | None:
     from pallas.core.foundation.db.pool_budget import pg_pool_under_pressure
     from pallas.core.platform.ingress.message_load import should_shed_chat_sidework
 
     if should_shed_chat_sidework():
-        return True
+        return "shed"
     if pg_pool_under_pressure(threshold=0.25):
-        return True
-    return learn_queue_under_pressure()
+        return "pg"
+    return "queue" if learn_queue_under_pressure() else None
 
 
 def is_nul_payload_error(exc: Exception) -> bool:
@@ -222,24 +222,28 @@ def _source_queue_for(job: WorkJob) -> asyncio.Queue[WorkJob]:
 
 async def enqueue_repeater_learn(chat: Chat, event: GroupMessageEvent) -> bool:
     """抢占成功后先保证 message 落库，再按压力保护入队 learn。"""
+    from pallas.core.platform.ingress.hotpath_metrics import record_learn_skip
+
     if not await claim_group_message_event(_LEARN_PLUGIN, event, int(event.self_id)):
+        record_learn_skip("claim")
         return False
     observe_quoted_semantic_style_feedback(event)
 
     from .learner import Learner
 
     message_dict = await Learner.capture_message_for_persist(chat.chat_data)
-    if message_dict is not None:
-        enqueue_message_persist_job(message_dict, event)
-    if should_skip_repeater_learn_enqueue():
-        from pallas.core.platform.ingress.hotpath_metrics import record_learn_skipped_pressure
-
-        record_learn_skipped_pressure()
+    if message_dict is None:
+        record_learn_skip("ineligible")
+        return False
+    enqueue_message_persist_job(message_dict, event)
+    if reason := learn_pressure_reason():
+        record_learn_skip(reason)
         return False
     from .model import Chat
 
     payload = await Learner.capture_for_work(chat.chat_data, Chat._topics_lock, Chat._recent_topics)
     if payload is None:
+        record_learn_skip("ineligible")
         return False
     job = WorkJob.create(
         kind="repeater.learn",
@@ -249,9 +253,7 @@ async def enqueue_repeater_learn(chat: Chat, event: GroupMessageEvent) -> bool:
     try:
         learn_queue().put_nowait(job)
     except asyncio.QueueFull:
-        from pallas.core.platform.ingress.hotpath_metrics import record_learn_skipped_full
-
-        record_learn_skipped_full()
+        record_learn_skip("full")
         return False
     from pallas.core.platform.ingress.hotpath_metrics import record_learn_buffered, record_learn_enqueued
 

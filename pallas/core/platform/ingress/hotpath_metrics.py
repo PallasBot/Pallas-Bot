@@ -13,6 +13,15 @@ import time
 from collections import deque
 from typing import Any
 
+LEARN_SKIP_COUNTERS = (
+    "learn_skipped_claim",
+    "learn_skipped_ineligible",
+    "learn_skipped_pressure",
+    "learn_skipped_shed",
+    "learn_skipped_pg",
+    "learn_skipped_queue",
+    "learn_skipped_full",
+)
 _COUNTERS = (
     "route_resolve_calls",
     "keywords_extract_calls",
@@ -29,8 +38,7 @@ _COUNTERS = (
     "learn_buffered",
     "learn_persisted",
     "learn_dropped_shutdown",
-    "learn_skipped_pressure",
-    "learn_skipped_full",
+    *LEARN_SKIP_COUNTERS,
     "learn_completed",
     "message_persist_buffered",
     "message_persist_skipped_full",
@@ -255,14 +263,11 @@ def record_learn_dropped_shutdown(count: int = 1) -> None:
     _state["learn_dropped_shutdown"] += max(0, int(count))
 
 
-def record_learn_skipped_pressure() -> None:
+def record_learn_skip(reason: str) -> None:
     _rollover_if_needed()
-    _state["learn_skipped_pressure"] += 1
-
-
-def record_learn_skipped_full() -> None:
-    _rollover_if_needed()
-    _state["learn_skipped_full"] += 1
+    _state[f"learn_skipped_{reason}"] += 1
+    if reason in {"shed", "pg", "queue"}:
+        _state["learn_skipped_pressure"] += 1
 
 
 def record_learn_completed() -> None:

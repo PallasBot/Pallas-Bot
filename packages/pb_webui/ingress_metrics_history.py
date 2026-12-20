@@ -7,6 +7,8 @@ import time
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 
+from pallas.core.platform.ingress.hotpath_metrics import LEARN_SKIP_COUNTERS
+
 from .data_dir import pb_webui_data_dir
 
 if TYPE_CHECKING:
@@ -178,6 +180,7 @@ def _sample(snapshot: dict[str, Any], *, ts: int) -> dict[str, Any]:
         "work_leased": int(work.get("leased") or 0),
         "group_messages": int(snapshot.get("group_messages") or 0),
         "learn_enqueued": int(hotpath.get("learn_enqueued") or 0),
+        **{key: int(hotpath[key]) for key in LEARN_SKIP_COUNTERS if key in hotpath},
         "learn_persisted": int(hotpath.get("learn_persisted") or 0),
         "work_completed": int(work.get("completed_since_start") or 0),
     }
@@ -456,7 +459,7 @@ def route_candidate_history_snapshot() -> dict[str, Any]:
 
 def _counter_delta(current: dict[str, Any], previous: dict[str, Any] | None, key: str) -> int:
     value = int(current.get(key) or 0)
-    if previous is None:
+    if previous is None or key not in previous:
         return 0
     return max(0, value - int(previous.get(key) or 0))
 
@@ -533,5 +536,8 @@ def read_ingress_metrics_history(*, window_sec: int, bucket_sec: int, now: int |
         for key in _COUNTER_KEYS:
             delta = _scheduler_counter_delta if key.startswith("scheduler_") else _counter_delta
             point[key] += delta(row, previous, key)
+        for key in LEARN_SKIP_COUNTERS:
+            if previous is not None and key in previous and key in row:
+                point[key] = point.get(key, 0) + _counter_delta(row, previous, key)
         previous = row
     return {"retention_sec": INGRESS_HISTORY_RETENTION_SEC, "bucket_sec": bucket, "points": list(points.values())}

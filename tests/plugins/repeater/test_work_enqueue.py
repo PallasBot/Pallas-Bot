@@ -101,7 +101,7 @@ async def test_enqueue_repeater_learn_skips_capture_under_pressure_but_keeps_mes
     capture = AsyncMock(return_value=None)
     message_capture = AsyncMock(return_value={"message": {"group_id": 42}})
     monkeypatch.setattr(learn_queue, "claim_group_message_event", AsyncMock(return_value=True))
-    monkeypatch.setattr(learn_queue, "should_skip_repeater_learn_enqueue", lambda: True)
+    monkeypatch.setattr("pallas.core.platform.ingress.message_load.should_shed_chat_sidework", lambda: True)
     monkeypatch.setattr("packages.repeater.learner.Learner.capture_for_work", capture)
     monkeypatch.setattr("packages.repeater.learner.Learner.capture_message_for_persist", message_capture)
     learn_queue.clear_repeater_learn_runtime_state()
@@ -114,7 +114,21 @@ async def test_enqueue_repeater_learn_skips_capture_under_pressure_but_keeps_mes
     jobs = [learn_queue.message_queue().get_nowait()]
     assert [job.kind for job in jobs] == ["repeater.message"]
     assert hotpath_metrics.hotpath_metrics_snapshot()["learn_skipped_pressure"] == 1
-    assert hotpath_metrics.hotpath_metrics_snapshot()["message_persist_buffered"] == 1
+    from packages.pb_webui.ingress_metrics_history import _sample
+
+    sample = _sample({"hotpath": hotpath_metrics.hotpath_metrics_snapshot()}, ts=1)
+    assert sample["learn_skipped_shed"] == 1
+    assert sample["learn_skipped_pg"] == sample["learn_skipped_queue"] == 0
+    monkeypatch.setattr("pallas.core.platform.ingress.message_load.should_shed_chat_sidework", lambda: False)
+    monkeypatch.setattr(learn_queue, "learn_queue_under_pressure", lambda: True)
+    for pressure in (True, False):
+        monkeypatch.setattr("pallas.core.foundation.db.pool_budget.pg_pool_under_pressure", lambda **kw: pressure)
+        assert not await learn_queue.enqueue_repeater_learn(chat, event)
+    counters = hotpath_metrics.hotpath_metrics_snapshot()
+    assert counters["learn_skipped_pg"] == counters["learn_skipped_queue"] == 1
+    assert counters["learn_skipped_pressure"] == 3
+    learn_queue.clear_repeater_learn_runtime_state()
+    assert counters["message_persist_buffered"] == 3
 
 
 @pytest.mark.asyncio
