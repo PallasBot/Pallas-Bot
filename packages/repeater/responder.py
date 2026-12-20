@@ -66,6 +66,8 @@ def eligible_samples(
             continue
         if answer.count < 3 and text in recent_message:
             continue
+        if "[CQ:" in text and parse_replayable_message(text) is None:
+            continue
         if not replay_blocked(sample, chat_data.bot_id, chat_data.group_id):
             allowed.append(sample)
     return allowed

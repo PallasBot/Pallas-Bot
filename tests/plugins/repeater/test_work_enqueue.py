@@ -183,6 +183,10 @@ async def test_repeater_outbox_writer_flushes_buffered_jobs_as_a_batch(monkeypat
                 break
             await asyncio.sleep(0.01)
         store.enqueue_many.assert_awaited_once_with([first, second])
+        event = SimpleNamespace(group_id=42, message_id=99, self_id=100)
+        assert learn_queue.enqueue_message_persist_job({"group_id": 42}, event)
+        await asyncio.wait_for(learn_queue.message_queue().join(), timeout=0.5)
+        assert [job.kind for job in store.enqueue_many.await_args.args[0]] == ["repeater.message"]
     finally:
         writer.cancel()
         await asyncio.gather(writer, return_exceptions=True)

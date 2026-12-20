@@ -22,6 +22,7 @@ if TYPE_CHECKING:
     from .model import Chat
 
 _LEARN_PLUGIN = "repeater_learn"
+_outbox_ready = asyncio.Event()
 _queue: asyncio.Queue[WorkJob] | None = None
 _message_queue: asyncio.Queue[WorkJob] | None = None
 _sem: asyncio.Semaphore | None = None
@@ -74,7 +75,8 @@ def learn_queue_max_size() -> int:
 
 def clear_repeater_learn_runtime_state() -> None:
     """清信号量/队列缓存；配合 WebUI 热重载或 worker 重启。"""
-    global _queue, _message_queue, _sem, _sem_limit
+    global _queue, _message_queue, _sem, _sem_limit, _outbox_ready
+    _outbox_ready = asyncio.Event()
     _sem = None
     _sem_limit = None
     _queue = None
@@ -199,11 +201,13 @@ async def run_learn_consumer() -> None:
 
 
 async def _next_outbox_job() -> WorkJob:
-    """message 队列优先；为空时再取 learn 队列。"""
-    try:
-        return message_queue().get_nowait()
-    except asyncio.QueueEmpty:
-        return await learn_queue().get()
+    """任一队列入队均唤醒消费者；抢到任务前始终优先检查消息。"""
+    while True:
+        try:
+            return _next_outbox_job_nowait()
+        except asyncio.QueueEmpty:
+            _outbox_ready.clear()
+            await _outbox_ready.wait()
 
 
 def _next_outbox_job_nowait() -> WorkJob:
@@ -257,6 +261,7 @@ async def enqueue_repeater_learn(chat: Chat, event: GroupMessageEvent) -> bool:
     )
     try:
         learn_queue().put_nowait(job)
+        _outbox_ready.set()
     except asyncio.QueueFull:
         return skip("full")
     from pallas.core.platform.ingress.hotpath_metrics import record_learn_buffered, record_learn_enqueued
@@ -276,6 +281,7 @@ def enqueue_message_persist_job(message_dict: dict[str, object], event: GroupMes
     )
     try:
         message_queue().put_nowait(job)
+        _outbox_ready.set()
     except asyncio.QueueFull:
         from pallas.core.platform.ingress.hotpath_metrics import record_message_persist_skipped_full
 

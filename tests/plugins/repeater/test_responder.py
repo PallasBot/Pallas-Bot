@@ -644,9 +644,11 @@ async def test_context_find_threshold_filtering():
             before = hotpath_metrics_snapshot().get("bundle_reject_sources", 0)
             assert await Responder.find_reply_bundle(*args) is None
             assert hotpath_metrics_snapshot()["bundle_reject_sources"] == before + 1
+            context.answers[1] = foreign.model_copy(update={"group_id": 81, "messages": ["[CQ:mface,emoji_id=bad]"]})
+            assert await Responder.find_reply_bundle(*args) is None
             context.answers[1] = foreign.model_copy(update={
                 "group_id": 81,
-                "messages": ["[CQ:at,qq=all]", "另一句", "多行\n内容", "刚说过"],
+                "messages": ["[CQ:at,qq=all]", "[CQ:mface,emoji_id=bad]", "另一句", "多行\n内容", "刚说过"],
             })
             reply_dict[group_id][bot_id].append({"reply": "刚说过", "reply_keywords": "other"})
             bundle = await Responder.find_reply_bundle(*args)
