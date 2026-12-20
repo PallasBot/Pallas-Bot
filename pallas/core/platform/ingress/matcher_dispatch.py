@@ -112,13 +112,8 @@ def chat_drop_on_overload_enabled() -> bool:
     return False
 
 
-def matcher_dispatch_batches(selected_matchers: list[type]) -> list[list[type]]:
-    batch_size = matcher_dispatch_batch_size()
-    return [selected_matchers[i : i + batch_size] for i in range(0, len(selected_matchers), batch_size)]
-
-
 _matcher_adapter = MatcherAdapter(
-    batch_size=matcher_dispatch_batches,
+    batch_size=matcher_dispatch_batch_size,
     threshold=overload_selected_threshold,
 )
 

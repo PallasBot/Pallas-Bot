@@ -202,7 +202,7 @@ def select_priority_matchers(
     if not priority_matchers:
         return priority_matchers
 
-    if not route_index_enabled() or resolution is None:
+    if resolution is None or not route_index_enabled():
         if command_traffic:
             selected = priority_matchers
         else:
@@ -218,9 +218,8 @@ def select_priority_matchers(
                 selected = [matcher for matcher in priority_matchers if not matcher_is_command_only(matcher)]
     else:
         index = get_route_index()
-        apply_index_filter = resolution.index_hit or route_index_strict()
         if command_traffic:
-            if apply_index_filter:
+            if resolution.index_hit or route_index_strict():
                 selected = filter_command_matchers(priority_matchers, resolution, index)
             else:
                 selected = priority_matchers

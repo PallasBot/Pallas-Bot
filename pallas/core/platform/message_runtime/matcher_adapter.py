@@ -26,7 +26,7 @@ class MatcherDispatchResult:
 class MatcherAdapter:
     """Runs the matcher loop with the ingress-owned execution state."""
 
-    def __init__(self, *, batch_size: Callable[[list[type]], list[list[type]]], threshold: Callable[[], int]) -> None:
+    def __init__(self, *, batch_size: Callable[[], int], threshold: Callable[[], int]) -> None:
         self._batch_size = batch_size
         self._threshold = threshold
 
@@ -54,6 +54,8 @@ class MatcherAdapter:
         selected_matcher_modules: list[str] = []
         acquired_matcher_modules: list[str] = []
         break_flag = False
+        batch_size = None
+        threshold = None
 
         async def run_selected_matcher(matcher: type) -> None:
             nonlocal any_matcher_executed, matchers_run
@@ -104,18 +106,22 @@ class MatcherAdapter:
             total_selected += len(selected)
             # 非群消息（私聊/通知等）select_matchers 会返回全部 matcher，累加值不代表真实派发压力，
             # 只对群消息用 total_selected 判断过载，避免私聊流量误触发全局降质。
-            if getattr(event, "group_id", None) is not None and total_selected > self._threshold():
+            if batch_size is None:
+                batch_size = self._batch_size()
+                if getattr(event, "group_id", None) is not None:
+                    threshold = self._threshold()
+            if threshold is not None and total_selected > threshold:
                 signal_overload(3.0)
 
             with nb_message.catch({
                 nb_message.StopPropagation: handle_stop_propagation,
                 Exception: nb_message._handle_exception("<r><bg #f8bbd0>Error when checking Matcher.</bg #f8bbd0></r>"),
             }):
-                for batch in self._batch_size(selected):
+                for start in range(0, len(selected), batch_size):
                     if break_flag:
                         break
                     async with nb_message.anyio.create_task_group() as task_group:
-                        for matcher in batch:
+                        for matcher in selected[start : start + batch_size]:
                             task_group.start_soon(nb_message.run_coro_with_shield, run_selected_matcher(matcher))
 
         return MatcherDispatchResult(

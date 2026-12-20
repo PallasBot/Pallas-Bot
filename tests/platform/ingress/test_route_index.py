@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import re
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -9,6 +10,7 @@ import pytest
 from packages import greeting
 from pallas.core.platform.ingress import matcher_activation as activation
 from pallas.core.platform.ingress import route_index
+from pallas.core.platform.message_runtime.matcher_adapter import MatcherAdapter
 
 
 class _CommandMatcher:
@@ -21,6 +23,38 @@ class _PassiveMatcher:
     plugin_name = "packages.repeater"
     block = False
     rule = MagicMock()
+
+
+def test_dispatch_threshold_changes_between_events_only() -> None:
+    limits = iter([1, 2])
+    sizes = iter([1, 2])
+    adapter = MatcherAdapter(batch_size=lambda: next(sizes), threshold=lambda: next(limits))
+    signals = []
+
+    async def check(*args, **kwargs):
+        return SimpleNamespace(acquired=True)
+
+    async def dispatch():
+        return await adapter.execute(
+            bot=None,
+            event=SimpleNamespace(group_id=1),
+            state={},
+            stack=None,
+            dependency_cache={},
+            command_traffic=False,
+            llm_command=None,
+            chat_degraded=False,
+            direct_matcher_exclude_modules=frozenset(),
+            matcher_pools={1: [_PassiveMatcher], 2: [_PassiveMatcher]},
+            matcher_checker=check,
+            select_matchers=lambda items: items,
+            signal_overload=signals.append,
+        )
+
+    assert asyncio.run(dispatch()).matchers_run == 2
+    assert len(signals) == 1
+    assert asyncio.run(dispatch()).matchers_run == 2
+    assert len(signals) == 1
 
 
 class _BlockMatcher:
@@ -435,6 +469,7 @@ def test_select_priority_matchers_safe_mode_fallback_without_index_hit(monkeypat
     selected = activation.select_priority_matchers(pool, command_traffic=True, resolution=resolution)
     assert selected == pool
 
+    monkeypatch.setattr(activation, "route_index_strict", lambda: pytest.fail("闲聊不应读取命令回退策略"))
     selected = activation.select_priority_matchers(pool, command_traffic=False, resolution=resolution)
     assert _CommandMatcher not in selected
     assert _PassiveMatcher in selected
