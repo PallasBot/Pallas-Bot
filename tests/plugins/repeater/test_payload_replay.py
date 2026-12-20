@@ -185,6 +185,24 @@ async def test_answer_from_bundle_skips_bad_items_before_recording_and_keeps_val
     assert bad_mface not in recorded
     assert recorded[1:] == sent
 
+    async def prepare_again(text: str, *, path: str = "default"):
+        candidate = ReplyBundle(answer_list=[text], answer_keywords="another", message_pool=[text], pick_path=path)
+        return await Responder.answer_from_bundle(
+            candidate, chat_data, SimpleNamespace(), reply_dict, asyncio.Lock(), recent_topics, asyncio.Lock()
+        )
+
+    monkeypatch.setattr(Responder, "DUPLICATE_REPLY", 1)
+    assert await prepare_again("plain answer") is None
+    assert [record["reply"] for record in reply_dict[40][10]] == recorded
+    chat_data.bot_id = 20
+    assert await prepare_again("plain answer") is not None
+    chat_data.bot_id = 10
+    chat_data.raw_message = "plain answer"
+    assert await prepare_again("plain answer", path="continuous_repeat") is not None
+    assert await prepare_again("plain answer") is None
+    monkeypatch.setattr(Responder, "DUPLICATE_REPLY", 0)
+    assert await prepare_again("plain answer") is not None
+
 
 @pytest.mark.asyncio
 async def test_answer_from_bundle_with_only_invalid_items_writes_no_reply_record(monkeypatch) -> None:

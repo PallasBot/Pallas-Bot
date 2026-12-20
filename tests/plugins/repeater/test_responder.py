@@ -126,6 +126,7 @@ async def test_context_find_repeat_detection():
                 bundle = await bundle_lookup.find_reply_bundle_bounded(cast("Any", _FakeChat()))
                 assert bundle is not None
                 assert bundle.repeat_hit is True
+                assert bundle.pick_path == "continuous_repeat"
                 assert bundle.answer_list == [raw_message]
             chat_data.user_id = 999
             with patch.object(Responder, "_repeat_ignore_user_ids", return_value={999}):

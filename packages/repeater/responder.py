@@ -396,6 +396,27 @@ class Responder:
         )
 
     @staticmethod
+    def recent_reply_history(records: list[dict]) -> list[dict]:
+        """按回复轮次倒查，分段共享一轮，分隔标记不作为回复。"""
+        remaining = Responder.DUPLICATE_REPLY
+        if remaining <= 0:
+            return []
+        recent = []
+        has_content = False
+        for row in reversed(records):
+            if row.get("reply") == Responder.REPLY_FLAG:
+                if not has_content:
+                    continue
+                has_content = False
+                remaining -= 1
+                if remaining <= 0:
+                    break
+            elif row.get("reply"):
+                has_content = True
+                recent.append(row)
+        return recent[::-1]
+
+    @staticmethod
     async def answer_from_bundle(
         bundle: ReplyBundle,
         chat_data: "ChatData",
@@ -427,6 +448,10 @@ class Responder:
         keywords = chat_data.keywords
 
         async with reply_lock:
+            if bundle.pick_path != "continuous_repeat":
+                recent = {row["reply"].strip() for row in Responder.recent_reply_history(group_bot_replies)}
+                if any(item.strip() in recent for item, _ in replayable_answers):
+                    return None
             group_bot_replies.append({
                 "time": int(time.time()),
                 "pre_raw_message": raw_message,
@@ -526,7 +551,7 @@ class Responder:
             reply_source="same_group",
             recent_hit=True,
             repeat_hit=True,
-            pick_path="default",
+            pick_path="continuous_repeat",
         )
 
     @staticmethod
@@ -658,13 +683,11 @@ class Responder:
         candidate_answers: dict[str, Answer] = {}
         other_group_cache = {}
         source_groups: dict[str, set[int]] = defaultdict(set)
-        recent_replies = [r["reply_keywords"] for r in reply_dict[group_id][bot_id][-Responder.DUPLICATE_REPLY :]]
-        recent_message = [m.raw_message for m in message_dict[group_id][-Responder.DUPLICATE_REPLY :]]
-        recent_sent = [
-            str(r.get("reply") or "")
-            for r in reply_dict[group_id][bot_id][-Responder.DUPLICATE_REPLY :]
-            if r.get("reply") and r["reply"] != Responder.REPLY_FLAG
-        ]
+        history = Responder.recent_reply_history(reply_dict[group_id][bot_id])
+        recent_replies = {r.get("reply_keywords") for r in history}
+        window = Responder.DUPLICATE_REPLY
+        recent_message = [m.raw_message for m in group_msgs[-window:]] if window > 0 else []
+        recent_sent = [str(r["reply"]).strip() for r in history]
         trigger_text = str(getattr(chat_data, "plain_text", "") or chat_data.raw_message or "").strip()
         behavior_scene = ""
         try:
