@@ -33,6 +33,7 @@ REWRITE_FIELDS = frozenset({
     "conversation_fallback_text",
     "command_source_segments",
     "social_action",
+    "give_space",
     "reply_target",
     "reply_total_length_band",
     "pre_submit_duration_ms",

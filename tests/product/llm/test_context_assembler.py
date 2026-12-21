@@ -167,8 +167,11 @@ def test_quote_distinguishes_own_message_from_another_speaker():
     ]
     assert recent_exchange_tone("那今晚吃顿好的", win, user_id=7, event_time=120)
     license = [more[0].model_copy(update={"content": "我终于拿到驾照了"}), more[1]]
-    assert recent_exchange_tone(pivot, win + license, user_id=7, event_time=130) == stronger
-    assert recent_exchange_tone(pivot, setback + license, user_id=7, event_time=130) == normal
+    positive = recent_exchange_tone(pivot, license, user_id=7, event_time=130)
+    assert positive and positive != normal
+    brighter = recent_exchange_tone(pivot, win + license, user_id=7, event_time=130)
+    assert brighter and brighter not in {positive, stronger}
+    assert recent_exchange_tone(pivot, setback + license, user_id=7, event_time=130) == positive
     assert progress_history("我也考完了", old) is None
     assert progress_history("我也考完驾照了", old) is None
 

@@ -287,6 +287,7 @@ def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open
     interests = build_topic_interests([later, run], 90200)
     assert set(interests) == {(9, 47, 7)}
     assert "键盘" in interests[9, 47, 7]
+    assert not interests[9, 47, 7]["键盘"].choice
     familiar = run.model_copy(update={"reply_text": "键盘是蓝色的吗？"})
     assert not build_topic_interests([familiar, later], 90200)
     enthusiastic = later.model_copy(update={"reply_text": "我想看看！"})
@@ -338,6 +339,24 @@ def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open
     familiar_turn = behavior_feedback.Participation(topic=interests[9, 47, 7]["键盘"])
     assert active_turn.candidate_rank(40) > familiar_turn.candidate_rank(40)
     assert active_turn.candidate_rank(40) < familiar_turn.candidate_rank(41)
+    update = "我的键盘换了静音轴以后感觉手感有点软，打了一晚上字还在适应"
+    assert active_turn.scores(update) and not familiar_turn.scores(update)
+    assert not active_turn.scores("我的键盘")
+    assert active_turn.scores("我的键盘\n终于换轴了")
+    assert behavior_feedback.participation_for_turn(
+        (9, 47, 7), "别转话题，我说的是杯子上的裂纹", cfg, ambient=False, unquoted=True
+    ).give_space
+    assert not behavior_feedback.participation_for_turn(
+        (9, 47, 7), "这张照片别转发", cfg, ambient=False, unquoted=True
+    ).give_space
+    assert not active_turn.scores(update * 2)
+    assert evaluate_speak_perception(
+        plain_text=update, aliases=(), is_to_me=False, topic_interest=active_turn.scores(update),
+        bot_id=9, group_id=47, rng=ZeroRandom(), record_ambient=False,
+    ).should_speak
+    assert evaluate_reply_necessity_gate(
+        text=update, ambient_selected=True, topic_interest=True, has_recent_back_and_forth=True,
+    ).decision == "skip"
     day_later = build_topic_interests([run, engaged], 90100 + 86400)[9, 47, 7]["键盘"]
     assert not day_later.last_engaged
     for flag in ("rejection_tone", "shadow_feedback"):
@@ -379,6 +398,38 @@ def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open
     assert build_topic_interests([implicit, later], 90200)[9, 47, 7]["键盘"].voluntary
     assert not behavior_feedback.matched_interest(9, 47, 8, text)
     assert not behavior_feedback.matched_interest(9, 47, 7, "键盘上有我的密码")
+    from types import SimpleNamespace
+
+    feedback = correction.model_copy(update={
+        "auto_feedback_payload": {"source": "session", "matched_signal": "derailed_token"},
+    })
+    pauses = behavior_feedback.feedback_pauses
+    key = (9, 47, 7)
+    assert not pauses([feedback], 91900)
+    for source in ("ambient", "timeout"):
+        weak = feedback.model_copy(update={"auto_feedback_payload": {**feedback.auto_feedback_payload, "source": source}})
+        assert not pauses([weak], 91001)
+    recovered = engaged.model_copy(update={"created_at": 91010})
+    assert not pauses([recovered, feedback], 91020)
+    shadow = feedback.model_copy(update={"auto_feedback_payload": {**feedback.auto_feedback_payload, "shadow_feedback": {"reason": "bystander_only"}}})
+    assert not pauses([shadow], 91001)
+    assert pauses([feedback, quiet], 91020) == {key: 91900}
+    monkeypatch.setattr(behavior_feedback, "_pause_until", pauses([feedback], 91001))
+    monkeypatch.setattr(behavior_feedback, "time", SimpleNamespace(time=lambda: 91001))
+    direct = behavior_feedback.participation_for_turn(key, text, cfg, ambient=False, unquoted=True)
+    assert direct.give_space and not direct.topic
+    assert not behavior_feedback.participation_for_turn((9, 48, 7), text, cfg, ambient=False, unquoted=True).give_space
+    assert not behavior_feedback.participation_for_turn((9, 47, 8), text, cfg, ambient=False, unquoted=True).give_space
+    assert not evaluate_speak_perception(
+        plain_text="我的项目终于上线了", aliases=(), is_to_me=False, give_space=True,
+        bot_id=9, group_id=47, rng=ZeroRandom(), record_ambient=False,
+    ).should_speak
+    assert evaluate_speak_perception(
+        plain_text="我的项目终于上线了", aliases=(), is_to_me=True, give_space=True,
+    ).should_speak
+    assert evaluate_reply_necessity_gate(text=update, ambient_selected=True, topic_interest=True, give_space=True).decision == "skip"
+    monkeypatch.setattr(behavior_feedback, "time", SimpleNamespace(time=lambda: 91900))
+    assert not behavior_feedback.participation_for_turn(key, text, cfg, ambient=False, unquoted=True).give_space
     from pallas.product.llm.memory import followup_guard as guard
 
     monkeypatch.setenv("PALLAS_FOLLOWUP_STATE_PATH", str(tmp_path / "asked.json"))
@@ -405,8 +456,6 @@ def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open
     assert guard.reports_completion("科二过了！")
     assert guard.reports_completion("科二又挂了")
     assert not guard.reports_completion("如果科二过了")
-    from types import SimpleNamespace
-
     result = SimpleNamespace(role="user", content="科二过了", user_id=7, created_at=evening - 200)
     assert guard.checkin_resolved(yesterday, [result])
     result.user_id = 8
@@ -511,7 +560,7 @@ def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open
             '{"action":"REPLY","social_action":"ANSWER","delivery_style":"QUOTE","reply_message_id":-27}'
         )})
         monkeypatch.setattr(provider_client, "complete_chat_message", choose_topic)
-        interests[9, 49, 8] = {"陶杯": behavior_feedback.TopicInterest("陶杯", True)}
+        interests[9, 49, 8] = {"陶杯": behavior_feedback.TopicInterest("陶杯", True, last_engaged=True)}
         await say(49, 7, 26, "大家有没有做面包的建议？")
         await say(49, 8, -27, "我第一次做陶杯成功了！")
         job = window_for((9, 49)).finish()
@@ -522,6 +571,7 @@ def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open
 
         options = json.loads(choose_topic.await_args.args[0][-1]["content"])
         assert [item["id"] for item in options if item.get("mutual")] == [-27]
+        assert [item["id"] for item in options if item.get("engaged")] == [-27]
         assert (selected[-1]["user_id"], selected[-1]["message_id"]) == (8, -27)
         assert selected[-1]["plain"] == "我第一次做陶杯成功了！"
         assert selected[-1]["preselected"].reply_message_id == -27

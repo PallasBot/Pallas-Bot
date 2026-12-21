@@ -667,6 +667,7 @@ async def handle_llm_chat(
         decision = evaluate_speak_perception(
             plain_text=plain or msg,
             topic_interest=bool(participation and participation.scores(plain or msg)),
+            give_space=bool(participation and participation.give_space),
             aliases=speak_aliases,
             is_to_me=False,
             bot_id=bot_id,
@@ -1328,6 +1329,7 @@ async def prepare_and_submit_llm_chat_turn(
             return
         necessity = evaluate_reply_necessity_gate(
             text=focus_text,
+            give_space=participation.give_space,
             topic_interest=topic_interest,
             is_to_me=is_to_me,
             bot_id=int(bot.self_id),
@@ -1364,7 +1366,7 @@ async def prepare_and_submit_llm_chat_turn(
                 dispatch_low_engagement,
             )
 
-            if is_to_me or group_id is None or speak_trigger in {"ambient", "vision"}:
+            if is_to_me or participation.give_space or group_id is None or speak_trigger in {"ambient", "vision"}:
                 return False
             if necessity_skip and not can_bubble_low_engagement_on_necessity_skip(
                 text=focus_text,
@@ -1506,6 +1508,7 @@ async def prepare_and_submit_llm_chat_turn(
             tools_enabled=tools_available,
             model_enabled=model_enabled,
             preselected=preselected is not None,
+            give_space=participation.give_space,
         )
         if not turn_policy.allow_tools:
             # 显式空集合阻止 client 重新选型，也不保留补参和确认信息。
@@ -1513,11 +1516,11 @@ async def prepare_and_submit_llm_chat_turn(
         reply_target = turn_policy.reply_target
         include_persistent_history = should_read_persistent_memory_for_turn(
             focus_text,
-            current_turn_decision.social_action,
+            turn_policy.social_action,
         )
         include_recent_pair = should_include_recent_pair_for_turn(
             focus_text,
-            current_turn_decision.social_action,
+            turn_policy.social_action,
             explicitly_addressed=is_to_me or speak_trigger in {"alias", "mention", "followup"},
             has_recent_assistant_turn=any(
                 str(getattr(turn, "role", "")).strip() == "assistant" for turn in recent_turns
@@ -1653,6 +1656,7 @@ async def prepare_and_submit_llm_chat_turn(
         if (
             casual_group
             and include_history
+            and not turn_policy.give_space
             and not has_multi_party
             and not replied_message_id
             and protocol_reply is None
@@ -1744,7 +1748,7 @@ async def prepare_and_submit_llm_chat_turn(
                 recent=recent_plain,
                 allow_choices=llm_cfg.llm_memory_rag_enabled,
             )
-        if recent_turns or action_replies:
+        if not turn_policy.give_space and (recent_turns or action_replies):
             hints["variation"] = build_recent_reply_variation_hint(
                 recent_turns,
                 current_text=llm_user_text,
@@ -1761,6 +1765,7 @@ async def prepare_and_submit_llm_chat_turn(
         behavior_hint = ""
         if (
             group_id
+            and not turn_policy.give_space
             and section_overrides.get("behavior_reference", {}).get("mode") not in {"disable", "replace"}
             and not (scene_tone_hint or direct_candidate or turn_policy.needs_grounding or turn_policy.needs_tool)
         ):
@@ -1960,7 +1965,8 @@ async def prepare_and_submit_llm_chat_turn(
                     "self_aliases": self_aliases[:8],
                     "conversation_fallback_text": corpus_fallback,
                     "command_source_segments": command_source_segments,
-                    "social_action": current_turn_decision.social_action,
+                    "social_action": turn_policy.social_action,
+                    "give_space": turn_policy.give_space,
                     "reply_target": reply_target,
                     "reply_total_length_band": reply_shape.total_length_band,
                     "pre_submit_duration_ms": int((time.perf_counter() - route_started) * 1000),

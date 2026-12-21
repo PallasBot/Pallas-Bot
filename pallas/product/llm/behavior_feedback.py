@@ -16,7 +16,13 @@ from typing import TYPE_CHECKING, Any
 from nonebot import get_driver, logger
 
 from pallas.core.foundation.logging import log_rate_limited
-from pallas.product.llm.behavior import BehaviorOutcome, BehaviorRun, expresses_interest, infer_behavior_feedback
+from pallas.product.llm.behavior import (
+    BehaviorOutcome,
+    BehaviorRun,
+    derailment_signals,
+    expresses_interest,
+    infer_behavior_feedback,
+)
 from pallas.product.llm.behavior_store import list_behavior_runs, settle_behavior_run_outcome
 from pallas.product.llm.session_store import (
     is_llm_session_store_available,
@@ -56,6 +62,32 @@ class TopicInterest:
 InterestIndex = dict[tuple[int, int, int], dict[str, TopicInterest]]
 _interests: InterestIndex = {}
 _account_choices: dict[int, set[str]] = {}
+_pause_until: dict[tuple[int, int, int], int] = {}
+_PAUSE_SECONDS = 15 * 60
+_PREFERENCE = re.compile(r"(?:那|好呀)?我(?:更|最|比较)?(?:选|喜欢)([\u4e00-\u9fff]{2,12})")
+
+
+def feedback_pauses(runs: list[BehaviorRun], now: int) -> dict[tuple[int, int, int], int]:
+    """本人指出跑题后短暂让出话头；有明确的后续互动时提前恢复。"""
+    latest = {}
+    for run in runs:
+        if run.disabled or not (run.bot_id and run.group_id and run.user_id):
+            continue
+        if not 0 <= now - run.created_at < _PAUSE_SECONDS:
+            continue
+        feedback = run.auto_feedback_payload
+        if feedback.get("source") not in {"session", "mixed"} or feedback.get("shadow_feedback"):
+            continue
+        pause = run.final_outcome == BehaviorOutcome.DERAILED and feedback.get("matched_signal") == "derailed_token"
+        if not pause and not (
+            run.final_outcome == BehaviorOutcome.ENGAGED
+            and feedback.get("confirmed_topics")
+            and not feedback.get("rejection_tone")
+        ):
+            continue
+        key = (run.bot_id, run.group_id, run.user_id)
+        latest[key] = max(latest.get(key, (0, False)), (run.created_at, pause))
+    return {key: ts + _PAUSE_SECONDS for key, (ts, pause) in latest.items() if pause}
 
 
 def build_account_choices(interests: InterestIndex) -> dict[int, set[str]]:
@@ -63,7 +95,7 @@ def build_account_choices(interests: InterestIndex) -> dict[int, set[str]]:
     observations = {}
     for (bot, group, user), topics in interests.items():
         for term, topic in topics.items():
-            option = re.fullmatch(r"(?:那|好呀)?我(?:更|最|比较)?(?:选|喜欢)([\u4e00-\u9fff]{2,12})", topic.choice)
+            option = _PREFERENCE.fullmatch(topic.choice)
             if option:
                 by_option = observations.setdefault((bot, term), {})
                 pairs = by_option.setdefault(option[1], set())
@@ -107,6 +139,8 @@ def topic_evidence(run: BehaviorRun, now: int) -> list[TopicInterest]:
     direct = feedback.get("source") in {"session", "mixed"}
     voluntary = feedback.get("voluntary_reply") is True and direct
     choice = delivered_choice(run.reply_text)
+    if not _PREFERENCE.fullmatch(choice):
+        choice = ""
     engaged = direct and run.final_outcome == BehaviorOutcome.ENGAGED and now - run.created_at < 86400
     # 一个简短回应可以承接唯一话题；多个话题并列时只采信牛牛提到的部分。
     return [
@@ -202,12 +236,14 @@ class Participation:
     new_plan: bool = False
     checkin: bool = False
     choice: str = ""
+    give_space: bool = False
 
     def signals(self, *, affinity: float | None, topic_interest: bool, multi_party: bool) -> tuple[str, ...]:
         return tuple(
             name
             for name, active in (
                 ("relationship", affinity is not None),
+                ("give_space", self.give_space),
                 ("shared_topic", self.topic is not None),
                 ("last_engaged", self.topic and self.topic.last_engaged),
                 ("topic_interest", topic_interest),
@@ -231,7 +267,14 @@ class Participation:
     def scores(self, text: str) -> bool:
         from pallas.product.llm.reply_necessity import is_low_value_social_turn
 
-        return bool(self.plan or self.new_plan or (self.topic and is_low_value_social_turn(text)))
+        if self.plan or self.new_plan:
+            return True
+        if not self.topic:
+            return False
+        subject = re.sub(r"\W", "", text.lower()).removeprefix("我的")
+        if subject == self.topic.term:
+            return False
+        return is_low_value_social_turn(text, sustained=self.topic.voluntary or self.topic.last_engaged)
 
     def hint(self, *, ambient: bool, memory: str, recent: list[str], allow_choices: bool) -> str:
         if self.plan:
@@ -256,9 +299,13 @@ def participation_for_turn(
     bot, group, user = key
     if not group or not user:
         return Participation()
+    if not ambient and derailment_signals(text):
+        return Participation(give_space=True)
     topic = None
     choice = ""
     if can_read_behavioral_learning(cfg):
+        if _pause_until.get((bot, group, user), 0) > time.time():
+            return Participation(give_space=True)
         topic = matched_interest(bot, group, user, text)
         if not ambient and unquoted and cfg.llm_account_choices_enabled and allows_topic_followup(text):
             choice = account_choice(_account_choices, bot, text)
@@ -277,7 +324,7 @@ async def settle_pending_behavior_runs(*, now: int | None = None) -> int:
     if not is_llm_session_store_available():
         return 0
     now = int(now or time.time())
-    global _interests, _account_choices
+    global _interests, _account_choices, _pause_until
     runs = await asyncio.to_thread(list_behavior_runs, limit=_SETTLE_RUN_LIMIT)
     settled = 0
     for index, run in enumerate(runs):
@@ -312,7 +359,8 @@ async def settle_pending_behavior_runs(*, now: int | None = None) -> int:
     from pallas.product.llm.config import get_llm_config
     from pallas.product.llm.memory.followup_guard import refresh_plan_index
 
-    _interests = build_topic_interests(runs, now)
+    _interests = await asyncio.to_thread(build_topic_interests, runs, now)
+    _pause_until = feedback_pauses(runs, now)
     if get_llm_config().llm_account_choices_enabled:
         long_term = await asyncio.to_thread(build_topic_interests, runs, now, for_account=True)
         _account_choices = build_account_choices(long_term)

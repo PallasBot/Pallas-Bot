@@ -102,7 +102,13 @@ async def run_kernel_chat_job(
         from pallas.product.llm.semantic_protocol import claim_protocol_candidate
 
         protocol_candidate = ""
-        if task == "llm_chat" and int(metadata.get("bot_id") or 0) > 0 and int(metadata.get("group_id") or 0) > 0:
+        give_space = bool(metadata.get("give_space"))
+        if (
+            not give_space
+            and task == "llm_chat"
+            and int(metadata.get("bot_id") or 0) > 0
+            and int(metadata.get("group_id") or 0) > 0
+        ):
             protocol_candidate = claim_protocol_candidate(
                 bot_id=int(metadata["bot_id"]),
                 group_id=int(metadata["group_id"]),
@@ -132,7 +138,7 @@ async def run_kernel_chat_job(
 
         from pallas.product.llm.repeater_semantic_style import should_deliver_semantic_style_direct_candidate
 
-        direct_candidate = str(metadata.get("semantic_style_direct_candidate") or "").strip()
+        direct_candidate = "" if give_space else str(metadata.get("semantic_style_direct_candidate") or "").strip()
         if direct_candidate:
             from pallas.product.llm.repeater_semantic_style import SAFE_DIRECT_ACTION_TEXT
             from pallas.product.llm.semantic_style_experiment import trip_semantic_channel_circuit
