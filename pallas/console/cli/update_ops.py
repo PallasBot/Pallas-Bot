@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 from nonebot import logger
 
-from packages.pb_webui.manager import (
+from pallas.console.webui.update_manager import (
     DEFAULT_WEBUI_DIST_ZIP_ASSET,
     DEFAULT_WEBUI_DIST_ZIP_REPO,
     normalize_webui_dist_zip_repo,
@@ -20,7 +20,7 @@ from pallas.core.shared.utils.format_exception import format_exception_for_log
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from packages.pb_webui.manager import WebuiReleaseChannel
+    from pallas.console.webui.update_manager import WebuiReleaseChannel
 
 ProgressReporter = Callable[[int, str], None]
 
@@ -39,7 +39,7 @@ def validate_docker_bot_update(
 ) -> bool:
     if deployment.get("deployment_mode") != "docker":
         return False
-    from packages.pb_webui.manager import BotGitUpdateError
+    from pallas.console.webui.update_manager import BotGitUpdateError
 
     if mode != "release":
         raise BotGitUpdateError("Docker 部署仅支持正式 Release 更新；不支持 Commit 或分支更新")
@@ -53,7 +53,7 @@ async def sync_docker_release_dependencies(
     *,
     on_progress: ProgressReporter | None = None,
 ) -> None:
-    from packages.pb_webui.manager import BotGitUpdateError
+    from pallas.console.webui.update_manager import BotGitUpdateError
 
     if on_progress is not None:
         on_progress(86, "同步 Docker Runtime 依赖…")
@@ -87,7 +87,7 @@ async def apply_docker_bot_release(
     on_progress: ProgressReporter | None = None,
 ) -> dict[str, Any]:
     from packages.pb_webui.bot_release_bundle import ReleaseBundleError, install_docker_release_bundle
-    from packages.pb_webui.manager import BotGitUpdateError, fetch_latest_bot_release
+    from pallas.console.webui.update_manager import BotGitUpdateError, fetch_latest_bot_release
 
     tag = (target_tag or "").strip()
     if not tag:
@@ -139,7 +139,7 @@ async def apply_webui_dist_update(
     refresh_runtime_meta: bool = False,
     on_progress: ProgressReporter | None = None,
 ) -> dict[str, str]:
-    from packages.pb_webui.manager import (
+    from pallas.console.webui.update_manager import (
         WebuiReleaseCompatibilityError,
         download_and_extract_dist_zip,
         get_webui_dist_version,
@@ -247,14 +247,14 @@ async def apply_bot_update(
     preferred_branch: str | None = None,
     on_progress: ProgressReporter | None = None,
 ) -> dict[str, Any]:
-    from packages.pb_webui.manager import (
+    from packages.pb_webui.webui_auto_update import get_pallas_webui_config
+    from pallas.console.cli.bot_process import bot_lifecycle_available, schedule_bot_restart
+    from pallas.console.webui.update_manager import (
         BotGitUpdateError,
         apply_bot_repository_update,
         inspect_bot_deployment,
         normalize_bot_update_track,
     )
-    from packages.pb_webui.webui_auto_update import get_pallas_webui_config
-    from pallas.console.cli.bot_process import bot_lifecycle_available, schedule_bot_restart
 
     defaults = webui_update_settings_from_repo()
     token = defaults["github_token"] if github_token is None else github_token

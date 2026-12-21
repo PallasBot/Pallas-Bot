@@ -29,7 +29,7 @@ uv run pallas sync --dev
 uv run pallas restart
 ```
 
-只想手动试用 WebUI 开发版时，运行 `uv run pallas update webui --channel dev`，选择与当前 Bot 兼容的最新开发构建。默认 `pallas update webui`（或显式 `--channel stable`）仍安装正式版，可用于切回；自动更新不会选择开发版。
+只想手动试用 WebUI 开发版时，运行 `uv run pallas update webui --channel dev`，选择与当前 Bot 兼容的最新开发构建。默认 `pallas update webui`（或显式 `--channel stable`）仍安装正式版，可用于切回；自动更新不会选择开发版。此命令只替换 WebUI 静态资源，无需启动或重启 Bot。
 
 升级完成后，若要补装或更新官方插件，登录控制台 **插件商店** 操作（不必为插件专门记 CLI）。
 

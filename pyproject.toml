@@ -133,4 +133,4 @@ addopts = ["--import-mode=importlib"]
 # 测试总量预算（CI 由 tools/check_test_budget.py 检查）；超限需在同一 PR 调整并说明原因。
 [tool.test_budget]
 max_files = 140
-max_collected = 2516  # 增加 WebUI 频道的 API 与 CLI 回归
+max_collected = 2517  # 增加 WebUI CLI 独立进程启动回归

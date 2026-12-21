@@ -1,4 +1,7 @@
 import json
+import subprocess
+import sys
+from pathlib import Path
 from zipfile import ZipFile
 
 import pytest
@@ -34,6 +37,42 @@ def test_refresh_preserves_release_metadata():
     assert replace_announcement(body, log, "v1.0.0") == body.replace("old", "new")
     with pytest.raises(ValueError, match="停止自动覆盖"):
         replace_announcement("custom body", log, "v1.0.0")
+
+
+def test_webui_update_cli_runs_without_initializing_nonebot(tmp_path):
+    script = """
+import runpy
+import sys
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+from pallas.console.webui import update_manager
+
+with (
+    patch.object(update_manager, "get_bot_current_commit", return_value="a" * 40),
+    patch.object(update_manager, "pb_webui_data_dir", return_value=Path(sys.argv[1])),
+    patch.object(update_manager, "_fetch_webui_release_list", new_callable=AsyncMock, return_value=[]) as releases,
+):
+    sys.argv = ["pallas", "update", "webui", "--channel", "dev"]
+    try:
+        runpy.run_module("pallas.console.cli", run_name="__main__")
+    except SystemExit as error:
+        assert error.code == 1
+    else:
+        raise AssertionError("empty release catalogue must fail gracefully")
+    releases.assert_awaited_once()
+    assert "packages.pb_webui" not in sys.modules
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script, str(tmp_path)],
+        cwd=Path(__file__).resolve().parents[2],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "没有找到与当前 Bot 兼容的 WebUI 开发版" in result.stderr
 
 
 @pytest.fixture
