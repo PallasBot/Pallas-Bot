@@ -40,7 +40,7 @@ async def warm_console_read_caches() -> None:
 
 async def _load_webui_update_check_payload(plugin_config: Config) -> dict[str, Any]:
     from pallas.core.shared.utils.format_exception import format_exception_for_log
-    from pallas.core.shared.utils.github_release import fetch_release_notes_range
+    from pallas.core.shared.utils.github_release import aggregate_release_notes
 
     from .manager import (
         DEFAULT_WEBUI_DIST_ZIP_ASSET,
@@ -65,6 +65,7 @@ async def _load_webui_update_check_payload(plugin_config: Config) -> dict[str, A
             asset,
             requested_tag,
             token=github_token,
+            include_release_history=True,
         )
         latest_tag = str(selected.get("tag", "") or "").strip()
         release_url = str(selected.get("html_url", "") or "").strip()
@@ -87,15 +88,12 @@ async def _load_webui_update_check_payload(plugin_config: Config) -> dict[str, A
     has_update = webui_has_release_update(latest_tag=latest_tag, current_tag=current_tag)
     # 资产与兼容清单来自 WebUI Release，产品变更史写在 WebUI 仓 CHANGELOG
     changelog_url = "https://github.com/PallasBot/Pallas-Bot-WebUI/blob/main/CHANGELOG.md"
-    release_notes = await fetch_release_notes_range(
-        repo,
+    release_notes = aggregate_release_notes(
+        selected["release_history"],
         current_tag=current_tag,
         latest_tag=latest_tag,
-        token=github_token,
-        user_agent="Pallas-Bot-PallasWebUI/1.0",
-        limit=None,
         changelog_url=changelog_url,
-        mirror_scope="webui",
+        releases_url=f"https://github.com/{repo}/releases",
     )
     if not release_notes:
         notes_raw = str(selected.get("body", "") or "").strip()
