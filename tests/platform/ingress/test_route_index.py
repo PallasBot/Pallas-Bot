@@ -189,10 +189,43 @@ def test_request_handler_does_not_opt_into_group_chatter_dispatch() -> None:
     assert not isinstance(ingress_route, dict) or ingress_route.get("passive") is not True
 
 
-def test_group_chatter_defaults_do_not_select_request_handler() -> None:
     index = route_index.build_route_index()
 
     assert "request_handler" not in index.passive_modules
+
+
+def test_reaction_notice_only_runs_eligible_matchers(monkeypatch) -> None:
+    from nonebot_plugin_alconna import on_alconna
+
+    from packages.greeting.commands import all_notice
+    from packages.repeater import emoji_reaction as reaction
+    from packages.request_handler.commands import group_notice_cmd
+    from packages.take_name.handlers import watch_name
+    from pallas.core.platform.message_runtime.matcher_adapter import accepts_notice
+
+    monkeypatch.setattr("pallas.product.llm.sender_identity.peer_bot_ids", lambda: {11, 22})
+    event = SimpleNamespace(notice_type="group_msg_emoji_like", self_id=11, user_id=33, message_id=7)
+    command = on_alconna("pallas_notice_filter_test")
+    try:
+        pool = [all_notice, group_notice_cmd, watch_name, command, reaction.auto_reaction_add]
+        assert [m for m in pool if accepts_notice(m, event.notice_type)] == [reaction.auto_reaction_add]
+        assert accepts_notice(all_notice, "notify")
+        assert accepts_notice(group_notice_cmd, "group_increase")
+        assert accepts_notice(watch_name, "group_card")
+        rule = next(iter(command.rule.checkers)).call
+        monkeypatch.setattr(rule.executor, "extensions", [SimpleNamespace(_overrides={"message_provider": True})])
+        assert accepts_notice(command, event.notice_type)
+    finally:
+        command.destroy()
+    assert reaction._check_reaction_event(event)
+    event.user_id = "22"
+    assert not reaction._check_reaction_event(event)
+    event.notice_type = "reaction"
+    event.sub_type = "add"
+    event.operator_id = 22
+    assert not reaction._check_reaction_event(event)
+    event.operator_id = 33
+    assert reaction._check_reaction_event(event)
 
 
 def test_build_route_index_excludes_private_only_menu_rows(monkeypatch: pytest.MonkeyPatch) -> None:

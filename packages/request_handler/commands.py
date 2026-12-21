@@ -86,6 +86,7 @@ from pallas.core.foundation.config import BotConfig, GroupConfig, UserConfig, us
 request_cmd = on_request(priority=14, block=False)
 
 group_notice_cmd = on_notice(priority=13, block=False)
+group_notice_cmd.__pallas_notice_types__ = ("group_increase", "group_decrease")
 
 
 @group_notice_cmd.handle()

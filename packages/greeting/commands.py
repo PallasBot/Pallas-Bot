@@ -345,6 +345,14 @@ async def handle_to_me(bot: Bot, event: GroupMessageEvent):
 
 
 all_notice = on_notice(priority=13, block=False)
+all_notice.__pallas_notice_types__ = (
+    "group_admin",
+    "group_increase",
+    "group_decrease",
+    "group_ban",
+    "friend_add",
+    "notify",
+)
 
 _NoticeEvent = (
     GroupAdminNoticeEvent

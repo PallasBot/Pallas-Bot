@@ -104,6 +104,7 @@ watch_name = on_notice(
     permission=permission.GROUP,
     priority=4,
 )
+watch_name.__pallas_notice_types__ = ("group_card",)
 
 
 @watch_name.handle()
