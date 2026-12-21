@@ -160,6 +160,22 @@ def wait_for_bot_startup(log_path: Path) -> bool | None:
         time.sleep(STARTUP_POLL_INTERVAL_S)
 
 
+def read_startup_version(log_path: Path) -> str:
+    """读取本次子进程启动摘要，不用父进程当前 Git 版本冒充。"""
+    try:
+        with log_path.open(encoding="utf-8", errors="replace") as log:
+            for line in log:
+                _, marker, tail = line.partition("[初始化] 版本 [")
+                if marker:
+                    value, closing, _ = tail.partition("]")
+                    value = value.strip()
+                    if closing and value.isprintable() and value and value.casefold() not in {"unknown", "—"}:
+                        return value
+    except OSError:
+        pass
+    return "未取得"
+
+
 def print_startup_failure(log_path: Path) -> None:
     print(f"unified 启动失败，启动器日志 {log_path}", file=sys.stderr)
     try:
@@ -242,6 +258,7 @@ def start_bot(*, skip_port_sync: bool = False, detach: bool = False) -> int:
             return 1
         if startup is True:
             print(f"unified 已转入后台 · pid {read_pid_file(PID_FILE)} · port {port}")
+            print(f"Bot 启动版本 {read_startup_version(log_path)}")
             print(f"控制台 http://127.0.0.1:{port}/pallas/")
             print(f"启动器日志 {log_path}")
         else:

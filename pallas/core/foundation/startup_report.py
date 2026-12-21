@@ -327,7 +327,7 @@ def _format_command_start(start: list[str] | tuple[str, ...] | None) -> str:
 
 
 def _runtime_base_lines() -> list[str]:
-    from pallas.core.foundation.bot_version import get_pallas_bot_version_for_reporting
+    from pallas.core.foundation.bot_version import get_pallas_bot_version_for_health
     from pallas.core.foundation.config.repo_settings import repo_env_raw_value
     from pallas.core.platform.bot_runtime.roles import bot_role
 
@@ -335,7 +335,7 @@ def _runtime_base_lines() -> list[str]:
     cfg = driver.config
     role = str(bot_role())
     lines = [
-        f"版本 [{get_pallas_bot_version_for_reporting()}]",
+        f"版本 [{get_pallas_bot_version_for_health()}]",
         f"进程 [{_role_label(role)}]",
         f"日志级别 [{str(repo_env_raw_value('LOG_LEVEL') or 'INFO').upper()}]",
     ]
