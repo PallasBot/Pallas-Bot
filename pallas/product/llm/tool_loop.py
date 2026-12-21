@@ -446,7 +446,7 @@ async def complete_with_tool_loop(
         if method:
             options["request_method"] = method
     context = ToolInvokeContext.from_payload(meta, turn_budget=turn_budget)
-    if context is not None:
+    if tools_enabled and context is not None:
         from pallas.product.llm.tools.pending_args import (
             pending_tool_draft,
             remember_pending_tool_draft,
@@ -464,7 +464,7 @@ async def complete_with_tool_loop(
                 if isinstance(fields, (list, tuple))
                 else ()
             )
-            if str(missing_tool or "").strip() and missing_fields:
+            if missing_fields and missing_tool in offered_tool_names(tool_schemas):
                 remember_pending_tool_draft(
                     context,
                     str(missing_tool).strip(),

@@ -34,19 +34,30 @@ class TurnPolicy:
     allow_affection: bool
     needs_tool: bool
     needs_grounding: bool
+    allow_tools: bool = False
 
 
 def resolve_turn_policy(
     decision: object,
     scene: ConversationScene | str | None,
     tools_enabled: bool,
+    *,
+    model_enabled: bool = False,
+    preselected: bool = False,
 ) -> TurnPolicy:
     action = normalize_current_turn_action(decision)
     social_action = normalize_current_turn_social_action(decision)
     scene_label = normalize_scene_label(scene)
     decision_known = current_turn_decision_is_known(decision)
     seriousness = scene_seriousness(scene) if decision_known else "serious"
-    needs_tool = tools_enabled and action is CurrentTurnAction.TOOL
+    # 旁听选题只授权回复；关闭模型决策时，普通规则回复仍允许生成模型自选工具。
+    allow_tools = (
+        tools_enabled
+        and not preselected
+        and action is not CurrentTurnAction.PASS
+        and (not model_enabled or action is CurrentTurnAction.TOOL)
+    )
+    needs_tool = allow_tools and action is CurrentTurnAction.TOOL
 
     explicit_target = str(current_turn_field(decision, "reply_target", "") or "").strip().lower()
     if explicit_target not in {"fact", "emotion", "short_tease", "answer", "silent"}:
@@ -80,4 +91,5 @@ def resolve_turn_policy(
         allow_affection=decision_known and scene_allows_affection(scene),
         needs_tool=needs_tool,
         needs_grounding=needs_grounding,
+        allow_tools=allow_tools,
     )

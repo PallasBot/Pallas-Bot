@@ -1273,7 +1273,8 @@ async def prepare_and_submit_llm_chat_turn(
         llm_route = "plain_llm_chat"
 
         gate = await check_llm_chat_gate(event, group_id, cfg=llm_cfg)
-        if gate == "cooldown":
+        # 普通队列不携带选题结果；预选话题冷却时直接跳过。
+        if gate == "cooldown" and preselected is None:
             emit_turn_telemetry(
                 turn_id=turn_id,
                 stage="reply_gate",
@@ -1472,10 +1473,9 @@ async def prepare_and_submit_llm_chat_turn(
             tool_meta["wake_consent"] = {wake[0]: wake[1]}
         if approval_consent and tool_meta.get("tools_enabled"):
             tool_meta["approval_consent"] = approval_consent
+        tools_available = bool(tool_meta.get("tools_enabled") and tool_meta.get("tool_schemas"))
         required_tool_intent = (
-            bool(tool_meta.get("tools_enabled"))
-            and bool(tool_meta.get("tool_schemas"))
-            and str(tool_meta.get("tool_choice_prefer") or "").strip().lower() == "required"
+            tools_available and str(tool_meta.get("tool_choice_prefer") or "").strip().lower() == "required"
         )
         affinity_value = None
         relationship_affinity = None
@@ -1648,6 +1648,7 @@ async def prepare_and_submit_llm_chat_turn(
             ):
                 record_event_stage("reply_gate", "skipped", reason="ambient_target_unavailable")
                 return
+        model_enabled = bool(getattr(llm_cfg, "llm_current_turn_decision_enabled", False))
         current_turn_decision = preselected or await decide_current_turn_with_model(
             CurrentTurnDecisionInput(
                 text=focus_text,
@@ -1655,14 +1656,14 @@ async def prepare_and_submit_llm_chat_turn(
                 is_to_me=is_to_me,
                 is_explicitly_addressed=speak_trigger in {"alias", "mention", "followup"},
                 group_id=group_id,
-                tools_permitted=bool(tool_meta.get("tools_enabled")),
+                tools_permitted=tools_available,
                 required_tool_intent=required_tool_intent,
                 recent_bot_reply_count=min(6, recent_bot_reply_count),
                 has_multi_party_overlap=has_multi_party,
                 reply_candidates=reply_candidates,
                 reply_to_message_id=replied_message_id,
             ),
-            enabled=bool(getattr(llm_cfg, "llm_current_turn_decision_enabled", False)),
+            enabled=model_enabled,
         )
         pre_submit_context_durations_ms["turn_decision"] = int((time.perf_counter() - turn_decision_started) * 1000)
         if group_id is not None:
@@ -1710,15 +1711,16 @@ async def prepare_and_submit_llm_chat_turn(
                 user_id,
             )
             return
-        if bool(getattr(llm_cfg, "llm_current_turn_decision_enabled", False)) and (
-            current_turn_decision.action is not CurrentTurnAction.TOOL
-        ):
-            tool_meta = {**tool_meta, "tools_enabled": False, "tool_schemas": []}
         turn_policy = resolve_turn_policy(
             current_turn_decision,
             conversation_scene,
-            tools_enabled=bool(tool_meta.get("tools_enabled")),
+            tools_enabled=tools_available,
+            model_enabled=model_enabled,
+            preselected=preselected is not None,
         )
+        if not turn_policy.allow_tools:
+            # 显式空集合阻止 client 重新选型，也不保留补参和确认信息。
+            tool_meta = {}
         reply_target = turn_policy.reply_target
         include_persistent_history = should_read_persistent_memory_for_turn(
             focus_text,
@@ -2226,9 +2228,7 @@ async def prepare_and_submit_llm_chat_turn(
                 # 优先用 event.reply.message 预提取的引用图，避免消息库 id 匹配失败/未入库而丢图。
                 referenced_message=referenced_message,
                 llm_rewrite_metadata={
-                    "task": "llm_chat",
                     "current_turn_action": current_turn_decision.action,
-                    "bot_id": int(bot.self_id),
                     "self_aliases": self_aliases[:8],
                     "conversation_fallback_text": corpus_fallback,
                     "command_source_segments": command_source_segments,

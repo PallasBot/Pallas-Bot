@@ -24,6 +24,33 @@ from .vision_content import (
     vision_payload_from_segments,
 )
 
+# 通用改写不得覆盖请求身份、路由、工具集合或审批。
+REWRITE_FIELDS = frozenset({
+    "current_turn_action",
+    "self_aliases",
+    "conversation_fallback_text",
+    "command_source_segments",
+    "social_action",
+    "reply_target",
+    "reply_total_length_band",
+    "pre_submit_duration_ms",
+    "pre_submit_stage_durations_ms",
+    "pre_submit_context_durations_ms",
+    "semantic_style_direct_candidate",
+    "semantic_style_source_example_id",
+    "user_text",
+    "recent_group_bot_speaker",
+    "protocol_explicit_target",
+    "protocol_nickname_target",
+    "turn_id",
+    "speak_trigger",
+    "message_id",
+    "reply_to_message_id",
+    "variation_hint",
+    "persona_affect_block",
+    "persona_shaping_active",
+})
+
 
 async def resolve_chat_messages(
     request: ChatSubmitRequest,
@@ -257,7 +284,11 @@ async def submit_chat_task(
         metadata["retrieval_mode"] = request.hybrid_retrieval_trace.get("retrieve_mode")
     rewrite_meta = request.llm_rewrite_metadata
     if isinstance(rewrite_meta, dict):
-        metadata.update({key: value for key, value in rewrite_meta.items() if value is not None and value != ""})
+        metadata.update({
+            key: value
+            for key, value in rewrite_meta.items()
+            if key in REWRITE_FIELDS and value is not None and value != ""
+        })
     from pallas.product.llm.runtime_debug import append_request_snapshot
 
     message_dicts = [{"role": item.role, "content": item.content} for item in messages]

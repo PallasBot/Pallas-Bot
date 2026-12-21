@@ -494,6 +494,30 @@ def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open
         assert (selected[-1]["user_id"], selected[-1]["message_id"]) == (8, -27)
         assert selected[-1]["plain"] == "我第一次做陶杯成功了！"
         assert selected[-1]["preselected"].reply_message_id == -27
+        from pallas.product.llm.turn_policy import resolve_turn_policy
+
+        policy = resolve_turn_policy(
+            selected[-1]["preselected"], None, tools_enabled=True, model_enabled=False, preselected=True
+        )
+        assert not policy.allow_tools
+        # 冷却队列只存普通消息，不能让已选话题丢失预选约束后再次分类。
+        with monkeypatch.context() as patch:
+            gate = AsyncMock(return_value="cooldown")
+            patch.setattr(chat_message, "check_llm_chat_gate", gate)
+            persona = AsyncMock(return_value=(SimpleNamespace(system="测试"), None, None))
+            patch.setattr(chat_message, "build_persona_llm_context", persona)
+            patch.setattr(chat_message, "schedule_pending_chat", lambda **kwargs: None)
+            queued = []
+            patch.setattr(chat_message, "stash_pending_chat", lambda *args, **kwargs: queued.append(kwargs["message_id"]))
+            turn = dict(selected[-1])
+            turn["chat_cfg"] = turn.pop("cfg")
+            event = SimpleNamespace(get_session_id=lambda: "group_49_8", message_id=-27)
+            await chat_message.prepare_and_submit_llm_chat_turn(bot=SimpleNamespace(self_id=9), event=event, **turn)
+            gate.assert_awaited_once()
+            assert not queued
+            turn["preselected"] = None
+            await chat_message.prepare_and_submit_llm_chat_turn(bot=SimpleNamespace(self_id=9), event=event, **turn)
+            assert queued == [-27]
         await say(50, 7, 28, "大家有没有做面包的建议？")
         await say(50, 8, 29, "我第一次做陶杯成功了！")
         await window_for((9, 50)).finish()
