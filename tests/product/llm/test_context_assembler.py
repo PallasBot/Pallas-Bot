@@ -853,6 +853,19 @@ async def test_short_social_turn_skips_persistent_personal_retrieval_but_keeps_t
     assert "短回合不该出现的旧话题" not in prompt
     assert "【允许保留的群时间线】" in prompt
     relationship_retrieval.assert_not_awaited()
+    from pallas.product.llm.memory.inject import read_turn_relationship
+
+    cfg = LlmConfig(llm_chat_enabled=True, llm_relationship_notes_enabled=True, llm_memory_rag_enabled=False)
+    snapshot = await read_turn_relationship(1, 42, 7, cfg)
+    relationship_retrieval.return_value = None
+    relationship_retrieval.side_effect = None
+    for speaker in (7, 8):
+        context = await assemble_direct_chat_context(
+            bot_id=1, group_id=42, user_id=speaker, query_text="今天怎么样", cfg=cfg,
+            turn_relationship=snapshot,
+        )
+        assert ("短回合不该出现的关系事实" in context.relationship) == (speaker == 7)
+    assert relationship_retrieval.await_count == 2
 
 
 @pytest.mark.asyncio

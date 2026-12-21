@@ -30,10 +30,10 @@ from pallas.product.llm.assembler import (
     ChatPromptAssembler,
     ResolvedGroupExpression,
     ToolPromptContext,
-    assemble_tool_bundle,
 )
-from pallas.product.llm.assembler.context import ChatContextBundle, assemble_direct_chat_context, progress_history
+from pallas.product.llm.assembler.context import assemble_direct_chat_context, progress_history
 from pallas.product.llm.assembler.prompt_overrides import load_prompt_overrides
+from pallas.product.llm.assembler.tools import assemble_turn_tools
 from pallas.product.llm.behavior import (
     build_behavior_hint_text,
     build_retaliation_hint,
@@ -1382,56 +1382,20 @@ async def prepare_and_submit_llm_chat_turn(
             recent_bot_reply_count = max(recent_delivery_count(reply_times), recent_delivery_count(session_times))
         else:
             recent_bot_reply_count = len(reply_times or session_times)
-        from pallas.product.llm.tools.pending_args import (
-            clear_pending_tool_draft_for_text,
-            is_confirm_followup_text,
-            pending_tool_draft,
-        )
-        from pallas.product.llm.tools.wake_consent import wake_request
-
-        clear_pending_tool_draft_for_text(int(bot.self_id), group_id, user_id, focus_text)
-        pending_before_turn = pending_tool_draft(int(bot.self_id), group_id, user_id)
-        wake = wake_request(source, group_id, user_id) if is_to_me else None
-        approval_consent: dict[str, dict[str, object]] = {}
-        if (
-            wake is None
-            and pending_before_turn is not None
-            and pending_before_turn.requires_confirmation
-            and is_confirm_followup_text(focus_text)
-        ):
-            approval_consent[pending_before_turn.tool_name] = dict(pending_before_turn.arguments)
-        tool_meta = assemble_tool_bundle(
-            task="llm_chat",
-            user_text=focus_text,
-            wake_tool=wake[0] if wake else None,
-            bot_id=int(bot.self_id),
-            group_id=group_id,
-            user_id=user_id,
-        )
-        if wake and tool_meta.get("tools_enabled"):
-            tool_meta["wake_consent"] = {wake[0]: wake[1]}
-        if approval_consent and tool_meta.get("tools_enabled"):
-            tool_meta["approval_consent"] = approval_consent
-        candidate_tool_count = len(tool_meta.get("tool_schemas") or [])
+        scope = int(bot.self_id), group_id, user_id
+        tool_meta, has_pending_tool = assemble_turn_tools(scope, focus_text, source=source, is_to_me=is_to_me)
+        candidate_tool_count = tool_meta["tool_schema_count"]
         tools_available = bool(tool_meta.get("tools_enabled") and candidate_tool_count)
         required_tool_intent = (
             tools_available and str(tool_meta.get("tool_choice_prefer") or "").strip().lower() == "required"
         )
-        affinity_value = None
-        relationship_affinity = None
-        if group_id is not None and user_id is not None:
-            from pallas.product.llm.memory.relationship_store import retrieve_relationship_profile
+        from pallas.product.llm.memory.inject import read_turn_relationship
 
-            try:
-                _profile = await retrieve_relationship_profile(int(bot.self_id), group_id, user_id, cfg=llm_cfg)
-            except Exception:
-                _profile = None
-            if _profile is not None:
-                relationship_affinity = _profile.affinity
-                if speak_trigger not in ("to_me", "alias", "mention", "followup"):
-                    affinity_value = relationship_affinity
+        relationship = await read_turn_relationship(*scope, llm_cfg) if group_id else None
+        relationship_affinity = relationship.affinity if relationship else None
+        affinity_value = None if speak_trigger in ("to_me", "alias", "mention", "followup") else relationship_affinity
         participation = participation_for_turn(
-            (int(bot.self_id), group_id, user_id),
+            scope,
             focus_text,
             llm_cfg,
             ambient=speak_trigger == "ambient",
@@ -1486,43 +1450,38 @@ async def prepare_and_submit_llm_chat_turn(
         necessity_factors = [
             item.strip() for item in str(getattr(necessity, "detail", "") or "").split(",") if item.strip()
         ]
-        if necessity.decision == "skip" and not required_tool_intent and not is_to_me:
+
+        async def try_short_reply(*, necessity_skip: bool) -> bool:
             from pallas.product.llm.low_engagement import (
                 can_bubble_low_engagement_on_necessity_skip,
                 dispatch_low_engagement,
             )
 
-            emitted_low_engagement = False
-            if (
-                speak_trigger not in {"ambient", "vision"}
-                and group_id is not None
-                and can_bubble_low_engagement_on_necessity_skip(
-                    text=focus_text,
-                    bot_id=int(bot.self_id),
-                    recent_bot_reply_count=recent_bot_reply_count,
-                )
+            if is_to_me or group_id is None or speak_trigger in {"ambient", "vision"}:
+                return False
+            if necessity_skip and not can_bubble_low_engagement_on_necessity_skip(
+                text=focus_text,
+                bot_id=int(bot.self_id),
+                recent_bot_reply_count=recent_bot_reply_count,
             ):
-                try:
-                    emitted = await dispatch_low_engagement(
-                        bot_id=int(bot.self_id),
-                        group_id=int(group_id),
-                        user_id=int(user_id),
-                        recent_bot_reply_count=recent_bot_reply_count,
-                        send_message=llm_chat_msg.send,
-                        trigger_text=focus_text,
-                    )
-                except Exception as exc:
-                    logger.debug("low engagement dispatch failed: {}", exc)
-                    emitted = False
-                if emitted:
-                    emitted_low_engagement = True
-                    record_bot_llm_task(LLM_CHAT_TASK_TYPE, "reply_necessity_low_engagement")
-                    logger.debug(
-                        "llm chat route: reply_necessity_low_engagement message_id={} group={} user={}",
-                        getattr(event, "message_id", None),
-                        group_id,
-                        user_id,
-                    )
+                return False
+            try:
+                return await dispatch_low_engagement(
+                    bot_id=int(bot.self_id),
+                    group_id=int(group_id),
+                    user_id=int(user_id),
+                    recent_bot_reply_count=recent_bot_reply_count,
+                    send_message=llm_chat_msg.send,
+                    trigger_text=focus_text,
+                )
+            except Exception as exc:
+                logger.debug("Low engagement dispatch failed: {}", exc)
+                return False
+
+        if necessity.decision == "skip" and not required_tool_intent and not is_to_me:
+            emitted_low_engagement = await try_short_reply(necessity_skip=True)
+            if emitted_low_engagement:
+                record_bot_llm_task(LLM_CHAT_TASK_TYPE, "reply_necessity_low_engagement")
             trace(
                 "necessity",
                 "low_engagement" if emitted_low_engagement else "skip",
@@ -1556,7 +1515,7 @@ async def prepare_and_submit_llm_chat_turn(
             and protocol_reply is None
             and speak_trigger not in {"followup", "vision"}
             and not required_tool_intent
-            and pending_before_turn is None
+            and not has_pending_tool
         ):
             selected_history = progress_history(focus_text, recent_turns)
         if selected_history is not None:
@@ -1623,35 +1582,10 @@ async def prepare_and_submit_llm_chat_turn(
                 **current_turn_decision.trace.model_dump(mode="json"),
             })
         if current_turn_decision.action is CurrentTurnAction.PASS:
-            if (
-                not is_to_me
-                and speak_trigger not in {"ambient", "vision"}
-                and current_turn_decision.trace.source == "rule"
-            ):
-                from pallas.product.llm.low_engagement import dispatch_low_engagement
-
-                try:
-                    emitted = await dispatch_low_engagement(
-                        bot_id=int(bot.self_id),
-                        group_id=int(group_id),
-                        user_id=int(user_id),
-                        recent_bot_reply_count=recent_bot_reply_count,
-                        send_message=llm_chat_msg.send,
-                        trigger_text=focus_text,
-                    )
-                except Exception as exc:
-                    logger.debug("low engagement dispatch failed: {}", exc)
-                    emitted = False
-                if emitted:
-                    trace("decision", "low_engagement", "current_turn_low_engagement")
-                    record_bot_llm_task(LLM_CHAT_TASK_TYPE, "current_turn_low_engagement")
-                    logger.debug(
-                        "llm chat route: current_turn_low_engagement message_id={} group={} user={}",
-                        getattr(event, "message_id", None),
-                        group_id,
-                        user_id,
-                    )
-                    return
+            if current_turn_decision.trace.source == "rule" and await try_short_reply(necessity_skip=False):
+                trace("decision", "low_engagement", "current_turn_low_engagement")
+                record_bot_llm_task(LLM_CHAT_TASK_TYPE, "current_turn_low_engagement")
+                return
             logger.debug(
                 "llm chat route skipped: reason=current_turn_pass message_id={} group={} user={}",
                 getattr(event, "message_id", None),
@@ -1760,7 +1694,7 @@ async def prepare_and_submit_llm_chat_turn(
                 else ""
             )
         section_overrides = load_chat_prompt_overrides(int(bot.self_id), group_id) or {}
-        assembled_context = await assemble_direct_chat_context(
+        chat_context = await assemble_direct_chat_context(
             bot_id=int(bot.self_id),
             group_id=group_id,
             user_id=user_id,
@@ -1772,30 +1706,15 @@ async def prepare_and_submit_llm_chat_turn(
             quoted_topic=quoted_topic,
             event_time=source_event_time,
             relationship_override=section_overrides.get("relationship", {}).get("mode"),
+            turn_relationship=relationship,
         )
         pre_submit_context_durations_ms["direct_context"] = int((time.perf_counter() - direct_context_started) * 1000)
-        for stage, duration in getattr(assembled_context, "stage_durations_ms", {}).items():
+        for stage, duration in chat_context.stage_durations_ms.items():
             if isinstance(duration, (int, float)):
                 pre_submit_context_durations_ms[str(stage)] = max(0, int(duration))
-        if isinstance(assembled_context, ChatContextBundle):
-            chat_context = assembled_context
-            if isolated_progress and group_timeline:
-                # 仅供本轮判断发言对象，避免旁人的话参与本人记忆检索。
-                chat_context = replace(chat_context, group_timeline=group_timeline)
-        else:
-            chat_context = ChatContextBundle(
-                memory=str(getattr(assembled_context, "system_prompt", "") or ""),
-                jargon=str(getattr(assembled_context, "jargon", "") or ""),
-                group_timeline=group_timeline,
-                knowledge_retrieval_trace=dict(getattr(assembled_context, "knowledge_retrieval_trace", {}) or {}),
-                hybrid_retrieval_trace=dict(getattr(assembled_context, "hybrid_retrieval_trace", {}) or {}),
-                relationship_trace=dict(getattr(assembled_context, "relationship_trace", {}) or {}),
-                auto_person_facts_injected_count=getattr(assembled_context, "auto_person_facts_injected_count", None),
-                personal_old_topics_injected_count=getattr(
-                    assembled_context, "personal_old_topics_injected_count", None
-                ),
-                stage_durations_ms=dict(getattr(assembled_context, "stage_durations_ms", {}) or {}),
-            )
+        if isolated_progress and group_timeline:
+            # 仅供本轮判断发言对象，避免旁人的话参与本人记忆检索。
+            chat_context = replace(chat_context, group_timeline=group_timeline)
         if plan:
             if section_overrides.get("memory", {}).get("mode") in {"disable", "replace"}:
                 trace("reply_gate", "skip", "plan_memory_disabled")

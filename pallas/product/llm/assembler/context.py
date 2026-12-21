@@ -29,6 +29,7 @@ from pallas.product.persona.prompt_guard import sanitize_prompt_block
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
+    from pallas.product.llm.memory.inject import TurnRelationship
     from pallas.product.llm.session_models import LlmChatTurn
 
 
@@ -387,6 +388,7 @@ async def assemble_direct_chat_context(
     quoted_topic: str | None = None,
     event_time: int | None = None,
     relationship_override: str | None = None,
+    turn_relationship: TurnRelationship | None = None,
 ) -> ChatContextBundle:
     """Retrieve each context source without deciding prompt order or layout."""
 
@@ -439,6 +441,7 @@ async def assemble_direct_chat_context(
             include_fallback=False,
             compact=True,
             query_text=query_text,
+            turn_relationship=turn_relationship,
         )
         stage_durations_ms["relationship"] = int((time.perf_counter() - started) * 1000)
     else:
