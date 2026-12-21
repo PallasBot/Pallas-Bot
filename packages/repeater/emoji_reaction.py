@@ -14,6 +14,7 @@ from nonebot_plugin_apscheduler import scheduler
 
 from pallas.api.logging import format_plugin_event
 from pallas.core.foundation.logging.bridge import format_business_event
+from pallas.product.llm.sender_identity import is_peer_bot
 
 from .config import get_repeater_config
 
@@ -445,15 +446,13 @@ async def handle_reaction_with_face(bot: Bot, event: GroupMessageEvent):
 
 
 def _check_reaction_event(event: NoticeEvent) -> bool:
-    if event.notice_type == "reaction" and event.sub_type == "add":  # type: ignore[attr-defined]
-        return getattr(event, "operator_id", None) != getattr(event, "self_id", None)
-
-    if event.notice_type == "group_msg_emoji_like":
+    if event.notice_type == "reaction" and getattr(event, "sub_type", None) == "add":
+        operator_id = getattr(event, "operator_id", None)
+    elif event.notice_type == "group_msg_emoji_like":
         operator_id = getattr(event, "user_id", None)
-        self_id = getattr(event, "self_id", None)
-        return operator_id != self_id
-
-    return False
+    else:
+        return False
+    return str(operator_id) != str(event.self_id) and not is_peer_bot(operator_id)
 
 
 auto_reaction_add = on_notice(

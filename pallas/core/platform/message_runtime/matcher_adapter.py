@@ -24,24 +24,38 @@ class MatcherDispatchResult:
 
 
 def accepts_notice(matcher: type, notice: str) -> bool:
+    if getattr(matcher, "expire_time", None):
+        return True
     kinds = getattr(matcher, "__pallas_notice_types__", None)
-    return not isinstance(kinds, tuple) or not kinds or notice in kinds or bool(getattr(matcher, "expire_time", None))
+    if isinstance(kinds, tuple) and kinds:
+        return notice in kinds
+    if getattr(matcher, "type", None) != "":
+        return True
+    rule = plain_alconna_rule(matcher)
+    extensions = getattr(getattr(rule, "executor", None), "extensions", None)
+    # 自定义扩展可以把通知转换成命令消息，未知扩展也保留原检查。
+    return not isinstance(extensions, list) or any(
+        type(ext).__module__ != "nonebot_plugin_alconna.extension" or type(ext).__name__ != "DefaultExtension"
+        for ext in extensions
+    )
 
 
-def rejects_meta_event(matcher: type) -> bool:
-    """只提前排除无附加检查的标准 Alconna 命令，保留通配监听与临时会话。"""
+def plain_alconna_rule(matcher: type) -> Any | None:
+    """仅识别无附加检查的常驻标准 Alconna 命令。"""
     if getattr(matcher, "expire_time", None) or getattr(getattr(matcher, "permission", None), "checkers", None):
-        return False
+        return None
     checks = getattr(getattr(matcher, "rule", None), "checkers", None)
     if not isinstance(checks, (set, frozenset)) or len(checks) != 1:
-        return False
+        return None
     call = getattr(next(iter(checks)), "call", None)
     cls = type(call)
-    return (
+    if (
         cls.__module__ == "nonebot_plugin_alconna.rule"
         and cls.__name__ == "AlconnaRule"
         and not getattr(getattr(call, "before_rules", None), "checkers", True)
-    )
+    ):
+        return call
+    return None
 
 
 class MatcherAdapter:
@@ -125,7 +139,7 @@ class MatcherAdapter:
             if isinstance(notice, str) and notice:
                 eligible = [item for item in eligible if accepts_notice(item, notice)]
             elif event_type == "meta_event":
-                eligible = [item for item in eligible if not rejects_meta_event(item)]
+                eligible = [item for item in eligible if plain_alconna_rule(item) is None]
             selected = select_matchers(eligible)
             if llm_command is not None:
                 selected = [item for item in selected if matcher_module_key(item) in llm_command["route_modules"]]
