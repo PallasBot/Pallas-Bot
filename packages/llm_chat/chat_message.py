@@ -567,13 +567,8 @@ async def handle_llm_chat(
             stop_request=stop_requested,
             addressed_elsewhere=addressed_elsewhere,
         )
-        can_match_plan = (
-            group_id is not None
-            and not addressed_elsewhere
-            and reply is None
-            and not replied_message_id
-            and llm_cfg.llm_memory_rag_enabled
-        )
+        unquoted = not addressed_elsewhere and reply is None and not replied_message_id
+        can_match_plan = group_id is not None and unquoted and llm_cfg.llm_memory_rag_enabled
         if can_match_plan:
             stop_matching_plan((bot_id, group_id, user_id), plain or msg)
         if stop_requested:
@@ -652,9 +647,7 @@ async def handle_llm_chat(
             if body:
                 plain = body
         participation = (
-            participation_for_turn(
-                (bot_id, group_id, user_id), plain or msg, llm_cfg, ambient=True, unquoted=can_match_plan
-            )
+            participation_for_turn((bot_id, group_id, user_id), plain or msg, llm_cfg, ambient=True, unquoted=unquoted)
             if not forced and llm_cfg.llm_speak_ambient_enabled
             else None
         )

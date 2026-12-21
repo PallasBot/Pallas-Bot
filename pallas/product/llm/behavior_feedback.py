@@ -237,6 +237,7 @@ class Participation:
     checkin: bool = False
     choice: str = ""
     give_space: bool = False
+    new_share: bool = False
 
     def signals(self, *, affinity: float | None, topic_interest: bool, multi_party: bool) -> tuple[str, ...]:
         return tuple(
@@ -249,6 +250,7 @@ class Participation:
                 ("topic_interest", topic_interest),
                 ("active_plan", self.plan),
                 ("new_plan", self.new_plan),
+                ("new_share", self.new_share),
                 ("checkin", self.checkin),
                 ("preference", self.choice),
                 ("multi_party", multi_party),
@@ -258,7 +260,7 @@ class Participation:
 
     def candidate_rank(self, score: int) -> tuple[int, int, bool, bool]:
         return (
-            int(bool(self.topic or self.plan)),
+            -1 if self.new_share else int(bool(self.topic or self.plan)),
             score,
             bool(self.topic and self.topic.voluntary),
             bool(self.topic and self.topic.last_engaged),
@@ -267,7 +269,7 @@ class Participation:
     def scores(self, text: str) -> bool:
         from pallas.product.llm.reply_necessity import is_low_value_social_turn
 
-        if self.plan or self.new_plan:
+        if self.plan or self.new_plan or self.new_share:
             return True
         if not self.topic:
             return False
@@ -287,6 +289,23 @@ class Participation:
                 return self.topic.hint()
             return f"这几个选项里，你以前更偏爱「{choice}」。按你现在的想法选，不用提过去的对话。"
         return self.topic.hint() if ambient and self.topic and not self.topic.choice else ""
+
+
+def is_new_share(text: str) -> bool:
+    """只给带具体对象的本人近况一次普通候选资格。"""
+    from pallas.product.llm.followup_window import is_followup_stop_request
+    from pallas.product.llm.memory.followup_guard import allows_topic_followup
+    from pallas.product.llm.reply_necessity import SERIOUS_TURN_RE, is_low_value_social_turn
+
+    return bool(
+        is_low_value_social_turn(text, sustained=True)
+        and re.match(r"^我(?:刚刚?|今天|昨天|最近)?[\u4e00-\u9fff]{1,3}了[\u4e00-\u9fff]{3,}", text)
+        and not re.search(r"^我(?:的|们|知道|听说|忘|不|没)|验证码|\d{5}|[你他她@：:「」“”\[\]]", text)
+        and not SERIOUS_TURN_RE.search(text)
+        and allows_topic_followup(text)
+        and not is_followup_stop_request(text)
+        and not derailment_signals(text)
+    )
 
 
 def participation_for_turn(
@@ -309,14 +328,18 @@ def participation_for_turn(
         topic = matched_interest(bot, group, user, text)
         if not ambient and unquoted and cfg.llm_account_choices_enabled and allows_topic_followup(text):
             choice = account_choice(_account_choices, bot, text)
-    if not (ambient and unquoted and cfg.llm_memory_rag_enabled and can_read_persistent_memory(cfg)):
+    if not (ambient and unquoted):
         return Participation(topic=topic, choice=choice)
-    scope = bot, group, user
-    plan = ambient_plan(scope, text)
-    if not plan and cfg.llm_plan_checkin_enabled and cfg.llm_memory_auto_episode_enabled:
-        if due := due_checkin(scope, text):
-            return Participation(plan=due, checkin=True)
-    return Participation(topic=topic, plan=plan, new_plan=not plan and is_plan_share(text, user, cfg))
+    if cfg.llm_memory_rag_enabled and can_read_persistent_memory(cfg):
+        scope = bot, group, user
+        if plan := ambient_plan(scope, text):
+            return Participation(topic=topic, plan=plan)
+        if cfg.llm_plan_checkin_enabled and cfg.llm_memory_auto_episode_enabled:
+            if due := due_checkin(scope, text):
+                return Participation(plan=due, checkin=True)
+        if is_plan_share(text, user, cfg):
+            return Participation(topic=topic, new_plan=True)
+    return Participation(topic=topic, new_share=not topic and is_new_share(text))
 
 
 async def settle_pending_behavior_runs(*, now: int | None = None) -> int:
