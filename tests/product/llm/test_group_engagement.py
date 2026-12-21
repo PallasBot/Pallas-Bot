@@ -338,6 +338,14 @@ def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open
     familiar_turn = behavior_feedback.Participation(topic=interests[9, 47, 7]["键盘"])
     assert active_turn.candidate_rank(40) > familiar_turn.candidate_rank(40)
     assert active_turn.candidate_rank(40) < familiar_turn.candidate_rank(41)
+    day_later = build_topic_interests([run, engaged], 90100 + 86400)[9, 47, 7]["键盘"]
+    assert not day_later.last_engaged
+    for flag in ("rejection_tone", "shadow_feedback"):
+        rejected = run.model_copy(update={"auto_feedback_payload": {**run.auto_feedback_payload, flag: True}})
+        assert not build_topic_interests([rejected, later], 90200)
+    mixed = run.model_copy(update={"auto_feedback_payload": {**run.auto_feedback_payload, "confirmed_topics": ["键盘", "耳机"]}})
+    headphones = later.model_copy(update={"reply_text": "耳机换了吗？", "auto_feedback_payload": {"confirmed_topics": ["耳机"]}})
+    assert set(build_topic_interests([mixed, headphones, later], 90200)[9, 47, 7]) == {"键盘"}
     quiet = later.model_copy(update={"created_at": 90300})
     cooled = build_topic_interests([run, engaged, quiet], 90400)[9, 47, 7]["键盘"]
     assert behavior_feedback.Participation(topic=cooled).candidate_rank(40) == familiar_turn.candidate_rank(40)

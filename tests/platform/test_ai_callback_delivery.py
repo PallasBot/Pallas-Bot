@@ -73,15 +73,30 @@ def test_delivery_tracks_llm_chat_task_only() -> None:
     ],
 )
 def test_semantic_source_binding_uses_final_delivery_segments(segments, message_id, delivered, expected) -> None:
+    task = {
+        "semantic_style_direct_candidate": "没救了",
+        "semantic_style_source_example_id": "direct",
+        "semantic_source_ids": ["prompt"],
+        "behavior_pattern_ids": ["unused"],
+        "injection_snapshot": {"semantic_examples": [{"example_id": "prompt"}]},
+    }
+    assert not llm_delivery.semantic_source_matches_delivery(
+        task, reply_segments=segments, bot_message_id=message_id, text_delivered=delivered
+    )
+    task["delivery_source"] = "semantic_direct"
     assert (
         llm_delivery.semantic_source_matches_delivery(
-            {"semantic_style_direct_candidate": "没救了"},
+            task,
             reply_segments=segments,
             bot_message_id=message_id,
             text_delivered=delivered,
         )
         is expected
     )
+    feedback = llm_delivery.delivery_feedback_task(task, semantic_source_bound=expected)
+    assert feedback["semantic_source_ids"] == (["direct"] if expected else [])
+    assert not feedback.get("behavior_pattern_ids") and not feedback.get("injection_snapshot")
+    assert task["semantic_source_ids"] == ["prompt"]
 
 
 def test_build_group_text_message_keeps_plain_text_plain() -> None:
