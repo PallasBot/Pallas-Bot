@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
 
 jobs:
-  lint-and-format:
+  regression:
     runs-on: ubuntu-latest
     env:
       PYTEST_ADDOPTS: "-p no:nonebug -p no:cacheprovider -q"
@@ -82,13 +82,47 @@ jobs:
             --ignore=tests/common/test_plugin_loader_unified.py \
             --ignore=tests/common/test_dependency_audit.py
 
-      - name: Check console OpenAPI spec drift
-        run: |
-          bash tools/run_console_openapi.sh check
-
       - name: Type check with mypy
         run: |
           # uv run mypy src/
+
+  console-openapi:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v8.1.0
+        with:
+          version: "latest"
+          enable-cache: true
+          cache-dependency-glob: |
+            tools/console-openapi/uv.lock
+            pyproject.toml
+
+      - name: Set up Python 3.12
+        run: uv python install 3.12
+
+      - name: Check console OpenAPI spec drift
+        run: bash tools/run_console_openapi.sh check
+
+  # 保持原有 required check 名称（lint-and-format (3.12)），同时汇总两个独立作业。
+  lint-and-format:
+    needs: [regression, console-openapi]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.12"]
+    steps:
+      - name: Require successful regression and OpenAPI checks
+        env:
+          REGRESSION_RESULT: ${{ needs.regression.result }}
+          OPENAPI_RESULT: ${{ needs.console-openapi.result }}
+        run: |
+          test "$REGRESSION_RESULT" = success
+          test "$OPENAPI_RESULT" = success
 
   dependency-check:
     runs-on: ubuntu-latest
