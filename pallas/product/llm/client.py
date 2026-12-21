@@ -26,6 +26,8 @@ from .vision_content import (
 
 # 通用改写不得覆盖请求身份、路由、工具集合或审批。
 REWRITE_FIELDS = frozenset({
+    "turn_tool_policy",
+    "candidate_tool_count",
     "current_turn_action",
     "self_aliases",
     "conversation_fallback_text",

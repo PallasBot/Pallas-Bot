@@ -35,10 +35,6 @@ def discovery_match(spec: LlmToolSpec, score: int) -> dict[str, Any]:
     }
 
 
-def search_deferred_tools(query: str, *, limit: int = 8) -> list[dict[str, Any]]:
-    return search_tools(query, limit=limit, visibility="deferred")
-
-
 def search_tools(
     query: str,
     *,

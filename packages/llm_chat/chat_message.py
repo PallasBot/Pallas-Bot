@@ -1473,7 +1473,8 @@ async def prepare_and_submit_llm_chat_turn(
             tool_meta["wake_consent"] = {wake[0]: wake[1]}
         if approval_consent and tool_meta.get("tools_enabled"):
             tool_meta["approval_consent"] = approval_consent
-        tools_available = bool(tool_meta.get("tools_enabled") and tool_meta.get("tool_schemas"))
+        candidate_tool_count = len(tool_meta.get("tool_schemas") or [])
+        tools_available = bool(tool_meta.get("tools_enabled") and candidate_tool_count)
         required_tool_intent = (
             tools_available and str(tool_meta.get("tool_choice_prefer") or "").strip().lower() == "required"
         )
@@ -2154,7 +2155,8 @@ async def prepare_and_submit_llm_chat_turn(
                 "plan_addressed": bool(is_to_me and not has_multi_party),
                 "fallback_text": corpus_fallback,
                 "llm_route": llm_route,
-                "agent_loop_enabled": bool(tool_meta.get("tools_enabled")),
+                "turn_tool_policy": turn_policy.tool_policy,
+                "candidate_tool_count": candidate_tool_count,
                 "current_turn_action": current_turn_decision.action,
                 "current_turn_trace": current_turn_decision.trace.model_dump(mode="json"),
                 "reply_delivery_style": resolved_delivery_style,
@@ -2228,6 +2230,8 @@ async def prepare_and_submit_llm_chat_turn(
                 # 优先用 event.reply.message 预提取的引用图，避免消息库 id 匹配失败/未入库而丢图。
                 referenced_message=referenced_message,
                 llm_rewrite_metadata={
+                    "turn_tool_policy": turn_policy.tool_policy,
+                    "candidate_tool_count": candidate_tool_count,
                     "current_turn_action": current_turn_decision.action,
                     "self_aliases": self_aliases[:8],
                     "conversation_fallback_text": corpus_fallback,
