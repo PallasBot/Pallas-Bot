@@ -110,6 +110,9 @@ verify_bot_dev() {
   content=$(raw_file "$bot" CHANGELOG.md dev)
   grep -Fq "## [$ver]" <<<"$content" ||
     fail "Bot dev 的 CHANGELOG.md 缺少正式段 [$ver]"
+  content=$(raw_file "$bot" "release-notes/$BOT.md" dev) ||
+    fail "Bot dev 缺少 release-notes/$BOT.md"
+  grep -q '[^[:space:]]' <<<"$content" || fail "Bot 更新公告为空"
 }
 
 next_webui_tag() {
@@ -143,8 +146,9 @@ verify_webui_dev() {
   content=$(raw_file "$web" CHANGELOG.md dev)
   grep -Fq "## [Unreleased]" <<<"$content" ||
     fail "WebUI dev 的 CHANGELOG.md 缺少 [Unreleased]"
-  grep -Fq "### 更新公告" <<<"$content" ||
-    fail "WebUI dev 的 CHANGELOG.md 缺少更新公告"
+  content=$(raw_file "$web" "release-notes/$WEBUI.md" dev) ||
+    fail "WebUI dev 缺少 release-notes/$WEBUI.md"
+  grep -q '[^[:space:]]' <<<"$content" || fail "WebUI 更新公告为空"
   verify_compatibility "$web" dev "$bot_target_sha"
 }
 
@@ -246,6 +250,9 @@ if [[ -n ${AI:-} ]]; then
   ai_pyproject=$(raw_file "$ai" pyproject.toml main)
   grep -Fx "version = \"${AI#v}\"" <<<"$ai_pyproject" >/dev/null ||
     fail "AI main 的 pyproject.toml 版本不是 ${AI#v}"
+  ai_notes=$(raw_file "$ai" "release-notes/$AI.md" main) ||
+    fail "AI main 缺少 release-notes/$AI.md"
+  grep -q '[^[:space:]]' <<<"$ai_notes" || fail "AI 更新公告为空"
   verify_compatibility "$ai" main "$bot_target_sha"
 fi
 

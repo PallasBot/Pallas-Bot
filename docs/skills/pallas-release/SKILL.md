@@ -43,7 +43,7 @@ description: >
 ## 重建与公告刷新
 
 - **重建**：在对应仓 Release 选择含新工作流的原标签，Bot/AI 填同一版本，Bot 固定原 WebUI 标签。WebUI 标签模式不递增版本。只重建当前正式版，防止覆盖 Docker `latest`。旧标签没有新工作流时勿直接派发。
-- **Refresh Notes**：Bot `main` 的独立工作流，或本地 `COMPONENT=Bot TAG=vX.Y.Z python3 tools/refresh_release_notes.py`（组件 Bot/WebUI/AI）。取目标仓 `main` 中该版本的 `### 更新公告`，保留原兼容提示、安装说明和提交明细。默认预览，确认后选 apply 或加 `APPLY=true`。线上写入需要目标仓 Contents 读写的 `PALLAS_NOTES_TOKEN`，本地用 `gh`。旧模板无法识别时停止，勿借重建修改文案。
+- **Refresh Notes**：Bot `main` 的独立工作流，或本地 `COMPONENT=Bot TAG=vX.Y.Z python3 tools/refresh_release_notes.py`（组件 Bot/WebUI/AI）。取目标仓 `main` 的 `release-notes/vX.Y.Z.md`；旧版没有独立文件时回退到 CHANGELOG 中的公告。保留原兼容提示、安装说明和提交明细。默认预览，确认后选 apply 或加 `APPLY=true`。线上写入需要目标仓 Contents 读写的 `PALLAS_NOTES_TOKEN`，本地用 `gh`。旧模板无法识别时停止，勿借重建修改文案。
 
 ## 分支与合入顺序
 
@@ -62,7 +62,7 @@ description: >
 
 - 每个普通功能 PR 写好 `## [Unreleased]`（只写 `### Added` / `### Fixed` / `### Changed` 明细，**不写** `### 更新公告`，也不改版本号），随 PR 合入 `dev`。更新公告留到真正发版时再依据明细整理。
 - `Unreleased` 记录必须包含在功能 PR 中并随之合入，不单独补提交；关键是**每个功能 PR 都带一次**，素材随功能落到 `dev`。
-- 发版时把 `dev` 上累积的 `Unreleased` 段标题转正式段 `## [X.Y.Z]`，补充 `### 更新公告`，版本号在发版提交里改。
+- 发版时把 `dev` 上累积的 `Unreleased` 段标题转正式段 `## [X.Y.Z]`，另写 `release-notes/vX.Y.Z.md`，版本号在发版提交里改。
 
 这样发版面对的是一份已分好类的素材，无需再从几十条 commit 重新归纳。
 
@@ -70,7 +70,7 @@ description: >
 
 `chore(release)` 是**可选约定**，不是发版前提：Bot 与 AI 都可以通过 tag 发版，合适时把版本号与本版 CHANGELOG 随同批改动一起提交即可，不必为发版单独再拆一条 chore。按场景选择：
 
-1. **自动打 tag（Bot 需要 Auto Tag Release 时）**：在 `dev` tip 放一条 `chore(release): vX.Y.Z`，内容仅版本号 + 本版 CHANGELOG（Bot：`pyproject.toml`、`pallas/__init__.py`、`CHANGELOG.md`）；推送 `main` 后工作流会命中并自动打 tag。
+1. **自动打 tag（Bot 需要 Auto Tag Release 时）**：在 `dev` tip 放一条 `chore(release): vX.Y.Z`，内容为版本号、本版 CHANGELOG 和 `release-notes/vX.Y.Z.md`；推送 `main` 后工作流会命中并自动打 tag。
 2. **合并提交**：本版改动不多，或与 README / 文档修复同批时，直接把版本号与本版 CHANGELOG 并入同批提交；推送 `main` 后手动打 tag 发版。
 3. 若采用 chore 形态，建议最多一条且位于 tip，且不要在它之后继续堆 `fix` / `feat`；若已经被顶掉，发版时直接改为手动打 tag 即可，不必为此强推重排。
 
@@ -79,7 +79,7 @@ description: >
 | 提交 | 内容 |
 | --- | --- |
 | `feat` / `fix` … | 本版代码与测试；不单独拆发版提交时可顺带改版本号与本版 CHANGELOG |
-| `chore(release): vX.Y.Z`（可选） | 需要 Auto Tag Release 时使用；**仅**版本号 + 本版 CHANGELOG（Bot：`pyproject.toml`、`pallas/__init__.py`、`CHANGELOG.md`） |
+| `chore(release): vX.Y.Z`（可选） | 需要 Auto Tag Release 时使用；版本号、本版 CHANGELOG 和独立公告 |
 
 ## 提交与 PR
 
@@ -91,9 +91,9 @@ description: >
 | 合入方式 | 功能 PR 默认 squash 合入 `dev`（多 commit 功能可用 `--no-ff` 真实 merge）；`main` 通过 `git merge --ff-only dev` 快进。需要 PR 门禁时可用 GitHub `Rebase and merge` |
 | dev 同步 | ff 后 `main == dev`，无需 reset 或同步 `dev`←`main` |
 
-## CHANGELOG
+## CHANGELOG 与 Release 公告
 
-各仓本版都写 **`### 更新公告`**，文风按面向用户的更新说明来写（直接、可读，少空话与内部黑话）：
+各仓 CHANGELOG 按版本保留完整的 `### Added` / `### Fixed` / `### Changed` 明细，不再写更新公告。发版时另建 `release-notes/vX.Y.Z.md`，只写面向用户的精选变化，工作流将文件正文用于 Release；文件缺失或为空时停止发版。旧版 CHANGELOG 不回填或改写。
 
 - **一行一点**：用无序列表书写，每条说清一件事；可写得比 Added/Fixed 更面向使用场景，但避免内部黑话。
 - 不用「你会明显感觉到」一类固定小节，也不写成一大段逗号串联。
@@ -107,8 +107,6 @@ description: >
 公告按**功能分类**组织，**同一功能的多个点用二级列表**；不要同一分类标签反复并列独立条目，也不要把功能点硬塞成一条长句。
 
 ```markdown
-### 更新公告
-
 - **功能分类**：
   - 该功能的一个变化点，简洁一句
   - 同一功能的另一个变化点
@@ -123,11 +121,11 @@ description: >
 
 ### WebUI 须写最低 Bot commit
 
-WebUI 与 AI 的兼容提示由工作流读取 `release-manifest.json` 自动生成。完整 SHA 必须已进入 Bot `main`。WebUI 的 CHANGELOG 和 GitHub Release 顶部均须显示最低 Bot 提交的短 SHA、完整提交标题、指向完整 SHA 的链接，以及首个包含该提交的正式版（如有）。发布后核对两处与 manifest 一致。CHANGELOG 的兼容说明放在版本标题与 `### 更新公告` 之间，避免在发行页重复显示。
+WebUI 与 AI 的兼容提示由工作流读取 `release-manifest.json` 自动生成。完整 SHA 必须已进入 Bot `main`。WebUI 的 CHANGELOG 和 GitHub Release 顶部均须显示最低 Bot 提交的短 SHA、完整提交标题、指向完整 SHA 的链接，以及首个包含该提交的正式版（如有）。发布后核对两处与 manifest 一致。
 
 ## WebUI
 
-1. 在 `CHANGELOG.md` 的 `<!-- entries -->` 下写 `## [Unreleased]`，兼容说明放在更新公告小节之前。
+1. 在 `CHANGELOG.md` 的 `<!-- entries -->` 下写 `## [Unreleased]` 和兼容说明，另写预计版本的 `release-notes/vX.Y.Z.md`；实际 bump 版本必须匹配文件名。
 2. 更新 `release-manifest.json` 的 `requires.bot.min_commit`，使用完整 40 位 SHA；Release 会校验它可从 Bot `main` 到达，并将 manifest 作为资产及 `dist.zip` 内容发布。
 3. 提交 `chore(release): vX.Y.Z` 且为 **`dev` tip**（预期合入后版本；**不要**手改 `package.json` version，由合入 `main` 的 Release 递增并打 tag）。
 4. 按 Model B 将 `main` 从 `dev` 快进：`git checkout main && git merge --ff-only dev && git push origin main`。需要 PR 门禁时用 GitHub `Rebase and merge`，不产生 merge commit。
@@ -137,7 +135,7 @@ WebUI 与 AI 的兼容提示由工作流读取 `release-manifest.json` 自动生
 
 1. 确认 `main` 是 `dev` 的祖先（`dev` 未落后于 `main`）→ 合入本版功能 → 再发版。
 2. 同步 `pyproject.toml` 与 `pallas/__init__.py` 版本号（在发版提交里改）。
-3. `CHANGELOG.md` 顶部写本版正式段（含更新公告；Bot 直接写 `## [X.Y.Z]`，不走 Unreleased）。
+3. 将 `CHANGELOG.md` 的 Unreleased 升为本版正式段，另写 `release-notes/vX.Y.Z.md`。
 4. 准备本版提交：需要 Auto Tag Release 时，提交 `chore(release): vX.Y.Z`（版本文件 + CHANGELOG 同 commit）并放在 `dev` tip；否则可把这些改动并入普通提交，不必单独拆 chore。
 5. 按 Model B 将 `main` 从 `dev` 快进：`git checkout main && git merge --ff-only dev && git push origin main`。
 6. 发布并核对：
@@ -148,7 +146,7 @@ WebUI 与 AI 的兼容提示由工作流读取 `release-manifest.json` 自动生
 ## Pallas-Bot-AI
 
 1. 确认 `main` 是 `dev` 的祖先（`dev` 未落后于 `main`）→ 合入本版改动 → 再发版。
-2. 同步 `pyproject.toml` 与 `uv.lock` 的版本号，并在 `CHANGELOG.md` 顶部写本版正式段与更新公告。chore 提交可选：可用一条 `chore(release): 发布 vX.Y.Z` 带上版本号、CHANGELOG 与同批文档，也可按普通提交发版，无需单独拆 chore。
+2. 同步 `pyproject.toml` 与 `uv.lock` 的版本号，并写 CHANGELOG 正式段与 `release-notes/vX.Y.Z.md`。chore 提交可选。
 3. 推送 `dev`，再将 `main` 从 `dev` 快进并推送。推送分支不会发布 AI 镜像。
 4. 打并推送 `vX.Y.Z` tag 触发 `Release` 工作流（历史惯例用签名 annotated tag：`git tag -s vX.Y.Z -m "chore(release): 发布 vX.Y.Z" && git push origin vX.Y.Z`）；确认 tag、GitHub Release 资产（含 `release-manifest.json`）与版本镜像。
 5. `release-manifest.json` 仅声明最低 Bot `min_commit`，Release 和镜像工作流通过 `.github/check-bot-release.sh` 检查其已进入 Bot `main`，不依赖版本标签。

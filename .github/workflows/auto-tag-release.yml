@@ -44,6 +44,11 @@ jobs:
             echo "::notice::tag ${VERSION} 已存在，跳过"
             exit 0
           fi
+          NOTES="release-notes/${VERSION}.md"
+          if [ ! -f "$NOTES" ] || ! grep -q '[^[:space:]]' "$NOTES"; then
+            echo "::error::Missing or empty release notes: $NOTES"
+            exit 1
+          fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git tag -a "${VERSION}" -m "chore(release): ${VERSION}"

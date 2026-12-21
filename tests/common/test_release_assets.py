@@ -30,13 +30,32 @@ def test_webui_release_repack(tmp_path, monkeypatch):
         repack("v1.0.0", "a" * 40)
 
 
-def test_refresh_preserves_release_metadata():
+def test_release_announcement_validation_and_refresh(tmp_path):
     log = "## [Unreleased]\n### 更新公告\nnext\n## [1.0.0]\n### 更新公告\nnew\n### Fixed\nfix"
     footer = "完整变更与修复细节见[本版 CHANGELOG](/blob/v1.0.0/CHANGELOG.md)"
     body = f"> [!IMPORTANT]\n> v4\n\n## 更新内容\n\nold\n\n{footer}"
     assert replace_announcement(body, log, "v1.0.0") == body.replace("old", "new")
     with pytest.raises(ValueError, match="停止自动覆盖"):
         replace_announcement("custom body", log, "v1.0.0")
+    body = f"## 更新内容\n\nold\n\n{footer}"
+    updated = replace_announcement(body, "", "v1.0.0", announcement="  new summary\n")
+    assert updated == body.replace("old", "new summary")
+    with pytest.raises(ValueError, match="公告"):
+        replace_announcement(body, "", "v1.0.0", announcement="  ")
+    root = Path(__file__).resolve().parents[2]
+    for workflow in ("release.yml", "auto-tag-release.yml"):
+        text = (root / ".github/workflows" / workflow).read_text()
+        check = text.split('NOTES="release-notes/${VERSION}.md"', 1)[1].split("\n          fi", 1)[0]
+        script = 'VERSION=v1.0.0\nNOTES="release-notes/${VERSION}.md"' + check + "\nfi\n"
+        notes = tmp_path / "release-notes/v1.0.0.md"
+        notes.parent.mkdir(exist_ok=True)
+        if notes.exists():
+            notes.unlink()
+        for content, expected in ((None, 1), (" \n", 1), ("- 新功能\n", 0)):
+            if content is not None:
+                notes.write_text(content)
+            result = subprocess.run(["bash", "-c", script], cwd=tmp_path, capture_output=True, check=False)
+            assert result.returncode == expected
 
 
 def test_webui_update_cli_runs_without_initializing_nonebot(tmp_path):
