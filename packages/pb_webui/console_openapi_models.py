@@ -743,9 +743,18 @@ class RepeaterMetricsData(BaseModel):
     lanes: dict[str, RepeaterLaneActivity]
 
 
+class RepeaterMessagePreview(BaseModel):
+    source: str | None
+    delivered: list[str | None]
+    more: bool
+    remaining_ms: int
+
+
 class RepeaterTraceData(BaseModel):
     stages: dict[str, str]
     timeline: RepeaterTimeline | None = None
+    preview_enabled: bool = False
+    message_preview: RepeaterMessagePreview | None = None
 
 
 class IngressDispatchHotpath(BaseModel):

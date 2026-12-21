@@ -1100,6 +1100,7 @@ async def resolve_compatible_webui_release(
     token: str = "",
     current_commit: str | None = None,
     channel: WebuiReleaseChannel = "stable",
+    include_release_history: bool = False,
 ) -> dict[str, Any]:
     """按指定频道选择与当前 Bot commit 兼容的 WebUI Release。"""
     repo_name = normalize_webui_dist_zip_repo(repo)
@@ -1148,6 +1149,7 @@ async def resolve_compatible_webui_release(
             "manifest": manifest,
             "min_bot_commit": minimum,
             "bot_commit": bot_commit,
+            **({"release_history": releases} if include_release_history else {}),
         }
 
     if pinned_tag:

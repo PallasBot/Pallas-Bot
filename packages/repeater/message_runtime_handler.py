@@ -4,7 +4,7 @@ import time
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
-from pallas.core.platform.ingress.repeater_timeline import mark
+from pallas.core.platform.ingress.repeater_timeline import capture_source, mark
 from pallas.core.platform.ingress.reply_coordination import trace_repeater
 from pallas.core.platform.message_runtime.models import (
     DeferredAction,
@@ -128,6 +128,8 @@ class RepeaterDirectHandler:
             record_repeater_ingress_early_discard("message_scrub")
             trace_repeater(event, "gate", "message_scrub")
             return HandlingOutcome(handled=True)
+
+        capture_source(event, repeater_context.plain_body)
 
         chat = Chat(event)
         prepare_started = time.perf_counter()

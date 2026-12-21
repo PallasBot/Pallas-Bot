@@ -95,6 +95,7 @@ def webui_release_feed(webui_modules, tmp_path, monkeypatch):
             "prerelease": prerelease,
             "draft": draft,
             "published_at": published_at,
+            "body": f"发行说明：{tag}",
             "assets": [{"name": name, "url": f"{link}/{name}"} for name in names],
         }
 
@@ -174,6 +175,7 @@ def test_webui_cli_installs_latest_compatible_dev_then_returns_to_stable(webui_r
 async def test_webui_api_lists_and_installs_only_the_requested_channel(webui_release_feed, monkeypatch):
     import asyncio
     from types import SimpleNamespace
+    from unittest.mock import AsyncMock
 
     import httpx
     from fastapi import APIRouter, FastAPI
@@ -204,7 +206,10 @@ async def test_webui_api_lists_and_installs_only_the_requested_channel(webui_rel
         await completed.put(job)
 
     async def no_release_notes(*args, **kwargs):
-        return ""
+        pytest.fail("WebUI 检查不应再次请求发行列表")
+
+    release_feed = AsyncMock(wraps=manager._fetch_webui_release_list)
+    monkeypatch.setattr(manager, "_fetch_webui_release_list", release_feed)
 
     monkeypatch.setattr(github_release, "fetch_release_notes_range", no_release_notes)
     monkeypatch.setattr(webui_auto_update, "_patch_target", lambda *args, **kwargs: None)
@@ -217,6 +222,12 @@ async def test_webui_api_lists_and_installs_only_the_requested_channel(webui_rel
     app.include_router(router)
     headers = {"X-Pallas-Token": "test-ui-token"}
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        status = (await client.get("/pallas/api/update/check")).json()["data"]
+        assert status["latest_tag"] == stable
+        assert f"发行说明：{stable}" in status["release_notes"]
+        assert "release_history" not in status
+        release_feed.assert_awaited_once()
+
         url = "/pallas/api/update/webui/versions"
         default = (await client.get(url)).json()["data"]
         assert default["channel"] == "stable"

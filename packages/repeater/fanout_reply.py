@@ -20,7 +20,13 @@ from pallas.api.platform import GROUP_ONLINE_TTL_SEC, SendExpiredError, send_dea
 from pallas.core.foundation.config import BotConfig
 from pallas.core.platform.bot_runtime.send_unavailable import BOT_SEND_UNAVAILABLE_ERRORS, log_bot_send_unavailable
 from pallas.core.platform.ingress.message_payload import event_message_to_cq
-from pallas.core.platform.ingress.repeater_timeline import branch, send_key, step
+from pallas.core.platform.ingress.repeater_timeline import (
+    branch,
+    capture_delivered,
+    message_preview_enabled,
+    send_key,
+    step,
+)
 from pallas.core.platform.ingress.reply_coordination import claim_reply, trace_decision
 from pallas.core.platform.ingress.send_queue import capture_send_queue_wait
 from pallas.core.platform.multi_bot.dedup import try_claim_group_message_once
@@ -343,6 +349,8 @@ async def deliver_repeater_answers(bot_id: int, group_id: int, answers, *, fanou
             finally:
                 send_key.reset(token)
             first_send_deadline = None
+            if message_preview_enabled():
+                capture_delivered(key, msg.extract_plain_text())
             trace_decision(group_id, source_id, bot_id, "repeater_delivery", "sent")
             if isinstance(answers, PreparedReplies):
                 await answers.confirm(msg)

@@ -90,6 +90,7 @@ FIELD_LABELS: dict[str, str] = {
     "enable_reaction": "启用表情回应",
     "enable_spam_moderation": "启用刷屏管理",
     "enabled": "启用多机协同",
+    "diagnostic_message_preview": "显示消息正文",
     "fanout_enabled": "多只牛牛同群时一起接话",
     "fanout_max_bots": "同群接话时最多参与几只牛",
     "group_style_enabled": "启用群风格自动生长",

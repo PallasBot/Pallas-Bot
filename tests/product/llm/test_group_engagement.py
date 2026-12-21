@@ -350,6 +350,24 @@ def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open
         (9, 47, 7), "这张照片别转发", cfg, ambient=False, unquoted=True
     ).give_space
     assert not active_turn.scores(update * 2)
+
+    def newcomer(text, *, unquoted=True):
+        return behavior_feedback.participation_for_turn((9, 99, 8), text, cfg, ambient=True, unquoted=unquoted)
+
+    for share in ("我换了新键盘", "我刚烤了一盘蔓越莓饼干", "我今天拍到了两只白鹭"):
+        fresh = newcomer(share)
+        assert fresh.scores(share) and not fresh.topic
+        assert fresh.candidate_rank(45) < familiar_turn.candidate_rank(40)
+        assert fresh.candidate_rank(45) < behavior_feedback.Participation().candidate_rank(35)
+        assert not newcomer(share, unquoted=False).scores(share)
+        assert evaluate_speak_perception(
+            plain_text=share, aliases=(), is_to_me=False, bot_id=9, group_id=99,
+            topic_interest=fresh.scores(share), defer_sample=True,
+        ).reason == "ambient_candidate"
+        assert evaluate_reply_necessity_gate(text=share, ambient_selected=True, topic_interest=True).decision == "proceed"
+        assert decide_current_turn_by_rule(CurrentTurnDecisionInput(text=share, topic_interest=True)).action.value == "REPLY"
+    for private in ("我的键盘", "我知道了啊哈哈", "我换了手机号", "我给你买了新键盘", "我去了医院检查", "我换了新键盘，别再问"):
+        assert not newcomer(private).scores(private)
     assert evaluate_speak_perception(
         plain_text=update, aliases=(), is_to_me=False, topic_interest=active_turn.scores(update),
         bot_id=9, group_id=47, rng=ZeroRandom(), record_ambient=False,
@@ -627,10 +645,18 @@ def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open
         window_for((9, 54)).finish()
         assert selected[-1]["message_id"] == 38
         assert selected[-1]["ambient_score"] == selected[-2]["ambient_score"]
+        cfg.llm_memory_rag_enabled = False
+        await say(55, 7, 39, "我刚烤了一盘蔓越莓饼干")
+        window_for((9, 55)).finish()
+        assert selected[-1]["message_id"] == 39 and not selected[-1]["preselected"]
+        await say(56, 8, 40, "大家有没有做面包的建议？")
+        await say(56, 7, 41, "我今天拍到了两只白鹭")
+        window_for((9, 56)).finish()
+        assert selected[-1]["message_id"] == 40
         await say(52, 7, 36, "大家有没有做面包的建议？")
         monkeypatch.setattr(chat_message, "get_llm_config", lambda: cfg.model_copy(update={"llm_ambient_turn_window": False}))
         window_for((9, 52)).finish()
-        assert len(selected) == 4
+        assert len(selected) == 6
 
     asyncio.run(choose())
 

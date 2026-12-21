@@ -54,6 +54,7 @@ async def test_chat_update_blocks_dirty_tree_and_overlapping_requests(monkeypatc
 
 
 def test_format_runtime_status_text_includes_version_line(monkeypatch):
+    monkeypatch.setattr("packages.pb_core.status.running_in_docker", lambda: False)
     monkeypatch.setattr("packages.pb_core.status.platform.system", lambda: "Linux")
     monkeypatch.setattr("packages.pb_core.status.platform.freedesktop_os_release", lambda: {"NAME": "Ubuntu"})
     monkeypatch.setattr("packages.pb_core.status.platform.machine", lambda: "aarch64")
@@ -68,6 +69,7 @@ def test_format_runtime_status_text_includes_version_line(monkeypatch):
 
 
 def test_format_runtime_status_without_os_release(monkeypatch):
+    monkeypatch.setattr("packages.pb_core.status.running_in_docker", lambda: False)
     monkeypatch.setattr("packages.pb_core.status.platform.system", lambda: "Linux")
 
     def missing_release():
@@ -76,6 +78,22 @@ def test_format_runtime_status_without_os_release(monkeypatch):
     monkeypatch.setattr("packages.pb_core.status.platform.freedesktop_os_release", missing_release)
     monkeypatch.setattr("packages.pb_core.status.platform.machine", lambda: "x86_64")
     assert "系统：Linux_x64" in format_runtime_status_text()
+
+
+def test_format_runtime_status_in_docker(monkeypatch, tmp_path):
+    marker = tmp_path / ".dockerenv"
+    marker.touch()
+    monkeypatch.setattr("packages.pb_core.status.Path", lambda path: marker)
+    monkeypatch.setattr("packages.pb_core.status.platform.system", lambda: "Linux")
+    monkeypatch.setattr("packages.pb_core.status.platform.machine", lambda: "x86_64")
+    assert "系统：Docker_x64" in format_runtime_status_text()
+
+
+def test_format_runtime_status_on_windows(monkeypatch):
+    monkeypatch.setattr("packages.pb_core.status.running_in_docker", lambda: False)
+    monkeypatch.setattr("packages.pb_core.status.platform.system", lambda: "Windows")
+    monkeypatch.setattr("packages.pb_core.status.platform.machine", lambda: "x86_64")
+    assert "系统：Windows_x64" in format_runtime_status_text()
 
 
 def test_format_runtime_status_text_shortens_git_describe_version(monkeypatch):
