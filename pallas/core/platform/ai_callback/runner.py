@@ -152,6 +152,7 @@ async def run_ai_callback(
     task_id: str,
     *,
     status: str,
+    delivery_source: str | None = None,
     text: str | None = None,
     agent_trace: str | None = None,
     record_runtime_trace: bool = True,
@@ -175,6 +176,8 @@ async def run_ai_callback(
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
     _verify_song_binding(task, song_id)
+    if delivery_source is not None:
+        task = {**task, "delivery_source": delivery_source}
     is_media_task = str(task.get("task_type") or "").strip() in MEDIA_TASK_TYPES
     media_summary = _safe_media_summary(execution_summary or {}) if is_media_task else {}
     evidence = MediaDeliveryEvidence(task_id, uuid4().hex) if is_media_task else None

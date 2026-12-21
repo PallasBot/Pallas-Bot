@@ -80,11 +80,7 @@ from pallas.product.llm.group_activity import (
     should_abandon_ordinary_reply,
 )
 from pallas.product.llm.group_timeline import (
-    GroupTimelineContext,
-    ambient_snapshot_from_timeline,
-    build_current_reply_context,
-    build_recent_group_timeline_context,
-    should_include_group_timeline,
+    assemble_turn_timeline,
     timeline_other_sender_count_bucket,
 )
 from pallas.product.llm.kernel import (
@@ -151,7 +147,6 @@ from pallas.product.llm.turn_style_layers import (
 from pallas.product.llm.turn_telemetry import new_turn_id, record_turn_event
 from pallas.product.llm.vision_content import user_message_has_vision_content, vision_payload_from_segments
 from pallas.product.persona.peer_bots_prompt import save_peer_alias_from_teach
-from pallas.product.persona.prompt_guard import sanitize_prompt_block, sanitize_prompt_literal
 from pallas.product.persona.self_identity import (
     extract_generic_self_aliases,
     extract_raw_learned_self_aliases,
@@ -249,101 +244,21 @@ def actual_context_injection_counts(
     }
 
 
-def _semantic_injection_types(semantic_style: object) -> list[str]:
-    """汇总本轮实际注入的语义来源类型，供 exposure 观测。"""
-    types: list[str] = []
-    if getattr(semantic_style, "matched_examples", None):
-        types.append("direct_example")
-    if getattr(semantic_style, "behavior_patterns", None):
-        types.append("behavior_pattern")
-    elif any(
-        sanitize_prompt_block(getattr(item, "scene", "") or "", max_len=80)
-        and sanitize_prompt_block(getattr(item, "action", "") or "", max_len=120)
-        for item in _semantic_behavior_strategies(semantic_style)
-    ):
-        types.append("behavior_strategy")
-    if getattr(semantic_style, "continuation_patterns", None):
-        types.append("continuation_pattern")
-    if getattr(semantic_style, "baseline_note", "") and getattr(semantic_style, "active_pipeline", "") == "v3":
-        types.append("rhythm")
-    if sanitize_prompt_block(_semantic_prompt_block(semantic_style), max_len=240):
-        types.append("v2_style")
-    return types
-
-
-def _semantic_behavior_strategies(semantic_style: object) -> list[object]:
-    return [
-        item
-        for item in (getattr(semantic_style, "behavior_strategies", None) or [])[:2]
-        if str(getattr(item, "scene", "") or "").strip() and str(getattr(item, "action", "") or "").strip()
-    ]
-
-
-def _semantic_prompt_block(semantic_style: object) -> str:
-    if getattr(semantic_style, "active_pipeline", "v3") != "v2":
-        return ""
-    return str(getattr(semantic_style, "prompt_block", "") or "")
-
-
-def _semantic_source_ids(semantic_style: object) -> list[str]:
-    """本轮注入样本的稳定 source id，供负反馈归因。"""
-    ids = [pattern.feedback_id for pattern in getattr(semantic_style, "behavior_patterns", [])]
-    for pair in list(getattr(semantic_style, "matched_example_sources", None) or [])[:8]:
-        source_id = str(getattr(pair, "source_example_id", "") or "").strip()
-        if source_id:
-            ids.append(source_id)
-    direct_source_id = str(getattr(semantic_style, "source_example_id", "") or "").strip()
-    if direct_source_id and direct_source_id not in ids:
-        ids.append(direct_source_id)
-    return ids
-
-
 def build_injection_snapshot(
     *,
     ambient_turns: list[dict[str, object]],
-    semantic_style: object | None = None,
-    semantic_examples: list[tuple[str, str]] | None = None,
-    semantic_example_sources: list[object] | None = None,
+    semantic_examples: list[dict[str, str]],
     hybrid_retrieval_trace: dict[str, object],
     knowledge_retrieval_trace: dict[str, object],
     learned_self_aliases: list[str],
     group_style_profile: dict[str, object] | None,
 ) -> dict[str, object]:
-    from pallas.product.llm.repeater_semantic_style import (
-        SemanticStyleDirectPair,
-        semantic_style_source_example_id,
-    )
-
-    snapshot_semantic_examples = [
-        {"example_id": pattern.feedback_id} for pattern in getattr(semantic_style, "behavior_patterns", [])
-    ]
-    sources = list(
-        semantic_example_sources
-        if semantic_example_sources is not None
-        else getattr(semantic_style, "matched_example_sources", []) or []
-    )
-    examples = list(
-        semantic_examples if semantic_examples is not None else getattr(semantic_style, "matched_examples", []) or []
-    )
-    for pair, source in zip(examples, sources, strict=False):
-        if not isinstance(pair, (list, tuple)) or len(pair) != 2:
-            continue
-        trigger = str(pair[0])
-        reply = str(pair[1])
-        source_id = semantic_style_source_example_id(
-            SemanticStyleDirectPair(
-                trigger_text=trigger,
-                reply_text=reply,
-                source_example_id=str(getattr(source, "source_example_id", "") or ""),
-            )
-        )
-        snapshot_semantic_examples.append({"example_id": source_id, "trigger": trigger, "reply": reply})
     memory = hybrid_retrieval_trace.get("memory") if isinstance(hybrid_retrieval_trace, dict) else {}
     memory_entries = memory.get("entries", []) if isinstance(memory, dict) else []
     chunks = knowledge_retrieval_trace.get("chunks", []) if isinstance(knowledge_retrieval_trace, dict) else []
     return {
         "ambient_turns": [dict(item) for item in ambient_turns if isinstance(item, dict)],
-        "semantic_examples": snapshot_semantic_examples,
+        "semantic_examples": semantic_examples,
         "memory_entries": [dict(item) for item in memory_entries if isinstance(item, dict)],
         "knowledge_chunks": [dict(item) for item in chunks if isinstance(item, dict)],
         "self_aliases": [{"alias": alias, "origin": "persona_self_alias"} for alias in learned_self_aliases],
@@ -1403,18 +1318,10 @@ async def prepare_and_submit_llm_chat_turn(
         )
         topic_interest = speak_trigger == "ambient" and participation.scores(focus_text)
         plan = participation.plan
-        signals = {
-            "relationship": relationship_affinity is not None,
-            "shared_topic": participation.topic is not None,
-            "last_engaged": bool(participation.topic and participation.topic.last_engaged),
-            "topic_interest": topic_interest,
-            "active_plan": bool(plan),
-            "new_plan": participation.new_plan,
-            "checkin": participation.checkin,
-            "preference": bool(participation.choice),
-            "multi_party": has_multi_party,
-        }
-        trace("cognition", "proceed", behavior_scene.value, signals=tuple(k for k, v in signals.items() if v))
+        signals = participation.signals(
+            affinity=relationship_affinity, topic_interest=topic_interest, multi_party=has_multi_party
+        )
+        trace("cognition", "proceed", behavior_scene.value, signals=signals)
         if (plan or participation.new_plan) and has_multi_party:
             trace("necessity", "skip", "plan_ambiguous")
             record_event_stage("reply_gate", "skipped", reason="plan_ambiguous")
@@ -1620,35 +1527,23 @@ async def prepare_and_submit_llm_chat_turn(
 
         semantic_bucket = semantic_style_bucket(int(bot.self_id), int(group_id)) if group_id else -1
         direct_context_started = time.perf_counter()
-        group_timeline = ""
-        group_timeline_images: list[dict[str, str]] = []
-        timeline_context: GroupTimelineContext | None = None
         isolated_progress = selected_history is not None
-        if group_id is not None and should_include_group_timeline(
-            is_to_me=is_to_me, speak_trigger=speak_trigger, isolated_progress=isolated_progress
-        ):
-            try:
-                ambient = speak_trigger == "ambient"
-                timeline_context = await build_recent_group_timeline_context(
-                    int(group_id),
-                    current_message_id=message_id or None,
-                    current_message_time=source_event_time,
-                    current_user_id=user_id,
-                    self_bot_id=int(bot.self_id),
-                    quoted_message_id=replied_message_id,
-                    limit=4 if ambient else 8,
-                    isolated_progress=isolated_progress,
-                )
-                group_timeline = timeline_context.text
-                group_timeline_images = [
-                    {"speaker": item.speaker, "text": item.text, "url": item.url} for item in timeline_context.images
-                ]
-            except Exception:
-                logger.debug("group timeline context skipped for group [{}]", group_id)
-                timeline_context = None
+        section_overrides = load_chat_prompt_overrides(int(bot.self_id), group_id) or {}
+        timeline = await assemble_turn_timeline(
+            scope,
+            message_id=message_id,
+            event_time=source_event_time,
+            trigger=speak_trigger,
+            is_to_me=is_to_me,
+            isolated=isolated_progress,
+            quoted_id=replied_message_id,
+            target=replied_candidate,
+            bot_reply=replied_text,
+            override=section_overrides.get("group_timeline", {}).get("mode"),
+        )
         if current_event_observation.get() is not None:
             other_sender_bucket = timeline_other_sender_count_bucket(
-                timeline_context,
+                timeline.context,
                 source_event_time=source_event_time,
                 current_user_id=user_id,
                 self_bot_id=int(bot.self_id),
@@ -1661,39 +1556,6 @@ async def prepare_and_submit_llm_chat_turn(
                     "observed",
                     other_sender_bucket=other_sender_bucket,
                 )
-        if replied_text:
-            reply_context = sanitize_prompt_literal(replied_text, max_len=500)
-            if reply_context:
-                group_timeline = "\n".join(part for part in (group_timeline, "【牛牛刚才说】", reply_context) if part)
-        current_reply_context = build_current_reply_context(
-            target=replied_candidate,
-            current_user_id=user_id,
-            self_bot_id=int(bot.self_id),
-            explicitly_addressed=is_to_me or speak_trigger in {"alias", "mention", "to_me"},
-            bot_reply_context_found=bool(replied_text),
-        )
-        if current_reply_context:
-            group_timeline = "\n".join(part for part in (group_timeline, current_reply_context) if part)
-        # 独立进展只临时参考群聊，不额外保存群友原文预览。
-        timeline_snapshot = (
-            ambient_snapshot_from_timeline(
-                timeline_context,
-                bot_id=int(bot.self_id),
-                group_id=group_id,
-                self_bot_id=int(bot.self_id),
-            )
-            if timeline_context is not None and timeline_context.text and not isolated_progress
-            else []
-        )
-        quoted_topic = None
-        if replied_message_id:
-            # 未知或他人引用不能借用当前用户的上一段对话；不使用补造的强制引用候选。
-            quoted_topic = replied_text or (
-                replied_candidate.text
-                if replied_candidate is not None and replied_candidate.sender_id == user_id
-                else ""
-            )
-        section_overrides = load_chat_prompt_overrides(int(bot.self_id), group_id) or {}
         chat_context = await assemble_direct_chat_context(
             bot_id=int(bot.self_id),
             group_id=group_id,
@@ -1701,9 +1563,9 @@ async def prepare_and_submit_llm_chat_turn(
             query_text=focus_text,
             cfg=llm_cfg,
             allow_persistent_memory=include_persistent_history,
-            group_timeline="" if isolated_progress else group_timeline,
+            group_timeline="" if isolated_progress else timeline.text,
             recent_user_turns=recent_turns,
-            quoted_topic=quoted_topic,
+            quoted_topic=timeline.quoted_topic,
             event_time=source_event_time,
             relationship_override=section_overrides.get("relationship", {}).get("mode"),
             turn_relationship=relationship,
@@ -1712,9 +1574,9 @@ async def prepare_and_submit_llm_chat_turn(
         for stage, duration in chat_context.stage_durations_ms.items():
             if isinstance(duration, (int, float)):
                 pre_submit_context_durations_ms[str(stage)] = max(0, int(duration))
-        if isolated_progress and group_timeline:
+        if isolated_progress and timeline.text:
             # 仅供本轮判断发言对象，避免旁人的话参与本人记忆检索。
-            chat_context = replace(chat_context, group_timeline=group_timeline)
+            chat_context = replace(chat_context, group_timeline=timeline.text)
         if plan:
             if section_overrides.get("memory", {}).get("mode") in {"disable", "replace"}:
                 trace("reply_gate", "skip", "plan_memory_disabled")
@@ -1752,24 +1614,16 @@ async def prepare_and_submit_llm_chat_turn(
         pre_submit_context_durations_ms["last_assistant_reply"] = int(
             (time.perf_counter() - last_assistant_reply_started) * 1000
         )
-        persona_dict = None
-        if persona_bundle is not None:
-            try:
-                persona_raw = persona_bundle.metadata.persona
-                if isinstance(persona_raw, dict):
-                    persona_dict = persona_raw
-            except Exception:
-                persona_dict = None
+        raw = getattr(getattr(persona_bundle, "metadata", None), "persona", None)
+        persona_dict = raw if isinstance(raw, dict) else None
         group_expression_profile = None
-        if persona_bundle is not None:
-            try:
-                from pallas.product.persona.model import ResolvedPersona
+        if persona_dict is not None:
+            from pallas.product.persona.model import ResolvedPersona
 
-                persona_raw = persona_bundle.metadata.persona
-                if isinstance(persona_raw, dict):
-                    group_expression_profile = ResolvedPersona(**persona_raw).group_expression_profile
-            except Exception:
-                group_expression_profile = None
+            try:
+                group_expression_profile = ResolvedPersona(**persona_dict).group_expression_profile
+            except (TypeError, ValueError):
+                pass
         reply_shape = resolve_reply_shape(turn_policy, group_expression_profile)
         from pallas.product.llm.reply_shape import resolve_reply_hard_cap
         from pallas.product.llm.scene_style import scene_length_cap
@@ -1790,7 +1644,7 @@ async def prepare_and_submit_llm_chat_turn(
             and turn_policy.seriousness == "casual"
             and turn_policy.social_action in {"ANSWER", "ACK", "JOKE"}
             and not turn_policy.needs_grounding
-            and not group_timeline_images
+            and not timeline.images
             and not user_message_has_vision_content(msg)
             and not referenced_message
         )
@@ -1819,30 +1673,12 @@ async def prepare_and_submit_llm_chat_turn(
                 query_text=focus_text,
                 recent_assistant_replies=recent_reply_texts[:6],
             )
-        semantic_example_sources = list(getattr(semantic_style, "matched_example_sources", []) or [])
-        semantic_examples: list[tuple[str, str]] = []
-        injected_semantic_sources: list[object] = []
-        for index, example in enumerate(list(getattr(semantic_style, "matched_examples", []) or [])[:2]):
-            if not isinstance(example, (list, tuple)) or len(example) != 2:
-                continue
-            semantic_examples.append((str(example[0] or ""), str(example[1] or "")))
-            injected_semantic_sources.append(
-                semantic_example_sources[index] if index < len(semantic_example_sources) else None
-            )
-        group_expression = ResolvedGroupExpression(
-            matched_examples=semantic_examples,
-            baseline_note=semantic_style.baseline_note if semantic_style.active_pipeline == "v3" else "",
-            prompt_block=_semantic_prompt_block(semantic_style),
-            behavior_strategies=_semantic_behavior_strategies(semantic_style),
-            behavior_patterns=list(getattr(semantic_style, "behavior_patterns", None) or [])[:1],
-            continuation_patterns=list(getattr(semantic_style, "continuation_patterns", None) or [])[:1],
+        group_expression = ResolvedGroupExpression.from_style(
+            semantic_style, section_overrides, group_chat=casual_group
         )
-        core_persona = system_prompt
-        if persona_bundle is not None:
-            core_persona = str(getattr(getattr(persona_bundle, "sections", None), "base", "") or core_persona).strip()
-        self_identity = ""
-        if persona_bundle is not None:
-            self_identity = str(getattr(getattr(persona_bundle, "sections", None), "self_identity", "") or "")
+        sections = getattr(persona_bundle, "sections", None)
+        core_persona = str(getattr(sections, "base", "") or system_prompt).strip()
+        self_identity = str(getattr(sections, "self_identity", "") or "")
         if not self_identity:
             from pallas.product.persona.self_identity import compile_self_identity_prompt
 
@@ -1949,9 +1785,7 @@ async def prepare_and_submit_llm_chat_turn(
                 )
         ambient_turns: list[dict[str, object]] = []
         ambient_message_tokens: list[str] = []
-        include_group_ambient = (
-            include_history and selected_history is None and not include_recent_pair and not timeline_snapshot
-        )
+        include_group_ambient = include_history and not include_recent_pair and timeline.allow_ambient
         prepared_messages = await build_llm_chat_messages(
             int(bot.self_id),
             group_id,
@@ -1968,13 +1802,13 @@ async def prepare_and_submit_llm_chat_turn(
         )
         hints["behavior"] = behavior_hint
         prepared_messages = apply_turn_hints(prepared_messages, hints)
-        if timeline_snapshot:
+        if timeline.snapshot:
             prepared_messages = trim_messages_to_char_budget(
                 prepared_messages,
                 system_prompt=system_prompt,
                 budget_chars=int(getattr(llm_cfg, "llm_chat_char_budget", 0) or 0),
             )
-            ambient_turns = timeline_snapshot
+            ambient_turns = timeline.snapshot
         else:
             prepared_messages, ambient_turns = trim_prepared_messages_for_snapshot(
                 prepared_messages,
@@ -2000,14 +1834,16 @@ async def prepare_and_submit_llm_chat_turn(
             ),
             **context_injection_counts,
         )
+        examples = group_expression.snapshot()
+        source_ids = [item["example_id"] for item in examples]
+        direct_source = semantic_style.source_example_id if direct_candidate else None
         injection_snapshot = build_injection_snapshot(
             ambient_turns=ambient_turns,
-            semantic_examples=semantic_examples,
-            semantic_example_sources=injected_semantic_sources,
+            semantic_examples=examples,
             hybrid_retrieval_trace=hybrid_retrieval_trace,
             knowledge_retrieval_trace=knowledge_retrieval_trace,
             learned_self_aliases=learned_self_aliases,
-            group_style_profile=getattr(semantic_style, "style_profile", None),
+            group_style_profile=semantic_style.style_profile,
         )
         from pallas.product.llm.tools.command_invoke import serialize_event_source_segments
 
@@ -2064,12 +1900,10 @@ async def prepare_and_submit_llm_chat_turn(
                 "behavior_pattern_ids": [item.pattern_id for item in behavior_patterns],
                 "behavior_actions": [str(item.action) for item in behavior_patterns],
                 "behavior_hint": behavior_hint,
-                "semantic_style_source_example_id": getattr(semantic_style, "source_example_id", "") or None,
+                "semantic_style_source_example_id": direct_source,
                 "semantic_style_direct_candidate": direct_candidate,
-                "semantic_injection_types": [
-                    kind for kind in _semantic_injection_types(semantic_style) if casual_group or kind != "rhythm"
-                ],
-                "semantic_source_ids": _semantic_source_ids(semantic_style),
+                "semantic_injection_types": group_expression.injection_types(),
+                "semantic_source_ids": source_ids,
                 "semantic_bucket": semantic_bucket,
                 "recent_group_bot_speaker": recent_group_bot_speaker(group_id=group_id) if group_id else None,
                 "reply_max_length": int(reply_max_length or 0),
@@ -2112,7 +1946,7 @@ async def prepare_and_submit_llm_chat_turn(
                 session_history_limit=None,
                 include_group_ambient_history=include_group_ambient,
                 prepared_messages=prepared_messages,
-                group_timeline_images=group_timeline_images,
+                group_timeline_images=timeline.images,
                 # 用用户实际引用(reply)的目标消息 id，而非 bot 的 QUOTE 决策 id。
                 # 用户 reply 一张带图消息再问「这是谁」时，bot 可能以 PLAIN 回复，
                 # resolved_reply_message_id 会因此为 None；replied_message_id 才稳定携带用户引用目标。
@@ -2133,7 +1967,7 @@ async def prepare_and_submit_llm_chat_turn(
                     "pre_submit_stage_durations_ms": pre_submit_stage_durations_ms,
                     "pre_submit_context_durations_ms": pre_submit_context_durations_ms,
                     "semantic_style_direct_candidate": direct_candidate,
-                    "semantic_style_source_example_id": getattr(semantic_style, "source_example_id", "") or None,
+                    "semantic_style_source_example_id": direct_source,
                     "user_text": llm_user_text,
                     "recent_group_bot_speaker": recent_group_bot_speaker(group_id=group_id) if group_id else None,
                     "protocol_explicit_target": protocol_explicit_target,

@@ -540,8 +540,29 @@ def semantic_source_matches_delivery(
 ) -> bool:
     candidate = str(task.get("semantic_style_direct_candidate") or "").strip()
     return bool(
-        len(reply_segments) == 1 and bot_message_id and text_delivered and str(reply_segments[0]).strip() == candidate
+        task.get("delivery_source") == "semantic_direct"
+        and candidate
+        and len(reply_segments) == 1
+        and bot_message_id
+        and text_delivered
+        and str(reply_segments[0]).strip() == candidate
     )
+
+
+def delivery_feedback_task(task: dict, *, semantic_source_bound: bool) -> dict:
+    """直出绕过模型，不能把准备好的提示词算作本次反馈来源。"""
+    if task.get("delivery_source") not in {"protocol_direct", "semantic_direct"}:
+        return task
+    source = task.get("semantic_style_source_example_id") if semantic_source_bound else None
+    return {
+        **task,
+        "semantic_source_ids": [source] if source else [],
+        "semantic_injection_types": [],
+        "injection_snapshot": None,
+        "behavior_pattern_ids": [],
+        "behavior_actions": [],
+        "behavior_hint": "",
+    }
 
 
 def resolve_llm_reply_route(task: dict) -> str:
@@ -997,6 +1018,13 @@ async def deliver_llm_callback_success(
                 task_id,
                 type(exc).__name__,
             )
+    semantic_source_bound = semantic_source_matches_delivery(
+        task,
+        reply_segments=delivery_segments,
+        bot_message_id=bot_message_id,
+        text_delivered=text_delivered,
+    )
+    task = delivery_feedback_task(task, semantic_source_bound=semantic_source_bound)
     if learned_reply_text and text_delivered:
         if task_type == LLM_CHAT_TASK_TYPE and group_id and task.get("progress_target"):
             from pallas.product.llm.memory.store import append_personal_progress
@@ -1029,12 +1057,6 @@ async def deliver_llm_callback_success(
                 log_rate_limited(
                     logger, "warning", "llm.delivery.plan", "Personal episode save failed [{}]", type(exc).__name__
                 )
-        semantic_source_bound = semantic_source_matches_delivery(
-            task,
-            reply_segments=delivery_segments,
-            bot_message_id=bot_message_id,
-            text_delivered=text_delivered,
-        )
         record_llm_reply_snapshot(
             task_id,
             task,
@@ -1212,6 +1234,7 @@ async def deliver_llm_chat_result(
     task_id: str,
     *,
     status: str,
+    delivery_source: str = "provider",
     text: str | None = None,
     agent_trace: str | None = None,
     record_runtime_trace: bool = True,
@@ -1224,6 +1247,7 @@ async def deliver_llm_chat_result(
     return await run_ai_callback(
         task_id,
         status=status,
+        delivery_source=delivery_source,
         text=text,
         agent_trace=agent_trace,
         record_runtime_trace=record_runtime_trace,

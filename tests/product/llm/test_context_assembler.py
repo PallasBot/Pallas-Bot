@@ -66,6 +66,21 @@ async def test_timeline_keeps_latest_complete_messages_and_matching_sources(monk
     assert "回其他群友" in progress.text
     assert not progress.images
 
+    from pallas.product.llm.group_timeline import assemble_turn_timeline
+
+    args = dict(scope=(99, 42, 16), message_id=17, event_time=17, trigger="ambient", is_to_me=False,
+                quoted_id=2, target=None, bot_reply="")
+    visible = await assemble_turn_timeline(**args, isolated=False)
+    assert visible.images and visible.snapshot and visible.quoted_topic == ""
+    assert not visible.allow_ambient
+    repo.find_recent_in_group.reset_mock()
+    for mode in ("disable", "replace"):
+        hidden = await assemble_turn_timeline(**args, isolated=False, override=mode)
+        assert not (hidden.text or hidden.images or hidden.snapshot or hidden.allow_ambient)
+    repo.find_recent_in_group.assert_not_awaited()
+    isolated = await assemble_turn_timeline(**args, isolated=True)
+    assert isolated.text and not (isolated.images or isolated.snapshot or isolated.allow_ambient)
+
 
 def test_quote_distinguishes_own_message_from_another_speaker():
     from pallas.product.llm.assembler.context import progress_history
