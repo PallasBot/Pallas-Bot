@@ -2004,6 +2004,11 @@ async def prepare_and_submit_llm_chat_turn(
                 managed_display_name=resolve_managed_display_name(int(bot.self_id)) or None,
             )
 
+        from pallas.product.llm.tools.inventory import capability_summary
+
+        capability_labels = []
+        if tools_available and speak_trigger != "ambient" and source is not None:
+            capability_labels = await capability_summary(focus_text, bot, source)
         system_prompt = ChatPromptAssembler().assemble(
             ambient=speak_trigger == "ambient",
             group_chat=casual_group,
@@ -2015,6 +2020,7 @@ async def prepare_and_submit_llm_chat_turn(
             reply_shape=reply_shape,
             current_time=current_time_text(),
             tool_context=ToolPromptContext(
+                capability_labels=capability_labels,
                 action_tools_enabled=bool(tool_meta.get("tool_schemas")),
                 ask_before_call=bool(tool_meta.get("ask_before_call")),
                 missing_required_params=dict(tool_meta.get("missing_required_params") or {}),

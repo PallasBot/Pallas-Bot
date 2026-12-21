@@ -2,23 +2,20 @@
 
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING
 
 from pallas.product.llm.tools.contracts import ToolCapability
 from pallas.product.llm.tools.discovery import TOOLS_FIND_NAME
 
 if TYPE_CHECKING:
+    from nonebot.adapters import Bot, Event
+
     from pallas.product.llm.tools.registry import LlmToolSpec
 
 _QUERY_NAME_ACTIONS = frozenset({"list", "search", "info", "find", "catalog", "keys"})
 
-# 偏「清单 / 都会 / 有哪些」；避免单字「会」误触
-_INVENTORY_PHRASES: tuple[str, ...] = (
-    "有哪些",
-    "有啥",
-    "有没有",
-    "有么",
-    "之类",
+_ABILITY_PHRASES = (
     "都会啥",
     "都会哪些",
     "会哪些",
@@ -34,10 +31,17 @@ _INVENTORY_PHRASES: tuple[str, ...] = (
     "有啥功能",
     "功能列表",
     "功能清单",
-    "列表",
-    "清单",
-    "目录",
 )
+_INVENTORY_PHRASES = (*_ABILITY_PHRASES, "有哪些", "有啥", "有没有", "有么", "之类", "列表", "清单", "目录")
+_OVERVIEW = re.compile(r"(?:牛牛[，, ]*)?你?(?:都)?(?:" + "|".join(_ABILITY_PHRASES) + r")[呀呢啊吗？?！!。]*")
+_PUBLIC_LABELS = {
+    "web.search": "联网搜索",
+    "arknights.operator.get": "明日方舟干员查询",
+    "prts.search": "剧情检索",
+    "sticker.send": "发表情包",
+    "time.now": "时间查询",
+    "task.list": "查看提醒",
+}
 
 
 def is_inventory_intent(user_text: str) -> bool:
@@ -45,6 +49,44 @@ def is_inventory_intent(user_text: str) -> bool:
     if not text:
         return False
     return any(phrase in text for phrase in _INVENTORY_PHRASES)
+
+
+async def capability_summary(text: str, bot: Bot, event: Event) -> list[str]:
+    """只向明确询问能力的群友展示公开名称，不拼接命令模板或工具描述。"""
+    if not _OVERVIEW.fullmatch(text.strip()) or not (group_id := getattr(event, "group_id", None)):
+        return []
+    from pallas.product.llm.tools.discovery import discovery_candidates
+    from pallas.product.llm.tools.overrides import effective_tool_visibility
+    from pallas.product.llm.tools.registry import LlmToolSource
+
+    labels: list[str] = []
+    command_checks = 0
+    for spec in discovery_candidates(None):
+        if not spec.visible_in_ui or effective_tool_visibility(spec) != "visible":
+            continue
+        label = ""
+        if spec.source == LlmToolSource.BUILTIN:
+            label = _PUBLIC_LABELS.get(spec.name, "")
+        elif spec.source == LlmToolSource.PLUGIN_COMMAND and spec.plugin_name and spec.command_id:
+            label = spec.plugin_title.strip()[:24]
+            if not label or label in labels or command_checks >= 16:
+                continue
+            command_checks += 1
+            try:
+                from packages.help.plugin_manager import is_plugin_disabled_for_help_display
+                from pallas.core.perm import satisfies_command_permission
+
+                if await is_plugin_disabled_for_help_display(
+                    spec.plugin_name, group_id, int(bot.self_id), bot=bot, event=event
+                ) or not await satisfies_command_permission(bot, event, spec.command_id):
+                    continue
+            except Exception:
+                continue
+        if label and label not in labels:
+            labels.append(label)
+        if len(labels) >= 16:
+            break
+    return labels
 
 
 def tool_name_action(name: str) -> str:

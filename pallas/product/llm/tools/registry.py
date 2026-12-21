@@ -89,6 +89,8 @@ class LlmToolSpec:
     max_execution_ms: int = 10000
     background_ok: bool = False
     display_mode: str = "default"
+    choice_group: str = ""
+    plugin_title: str = ""
 
 
 _REGISTRY: list[LlmToolSpec] = []
@@ -537,8 +539,10 @@ def tool_catalog_for_chat(
     if is_capability_question(user_text) or negated:
         soft_fields["missing_required_params"] = {}
         soft_fields["ask_before_call"] = False
-    if cfg.llm_tools_selective and not (inventory or activated_names or force_tool_names or missing_required):
-        offer_song_alternative(specs_list, user_text)
+    if cfg.llm_tools_selective and not (
+        inventory or activated_names or force_tool_names or missing_required or negated
+    ):
+        offer_plugin_alternatives(specs_list, user_text)
     entries = [catalog_entry_for_spec(spec) for spec in specs_list]
     return ToolCatalogSnapshot(
         tools=entries,
@@ -559,17 +563,30 @@ def tool_catalog_for_chat(
     )
 
 
-def offer_song_alternative(specs: list[LlmToolSpec], text: str) -> None:
-    """口语只命中一种歌曲工具时，让模型区分点播与翻唱。"""
-    if len(specs) != 1 or specs[0].name not in {"sing.sing", "sing.request_song"}:
+def offer_plugin_alternatives(specs: list[LlmToolSpec], text: str) -> None:
+    """只补同一插件显式声明的同组候选，最多三个选项。"""
+    if len(specs) != 1 or not specs[0].choice_group or not specs[0].plugin_name:
         return
-    if is_capability_question(text) or media_request_argument(specs[0].name, text) is not None:
+    first = specs[0]
+    if first.source != LlmToolSource.PLUGIN_COMMAND or first.approval_required or is_capability_question(text):
         return
-    other = "sing.sing" if specs[0].name == "sing.request_song" else "sing.request_song"
-    for spec in iter_registered_tools():
-        if spec.name == other and effective_tool_visibility(spec) == "visible" and tool_can_activate(spec):
-            specs.append(spec)
+    if first.name in MEDIA_REQUESTS:
+        if media_request_argument(first.name, text) is not None:
             return
+    elif is_direct_request(text, effective_tool_hints(first)):
+        return
+    for spec in iter_registered_tools():
+        if spec.plugin_name != first.plugin_name or spec.choice_group != first.choice_group or spec.name == first.name:
+            continue
+        if (
+            spec.source == first.source
+            and spec.capabilities == first.capabilities
+            and effective_tool_visibility(spec) == "visible"
+            and tool_can_activate(spec)
+        ):
+            specs.append(spec)
+            if len(specs) == 3:
+                break
 
 
 def tool_openai_schemas(*, domains: frozenset[str] | None = None) -> list[dict[str, Any]]:

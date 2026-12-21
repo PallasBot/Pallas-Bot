@@ -374,6 +374,35 @@ async def test_tool_choice_uses_capabilities_and_request_intent(monkeypatch):
         assert "tools__find" in {s["function"]["name"] for s in meta["tool_schemas"]}
         assert not meta.get("tool_choice_prefer"), text
 
+    from unittest.mock import AsyncMock
+
+    from pallas.product.llm.tools.declare import llm_command_tool_row
+    from pallas.product.llm.tools.inventory import capability_summary
+    from pallas.product.llm.tools.metadata import parse_llm_command_tool_decl
+    from pallas.product.llm.tools.plugin_bootstrap import build_command_tool_spec
+
+    for plugin, action, hint in (("art", "ink", "水墨"), ("art", "oil", "油彩"), ("other", "copy", "临摹")):
+        name = f"{plugin}.{action}"
+        row = llm_command_tool_row(
+            name=name, command_id=name, description=hint, parameters={"type": "object"},
+            command_template=hint, hints=[hint], choice_group="paint",
+        )
+        decl = parse_llm_command_tool_decl(row)
+        register_tool(build_command_tool_spec(decl, plugin_name=plugin, plugin_title=hint))
+    offered = select("想试试水墨山水")
+    assert {s["function"]["name"] for s in offered["tool_schemas"]} == {"art__ink", "art__oil"}
+    assert not offered.get("tool_choice_prefer")
+    monkeypatch.setattr("packages.help.plugin_manager.is_plugin_disabled_for_help_display", AsyncMock(return_value=False))
+    permission = AsyncMock(side_effect=lambda bot, event, name: name == "art.ink")
+    monkeypatch.setattr("pallas.core.perm.satisfies_command_permission", permission)
+    bot, event = SimpleNamespace(self_id=1), SimpleNamespace(group_id=2)
+    assert not await capability_summary("有没有人打王者？", bot, event)
+    permission.assert_not_awaited()
+    summary = await capability_summary("你有哪些功能？", bot, event)
+    assert "水墨" in summary and "油彩" not in summary and "临摹" not in summary
+    monkeypatch.setattr("packages.help.plugin_manager.is_plugin_disabled_for_help_display", AsyncMock(return_value=True))
+    assert "水墨" not in await capability_summary("你会啥", bot, event)
+
 
 def register_media_tools(handler=lambda args: {"ok": True}):
     for name, hint in (("sing.sing", "唱一首"), ("sing.request_song", "点歌"), ("draw.image", "画图")):
@@ -387,6 +416,8 @@ def register_media_tools(handler=lambda args: {"ok": True}):
                 handler=handler,
                 capabilities=frozenset({"side_effecting"}),
                 source=LlmToolSource.PLUGIN_COMMAND,
+                plugin_name=name.split(".")[0],
+                choice_group="song" if param == "song" else "",
                 hints=frozenset({hint, "唱歌"}) if name == "sing.sing" else frozenset({hint}),
             )
         )
