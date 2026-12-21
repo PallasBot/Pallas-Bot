@@ -569,6 +569,27 @@ def test_chat_turn_timeline_scopes_and_preserves_delivery_after_feedback(tmp_pat
     assert client.get(f"{base}/{turn}", params={"group_id": 48}).status_code == 404
     assert client.get(base, params={"limit": 201}).status_code == 422
 
+    from pallas.product.llm import chat_queue
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(chat_queue, "_QUEUE", {})
+    monkeypatch.setattr(turn_telemetry, "record_turn_event", writer.record)
+    monkeypatch.setattr(chat_queue, "_MAX_PENDING_PER_KEY", 2)
+    for uid in ("d", "e", "f"):
+        chat_queue.stash_pending_chat(9, 47, 7, "补充", turn_id=uid * 32)
+    merged = chat_queue.merge_queued_chat(9, 47, 7, "最后一句", turn_id=turn,
+                                          cfg=SimpleNamespace(llm_chat_queue_merge=True))
+    assert merged.text == "补充\n补充\n最后一句"
+    def last(uid):
+        return client.get(f"{base}/{uid * 32}", params={"group_id": 47}).json()["data"]["last_event"]
+
+    assert last("d")["reason"] == "queue_overflow"
+    assert last("e")["merged_into"] == last("f")["merged_into"] == turn
+    chat_queue.stash_pending_chat(9, 47, 7, "过期", turn_id="1"*32)
+    monkeypatch.setattr(chat_queue, "_PENDING_TTL_SEC", -1)
+    assert not chat_queue.has_pending_chat(9, 47, 7)
+    assert last("1")["reason"] == "queue_expired"
+
 
 def test_offline_latency_report_keeps_missing_fields_unknown() -> None:
     from tools.report_llm_latency import summarize_latency_events

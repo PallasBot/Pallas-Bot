@@ -20,6 +20,7 @@ class ChatTurnEvent(BaseModel):
     stage: str
     decision: str
     reason: str | None = None
+    merged_into: str | None = None
     speak_trigger: str | None = None
     failure_class: str | None = None
     output_filter_action: str | None = None

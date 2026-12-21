@@ -983,7 +983,7 @@ def enqueue_chat(
         return
     if llm_cfg.llm_chat_queue_merge:
         if should_merge_chat(plain, is_to_me=is_to_me, speak_trigger=speak_trigger):
-            merge_result = merge_queued_chat(int(bot.self_id), group_id, user_id, plain, cfg=llm_cfg)
+            merge_result = merge_queued_chat(int(bot.self_id), group_id, user_id, plain, turn_id=turn_id, cfg=llm_cfg)
             plain = merge_result.text
             if merge_result.merged:
                 logger.debug("llm chat merged queued message for group [{}], user [{}]", group_id, user_id)

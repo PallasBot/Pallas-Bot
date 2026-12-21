@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Pallas-Bot 控制台 API",
-    "version": "v4.6.1-71-g8ce66b0f-dirty",
+    "version": "v4.6.1-69-g8530b019-dirty",
     "description": "仅包含控制台 API 前缀下的接口。"
   },
   "paths": {
@@ -38005,6 +38005,17 @@
               }
             ],
             "title": "Reason"
+          },
+          "merged_into": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Merged Into"
           },
           "speak_trigger": {
             "anyOf": [

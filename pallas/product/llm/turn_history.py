@@ -100,6 +100,9 @@ def recent_events(root: Path) -> tuple[dict[str, list[dict]], bool]:
 def public_event(row: dict) -> dict:
     event = {key: row[key] for key in ("ts", "stage", "decision")}
     event["layer"] = LAYERS[row["stage"]]
+    target = row.get("merged_into")
+    if row.get("reason") == "queue_merged" and isinstance(target, str) and re.fullmatch(r"[0-9a-f]{32}", target):
+        event["merged_into"] = target
     for name in ("reason", "speak_trigger", "failure_class", "delivery_status", "output_filter_action"):
         if isinstance(row.get(name), str) and _CODE.fullmatch(row[name]):
             event[name] = row[name]

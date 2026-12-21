@@ -92,6 +92,7 @@ _EVENT_KEYS = frozenset({
     "decision",
     "reason",
     "signals",
+    "merged_into",
     "candidate_tool_count",
     "tool_call_count",
     "failed_tool_call_count",
@@ -266,6 +267,7 @@ def build_turn_event(
     decision: str,
     reason: str | None = None,
     signals: tuple[str, ...] = (),
+    merged_into: str = "",
     candidate_tool_count: int | None = None,
     tool_call_count: int | None = None,
     failed_tool_call_count: int | None = None,
@@ -325,6 +327,8 @@ def build_turn_event(
     }
     if reason:
         event["reason"] = _safe_code(reason)
+    if reason == "queue_merged" and re.fullmatch(r"[0-9a-f]{32}", merged_into):
+        event["merged_into"] = merged_into
     if signals:
         event["signals"] = [_safe_code(item) for item in signals[:8]]
     if request_id is not None:
