@@ -12,7 +12,7 @@ import zipfile
 from collections.abc import Callable  # noqa: TC003
 from operator import itemgetter
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 from nonebot import logger
@@ -186,6 +186,7 @@ async def _fetch_webui_release_manifest(url: str, *, token: str = "") -> object:
 
 DEFAULT_WEBUI_DIST_ZIP_REPO = "PallasBot/Pallas-Bot-WebUI"
 DEFAULT_WEBUI_DIST_ZIP_ASSET = "dist.zip"
+WebuiReleaseChannel = Literal["stable", "dev"]
 BUNDLED_WEBUI_DIST_ZIP = resource_dir("webui", "dist.zip")
 
 
@@ -1056,6 +1057,41 @@ def _webui_release_version_key(tag: str) -> tuple[int, int, int] | None:
     return tuple(int(part or 0) for part in match.groups())  # type: ignore[return-value]
 
 
+def webui_release_candidates(
+    releases: list[dict[str, Any]],
+    channel: WebuiReleaseChannel,
+    *,
+    pinned_tag: str = "",
+    asset_name: str = DEFAULT_WEBUI_DIST_ZIP_ASSET,
+) -> list[tuple[dict[str, Any], str]]:
+    ranked: list[tuple[tuple[int, int, int] | tuple[str, str], dict[str, Any], str]] = []
+    for release in releases:
+        if not isinstance(release, dict) or release.get("draft"):
+            continue
+        tag = str(release.get("tag") or release.get("tag_name") or "").strip()
+        if channel == "dev":
+            if not release.get("prerelease") or re.fullmatch(r"dev-[0-9a-f]{40}", tag) is None:
+                continue
+            if pinned_tag and tag != pinned_tag:
+                continue
+            if not _webui_release_asset_url(release, asset_name) or not _webui_release_asset_url(
+                release,
+                "release-manifest.json",
+            ):
+                continue
+            rank = (str(release.get("published_at") or ""), tag)
+        else:
+            if release.get("prerelease") or (pinned_tag and not release_tags_equivalent(tag, pinned_tag)):
+                continue
+            version_key = _webui_release_version_key(tag)
+            if version_key is None or not is_bot_release_style_tag(tag):
+                continue
+            rank = version_key
+        ranked.append((rank, release, tag))
+    ranked.sort(key=itemgetter(0), reverse=True)
+    return [(release, tag) for _, release, tag in ranked]
+
+
 async def resolve_compatible_webui_release(
     repo: str,
     preferred_asset: str = DEFAULT_WEBUI_DIST_ZIP_ASSET,
@@ -1063,40 +1099,23 @@ async def resolve_compatible_webui_release(
     *,
     token: str = "",
     current_commit: str | None = None,
+    channel: WebuiReleaseChannel = "stable",
 ) -> dict[str, Any]:
-    """选择与当前 Bot commit 兼容的最新 WebUI Release。"""
+    """按指定频道选择与当前 Bot commit 兼容的 WebUI Release。"""
     repo_name = normalize_webui_dist_zip_repo(repo)
-    asset_name = (preferred_asset or "").strip() or DEFAULT_WEBUI_DIST_ZIP_ASSET
+    asset_name = ((preferred_asset or "").strip() if channel == "stable" else "") or DEFAULT_WEBUI_DIST_ZIP_ASSET
     pinned_tag = (tag or "").strip()
     bot_commit = (current_commit if current_commit is not None else get_bot_current_commit()).strip()
     if re.fullmatch(r"[0-9a-f]{40}", bot_commit) is None:
         raise WebuiReleaseCompatibilityError("当前 Bot 没有可用于兼容性检查的完整 commit")
 
     releases = await _fetch_webui_release_list(repo_name, token=token)
-    candidates: list[dict[str, Any]] = []
-    for release in releases:
-        if not isinstance(release, dict):
-            continue
-        release_tag = str(release.get("tag") or release.get("tag_name") or "").strip()
-        if pinned_tag and not release_tags_equivalent(release_tag, pinned_tag):
-            continue
-        if bool(release.get("prerelease")) or bool(release.get("draft")):
-            continue
-        version_key = _webui_release_version_key(release_tag)
-        if version_key is None or not is_bot_release_style_tag(release_tag):
-            continue
-        candidates.append({"release": release, "tag": release_tag, "version_key": version_key})
-
+    candidates = webui_release_candidates(releases, channel, pinned_tag=pinned_tag, asset_name=asset_name)
     if pinned_tag and not candidates:
-        raise WebuiReleaseCompatibilityError(f"指定 WebUI Release {pinned_tag} 不存在或不是正式版本")
-    candidates.sort(key=itemgetter("version_key"), reverse=True)
+        channel_label = "开发版" if channel == "dev" else "正式版本"
+        raise WebuiReleaseCompatibilityError(f"指定 WebUI Release {pinned_tag} 不存在或不是可下载的{channel_label}")
 
-    saw_pinned_tag = False
-    for item in candidates:
-        release = item["release"]
-        release_tag = item["tag"]
-        if pinned_tag:
-            saw_pinned_tag = True
+    for release, release_tag in candidates:
         asset_url = _webui_release_asset_url(release, asset_name)
         manifest_url = _webui_release_asset_url(release, "release-manifest.json")
         if not asset_url or not manifest_url:
@@ -1131,9 +1150,10 @@ async def resolve_compatible_webui_release(
             "bot_commit": bot_commit,
         }
 
-    if pinned_tag and saw_pinned_tag:
+    if pinned_tag:
         raise WebuiReleaseCompatibilityError(f"指定 WebUI Release {pinned_tag} 与当前 Bot 不兼容")
-    raise WebuiReleaseCompatibilityError("没有找到与当前 Bot 兼容的 WebUI Release")
+    channel_label = "开发版" if channel == "dev" else "Release"
+    raise WebuiReleaseCompatibilityError(f"没有找到与当前 Bot 兼容的 WebUI {channel_label}")
 
 
 async def list_webui_release_versions(
@@ -1142,28 +1162,18 @@ async def list_webui_release_versions(
     *,
     token: str = "",
     limit: int = 20,
+    channel: WebuiReleaseChannel = "stable",
 ) -> list[dict[str, Any]]:
     repo_name = normalize_webui_dist_zip_repo(repo)
-    asset_name = (preferred_asset or "").strip() or DEFAULT_WEBUI_DIST_ZIP_ASSET
+    asset_name = ((preferred_asset or "").strip() if channel == "stable" else "") or DEFAULT_WEBUI_DIST_ZIP_ASSET
     bot_commit = get_bot_current_commit().strip()
     current_tag = str(get_installed_webui_version().get("tag") or "").strip()
     releases = await _fetch_webui_release_list(repo_name, token=token)
-    candidates: list[tuple[tuple[int, int, int], dict[str, Any], str]] = []
-    for release in releases:
-        if not isinstance(release, dict):
-            continue
-        release_tag = str(release.get("tag") or release.get("tag_name") or "").strip()
-        if bool(release.get("prerelease")) or bool(release.get("draft")):
-            continue
-        version_key = _webui_release_version_key(release_tag)
-        if version_key is None or not is_bot_release_style_tag(release_tag):
-            continue
-        candidates.append((version_key, release, release_tag))
-    candidates.sort(key=itemgetter(0), reverse=True)
+    candidates = webui_release_candidates(releases, channel, asset_name=asset_name)
     semaphore = asyncio.Semaphore(4)
 
-    async def inspect(item: tuple[tuple[int, int, int], dict[str, Any], str]) -> dict[str, Any] | None:
-        _version_key, release, release_tag = item
+    async def inspect(item: tuple[dict[str, Any], str]) -> dict[str, Any]:
+        release, release_tag = item
         asset_url = _webui_release_asset_url(release, asset_name)
         manifest_url = _webui_release_asset_url(release, "release-manifest.json")
         entry = {
@@ -1201,8 +1211,7 @@ async def list_webui_release_versions(
             entry["reason"] = "需要更新的 Bot 版本"
         return entry
 
-    results = await asyncio.gather(*(inspect(item) for item in candidates[: max(1, limit)]))
-    return [entry for entry in results if entry is not None]
+    return await asyncio.gather(*(inspect(item) for item in candidates[: max(1, limit)]))
 
 
 async def resolve_webui_release_asset_urls(
