@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Pallas-Bot 控制台 API",
-    "version": "fb20d77-dirty",
+    "version": "8dc85ff-dirty",
     "description": "仅包含控制台 API 前缀下的接口。"
   },
   "paths": {
@@ -35871,6 +35871,21 @@
         "description": "一次返回 WebUI 与 Bot 更新检查结果（GS 控制台同款聚合接口）。",
         "operationId": "_update_check_all_pallas_api_update_check_all_get",
         "parameters": [
+          {
+            "name": "mode",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "normal",
+                "cached",
+                "fresh"
+              ],
+              "type": "string",
+              "default": "normal",
+              "title": "Mode"
+            }
+          },
           {
             "name": "token",
             "in": "query",

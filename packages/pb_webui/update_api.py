@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from fastapi import APIRouter, Header, HTTPException, Query
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -13,11 +13,13 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from pallas.console.webui.update_apply_progress import has_active_update_apply_job
 
-from .console_read_cache import cached_read, drop_read_cache
+from .console_read_cache import cached_read, drop_read_cache, peek_read_cache
 from .extended_common import check_pallas_write_token
 from .manager import DEFAULT_WEBUI_DIST_ZIP_REPO, WebuiReleaseChannel
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
     from .config import Config
 
 
@@ -141,13 +143,65 @@ def _webui_update_cache_key(plugin_config: Config) -> str:
     return f"update_check_webui:{repo}:{asset}:{tag}:{commit}:{token}"
 
 
+def _bot_update_cache_key(plugin_config: Config) -> str:
+    token = bool(str(getattr(plugin_config, "pallas_protocol_github_token", "") or "").strip())
+    track = str(getattr(plugin_config, "pallas_bot_update_track", "") or "").strip()
+    branch = str(getattr(plugin_config, "pallas_bot_update_branch", "") or "").strip()
+    return f"update_check_bot:{track}:{branch}:{token}"
+
+
+_UPDATE_FRESH_SEC = 120.0
+_UPDATE_STALE_SEC = 900.0
+UpdateCheckMode = Literal["normal", "cached", "fresh"]
+
+
+async def read_update_check(
+    key: str,
+    loader: Callable[[], Awaitable[dict[str, Any]]],
+    mode: UpdateCheckMode = "normal",
+) -> tuple[dict[str, Any], bool]:
+    previous = peek_read_cache(key, max_age_sec=_UPDATE_STALE_SEC)
+    if mode == "cached" and previous is not None:
+        return previous
+
+    async def load() -> dict[str, Any]:
+        try:
+            data = await loader()
+        except Exception as exc:
+            from pallas.core.shared.utils.format_exception import format_exception_for_log
+
+            last_success = peek_read_cache(key, max_age_sec=_UPDATE_STALE_SEC)
+            if last_success is None:
+                raise
+            err = format_exception_for_log(exc)
+            logger.warning("[WebUI] Update check failed; keeping last result: [{}]", err)
+            return {**last_success[0], "error": err, "using_cached_result": True}
+
+        if not data.get("error"):
+            return data
+        last_success = peek_read_cache(key, max_age_sec=_UPDATE_STALE_SEC)
+        if last_success is not None:
+            return {**last_success[0], "error": data["error"], "using_cached_result": True}
+        return {**data, "checked_at": 0}
+
+    data = await cached_read(
+        key=key,
+        loader=load,
+        ttl_sec=_UPDATE_FRESH_SEC,
+        stale_sec=_UPDATE_STALE_SEC,
+        force_refresh=mode == "fresh",
+        cache_if=lambda result: not result.get("error"),
+    )
+    return data, False
+
+
 def _bot_restart_available() -> bool:
     from pallas.console.cli.bot_process import bot_lifecycle_available
 
     return bot_lifecycle_available()
 
 
-async def _load_bot_update_check_payload(plugin_config: Config) -> dict[str, Any]:
+async def _load_bot_update_check_payload(plugin_config: Config, *, fresh: bool = False) -> dict[str, Any]:
     from pallas.core.shared.utils.format_exception import format_exception_for_log
     from pallas.core.shared.utils.github_release import fetch_release_notes_range
 
@@ -187,33 +241,57 @@ async def _load_bot_update_check_payload(plugin_config: Config) -> dict[str, Any
         "restart_available": _bot_restart_available(),
     }
 
-    latest_tag = ""
-    release_url = ""
-    release_notes = ""
-    github_err: str | None = None
-    try:
-        latest = await fetch_latest_bot_release(bot_repo, token=github_token)
-        latest_tag = str(latest.get("tag", "") or "").strip()
-        release_url = str(latest.get("html_url", "") or "").strip()
-        release_notes = await fetch_release_notes_range(
-            bot_repo,
-            current_tag=str(current_tag or ""),
-            latest_tag=latest_tag,
-            token=github_token,
-            user_agent="Pallas-Bot/1.0",
-            changelog_url="",
-        )
-        if not release_notes:
-            notes_raw = str(latest.get("body", "") or "").strip()
-            notes_max = 12000
-            release_notes = (
-                notes_raw
-                if len(notes_raw) <= notes_max
-                else f"{notes_raw[:notes_max].rstrip()}\n\n…（已截断，完整内容见 Release 页面）"
+    async def release_info() -> tuple[str, str, str, str | None]:
+        latest_tag = ""
+        release_url = ""
+        release_notes = ""
+        github_err: str | None = None
+        try:
+            latest = await fetch_latest_bot_release(bot_repo, token=github_token)
+            latest_tag = str(latest.get("tag", "") or "").strip()
+            release_url = str(latest.get("html_url", "") or "").strip()
+            release_notes = await fetch_release_notes_range(
+                bot_repo,
+                current_tag=str(current_tag or ""),
+                latest_tag=latest_tag,
+                token=github_token,
+                user_agent="Pallas-Bot/1.0",
+                changelog_url="",
             )
-    except Exception as e:  # noqa: BLE001
-        github_err = format_exception_for_log(e)
-        logger.warning("[WebUI] Bot release update check failed: [{}]", github_err)
+            if not release_notes:
+                notes_raw = str(latest.get("body", "") or "").strip()
+                notes_max = 12000
+                release_notes = (
+                    notes_raw
+                    if len(notes_raw) <= notes_max
+                    else f"{notes_raw[:notes_max].rstrip()}\n\n…（已截断，完整内容见 Release 页面）"
+                )
+        except Exception as e:  # noqa: BLE001
+            github_err = format_exception_for_log(e)
+            logger.warning("[WebUI] Bot release update check failed: [{}]", github_err)
+
+        return latest_tag, release_url, release_notes, github_err
+
+    async def fetch_branch() -> str | None:
+        try:
+            await fetch_bot_origin_refs(force=fresh)
+        except BotGitUpdateError as e:
+            logger.warning("[WebUI] Bot branch update fetch failed: [{}]", e.detail)
+            return e.detail
+        except Exception as e:  # noqa: BLE001
+            err = format_exception_for_log(e)
+            logger.warning("[WebUI] Bot branch update fetch raised an exception: [{}]", err)
+            return err
+        return None
+
+    if update_track == "branch" and deploy.get("git_available"):
+        (latest_tag, release_url, release_notes, github_err), fetch_err = await asyncio.gather(
+            release_info(), fetch_branch()
+        )
+    else:
+        latest_tag, release_url, release_notes, github_err = await release_info()
+        fetch_err = None
+    base["checked_at"] = time.time()
 
     if update_track == "branch":
         if not deploy.get("git_available"):
@@ -226,17 +304,7 @@ async def _load_bot_update_check_payload(plugin_config: Config) -> dict[str, Any
                 "release_notes": release_notes,
                 "error": "当前不是 git 工作副本，无法使用分支轨道",
             }
-        fetch_err: str | None = None
-        try:
-            await fetch_bot_origin_refs()
-        except BotGitUpdateError as e:
-            fetch_err = e.detail
-            logger.warning("[WebUI] Bot branch update fetch failed: [{}]", fetch_err)
-        except Exception as e:  # noqa: BLE001
-            fetch_err = format_exception_for_log(e)
-            logger.warning("[WebUI] Bot branch update fetch raised an exception: [{}]", fetch_err)
         probe = bot_branch_update_probe(preferred_branch=preferred_branch)
-        err = probe.get("error") or fetch_err or github_err
         # fetch 失败但本地仍有远端 refs 时，仍可给出 has_update；否则透传错误
         has_branch_update = bool(probe.get("has_update")) if not probe.get("error") else False
         return {
@@ -249,7 +317,7 @@ async def _load_bot_update_check_payload(plugin_config: Config) -> dict[str, Any
             "commits_behind": int(probe.get("commits_behind") or 0),
             "release_url": release_url,
             "release_notes": release_notes,
-            "error": err if not has_branch_update else None,
+            "error": probe.get("error") or fetch_err,
         }
 
     if github_err and not latest_tag:
@@ -331,52 +399,48 @@ def register_update_router(
         async def _load() -> dict[str, Any]:
             return await _load_webui_update_check_payload(plugin_config)
 
-        data = await cached_read(key=cache_key, loader=_load, ttl_sec=120.0, stale_sec=900.0)
+        data, _ = await read_update_check(cache_key, _load)
         return JSONResponse({"ok": True, "data": data})
 
     @router.get(f"{x}/update/bot/check", include_in_schema=True)
     async def _bot_update_check() -> JSONResponse:
-        github_token = str(getattr(plugin_config, "pallas_protocol_github_token", "") or "").strip()
-        cache_key = f"update_check_bot:{bool(github_token)}"
+        cache_key = _bot_update_cache_key(plugin_config)
 
         async def _load() -> dict[str, Any]:
             return await _load_bot_update_check_payload(plugin_config)
 
-        data = await cached_read(key=cache_key, loader=_load, ttl_sec=120.0, stale_sec=900.0)
+        data, _ = await read_update_check(cache_key, _load)
         return JSONResponse({"ok": True, "data": data})
 
     @router.get(f"{x}/update/check-all", include_in_schema=True)
-    async def _update_check_all() -> JSONResponse:
+    async def _update_check_all(mode: UpdateCheckMode = "normal") -> JSONResponse:
         """一次返回 WebUI 与 Bot 更新检查结果（GS 控制台同款聚合接口）。"""
-        github_token = str(getattr(plugin_config, "pallas_protocol_github_token", "") or "").strip()
         webui_key = _webui_update_cache_key(plugin_config)
-        bot_key = f"update_check_bot:{bool(github_token)}"
+        bot_key = _bot_update_cache_key(plugin_config)
 
         async def load_webui() -> dict[str, Any]:
             return await _load_webui_update_check_payload(plugin_config)
 
         async def load_bot() -> dict[str, Any]:
-            return await _load_bot_update_check_payload(plugin_config)
+            return await _load_bot_update_check_payload(plugin_config, fresh=mode == "fresh")
 
-        webui_data, bot_data = await asyncio.gather(
-            cached_read(key=webui_key, loader=load_webui, ttl_sec=120.0, stale_sec=900.0),
-            cached_read(key=bot_key, loader=load_bot, ttl_sec=120.0, stale_sec=900.0),
+        (webui_data, webui_pending), (bot_data, bot_pending) = await asyncio.gather(
+            read_update_check(webui_key, load_webui, mode),
+            read_update_check(bot_key, load_bot, mode),
         )
-        checked_at = (
-            max(
-                float(webui_data.get("checked_at") or 0),
-                float(bot_data.get("checked_at") or 0),
-            )
-            or time.time()
-        )
-        return JSONResponse({
-            "ok": True,
-            "data": {
-                "webui": webui_data,
-                "bot": bot_data,
-                "checked_at": checked_at,
+        checked_at = max(float(webui_data.get("checked_at") or 0), float(bot_data.get("checked_at") or 0))
+        return JSONResponse(
+            {
+                "ok": True,
+                "data": {
+                    "webui": webui_data,
+                    "bot": bot_data,
+                    "checked_at": checked_at,
+                    "refresh_pending": webui_pending or bot_pending,
+                },
             },
-        })
+            headers={"Cache-Control": "no-store"},
+        )
 
     @router.get(f"{x}/update/webui/versions", include_in_schema=True)
     async def _webui_versions(
@@ -806,9 +870,8 @@ def register_update_router(
     async def _warm_console_read_caches_impl() -> None:
         from pallas.product.community_stats.public_stats import fetch_community_public_stats
 
-        github_token = str(getattr(plugin_config, "pallas_protocol_github_token", "") or "").strip()
         webui_key = _webui_update_cache_key(plugin_config)
-        bot_key = f"update_check_bot:{bool(github_token)}"
+        bot_key = _bot_update_cache_key(plugin_config)
 
         async def warm(key: str, loader, ttl: float, stale: float, **kwargs) -> None:
             try:
@@ -872,8 +935,8 @@ def register_update_router(
             "system": (build_system_snapshot, 0.8, 8.0, {"copy_on_read": False}),
         }
         external_loader_spec: dict[str, tuple] = {
-            webui_key: (load_webui, 120.0, 900.0),
-            bot_key: (load_bot, 120.0, 900.0),
+            webui_key: (load_webui, _UPDATE_FRESH_SEC, _UPDATE_STALE_SEC),
+            bot_key: (load_bot, _UPDATE_FRESH_SEC, _UPDATE_STALE_SEC),
             _COMMUNITY_STATS_WARM_KEY: (load_community, 30.0, 120.0),
         }
 
@@ -886,7 +949,10 @@ def register_update_router(
         async def warm_external(key: str) -> None:
             loader, ttl, stale = external_loader_spec[key]
             async with _EXTERNAL_SEM:
-                await warm(key, loader, ttl, stale)
+                if key in (webui_key, bot_key):
+                    await warm(key, loader, ttl, stale, cache_if=lambda result: not result.get("error"))
+                else:
+                    await warm(key, loader, ttl, stale)
 
         # 本地批先建好首屏缓存；外部批延后并受共享信号量约束（同刻最多 2 路）。
         await asyncio.gather(*(warm_local(k) for k in local_keys))

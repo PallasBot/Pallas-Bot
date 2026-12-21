@@ -9,6 +9,7 @@ import re
 import shutil
 import sys
 import tempfile
+import time
 import zipfile
 from collections.abc import Callable  # noqa: TC003
 from operator import itemgetter
@@ -916,7 +917,40 @@ def bot_branch_update_probe(*, preferred_branch: str = "") -> dict[str, object]:
     }
 
 
-async def fetch_bot_origin_refs(*, on_progress: ProgressReporter | None = None) -> None:
+_bot_origin_fetch_task: asyncio.Task[None] | None = None
+_bot_origin_fetched_at: float | None = None
+_BOT_REF_REUSE_SEC = 3.0
+
+
+async def fetch_bot_origin_refs(*, on_progress: ProgressReporter | None = None, force: bool = False) -> None:
+    """Share origin refs across update summary, status and just-opened history."""
+    global _bot_origin_fetch_task
+    if on_progress is not None:
+        return await _fetch_bot_origin_refs(on_progress=on_progress)
+    task = _bot_origin_fetch_task
+    if task is None or task.done():
+        if (
+            not force
+            and _bot_origin_fetched_at is not None
+            and time.monotonic() - _bot_origin_fetched_at < _BOT_REF_REUSE_SEC
+        ):
+            return
+
+        async def fetch() -> None:
+            global _bot_origin_fetched_at
+            await _fetch_bot_origin_refs()
+            _bot_origin_fetched_at = time.monotonic()
+
+        task = asyncio.create_task(fetch())
+        _bot_origin_fetch_task = task
+    try:
+        await asyncio.shield(task)
+    finally:
+        if task.done() and _bot_origin_fetch_task is task:
+            _bot_origin_fetch_task = None
+
+
+async def _fetch_bot_origin_refs(*, on_progress: ProgressReporter | None = None) -> None:
     """仅 ``git fetch origin --tags``（带镜像故障转移），供分支轨道检查使用。"""
     root = _BOT_ROOT
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}

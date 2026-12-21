@@ -113,6 +113,15 @@ def _write_snapshot(key: str, data: Any) -> None:
         logger.warning("[WebUI] Failed to persist read snapshot for key [{}]: [{}]", key, exc)
 
 
+def peek_read_cache(key: str, *, max_age_sec: float) -> tuple[Any, bool] | None:
+    """Return a read-only cache entry and whether it has expired."""
+    now = time.monotonic()
+    hit = _READ_CACHE.get(key)
+    if hit is None or now >= hit["cached_at"] + max_age_sec:
+        return None
+    return hit["data"], now >= hit["exp"]
+
+
 async def cached_read(
     *,
     key: str,
@@ -123,6 +132,8 @@ async def cached_read(
     persist_snapshot: bool = False,
     copy_on_read: bool = True,
     swr_immediate: bool = False,
+    force_refresh: bool = False,
+    cache_if: typing.Callable[[Any], bool] | None = None,
 ) -> Any:
     """短 TTL 读缓存；失败时回退最近成功快照。swr 时过期即回退快照并在后台刷新。
 
@@ -133,12 +144,12 @@ async def cached_read(
     hit = _READ_CACHE.get(key)
     if hit and swr and not persist_snapshot and now >= hit["cached_at"] + max(ttl_sec, stale_sec):
         hit = None
-    if hit and now < float(hit["exp"]):
+    if not force_refresh and hit and now < float(hit["exp"]):
         if not copy_on_read:
             return hit["data"]
         return await asyncio.to_thread(cache_value_copy, hit["data"])
 
-    if swr and swr_immediate:
+    if swr and swr_immediate and not force_refresh:
         stale_data = hit["data"] if hit is not None else None
         if stale_data is None and persist_snapshot:
             stale_data = await asyncio.to_thread(_read_snapshot, key)
@@ -164,7 +175,7 @@ async def cached_read(
             return data
         return await asyncio.to_thread(cache_value_copy, data)
 
-    if swr:
+    if swr and not force_refresh:
         stale_data = hit["data"] if hit is not None else None
         if stale_data is None and persist_snapshot:
             stale_data = await asyncio.to_thread(_read_snapshot, key)
@@ -194,6 +205,7 @@ async def cached_read(
                 swallow=False,
                 swr=swr,
                 copy_on_read=copy_on_read,
+                cache_if=cache_if,
             )
         finally:
             if _READ_INFLIGHT.get(key) is asyncio.current_task():
@@ -214,6 +226,7 @@ async def _load_and_store(
     swallow: bool,
     swr: bool,
     copy_on_read: bool = True,
+    cache_if: typing.Callable[[Any], bool] | None = None,
 ) -> Any:
     stale_hit = _READ_CACHE.get(key)
     started = time.monotonic()
@@ -245,6 +258,8 @@ async def _load_and_store(
                 section,
                 round(elapsed * 1000),
             )
+    if cache_if is not None and not cache_if(data):
+        return data if not copy_on_read else await asyncio.to_thread(cache_value_copy, data)
     stored = data if not copy_on_read else await asyncio.to_thread(cache_value_copy, data)
     cached_at = time.monotonic()
     ttl_base = max(0.05, ttl_sec) if not swr else ttl_sec

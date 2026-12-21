@@ -249,3 +249,102 @@ async def test_webui_api_lists_and_installs_only_the_requested_channel(webui_rel
         assert applied.result["tag"] == dev
         assert (await webui_auto_update._run_webui_target(config=config))["result"] == "up_to_date"
         assert manager.get_installed_webui_version()["tag"] == dev
+
+
+@pytest.mark.asyncio
+async def test_update_page_shows_stale_summary_without_waiting_and_fresh_check_preserves_last_success(
+    webui_modules,
+    monkeypatch,
+):
+    import asyncio
+    from types import SimpleNamespace
+
+    import httpx
+    from fastapi import APIRouter, FastAPI
+
+    from packages.pb_webui import console_read_cache, update_api
+
+    console_read_cache.clear_extended_read_cache()
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    calls = 0
+    now = 1000.0
+    monkeypatch.setattr(console_read_cache, "time", SimpleNamespace(monotonic=lambda: now))
+
+    async def webui(_):
+        nonlocal calls
+        calls += 1
+        return {"latest_tag": f"v1.0.{calls}", "checked_at": now}
+
+    async def bot(_, *, fresh=False):
+        if now == 1000.0:
+            return {"latest_tag": "v4.0.0", "checked_at": now}
+        entered.set()
+        await release.wait()
+        return {"error": "GitHub unavailable", "checked_at": now}
+
+    monkeypatch.setattr(update_api, "_load_webui_update_check_payload", webui)
+    monkeypatch.setattr(update_api, "_load_bot_update_check_payload", bot)
+    app = FastAPI()
+    router = APIRouter()
+    update_api.register_update_router(router, x="/pallas/api", plugin_config=SimpleNamespace())
+    app.include_router(router)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        url = "/pallas/api/update/check-all"
+        try:
+            initial = (await client.get(url)).json()["data"]
+            # The button checks remotely even during the usual fresh window.
+            now = 1050.0
+            visible = (await client.get(url)).json()["data"]
+            assert visible == initial
+            assert calls == 1 and not entered.is_set()
+            one = asyncio.create_task(client.get(url, params={"mode": "fresh"}))
+            await asyncio.wait_for(entered.wait(), timeout=2)
+            two = asyncio.create_task(client.get(url, params={"mode": "fresh"}))
+            await asyncio.sleep(0)
+            release.set()
+            first, second = await asyncio.gather(one, two)
+            data = first.json()["data"]
+            assert data["webui"]["latest_tag"] == "v1.0.2"
+            assert data["bot"] == {**initial["bot"], "using_cached_result": True, "error": "GitHub unavailable"}
+            assert second.json()["data"]["bot"]["checked_at"] == 1000.0
+            assert not data["refresh_pending"]
+            assert (await client.get(url)).json()["data"]["bot"] == initial["bot"]
+
+            now = 1121.0
+            cached = (await client.get(url, params={"mode": "cached"})).json()["data"]
+            assert cached["refresh_pending"] and cached["bot"] == initial["bot"]
+            assert not cached["bot"].get("error")
+        finally:
+            release.set()
+            console_read_cache.clear_extended_read_cache()
+
+
+@pytest.mark.asyncio
+async def test_bot_git_status_and_history_share_origin_fetch(webui_modules, monkeypatch):
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    from pallas.console.webui import update_manager
+
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def fetch():
+        entered.set()
+        await release.wait()
+
+    runner = AsyncMock(side_effect=fetch)
+    monkeypatch.setattr(update_manager, "_fetch_bot_origin_refs", runner)
+    monkeypatch.setattr(update_manager, "_bot_origin_fetched_at", None)
+    status = asyncio.create_task(update_manager.fetch_bot_origin_refs())
+    await asyncio.wait_for(entered.wait(), timeout=2)
+    history = asyncio.create_task(update_manager.fetch_bot_origin_refs())
+    await asyncio.sleep(0)
+    release.set()
+    await asyncio.gather(status, history)
+    await update_manager.fetch_bot_origin_refs()
+    runner.assert_awaited_once()
+
+    await update_manager.fetch_bot_origin_refs(force=True)
+    assert runner.await_count == 2
