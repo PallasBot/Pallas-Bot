@@ -92,14 +92,22 @@ def recent_exchange_tone(
                 return "【本轮场景】顺着眼前这句聊，刚才的心情只留一点在语气里，不翻回去问。"
             if anchor:
                 if distress == anchor[0] and advancing_topic(body, anchor[1]):
-                    return "【本轮场景】这事聊到现在，你自己的感受可以更明显一点。顺着眼前这句，不重述或追问。"
+                    return exchange_hint(distress, stronger=True)
                 break
             anchor = distress, body
         elif SERIOUS_TURN_RE.search(body) or build_scene_tone_hint(body):
             break
     if anchor:
-        return "【本轮场景】接着你刚才那股劲儿，顺着对方现在想做的事聊。情绪留在语气里，别再安慰、追问或安排活动。"
+        return exchange_hint(anchor[0], stronger=False)
     return None
+
+
+def exchange_hint(distress: bool, *, stronger: bool) -> str:
+    if distress:
+        mood = "语气里留一点心疼，不替对方下结论。" if stronger else "语气放轻些，不重复安慰。"
+    else:
+        mood = "带着兴奋劲儿，说点你自己想做的事。" if stronger else "带点高兴的余韵，不重复夸奖。"
+    return f"【本轮场景】{mood}只接眼前的新话题，别再提上件事，也别追问。"
 
 
 def continuous_exchanges(text: str, recent_turns: list[LlmChatTurn], user_id: int, event_time: int):

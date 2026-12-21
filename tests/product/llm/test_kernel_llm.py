@@ -1571,3 +1571,9 @@ async def test_kernel_does_not_deliver_unsafe_cached_semantic_direct_candidate(
 
     assert provider_calls == 1
     assert delivered == ["安全回复"]
+    monkeypatch.setattr("pallas.product.llm.semantic_protocol.claim_protocol_candidate", lambda **kw: "又来？")
+    await kernel_runner.run_kernel_chat_job(
+        "give-space", system_prompt="sys", messages=[{"role": "user", "content": "又炸了"}],
+        metadata={"bot_id": 99, "group_id": 42, "give_space": True, "user_text": "又炸了"}, cfg=cfg,
+    )
+    assert delivered == ["安全回复", "安全回复"]

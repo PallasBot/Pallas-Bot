@@ -100,7 +100,9 @@ class AmbientWindow:
 async def choose_topic(candidates: list[AmbientCandidate]) -> None:
     """用已有轮次决策名额选人，个人记忆和工具权限在选定后单独检查。"""
     options = [
-        ReplyTargetCandidate(message_id=item.message_id, sender_id=item.sender, text=item.text, mutual=item.rank[2])
+        ReplyTargetCandidate(
+            message_id=item.message_id, sender_id=item.sender, text=item.text, mutual=item.rank[2], engaged=item.rank[3]
+        )
         for item in candidates
     ]
     turn = CurrentTurnDecisionInput(text="", reply_candidates=options, select_topic=True)

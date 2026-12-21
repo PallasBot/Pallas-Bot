@@ -94,11 +94,11 @@ def is_high_frequency_short_reaction(text: str) -> bool:
     return str(text or "").strip() in _SHORT_REACTIONS
 
 
-def is_low_value_social_turn(text: str) -> bool:
+def is_low_value_social_turn(text: str, *, sustained: bool = False) -> bool:
     plain = str(text or "").strip()
     return (
         bool(plain)
-        and len(plain) <= 24
+        and len(plain) <= (48 if sustained else 24)
         and not (
             has_reply_obligation(plain) or looks_like_open_group_question(plain) or looks_like_shared_achievement(plain)
         )
@@ -241,7 +241,7 @@ def score_reply_necessity(
         score += 40
         parts.append("shared_achievement+40")
     if (
-        is_low_value_social_turn(plain)
+        is_low_value_social_turn(plain, sustained=topic_interest)
         and not (is_mentioned or is_followup or shared_achievement or open_group_question)
         and not replied_recent_message
     ):
@@ -284,8 +284,12 @@ def score_reply_necessity(
     return ReplyNecessityScore(score=score, detail=",".join(parts) or "base")
 
 
-def ambient_topic_block(text: str, *, topic_interest: bool, has_recent_back_and_forth: bool) -> str:
+def ambient_topic_block(
+    text: str, *, topic_interest: bool, has_recent_back_and_forth: bool, give_space: bool = False
+) -> str:
     """候选入窗和提交复核使用相同的话题边界。"""
+    if give_space:
+        return "ambient_give_space"
     if SINGULAR_ADDRESS.match(text):
         return "bystander"
     if not text or is_noise_fragment(text):
@@ -309,6 +313,7 @@ def evaluate_reply_necessity_gate(
     is_followup: bool = False,
     ambient_selected: bool = False,
     ambient_score: int = 0,
+    give_space: bool = False,
     topic_interest: bool = False,
     recent_bot_reply_count: int = 0,
     threshold: int = REPLY_NECESSITY_TRIGGER_SCORE,
@@ -320,7 +325,10 @@ def evaluate_reply_necessity_gate(
     plain = str(text or "").strip()
     if ambient_selected:
         block = ambient_topic_block(
-            plain, topic_interest=topic_interest, has_recent_back_and_forth=has_recent_back_and_forth
+            plain,
+            topic_interest=topic_interest,
+            has_recent_back_and_forth=has_recent_back_and_forth,
+            give_space=give_space,
         )
         if recent_bot_reply_count or bot_recently_replied:
             block = "ambient_recent_reply"

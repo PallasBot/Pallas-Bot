@@ -116,7 +116,7 @@ _BANTER_TOKENS = ("哈哈", "笑死", "乐死", "蚌埠住", "玩梗", "接梗",
 _REQUEST_TOKENS = ("帮我", "帮忙", "怎么", "咋办", "如何", "排查")
 _HELP_TOKENS = ("为啥", "为什么", "咋", "能不能", "可以吗", "报错")
 _NEGATIVE_OUTCOME_TOKENS = ("答非所问", "没懂", "没看懂", "什么玩意", "你在说啥", "不是这个", "尬", "怪")
-_DERAILED_TOKENS = ("跑题", "别转", "扯远", "别岔开", "别拐", "不是在说这个")
+_DERAILED_TOKENS = ("跑题", "别转话题", "别转移话题", "扯远", "别岔开", "别拐弯", "不是在说这个")
 _ENGAGED_TOKENS = ("?", "？", "然后", "所以", "笑死", "哈哈", "确实", "行", "草")
 
 _ACTION_HINTS: dict[BehaviorAction, str] = {
@@ -398,6 +398,10 @@ def confirmed_topics(run: BehaviorRun, followup: str) -> list[str]:
     return sorted(term for term in shared if term.isalpha() and 2 <= len(term) <= 16)
 
 
+def derailment_signals(text: str) -> list[str]:
+    return [token for token in _DERAILED_TOKENS if token in text]
+
+
 def expresses_interest(reply: str) -> bool:
     return bool(re.search(r"我(?:也|还|挺|好)?(?:想看|喜欢|好奇|想试|想吃|想听)|给我看看", reply))
 
@@ -491,8 +495,7 @@ def infer_behavior_feedback(
         if confirmed_bystanders and not window_session_turns
         else None
     )
-    if any(token in merged for token in _DERAILED_TOKENS):
-        matched = [token for token in _DERAILED_TOKENS if token in merged]
+    if matched := derailment_signals(merged):
         outcome = BehaviorOutcome.DERAILED
         matched_signal = "derailed_token"
     elif any(token in merged for token in _NEGATIVE_OUTCOME_TOKENS):

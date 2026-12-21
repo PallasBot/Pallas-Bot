@@ -32,6 +32,11 @@ def test_default_current_turn_decision_preserves_reply_behavior() -> None:
     assert result.trace.reason == "rule_reply_obligation"
     policy = resolve_turn_policy(result, None, tools_enabled=True)
     assert policy.allow_tools and not policy.needs_tool
+    joke = result.model_copy(update={"social_action": CurrentTurnSocialAction.JOKE})
+    restrained = resolve_turn_policy(joke, "banter", tools_enabled=True, give_space=True)
+    assert restrained.allow_tools and not restrained.allow_teasing
+    assert restrained.social_action == "ACK" and restrained.reply_target == "answer"
+    assert resolve_turn_policy(joke, "banter", tools_enabled=True).allow_teasing
 
 
 @pytest.mark.parametrize(

@@ -279,13 +279,7 @@ def speak_perception_metrics(decision: SpeakDecision) -> tuple[str, ...]:
         detail = "speak_skip_spam"
     elif reason == "noise":
         detail = "speak_skip_noise"
-    elif reason.startswith("ambient") or reason in {
-        "ambient_off",
-        "ambient_cooldown",
-        "ambient_low_score",
-        "ambient_miss",
-        "ambient_budget",
-    }:
+    elif reason.startswith("ambient"):
         detail = "speak_skip_ambient"
     return ("speak_skip", detail) if detail != "speak_skip" else ("speak_skip",)
 
@@ -300,6 +294,7 @@ def evaluate_speak_perception(
     mention_enabled: bool = True,
     ambient_enabled: bool = True,
     topic_interest: bool = False,
+    give_space: bool = False,
     ambient_rate: float = 0.08,
     ambient_min_score: int = 35,
     ambient_cooldown_sec: int = 120,
@@ -375,7 +370,7 @@ def evaluate_speak_perception(
         return SpeakDecision(False, "bot_unanswered", 0)
 
     block = ambient_topic_block(
-        plain, topic_interest=topic_interest, has_recent_back_and_forth=has_recent_back_and_forth
+        plain, topic_interest=topic_interest, has_recent_back_and_forth=has_recent_back_and_forth, give_space=give_space
     )
     if block:
         return SpeakDecision(False, block, 0)

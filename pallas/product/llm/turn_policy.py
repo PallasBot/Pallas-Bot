@@ -35,6 +35,7 @@ class TurnPolicy:
     needs_tool: bool
     needs_grounding: bool
     tool_policy: str = "unavailable"
+    give_space: bool = False
 
     @property
     def allow_tools(self) -> bool:
@@ -62,6 +63,7 @@ def resolve_turn_policy(
     *,
     model_enabled: bool = False,
     preselected: bool = False,
+    give_space: bool = False,
 ) -> TurnPolicy:
     action = normalize_current_turn_action(decision)
     social_action = normalize_current_turn_social_action(decision)
@@ -98,13 +100,19 @@ def resolve_turn_policy(
     needs_grounding = (
         not decision_known or needs_tool or action is CurrentTurnAction.TOOL or scene_label in {"light_help", "unknown"}
     )
+    if give_space and action == CurrentTurnAction.REPLY:
+        if social_action in {CurrentTurnSocialAction.JOKE, CurrentTurnSocialAction.AFFECTION}:
+            social_action = CurrentTurnSocialAction.ACK
+        if reply_target == "short_tease":
+            reply_target = "answer"
     return TurnPolicy(
         reply_target=reply_target,
         seriousness=seriousness,
         social_action=social_action.value,
-        allow_teasing=decision_known and scene_allows_teasing(scene),
-        allow_affection=decision_known and scene_allows_affection(scene),
+        allow_teasing=decision_known and not give_space and scene_allows_teasing(scene),
+        allow_affection=decision_known and not give_space and scene_allows_affection(scene),
         needs_tool=needs_tool,
         needs_grounding=needs_grounding,
         tool_policy=tool_policy,
+        give_space=give_space,
     )

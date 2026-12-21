@@ -235,6 +235,8 @@ def test_infer_behavior_outcome_uses_group_ambient_derailed_signal() -> None:
         type("Turn", (), {"role": "user", "content": "你别转话题啊，还在说抽卡", "created_at": 118})(),
     ]
     assert infer_behavior_outcome(run=run, turns=[], ambient_turns=ambient_turns, now=130) == BehaviorOutcome.DERAILED
+    ambient_turns[0].content = "这张照片别转发"
+    assert infer_behavior_outcome(run=run, turns=ambient_turns, now=130) == BehaviorOutcome.NEUTRAL
 
 
 def test_infer_behavior_outcome_marks_unpicked_group_flow_as_ignored() -> None:
@@ -275,7 +277,7 @@ def test_infer_behavior_feedback_includes_derailed_evidence() -> None:
     assert outcome == BehaviorOutcome.DERAILED
     assert payload["source"] == "ambient"
     assert payload["matched_signal"] == "derailed_token"
-    assert "别转" in payload["matched_tokens"]
+    assert "别转话题" in payload["matched_tokens"]
     assert payload["observed_turn_count"] == 1
     assert payload["shadow_feedback"] == {
         "status": "insufficient_evidence",

@@ -226,6 +226,11 @@ class ChatPromptAssembler:
             return "【本轮策略】\n这轮不接话，只输出 PASS。"
         if policy.needs_tool:
             return "【本轮策略】\n先处理对方委托的事，缺少必要信息就先问清楚。"
+        if policy.give_space and not policy.needs_grounding and policy.social_action != "ASK_ONE":
+            return (
+                "【本轮策略】只接对方明说的细节，没说的结果、心情和外观都别猜。"
+                "用一句短口语说自己的反应，别复述、夸奖、安慰、接梗或追问。"
+            )
         if group_chat:
             return (
                 "【群聊现场】分清谁的事，只认对方说过的事实。别从结果倒推过程，也别把担心、打算或你的猜测当成经历。"
