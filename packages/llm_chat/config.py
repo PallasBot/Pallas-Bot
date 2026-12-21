@@ -27,11 +27,11 @@ class Config(BaseModel, extra="ignore"):
 
 def on_llm_chat_config_reload(cfg: Config) -> None:
     from packages.help.plugin_availability import invalidate_plugin_help_availability_cache
-    from packages.llm_chat.prompts import clear_system_prompt_cache
+    from pallas.product.persona.compile_persona_prompt import clear_base_system_prompt_cache
 
     _ = cfg
     invalidate_plugin_help_availability_cache()
-    clear_system_prompt_cache()
+    clear_base_system_prompt_cache()
 
 
 plugin_webui = install_hot_reload_config(

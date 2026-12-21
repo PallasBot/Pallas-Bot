@@ -15,8 +15,7 @@ from pallas.product.llm.current_turn_decision import (
     decide_current_turn,
     decide_current_turn_with_model,
     resolve_reply_target,
-    should_include_recent_pair_for_turn,
-    should_read_persistent_memory_for_turn,
+    should_skip_group_ambient_for_turn,
 )
 from pallas.product.llm.turn_policy import resolve_turn_policy
 
@@ -482,69 +481,47 @@ def test_current_turn_prompt_forbids_ack_when_replying_to_bot_candidate() -> Non
     assert "must not be ACK" in prompt
 
 
-def test_short_social_turns_still_read_persistent_memory() -> None:
-    assert should_read_persistent_memory_for_turn(
-        "我又改输出了，烦",
-        CurrentTurnSocialAction.ANSWER,
-    )
-    assert should_read_persistent_memory_for_turn(
-        "我又改输出了，烦",
-        CurrentTurnSocialAction.ACK,
-    )
-    assert should_read_persistent_memory_for_turn(
-        "真的吗",
-        CurrentTurnSocialAction.ACK,
-    )
-    assert should_read_persistent_memory_for_turn(
-        "刚才那个输出怎么改的？",
-        CurrentTurnSocialAction.ANSWER,
-    )
-
-
-def test_recent_pair_trigger_surface_unchanged_after_history_always_on() -> None:
-    # 显式寻址 + 近期 assistant 回复 + 短社交 → 仍带 recent_pair
-    assert should_include_recent_pair_for_turn(
+def test_direct_short_social_followup_skips_group_ambient() -> None:
+    assert should_skip_group_ambient_for_turn(
         "继续讲",
         CurrentTurnSocialAction.ACK,
         explicitly_addressed=True,
         has_recent_assistant_turn=True,
     )
-    # 文本命中短社交正则的 ANSWER 回合 → 仍带 recent_pair
-    assert should_include_recent_pair_for_turn(
+    assert should_skip_group_ambient_for_turn(
         "我又改输出了，烦",
         CurrentTurnSocialAction.ANSWER,
         explicitly_addressed=True,
         has_recent_assistant_turn=True,
     )
-    # AFFECTION / JOKE 等短社交动作 → 仍带 recent_pair
-    assert should_include_recent_pair_for_turn(
+    assert should_skip_group_ambient_for_turn(
         "继续讲",
         CurrentTurnSocialAction.AFFECTION,
         explicitly_addressed=True,
         has_recent_assistant_turn=True,
     )
-    assert should_include_recent_pair_for_turn(
+    assert should_skip_group_ambient_for_turn(
         "继续讲",
         CurrentTurnSocialAction.JOKE,
         explicitly_addressed=True,
         has_recent_assistant_turn=True,
     )
     # 非显式寻址 → False
-    assert not should_include_recent_pair_for_turn(
+    assert not should_skip_group_ambient_for_turn(
         "继续讲",
         CurrentTurnSocialAction.ACK,
         explicitly_addressed=False,
         has_recent_assistant_turn=True,
     )
     # 无近期 assistant 回复 → False
-    assert not should_include_recent_pair_for_turn(
+    assert not should_skip_group_ambient_for_turn(
         "继续讲",
         CurrentTurnSocialAction.ACK,
         explicitly_addressed=True,
         has_recent_assistant_turn=False,
     )
     # 问句（非短社交）→ False
-    assert not should_include_recent_pair_for_turn(
+    assert not should_skip_group_ambient_for_turn(
         "刚才那个输出怎么改的？",
         CurrentTurnSocialAction.ANSWER,
         explicitly_addressed=True,

@@ -172,22 +172,14 @@ def should_pass_low_value_social_turn(text: str) -> bool:
     return is_low_value_social_turn(text)
 
 
-def should_read_persistent_memory_for_turn(
-    text: str,
-    social_action: CurrentTurnSocialAction | str,
-) -> bool:
-    """Persistent user history now stays available for every turn."""
-    return True
-
-
-def should_include_recent_pair_for_turn(
+def should_skip_group_ambient_for_turn(
     text: str,
     social_action: CurrentTurnSocialAction | str,
     *,
     explicitly_addressed: bool,
     has_recent_assistant_turn: bool,
 ) -> bool:
-    """Keep one direct-chat exchange when a short social turn omits context."""
+    """短社交续聊只跳过群环境摘录，保留用户会话窗口。"""
     if not explicitly_addressed or not has_recent_assistant_turn:
         return False
     action = str(getattr(social_action, "value", social_action) or "").strip().upper()
