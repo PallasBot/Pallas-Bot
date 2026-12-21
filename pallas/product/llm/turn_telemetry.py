@@ -39,6 +39,10 @@ _DEFAULT_WRITER: TurnTelemetryWriter | None = None
 
 _STAGES = frozenset({
     "ingress",
+    "cognition",
+    "decision",
+    "expression",
+    "feedback",
     "speak",
     "reply_gate",
     "necessity",
@@ -87,6 +91,10 @@ _EVENT_KEYS = frozenset({
     "stage",
     "decision",
     "reason",
+    "signals",
+    "candidate_tool_count",
+    "tool_call_count",
+    "failed_tool_call_count",
     "request_id_hash",
     "message_id_hash",
     "input_message_id_hashes",
@@ -257,6 +265,10 @@ def build_turn_event(
     stage: str,
     decision: str,
     reason: str | None = None,
+    signals: tuple[str, ...] = (),
+    candidate_tool_count: int | None = None,
+    tool_call_count: int | None = None,
+    failed_tool_call_count: int | None = None,
     text: str = "",
     has_cq: bool = False,
     hash_key: bytes | None = None,
@@ -313,6 +325,8 @@ def build_turn_event(
     }
     if reason:
         event["reason"] = _safe_code(reason)
+    if signals:
+        event["signals"] = [_safe_code(item) for item in signals[:8]]
     if request_id is not None:
         event["request_id_hash"] = hash_value(request_id, key=hash_key)
     if message_id is not None:
@@ -340,6 +354,9 @@ def build_turn_event(
             "factors": [_safe_code(item) for item in factors] if isinstance(factors, (list, tuple)) else [],
         }
     optional_values = {
+        "candidate_tool_count": candidate_tool_count,
+        "tool_call_count": tool_call_count,
+        "failed_tool_call_count": failed_tool_call_count,
         "provider": provider,
         "model": model,
         "request_method": request_method,

@@ -252,6 +252,10 @@ def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open
         assert evaluate_reply_necessity_gate(text=question, ambient_selected=True, has_recent_back_and_forth=True).decision == "skip"
     for fragment in ("什么鬼", "两三百吗", "你是人吗？？？？？？？"):
         assert evaluate_reply_necessity_gate(text=fragment, ambient_selected=True).decision == "skip"
+        assert evaluate_speak_perception(
+            plain_text=fragment, aliases=(), is_to_me=False, bot_id=9, group_id=47,
+            defer_sample=True,
+        ).reason != "ambient_candidate"
     assert should_wait_for_more("等等，我再补充一句可以吗？", ambient_selected=True)
     assert evaluate_reply_necessity_gate(text="哈哈", ambient_selected=True).decision == "skip"
     assert evaluate_reply_necessity_gate(
@@ -326,6 +330,17 @@ def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open
     assert behavior_feedback.matched_interest(9, 47, 7, text)
     assert behavior_feedback.matched_interest(9, 47, 7, "我的键盘终于组好了！").term == "键盘"
     assert not interests[9, 47, 7]["键盘"].voluntary
+    from pallas.product.llm.behavior import BehaviorOutcome
+
+    engaged = later.model_copy(update={"final_outcome": BehaviorOutcome.ENGAGED})
+    active = build_topic_interests([run, engaged], 90200)[9, 47, 7]["键盘"]
+    active_turn = behavior_feedback.Participation(topic=active)
+    familiar_turn = behavior_feedback.Participation(topic=interests[9, 47, 7]["键盘"])
+    assert active_turn.candidate_rank(40) > familiar_turn.candidate_rank(40)
+    assert active_turn.candidate_rank(40) < familiar_turn.candidate_rank(41)
+    quiet = later.model_copy(update={"created_at": 90300})
+    cooled = build_topic_interests([run, engaged, quiet], 90400)[9, 47, 7]["键盘"]
+    assert behavior_feedback.Participation(topic=cooled).candidate_rank(40) == familiar_turn.candidate_rank(40)
     own = run.model_copy(update={"reply_text": "我更喜欢静音键盘。"})
     assert build_topic_interests([own, later], 90200)[9, 47, 7]["键盘"].choice == "我更喜欢静音键盘"
     changed = later.model_copy(update={"reply_text": "我选机械键盘。"})
@@ -335,6 +350,9 @@ def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open
     other_group = [r.model_copy(update={"group_id": 48, "user_id": 8}) for r in (own, later)]
     choices = build_account_choices(build_topic_interests([own, later, *other_group], 90200))
     assert account_choice(choices, 9, "静音键盘还是机械键盘？") == "静音键盘"
+    preference = behavior_feedback.Participation(choice="静音键盘")
+    assert not preference.hint(ambient=False, memory="我选静音键盘", recent=[], allow_choices=True)
+    assert not preference.hint(ambient=False, memory="", recent=["我选静音键盘"], allow_choices=True)
     assert not account_choice(choices, 10, "静音键盘还是机械键盘？")
     assert not account_choice(choices, 9, "键盘怎么修？")
     assert not account_choice(choices, 9, "静音键盘还是？")
@@ -513,7 +531,7 @@ def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open
             patch.setattr(chat_message, "build_persona_llm_context", persona)
             patch.setattr(chat_message, "schedule_pending_chat", lambda **kwargs: None)
             queued = []
-            patch.setattr(chat_message, "stash_pending_chat", lambda *args, **kwargs: queued.append(kwargs["message_id"]))
+            patch.setattr(chat_message, "stash_pending_chat", lambda *args, **kwargs: queued.append(kwargs))
             turn = dict(selected[-1])
             turn["chat_cfg"] = turn.pop("cfg")
             event = SimpleNamespace(get_session_id=lambda: "group_49_8", message_id=-27)
@@ -522,7 +540,9 @@ def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open
             assert not queued
             turn["preselected"] = None
             await chat_message.prepare_and_submit_llm_chat_turn(bot=SimpleNamespace(self_id=9), event=event, **turn)
-            assert queued == [-27]
+            assert [item["message_id"] for item in queued] == [-27]
+            assert queued[0]["turn_id"] == turn["turn_id"]
+            assert queued[0]["ambient_score"] == turn["ambient_score"]
         await say(50, 7, 28, "大家有没有做面包的建议？")
         await say(50, 8, 29, "我第一次做陶杯成功了！")
         await window_for((9, 50)).finish()

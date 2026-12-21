@@ -950,10 +950,13 @@ async def deliver_llm_callback_success(
             "agent_delivery",
             delivery_reason,
         )
+    tool_trace = parsed_agent_trace or task.get("agent_trace")
     emit_turn_delivery_telemetry(
         task_id,
         task,
         stage="delivery",
+        tool_call_count=tool_trace.get("tool_call_count") if isinstance(tool_trace, dict) else None,
+        failed_tool_call_count=tool_trace.get("failed_tool_call_count") if isinstance(tool_trace, dict) else None,
         decision=delivery_decision,
         reason=delivery_reason,
         text=reply_text,
@@ -1117,7 +1120,7 @@ async def deliver_llm_callback_success(
     behavior_scene = str(task.get("behavior_scene") or "").strip()
     if text_delivered and task_type == LLM_CHAT_TASK_TYPE and behavior_scene:
         try:
-            trace = parsed_agent_trace or task.get("agent_trace") or {}
+            trace = tool_trace or {}
             voluntary_reply = (
                 task.get("speak_trigger") == "ambient"
                 and not task.get("is_to_me")
@@ -1129,6 +1132,7 @@ async def deliver_llm_callback_success(
             append_behavior_run(
                 BehaviorRun(
                     request_id=task_id,
+                    turn_id=str(task.get("turn_id") or ""),
                     bot_id=int(bot_id) if bot_id is not None else None,
                     group_id=int(group_id) if group_id is not None else None,
                     user_id=int(task.get("user_id") or 0) or None,

@@ -31,6 +31,8 @@ class PendingChat:
     speak_trigger: str = ""
     followup_token: str = ""
     event: Any = None
+    turn_id: str = ""
+    ambient_score: int = 0
 
     def __iter__(self):
         yield self.text
@@ -100,6 +102,8 @@ def stash_pending_chat(
     speak_trigger: str = "",
     followup_token: str = "",
     event: Any = None,
+    turn_id: str = "",
+    ambient_score: int = 0,
 ) -> None:
     value = str(text or "").strip()
     if not value:
@@ -114,6 +118,8 @@ def stash_pending_chat(
             speak_trigger=str(speak_trigger or "").strip(),
             followup_token=str(followup_token or "").strip(),
             event=event,
+            turn_id=turn_id,
+            ambient_score=ambient_score,
         )
     )
     if len(entries) > _MAX_PENDING_PER_KEY:

@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import re
 from itertools import pairwise
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from pallas.product.llm.models import ChatCompletionMessage
     from pallas.product.llm.session_models import LlmChatTurn
 
 _WS_RE = re.compile(r"\s+")
@@ -131,45 +132,17 @@ def build_scene_tone_hint(text: str) -> str | None:
     return None
 
 
-def build_turn_behavior_block(*parts: str) -> str:
-    """行为层：何时/怎么接，不管具体口癖措辞。"""
-    lines = [str(part or "").strip() for part in parts if str(part or "").strip()]
-    if not lines:
-        return ""
-    body = "\n".join(lines)
-    return f"【本轮行为（只管怎么接，不管具体措辞）】\n{body}"
+def apply_turn_hints(messages: list[ChatCompletionMessage], hints: dict[str, str]) -> list[ChatCompletionMessage]:
+    """按来源标记临时提示，裁剪后可核对实际采用的策略。"""
+    from pallas.product.llm.models import ChatCompletionMessage
 
-
-def build_turn_wording_user_hints(*parts: str) -> list[str]:
-    """措辞相关提示：作为临时 user 消息插入，不写进静态人设。"""
-    out: list[str] = []
-    for part in parts:
-        text = str(part or "").strip()
-        if text:
-            out.append(text)
-    return out
-
-
-def merge_style_hints_before_last_user(
-    messages: list[Any],
-    hints: list[str],
-    *,
-    message_cls: type | None = None,
-) -> list[Any]:
-    """把措辞提示插在最后一条 user 消息之前。"""
-    cleaned = [str(item or "").strip() for item in hints if str(item or "").strip()]
-    if not cleaned or not messages:
+    if not messages or messages[-1].role != "user":
         return messages
-    cls = message_cls
-    if cls is None:
-        from pallas.product.llm.models import ChatCompletionMessage
-
-        cls = ChatCompletionMessage
-    last = messages[-1]
-    if str(getattr(last, "role", "") or "").strip() != "user":
-        return list(messages) + [cls(role="user", content=item) for item in cleaned]
-    return [
-        *messages[:-1],
-        *[cls(role="user", content=item) for item in cleaned],
-        last,
-    ]
+    seen = set()
+    inserted = []
+    for source, hint in hints.items():
+        text = hint.strip()
+        if text and text not in seen:
+            inserted.append(ChatCompletionMessage(role="user", content=text, source_token=source))
+            seen.add(text)
+    return [*messages[:-1], *inserted, messages[-1]]

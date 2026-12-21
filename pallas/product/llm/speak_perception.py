@@ -11,11 +11,9 @@ from threading import Lock
 from typing import TYPE_CHECKING
 
 from pallas.product.llm.reply_necessity import (
-    SINGULAR_ADDRESS,
+    ambient_topic_block,
     is_bystander_plain_text,
     is_noise_fragment,
-    looks_like_open_group_question,
-    looks_like_shared_achievement,
     looks_like_spam_or_promo,
     score_reply_necessity,
 )
@@ -373,19 +371,14 @@ def evaluate_speak_perception(
     if not ambient_enabled:
         return SpeakDecision(False, "ambient_off", 0)
 
-    if SINGULAR_ADDRESS.match(plain):
-        return SpeakDecision(False, "bystander", 0)
-
-    if not plain or is_noise_fragment(plain):
-        return SpeakDecision(False, "noise", 0)
-
     if bot_unanswered:
         return SpeakDecision(False, "bot_unanswered", 0)
 
-    if has_recent_back_and_forth and not (
-        looks_like_open_group_question(plain) or looks_like_shared_achievement(plain)
-    ):
-        return SpeakDecision(False, "back_and_forth", 0)
+    block = ambient_topic_block(
+        plain, topic_interest=topic_interest, has_recent_back_and_forth=has_recent_back_and_forth
+    )
+    if block:
+        return SpeakDecision(False, block, 0)
 
     necessity = score_reply_necessity(
         text=plain,

@@ -67,8 +67,6 @@ class ChatSubmitRequest(BaseModel):
     # 被引用消息的图片与文字的预提取结果（来自 event.reply.message，NoneBot 收包已填充）：
     # {"image_urls": [...], "plain_text": "..."}。优先于 reply_to_message_id 兜底回查。
     referenced_message: dict[str, Any] | None = None
-    # 措辞相关临时提示（口癖/换风格/同句重回），插在最后一条 user 之前
-    style_user_hints: list[str] = Field(default_factory=list)
 
 
 class ChatSubmitResult(BaseModel):

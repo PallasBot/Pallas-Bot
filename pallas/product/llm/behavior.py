@@ -54,6 +54,7 @@ class BehaviorPattern(BaseModel):
 
 class BehaviorRun(BaseModel):
     request_id: str
+    turn_id: str = ""
     group_id: int | None = None
     user_id: int | None = None
     bot_id: int | None = None
@@ -345,10 +346,6 @@ def build_behavior_hint_text(*, scene: BehaviorScene, actions: list[BehaviorActi
     if not lines:
         return ""
     return "【本轮行为参考】\n- " + "\n- ".join(lines[:2])
-
-
-def default_group_chat_behavior_hint() -> str:
-    return "【群聊注意】回复尽量简短；一次只回一个主话题；注意多人互动；不要刻意找话题。"
 
 
 def map_behavior_outcome_score(outcome: BehaviorOutcome) -> int:

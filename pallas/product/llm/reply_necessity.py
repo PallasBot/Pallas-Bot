@@ -284,6 +284,19 @@ def score_reply_necessity(
     return ReplyNecessityScore(score=score, detail=",".join(parts) or "base")
 
 
+def ambient_topic_block(text: str, *, topic_interest: bool, has_recent_back_and_forth: bool) -> str:
+    """候选入窗和提交复核使用相同的话题边界。"""
+    if SINGULAR_ADDRESS.match(text):
+        return "bystander"
+    if not text or is_noise_fragment(text):
+        return "noise"
+    if looks_like_open_group_question(text) or looks_like_shared_achievement(text):
+        return ""
+    if has_recent_back_and_forth:
+        return "back_and_forth"
+    return "" if topic_interest or is_ambient_question(text) else "ambient_no_topic"
+
+
 def evaluate_reply_necessity_gate(
     *,
     text: str,
@@ -306,17 +319,18 @@ def evaluate_reply_necessity_gate(
 ) -> ReplyNecessityGateResult:
     plain = str(text or "").strip()
     if ambient_selected:
-        public = looks_like_open_group_question(plain) or looks_like_shared_achievement(plain)
-        allowed = (
-            not recent_bot_reply_count
-            and not bot_recently_replied
-            and (user_affinity is None or user_affinity >= affinity_silence_threshold)
-            and (public or (not has_recent_back_and_forth and (topic_interest or is_ambient_question(plain))))
-            and not is_bystander_plain_text(plain, bot_id=bot_id)
-            and not is_noise_fragment(plain)
-            and not looks_like_spam_or_promo(plain)
+        block = ambient_topic_block(
+            plain, topic_interest=topic_interest, has_recent_back_and_forth=has_recent_back_and_forth
         )
-        return ReplyNecessityGateResult("proceed" if allowed else "skip", ambient_score, "ambient_review")
+        if recent_bot_reply_count or bot_recently_replied:
+            block = "ambient_recent_reply"
+        elif user_affinity is not None and not user_affinity >= affinity_silence_threshold:
+            block = "ambient_affinity"
+        elif is_bystander_plain_text(plain, bot_id=bot_id):
+            block = "bystander"
+        elif looks_like_spam_or_promo(plain):
+            block = "spam"
+        return ReplyNecessityGateResult("skip" if block else "proceed", ambient_score, block or "ambient_review")
     scored = score_reply_necessity(
         text=text,
         is_to_me=is_to_me,
