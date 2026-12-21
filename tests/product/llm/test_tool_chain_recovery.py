@@ -26,12 +26,12 @@ def reset_tools() -> None:
     clear_tool_registry()
 
 
-def register_query_tool(name: str, handler) -> None:
+def register_query_tool(name: str, handler, *, properties=None) -> None:
     register_tool(
         LlmToolSpec(
             name=name,
             description=name,
-            parameters={"type": "object", "properties": {}},
+            parameters={"type": "object", "properties": properties or {}},
             domains=frozenset({"demo"}),
             handler=handler,
             source=LlmToolSource.BUILTIN,
@@ -186,7 +186,7 @@ async def test_readonly_timeout_retry_is_bounded(monkeypatch: pytest.MonkeyPatch
         calls.append(len(calls) + 1)
         return {"ok": False, "error": "tool_timeout"}
 
-    register_query_tool("demo.timeout", always_timeout)
+    register_query_tool("demo.timeout", always_timeout, properties={"query": {"type": "string"}})
     content, assistant = await run_tool_loop(
         monkeypatch,
         ["demo__timeout"],
@@ -202,15 +202,24 @@ async def test_readonly_timeout_retry_is_bounded(monkeypatch: pytest.MonkeyPatch
                     }
                 ],
             },
+            {
+                "role": "assistant",
+                "tool_calls": [{
+                    "id": "timeout-2",
+                    "type": "function",
+                    "function": {"name": "demo__timeout", "arguments": '{"query":"新公告"}'},
+                }],
+            },
             {"role": "assistant", "content": "公告暂时查不到。"},
         ),
     )
 
     assert content == "公告暂时查不到。"
-    assert calls == [1, 2]
+    assert calls == [1, 2, 3]
     trace = assistant["_agent_trace"]
     assert trace["tool_retry_count"] == 1
-    assert trace["failed_tool_call_count"] == 1
+    assert trace["failed_tool_call_count"] == 2
+    assert trace["rounds"][1]["calls"][0]["retry_skipped"] == "turn_retry_limit"
     assert trace["rounds"][0]["calls"][0]["error"] == "tool_timeout"
 
 
