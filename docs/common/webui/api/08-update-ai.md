@@ -7,13 +7,16 @@
 | 方法 | 路径 | 写 | 说明 |
 | --- | --- | --- | --- |
 | GET | `/update/check` | | WebUI dist 发行版检查（默认产物 `public-react/`） |
-| POST | `/update/apply` | 是 | 拉取并应用 WebUI 更新 |
+| GET | `/update/webui/versions` | | 按 `channel=stable\|dev` 列出可选构建；响应回传 `data.channel` |
+| POST | `/update/apply` | 是 | 按 `channel=stable\|dev` 拉取并应用 WebUI 更新，可用 `tag` 指定构建 |
 | GET | `/update/bot/check` | | 主仓 Bot 版本检查 |
 | GET | `/update/bot/config-migration/check` | | 配置迁移检查 |
 | POST | `/update/bot/config-migration/apply` | 是 | 应用配置迁移 |
 | POST | `/update/bot/apply` | 是 | 应用 Bot 更新；Docker 仅支持官方 Release 覆盖 |
 | GET | `/update/git/bot/history` | | Git 历史，或 Docker 下的 GitHub Release 历史 |
 | POST | `/update/git/bot/apply` | 是 | 应用指定 Release / Commit；Docker 拒绝 Commit 与 force |
+
+WebUI 频道默认 `stable`；`dev` 必须显式选择，仅接受带固定提交 tag 的兼容构建，不会作为正式版自动更新。
 
 写操作可能耗时较长；前端需处理进度与错误 `detail`。
 
