@@ -15,7 +15,7 @@ from pallas.console.webui.update_apply_progress import has_active_update_apply_j
 
 from .console_read_cache import cached_read, drop_read_cache
 from .extended_common import check_pallas_write_token
-from .manager import DEFAULT_WEBUI_DIST_ZIP_REPO
+from .manager import DEFAULT_WEBUI_DIST_ZIP_REPO, WebuiReleaseChannel
 
 if TYPE_CHECKING:
     from .config import Config
@@ -383,6 +383,7 @@ def register_update_router(
     @router.get(f"{x}/update/webui/versions", include_in_schema=True)
     async def _webui_versions(
         limit: int = Query(default=20, ge=1, le=50),
+        channel: WebuiReleaseChannel = "stable",
     ) -> JSONResponse:
         from .manager import (
             DEFAULT_WEBUI_DIST_ZIP_ASSET,
@@ -398,7 +399,7 @@ def register_update_router(
         asset = str(getattr(plugin_config, "pallas_webui_dist_zip_asset", "") or DEFAULT_WEBUI_DIST_ZIP_ASSET)
         github_token = str(getattr(plugin_config, "pallas_protocol_github_token", "") or "").strip()
         try:
-            versions = await list_webui_release_versions(repo, asset, token=github_token, limit=limit)
+            versions = await list_webui_release_versions(repo, asset, token=github_token, limit=limit, channel=channel)
         except Exception as e:  # noqa: BLE001
             from pallas.core.shared.utils.format_exception import format_exception_for_log
 
@@ -408,6 +409,7 @@ def register_update_router(
             "ok": True,
             "data": {
                 "repo": repo,
+                "channel": channel,
                 "current_tag": str(installed.get("tag") or "").strip() or None,
                 "versions": versions,
             },
@@ -655,6 +657,7 @@ def register_update_router(
     @router.post(f"{x}/update/apply", include_in_schema=True)
     async def _update_apply(
         tag: str | None = Query(default=None, max_length=64, description="目标 WebUI 发布版本；留空使用配置"),
+        channel: WebuiReleaseChannel = "stable",
         token: str | None = Query(default=None),
         x_pallas_token: str | None = Header(default=None, alias="X-Pallas-Token"),
     ) -> JSONResponse:
@@ -668,7 +671,9 @@ def register_update_router(
 
         repo = str(getattr(plugin_config, "pallas_webui_dist_zip_repo", "") or DEFAULT_WEBUI_DIST_ZIP_REPO)
         asset = str(getattr(plugin_config, "pallas_webui_dist_zip_asset", "") or "dist.zip")
-        tag = (tag or "").strip() or str(getattr(plugin_config, "pallas_webui_dist_zip_tag", "") or "")
+        tag = (tag or "").strip()
+        if not tag and channel == "stable":
+            tag = str(getattr(plugin_config, "pallas_webui_dist_zip_tag", "") or "")
         github_token = str(getattr(plugin_config, "pallas_protocol_github_token", "") or "").strip()
         if has_active_update_apply_job():
             raise HTTPException(status_code=409, detail="update_busy")
@@ -683,6 +688,7 @@ def register_update_router(
                     repo=repo,
                     asset=asset,
                     tag=tag,
+                    channel=channel,
                     github_token=github_token,
                     refresh_runtime_meta=True,
                     on_progress=on_progress,

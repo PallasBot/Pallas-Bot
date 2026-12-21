@@ -158,6 +158,15 @@ async def test_run_ai_callback_uses_redis_claim_authority(monkeypatch: pytest.Mo
 
     assert result == {"message": "ok"}
 
+    from pallas.product.llm.delivery import deliver_llm_chat_result
+
+    claimed = {"task_type": LLM_CHAT_TASK_TYPE, "bot_id": "111", "group_id": 222}
+    monkeypatch.setattr(ai_callback_runner.TaskManager, "claim_task", AsyncMock(return_value=claimed))
+    dispatch = AsyncMock(return_value={"message": "ok"})
+    monkeypatch.setattr(ai_callback_runner, "_run_claimed_callback", dispatch)
+    await deliver_llm_chat_result("direct", status="success", text="收到", delivery_source="semantic_direct")
+    assert dispatch.await_args.kwargs["task"]["delivery_source"] == "semantic_direct"
+
 
 @pytest.mark.asyncio
 async def test_run_ai_callback_keeps_non_chat_json_text_literal(monkeypatch: pytest.MonkeyPatch) -> None:

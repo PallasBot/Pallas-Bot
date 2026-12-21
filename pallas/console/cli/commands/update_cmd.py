@@ -14,6 +14,7 @@ def register(sub: argparse._SubParsersAction) -> None:
     bot.set_defaults(handler=run_bot)
 
     webui = update_sub.add_parser("webui", help="下载并解压 WebUI dist")
+    webui.add_argument("--channel", choices=("stable", "dev"), default="stable", help="更新频道（默认 stable）")
     webui.set_defaults(handler=run_webui)
 
 
@@ -33,12 +34,12 @@ def run_bot(args: argparse.Namespace) -> int:
     return asyncio.run(work())
 
 
-def run_webui(_args: argparse.Namespace) -> int:
+def run_webui(args: argparse.Namespace) -> int:
     async def work() -> int:
         from pallas.console.cli.update_ops import WebuiUpdateError, apply_webui_dist_update
 
         try:
-            data = await apply_webui_dist_update(refresh_runtime_meta=False)
+            data = await apply_webui_dist_update(channel=args.channel, refresh_runtime_meta=False)
         except WebuiUpdateError as e:
             print(e.detail, file=sys.stderr)
             return 1

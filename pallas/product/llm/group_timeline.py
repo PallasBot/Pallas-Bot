@@ -6,6 +6,8 @@ import hashlib
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from nonebot import logger
+
 from pallas.core.foundation.db import Message, make_message_repository
 from pallas.product.llm import sender_identity
 from pallas.product.llm.sender_identity import speaker_label
@@ -35,6 +37,72 @@ class GroupTimelineContext:
     # 注入快照原料 (user_id, created_at, 文本)：时间线在场时由它替代群环境摘录
     # 产出注入快照，保持反馈溯源形态一致。
     snapshot_sources: tuple[tuple[int, int, str], ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class TurnTimeline:
+    text: str
+    images: list[dict[str, str]]
+    snapshot: list[dict[str, object]]
+    quoted_topic: str | None
+    allow_ambient: bool
+    context: GroupTimelineContext | None = None
+
+
+async def assemble_turn_timeline(
+    scope: tuple[int, int | None, int],
+    *,
+    message_id: int | None,
+    event_time: int | None,
+    trigger: str,
+    is_to_me: bool,
+    isolated: bool,
+    quoted_id: int | None,
+    target: ReplyTargetCandidate | None,
+    bot_reply: str | None,
+    override: str | None = None,
+) -> TurnTimeline:
+    bot, group, user = scope
+    # 空串阻止未知引用回退到本人的上一段对话；None 表示没有引用。
+    topic = None
+    if quoted_id:
+        topic = bot_reply or (target.text if target and target.sender_id == user else "")
+    if override in {"disable", "replace"}:
+        return TurnTimeline("", [], [], topic, False)
+    context = None
+    if group and should_include_group_timeline(is_to_me=is_to_me, speak_trigger=trigger, isolated_progress=isolated):
+        try:
+            context = await build_recent_group_timeline_context(
+                group,
+                current_message_id=message_id or None,
+                current_message_time=event_time,
+                current_user_id=user,
+                self_bot_id=bot,
+                quoted_message_id=quoted_id,
+                limit=4 if trigger == "ambient" else 8,
+                isolated_progress=isolated,
+            )
+        except Exception:
+            logger.debug("Group timeline unavailable for group [{}]", group)
+    parts = [context.text] if context and context.text else []
+    if bot_reply and (reply := sanitize_prompt_literal(bot_reply, max_len=500)):
+        parts.extend(("【牛牛刚才说】", reply))
+    relation = build_current_reply_context(
+        target=target,
+        current_user_id=user,
+        self_bot_id=bot,
+        explicitly_addressed=is_to_me or trigger in {"alias", "mention", "to_me"},
+        bot_reply_context_found=bool(bot_reply),
+    )
+    if relation:
+        parts.append(relation)
+    snapshot = []
+    images = []
+    if context and not isolated:
+        images = [{"speaker": item.speaker, "text": item.text, "url": item.url} for item in context.images]
+        if context.text:
+            snapshot = ambient_snapshot_from_timeline(context, bot_id=bot, group_id=group, self_bot_id=bot)
+    return TurnTimeline("\n".join(parts), images, snapshot, topic, not isolated and not snapshot, context)
 
 
 def should_include_group_timeline(*, is_to_me: bool, speak_trigger: str, isolated_progress: bool = False) -> bool:

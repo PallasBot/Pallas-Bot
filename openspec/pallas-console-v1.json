@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Pallas-Bot 控制台 API",
-    "version": "v4.6.1-69-g8530b019-dirty",
+    "version": "d294128-dirty",
     "description": "仅包含控制台 API 前缀下的接口。"
   },
   "paths": {
@@ -35953,6 +35953,20 @@
             }
           },
           {
+            "name": "channel",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "stable",
+                "dev"
+              ],
+              "type": "string",
+              "default": "stable",
+              "title": "Channel"
+            }
+          },
+          {
             "name": "token",
             "in": "query",
             "required": false,
@@ -36692,6 +36706,20 @@
               "title": "Tag"
             },
             "description": "目标 WebUI 发布版本；留空使用配置"
+          },
+          {
+            "name": "channel",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "stable",
+                "dev"
+              ],
+              "type": "string",
+              "default": "stable",
+              "title": "Channel"
+            }
           },
           {
             "name": "token",

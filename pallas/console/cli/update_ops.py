@@ -20,6 +20,8 @@ from pallas.core.shared.utils.format_exception import format_exception_for_log
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from packages.pb_webui.manager import WebuiReleaseChannel
+
 ProgressReporter = Callable[[int, str], None]
 
 
@@ -132,6 +134,7 @@ async def apply_webui_dist_update(
     repo: str | None = None,
     asset: str | None = None,
     tag: str | None = None,
+    channel: WebuiReleaseChannel = "stable",
     github_token: str | None = None,
     refresh_runtime_meta: bool = False,
     on_progress: ProgressReporter | None = None,
@@ -154,7 +157,7 @@ async def apply_webui_dist_update(
     defaults = webui_update_settings_from_repo()
     repo_name = normalize_webui_dist_zip_repo(repo if repo is not None else defaults["repo"])
     asset_name = (asset if asset is not None else defaults["asset"]).strip() or "dist.zip"
-    tag_name = (tag if tag is not None else defaults["tag"]).strip()
+    tag_name = (tag if tag is not None else defaults["tag"] if channel == "stable" else "").strip()
     token = github_token if github_token is not None else defaults["github_token"]
     public = webui_public_path()
 
@@ -171,6 +174,7 @@ async def apply_webui_dist_update(
             asset_name,
             tag_name,
             token=token,
+            channel=channel,
         )
     except WebuiReleaseCompatibilityError as e:
         raise WebuiUpdateError(str(e)) from e

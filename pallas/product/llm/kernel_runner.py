@@ -29,12 +29,6 @@ if TYPE_CHECKING:
 from pallas.product.llm.delivery import deliver_llm_chat_result
 
 
-async def _mark_delivery_source(request_id: str, source: str) -> None:
-    task = await TaskManager.get_task(request_id)
-    if task is not None:
-        task["delivery_source"] = source
-
-
 async def run_kernel_chat_job(
     request_id: str,
     *,
@@ -124,7 +118,6 @@ async def run_kernel_chat_job(
                 request_id=request_id,
                 trace={"status": "success", "semantic_protocol_direct": True, "agent_trace": None},
             )
-            await _mark_delivery_source(request_id, "protocol_direct")
             if gate_reason := await exit_gate_reason():
                 await record_exit_gate_skip(gate_reason)
                 return
@@ -132,6 +125,7 @@ async def run_kernel_chat_job(
                 request_id,
                 status="success",
                 text=protocol_candidate,
+                delivery_source="protocol_direct",
                 record_runtime_trace=False,
             )
             return
@@ -157,7 +151,6 @@ async def run_kernel_chat_job(
                 request_id=request_id,
                 trace={"status": "success", "semantic_style_direct": True, "agent_trace": None},
             )
-            await _mark_delivery_source(request_id, "semantic_direct")
             if gate_reason := await exit_gate_reason():
                 await record_exit_gate_skip(gate_reason)
                 return
@@ -165,6 +158,7 @@ async def run_kernel_chat_job(
                 request_id,
                 status="success",
                 text=direct_candidate,
+                delivery_source="semantic_direct",
                 record_runtime_trace=False,
             )
             return

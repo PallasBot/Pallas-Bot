@@ -2249,6 +2249,23 @@ def test_v3_uses_one_group_action_without_copying_examples(tmp_path, monkeypatch
         assert [item.interaction_action for item in selected] == ["tease"]
         block = ChatPromptAssembler._group_behavior_reference_block(ResolvedGroupExpression(behavior_patterns=selected))
         assert block and "蛋糕" not in block and "面试" not in block
+        style = mod.SemanticStyleResolution(
+            behavior_patterns=selected,
+            continuation_patterns=[mod.ContinuationPattern()],
+            matched_examples=[("甲", ""), ("乙", "收到"), ("丙", "没入选")],
+            matched_example_sources=[
+                mod.SemanticStyleDirectPair(trigger_text=t, reply_text=r, source_example_id=t)
+                for t, r in [("甲", ""), ("乙", "收到"), ("丙", "没入选")]
+            ],
+        )
+        expression = ResolvedGroupExpression.from_style(style, {}, group_chat=True)
+        assert expression.injection_types() == ["direct_example", "behavior_pattern"]
+        assert [item["example_id"] for item in expression.snapshot()] == [selected[0].feedback_id, "乙"]
+        disabled = ResolvedGroupExpression.from_style(
+            style, {"group_expression": {"mode": "disable"}, "behavior_reference": {"mode": "replace"}},
+            group_chat=True,
+        )
+        assert not disabled.snapshot() and not disabled.injection_types()
 
     remote = mod.resolve_cached_semantic_style(
         99,

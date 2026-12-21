@@ -93,11 +93,61 @@ def account_choice(choices: dict[int, set[str]], bot_id: int, text: str) -> str:
     return matches.pop() if len(matches) == 1 else ""
 
 
-def build_topic_interests(runs: list[BehaviorRun], now: int, *, for_account: bool = False) -> InterestIndex:
+def topic_evidence(run: BehaviorRun, now: int) -> list[TopicInterest]:
     from pallas.product.llm.memory.auto_episode import delivered_choice
 
-    first_seen = {}
-    interests = {}
+    feedback = run.auto_feedback_payload
+    topics = feedback.get("confirmed_topics")
+    if (
+        not topics
+        or feedback.get("rejection_tone")
+        or run.final_outcome not in (BehaviorOutcome.NEUTRAL, BehaviorOutcome.ENGAGED)
+    ):
+        return []
+    direct = feedback.get("source") in {"session", "mixed"}
+    voluntary = feedback.get("voluntary_reply") is True and direct
+    choice = delivered_choice(run.reply_text)
+    engaged = direct and run.final_outcome == BehaviorOutcome.ENGAGED and now - run.created_at < 86400
+    # 一个简短回应可以承接唯一话题；多个话题并列时只采信牛牛提到的部分。
+    return [
+        TopicInterest(term, voluntary, choice if term in choice else "", confirmed=False, last_engaged=engaged)
+        for term in topics
+        if len(topics) == 1 or term in run.reply_text.lower()
+    ]
+
+
+@dataclass(slots=True)
+class TopicHistory:
+    mentioned_at: int | None = None
+    interested_at: int | None = None
+    voluntary: bool = False
+    choice: str = ""
+    confirmed: bool = False
+
+    def observe(self, topic: TopicInterest, run: BehaviorRun, initiated: bool) -> TopicInterest | None:
+        mentioned = topic.term in run.reply_text.lower()
+        interested = initiated or topic.voluntary or bool(topic.choice)
+        if not mentioned and not interested:
+            return None
+        if mentioned and self.mentioned_at is None:
+            self.mentioned_at = run.created_at
+        if interested and self.interested_at is None:
+            self.interested_at = run.created_at
+        self.voluntary |= topic.voluntary
+        self.choice = topic.choice or self.choice
+        cutoff = run.created_at - 86400
+        if (interested and self.mentioned_at is not None and self.mentioned_at <= cutoff) or (
+            mentioned and self.interested_at is not None and self.interested_at <= cutoff
+        ):
+            self.confirmed = True
+        if self.confirmed:
+            return TopicInterest(topic.term, self.voluntary, self.choice, last_engaged=topic.last_engaged)
+        return None
+
+
+def build_topic_interests(runs: list[BehaviorRun], now: int, *, for_account: bool = False) -> InterestIndex:
+    histories: dict[tuple[int, int, int], dict[str, TopicHistory]] = {}
+    interests: InterestIndex = {}
     horizon = (90 if for_account else 14) * 86400
     for run in sorted(runs, key=lambda item: item.created_at):
         if (
@@ -109,56 +159,28 @@ def build_topic_interests(runs: list[BehaviorRun], now: int, *, for_account: boo
         ):
             continue
         key = (run.bot_id, run.group_id, run.user_id)
-        if (
-            run.score_delta < 0
-            and run.final_outcome in (BehaviorOutcome.AWKWARD, BehaviorOutcome.DERAILED)
-            and (run.auto_feedback_payload.get("source") != "ambient")
-        ):
-            for term in list(first_seen.get(key, {})):
+        feedback = run.auto_feedback_payload
+        if feedback.get("shadow_feedback") or feedback.get("source") == "ambient":
+            continue
+        if run.score_delta < 0 and run.final_outcome in (BehaviorOutcome.AWKWARD, BehaviorOutcome.DERAILED):
+            for term in list(histories.get(key, {})):
                 if term in run.user_text.lower() or term in run.reply_text.lower():
-                    del first_seen[key][term]
+                    del histories[key][term]
                     interests.get(key, {}).pop(term, None)
             continue
-        topics = run.auto_feedback_payload.get("confirmed_topics")
-        if not topics or run.final_outcome not in (BehaviorOutcome.NEUTRAL, BehaviorOutcome.ENGAGED):
+        topics = topic_evidence(run, now)
+        if not topics:
             continue
-        voluntary = (
-            run.auto_feedback_payload.get("voluntary_reply") is True
-            and run.auto_feedback_payload.get("source") in {"session", "mixed"}
-            and not run.auto_feedback_payload.get("rejection_tone")
-        )
-        choice = delivered_choice(run.reply_text) if not run.auto_feedback_payload.get("rejection_tone") else ""
-        initiated = voluntary or expresses_interest(run.reply_text)
-        history = first_seen.setdefault(key, {})
-        for term in topics:
-            mentioned = term in run.reply_text.lower()
-            evidence = history.setdefault(term, {})
-            chose_topic = term in choice
-            if chose_topic:
-                evidence["choice"] = choice
+        initiated = expresses_interest(run.reply_text)
+        history = histories.setdefault(key, {})
+        for topic in topics:
+            term = topic.term
+            evidence = history.setdefault(term, TopicHistory())
+            if confirmed := evidence.observe(topic, run, initiated):
+                interests.setdefault(key, {})[term] = confirmed
+            elif for_account and topic.choice:
                 # 单次改口足以暂停旧偏好，但不能单独证明新偏好。
-                if for_account and not evidence.get("confirmed"):
-                    interests.setdefault(key, {})[term] = TopicInterest(term, voluntary, choice, confirmed=False)
-            interested = initiated or chose_topic
-            if mentioned:
-                evidence.setdefault("mentioned", run.created_at)
-            if interested:
-                evidence.setdefault("interested", run.created_at)
-            if voluntary:
-                evidence["voluntary"] = True
-            cutoff = run.created_at - 86400
-            if (interested and evidence.get("mentioned", now) <= cutoff) or (
-                mentioned and evidence.get("interested", now) <= cutoff
-            ):
-                evidence["confirmed"] = True
-                interests.setdefault(key, {})[term] = TopicInterest(
-                    term,
-                    "voluntary" in evidence,
-                    evidence.get("choice", ""),
-                    last_engaged=run.final_outcome == BehaviorOutcome.ENGAGED
-                    and run.auto_feedback_payload.get("source") in {"session", "mixed"}
-                    and not run.auto_feedback_payload.get("shadow_feedback"),
-                )
+                interests.setdefault(key, {})[term] = topic
     return {key: terms for key, terms in interests.items() if terms}
 
 
@@ -180,6 +202,23 @@ class Participation:
     new_plan: bool = False
     checkin: bool = False
     choice: str = ""
+
+    def signals(self, *, affinity: float | None, topic_interest: bool, multi_party: bool) -> tuple[str, ...]:
+        return tuple(
+            name
+            for name, active in (
+                ("relationship", affinity is not None),
+                ("shared_topic", self.topic is not None),
+                ("last_engaged", self.topic and self.topic.last_engaged),
+                ("topic_interest", topic_interest),
+                ("active_plan", self.plan),
+                ("new_plan", self.new_plan),
+                ("checkin", self.checkin),
+                ("preference", self.choice),
+                ("multi_party", multi_party),
+            )
+            if active
+        )
 
     def candidate_rank(self, score: int) -> tuple[int, int, bool, bool]:
         return (

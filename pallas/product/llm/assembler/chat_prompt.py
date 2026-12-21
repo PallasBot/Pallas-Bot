@@ -13,7 +13,11 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
 
     from pallas.product.llm.assembler.context import ChatContextBundle
-    from pallas.product.llm.repeater_semantic_style import BehaviorStrategy
+    from pallas.product.llm.repeater_semantic_style import (
+        BehaviorStrategy,
+        ControlledBehaviorPattern,
+        SemanticStyleResolution,
+    )
     from pallas.product.llm.reply_shape import ReplyShapePolicy
     from pallas.product.llm.turn_policy import TurnPolicy
 
@@ -23,9 +27,76 @@ class ResolvedGroupExpression:
     matched_examples: list[tuple[str, str]] = field(default_factory=list)
     baseline_note: str = ""
     behavior_strategies: list[BehaviorStrategy] = field(default_factory=list)
-    behavior_patterns: list[object] = field(default_factory=list)
+    behavior_patterns: list[ControlledBehaviorPattern] = field(default_factory=list)
     continuation_patterns: list[object] = field(default_factory=list)
     prompt_block: str = ""
+    example_ids: list[str] = field(default_factory=list)
+
+    @classmethod
+    def from_style(
+        cls, style: SemanticStyleResolution, overrides: Mapping[str, Mapping[str, Any]], *, group_chat: bool
+    ) -> ResolvedGroupExpression:
+        from pallas.product.llm.repeater_semantic_style import SemanticStyleDirectPair, semantic_style_source_example_id
+
+        def enabled(section: str) -> bool:
+            return overrides.get(section, {}).get("mode") not in {"disable", "replace"}
+
+        examples, ids = [], []
+        if enabled("group_expression"):
+            for index, (trigger, reply) in enumerate(style.matched_examples[:2]):
+                if not sanitize_prompt_block(reply, max_len=120):
+                    continue
+                sources = style.matched_example_sources
+                pair = (
+                    sources[index]
+                    if index < len(sources)
+                    else SemanticStyleDirectPair(trigger_text=trigger, reply_text=reply)
+                )
+                examples.append((trigger, reply))
+                ids.append(semantic_style_source_example_id(pair))
+        behavior = enabled("behavior_reference")
+        patterns = style.behavior_patterns[:1] if behavior else []
+        strategies = (
+            [
+                item
+                for item in style.behavior_strategies[:2]
+                if sanitize_prompt_block(item.scene, max_len=80) and sanitize_prompt_block(item.action, max_len=120)
+            ]
+            if behavior and not patterns
+            else []
+        )
+        rhythm = group_chat and enabled("turn_policy") and style.active_pipeline == "v3"
+        return cls(
+            matched_examples=examples,
+            example_ids=ids,
+            baseline_note=style.baseline_note if rhythm else "",
+            prompt_block=style.prompt_block if enabled("group_expression") and style.active_pipeline == "v2" else "",
+            behavior_patterns=patterns,
+            behavior_strategies=strategies,
+            continuation_patterns=style.continuation_patterns[:1] if behavior and not patterns else [],
+        )
+
+    def snapshot(self) -> list[dict[str, str]]:
+        rows = [{"example_id": pattern.feedback_id} for pattern in self.behavior_patterns]
+        rows.extend(
+            {"example_id": source, "trigger": trigger, "reply": reply}
+            for (trigger, reply), source in zip(self.matched_examples, self.example_ids, strict=True)
+        )
+        return rows
+
+    def injection_types(self) -> list[str]:
+        return [
+            name
+            for name, value in (
+                ("direct_example", self.matched_examples),
+                ("behavior_pattern", self.behavior_patterns),
+                ("behavior_strategy", self.behavior_strategies),
+                ("continuation_pattern", self.continuation_patterns),
+                ("rhythm", self.baseline_note),
+                ("v2_style", sanitize_prompt_block(self.prompt_block, max_len=240)),
+            )
+            if value
+        ]
 
 
 @dataclass(frozen=True)
