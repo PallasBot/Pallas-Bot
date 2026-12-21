@@ -251,12 +251,24 @@ async def test_send_repeater_answers_registers_sent_message_for_reply_context(mo
                 raise ActionFailed(retcode=100, message="HTTP download failed: 400")
             return {"message_id": 70001}
 
+    from collections import OrderedDict
+    from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
     from packages.repeater.responder import PreparedReplies
+    from pallas.core.platform.ingress import repeater_timeline as timeline
+
+    monkeypatch.setattr(timeline, "_preview_enabled", True)
+    monkeypatch.setattr(timeline, "_previews", {})
+    monkeypatch.setattr(timeline, "records", OrderedDict())
+    source = SimpleNamespace(group_id=20002, self_id=10001, message_id=-700)
+    timeline.begin(source)
+    timeline.capture_source(source, "群友原话")
 
     confirm = AsyncMock()
-    prepared = PreparedReplies([Message("原句"), Message("失败片段")], confirm, "trigger", "answer")
+    prepared = PreparedReplies(
+        [Message("原句"), Message("失败片段")], confirm, "trigger", "answer", source_message_id=-700
+    )
 
     async def pass_proc(item, *_args):
         return Message("复读回复") if str(item) == "原句" else item
@@ -273,6 +285,11 @@ async def test_send_repeater_answers_registers_sent_message_for_reply_context(mo
 
     await fanout_reply.send_repeater_answers(10001, 20002, prepared)
     confirm.assert_awaited_once_with(Message("复读回复"))
+    preview = timeline.snapshot_message_preview((20002, -700, 10001))
+    assert preview is not None
+    assert preview["source"] == "群友原话"
+    assert preview["delivered"] == ["复读回复"]
+    timeline.configure_message_preview(False)
 
     recorder.assert_called_once_with(
         group_id=20002,
@@ -283,8 +300,6 @@ async def test_send_repeater_answers_registers_sent_message_for_reply_context(mo
     from packages.repeater import responder
     from pallas.core.platform.ingress import reply_coordination
     from pallas.core.platform.ingress.reply_coordination import claim_reply
-
-    from collections import OrderedDict
 
     monkeypatch.setattr(reply_coordination, "_claims", OrderedDict())
     monkeypatch.setattr(reply_coordination, "_traces", OrderedDict())

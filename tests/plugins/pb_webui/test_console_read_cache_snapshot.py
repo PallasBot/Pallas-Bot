@@ -279,16 +279,18 @@ def test_container_metrics_are_scoped_and_unknown_is_not_unlimited(tmp_path, mon
 
 @pytest.mark.asyncio
 async def test_runtime_endpoint_samples_first_request_and_shares_system_snapshot(monkeypatch) -> None:
+    from unittest.mock import AsyncMock, Mock
+
+    import psutil
     from fastapi import APIRouter, FastAPI
     from httpx import ASGITransport, AsyncClient
-    import psutil
-    from unittest.mock import AsyncMock, Mock
 
     from packages.pb_webui import system_home_api as home
     from packages.pb_webui.config import Config
 
     clear_extended_read_cache()
     calls = []
+
     def sample(*, interval, percpu=False):
         calls.append((interval, percpu))
         return [20.0, 40.0] if percpu else 30.0
@@ -314,7 +316,8 @@ async def test_runtime_endpoint_samples_first_request_and_shares_system_snapshot
             assert a.status_code == b.status_code == 200
             runtime = a.json()["data"]
             assert runtime == b.json()["data"]
-            assert runtime["cpu_percent"] == 30.0 and runtime["cpu_per_core"] == [20.0, 40.0]
+            assert runtime["cpu_percent"] == 30.0
+            assert runtime["cpu_per_core"] == [20.0, 40.0]
             assert runtime["sampled_at"] > 0
             assert calls == [(0.2, True)]
             plugins.assert_not_awaited()
@@ -336,7 +339,8 @@ async def test_runtime_endpoint_samples_first_request_and_shares_system_snapshot
             monkeypatch.setattr("packages.pb_webui.ingress_metrics_history.read_ingress_metrics_history", read_history)
             responses = await asyncio.gather(*(client.get("/pallas/api/ingress-dispatch/history") for _ in range(2)))
             assert all(response.json()["data"]["bucket_sec"] == 15 for response in responses)
-            assert len(readers) == 1 and readers[0] != threading.get_ident()
+            assert len(readers) == 1
+            assert readers[0] != threading.get_ident()
             from pallas.core.platform.ingress.reply_coordination import trace_decision
             from pallas.core.platform.multi_bot import group_online_cache
 
@@ -347,24 +351,38 @@ async def test_runtime_endpoint_samples_first_request_and_shares_system_snapshot
             trace_decision(103, -89, 101, "learn", "enqueued")
             trace_decision(103, -89, 102, "learn", "queue")
             monkeypatch.setattr(home, "get_bots", lambda: {"101": object(), "102": object()})
-            monkeypatch.setattr(group_online_cache, "recent_local_group_bot_ids", lambda group: [101] if group == 103 else [])
+            monkeypatch.setattr(
+                group_online_cache, "recent_local_group_bot_ids", lambda group: [101] if group == 103 else []
+            )
             path = "/pallas/api/repeater-metrics/trace"
             params = {"group_id": 103, "bot_id": 101, "message_id": -89}
-            from pallas.core.platform.ingress import repeater_timeline as timeline
-            from types import SimpleNamespace
             from collections import OrderedDict, deque
+            from types import SimpleNamespace
+
+            from pallas.core.platform.ingress import repeater_timeline as timeline
 
             monkeypatch.setattr(timeline, "records", OrderedDict())
             monkeypatch.setattr(timeline, "samples", deque(maxlen=512))
             clock = [100.0]
             monkeypatch.setattr(timeline, "monotonic", lambda: clock[0])
             event = SimpleNamespace(self_id=101, group_id=103, message_id=-89, _repeat_received=99.0)
+            monkeypatch.setattr(timeline, "_preview_enabled", False)
+            monkeypatch.setattr(timeline, "_previews", {})
             timeline.begin(event)
+            timeline.capture_source(event, "不能泄露的旧消息")
+            disabled = await client.get(path, params=params | {"include_content": True})
+            assert disabled.json()["data"]["preview_enabled"] is False
+            assert disabled.json()["data"]["message_preview"] is None
+            timeline.configure_message_preview(True)
+            monkeypatch.setattr("pallas.product.llm.secret_guard.collect_secret_values", lambda: ["synthetic-secret"])
+            timeline.capture_source(event, "测试触发 synthetic-secret")
             timeline.mark(event, "gate", "accepted")
             clock[0] += 1
             timeline.step((103, -89, 101), "send")
             clock[0] += 1
             timeline.step((103, -89, 101), "repeater_delivery", "sent")
+            timeline.capture_delivered((103, -89, 101), "确认投递")
+            timeline.capture_delivered((103, -89, 101), "")
             clock[0] += 1
             timeline.mark(event, "learn", "enqueued")
             timeline.step((103, -89, 101), "repeater_delivery", "sent")
@@ -373,10 +391,33 @@ async def test_runtime_endpoint_samples_first_request_and_shares_system_snapshot
             assert len(metrics["recent"]) == 1
             assert metrics["recent"][0]["learn"] == "enqueued"
             assert metrics["recent"][0]["total_ms"] == 3000
-            assert not (await client.get("/pallas/api/repeater-metrics/trace", params=params | {"bot_id": 102})).json()["data"].get("timeline")
+            assert (
+                not (await client.get("/pallas/api/repeater-metrics/trace", params=params | {"bot_id": 102}))
+                .json()["data"]
+                .get("timeline")
+            )
             result = await client.get(path, params=params)
             assert result.json()["data"]["stages"] == {"learn": "enqueued"}
             assert result.headers["cache-control"] == "no-store"
+            assert result.json()["data"]["message_preview"] is None
+            assert "测试触发" not in str(metrics)
+            detail = await client.get(path, params=params | {"include_content": True})
+            assert detail.headers["cache-control"] == "no-store"
+            assert detail.json()["data"]["message_preview"] == {
+                "source": "测试触发 [已屏蔽]",
+                "delivered": ["确认投递", None],
+                "more": False,
+                "remaining_ms": 116000,
+            }
+            assert "message_preview" not in metrics["recent"][0]
+            for scope in ({"group_id": 104}, {"bot_id": 102}):
+                hidden = await client.get(path, params=params | scope | {"include_content": True})
+                assert hidden.json()["data"]["message_preview"] is None
+            clock[0] += 121
+            expired = await client.get(path, params=params | {"include_content": True})
+            assert expired.json()["data"]["message_preview"] is None
+            timeline.configure_message_preview(False)
+            assert not timeline._previews
             for other in ({"group_id": 104}, {"bot_id": 102}, {"message_id": 89}):
                 assert (await client.get(path, params=params | other)).json()["data"]["stages"] == {}
             assert (await client.get(path, params=params | {"message_id": 0})).status_code == 422

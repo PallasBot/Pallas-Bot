@@ -9,7 +9,7 @@ from nonebot.adapters import Bot  # noqa: TC002
 from nonebot.adapters.onebot.v11 import GroupMessageEvent, permission
 
 from pallas.core.foundation.config import BotConfig
-from pallas.core.platform.ingress.repeater_timeline import mark
+from pallas.core.platform.ingress.repeater_timeline import capture_source, mark
 from pallas.core.platform.ingress.reply_coordination import trace_repeater
 from pallas.core.platform.shard.repeater_ingress_metrics import record_repeater_ingress_early_discard
 from pallas.core.shared.utils.media_cache import insert_image
@@ -49,6 +49,8 @@ async def execute_repeater_message(bot: Bot, event: GroupMessageEvent) -> None:
             f"user [{event.user_id}] msg_id [{event.message_id}] preview [{pv}]"
         )
         return
+
+    capture_source(event, ctx.plain_body)
 
     from pallas.product.llm.reply_target_candidates import record_reply_target_candidate
 

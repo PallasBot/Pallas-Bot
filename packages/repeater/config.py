@@ -151,6 +151,14 @@ class Config(BaseModel, extra="ignore"):
         ),
         json_schema_extra=_ui("学习与持久化", 70),
     )
+    diagnostic_message_preview: bool = Field(
+        default=False,
+        description=field_help(
+            "在复读详情显示消息正文",
+            "默认关闭；仅保留通过审查的触发消息和实际发送的回复，最多在内存保留 2 分钟，不写入诊断日志或数据库",
+        ),
+        json_schema_extra=_ui("诊断", 10),
+    )
     enable_reaction: bool = Field(
         default=True,
         description="允许 Bot 在 QQ 消息上添加表情回应",
@@ -205,10 +213,13 @@ class Config(BaseModel, extra="ignore"):
 
 
 def sync_repeater_runtime_constants(cfg: Config) -> None:
+    from pallas.core.platform.ingress.repeater_timeline import configure_message_preview
+
     from . import emoji_reaction as emoji_mod
     from . import model as model_mod
     from . import responder as resp_mod
 
+    configure_message_preview(cfg.diagnostic_message_preview)
     for mod in (model_mod, resp_mod, emoji_mod):
         mod.plugin_config = cfg
 

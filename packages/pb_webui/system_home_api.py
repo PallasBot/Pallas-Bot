@@ -769,8 +769,13 @@ def register_system_home_router(
         group_id: int = Query(gt=0),
         bot_id: int = Query(gt=0),
         message_id: int = Query(),
+        include_content: bool = Query(default=False),
     ) -> dict[str, Any]:
-        from pallas.core.platform.ingress.repeater_timeline import snapshot
+        from pallas.core.platform.ingress.repeater_timeline import (
+            message_preview_enabled,
+            snapshot,
+            snapshot_message_preview,
+        )
         from pallas.core.platform.ingress.reply_coordination import decision_trace
         from pallas.core.platform.multi_bot.group_online_cache import recent_local_group_bot_ids
 
@@ -779,10 +784,22 @@ def register_system_home_router(
             raise HTTPException(status_code=422, detail="消息 ID 不能为 0")
         stages = {}
         timeline = None
+        preview = None
         if str(bot_id) in get_bots() and bot_id in recent_local_group_bot_ids(group_id):
+            key = (group_id, message_id, bot_id)
             stages = decision_trace(group_id, message_id).get(bot_id, {})
-            timeline = snapshot((group_id, message_id, bot_id))
-        return {"ok": True, "data": {"stages": stages, "timeline": timeline}}
+            timeline = snapshot(key)
+            if include_content and timeline is not None:
+                preview = snapshot_message_preview(key)
+        return {
+            "ok": True,
+            "data": {
+                "stages": stages,
+                "timeline": timeline,
+                "preview_enabled": message_preview_enabled(),
+                "message_preview": preview,
+            },
+        }
 
     @router.get(f"{x}/repeater-metrics/history", include_in_schema=True)
     async def _repeater_metrics_history(limit: int = Query(default=168, ge=1, le=24 * 30)) -> JSONResponse:
