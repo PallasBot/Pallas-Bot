@@ -599,11 +599,15 @@ def test_llm_section_payload_exposes_ui_metadata(isolated_webui_settings) -> Non
     from pallas.console.webui.env_sections import apply_webui_env_section_patch, webui_env_section_payload
     from pallas.product.llm.config import get_llm_config
 
+    legacy = {"LLM_EMBEDDING_API_BACKENDS": '[{"provider_id":"old"}]'}
+    isolated_webui_settings.write_text(json.dumps({"env": legacy}), encoding="utf-8")
     patch = {
         "llm_ambient_turn_window": False, "llm_ambient_turn_idle_sec": 2.25,
         "llm_account_choices_enabled": True, "llm_plan_checkin_enabled": True,
     }
     saved = apply_webui_env_section_patch("llm", patch)
+    stored = json.loads(isolated_webui_settings.read_text(encoding="utf-8"))["env"]
+    assert legacy.items() <= stored.items()
     assert saved["application"]["runtime_status"] == "applied"
     assert all(getattr(get_llm_config(), key) == value for key, value in patch.items())
 
@@ -629,6 +633,8 @@ def test_llm_section_payload_exposes_ui_metadata(isolated_webui_settings) -> Non
     by_name = {field["name"]: field for field in data["fields"]}
     assert all(by_name[key]["current"] == value for key, value in patch.items())
     assert by_name["llm_chat_char_budget"]["ui_surface"] == "budget"
+    assert "llm_embedding_api_backends" not in by_name
+    assert "backends" not in by_name["llm_embedding_provider_id"]["ui_gateway"]
     assert by_name["llm_chat_enabled"]["ui_surface"] == "internal"
     assert by_name["llm_chat_enabled"]["ui_group"] == ""
     assert by_name["llm_memory_decay_half_life_days"]["ui_surface"] == "advanced"

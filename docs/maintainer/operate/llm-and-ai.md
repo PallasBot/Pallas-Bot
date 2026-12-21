@@ -150,7 +150,6 @@ flowchart TD
 | `LLM_EMBEDDING_MODEL` | `stub` | 模型标识；`stub` 为占位。`openai` 且仍写 stub 时实际用 `text-embedding-3-small`；`local` 时可留 stub（默认 `BAAI/bge-small-zh-v1.5`） |
 | `LLM_EMBEDDING_PROVIDER_ID` | （空） | Provider 名册 id；选中后走该线路的 base_url/密钥。空则回落对话主线 |
 | `LLM_EMBEDDING_BASE_URL` / `API_KEY` | （空） | 可选手填；覆盖名册 / 对话主线 |
-| `LLM_EMBEDDING_API_BACKENDS` | `[]` | 备线 JSON；由「Embedding 线路」面板维护 |
 
 ### 怎么开真实 Embedding
 

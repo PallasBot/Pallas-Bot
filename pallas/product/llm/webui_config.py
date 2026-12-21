@@ -1081,7 +1081,6 @@ class LlmWebuiConfig(BaseModel):
                 "api_key": "llm_embedding_api_key",
                 "model": "llm_embedding_model",
             },
-            backends="llm_embedding_api_backends",
             title="Embedding 线路",
             subtitle="从名册选 Provider 或手填地址；模型名写在线路里。",
             label="Embedding 线路",
@@ -1113,14 +1112,6 @@ class LlmWebuiConfig(BaseModel):
             "敏感项，保存后以落盘为准",
         ),
         json_schema_extra={"secret": True},
-    )
-    llm_embedding_api_backends: list[dict] = Field(
-        default_factory=list,
-        description=field_help(
-            "Embedding 备线",
-            "主线路失败时的备用网关列表（JSON）；一般由 Embedding 线路面板维护，无需手改",
-            "条目含 provider_id，或 base_url+api_key，可选 model",
-        ),
     )
     llm_memory_rag_top_k: int = Field(
         default=3,
@@ -1542,7 +1533,6 @@ def get_llm_webui_config() -> LlmWebuiConfig:
         llm_embedding_provider_id=str(getattr(cfg, "llm_embedding_provider_id", "") or ""),
         llm_embedding_base_url=str(getattr(cfg, "llm_embedding_base_url", "") or ""),
         llm_embedding_api_key=str(getattr(cfg, "llm_embedding_api_key", "") or ""),
-        llm_embedding_api_backends=list(getattr(cfg, "llm_embedding_api_backends", None) or []),
         llm_memory_rag_top_k=cfg.llm_memory_rag_top_k,
         llm_memory_max_per_group=cfg.llm_memory_max_per_group,
         llm_memory_content_max_len=cfg.llm_memory_content_max_len,

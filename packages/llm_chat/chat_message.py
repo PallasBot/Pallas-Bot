@@ -62,8 +62,7 @@ from pallas.product.llm.current_turn_decision import (
     CurrentTurnDecisionInput,
     CurrentTurnDeliveryStyle,
     decide_current_turn_with_model,
-    should_include_recent_pair_for_turn,
-    should_read_persistent_memory_for_turn,
+    should_skip_group_ambient_for_turn,
 )
 from pallas.product.llm.event_observation import current_event_observation, record_event_stage
 from pallas.product.llm.followup_window import (
@@ -146,6 +145,7 @@ from pallas.product.llm.turn_style_layers import (
 )
 from pallas.product.llm.turn_telemetry import new_turn_id, record_turn_event
 from pallas.product.llm.vision_content import user_message_has_vision_content, vision_payload_from_segments
+from pallas.product.persona.compile_persona_prompt import load_base_system_prompt
 from pallas.product.persona.peer_bots_prompt import save_peer_alias_from_teach
 from pallas.product.persona.self_identity import (
     extract_generic_self_aliases,
@@ -160,7 +160,6 @@ from pallas.product.persona.self_identity import (
 
 from . import startup as _startup  # noqa: F401
 from .config import Config, get_llm_chat_config
-from .prompts import get_system_prompt
 from .replies import (
     LLM_CHAT_ALIAS_SAVED_REPLY,
     LLM_CHAT_MEMORY_SAVED_REPLY,
@@ -178,10 +177,6 @@ def load_chat_prompt_overrides(bot_id: int, group_id: int | None):
     if group_id is None:
         return None
     return load_prompt_overrides(bot_id=bot_id, group_id=group_id)
-
-
-def clear_speak_alias_cache_for_tests() -> None:
-    _speak_alias_cache.clear()
 
 
 def emit_turn_telemetry(
@@ -1082,10 +1077,9 @@ async def prepare_and_submit_llm_chat_turn(
         route_started = time.perf_counter()
         session_id = event.get_session_id()
         system_prompt = ""
-        bundle = None
         persona_bundle = None
         try:
-            bundle, temperature, token_count = await build_persona_llm_context(
+            persona_bundle, temperature, token_count = await build_persona_llm_context(
                 int(bot.self_id),
                 group_id,
                 plain or msg,
@@ -1093,36 +1087,35 @@ async def prepare_and_submit_llm_chat_turn(
                 base_system=llm_chat_prompt_override.get(),
                 base_system_path=chat_cfg.llm_chat_system_prompt_path or None,
             )
-            persona_bundle = bundle
-            system_prompt = bundle.system.strip()
+            system_prompt = persona_bundle.system.strip()
         except Exception:
             logger.exception("compile_persona_prompt failed, falling back to static system prompt")
             temperature = None
             token_count = None
 
         if not system_prompt:
-            system_prompt = get_system_prompt()
+            system_prompt = load_base_system_prompt(custom_path=chat_cfg.llm_chat_system_prompt_path or None)
         if not system_prompt:
             trace("submit", "failed", "missing_system_prompt")
             logger.error("llm chat system prompt file is missing or empty")
             return
 
-        persona_for_gate = None
-        if persona_bundle is not None:
-            try:
-                persona_raw = persona_bundle.metadata.persona
-                if isinstance(persona_raw, dict):
-                    from pallas.product.persona.model import ResolvedPersona
+        raw = getattr(getattr(persona_bundle, "metadata", None), "persona", None)
+        persona_dict = raw if isinstance(raw, dict) else None
+        persona = None
+        if persona_dict is not None:
+            from pallas.product.persona.model import ResolvedPersona
 
-                    persona_for_gate = ResolvedPersona(**persona_raw)
-            except Exception:
-                persona_for_gate = None
+            try:
+                persona = ResolvedPersona(**persona_dict)
+            except (TypeError, ValueError):
+                pass
 
         gate_result = evaluate_llm_reply_gate_result(
             plain or msg,
             confirmed_followup=speak_trigger == "followup",
             cfg=llm_cfg,
-            persona=persona_for_gate,
+            persona=persona,
             bot_id=int(bot.self_id),
             group_id=group_id,
         )
@@ -1161,7 +1154,6 @@ async def prepare_and_submit_llm_chat_turn(
         trace("reply_gate", "proceed", getattr(gate_result, "reason", None) or "ok")
         record_bot_llm_task(LLM_CHAT_TASK_TYPE, "reply_gate_proceed")
 
-        corpus_fallback = ""
         llm_route = "plain_llm_chat"
 
         gate = await check_llm_chat_gate(event, group_id, cfg=llm_cfg)
@@ -1514,11 +1506,7 @@ async def prepare_and_submit_llm_chat_turn(
             # 显式空集合阻止 client 重新选型，也不保留补参和确认信息。
             tool_meta = {}
         reply_target = turn_policy.reply_target
-        include_persistent_history = should_read_persistent_memory_for_turn(
-            focus_text,
-            turn_policy.social_action,
-        )
-        include_recent_pair = should_include_recent_pair_for_turn(
+        skip_group_ambient = should_skip_group_ambient_for_turn(
             focus_text,
             turn_policy.social_action,
             explicitly_addressed=is_to_me or speak_trigger in {"alias", "mention", "followup"},
@@ -1565,7 +1553,6 @@ async def prepare_and_submit_llm_chat_turn(
             user_id=user_id,
             query_text=focus_text,
             cfg=llm_cfg,
-            allow_persistent_memory=include_persistent_history,
             group_timeline="" if isolated_progress else timeline.text,
             recent_user_turns=recent_turns,
             quoted_topic=timeline.quoted_topic,
@@ -1617,16 +1604,7 @@ async def prepare_and_submit_llm_chat_turn(
         pre_submit_context_durations_ms["last_assistant_reply"] = int(
             (time.perf_counter() - last_assistant_reply_started) * 1000
         )
-        raw = getattr(getattr(persona_bundle, "metadata", None), "persona", None)
-        persona_dict = raw if isinstance(raw, dict) else None
-        group_expression_profile = None
-        if persona_dict is not None:
-            from pallas.product.persona.model import ResolvedPersona
-
-            try:
-                group_expression_profile = ResolvedPersona(**persona_dict).group_expression_profile
-            except (TypeError, ValueError):
-                pass
+        group_expression_profile = persona.group_expression_profile if persona is not None else None
         reply_shape = resolve_reply_shape(turn_policy, group_expression_profile)
         from pallas.product.llm.reply_shape import resolve_reply_hard_cap
         from pallas.product.llm.scene_style import scene_length_cap
@@ -1651,11 +1629,9 @@ async def prepare_and_submit_llm_chat_turn(
             and not user_message_has_vision_content(msg)
             and not referenced_message
         )
-        include_history = include_persistent_history or include_recent_pair
         exchange_tone = None
         if (
             casual_group
-            and include_history
             and not turn_policy.give_space
             and not has_multi_party
             and not replied_message_id
@@ -1790,15 +1766,13 @@ async def prepare_and_submit_llm_chat_turn(
                 )
         ambient_turns: list[dict[str, object]] = []
         ambient_message_tokens: list[str] = []
-        include_group_ambient = include_history and not include_recent_pair and timeline.allow_ambient
+        include_group_ambient = not skip_group_ambient and timeline.allow_ambient
         prepared_messages = await build_llm_chat_messages(
             int(bot.self_id),
             group_id,
             user_id,
             llm_user_text,
             cfg=llm_cfg,
-            include_history=include_history,
-            history_limit=None,
             selected_history=selected_history,
             group_target=casual_group and speak_trigger != "ambient",
             include_group_ambient=include_group_ambient,
@@ -1884,7 +1858,6 @@ async def prepare_and_submit_llm_chat_turn(
                 "personal_plan": personal_plan and unquoted,
                 "progress_target": progress_target,
                 "plan_addressed": bool(is_to_me and not has_multi_party),
-                "fallback_text": corpus_fallback,
                 "llm_route": llm_route,
                 "turn_tool_policy": turn_policy.tool_policy,
                 "candidate_tool_count": candidate_tool_count,
@@ -1947,8 +1920,6 @@ async def prepare_and_submit_llm_chat_turn(
                 temperature=temperature,
                 knowledge_retrieval_trace=knowledge_retrieval_trace,
                 hybrid_retrieval_trace=hybrid_retrieval_trace,
-                include_session_history=include_history,
-                session_history_limit=None,
                 include_group_ambient_history=include_group_ambient,
                 prepared_messages=prepared_messages,
                 group_timeline_images=timeline.images,
@@ -1963,7 +1934,6 @@ async def prepare_and_submit_llm_chat_turn(
                     "candidate_tool_count": candidate_tool_count,
                     "current_turn_action": current_turn_decision.action,
                     "self_aliases": self_aliases[:8],
-                    "conversation_fallback_text": corpus_fallback,
                     "command_source_segments": command_source_segments,
                     "social_action": turn_policy.social_action,
                     "give_space": turn_policy.give_space,

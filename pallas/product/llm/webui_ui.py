@@ -295,7 +295,6 @@ MEMORY_FIELD_NAMES: tuple[str, ...] = (
     "llm_embedding_model",
     "llm_embedding_base_url",
     "llm_embedding_api_key",
-    "llm_embedding_api_backends",
     "llm_memory_rag_top_k",
     "llm_memory_max_per_group",
     "llm_memory_content_max_len",
@@ -674,7 +673,7 @@ INTERNAL_FIELD_NAMES: tuple[str, ...] = (
 )
 
 SESSION_PANEL_FIELDS = _flatten_groups(SESSION_GROUPS)
-MEMORY_PANEL_FIELDS = [*_flatten_groups(MEMORY_GROUPS), "llm_embedding_api_backends"]
+MEMORY_PANEL_FIELDS = _flatten_groups(MEMORY_GROUPS)
 
 PANELS: list[dict[str, Any]] = [
     {
