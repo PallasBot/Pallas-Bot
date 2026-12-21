@@ -676,6 +676,29 @@ async def clear_reply_query_snapshot_cache(keywords: str | None = None) -> None:
             _reply_query_snapshot_inflight.pop(key, None)
 
 
+def finish_reply_snapshot(key: str, task: asyncio.Task[Any]) -> None:
+    from pallas.core.foundation.db.pool_budget import is_pg_pool_timeout_error
+    from pallas.core.platform.ingress.hotpath_metrics import record_reply_decision
+    from pallas.product.corpus.find_cache import mark_reply_db_fail
+    from pallas.product.corpus.reply_perf_config import reply_snapshot_max_entries, reply_snapshot_ttl_sec
+
+    error = None if task.cancelled() else task.exception()
+    if _reply_query_snapshot_inflight.get(key) is not task:
+        return
+    _reply_query_snapshot_inflight.pop(key)
+    if task.cancelled():
+        return
+    if error is not None:
+        if isinstance(error, TimeoutError) or is_pg_pool_timeout_error(error):
+            mark_reply_db_fail(key)
+            record_reply_decision("reply_snapshot_timeout")
+        return
+    _reply_query_snapshot_cache[key] = (time.monotonic() + reply_snapshot_ttl_sec(), task.result())
+    _reply_query_snapshot_cache.move_to_end(key)
+    while len(_reply_query_snapshot_cache) > reply_snapshot_max_entries():
+        _reply_query_snapshot_cache.popitem(last=False)
+
+
 async def cached_reply_query_snapshot(
     keywords: str,
     loader,
@@ -683,16 +706,13 @@ async def cached_reply_query_snapshot(
     from pallas.core.foundation.db.pool_budget import is_pg_pool_timeout_error, pg_pool_under_pressure
     from pallas.core.platform.ingress.hotpath_metrics import record_reply_snapshot
     from pallas.product.corpus.find_cache import mark_reply_db_fail, reply_db_fail_active
-    from pallas.product.corpus.reply_perf_config import (
-        reply_snapshot_max_entries,
-        reply_snapshot_query_timeout_sec,
-        reply_snapshot_ttl_sec,
-    )
+    from pallas.product.corpus.reply_perf_config import reply_snapshot_query_timeout_sec
 
     key = (keywords or "").strip()
     if not key:
         return None
     if pg_pool_under_pressure(threshold=0.55):
+        mark_reply_db_fail(key)
         record_reply_snapshot(hit=False, skipped=True)
         logger.debug(
             "Reply query snapshot skipped because the PostgreSQL pool is under pressure for keyword length [{}].",
@@ -719,46 +739,27 @@ async def cached_reply_query_snapshot(
             _reply_query_snapshot_cache.pop(key, None)
         task = _reply_query_snapshot_inflight.get(key)
         if task is None:
-            task = asyncio.create_task(loader(key))
+            task = asyncio.create_task(asyncio.wait_for(loader(key), timeout=reply_snapshot_query_timeout_sec()))
             _reply_query_snapshot_inflight[key] = task
+            task.add_done_callback(lambda done: finish_reply_snapshot(key, done))
             record_reply_snapshot(hit=False)
         else:
             # 与 inflight 合并：算命中同类请求，避免重复打库计数偏高
             record_reply_snapshot(hit=True)
 
     try:
-        ctx = await asyncio.wait_for(asyncio.shield(task), timeout=reply_snapshot_query_timeout_sec())
+        return await asyncio.shield(task)
     except TimeoutError:
-        async with _reply_query_snapshot_lock:
-            if _reply_query_snapshot_inflight.get(key) is task:
-                _reply_query_snapshot_inflight.pop(key, None)
-        record_reply_snapshot(hit=False)
         logger.debug("Reply query snapshot timed out for keyword length [{}].", len(key))
         return None
     except Exception as exc:
-        async with _reply_query_snapshot_lock:
-            current = _reply_query_snapshot_inflight.get(key) is task
-            if current:
-                _reply_query_snapshot_inflight.pop(key, None)
         if is_pg_pool_timeout_error(exc):
-            if current:
-                mark_reply_db_fail(key)
             logger.debug(
                 "Reply query snapshot skipped after a database timeout for keyword length [{}].",
                 len(key),
             )
             return None
         raise
-
-    async with _reply_query_snapshot_lock:
-        if _reply_query_snapshot_inflight.get(key) is not task:
-            return ctx
-        _reply_query_snapshot_inflight.pop(key, None)
-        _reply_query_snapshot_cache[key] = (time.monotonic() + reply_snapshot_ttl_sec(), ctx)
-        _reply_query_snapshot_cache.move_to_end(key)
-        while len(_reply_query_snapshot_cache) > reply_snapshot_max_entries():
-            _reply_query_snapshot_cache.popitem(last=False)
-    return ctx
 
 
 async def vacuum_message_table() -> None:

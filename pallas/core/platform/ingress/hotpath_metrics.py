@@ -69,6 +69,20 @@ REPLY_COUNTERS = (
     "reply_snapshot_hit",
     "reply_snapshot_miss",
     "reply_snapshot_skip",
+    "reply_snapshot_timeout",
+    "corpus_hit",
+    "corpus_negative_hit",
+    "corpus_coalesced",
+    "corpus_miss",
+    "corpus_cooldown",
+    "corpus_expired",
+    "corpus_invalidated",
+    "corpus_invalidated_learn",
+    "corpus_invalidated_prefetch",
+    "corpus_invalidated_other",
+    "corpus_clear",
+    "corpus_capacity_clear",
+    "bundle_transient_skip",
     "reply_query_uncached",
 )
 _COUNTERS = (
@@ -101,6 +115,7 @@ _STAGE_KEYS = (
     "feedback",
     "select",
     "sql_context",
+    "sql_acquire",
     "sql_ban",
     "sql_answer",
     "sql_message",
@@ -382,6 +397,8 @@ def _stage_percentiles() -> dict[str, float | None]:
 
 
 def hotpath_metrics_snapshot() -> dict[str, Any]:
+    from pallas.product.corpus.find_cache import reply_inflight_metrics
+
     _rollover_if_needed()
     bundle_lookups = int(_state["bundle_lookup_calls"])
     cache_hits = int(_state["bundle_cache_hit"]) + int(_state["bundle_cache_negative_hit"])
@@ -398,6 +415,7 @@ def hotpath_metrics_snapshot() -> dict[str, Any]:
         "day_key": _day_key or _today_key(),
         **{key: int(_state[key]) for key in _COUNTERS},
         **budget,
+        **reply_inflight_metrics(),
         "route_ms_p50": _percentile(_route_ms, 0.50),
         "route_ms_p95": _percentile(_route_ms, 0.95),
         "keywords_ms_p50": _percentile(_keywords_ms, 0.50),
@@ -458,6 +476,10 @@ def merge_hotpath_metrics(rows: list[dict[str, Any]]) -> dict[str, Any]:
         "day_key": day_key or _today_key(),
         **counters,
         **budget_counters,
+        "corpus_inflight": sum(int(row.get("corpus_inflight") or 0) for row in rows if isinstance(row, dict)),
+        "corpus_oldest_ms": max(
+            (int(row.get("corpus_oldest_ms") or 0) for row in rows if isinstance(row, dict)), default=0
+        ),
         **merged_pct,
         "bundle_cache_hit_ratio": round(cache_hits / lookups, 4) if lookups else None,
         "reply_snapshot_hit_ratio": round(snap_hit / snap_total, 4) if snap_total else None,

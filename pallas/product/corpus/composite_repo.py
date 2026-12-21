@@ -285,7 +285,7 @@ class CompositeContextRepository:
         from pallas.core.foundation.db.modules import Answer, Context
         from pallas.product.corpus.find_cache import invalidate_find_cache
 
-        await invalidate_find_cache(keywords)
+        await invalidate_find_cache(keywords, reason="learn")
         if created:
             schedule_mirror_insert(
                 fed=self._fed,

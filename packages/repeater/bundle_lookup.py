@@ -11,6 +11,7 @@ from nonebot import logger
 from pallas.core.foundation.config.repo_settings import repo_env_raw_value
 from pallas.core.foundation.db.pool_budget import is_pg_pool_timeout_error
 from pallas.core.platform.ingress.hotpath_metrics import record_bundle_lookup, record_reply_decision
+from pallas.product.corpus.find_cache import reply_db_fail_active
 
 from .bundle_cache import (
     lookup_cached_reply_bundle,
@@ -85,7 +86,7 @@ async def find_reply_bundle_bounded(chat: Chat) -> Any | None:
     else:
         record_reply_decision("bundle_coalesced")
     try:
-        bundle = await asyncio.shield(task)
+        bundle, unavailable = await asyncio.shield(task)
     except TimeoutError:
         mark(data, "lookup", "timeout")
         record_bundle_lookup(
@@ -93,8 +94,7 @@ async def find_reply_bundle_bounded(chat: Chat) -> Any | None:
             cache_hit=False,
             error="timeout",
         )
-        # 超时也短负缓存，避免热群连环打满 PG
-        store_cached_reply_miss(*key, scope=scope)
+        record_reply_decision("bundle_transient_skip")
         logger.debug(
             "repeater.find_reply_bundle timeout bot={} group={} limit_sec={}",
             bot_id,
@@ -111,7 +111,7 @@ async def find_reply_bundle_bounded(chat: Chat) -> Any | None:
             error=error,
         )
         if is_pg_pool_timeout_error(exc):
-            store_cached_reply_miss(*key, scope=scope)
+            record_reply_decision("bundle_transient_skip")
             logger.debug(
                 "repeater.find_reply_bundle db_timeout bot={} group={}",
                 bot_id,
@@ -141,17 +141,23 @@ async def find_reply_bundle_bounded(chat: Chat) -> Any | None:
     )
     if found:
         store_cached_reply_bundle(*key, bundle, scope=scope)
+    elif unavailable or reply_db_fail_active(keywords):
+        record_reply_decision("bundle_transient_skip")
     else:
         store_cached_reply_miss(*key, scope=scope)
     return bundle
 
 
-async def _find_reply_bundle(chat: Chat, *, limit_sec: float) -> Any | None:
+async def _find_reply_bundle(chat: Chat, *, limit_sec: float) -> tuple[Any | None, bool]:
     if limit_sec <= 0:
-        return await chat.find_reply_bundle()
-    return await asyncio.wait_for(chat.find_reply_bundle(), timeout=limit_sec)
+        bundle = await chat.find_reply_bundle()
+    else:
+        bundle = await asyncio.wait_for(chat.find_reply_bundle(), timeout=limit_sec)
+    return bundle, getattr(chat.chat_data, "reply_query_unavailable", False)
 
 
 def _discard_inflight_bundle_lookup(lookup_key: str, completed: asyncio.Task[Any]) -> None:
+    if not completed.cancelled():
+        completed.exception()
     if _inflight_bundle_lookups.get(lookup_key) is completed:
         _inflight_bundle_lookups.pop(lookup_key, None)

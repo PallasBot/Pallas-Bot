@@ -131,7 +131,7 @@ async def import_remote_context_to_local(local, ctx: Context) -> bool:
     exists = await local.context_exists_by_keywords(key)
     if not exists:
         await local.insert(ctx)
-        await invalidate_find_cache(key)
+        await invalidate_find_cache(key, reason="prefetch")
         return True
     for ans in ctx.answers:
         if not ans.messages:
@@ -148,7 +148,7 @@ async def import_remote_context_to_local(local, ctx: Context) -> bool:
                 message=text,
                 append_on_existing=True,
             )
-    await invalidate_find_cache(key)
+    await invalidate_find_cache(key, reason="prefetch")
     return True
 
 

@@ -626,6 +626,7 @@ class Responder:
             return None
 
         if pg_pool_under_pressure(threshold=0.55):
+            chat_data.reply_query_unavailable = True
             mark(chat_data, "lookup", "pg")
             record_reply_decision("reply_skip_pg")
             logger.debug(
@@ -645,6 +646,7 @@ class Responder:
                 context = await context_repo.find_by_keywords(keywords)
         except Exception as exc:
             if is_pg_pool_timeout_error(exc):
+                chat_data.reply_query_unavailable = True
                 record_reply_decision("reply_skip_db_timeout")
                 mark(chat_data, "lookup", "db_timeout")
                 logger.debug(

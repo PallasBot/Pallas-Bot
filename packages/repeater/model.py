@@ -69,6 +69,7 @@ class ChatData:
     message_id: int | None = None
     reply_to_message_id: int | None = None
     suppressed_by_rage: bool = False
+    reply_query_unavailable: bool = False
 
     _keywords_size: int = 2
 

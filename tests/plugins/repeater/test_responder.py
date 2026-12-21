@@ -77,6 +77,11 @@ async def test_bundle_lookup_tracks_corpus_scope(monkeypatch):
     assert await lookup(chat) is None
     assert await lookup(chat) is None
 
+    chat.find_reply_bundle = AsyncMock(side_effect=[TimeoutError(), "恢复"])
+    data.raw_message = "超时重试"
+    assert await lookup(chat) is None
+    assert await lookup(chat) == "恢复"
+
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("layer", ["composite", "snapshot"])
@@ -114,6 +119,61 @@ async def test_invalidated_corpus_query_cannot_replace_new_result(layer, monkeyp
     finally:
         release.set()
         await pending
+        await invalidate(key)
+
+    inflight = lifecycle._reply_query_snapshot_inflight if layer == "snapshot" else find_cache._reply_find_inflight
+    started.clear()
+    release.clear()
+    pending = asyncio.create_task(lookup(key, old_read))
+    await asyncio.wait_for(started.wait(), 1)
+    shared = inflight[key]
+    pending.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await pending
+    release.set()
+    await asyncio.wait_for(asyncio.shield(shared), 1)
+    await asyncio.sleep(0)
+    assert key not in inflight
+    assert await lookup(key, fresh) == "旧"
+    await invalidate(key)
+
+    started.clear()
+    release.clear()
+    pending = asyncio.create_task(lookup(key, old_read))
+    await asyncio.wait_for(started.wait(), 1)
+    survivor = asyncio.create_task(lookup(key, fresh))
+    await asyncio.sleep(0)
+    pending.cancel()
+    release.set()
+    await asyncio.gather(pending, return_exceptions=True)
+    assert await survivor == "旧"
+    await invalidate(key)
+    with pytest.raises(ValueError):
+        await lookup(key, AsyncMock(side_effect=ValueError("失败")))
+    assert key not in inflight
+    assert await lookup(key, fresh) == "新"
+    await invalidate(key)
+
+    if layer == "composite":
+        from pallas.core.platform.ingress.hotpath_metrics import hotpath_metrics_snapshot
+
+        before = hotpath_metrics_snapshot()
+        empty = AsyncMock(return_value=None)
+        assert await lookup(key, empty) is None
+        assert await lookup(key, empty) is None
+        empty.assert_awaited_once()
+        await invalidate(key, reason="prefetch")
+        after = hotpath_metrics_snapshot()
+        for counter in ("corpus_miss", "corpus_negative_hit", "corpus_invalidated_prefetch"):
+            assert after[counter] == before[counter] + 1
+        assert after["corpus_inflight"] == before["corpus_inflight"]
+    else:
+        monkeypatch.setattr("pallas.product.corpus.reply_perf_config.reply_snapshot_query_timeout_sec", lambda: 0.01)
+        assert await lookup(key, lambda _: asyncio.sleep(10)) is None
+        assert key not in inflight
+        assert find_cache.reply_db_fail_active(key)
+        await find_cache.invalidate_find_cache(key)
+        assert await lookup(key, fresh) == "新"
         await invalidate(key)
 
 
