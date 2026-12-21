@@ -5,11 +5,16 @@ from __future__ import annotations
 import platform
 import re
 import time
+from pathlib import Path
 
 from pallas.core.foundation.bot_version import get_bot_current_version, get_pallas_bot_version_for_reporting
 
 _PROCESS_STARTED_AT = time.monotonic()
 _GIT_DESCRIBE_RE = re.compile(r"^(?P<version>.+)-\d+-g[0-9a-f]{4,40}(?P<dirty>-dirty)?$", re.IGNORECASE)
+
+
+def running_in_docker() -> bool:
+    return Path("/.dockerenv").is_file()
 
 
 def _format_uptime(elapsed_sec: float) -> str:
@@ -59,7 +64,9 @@ def format_runtime_status_text(*, self_id: str | int | None = None) -> str:
         lines.append(f"本机 QQ：{self_id}")
 
     system = platform.system() or "unknown"
-    if system == "Linux":
+    if system == "Linux" and running_in_docker():
+        system = "Docker"
+    elif system == "Linux":
         try:
             system = platform.freedesktop_os_release().get("NAME") or system
         except OSError:
