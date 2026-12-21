@@ -44,6 +44,7 @@ class TopicInterest:
     voluntary: bool
     choice: str = ""
     confirmed: bool = True
+    last_engaged: bool = False
 
     def hint(self) -> str:
         if self.choice:
@@ -151,7 +152,12 @@ def build_topic_interests(runs: list[BehaviorRun], now: int, *, for_account: boo
             ):
                 evidence["confirmed"] = True
                 interests.setdefault(key, {})[term] = TopicInterest(
-                    term, "voluntary" in evidence, evidence.get("choice", "")
+                    term,
+                    "voluntary" in evidence,
+                    evidence.get("choice", ""),
+                    last_engaged=run.final_outcome == BehaviorOutcome.ENGAGED
+                    and run.auto_feedback_payload.get("source") in {"session", "mixed"}
+                    and not run.auto_feedback_payload.get("shadow_feedback"),
                 )
     return {key: terms for key, terms in interests.items() if terms}
 
@@ -175,8 +181,13 @@ class Participation:
     checkin: bool = False
     choice: str = ""
 
-    def candidate_rank(self, score: int) -> tuple[int, int, bool]:
-        return int(bool(self.topic or self.plan)), score, bool(self.topic and self.topic.voluntary)
+    def candidate_rank(self, score: int) -> tuple[int, int, bool, bool]:
+        return (
+            int(bool(self.topic or self.plan)),
+            score,
+            bool(self.topic and self.topic.voluntary),
+            bool(self.topic and self.topic.last_engaged),
+        )
 
     def scores(self, text: str) -> bool:
         from pallas.product.llm.reply_necessity import is_low_value_social_turn
@@ -186,12 +197,13 @@ class Participation:
     def hint(self, *, ambient: bool, memory: str, recent: list[str], allow_choices: bool) -> str:
         if self.plan:
             return ""
-        if self.topic and self.topic.choice and allow_choices:
-            if self.topic.choice in memory or any(self.topic.choice in text for text in recent):
+        choice = (self.topic.choice if self.topic else "") or self.choice
+        if choice and allow_choices:
+            if choice in memory or any(choice in text for text in recent):
                 return ""
-            return self.topic.hint()
-        if self.choice and allow_choices:
-            return f"这几个选项里，你以前更偏爱「{self.choice}」。按你现在的想法选，不用提过去的对话。"
+            if self.topic and self.topic.choice:
+                return self.topic.hint()
+            return f"这几个选项里，你以前更偏爱「{choice}」。按你现在的想法选，不用提过去的对话。"
         return self.topic.hint() if ambient and self.topic and not self.topic.choice else ""
 
 

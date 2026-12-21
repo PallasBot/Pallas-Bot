@@ -201,9 +201,9 @@ def settle_behavior_run_outcome(
             return None
         body = "".join(json.dumps(item.model_dump(mode="json"), ensure_ascii=False) + "\n" for item in rows)
         atomic_write_text(path, body)
+        changed = False
         if updated.selected_pattern_ids and updated.score_delta:
             patterns = list_behavior_patterns()
-            changed = False
             for idx, item in enumerate(patterns):
                 if item.pattern_id not in updated.selected_pattern_ids:
                     continue
@@ -223,6 +223,20 @@ def settle_behavior_run_outcome(
                 break
         body = "".join(json.dumps(item.model_dump(mode="json"), ensure_ascii=False) + "\n" for item in rows)
         atomic_write_text(path, body)
+    if updated.turn_id and updated.final_outcome:
+        from pallas.product.llm.turn_telemetry import record_turn_event
+
+        record_turn_event(
+            turn_id=updated.turn_id,
+            stage="feedback",
+            decision="success",
+            reason=updated.final_outcome.value,
+            signals=(
+                "insufficient_evidence" if insufficient else "observed",
+                "pattern_scored" if changed else "no_pattern_score",
+            ),
+            scope={"bot": updated.bot_id, "group": updated.group_id, "user": updated.user_id},
+        )
     return updated
 
 

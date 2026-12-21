@@ -702,10 +702,15 @@ async def test_approval_tool_creates_pending_confirmation_then_executes_once(
 
     unrelated = assemble_tool_bundle(task="llm_chat", user_text="今天好热", bot_id=1, group_id=2, user_id=3)
     assert not unrelated.get("tool_choice_prefer")
-    followup = assemble_tool_bundle(task="llm_chat", user_text="确认", bot_id=1, group_id=2, user_id=3)
+    from pallas.product.llm.assembler.tools import assemble_turn_tools
+
+    other, pending = assemble_turn_tools((1, 2, 4), "确认", source=None, is_to_me=True)
+    assert not pending and not other.get("approval_consent")
+    followup, pending = assemble_turn_tools((1, 2, 3), "确认", source=None, is_to_me=True)
+    assert pending
     assert "demo__approved_action" in {item["function"]["name"] for item in followup["tool_schemas"]}
     assert followup["tool_choice_prefer"] == "required"
-    followup["approval_consent"] = {"demo.approved_action": {"job": "整理"}}
+    assert followup["approval_consent"] == {"demo.approved_action": {"job": "整理"}}
     calls = [
         {
             "id": "approve-2",

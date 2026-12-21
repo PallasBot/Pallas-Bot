@@ -11,7 +11,6 @@ from pallas.product.llm.behavior import (
     build_behavior_hint_text,
     build_retaliation_hint,
     classify_behavior_scene,
-    default_group_chat_behavior_hint,
     detect_attack_pressure,
     infer_behavior_feedback,
     infer_behavior_outcome,
@@ -164,7 +163,11 @@ def test_select_behavior_patterns_prefers_group_and_high_score() -> None:
     assert [item.pattern_id for item in picked] == ["group-1", "global-1"]
 
 
-def test_build_behavior_hint_text_is_short_and_action_oriented() -> None:
+def test_behavior_hint_survives_only_with_prompt_budget() -> None:
+    from pallas.product.llm.budget import trim_messages_to_char_budget
+    from pallas.product.llm.models import ChatCompletionMessage
+    from pallas.product.llm.turn_style_layers import apply_turn_hints
+
     text = build_behavior_hint_text(
         scene=BehaviorScene.PROVOCATION,
         actions=[
@@ -176,13 +179,12 @@ def test_build_behavior_hint_text_is_short_and_action_oriented() -> None:
     assert "轻吐槽一句就收" in text
     assert "别突然拐去别的话题" in text
     assert len(text) < 120
-
-
-def test_default_group_chat_behavior_hint_is_short() -> None:
-    text = default_group_chat_behavior_hint()
-    assert "回复尽量简短" in text
-    assert "不要刻意找话题" in text
-    assert len(text) < 100
+    user = ChatCompletionMessage(role="user", content="哈哈")
+    messages = apply_turn_hints([user], {"behavior": text, "variation": text, "tone": ""})
+    assert [m.content for m in messages] == [text, user.content]
+    assert messages[0].source_token == "behavior"
+    trimmed = trim_messages_to_char_budget(messages, system_prompt="", budget_chars=2)
+    assert trimmed == [user] and all(m.source_token != "behavior" for m in trimmed)
 
 
 def test_map_behavior_outcome_score() -> None:
@@ -545,6 +547,8 @@ def test_behavior_pattern_upsert_and_delete(tmp_path, monkeypatch) -> None:
 
 def test_settle_behavior_run_outcome_updates_pattern_score(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("PALLAS_DATA_DIR", str(tmp_path))
+    events = []
+    monkeypatch.setattr("pallas.product.llm.turn_telemetry.record_turn_event", lambda **event: events.append(event))
     save_behavior_patterns([
         BehaviorPattern(
             pattern_id="p1",
@@ -556,6 +560,7 @@ def test_settle_behavior_run_outcome_updates_pattern_score(tmp_path, monkeypatch
     append_behavior_run(
         BehaviorRun(
             request_id="req-1",
+            turn_id="a" * 32,
             scene=BehaviorScene.PROVOCATION,
             selected_pattern_ids=["p1"],
         )
@@ -565,6 +570,9 @@ def test_settle_behavior_run_outcome_updates_pattern_score(tmp_path, monkeypatch
     assert updated.final_outcome == BehaviorOutcome.ENGAGED
     assert updated.score_delta == 2
     assert list_behavior_patterns()[0].success_score == 2
+    assert settle_behavior_run_outcome("req-1", final_outcome=BehaviorOutcome.ENGAGED) is None
+    assert len(events) == 1 and events[0]["turn_id"] == "a" * 32
+    assert events[0]["reason"] == "engaged" and "pattern_scored" in events[0]["signals"]
 
 
 def test_behavior_run_annotation_update(tmp_path, monkeypatch) -> None:

@@ -536,6 +536,61 @@ def test_report_counts_incomplete_turns_and_ignores_bad_lines(tmp_path, monkeypa
     assert report["missing_stages"] == {"delivery": 1, "output": 1}
 
 
+def test_chat_turn_timeline_scopes_and_preserves_delivery_after_feedback(tmp_path, monkeypatch) -> None:
+    from fastapi import APIRouter, FastAPI
+    from fastapi.testclient import TestClient
+    from packages.pb_webui.chat_turns_api import register_chat_turns_router
+
+    monkeypatch.setattr(turn_telemetry, "plugin_data_dir", lambda *a, **kw: tmp_path)
+    writer = TurnTelemetryWriter()
+    turn = "a" * 32
+    writer.record(turn_id=turn, stage="ingress", decision="proceed", text="私密内容", scope={"bot": 9, "group": 47})
+    writer.record(turn_id=turn, stage="decision", decision="proceed", reason="reply")
+    writer.record(turn_id=turn, stage="delivery", decision="partial", sent_bubble_count=1)
+    writer.record(turn_id=turn, stage="feedback", decision="success", reason="engaged")
+    writer.record(turn_id="b"*32, stage="speak", decision="skip", reason="noise", scope={"group": 48})
+    writer.record(turn_id="c"*32, stage="delivery", decision="skipped", delivery_status="failed")
+    app = FastAPI()
+    router = APIRouter()
+    register_chat_turns_router(router, x="/pallas/api")
+    app.include_router(router)
+    client = TestClient(app)
+    base = "/pallas/api/llm/chat-turns"
+    listing = client.get(base, params={"group_id": 47, "state": "partial"}).json()["data"]
+    assert listing["total"] == 1 and listing["items"][0]["turn_id"] == turn
+    response = client.get(f"{base}/{turn}", params={"bot_id": 9})
+    assert "私密内容" not in response.text and "hash" not in response.text
+    events = response.json()["data"]["events"]
+    assert [e["layer"] for e in events] == ["perception", "decision", "execution", "feedback"]
+    assert events[-1]["reason"] == "engaged"
+    assert client.get(base, params={"state": "failed"}).json()["data"]["total"] == 1
+    assert client.get(base, params={"layer": "perception", "reason": "noise"}).json()["data"]["total"] == 1
+    assert client.get(base, params={"layer": "decision", "reason": "noise"}).json()["data"]["total"] == 0
+    assert client.get(f"{base}/{turn}", params={"group_id": 48}).status_code == 404
+    assert client.get(base, params={"limit": 201}).status_code == 422
+
+    from pallas.product.llm import chat_queue
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(chat_queue, "_QUEUE", {})
+    monkeypatch.setattr(turn_telemetry, "record_turn_event", writer.record)
+    monkeypatch.setattr(chat_queue, "_MAX_PENDING_PER_KEY", 2)
+    for uid in ("d", "e", "f"):
+        chat_queue.stash_pending_chat(9, 47, 7, "补充", turn_id=uid * 32)
+    merged = chat_queue.merge_queued_chat(9, 47, 7, "最后一句", turn_id=turn,
+                                          cfg=SimpleNamespace(llm_chat_queue_merge=True))
+    assert merged.text == "补充\n补充\n最后一句"
+    def last(uid):
+        return client.get(f"{base}/{uid * 32}", params={"group_id": 47}).json()["data"]["last_event"]
+
+    assert last("d")["reason"] == "queue_overflow"
+    assert last("e")["merged_into"] == last("f")["merged_into"] == turn
+    chat_queue.stash_pending_chat(9, 47, 7, "过期", turn_id="1"*32)
+    monkeypatch.setattr(chat_queue, "_PENDING_TTL_SEC", -1)
+    assert not chat_queue.has_pending_chat(9, 47, 7)
+    assert last("1")["reason"] == "queue_expired"
+
+
 def test_offline_latency_report_keeps_missing_fields_unknown() -> None:
     from tools.report_llm_latency import summarize_latency_events
 

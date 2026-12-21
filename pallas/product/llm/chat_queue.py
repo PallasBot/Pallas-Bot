@@ -31,6 +31,10 @@ class PendingChat:
     speak_trigger: str = ""
     followup_token: str = ""
     event: Any = None
+    turn_id: str = ""
+    ambient_score: int = 0
+    bot_id: int | None = None
+    group_id: int | None = None
 
     def __iter__(self):
         yield self.text
@@ -64,6 +68,22 @@ def should_merge_chat(text: str, *, is_to_me: bool, speak_trigger: str) -> bool:
     return not (has_reply_obligation(text) or infer_tool_domains(text))
 
 
+def record_queue_exit(entry: PendingChat, reason: str, merged_into: str = "") -> None:
+    if not entry.turn_id or entry.turn_id == merged_into:
+        return
+    from pallas.product.llm.turn_telemetry import record_turn_event
+
+    record_turn_event(
+        turn_id=entry.turn_id,
+        stage="reply_gate",
+        decision="skip",
+        reason=reason,
+        speak_trigger=entry.speak_trigger,
+        merged_into=merged_into,
+        scope={"bot": entry.bot_id, "group": entry.group_id},
+    )
+
+
 def _fresh_entries(key: str) -> list[PendingChat]:
     now = time.monotonic()
     entries: list[PendingChat] = []
@@ -71,6 +91,8 @@ def _fresh_entries(key: str) -> list[PendingChat]:
         entry = raw_entry if isinstance(raw_entry, PendingChat) else PendingChat(*raw_entry)
         if now - entry.created_at <= _PENDING_TTL_SEC:
             entries.append(entry)
+        else:
+            record_queue_exit(entry, "queue_expired")
     if entries:
         _QUEUE[key] = entries
     else:
@@ -100,11 +122,14 @@ def stash_pending_chat(
     speak_trigger: str = "",
     followup_token: str = "",
     event: Any = None,
+    turn_id: str = "",
+    ambient_score: int = 0,
 ) -> None:
     value = str(text or "").strip()
     if not value:
         return
-    entries = _QUEUE.setdefault(chat_queue_key(bot_id, group_id, user_id), [])
+    key = chat_queue_key(bot_id, group_id, user_id)
+    entries = _fresh_entries(key)
     entries.append(
         PendingChat(
             text=value,
@@ -114,16 +139,15 @@ def stash_pending_chat(
             speak_trigger=str(speak_trigger or "").strip(),
             followup_token=str(followup_token or "").strip(),
             event=event,
+            turn_id=turn_id,
+            ambient_score=ambient_score,
+            bot_id=bot_id,
+            group_id=group_id,
         )
     )
-    if len(entries) > _MAX_PENDING_PER_KEY:
-        del entries[: len(entries) - _MAX_PENDING_PER_KEY]
-
-
-def take_pending_chat(bot_id: int, group_id: int | None, user_id: int) -> str:
-    entries = _fresh_entries(chat_queue_key(bot_id, group_id, user_id))
-    _QUEUE.pop(chat_queue_key(bot_id, group_id, user_id), None)
-    return "\n".join(entry.text for entry in entries)
+    while len(entries) > _MAX_PENDING_PER_KEY:
+        record_queue_exit(entries.pop(0), "queue_overflow")
+    _QUEUE[key] = entries
 
 
 def take_pending_chat_one(bot_id: int, group_id: int | None, user_id: int) -> tuple[str, int]:
@@ -164,13 +188,19 @@ def merge_queued_chat(
     user_id: int,
     current_text: str,
     *,
+    turn_id: str,
     cfg: LlmConfig | None = None,
 ) -> ChatQueueMergeResult:
     c = cfg or get_llm_config()
     current = (current_text or "").strip()
     if not c.llm_chat_queue_merge:
         return ChatQueueMergeResult(text=current, merged=False)
-    queued = take_pending_chat(bot_id, group_id, user_id)
+    key = chat_queue_key(bot_id, group_id, user_id)
+    entries = _fresh_entries(key)
+    _QUEUE.pop(key, None)
+    for entry in entries:
+        record_queue_exit(entry, "queue_merged", turn_id)
+    queued = "\n".join(entry.text for entry in entries)
     if not queued:
         return ChatQueueMergeResult(text=current, merged=False)
     if queued == current:

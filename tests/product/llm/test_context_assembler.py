@@ -122,6 +122,15 @@ def test_quote_distinguishes_own_message_from_another_speaker():
         more[1].model_copy(update={"content": "那还让人跑一趟", "created_at": 119}),
     ]
     thread = setback + more + detail
+    again = [more[0].model_copy(update={"content": "面试失败了真难受"}), more[1]]
+    normal = recent_exchange_tone(pivot, again, user_id=7, event_time=130)
+    stronger = recent_exchange_tone(pivot, setback + again, user_id=7, event_time=130)
+    assert normal and stronger and stronger != normal
+    assert recent_exchange_tone(pivot, setback + again, user_id=7, event_time=165) == normal
+    duplicate = [setback[0].model_copy(update={"content": again[0].content}), setback[1]]
+    assert recent_exchange_tone(pivot, duplicate + again, user_id=7, event_time=130) == normal
+    unrelated = [setback[0].model_copy(update={"content": "比赛失败了真难受"}), setback[1]]
+    assert recent_exchange_tone(pivot, unrelated + again, user_id=7, event_time=130) == normal
     faded = recent_exchange_tone(pivot, thread, user_id=7, event_time=130)
     assert faded and faded == recent_exchange_tone(pivot, setback, user_id=7, event_time=163)
     assert faded != recent_exchange_tone(pivot, setback, user_id=7, event_time=162)
@@ -142,6 +151,9 @@ def test_quote_distinguishes_own_message_from_another_speaker():
         pair[1].model_copy(update={"content": "好耶！"}),
     ]
     assert recent_exchange_tone("那今晚吃顿好的", win, user_id=7, event_time=120)
+    license = [more[0].model_copy(update={"content": "我终于拿到驾照了"}), more[1]]
+    assert recent_exchange_tone(pivot, win + license, user_id=7, event_time=130) == stronger
+    assert recent_exchange_tone(pivot, setback + license, user_id=7, event_time=130) == normal
     assert progress_history("我也考完了", old) is None
     assert progress_history("我也考完驾照了", old) is None
 
@@ -841,6 +853,19 @@ async def test_short_social_turn_skips_persistent_personal_retrieval_but_keeps_t
     assert "短回合不该出现的旧话题" not in prompt
     assert "【允许保留的群时间线】" in prompt
     relationship_retrieval.assert_not_awaited()
+    from pallas.product.llm.memory.inject import read_turn_relationship
+
+    cfg = LlmConfig(llm_chat_enabled=True, llm_relationship_notes_enabled=True, llm_memory_rag_enabled=False)
+    snapshot = await read_turn_relationship(1, 42, 7, cfg)
+    relationship_retrieval.return_value = None
+    relationship_retrieval.side_effect = None
+    for speaker in (7, 8):
+        context = await assemble_direct_chat_context(
+            bot_id=1, group_id=42, user_id=speaker, query_text="今天怎么样", cfg=cfg,
+            turn_relationship=snapshot,
+        )
+        assert ("短回合不该出现的关系事实" in context.relationship) == (speaker == 7)
+    assert relationship_retrieval.await_count == 2
 
 
 @pytest.mark.asyncio

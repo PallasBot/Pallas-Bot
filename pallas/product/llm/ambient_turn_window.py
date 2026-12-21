@@ -23,7 +23,7 @@ if TYPE_CHECKING:
 
 @dataclass
 class AmbientCandidate:
-    rank: tuple[int, int, bool]
+    rank: tuple[int, int, bool, bool]
     sender: int
     message_id: int
     text: str
@@ -100,7 +100,8 @@ class AmbientWindow:
 async def choose_topic(candidates: list[AmbientCandidate]) -> None:
     """用已有轮次决策名额选人，个人记忆和工具权限在选定后单独检查。"""
     options = [
-        ReplyTargetCandidate(message_id=item.message_id, sender_id=item.sender, text=item.text) for item in candidates
+        ReplyTargetCandidate(message_id=item.message_id, sender_id=item.sender, text=item.text, mutual=item.rank[2])
+        for item in candidates
     ]
     turn = CurrentTurnDecisionInput(text="", reply_candidates=options, select_topic=True)
     decision = await decide_current_turn_with_model(turn, enabled=True)

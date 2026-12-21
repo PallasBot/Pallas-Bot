@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+from dataclasses import dataclass
 from typing import Any
 
 from nonebot import logger
@@ -576,6 +577,27 @@ async def append_memory_context(
     return result.system_prompt
 
 
+@dataclass(frozen=True, slots=True)
+class TurnRelationship:
+    scope: tuple[int, int | None, int]
+    profile: RelationshipProfile | None
+
+    @property
+    def affinity(self) -> float | None:
+        return self.profile.affinity if self.profile else None
+
+
+async def read_turn_relationship(bot_id: int, group_id: int | None, user_id: int, cfg: LlmConfig) -> TurnRelationship:
+    scope = bot_id, group_id, user_id
+    profile = None
+    if user_id and cfg.llm_relationship_notes_enabled and can_read_persistent_memory(cfg):
+        try:
+            profile = await retrieve_relationship_profile(*scope, cfg=cfg)
+        except Exception:
+            log_rate_limited(logger, "warning", "llm.relationship.read", "Relationship lookup failed for this turn")
+    return TurnRelationship(scope, profile)
+
+
 async def enrich_system_with_relationship_context(
     system_prompt: str,
     *,
@@ -586,12 +608,15 @@ async def enrich_system_with_relationship_context(
     include_fallback: bool = True,
     compact: bool = False,
     query_text: str = "",
+    turn_relationship: TurnRelationship | None = None,
 ) -> RelationshipInjectionResult:
     c = cfg or get_llm_config()
     empty_trace = {"hit_count": 0, "sources": [], "entries": [], "fallback": False}
     if not can_read_persistent_memory(c) or not c.llm_relationship_notes_enabled or not user_id:
         return RelationshipInjectionResult(system_prompt=system_prompt, trace=empty_trace)
-    profile: RelationshipProfile | None = await retrieve_relationship_profile(bot_id, group_id, user_id, cfg=c)
+    if turn_relationship is None or turn_relationship.scope != (bot_id, group_id, user_id):
+        turn_relationship = await read_turn_relationship(bot_id, group_id, user_id, c)
+    profile = turn_relationship.profile
     lines: list[str] = []
     sources: list[str] = []
     entries: list[dict[str, str]] = []

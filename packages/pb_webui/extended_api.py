@@ -101,6 +101,7 @@ def register_extended_api(
     from .ai_extension_api import register_ai_extension_router
     from .auth_security_api import register_auth_security_router
     from .bot_favorites_api import register_bot_favorites_router
+    from .chat_turns_api import register_chat_turns_router
     from .common_config_api import register_common_config_router
     from .db_api import register_db_router
     from .extended_common import check_pallas_write_token
@@ -182,6 +183,7 @@ def register_extended_api(
     register_common_config_router(router, x=x, plugin_config=plugin_config)
     register_llm_product_router(router, x=x, plugin_config=plugin_config)
     register_media_tasks_router(router, x=x, plugin_config=plugin_config)
+    register_chat_turns_router(router, x=x)
     register_logs_router(router, x=x, plugin_config=plugin_config)
     register_db_router(router, x=x, plugin_config=plugin_config)
     register_file_manager_router(router, x=x, plugin_config=plugin_config)

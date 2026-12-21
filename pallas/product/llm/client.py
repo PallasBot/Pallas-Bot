@@ -76,14 +76,6 @@ async def resolve_chat_messages(
     else:
         user_turn = format_user_turn(request.user_text, max_len=c.user_message_max_len)
         messages = [ChatCompletionMessage(role="user", content=user_turn)] if user_turn else []
-    if messages and request.style_user_hints:
-        from pallas.product.llm.turn_style_layers import merge_style_hints_before_last_user
-
-        messages = merge_style_hints_before_last_user(
-            messages,
-            list(request.style_user_hints),
-            message_cls=ChatCompletionMessage,
-        )
     return messages
 
 

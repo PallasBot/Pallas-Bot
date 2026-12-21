@@ -111,7 +111,7 @@ async def test_delivery_emits_status_for_complete_and_partial_bubbles(
         bot_id=99,
         bot_id_str="99",
         text='{"reply_segments":["第一条","第二条","第三条"]}',
-        parsed_agent_trace=None,
+        parsed_agent_trace={"tool_call_count": 2, "failed_tool_call_count": 1, "raw": "private"},
         history_summary=None,
         history_keep_messages=None,
         sleeper=lambda _delay: None,
@@ -119,6 +119,8 @@ async def test_delivery_emits_status_for_complete_and_partial_bubbles(
 
     delivery = next(event for event in events if event["stage"] == "delivery")
     assert result[2] is expected_delivered
+    assert delivery["tool_call_count"] == 2 and delivery["failed_tool_call_count"] == 1
+    assert "private" not in str(delivery)
     assert delivery["delivery_status"] == expected_status
     assert delivery["sent_bubble_count"] == sum(delivered_flags[: len(sent)])
     assert delivery["total_bubble_count"] == 3
