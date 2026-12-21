@@ -22,7 +22,9 @@ _GATE_KEYS = {key: f"repeater_{key}" for key in REPEATER_GATE_COUNTERS}
 _HOTPATH_COUNTERS = (*LEARN_SKIP_COUNTERS, "learn_enqueued_under_lane", *REPLY_COUNTERS)
 _OPTIONAL_COUNTER_KEYS = (*_HOTPATH_COUNTERS, *OVERLOAD_COUNTERS, *_GATE_KEYS.values())
 _REPLY_TIMINGS = tuple(
-    f"{stage}_ms_{pct}" for stage in ("bundle", "db_find", "sql_total", "select") for pct in ("p50", "p95")
+    f"{stage}_ms_{pct}"
+    for stage in ("bundle", "db_find", "sql_total", "sql_acquire", "sql_context", "sql_answer", "select")
+    for pct in ("p50", "p95")
 )
 _COUNTER_KEYS = (
     "group_messages",
@@ -193,6 +195,7 @@ def _sample(snapshot: dict[str, Any], *, ts: int) -> dict[str, Any]:
         "learn_enqueued": int(hotpath.get("learn_enqueued") or 0),
         **{key: int(hotpath[key]) for key in _HOTPATH_COUNTERS if key in hotpath},
         **{key: hotpath[key] for key in _REPLY_TIMINGS if hotpath.get(key) is not None},
+        **{key: hotpath[key] for key in ("corpus_inflight", "corpus_oldest_ms") if key in hotpath},
         "learn_persisted": int(hotpath.get("learn_persisted") or 0),
         "work_completed": int(work.get("completed_since_start") or 0),
     }

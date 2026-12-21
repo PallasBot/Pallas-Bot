@@ -267,6 +267,7 @@ class PgContextRepository:
         msg_cap, ans_cap = reply_query_caps(keywords)
         t_start = time.monotonic()
         async with _repo.get_session(read_only=True) as session:
+            acquired = time.monotonic()
             context_row = (
                 (
                     await session.execute(
@@ -289,7 +290,9 @@ class PgContextRepository:
                 .mappings()
                 .one_or_none()
             )
+            context_done = time.monotonic()
             row = None
+            answer_ms = None
             if context_row is not None:
                 answer_row = (
                     (
@@ -301,20 +304,19 @@ class PgContextRepository:
                                 FROM context_answer a
                                 WHERE a.context_id = :context_id
                                 ORDER BY a.count DESC, a.time DESC LIMIT :ans_cap
-                            ), ranked_messages AS (
-                                SELECT m.answer_id, m.message, m.id,
-                                       row_number() OVER (PARTITION BY m.answer_id ORDER BY m.id DESC) AS rn
-                                FROM context_answer_message m JOIN answers a ON a.id = m.answer_id
-                            ), messages AS (
-                                SELECT answer_id, jsonb_agg(message ORDER BY id) AS values
-                                FROM ranked_messages WHERE rn <= :msg_cap GROUP BY answer_id
                             )
                             SELECT COALESCE(jsonb_agg(jsonb_build_object(
                                 'keywords', a.keywords, 'group_id', a.group_id,
                                 'count', a.count, 'time', a.time,
                                 'messages', COALESCE(m.values, '[]'::jsonb)
                             ) ORDER BY a.count DESC, a.time DESC), '[]'::jsonb) AS answers
-                            FROM answers a LEFT JOIN messages m ON m.answer_id = a.id
+                            FROM answers a CROSS JOIN LATERAL (
+                                SELECT jsonb_agg(recent.message ORDER BY recent.id) AS values
+                                FROM (
+                                    SELECT id, message FROM context_answer_message
+                                    WHERE answer_id = a.id ORDER BY id DESC LIMIT :msg_cap
+                                ) recent
+                            ) m
                             """
                             ),
                             {"context_id": context_row["id"], "ans_cap": ans_cap, "msg_cap": msg_cap},
@@ -324,12 +326,17 @@ class PgContextRepository:
                     .one()
                 )
                 row = {**context_row, "answers": answer_row["answers"]}
+                answer_ms = (time.monotonic() - context_done) * 1000.0
         elapsed_ms = (time.monotonic() - t_start) * 1000.0
+        from pallas.core.platform.ingress.hotpath_metrics import record_stage_duration
+
+        record_stage_duration("sql_acquire", (acquired - t_start) * 1000.0)
+        context_ms = (context_done - acquired) * 1000.0
         if row is None:
             self._log_reply_query_slow(
                 keywords=keywords,
                 elapsed_ms=elapsed_ms,
-                context_ms=None,
+                context_ms=context_ms,
                 ban_ms=None,
                 answer_ms=None,
                 message_ms=None,
@@ -344,9 +351,9 @@ class PgContextRepository:
         self._log_reply_query_slow(
             keywords=keywords,
             elapsed_ms=elapsed_ms,
-            context_ms=None,
+            context_ms=context_ms,
             ban_ms=None,
-            answer_ms=None,
+            answer_ms=answer_ms,
             message_ms=None,
             ban_count=len(bans),
             answer_count=len(answers),
@@ -389,14 +396,12 @@ class PgContextRepository:
         if elapsed_ms < threshold_ms:
             return
         logger.debug(
-            "Corpus reply query used the slow path in [{:.1f}]ms: context [{:.1f}]ms, ban [{:.1f}]ms, "
-            "answers [{:.1f}]ms, messages [{:.1f}]ms; counts were ban [{}], answers [{}], "
+            "Corpus reply query used the slow path in [{:.1f}]ms: context and bans [{:.1f}]ms, "
+            "answers and messages [{:.1f}]ms; counts were ban [{}], answers [{}], "
             "messages [{}], hit [{}], and keyword length [{}].",
             elapsed_ms,
             context_ms or 0.0,
-            ban_ms or 0.0,
             answer_ms or 0.0,
-            message_ms or 0.0,
             ban_count,
             answer_count,
             message_count,
