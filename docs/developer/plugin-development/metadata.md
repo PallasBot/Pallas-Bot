@@ -48,6 +48,10 @@ MUST NOT：在 `usage` 或 `trigger_condition` 写死权限角色。细则：[cm
 
 即使 handler 内自行判断冷却，也 MUST 声明默认值。见 [command_limits](/common/command_limits)。
 
+## `llm_tools` 的同类候选
+
+同一插件内可在多个 `llm_command_tool_row()` 上声明相同的 `choice_group`，例如两种绘图风格都写 `choice_group="paint"`。选择性装配只命中一个候选、意图仍不明确时，最多再提供两个同组、能力标签相同、可见且无需审批的命令。不要把查询和执行操作混在同组。未声明默认不扩展；已发布的翻唱与点歌命令兼容 `song` 组。
+
 ## `llm_tools` 的素材透传
 
 `llm_command_tool_row()` 默认不携带原消息的图片、@ 或「自己」，避免帮助、点歌等文本命令被追加无关参数。

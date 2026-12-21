@@ -446,7 +446,7 @@ async def complete_with_tool_loop(
         if method:
             options["request_method"] = method
     context = ToolInvokeContext.from_payload(meta, turn_budget=turn_budget)
-    if context is not None:
+    if tools_enabled and context is not None:
         from pallas.product.llm.tools.pending_args import (
             pending_tool_draft,
             remember_pending_tool_draft,
@@ -464,7 +464,7 @@ async def complete_with_tool_loop(
                 if isinstance(fields, (list, tuple))
                 else ()
             )
-            if str(missing_tool or "").strip() and missing_fields:
+            if missing_fields and missing_tool in offered_tool_names(tool_schemas):
                 remember_pending_tool_draft(
                     context,
                     str(missing_tool).strip(),
@@ -608,6 +608,7 @@ async def complete_with_tool_loop(
     tool_call_signatures: set[str] = set()
     completed_side_effect_signatures: set[str] = set()
     query_call_counts: dict[str, int] = {}
+    retried_tools: set[str] = set()
     last_query_previews: dict[str, str] = {}
     force_final_answer = False
     completed_tool_calls = 0
@@ -947,16 +948,20 @@ async def complete_with_tool_loop(
                             )
                         if call_retry_count >= 1 or not retryable or retry_skipped:
                             break
+                        if resolved_name in retried_tools:
+                            retry_skipped = "turn_retry_limit"
+                            break
                         if turn_budget is not None and (turn_budget.expired() or turn_budget.http_attempts_exhausted()):
                             break
-                        call_retry_count += 1
-                        agent_trace["tool_retry_count"] = int(agent_trace.get("tool_retry_count") or 0) + 1
                         await check_exit_gate()
                         if turn_budget is not None and turn_budget.expired():
                             turn_truncated = True
                             budget_stop_reason = "deadline_exceeded"
                             budget_stop = True
                             break
+                        retried_tools.add(resolved_name)
+                        call_retry_count = 1
+                        agent_trace["tool_retry_count"] = len(retried_tools)
                     if budget_stop:
                         break
                     completed_tool_calls += 1

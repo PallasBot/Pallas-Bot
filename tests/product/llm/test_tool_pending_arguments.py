@@ -84,6 +84,7 @@ async def run_tool_turn(
     *,
     prompt_text: str = "提醒我开会",
     prompts: list[str] | None = None,
+    tools_enabled: bool = True,
 ) -> str:
     async def fake_complete(messages, *, model, options=None, tools=None, cfg=None, **_kwargs):
         del model, options, tools, cfg
@@ -101,7 +102,7 @@ async def run_tool_turn(
         cfg=LlmConfig(
             llm_base_url="http://example.test/v1",
             llm_model="demo",
-            llm_tools_enabled=True,
+            llm_tools_enabled=tools_enabled,
             llm_tools_max_rounds=4,
         ),
     )
@@ -122,6 +123,22 @@ async def test_missing_arguments_wait_for_same_user_and_merge_on_followup(
         user_id=3,
     )
     assert "demo__remind" in {item["function"]["name"] for item in first_meta["tool_schemas"]}
+
+    from pallas.product.llm.tools.pending_args import pending_tool_draft
+
+    for override, enabled in (
+        ({"tools_enabled": False}, True),
+        ({"tool_schemas": []}, True),
+        ({"tool_schemas": [{"function": {"name": "other__query"}}]}, True),
+        ({}, False),
+    ):
+        await run_tool_turn(
+            monkeypatch,
+            {**first_meta, "missing_required_params": {"demo.remind": ["run_at"]}, **override},
+            make_responses({"role": "assistant", "content": "好的"}),
+            tools_enabled=enabled,
+        )
+        assert pending_tool_draft(1, 2, 3) is None
 
     first_text = await run_tool_turn(
         monkeypatch,
@@ -144,6 +161,12 @@ async def test_missing_arguments_wait_for_same_user_and_merge_on_followup(
 
     assert first_text == "几点提醒你？"
     assert executed == []
+    draft = pending_tool_draft(1, 2, 3)
+    assert draft is not None
+    await run_tool_turn(
+        monkeypatch, {}, make_responses({"role": "assistant", "content": "早呀"}), prompt_text="早上好"
+    )
+    assert pending_tool_draft(1, 2, 3) == draft
     assert not assemble_tool_bundle(
         task="llm_chat",
         user_text="明天下午三点",
@@ -351,6 +374,35 @@ async def test_tool_choice_uses_capabilities_and_request_intent(monkeypatch):
         assert "tools__find" in {s["function"]["name"] for s in meta["tool_schemas"]}
         assert not meta.get("tool_choice_prefer"), text
 
+    from unittest.mock import AsyncMock
+
+    from pallas.product.llm.tools.declare import llm_command_tool_row
+    from pallas.product.llm.tools.inventory import capability_summary
+    from pallas.product.llm.tools.metadata import parse_llm_command_tool_decl
+    from pallas.product.llm.tools.plugin_bootstrap import build_command_tool_spec
+
+    for plugin, action, hint in (("art", "ink", "水墨"), ("art", "oil", "油彩"), ("other", "copy", "临摹")):
+        name = f"{plugin}.{action}"
+        row = llm_command_tool_row(
+            name=name, command_id=name, description=hint, parameters={"type": "object"},
+            command_template=hint, hints=[hint], choice_group="paint",
+        )
+        decl = parse_llm_command_tool_decl(row)
+        register_tool(build_command_tool_spec(decl, plugin_name=plugin, plugin_title=hint))
+    offered = select("想试试水墨山水")
+    assert {s["function"]["name"] for s in offered["tool_schemas"]} == {"art__ink", "art__oil"}
+    assert not offered.get("tool_choice_prefer")
+    monkeypatch.setattr("packages.help.plugin_manager.is_plugin_disabled_for_help_display", AsyncMock(return_value=False))
+    permission = AsyncMock(side_effect=lambda bot, event, name: name == "art.ink")
+    monkeypatch.setattr("pallas.core.perm.satisfies_command_permission", permission)
+    bot, event = SimpleNamespace(self_id=1), SimpleNamespace(group_id=2)
+    assert not await capability_summary("有没有人打王者？", bot, event)
+    permission.assert_not_awaited()
+    summary = await capability_summary("你有哪些功能？", bot, event)
+    assert "水墨" in summary and "油彩" not in summary and "临摹" not in summary
+    monkeypatch.setattr("packages.help.plugin_manager.is_plugin_disabled_for_help_display", AsyncMock(return_value=True))
+    assert "水墨" not in await capability_summary("你会啥", bot, event)
+
 
 def register_media_tools(handler=lambda args: {"ok": True}):
     for name, hint in (("sing.sing", "唱一首"), ("sing.request_song", "点歌"), ("draw.image", "画图")):
@@ -364,6 +416,8 @@ def register_media_tools(handler=lambda args: {"ok": True}):
                 handler=handler,
                 capabilities=frozenset({"side_effecting"}),
                 source=LlmToolSource.PLUGIN_COMMAND,
+                plugin_name=name.split(".")[0],
+                choice_group="song" if param == "song" else "",
                 hints=frozenset({hint, "唱歌"}) if name == "sing.sing" else frozenset({hint}),
             )
         )

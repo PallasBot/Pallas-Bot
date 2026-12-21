@@ -18,6 +18,7 @@ from pallas.product.llm.current_turn_decision import (
     should_include_recent_pair_for_turn,
     should_read_persistent_memory_for_turn,
 )
+from pallas.product.llm.turn_policy import resolve_turn_policy
 
 
 def test_default_current_turn_decision_preserves_reply_behavior() -> None:
@@ -29,6 +30,8 @@ def test_default_current_turn_decision_preserves_reply_behavior() -> None:
     assert result.action == CurrentTurnAction.REPLY
     assert result.trace.source == "rule"
     assert result.trace.reason == "rule_reply_obligation"
+    policy = resolve_turn_policy(result, None, tools_enabled=True)
+    assert policy.allow_tools and not policy.needs_tool
 
 
 @pytest.mark.parametrize(
@@ -52,6 +55,7 @@ def test_model_current_turn_decision_accepts_each_non_tool_action(
     assert result.action == expected
     assert result.trace.source == "model"
     assert result.trace.action == expected
+    assert not resolve_turn_policy(result, None, tools_enabled=True, model_enabled=True).allow_tools
 
 
 def test_model_current_turn_tool_decision_requires_existing_tool_permission() -> None:
@@ -64,6 +68,7 @@ def test_model_current_turn_tool_decision_requires_existing_tool_permission() ->
     assert result.action == CurrentTurnAction.REPLY
     assert result.trace.source == "fallback"
     assert result.trace.reason == "tool_not_permitted"
+    assert not resolve_turn_policy(result, None, tools_enabled=True, model_enabled=True).allow_tools
 
 
 def test_model_current_turn_tool_decision_uses_permitted_tools() -> None:
@@ -75,6 +80,8 @@ def test_model_current_turn_tool_decision_uses_permitted_tools() -> None:
 
     assert result.action == CurrentTurnAction.TOOL
     assert result.trace.source == "model"
+    assert resolve_turn_policy(result, None, tools_enabled=True, model_enabled=True).allow_tools
+    assert not resolve_turn_policy(result, None, tools_enabled=False).allow_tools
 
 
 def test_required_tool_intent_bypasses_current_turn_model() -> None:

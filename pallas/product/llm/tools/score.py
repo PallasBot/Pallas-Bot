@@ -159,36 +159,6 @@ def score_tool_text(
     return score
 
 
-def domains_from_tool_scores(
-    user_text: str,
-    *,
-    min_score: int = DEFAULT_MIN_SCORE,
-) -> frozenset[str]:
-    """对已注册工具打分，高分工具的域并入 selective。"""
-    text = (user_text or "").strip().lower()
-    if not text:
-        return frozenset()
-    from pallas.product.llm.tools.overrides import effective_tool_hints
-    from pallas.product.llm.tools.registry import list_registered_tools
-    from pallas.product.llm.tools.select import selective_domains
-
-    domains: set[str] = set()
-    for spec in list_registered_tools():
-        hints = effective_tool_hints(spec)
-        if not hints and not spec.description:
-            continue
-        score = score_tool_text(
-            text,
-            name=spec.name,
-            description=spec.description,
-            hints=hints,
-        )
-        if score < min_score:
-            continue
-        domains.update(selective_domains(frozenset(str(d).strip() for d in spec.domains if str(d).strip())))
-    return frozenset(domains)
-
-
 def score_registered_tools(user_text: str) -> list[tuple[int, LlmToolSpec]]:
     from pallas.product.llm.tools.overrides import effective_tool_hints
     from pallas.product.llm.tools.registry import list_registered_tools

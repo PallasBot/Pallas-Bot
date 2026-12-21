@@ -20,6 +20,7 @@ def llm_command_tool_row(
     visibility: ToolVisibility = "visible",
     source_segments: SourceSegmentsMode = "none",
     capabilities: list[str] | None = None,
+    choice_group: str = "",
 ) -> dict[str, Any]:
     """单条 ``extra['llm_tools']`` 项：意图识别后按模板拼命令并派发。
 
@@ -27,6 +28,7 @@ def llm_command_tool_row(
     visibility: visible 随域注入；deferred 仅在自身 hints 命中或经 tools.find 激活后注入。
     source_segments: media 时透传原消息的图片 / @ /「自己」；其余命令不附加素材。
     capabilities: 可选能力标签（如 read_only）；省略则按工具名启发式推断。
+    choice_group: 同一插件内可供模型比较的同类操作组。
     """
     tool_name = (name or "").strip()
     cid = (command_id or "").strip()
@@ -57,4 +59,6 @@ def llm_command_tool_row(
         row["hints"] = hint_list
     if cap_list:
         row["capabilities"] = cap_list
+    if choice_group.strip():
+        row["choice_group"] = choice_group.strip()
     return row

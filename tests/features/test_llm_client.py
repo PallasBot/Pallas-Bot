@@ -325,6 +325,31 @@ async def test_submit_chat_task_unified_llm_chat_payload_includes_agent_stage_pl
     assert metadata.get("persona_shaping_active") is True
     assert metadata["hybrid_retrieval_trace"]["memory"]["hit_count"] == 1
 
+    await submit_chat_task(
+        ChatSubmitRequest(
+            request_id="req-disabled",
+            session_id="sess-u2",
+            user_text="提醒我开会",
+            system_prompt="system",
+            task="llm_chat",
+            tool_metadata={},
+            llm_rewrite_metadata={
+                "bot_id": 10002,
+                "task": "other",
+                "tools_enabled": True,
+                "tool_schemas": [{"function": {"name": "task__create"}}],
+                "approval_consent": {"task.create": {}},
+                "missing_required_params": {"task.create": ["run_at"]},
+            },
+        ),
+        cfg=cfg,
+    )
+    disabled = submit_kernel.await_args.kwargs["metadata"]
+    assert disabled["task"] == "llm_chat" and disabled["bot_id"] is None
+    assert not disabled.get("tools_enabled") and not disabled.get("tool_schemas")
+    assert not disabled.get("approval_consent") and not disabled.get("missing_required_params")
+    assert disabled["agent_stage_plan"] == ["generate"] and disabled["tool_schema_count"] == 0
+
 
 @pytest.mark.asyncio
 async def test_serious_reply_budget_reaches_responses_provider_payload(monkeypatch: pytest.MonkeyPatch) -> None:

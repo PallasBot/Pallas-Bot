@@ -200,6 +200,8 @@ def build_command_tool_spec(
         source=LlmToolSource.PLUGIN_COMMAND,
         command_id=decl.command_id,
         plugin_name=plugin_name,
+        plugin_title=plugin_title,
+        choice_group=decl.choice_group.strip() or ("song" if decl.name in _SING_SONG_TOOLS else ""),
         capabilities=_command_tool_capabilities(decl.name, declared=decl.capabilities),
         hints=hints,
         visibility=visibility,

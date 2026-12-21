@@ -85,6 +85,7 @@ _TRACE_ERROR_CLASSES = frozenset({
 })
 _TRACE_COUNTERS = frozenset({
     "tool_call_count",
+    "tool_retry_count",
     "proposed_tool_call_count",
     "successful_query_call_count",
     "successful_side_effect_call_count",
@@ -290,6 +291,10 @@ def build_stage_inputs(
             "relationship": hybrid_trace.get("relationship") or {},
         },
         "tool_loop": {
+            "turn_tool_policy": metadata.get("turn_tool_policy"),
+            "candidate_tool_count": metadata.get("candidate_tool_count"),
+            "selection_source": metadata.get("selection_source"),
+            "required": metadata.get("tool_choice_prefer") == "required",
             "tools_enabled": bool(metadata.get("tools_enabled")),
             "tool_schema_count": int(metadata.get("tool_schema_count") or len(tools)),
             "tool_names": [

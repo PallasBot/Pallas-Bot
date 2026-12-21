@@ -87,6 +87,8 @@ def test_runtime_debug_snapshot_and_trace_roundtrip(tmp_path, monkeypatch) -> No
             "persona_affect_block": "【本轮牛格塑形】\n- 像顺口接话",
             "variation_hint": "【本轮表达去重】\n- 最近解释偏满",
             "agent_stage_plan": ["plan", "tool_loop", "generate"],
+            "turn_tool_policy": "preselected",
+            "candidate_tool_count": 2,
             "tool_catalog": {"version": "tool_catalog/v1"},
             "hybrid_retrieval_trace": {
                 "sources": ["memory", "knowledge"],
@@ -102,6 +104,9 @@ def test_runtime_debug_snapshot_and_trace_roundtrip(tmp_path, monkeypatch) -> No
     )
     bundle = load_runtime_debug_bundle(request_id="req-1")
     assert bundle["snapshot"]["request_snapshot_id"] == snapshot_id
+    stage = bundle["snapshot"]["stage_inputs"]["tool_loop"]
+    assert stage["turn_tool_policy"] == "preselected"
+    assert stage["candidate_tool_count"] == 2 and stage["tool_schema_count"] == 0
     assert bundle["snapshot"]["stage_inputs"]["plan"]["agent_stage_plan"] == ["plan", "tool_loop", "generate"]
     assert bundle["snapshot"]["stage_inputs"]["retrieve"]["sources"] == ["memory", "knowledge"]
     assert bundle["persona_shaping"]["persona_shaping_active"] is True
