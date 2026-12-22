@@ -13,14 +13,14 @@ from pallas.product.llm.config import LlmMcpServerConfig, get_llm_config
 
 VectorRetrieveMode = Literal["keyword", "embedding", "hybrid", "vector"]
 EmbeddingProviderChoice = Literal["", "stub", "openai", "local"]
-WebSearchProvider = Literal["keenable", "deepseek", "tavily"]
+WebSearchProvider = Literal["keenable", "deepseek", "tavily", "tinyfish"]
 WebSearchStrategy = Literal["error_switch", "primary_only"]
-WEB_SEARCH_PROVIDERS: tuple[str, ...] = ("keenable", "deepseek", "tavily")
+WEB_SEARCH_PROVIDERS: tuple[str, ...] = ("keenable", "deepseek", "tavily", "tinyfish")
 WEB_SEARCH_STRATEGIES: tuple[str, ...] = ("error_switch", "primary_only")
 
 
 def default_web_search_fallback_order() -> list[str]:
-    return ["deepseek", "tavily"]
+    return ["deepseek", "tavily", "tinyfish"]
 
 
 def _repo_choice(key: str, allowed: tuple[str, ...], default: str) -> str:
@@ -603,7 +603,7 @@ class LlmWebuiConfig(BaseModel):
         default="keenable",
         description=field_help(
             "联网搜索优先使用哪个服务",
-            "默认 Keenable；也可改为 DeepSeek 搜索或 Tavily / 兼容接口。未配置密钥的服务会被跳过",
+            "默认 Keenable；也可改为 DeepSeek 搜索、Tavily / 兼容接口或 TinyFish。未配置密钥的服务会被跳过",
             "多源搜索会先尝试主用服务，再按备用顺序切换；与下方各服务密钥配合生效",
         ),
     )
@@ -619,7 +619,7 @@ class LlmWebuiConfig(BaseModel):
         default_factory=default_web_search_fallback_order,
         description=field_help(
             "主用失败时依次尝试哪些备用搜索服务",
-            "按列表顺序回退，默认 DeepSeek → Tavily / 兼容接口；不包含当前主用服务",
+            "按列表顺序回退，默认 DeepSeek → Tavily / 兼容接口 → TinyFish；不包含当前主用服务",
             "只有填入密钥（Tavily 还需接口地址）的服务才会实际参与搜索",
         ),
     )
@@ -662,6 +662,22 @@ class LlmWebuiConfig(BaseModel):
             "兼容搜索接口的鉴权密钥",
             "与上方搜索接口地址成对填写；该服务会收到搜索词，请先查看服务商隐私政策",
             "请求时以 Authorization: Bearer 发送。密钥勿发到群里；还须开启工具能力",
+        ),
+        json_schema_extra={"secret": True},
+    )
+    tinyfish_api_key: str = Field(
+        default="",
+        description=field_help(
+            "可选 TinyFish 搜索密钥；留空则不会请求 TinyFish",
+            (
+                "TinySearch 是 TinyFish 面向 Agent 的网页搜索 API；搜索词会发送给 TinyFish，"
+                "请先查看其服务条款与隐私政策，避免包含个人或敏感信息"
+            ),
+            (
+                "请求 https://api.search.tinyfish.ai，以 X-API-Key 发送，"
+                "并附带固定的 X-TF-Client-Name: Pallas-Bot（不含用户数据）。"
+                "未指定地区与语言，按 TinyFish 默认（美国、英文）返回。密钥勿发到群里；还须开启工具能力"
+            ),
         ),
         json_schema_extra={"secret": True},
     )
@@ -1481,6 +1497,7 @@ def get_llm_webui_config() -> LlmWebuiConfig:
         deepseek_search_api_key=str(repo_env_raw_value("DEEPSEEK_SEARCH_API_KEY") or "").strip(),
         web_search_api_url=str(repo_env_raw_value("WEB_SEARCH_API_URL") or "").strip(),
         tavily_api_key=str(repo_env_raw_value("TAVILY_API_KEY") or "").strip(),
+        tinyfish_api_key=str(repo_env_raw_value("TINYFISH_API_KEY") or "").strip(),
         llm_chat_max_concurrency=cfg.llm_chat_max_concurrency,
         conversation_feature_level=cfg.conversation_feature_level or "",  # type: ignore[arg-type]
         llm_reply_gate_enabled=cfg.llm_reply_gate_enabled,

@@ -6,6 +6,8 @@
 
 ### Added
 
+- `web.search` 支持可选 TinyFish（TinySearch）后端，使用专用 `TINYFISH_API_KEY`；默认排在备用顺序最后，超过 2000 字符的搜索词跳过该后端。
+
 - 仪表盘运行时采样新增 Bot 主进程独占内存、启动时刻和本地数据目录占用，保留系统指标。
 
 - 新增数据库占用只读统计接口，返回 SQLite 文件及 PostgreSQL/MongoDB 管理对象的存储用量与采样时间。

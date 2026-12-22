@@ -284,6 +284,7 @@ FIELD_LABELS: dict[str, str] = {
     "deepseek_search_api_key": "DeepSeek Search API 密钥（可选）",
     "web_search_api_url": "兼容搜索接口地址（可选）",
     "tavily_api_key": "兼容搜索接口密钥",
+    "tinyfish_api_key": "TinyFish 搜索密钥（可选）",
     "llm_reply_postprocess_enabled": "回复后处理",
     "llm_reply_trim_terminal_period_enabled": "短句省略末尾句号",
     "llm_reply_trim_terminal_period_rate": "省略句号概率",
