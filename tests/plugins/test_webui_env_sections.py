@@ -594,6 +594,8 @@ async def test_tinyfish_search_backend_sends_get_with_its_own_key(isolated_webui
 
     def handler(request: httpx.Request) -> httpx.Response:
         requests.append(request)
+        if request.url.params.get("query") == "401":
+            return httpx.Response(401, json={"error": {"code": "unauthorized", "message": "bad key"}})
         return httpx.Response(200, json={"results": [{"title": "T", "url": "https://example.com/", "snippet": "S"}]})
 
     real_client = httpx.AsyncClient
@@ -616,9 +618,9 @@ async def test_tinyfish_search_backend_sends_get_with_its_own_key(isolated_webui
     assert too_long["error"] == "web_search_failed"
     assert len(requests) == count
 
-    apply_webui_env_section_patch("llm", {"tinyfish_api_key": "tf-test\nkey"})
-    assert (await web.handle_web_search({"query": "q"}))["error"] == "web_search_unconfigured"
-    assert len(requests) == count
+    apply_webui_env_section_patch("llm", {"deepseek_search_api_key": "ds-test-key"})
+    assert (await web.handle_web_search({"query": "401"}))["ok"] is True
+    assert [r.url.host for r in requests[count:]] == ["api.search.tinyfish.ai", "api.deepseek.com"]
 
 
 def test_runtime_snapshot_webui_opt_in_roundtrip(isolated_webui_settings) -> None:

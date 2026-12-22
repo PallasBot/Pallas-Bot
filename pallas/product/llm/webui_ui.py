@@ -421,7 +421,7 @@ SEARCH_GROUPS: list[dict[str, Any]] = [
         "search",
         "essential",
         ("tinyfish_api_key",),
-        description="填入 TinyFish 密钥后生效；默认排在备用顺序最后。",
+        description="填入 TinyFish 密钥后生效；默认排在备用顺序最后，已自定义备用顺序时需手动加入。",
     ),
 ]
 

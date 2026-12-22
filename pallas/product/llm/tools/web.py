@@ -77,7 +77,7 @@ def register_web_tools() -> None:
             capabilities=frozenset({ToolCapability.READ_ONLY.value, ToolCapability.EXTERNAL_NETWORK.value}),
             hints=_WEB_SEARCH_HINTS,
             estimated_duration_ms=3000,
-            max_execution_ms=26000,
+            max_execution_ms=34000,
             background_ok=True,
         )
     )
@@ -117,8 +117,6 @@ DEEPSEEK_SEARCH_MAX_QUERY_LENGTH = 128
 TINYFISH_SEARCH_URL = "https://api.search.tinyfish.ai"
 TINYFISH_SEARCH_MAX_QUERY_LENGTH = 2000
 TINYFISH_CLIENT_NAME = "Pallas-Bot"
-# 非可打印 ASCII 的密钥会让 httpx 在异常里带出原值，直接跳过
-_HEADER_SAFE_KEY = re.compile(r"[!-~]+")
 WEB_SEARCH_BACKEND_TIMEOUT_SEC = 8.0
 
 
@@ -189,7 +187,7 @@ def resolve_web_search_backends() -> list[tuple[str, str, dict[str, Any]]]:
     if endpoint and api_key:
         available["tavily"] = (endpoint, api_key, {})
     tinyfish_key = _setting("TINYFISH_API_KEY")
-    if tinyfish_key and _HEADER_SAFE_KEY.fullmatch(tinyfish_key):
+    if tinyfish_key:
         available["tinyfish"] = (TINYFISH_SEARCH_URL, tinyfish_key, {})
     return [available[name] for name in resolve_web_search_order() if name in available]
 
