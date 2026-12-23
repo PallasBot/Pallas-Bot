@@ -55,7 +55,14 @@ def _run_loop() -> int:
 
 
 def main() -> None:
-    raise SystemExit(_run_loop())
+    from pallas.core.foundation.logging.log_error_archives import install_error_archive_sink
+
+    install_error_archive_sink(source="embed")
+    try:
+        raise SystemExit(_run_loop())
+    except Exception:
+        logger.exception("Embedding worker stopped unexpectedly")
+        raise
 
 
 if __name__ == "__main__":

@@ -100,6 +100,32 @@ def snapshot_message_preview(key: Key) -> dict[str, Any] | None:
     }
 
 
+def snapshot_trigger_previews(keys: list[Key]) -> dict[Key, dict[str, Any]]:
+    """Only bounded source titles for already-authorized recent rows; no delivered replies."""
+    if not _preview_enabled:
+        return {}
+    from pallas.product.llm.secret_guard import collect_secret_values, redact_secrets
+
+    result = {}
+    secrets = None
+    for key in keys:
+        item = _previews.get(key)
+        if item is None or not item.source:
+            continue
+        if monotonic() >= item.expires_at:
+            _forget_preview(key)
+            continue
+        if secrets is None:
+            secrets = collect_secret_values()
+        text = redact_secrets(item.source, secrets=secrets)[0]
+        remaining_ms = int((item.expires_at - monotonic()) * 1000)
+        if remaining_ms <= 0:
+            _forget_preview(key)
+            continue
+        result[key] = {"text": text if len(text) <= 120 else text[:119] + "…", "remaining_ms": remaining_ms}
+    return result
+
+
 @dataclass(slots=True)
 class Timeline:
     start: float

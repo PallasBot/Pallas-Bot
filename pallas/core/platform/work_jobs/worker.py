@@ -300,8 +300,20 @@ class WorkJobWorker:
                 )
                 if dead_lettered:
                     self.metrics.record_dead_lettered()
+                    logger.error(
+                        "Work auxiliary job [{}] of kind [{}] failed permanently [{}].",
+                        job.id,
+                        job.kind,
+                        type(exc).__name__,
+                    )
                 return None
-            await self._fail_or_dead_letter(job, reason)
+            if await self._fail_or_dead_letter(job, reason):
+                logger.error(
+                    "Work auxiliary job [{}] of kind [{}] failed permanently [{}].",
+                    job.id,
+                    job.kind,
+                    type(exc).__name__,
+                )
             return None
         finally:
             if not handler_task.done():
@@ -311,7 +323,7 @@ class WorkJobWorker:
             await asyncio.gather(lease_task, return_exceptions=True)
         return job.id
 
-    async def _fail_or_dead_letter(self, job, reason: str) -> None:
+    async def _fail_or_dead_letter(self, job, reason: str) -> bool:
         if job.attempts >= self.max_attempts:
             dead_lettered = await self.store.dead_letter(
                 job_id=job.id,
@@ -321,7 +333,7 @@ class WorkJobWorker:
             )
             if dead_lettered:
                 self.metrics.record_dead_lettered()
-            return
+            return dead_lettered
         if await self.store.fail(
             job_id=job.id,
             owner=self.owner,
@@ -329,6 +341,7 @@ class WorkJobWorker:
             retry_after_sec=self.retry_after_sec,
         ):
             self.metrics.record_retried()
+        return False
 
     async def _renew_lease(self, job) -> None:
         while True:

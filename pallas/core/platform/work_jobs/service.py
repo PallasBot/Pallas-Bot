@@ -327,8 +327,10 @@ async def run_work_service(
     handler_timeout_sec: float | None = None,
 ) -> None:
     from pallas.core.foundation.db import get_db_backend, init_db, is_postgresql_backend
+    from pallas.core.foundation.loop import install_loop_exception_logging
     from pallas.core.platform.work_jobs import pg_notify
 
+    install_loop_exception_logging()
     backend = get_db_backend()
     await init_db()
     lane_local_polling = is_postgresql_backend()

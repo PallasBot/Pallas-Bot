@@ -18,6 +18,8 @@ if TYPE_CHECKING:
 RETENTION_HOURS = 24
 MAX_RECORDS = 10_000
 TEXT_LIMIT = 4_096
+PREVIEW_LIMIT = 120
+MAX_PREVIEW_IDS = 200
 _KINDS = frozenset({"media", "turn"})
 _ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 # Don't retain serialized media segments or embedded media payloads.
@@ -168,6 +170,35 @@ def read_task_body(kind: str, task_id: str) -> dict[str, str | float] | None:
             }
     except (OSError, sqlite3.Error):
         return None
+
+
+def read_task_body_previews(kind: str, task_ids: list[str]) -> dict[str, dict[str, str | float]]:
+    """Load only the visible page's trigger texts in one opted-in, expiry-checked transaction."""
+    ids = list(dict.fromkeys(task_id for task_id in task_ids if _ID.fullmatch(task_id)))[:MAX_PREVIEW_IDS]
+    if kind not in _KINDS or not ids or not task_body_enabled():
+        return {}
+    try:
+        with transaction() as connection:
+            if connection is None or not enabled_in_transaction(connection):
+                return {}
+            now = time.time()
+            purge_expired(connection, now)
+            placeholders = ",".join("?" for _ in ids)
+            rows = connection.execute(
+                f"SELECT task_id, substr(input_text, 1, ?), expires_at FROM bodies "
+                f"WHERE kind=? AND task_id IN ({placeholders}) AND expires_at>? AND input_text IS NOT NULL",
+                (PREVIEW_LIMIT + 1, kind, *ids, now),
+            )
+            return {
+                task_id: {
+                    "text": text if len(text) <= PREVIEW_LIMIT else text[: PREVIEW_LIMIT - 1] + "…",
+                    "expires_at": expiry,
+                }
+                for task_id, text, expiry in rows
+                if text
+            }
+    except (OSError, sqlite3.Error):
+        return {}
 
 
 def cleanup_task_bodies() -> None:

@@ -36,12 +36,7 @@ def install_loop_exception_logging() -> None:
         exc = context.get("exception")
         message = context.get("message") or "Unhandled exception in event loop"
         if exc is not None:
-            logger.error(
-                "asyncio unhandled task exception [{}]: {}",
-                message,
-                exc,
-                exc_info=exc,
-            )
+            logger.opt(exception=exc).error("asyncio unhandled task exception [{}]", message)
         else:
             logger.error("asyncio event loop error [{}]", message)
         if previous is not None:

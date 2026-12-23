@@ -104,6 +104,7 @@ def register_extended_api(
     from .chat_turns_api import register_chat_turns_router
     from .common_config_api import register_common_config_router
     from .db_api import register_db_router
+    from .draw_archive_api import register_draw_archive_router
     from .extended_common import check_pallas_write_token
     from .file_manager_api import register_file_manager_router
     from .instances_configs_api import register_instances_configs_router
@@ -184,6 +185,7 @@ def register_extended_api(
     register_common_config_router(router, x=x, plugin_config=plugin_config)
     register_llm_product_router(router, x=x, plugin_config=plugin_config)
     register_media_tasks_router(router, x=x, plugin_config=plugin_config)
+    register_draw_archive_router(router, x=x, plugin_config=plugin_config)
     register_chat_turns_router(router, x=x)
     register_task_body_router(
         router,

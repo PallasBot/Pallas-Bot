@@ -1207,7 +1207,7 @@ async def test_local_draw_total_timeout_filter_and_legacy_history(monkeypatch, i
         )
         assert [stage["event"] for stage in row["stages"]] == ["submitted", "timeout"]
         assert row["stages"][-1]["at"] == 1030.0
-        assert client.get(base + "/total-timeout", params=params).json()["data"] == dict(row, body=None)
+        assert client.get(base + "/total-timeout", params=params).json()["data"] == dict(row, body=None, generated_image=False)
         failed = client.get(base, params={**params, "state": "failed"}).json()["data"]["items"]
         assert {item["request_id"] for item in failed} == {"ordinary-failure", "legacy-timeout", "callback-timeout"}
         assert next(item for item in failed if item["request_id"] == "legacy-timeout")["failure_class"] == "timeout"
@@ -1275,3 +1275,46 @@ async def test_draw_body_is_optional_scoped_and_not_in_media_ledger(isolate_medi
         set_task_body_enabled(False)
         detail = client.get(base + "/local").json()["data"]
         assert detail["body"] is None and detail["details"]["requested_model"] == "draw-model"
+
+@pytest.mark.asyncio
+async def test_local_draw_reason_archive_once_and_content_rejection(monkeypatch, isolate_media_task_ledger):
+    from pallas.api.platform import begin_local_draw_observation, finish_local_draw_observation
+    from pallas.core.foundation.logging import task_errors
+
+    archived = []
+    monkeypatch.setattr(task_errors, "record_task_error", lambda **fields: archived.append(fields) or True)
+    ident = dict(bot_id="1", group_id=2, user_id=3, start_time=time.time())
+    for request_id, reason in (("draw-auth", "auth_failed"), ("draw-policy", "content_rejected")):
+        await begin_local_draw_observation(request_id, **ident)
+        await finish_local_draw_observation(
+            request_id,
+            **ident,
+            succeeded=False,
+            failure_class=reason,
+            routing={"last_http_status": "401" if reason == "auth_failed" else "private secret"},
+        )
+        await finish_local_draw_observation(request_id, **ident, succeeded=False, failure_class=reason)
+        row = ledger.get_media_task(request_id)
+        assert row["state"] == "failed" and row["failure_class"] == reason
+    assert len(archived) == 1
+    assert archived[0]["task_id"] == "draw-auth"
+    assert archived[0]["error_code"] == "auth_failed"
+    assert "401" in archived[0]["detail"]
+
+    for request_id, later_stage, expected in (
+        ("media-latest-failure", False, "download_failed"),
+        ("media-recovered-stage", True, "task_failed"),
+    ):
+        task = make_task(request_id, "sing", start_time=time.time())
+        ledger.record_media_task_submitted(request_id, task)
+        assert ledger.record_media_task_progress(
+            request_id,
+            stage="download",
+            status="failed",
+            failure_class="download_failed",
+        )
+        if later_stage:
+            assert ledger.record_media_task_progress(request_id, stage="download", status="completed")
+        # Generic callback or reconciliation may omit the structured execution summary.
+        ledger.record_remote_media_failure(request_id, "sing", "failed", "task_failed")
+        assert ledger.get_media_task(request_id)["failure_class"] == expected

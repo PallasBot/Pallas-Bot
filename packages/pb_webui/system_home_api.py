@@ -569,8 +569,8 @@ def cpu_model() -> str | None:
     return " ".join(platform.processor().split()) or None
 
 
-def recent_repeater_records() -> list[dict[str, Any]]:
-    from pallas.core.platform.ingress.repeater_timeline import records, snapshot
+def recent_repeater_records(*, include_content: bool = False) -> list[dict[str, Any]]:
+    from pallas.core.platform.ingress.repeater_timeline import records, snapshot, snapshot_trigger_previews
     from pallas.core.platform.multi_bot.group_online_cache import recent_local_group_bot_ids
 
     online = get_bots()
@@ -592,6 +592,11 @@ def recent_repeater_records() -> list[dict[str, Any]]:
         sent += int(success)
         if len(recent) == 32:
             break
+    if include_content:
+        keys = [(row["group_id"], row["message_id"], row["bot_id"]) for row in recent]
+        previews = snapshot_trigger_previews(keys)
+        for key, row in zip(keys, recent, strict=True):
+            row["trigger_preview"] = previews.get(key)
     return recent
 
 
@@ -725,7 +730,7 @@ def register_system_home_router(
         return {"ok": True, "data": data}
 
     @router.get(f"{x}/repeater-metrics", response_model=_ApiOkResponse[RepeaterMetricsData])
-    async def repeater_metrics(response: Response) -> dict[str, Any]:
+    async def repeater_metrics(response: Response, include_content: bool = Query(default=False)) -> dict[str, Any]:
         from pallas.core.platform.ingress import repeater_timeline
         from pallas.core.platform.ingress.dispatch_metrics import repeater_dispatch_snapshot
         from pallas.core.platform.ingress.hotpath_metrics import (
@@ -758,7 +763,7 @@ def register_system_home_router(
                 **repeater_dispatch_snapshot(),
                 "counters": counters,
                 "timings": timings,
-                "recent": recent_repeater_records(),
+                "recent": recent_repeater_records(include_content=include_content),
                 "latency": repeater_timeline.percentiles(),
             },
         }

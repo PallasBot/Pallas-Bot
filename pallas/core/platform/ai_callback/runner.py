@@ -423,7 +423,9 @@ async def _run_claimed_callback(
                     **({"evidence": evidence} if evidence is not None else {}),
                 )
                 if media_delivered and file_bytes:
-                    invoke_media_task_success(task, image_bytes=file_bytes, group_id=int(group_id))
+                    invoke_media_task_success(
+                        {**task, "request_id": task_id}, image_bytes=file_bytes, group_id=int(group_id)
+                    )
             elif task_type in VOICE_TASK_TYPES or (song_id is not None and chunk_index is not None):
                 logger.info(
                     f"Bot [{getattr(bot, 'self_id', bot_id_str or '<missing>')}] delivering a "

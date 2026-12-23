@@ -306,7 +306,7 @@ def register_stats_dashboard_router(
     async def _log_errors(
         log_source: str | None = Query(
             default=None,
-            description="报错来源筛选：all|hub|worker-N",
+            description="报错来源筛选：all|hub|work|embed|task|worker-N",
         ),
         tb_limit: int = Query(
             default=0,
@@ -315,6 +315,7 @@ def register_stats_dashboard_router(
             description="单条 traceback 最大字符数，0 表示不截断",
         ),
         limit: int = Query(default=120, ge=1, le=500, description="最多返回条数"),
+        q: str = Query(default="", max_length=200, description="在全部保留归档中搜索异常、模块、摘要或堆栈"),
     ) -> JSONResponse:
         src = (log_source or "all").strip() or "all"
 
@@ -324,8 +325,12 @@ def register_stats_dashboard_router(
                 source=src,
                 tb_limit=tb_limit,
                 limit=limit,
+                q=q,
             )
 
+        # 搜索条件具有高基数，不写入全局缓存（或日志中的缓存键）。
+        if q.strip():
+            return JSONResponse({"ok": True, "data": await _load()})
         key = f"log-errors:logsrc:{src}:tbl:{tb_limit}:lim:{limit}"
         data = await cached_read(
             key=key,

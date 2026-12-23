@@ -71,6 +71,17 @@ def load_work_handlers():
 
 
 def main() -> None:
+    from pallas.core.foundation.logging.log_error_archives import install_error_archive_sink
+
+    install_error_archive_sink(source="work")
+    try:
+        _main()
+    except Exception:
+        logger.exception("Work auxiliary service stopped unexpectedly")
+        raise
+
+
+def _main() -> None:
     apply_repo_settings_to_environ()
     install_uvloop()
     from pallas.core.platform.work_jobs.result_committer import SEND_JOB_KIND

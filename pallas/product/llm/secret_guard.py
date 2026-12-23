@@ -99,9 +99,9 @@ def _redact_with_secrets(text: str, secrets: list[str]) -> tuple[str, str]:
     return cleaned, "、".join(reasons)
 
 
-def redact_secrets(text: str) -> tuple[str, bool]:
+def redact_secrets(text: str, *, secrets: list[str] | None = None) -> tuple[str, bool]:
     """返回 (打码后文本, 是否命中)；用于入站消息与日志脱敏。"""
-    cleaned, reason = _redact_with_secrets(text, collect_secret_values())
+    cleaned, reason = _redact_with_secrets(text, collect_secret_values() if secrets is None else secrets)
     return cleaned, bool(reason)
 
 

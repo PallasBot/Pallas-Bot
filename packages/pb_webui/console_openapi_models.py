@@ -713,6 +713,11 @@ class RepeaterStep(BaseModel):
     reason: str
 
 
+class RepeaterTriggerPreview(BaseModel):
+    text: str
+    remaining_ms: int
+
+
 class RepeaterTimeline(BaseModel):
     group_id: int
     bot_id: int
@@ -724,6 +729,7 @@ class RepeaterTimeline(BaseModel):
     outcome: str
     learn: str | None
     learn_ms: float | None
+    trigger_preview: RepeaterTriggerPreview | None = None
 
 
 class RepeaterLatency(BaseModel):

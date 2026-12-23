@@ -38,6 +38,9 @@ def apply_repo_settings() -> None:
 def boot() -> nonebot.Driver:
     if guard_legacy_shard_processes():
         raise SystemExit(1)
+    from pallas.core.foundation.logging.log_error_archives import install_error_archive_sink
+
+    install_error_archive_sink()
     apply_stdlib_logging_channel_prefix()
     configure_quiet_library_loggers()
     file_log_level = resolve_repo_log_level()

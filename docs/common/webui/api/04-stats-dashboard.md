@@ -17,7 +17,8 @@
 | GET | `/message-stats` | `self_id?` | 收/发消息、API 调用历史等 |
 | GET | `/console-daily-stats` | `self_id?`, `start?`, `end?` | 控制台日统计（插件运行、matcher 等） |
 | GET | `/plugin-run-stats` | | Matcher 错误与运行统计（日志错误页） |
-| POST | `/log-errors/cleanup` | 是 | 清理已展示的错误日志缓冲 |
+| GET | `/log-errors` | `log_source?, q?, tb_limit?, limit?` | 查询保留的报错归档；关键词及来源在截取最近记录之前筛选 |
+| POST | `/log-errors/cleanup` | | 删除全部报错归档（非当前筛选结果） |
 
 不传 `self_id` 时，新版 `/console-daily-stats` 额外返回 `active_groups_by_day`（每项含 `date` 和 `active_groups`）。每个自然日按群号跨 Bot 去重，今天合并已落盘与实时记录；没有已知记录的日期不填零。不返回群号，也不改变原有按 Bot 分行的 `rows`。
 

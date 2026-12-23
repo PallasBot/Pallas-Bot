@@ -410,10 +410,29 @@ async def test_runtime_endpoint_samples_first_request_and_shares_system_snapshot
                 "remaining_ms": 116000,
             }
             assert "message_preview" not in metrics["recent"][0]
+            assert metrics["recent"][0]["trigger_preview"] is None
+            preview_path = "/pallas/api/repeater-metrics"
+            preview_params = {"include_content": True}
+            overview_preview = await client.get(preview_path, params=preview_params)
+            assert overview_preview.headers["cache-control"] == "no-store"
+            assert overview_preview.json()["data"]["recent"][0]["trigger_preview"] == {
+                "text": "测试触发 [已屏蔽]",
+                "remaining_ms": 116000,
+            }
+            assert "确认投递" not in overview_preview.text
+            monkeypatch.setattr(group_online_cache, "recent_local_group_bot_ids", lambda group: [])
+            assert (await client.get(preview_path, params=preview_params)).json()["data"]["recent"] == []
+            monkeypatch.setattr(group_online_cache, "recent_local_group_bot_ids", lambda group: [101] if group == 103 else [])
+            timeline.configure_message_preview(False)
+            assert (await client.get(preview_path, params=preview_params)).json()["data"]["recent"][0]["trigger_preview"] is None
+            timeline.configure_message_preview(True)
+            assert (await client.get(preview_path, params=preview_params)).json()["data"]["recent"][0]["trigger_preview"] is None
+            timeline.capture_source(event, "新的触发")
             for scope in ({"group_id": 104}, {"bot_id": 102}):
                 hidden = await client.get(path, params=params | scope | {"include_content": True})
                 assert hidden.json()["data"]["message_preview"] is None
             clock[0] += 121
+            assert (await client.get(preview_path, params=preview_params)).json()["data"]["recent"] == []
             expired = await client.get(path, params=params | {"include_content": True})
             assert expired.json()["data"]["message_preview"] is None
             timeline.configure_message_preview(False)

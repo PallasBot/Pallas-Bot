@@ -36,6 +36,11 @@ class ChatTurnEvent(BaseModel):
     metrics: dict[str, int]
 
 
+class ChatTurnTriggerPreview(BaseModel):
+    text: str
+    expires_at: float
+
+
 class ChatTurnSummary(BaseModel):
     turn_id: str
     state: TurnState
@@ -43,6 +48,7 @@ class ChatTurnSummary(BaseModel):
     updated_at: str
     last_event: ChatTurnEvent
     event_count: int
+    trigger_preview: ChatTurnTriggerPreview | None = None
 
 
 class ChatTurnBody(BaseModel):
@@ -78,6 +84,7 @@ async def load_turns(**filters: object) -> dict:
 def register_chat_turns_router(router: APIRouter, *, x: str) -> None:
     @router.get(f"{x}/llm/chat-turns", response_model=_ApiOkResponse[ChatTurnPage])
     async def chat_turns_list(
+        response: Response,
         bot_id: Annotated[int | None, Query(ge=1)] = None,
         group_id: Annotated[int | None, Query(ge=1)] = None,
         state: TurnState | Literal["all"] = "all",
@@ -85,11 +92,21 @@ def register_chat_turns_router(router: APIRouter, *, x: str) -> None:
         reason: Annotated[str | None, Query(pattern=r"^[a-z0-9_-]{1,64}$")] = None,
         offset: Annotated[int, Query(ge=0)] = 0,
         limit: Annotated[int, Query(ge=1, le=200)] = 50,
+        include_content: bool = False,
     ) -> dict:
         """最近聊天回合，按最后事件时间倒序。统计仅覆盖当前读取窗口。"""
         page = await load_turns(
             bot_id=bot_id, group_id=group_id, state=state, layer=layer, reason=reason, offset=offset, limit=limit
         )
+        if include_content:
+            from pallas.core.foundation.task_body_observation import read_task_body_previews
+
+            previews = await asyncio.to_thread(
+                read_task_body_previews, "turn", [item["turn_id"] for item in page["items"]]
+            )
+            for item in page["items"]:
+                item["trigger_preview"] = previews.get(item["turn_id"])
+        response.headers["Cache-Control"] = "private, no-store"
         return {"ok": True, "data": page}
 
     @router.get(f"{x}/llm/chat-turns/{{turn_id}}", response_model=_ApiOkResponse[ChatTurnDetail])

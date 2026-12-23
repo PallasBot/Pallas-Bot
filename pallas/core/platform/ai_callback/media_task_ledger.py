@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any
 
 from pallas.core.foundation.fs_lock import atomic_write_text, interprocess_file_lock
 from pallas.core.foundation.paths import plugin_data_dir
-from pallas.core.platform.ai_callback.task_types import MEDIA_TASK_TYPES
+from pallas.core.platform.ai_callback.task_types import MEDIA_EXECUTION_FAILURES, MEDIA_TASK_TYPES
 
 if TYPE_CHECKING:
     from collections.abc import Generator
@@ -466,6 +466,9 @@ def _safe_draw_routing(routing: dict[str, Any] | None) -> dict[str, Any]:
             for (key, value), cleaned in zip(candidates.items(), clean.split("\n"), strict=False)
             if value == cleaned
         })
+    raw_status = routing.get("last_http_status")
+    if isinstance(raw_status, str) and re.fullmatch(r"[1-5][0-9]{2}", raw_status):
+        safe["last_http_status"] = int(raw_status)
     if type(routing.get("route_fallback")) is bool:
         safe["route_fallback"] = routing["route_fallback"]
     return safe
@@ -711,11 +714,31 @@ def record_media_task_outcome(
         _log_ledger_failure("outcome", task_id, exc)
 
 
+def _execution_failure_reason(record: dict[str, Any], fallback: str) -> str:
+    """Use the latest trusted failed progress stage only for missing/generic terminal reasons."""
+    if fallback != "task_failed" or record.get("local_draw_deadline") is not None:
+        return fallback
+    stages = record.get("stages")
+    if isinstance(stages, list):
+        for stage in reversed(stages):
+            if not isinstance(stage, dict) or stage.get("event") != "stage":
+                continue
+            reason = stage.get("failure_class")
+            if stage.get("status") == "failed" and isinstance(reason, str) and reason in MEDIA_EXECUTION_FAILURES:
+                return reason
+            break  # A newer started/completed stage supersedes an older attempt failure.
+    return fallback
+
+
 def _log_media_task_failure(record: dict[str, Any]) -> None:
     if record.get("error_logged"):
         return
     state = str(record.get("state") or "")
     if state not in {"failed", "interrupted", "timeout"}:
+        return
+    # An upstream content-policy rejection is a known non-infrastructure outcome,
+    # not an application exception. It remains visible in the task history.
+    if record.get("failure_class") == "content_rejected":
         return
     record["error_logged"] = True
     from pallas.core.foundation.logging.task_errors import record_task_error
@@ -734,6 +757,11 @@ def _log_media_task_failure(record: dict[str, Any]) -> None:
         if stage.get("detail"):
             parts.append(f"detail={str(stage['detail'])[:160]}")
         lines.append(" · ".join(parts))
+    details = record.get("details")
+    if capability == "draw" and isinstance(details, dict):
+        status = details.get("last_http_status")
+        if type(status) is int and 100 <= status <= 599:
+            lines.append(f"绘图网关 HTTP 状态：[{status}]")
     record_task_error(
         kind="media",
         task_id=str(record.get("request_id") or ""),
@@ -843,7 +871,7 @@ def _record_outcome(
         record["state"] = "interrupted" if failure_class == "delivery_unknown" else "failed"
         if local_draw_deadline is not None and failure_class == "cancelled":
             record["state"] = "cancelled"
-        record["failure_class"] = failure_class or "task_failed"
+        record["failure_class"] = _execution_failure_reason(record, failure_class or "task_failed")
         # Never store a raw exception string.
         record["error"] = record["failure_class"]
         _append_stage(record, record["state"], current, detail or record["failure_class"])
@@ -866,8 +894,6 @@ def record_media_task_progress(
     attempt: int | None = None,
     failure_class: str | None = None,
 ) -> bool:
-    from pallas.core.platform.ai_callback.task_types import MEDIA_EXECUTION_FAILURES
-
     metadata = {
         key: value
         for key, value in {
@@ -1015,8 +1041,6 @@ def record_remote_media_failure(
     origin: str | None = None,
 ) -> None:
     """Record trusted execution failure/timeout without touching the callback registration."""
-    from pallas.core.platform.ai_callback.task_types import MEDIA_EXECUTION_FAILURES
-
     if remote_state not in {"failed", "cancelled", "timeout"}:
         return
     reason = failure if isinstance(failure, str) and failure in MEDIA_EXECUTION_FAILURES else "task_failed"
@@ -1046,12 +1070,13 @@ def record_remote_media_failure(
         was_soft_timeout = record.get("state") == "timeout"
         record["state"] = {"cancelled": "interrupted", "failed": "failed", "timeout": "timeout"}[remote_state]
         record["observed_remote_terminal"] = True
-        record["failure_class"] = reason
-        record["error"] = reason
+        terminal_reason = _execution_failure_reason(record, reason)
+        record["failure_class"] = terminal_reason
+        record["error"] = terminal_reason
         if not was_soft_timeout:
             record["finished_at"] = now
             record["updated_at"] = now
-        _append_stage(record, record["state"], now, reason)
+        _append_stage(record, record["state"], now, terminal_reason)
         _log_media_task_failure(record)
 
     _mutate(mutate)

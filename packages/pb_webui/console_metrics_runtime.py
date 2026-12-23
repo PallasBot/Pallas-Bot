@@ -140,11 +140,14 @@ def _reset_log_error_archive_runtime() -> None:
 
 def _ensure_log_sink() -> None:
     global _INIT_LOG_SINK
-    from pallas.console.web import install_nonebot_log_sink, set_log_error_capture
-    from pallas.core.foundation.logging.log_error_archives import register_log_archive_listener
+    from pallas.console.web import install_nonebot_log_sink
+    from pallas.core.foundation.logging.log_error_archives import (
+        install_error_archive_sink,
+        register_log_archive_listener,
+    )
 
     install_nonebot_log_sink()
-    set_log_error_capture(_append_log_error_from_sink)
+    install_error_archive_sink()
     register_log_archive_listener(_reset_log_error_archive_runtime)
     if _INIT_LOG_SINK:
         return
@@ -1678,14 +1681,14 @@ def _log_error_entry_matches_source(entry: dict[str, Any], source: str | None) -
         return True
     plugin = str(entry.get("plugin") or "")
     if want == "hub":
-        return not plugin.startswith("worker-")
-    if want.startswith("worker-"):
+        return not plugin.startswith(("worker-", "work/", "embed/", "task/"))
+    if want in {"work", "embed", "task"} or want.startswith("worker-"):
         return plugin == want or plugin.startswith(f"{want}/")
-    return True
+    return False
 
 
 def _log_error_log_meta() -> dict[str, Any]:
-    return {"sharded_log_errors": False, "log_error_sources": ["hub"]}
+    return {"sharded_log_errors": False, "log_error_sources": ["hub", "work", "embed", "task"]}
 
 
 _LOG_ERROR_PUBLIC_SNAPSHOT: list[dict[str, Any]] | None = None
@@ -1706,9 +1709,10 @@ def _log_errors_payload(
     source: str | None = None,
     tb_limit: int = 0,
     limit: int = 120,
+    q: str = "",
 ) -> dict[str, Any]:
     return {
-        "log_error_log": _log_error_log_public(source=source, tb_limit=tb_limit, limit=limit),
+        "log_error_log": _log_error_log_public(source=source, tb_limit=tb_limit, limit=limit, q=q),
         **_log_error_log_meta(),
     }
 
@@ -1718,11 +1722,13 @@ def _log_error_log_public(
     limit: int = 30,
     tb_limit: int = 0,
     source: str | None = None,
+    q: str = "",
 ) -> list[dict[str, Any]]:
     global _LOG_ERROR_PUBLIC_SNAPSHOT, _LOG_ERROR_PUBLIC_SNAPSHOT_KEY, _LOG_ERROR_PUBLIC_SNAPSHOT_EXP
     src = (source or "all").strip() or "all"
     cap = max(1, int(limit))
-    cache_key = (src, int(tb_limit), cap)
+    needle = q.strip().casefold()
+    cache_key = (src, int(tb_limit), cap, needle)
     now = time.monotonic()
     if (
         _LOG_ERROR_PUBLIC_SNAPSHOT_KEY == cache_key
@@ -1734,13 +1740,20 @@ def _log_error_log_public(
     with _LOG_ERROR_JSONL_LOCK:
         raw = list(_LOG_ERROR_BUFFER)
     from pallas.core.foundation.logging.log_error_archives import read_log_archive_entries
-    from pallas.core.foundation.logging.task_errors import read_task_errors
+
+    def matches(it: dict[str, Any]) -> bool:
+        if not _log_error_entry_matches_source(it, src):
+            return False
+        if not needle:
+            return True
+        hay = " ".join(str(it.get(k) or "") for k in ("plugin", "exc_type", "message", "traceback"))
+        return needle in hay.casefold()
 
     max_lines = max(cap * 4, 300)
     merged: list[dict[str, Any]] = [
-        *read_log_archive_entries("log_errors", limit=max_lines),
-        *[dict(it) for it in raw if isinstance(it, dict)],
-        *read_task_errors(limit=max_lines),
+        *read_log_archive_entries("log_errors", limit=max_lines, matches=matches),
+        *[dict(it) for it in raw if isinstance(it, dict) and matches(it)],
+        *read_log_archive_entries("task_errors", limit=max_lines, matches=matches),
     ]
     if not merged:
         _LOG_ERROR_PUBLIC_SNAPSHOT = []
@@ -1748,13 +1761,25 @@ def _log_error_log_public(
         _LOG_ERROR_PUBLIC_SNAPSHOT_EXP = now + _LOG_ERROR_PUBLIC_SNAPSHOT_TTL_SEC
         return []
     merged.sort(key=lambda item: int(item.get("at") or 0), reverse=True)
-    seen: set[tuple[str, str, str]] = set()
+    seen: set[tuple[Any, ...]] = set()
     bucket: list[dict[str, Any]] = []
     for it in merged:
         norm = _normalize_log_error_entry(it, tb_limit=tb_limit)
         if norm is None:
             continue
-        key = (norm["plugin"], norm["exc_type"], norm["message"][:300])
+        # 新归档使用事件 ID；历史记录只去除完全相同的镜像条目。
+        event_id = it.get("event_id")
+        key = (
+            ("id", event_id)
+            if event_id
+            else (
+                norm["at"],
+                norm["plugin"],
+                norm["exc_type"],
+                norm["message"],
+                str(it.get("traceback") or ""),
+            )
+        )
         if key in seen:
             continue
         seen.add(key)

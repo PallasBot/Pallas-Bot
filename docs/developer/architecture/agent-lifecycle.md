@@ -234,7 +234,7 @@ Agent 主动跟进出口 `emit_group_proactive` 按群独立计数，`LLM_AGENT_
 
 同一回合的关系判断与上下文装配复用同一份关系档案，按 Bot、群和发言人校验范围，未命中也只查一次。记忆读取受限时不读取关系；短回合仍遵守上下文注入限制。工具补参和唤醒授权由 `assemble_turn_tools` 按相同范围准备，最终许可由 `turn_policy` 决定。
 
-沿用控制台鉴权。`GET /pallas/api/llm/chat-turns` 返回最近回合，按最后事件时间倒序；`GET /pallas/api/llm/chat-turns/{turn_id}` 按时间返回单回合 `events`。两者都支持 `bot_id`、`group_id`。列表另支持 `offset`、`limit`（默认 50，最多 200）、`state`、`layer`、`reason`。阶段和原因需命中同一事件，原因也匹配必要性因素。例：`?layer=motivation&reason=ambient_recent_reply`。`counts` 是套用状态筛选前各状态数量，`total` 是筛选后数量。
+沿用控制台鉴权。`GET /pallas/api/llm/chat-turns` 返回最近回合，按最后事件时间倒序；`GET /pallas/api/llm/chat-turns/{turn_id}` 按时间返回单回合 `events`。两者都支持 `bot_id`、`group_id`。列表另支持 `offset`、`limit`（默认 50，最多 200）、`state`、`layer`、`reason`。显式开启任务正文记录后，请求 `include_content=true` 可在当前页得到独立存储中的 `trigger_preview`（最多 120 字符和到期时间），仍不返回完整正文或回复；关闭、过期、未采集时为空，禁止响应缓存。阶段和原因需命中同一事件，原因也匹配必要性因素。例：`?layer=motivation&reason=ambient_recent_reply`。`counts` 是套用状态筛选前各状态数量，`total` 是筛选后数量。
 
 | `layer` | 事件与依据 |
 |---|---|
@@ -293,3 +293,7 @@ Agent 主动跟进出口 `emit_group_proactive` 按群独立计数，`LLM_AGENT_
 只读证据；`media_readiness` 共用检查模型和本机监听归属判断。预览仅保存短期内部
 选项和修订摘要，执行入口在安装互斥范围内完整复查，任何已知阻断不创建 job。
 安装确认不等于能力就绪，未知空间/模型证据保留为空，未授权外部实例不由 Bot 控制。
+
+### 绘图归档
+
+绘图插件复用本地 `data/draw/draw_archive/` 图片，不另存原图。新图片携带精确任务身份摘要，控制台任务预览只在正文记录已开启且对应任务诊断仍有效时可用；旧图片在媒体归档中可独立浏览，不按时间猜测任务归属。归档列表、预览、下载与删除仅向已鉴权控制台开放，删除由用户明确确认。

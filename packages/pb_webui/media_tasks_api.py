@@ -63,6 +63,7 @@ class MediaTaskBody(BaseModel):
 
 class MediaTaskDetail(MediaTaskRow):
     body: MediaTaskBody | None = None
+    generated_image: bool = False
 
 
 class MediaTaskListData(BaseModel):
@@ -154,4 +155,41 @@ def register_media_tasks_router(router: APIRouter, *, x: str, plugin_config: Con
         # Text is separate from the persistent metadata ledger and only available for a scoped detail.
         response.headers["Cache-Control"] = "private, no-store"
         item["body"] = await asyncio.to_thread(read_media_task_body, item)
+        from packages.pb_webui.draw_archive_api import task_entry
+
+        if item["body"] is not None:
+            try:
+                item["generated_image"] = await asyncio.to_thread(task_entry, item) is not None
+            except OSError:
+                item["generated_image"] = False
         return {"ok": True, "data": item}
+
+    @router.get(
+        f"{x}/llm/media-tasks/{{request_id}}/draw-image",
+        response_class=Response,
+        responses={200: {"content": {"image/png": {}, "image/jpeg": {}, "image/webp": {}, "image/gif": {}}}},
+    )
+    async def media_task_draw_image(
+        request_id: str,
+        bot_id: Annotated[int | None, Query(ge=1)] = None,
+        group_id: Annotated[int | None, Query(ge=0)] = None,
+        download: bool = False,
+        thumbnail: bool = False,
+    ) -> Response:
+        from packages.pb_webui.draw_archive_api import image_response, task_entry
+        from pallas.core.platform.ai_callback.media_task_ledger import (
+            MediaTaskLedgerError,
+            get_media_task,
+            read_media_task_body,
+        )
+
+        try:
+            item = await asyncio.to_thread(get_media_task, request_id, bot_id=bot_id, group_id=group_id)
+            entry = await asyncio.to_thread(task_entry, item) if item is not None else None
+            result = await image_response(entry, download=download, thumbnail=thumbnail)
+            # The diagnostic can be disabled or expire while reading the file.
+            if item is None or await asyncio.to_thread(read_media_task_body, item) is None:
+                raise HTTPException(status_code=404, detail="图片不存在或正文记录已过期")
+            return result
+        except (OSError, MediaTaskLedgerError) as exc:
+            raise HTTPException(status_code=503, detail="绘图归档暂不可用") from exc

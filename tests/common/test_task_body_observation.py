@@ -21,16 +21,23 @@ def test_default_off_and_disable_erases_all_scopes(clock):
     assert not body.get_task_body_setting()
     body.record_task_body("turn", "first", input_text="not collected")
     assert not body.task_body_path().exists()
+    assert body.read_task_body_previews("turn", ["first"]) == {}
+    assert not body.task_body_path().exists()
     assert body.set_task_body_enabled(True)
     body.record_task_body("turn", "first", input_text="hello")
     body.record_task_body("media", "first", input_text="draw a dog")
     assert body.read_task_body("turn", "first")["input_text"] == "hello"
     assert body.read_task_body("media", "first")["input_text"] == "draw a dog"
+    assert body.read_task_body_previews("turn", ["first", "unrecorded"]) == {
+        "first": {"text": "hello", "expires_at": clock[0] + 24 * 3600}
+    }
     assert not body.set_task_body_enabled(False)
     assert not body.task_body_enabled()
+    assert body.read_task_body_previews("turn", ["first"]) == {}
     assert body.read_task_body("turn", "first") is None
     body.record_task_body("turn", "first", input_text="not collected again")
     body.set_task_body_enabled(True)
+    assert body.read_task_body_previews("turn", ["first"]) == {}
     assert body.read_task_body("turn", "first") is None
     assert body.read_task_body("media", "first") is None
     body.record_task_body("turn", "first", output_text="old in-flight reply")
@@ -44,6 +51,10 @@ def test_text_is_redacted_bounded_and_expires_without_refresh(clock, monkeypatch
     row = body.read_task_body("turn", "turn1")
     assert row["input_text"] == "hello [已屏蔽] [媒体]"
     expiry = row["expires_at"]
+    monkeypatch.setattr(body, "PREVIEW_LIMIT", 10)
+    assert body.read_task_body_previews("turn", ["turn1"]) == {
+        "turn1": {"text": "hello [已屏…", "expires_at": expiry}
+    }
     clock[0] += 10
     body.record_task_body("turn", "turn1", output_text="sent")
     body.record_task_body("turn", "turn1", output_text="a" * 200, append_output=True)
@@ -51,6 +62,7 @@ def test_text_is_redacted_bounded_and_expires_without_refresh(clock, monkeypatch
     assert row["output_text"].startswith("sent\n") and len(row["output_text"]) == 40
     assert row["expires_at"] == expiry
     clock[0] = expiry
+    assert body.read_task_body_previews("turn", ["turn1"]) == {}
     body.cleanup_task_bodies()
     assert body.read_task_body("turn", "turn1") is None
 

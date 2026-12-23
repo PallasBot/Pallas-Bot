@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import re
 import threading
 import time
+import uuid
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -26,6 +28,60 @@ _KEEP_LINES = 300
 _LOCK_FILE = ".log_error_archives.lock"
 _THREAD_LOCK = threading.Lock()
 _MUTATION_LISTENERS: list[Callable[[], None]] = []
+_CAPTURE_SINK_ID: int | None = None
+_CREDENTIAL_RE = re.compile(
+    r"(?i)(\b(?:authorization|api[-_ ]?key|access[-_ ]?token|password|secret)\s*[:=]\s*)"
+    r"(?:bearer\s+)?[^\s,;\]\"']+"
+)
+_URL_AUTH_RE = re.compile(r"(://)[^/\s:@]+:[^/\s@]+@")
+_URL_QUERY_RE = re.compile(r"(https?://[^\s?]+)\?[^\s\]\"']+")
+_KEY_RE = re.compile(r"\b(?:sk-|pls_|gh[pousr]_)[A-Za-z0-9_-]{16,}\b")
+
+
+def _redact_log_text(value: str) -> str:
+    value = _CREDENTIAL_RE.sub(r"\1[已屏蔽]", value)
+    value = _URL_AUTH_RE.sub(r"\1[已屏蔽]@", value)
+    value = _URL_QUERY_RE.sub(r"\1?[已屏蔽]", value)
+    return _KEY_RE.sub("[已屏蔽]", value)
+
+
+def capture_log_error(record: dict[str, Any], *, source: str = "hub") -> bool:
+    """归档真实 ERROR/CRITICAL，不依赖控制台插件加载；不保存 loguru 局部变量。"""
+    from pallas.core.foundation.logging.bridge import record_source_module_name
+    from pallas.core.platform.shard.logs.errors import parse_log_error_from_record
+
+    exc_type, msg, tb = parse_log_error_from_record("", record)
+    module = record_source_module_name(record).strip() or "log"
+    if source != "hub":
+        module = f"{source}/{module}"
+    return append_log_archive_entry(
+        "log_errors",
+        {
+            "event_id": uuid.uuid4().hex,
+            "at": int(time.time()),
+            "plugin": module,
+            "exc_type": exc_type,
+            "message": _redact_log_text(msg)[:2000],
+            "traceback": _redact_log_text(tb)[:50_000] + ("\n…(truncated)" if len(tb) > 50_000 else ""),
+        },
+    )
+
+
+def install_error_archive_sink(*, source: str = "hub") -> None:
+    """每进程仅安装一次，保持原有运行日志 sink 与异常归档各自独立。"""
+    global _CAPTURE_SINK_ID
+    if _CAPTURE_SINK_ID is not None:
+        return
+    from nonebot.log import logger
+
+    _CAPTURE_SINK_ID = logger.add(
+        lambda msg: capture_log_error(msg.record, source=source),
+        level="ERROR",
+        diagnose=False,
+        backtrace=False,
+        format="{message}",
+        catch=True,
+    )
 
 
 def log_archive_dir() -> Path:
@@ -64,7 +120,15 @@ def _trim_archive(path: Path) -> None:
         if path.stat().st_size <= _MAX_BYTES:
             return
         rows = path.read_text(encoding="utf-8").splitlines()
-        atomic_write_text(path, "\n".join(rows[-_KEEP_LINES:]) + ("\n" if rows else ""))
+        kept: list[str] = []
+        total = 0
+        for row in reversed(rows[-_KEEP_LINES:]):
+            size = len(row.encode("utf-8")) + 1
+            if total + size > _MAX_BYTES:
+                break
+            kept.append(row)
+            total += size
+        atomic_write_text(path, "".join(row + "\n" for row in reversed(kept)))
     except OSError:
         pass
 
@@ -83,19 +147,25 @@ def append_log_archive_entry(name: LogArchiveName, entry: dict[str, Any]) -> boo
         return False
 
 
-def read_log_archive_entries(name: LogArchiveName, *, limit: int = 120) -> list[dict[str, Any]]:
+def read_log_archive_entries(
+    name: LogArchiveName,
+    *,
+    limit: int = 120,
+    matches: Callable[[dict[str, Any]], bool] | None = None,
+) -> list[dict[str, Any]]:
     path = log_archive_path(name)
     try:
         rows = path.read_text(encoding="utf-8").splitlines()
     except OSError:
         return []
     out: list[dict[str, Any]] = []
-    for line in rows[-max(limit * 2, limit, 1) :]:
+    # 搜索时先遍历仍在归档中的记录，再取最近匹配项；绝不只搜最近 120 条。
+    for line in rows if matches is not None else rows[-max(limit * 2, limit, 1) :]:
         try:
             item = json.loads(line)
         except (TypeError, ValueError):
             continue
-        if isinstance(item, dict):
+        if isinstance(item, dict) and (matches is None or matches(item)):
             out.append(item)
     return out[-max(1, limit) :]
 
