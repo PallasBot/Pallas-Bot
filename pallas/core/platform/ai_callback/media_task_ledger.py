@@ -736,11 +736,8 @@ def _log_media_task_failure(record: dict[str, Any]) -> None:
     state = str(record.get("state") or "")
     if state not in {"failed", "interrupted", "timeout"}:
         return
-    # An upstream content-policy rejection is a known non-infrastructure outcome,
-    # not an application exception. It remains visible in the task history.
-    if record.get("failure_class") == "content_rejected":
-        return
-    record["error_logged"] = True
+    # Task errors include terminal business failures (such as content rejection).
+    # They remain distinct from application exceptions in the task/media archive.
     from pallas.core.foundation.logging.task_errors import record_task_error
 
     capability = str(record.get("capability") or "media")
@@ -762,7 +759,7 @@ def _log_media_task_failure(record: dict[str, Any]) -> None:
         status = details.get("last_http_status")
         if type(status) is int and 100 <= status <= 599:
             lines.append(f"绘图网关 HTTP 状态：[{status}]")
-    record_task_error(
+    if record_task_error(
         kind="media",
         task_id=str(record.get("request_id") or ""),
         title=f"媒体任务 · {capability}",
@@ -770,7 +767,8 @@ def _log_media_task_failure(record: dict[str, Any]) -> None:
         detail="\n".join(lines),
         bot_id=_int_or_none(record.get("bot_id"), minimum=1),
         group_id=_int_or_none(record.get("group_id"), minimum=0),
-    )
+    ):
+        record["error_logged"] = True
 
 
 def _finish_local_draw_timeout(record: dict[str, Any], now: float) -> None:

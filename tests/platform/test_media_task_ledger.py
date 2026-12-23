@@ -1277,12 +1277,10 @@ async def test_draw_body_is_optional_scoped_and_not_in_media_ledger(isolate_medi
         assert detail["body"] is None and detail["details"]["requested_model"] == "draw-model"
 
 @pytest.mark.asyncio
-async def test_local_draw_reason_archive_once_and_content_rejection(monkeypatch, isolate_media_task_ledger):
+async def test_local_draw_reason_archive_once_and_content_rejection(monkeypatch):
     from pallas.api.platform import begin_local_draw_observation, finish_local_draw_observation
     from pallas.core.foundation.logging import task_errors
 
-    archived = []
-    monkeypatch.setattr(task_errors, "record_task_error", lambda **fields: archived.append(fields) or True)
     ident = dict(bot_id="1", group_id=2, user_id=3, start_time=time.time())
     for request_id, reason in (("draw-auth", "auth_failed"), ("draw-policy", "content_rejected")):
         await begin_local_draw_observation(request_id, **ident)
@@ -1296,10 +1294,21 @@ async def test_local_draw_reason_archive_once_and_content_rejection(monkeypatch,
         await finish_local_draw_observation(request_id, **ident, succeeded=False, failure_class=reason)
         row = ledger.get_media_task(request_id)
         assert row["state"] == "failed" and row["failure_class"] == reason
-    assert len(archived) == 1
-    assert archived[0]["task_id"] == "draw-auth"
-    assert archived[0]["error_code"] == "auth_failed"
-    assert "401" in archived[0]["detail"]
+    archived = task_errors.read_task_errors(limit=10)
+    assert len(archived) == 2
+    assert "draw-auth" in archived[0]["message"] and "auth_failed" in archived[0]["message"]
+    assert "401" in archived[0]["traceback"]
+    assert "draw-policy" in archived[1]["message"] and "content_rejected" in archived[1]["message"]
+    assert "private secret" not in repr(archived)
+
+    # The error archive remains searchable without the runtime log ring.
+    from packages.pb_webui import console_metrics_runtime as metrics
+
+    monkeypatch.setattr(metrics, "_LOG_ERROR_BUFFER", [])
+    metrics._invalidate_log_error_public_cache()
+    rows = metrics._log_error_log_public(source="all", q="draw-policy", limit=10)
+    assert len(rows) == 1
+    assert rows[0]["plugin"] == "task/media" and "content_rejected" in rows[0]["message"]
 
     for request_id, later_stage, expected in (
         ("media-latest-failure", False, "download_failed"),
