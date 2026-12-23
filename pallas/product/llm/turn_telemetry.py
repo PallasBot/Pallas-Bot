@@ -108,6 +108,9 @@ _EVENT_KEYS = frozenset({
     "necessity",
     "provider",
     "model",
+    "requested_provider",
+    "requested_model",
+    "reported_model",
     "request_method",
     "call_index",
     "attempt",
@@ -136,6 +139,8 @@ _EVENT_KEYS = frozenset({
     "sent_message_id_hashes",
 })
 _CODE_RE = re.compile(r"[^a-z0-9_-]+")
+_MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}")
+_PROVIDER_IDENTITIES = ("provider", "model", "requested_provider", "requested_model", "reported_model")
 _EMOJI_ONLY_RE = re.compile(
     r"^[\s\U0001F300-\U0001FAFF\U00002600-\U000027BF\U0000FE00-\U0000FE0F\U0000200D❤️🧡💛💚💙💜🖤🤍🤎💢]+$",
     re.UNICODE,
@@ -254,6 +259,22 @@ def _safe_code(value: object, *, fallback: str = "unknown") -> str:
     return code[:64] or fallback
 
 
+def safe_provider_identity(value: object) -> str | None:
+    """Allow bounded model/provider identifiers, never URLs or secret-shaped strings."""
+    if not isinstance(value, str) or not _MODEL_ID.fullmatch(value) or "://" in value:
+        return None
+    from pallas.product.llm.secret_guard import contains_secret_pattern
+
+    lowered = value.lower()
+    if (
+        contains_secret_pattern(value)
+        or lowered.startswith(("pls_", "eyj", "bearer", "http_", "https_", "http:", "https:"))
+        or re.match(r"(?:sk_|(?:key|token)[_-])[a-z0-9_-]{16,}", lowered)
+    ):
+        return None
+    return value
+
+
 def _hash_many(values: object, *, key: bytes | None) -> list[str]:
     if not isinstance(values, (list, tuple, set)):
         return []
@@ -284,6 +305,9 @@ def build_turn_event(
     factors: object = None,
     provider: str | None = None,
     model: str | None = None,
+    requested_provider: str | None = None,
+    requested_model: str | None = None,
+    reported_model: str | None = None,
     request_method: str | None = None,
     call_index: int | None = None,
     attempt: int | None = None,
@@ -363,6 +387,9 @@ def build_turn_event(
         "failed_tool_call_count": failed_tool_call_count,
         "provider": provider,
         "model": model,
+        "requested_provider": requested_provider,
+        "requested_model": requested_model,
+        "reported_model": reported_model,
         "request_method": request_method,
         "call_index": call_index,
         "attempt": attempt,
@@ -403,9 +430,12 @@ def build_turn_event(
             ):
                 event[name] = value
             continue
+        if name in _PROVIDER_IDENTITIES:
+            if stage == "provider" and (name != "reported_model" or decision == "success"):
+                if identity := safe_provider_identity(value):
+                    event[name] = identity
+            continue
         if name in {
-            "provider",
-            "model",
             "request_method",
             "failure_class",
             "output_filter_action",
@@ -446,6 +476,14 @@ def _sanitize_event(event: dict[str, object]) -> dict[str, object]:
     for name in ("auto_person_facts_injected_count", "personal_old_topics_injected_count"):
         value = sanitized.get(name)
         if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+            sanitized.pop(name, None)
+    for name in _PROVIDER_IDENTITIES:
+        if (
+            sanitized.get("stage") != "provider"
+            or name == "reported_model"
+            and sanitized.get("decision") != "success"
+            or safe_provider_identity(sanitized.get(name)) is None
+        ):
             sanitized.pop(name, None)
     no_output_shape = sanitized.get("no_output_shape")
     if not (

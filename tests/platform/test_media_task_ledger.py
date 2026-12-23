@@ -20,6 +20,7 @@ from pallas.core.platform.ai_callback import runner as ai_callback_runner
 def isolate_media_task_ledger(monkeypatch: pytest.MonkeyPatch, tmp_path):
     path = tmp_path / "media_tasks.json"
     monkeypatch.setattr(ledger, "media_task_store_path", lambda: path)
+    monkeypatch.setattr("pallas.core.foundation.task_body_observation.task_body_path", lambda: tmp_path / "body.sqlite3")
     monkeypatch.delenv("PALLAS_BOT_ROLE", raising=False)
     monkeypatch.setattr("pallas.core.platform.coord.redis_settings.coord_redis_task_required", lambda: False)
     monkeypatch.setattr("pallas.core.platform.coord.redis_settings.coord_redis_enabled", lambda: False)
@@ -1206,7 +1207,7 @@ async def test_local_draw_total_timeout_filter_and_legacy_history(monkeypatch, i
         )
         assert [stage["event"] for stage in row["stages"]] == ["submitted", "timeout"]
         assert row["stages"][-1]["at"] == 1030.0
-        assert client.get(base + "/total-timeout", params=params).json()["data"] == row
+        assert client.get(base + "/total-timeout", params=params).json()["data"] == dict(row, body=None)
         failed = client.get(base, params={**params, "state": "failed"}).json()["data"]["items"]
         assert {item["request_id"] for item in failed} == {"ordinary-failure", "legacy-timeout", "callback-timeout"}
         assert next(item for item in failed if item["request_id"] == "legacy-timeout")["failure_class"] == "timeout"
@@ -1215,3 +1216,62 @@ async def test_local_draw_total_timeout_filter_and_legacy_history(monkeypatch, i
     await finish_local_draw_observation("total-timeout", **ident, succeeded=False, failure_class="timeout")
     assert ledger.get_media_task("total-timeout")["finished_at"] == 1030.0
     assert isolate_media_task_ledger.read_bytes() == before
+
+
+@pytest.mark.asyncio
+async def test_draw_body_is_optional_scoped_and_not_in_media_ledger(isolate_media_task_ledger):
+    from pallas.api.platform import begin_local_draw_observation, finish_local_draw_observation
+    from pallas.core.foundation.task_body_observation import set_task_body_enabled
+
+    ident = dict(bot_id="1", group_id=2, user_id=3, start_time=time.time(), timeout_sec=90)
+    await begin_local_draw_observation("disabled", **ident, user_request="disabled request")
+    set_task_body_enabled(True)
+    await begin_local_draw_observation("local", **ident, user_request="画一只小羊")
+    await begin_local_draw_observation("local", **dict(ident, group_id=9), user_request="wrong identity")
+    await finish_local_draw_observation(
+        "local", **ident, succeeded=True, routing={
+            "requested_model": "draw-model",
+            "requested_gateway": "primary",
+            "requested_provider": "https://private-endpoint.example",
+            "processed_model": "draw-model",
+            "processed_gateway": "primary",
+            "response_model": "sk-012345678901234567890",
+            "route_fallback": False,
+        },
+    )
+    remote = make_task("remote", "draw", start_time=time.time(), prompt_chars=42)
+    assert await TaskManager.add_task("remote", remote, user_request="画一只兔子") == "ok"
+    registered = await TaskManager.get_task("remote")
+    assert "画一只兔子" not in str(registered)
+    ledger.record_media_task_callback_received("remote", remote)
+    ledger.record_media_task_outcome("remote", succeeded=False, task_status=remote, error="provider private exception")
+
+    app = FastAPI()
+    router = APIRouter()
+    register_media_tasks_router(router, x="/pallas/api", plugin_config=object())
+    app.include_router(router)
+    with TestClient(app) as client:
+        base = "/pallas/api/llm/media-tasks"
+        assert client.get(base + "/disabled").json()["data"]["body"] is None
+        response = client.get(base + "/local", params={"bot_id": 1, "group_id": 2})
+        assert response.headers["cache-control"] == "private, no-store"
+        detail = response.json()["data"]
+        assert detail["body"]["input_text"] == "画一只小羊"
+        assert detail["body"]["output_text"] == "已投递图片"
+        assert detail["body"]["expires_at"] > time.time()
+        assert detail["details"] == {
+            "requested_model": "draw-model", "requested_gateway": "primary",
+            "processed_model": "draw-model", "processed_gateway": "primary", "route_fallback": False,
+        }
+        assert client.get(base + "/local", params={"group_id": 9}).status_code == 404
+        detail = client.get(base + "/remote").json()["data"]
+        assert detail["body"]["input_text"] == "画一只兔子"
+        assert detail["body"]["output_text"] is None
+        listed = client.get(base).json()["data"]["items"]
+        assert all("body" not in row for row in listed)
+        assert client.get(base, params={"q": "画一只小羊"}).json()["data"]["total"] == 0
+        raw = isolate_media_task_ledger.read_text()
+        assert not any(text in raw for text in ("画一只小羊", "画一只兔子", "wrong identity", "provider private exception", "private-endpoint", "sk-0123456789"))
+        set_task_body_enabled(False)
+        detail = client.get(base + "/local").json()["data"]
+        assert detail["body"] is None and detail["details"]["requested_model"] == "draw-model"

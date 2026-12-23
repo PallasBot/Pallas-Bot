@@ -33,6 +33,8 @@ def _record_local_draw(
     timeout_sec: float | None,
     succeeded: bool | None = None,
     failure_class: str | None = None,
+    user_request: str | None = None,
+    routing: dict[str, str | bool] | None = None,
 ) -> None:
     if ledger._is_work_process():
         return
@@ -61,7 +63,7 @@ def _record_local_draw(
             "start_time": started_at,
         }
         if succeeded is None:
-            ledger._record_submitted(request_id, task, now, local_draw_deadline=deadline)
+            ledger._record_submitted(request_id, task, now, local_draw_deadline=deadline, user_request=user_request)
         else:
             ledger._record_outcome(
                 request_id,
@@ -75,6 +77,7 @@ def _record_local_draw(
                 detail=None,
                 now=now,
                 local_draw_deadline=deadline,
+                routing=routing,
             )
     except Exception as exc:  # noqa: BLE001 - observations cannot break draw execution
         ledger._log_ledger_failure("local_draw", request_id, exc)
@@ -88,6 +91,7 @@ async def begin_local_draw_observation(
     user_id: int,
     start_time: float,
     timeout_sec: float | None = None,
+    user_request: str | None = None,
 ) -> None:
     """Observe actual local draw execution without creating a callback binding."""
     await asyncio.to_thread(
@@ -98,6 +102,7 @@ async def begin_local_draw_observation(
         user_id=user_id,
         start_time=start_time,
         timeout_sec=timeout_sec,
+        user_request=user_request,
     )
 
 
@@ -111,6 +116,7 @@ async def finish_local_draw_observation(
     succeeded: bool,
     failure_class: str | None = None,
     timeout_sec: float | None = None,
+    routing: dict[str, str | bool] | None = None,
 ) -> None:
     """Record a known draw result; reconstruct only its original identity if missing."""
     if type(succeeded) is not bool:
@@ -125,4 +131,5 @@ async def finish_local_draw_observation(
         timeout_sec=timeout_sec,
         succeeded=succeeded,
         failure_class=failure_class,
+        routing=routing,
     )

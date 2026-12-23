@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 
 from packages.pb_webui.console_openapi_models import _ApiOkResponse
@@ -25,6 +25,11 @@ class ChatTurnEvent(BaseModel):
     failure_class: str | None = None
     output_filter_action: str | None = None
     delivery_status: str | None = None
+    provider: str | None = None
+    model: str | None = None
+    requested_provider: str | None = None
+    requested_model: str | None = None
+    reported_model: str | None = None
     score: int | None = None
     factors: list[str] = Field(default_factory=list)
     signals: list[str] = Field(default_factory=list)
@@ -40,9 +45,16 @@ class ChatTurnSummary(BaseModel):
     event_count: int
 
 
+class ChatTurnBody(BaseModel):
+    input_text: str | None = None
+    output_text: str | None = None
+    expires_at: float
+
+
 class ChatTurnDetail(ChatTurnSummary):
     events: list[ChatTurnEvent]
     truncated: bool
+    body: ChatTurnBody | None = None
 
 
 class ChatTurnPage(BaseModel):
@@ -83,11 +95,16 @@ def register_chat_turns_router(router: APIRouter, *, x: str) -> None:
     @router.get(f"{x}/llm/chat-turns/{{turn_id}}", response_model=_ApiOkResponse[ChatTurnDetail])
     async def chat_turn_detail(
         turn_id: str,
+        response: Response,
         bot_id: Annotated[int | None, Query(ge=1)] = None,
         group_id: Annotated[int | None, Query(ge=1)] = None,
     ) -> dict:
-        """返回已观测到的阶段事件，不含消息正文或记忆内容。"""
+        """返回已观测到的阶段事件及显式开启时记录的短期群聊正文；不含记忆或模型提示词。"""
+        from pallas.core.foundation.task_body_observation import read_task_body
+
         page = await load_turns(turn_id=turn_id, bot_id=bot_id, group_id=group_id)
         if not page["items"]:
             raise HTTPException(status_code=404, detail="未在最近记录中找到该回合")
-        return {"ok": True, "data": {**page["items"][0], "truncated": page["truncated"]}}
+        body = await asyncio.to_thread(read_task_body, "turn", turn_id)
+        response.headers["Cache-Control"] = "private, no-store"
+        return {"ok": True, "data": {**page["items"][0], "truncated": page["truncated"], "body": body}}

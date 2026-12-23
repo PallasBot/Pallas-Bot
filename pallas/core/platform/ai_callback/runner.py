@@ -30,6 +30,7 @@ from pallas.core.platform.ai_callback.media_task_ledger import (
 from pallas.core.platform.ai_callback.task_types import (
     CHAT_DRUNK_TASK_TYPE,
     DRAW_IMAGE_TASK_TYPE,
+    LEGACY_LLM_CHAT_TASK_TYPES,
     MEDIA_TASK_TYPES,
     VOICE_TASK_TYPES,
 )
@@ -38,6 +39,7 @@ from pallas.product.llm.delivery import (
     emit_turn_delivery_telemetry,
     track_llm_callback,
 )
+from pallas.product.llm.turn_body import observe_turn_body
 from pallas.product.llm.turn_telemetry import record_turn_event
 
 # 注意：runner 是协调 LLM 回调投递的平台执行层，与 product.llm 投递语义天然耦合，
@@ -365,7 +367,11 @@ async def _run_claimed_callback(
                     group_id,
                     len(fail_msg),
                 )
-                await send_group_message(bot, group_id, fail_msg)
+                if (
+                    await send_group_message(bot, group_id, fail_msg)
+                    and str(task.get("task_type") or "") in LEGACY_LLM_CHAT_TASK_TYPES
+                ):
+                    await observe_turn_body(turn_id, group_id, output_text=fail_msg)
         return {"message": "ok"}
 
     if status == "success":

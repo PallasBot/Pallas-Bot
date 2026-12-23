@@ -620,7 +620,7 @@ class TaskManager:
         return (_s("bot_id"), _s("group_id"), _s("user_id"), _s("task_type"), _s("start_time"))
 
     @classmethod
-    async def add_task(cls, task_id: str, task_status: dict) -> str:
+    async def add_task(cls, task_id: str, task_status: dict, *, user_request: str | None = None) -> str:
         """登记任务；返回 ok / conflict / invalid。终态不复活，同绑定幂等，受保护内容变更冲突。"""
         from pallas.core.platform.shard.coord.ai_task_registry import (
             AiTaskRedisError,
@@ -656,15 +656,22 @@ class TaskManager:
                 cls._tasks.pop(task_id, None)
             return "conflict"
         if os.environ.get("PALLAS_BOT_ROLE", "").strip().lower() == "work":
+            from pallas.core.foundation.task_body_observation import task_body_enabled
             from pallas.core.platform.ai_callback.task_registration import register_ai_task_in_bot_process
 
-            await register_ai_task_in_bot_process(task_id, normalized)
+            if isinstance(user_request, str) and normalized.get("task_type") == "draw" and task_body_enabled():
+                await register_ai_task_in_bot_process(task_id, normalized, user_request=user_request)
+            else:
+                await register_ai_task_in_bot_process(task_id, normalized)
         from pallas.core.platform.ai_callback.task_types import MEDIA_TASK_TYPES
 
         if normalized.get("task_type") in MEDIA_TASK_TYPES:
             from pallas.core.platform.ai_callback.media_task_ledger import record_media_task_submitted
 
-            await asyncio.to_thread(record_media_task_submitted, task_id, normalized)
+            if user_request is not None and normalized.get("task_type") == "draw":
+                await asyncio.to_thread(record_media_task_submitted, task_id, normalized, user_request=user_request)
+            else:
+                await asyncio.to_thread(record_media_task_submitted, task_id, normalized)
         return "ok"
 
     @classmethod

@@ -136,6 +136,7 @@ from pallas.product.llm.speak_perception import (
 )
 from pallas.product.llm.task_metrics import record_bot_llm_task
 from pallas.product.llm.tools.time_now import current_time_text
+from pallas.product.llm.turn_body import observe_turn_body
 from pallas.product.llm.turn_policy import resolve_turn_policy
 from pallas.product.llm.turn_style_layers import (
     apply_turn_hints,
@@ -442,6 +443,7 @@ async def handle_llm_chat(
 
     bot_id = int(bot.self_id)
     turn_id = new_turn_id()
+    await observe_turn_body(turn_id, group_id, input_text=plain or ("[非文本消息]" if msg else None))
 
     def enqueue(trigger: str, preselected: CurrentTurnDecision | None = None) -> None:
         enqueue_chat(

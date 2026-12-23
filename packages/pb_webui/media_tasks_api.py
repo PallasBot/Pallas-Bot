@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from packages.pb_webui.console_openapi_models import _ApiOkResponse
@@ -53,6 +53,16 @@ class MediaTaskRow(BaseModel):
     duration_ms: int | None = None
     callback_wait_ms: int | None = None
     delivery_ms: int | None = None
+
+
+class MediaTaskBody(BaseModel):
+    input_text: str | None = None
+    output_text: str | None = None
+    expires_at: float
+
+
+class MediaTaskDetail(MediaTaskRow):
+    body: MediaTaskBody | None = None
 
 
 class MediaTaskListData(BaseModel):
@@ -116,16 +126,18 @@ def register_media_tasks_router(router: APIRouter, *, x: str, plugin_config: Con
     @router.get(
         f"{x}/llm/media-tasks/{{request_id}}",
         include_in_schema=True,
-        response_model=_ApiOkResponse[MediaTaskRow],
+        response_model=_ApiOkResponse[MediaTaskDetail],
     )
     async def media_task_detail(
         request_id: str,
+        response: Response,
         bot_id: Annotated[int | None, Query(ge=1)] = None,
         group_id: Annotated[int | None, Query(ge=0)] = None,
     ) -> dict[str, Any]:
         from pallas.core.platform.ai_callback.media_task_ledger import (
             MediaTaskLedgerError,
             get_media_task,
+            read_media_task_body,
         )
 
         try:
@@ -139,4 +151,7 @@ def register_media_tasks_router(router: APIRouter, *, x: str, plugin_config: Con
             raise HTTPException(status_code=503, detail="媒体任务存储暂不可用") from exc
         if item is None:
             raise HTTPException(status_code=404, detail="任务不存在")
+        # Text is separate from the persistent metadata ledger and only available for a scoped detail.
+        response.headers["Cache-Control"] = "private, no-store"
+        item["body"] = await asyncio.to_thread(read_media_task_body, item)
         return {"ok": True, "data": item}

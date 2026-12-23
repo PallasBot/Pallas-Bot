@@ -83,6 +83,7 @@ def _emit_provider_attempt(
     latency_ms: int,
     failure_class: str | None = None,
     no_output_shape: str | None = None,
+    reported_model: str | None = None,
 ) -> None:
     if not (
         decision == "failed"
@@ -106,6 +107,9 @@ def _emit_provider_attempt(
             request_id=context.get("request_id"),
             provider=provider,
             model=model,
+            requested_provider=context.get("requested_provider", provider),
+            requested_model=context.get("requested_model", model),
+            reported_model=reported_model,
             request_method=request_method,
             attempt=attempt,
             latency_ms=latency_ms,

@@ -47,6 +47,12 @@ pallas.toml  →  .env / .env.{ENVIRONMENT}  →  webui.json
 
 **自动记忆写入共享状态**保存在 `data/pb_webui/pallas_llm/memory_auto_state.json`（`pallas/product/llm/memory/auto_state.py`），跨进程记录单条沉淀/摘要冷却、摘要 transcript 签名和摘要 in-flight 租约；摘要每日预算通过 `daily_budget` 的 `llm_memory_auto_episode` 桶在调用前原子预占。人物事实文件按文件元数据缓存读取，写入原子替换后自动失效。
 
+**任务正文诊断**默认关闭。控制台「任务」中的部署级开关，仅记录开启后的绘图用户需求、群聊天触发文本与实际投递正文；
+不记录候选回复、系统提示词、记忆、原始媒体或密钥。开关与短期数据置于独立的 `data/pb_webui/task_body_private/body.sqlite3`，
+用同一事务保证关闭即停止写入并删除正文，避免在通用配置快照或遥测账本中复制内容。每条最多保留 24 小时（最多 10000 条，单段 4096 字符），
+启动及每分钟清理到期记录，详情读取也检查到期时间；仅已通过鉴权和任务范围校验的详情接口可查询，不进入列表。
+手动导出或备份目录时应排除该临时诊断目录。
+
 启动：`bot.py` 在 `nonebot.init()` 前调用 `apply_repo_settings_to_environ()`，仅填充环境中尚未存在的键（保留 Docker Compose 注入）。
 
 数据库备份 CLI 在解析参数后也调用 `apply_repo_settings_to_environ()`，读取同一合并配置；它不初始化 NoneBot，已有进程环境变量仍优先。

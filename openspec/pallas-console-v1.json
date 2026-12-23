@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Pallas-Bot 控制台 API",
-    "version": "8dc85ff-dirty",
+    "version": "v4.7.1-dirty",
     "description": "仅包含控制台 API 前缀下的接口。"
   },
   "paths": {
@@ -27416,7 +27416,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/_ApiOkResponse_MediaTaskRow_"
+                  "$ref": "#/components/schemas/_ApiOkResponse_MediaTaskDetail_"
                 }
               }
             }
@@ -27649,7 +27649,7 @@
           "Pallas-Bot 控制台"
         ],
         "summary": "Chat Turn Detail",
-        "description": "返回已观测到的阶段事件，不含消息正文或记忆内容。",
+        "description": "返回已观测到的阶段事件及显式开启时记录的短期群聊正文；不含记忆或模型提示词。",
         "operationId": "chat_turn_detail_pallas_api_llm_chat_turns__turn_id__get",
         "parameters": [
           {
@@ -27751,6 +27751,176 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/_ApiOkResponse_ChatTurnDetail_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/pallas/api/llm/task-body-setting": {
+      "get": {
+        "tags": [
+          "Pallas-Bot 控制台"
+        ],
+        "summary": "Task Body Get",
+        "operationId": "task_body_get_pallas_api_llm_task_body_setting_get",
+        "parameters": [
+          {
+            "name": "token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Token"
+            }
+          },
+          {
+            "name": "X-Pallas-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Pallas-Token"
+            }
+          },
+          {
+            "name": "X-Pallas-Api-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Pallas-Api-Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ApiOkResponse_TaskBodySetting_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Pallas-Bot 控制台"
+        ],
+        "summary": "Task Body Put",
+        "operationId": "task_body_put_pallas_api_llm_task_body_setting_put",
+        "parameters": [
+          {
+            "name": "token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Token"
+            }
+          },
+          {
+            "name": "X-Pallas-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Pallas-Token"
+            }
+          },
+          {
+            "name": "X-Pallas-Api-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Pallas-Api-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TaskBodySettingUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ApiOkResponse_TaskBodySetting_"
                 }
               }
             }
@@ -37961,6 +38131,41 @@
         ],
         "title": "ChangeConsoleLoginBody"
       },
+      "ChatTurnBody": {
+        "properties": {
+          "input_text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Input Text"
+          },
+          "output_text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output Text"
+          },
+          "expires_at": {
+            "type": "number",
+            "title": "Expires At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "expires_at"
+        ],
+        "title": "ChatTurnBody"
+      },
       "ChatTurnDetail": {
         "properties": {
           "turn_id": {
@@ -38006,6 +38211,16 @@
           "truncated": {
             "type": "boolean",
             "title": "Truncated"
+          },
+          "body": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChatTurnBody"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",
@@ -38113,6 +38328,61 @@
               }
             ],
             "title": "Delivery Status"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "requested_provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requested Provider"
+          },
+          "requested_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requested Model"
+          },
+          "reported_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reported Model"
           },
           "score": {
             "anyOf": [
@@ -41128,6 +41398,250 @@
         ],
         "title": "MediaRedisPlan"
       },
+      "MediaTaskBody": {
+        "properties": {
+          "input_text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Input Text"
+          },
+          "output_text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output Text"
+          },
+          "expires_at": {
+            "type": "number",
+            "title": "Expires At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "expires_at"
+        ],
+        "title": "MediaTaskBody"
+      },
+      "MediaTaskDetail": {
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "title": "Request Id"
+          },
+          "capability": {
+            "type": "string",
+            "title": "Capability"
+          },
+          "state": {
+            "type": "string",
+            "title": "State"
+          },
+          "bot_id": {
+            "type": "integer",
+            "title": "Bot Id"
+          },
+          "group_id": {
+            "type": "integer",
+            "title": "Group Id"
+          },
+          "user_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "User Id"
+          },
+          "submitted_at": {
+            "type": "number",
+            "title": "Submitted At"
+          },
+          "callback_received_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Callback Received At"
+          },
+          "callback_binding_expired": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Callback Binding Expired"
+          },
+          "delivery_started_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Delivery Started At"
+          },
+          "delivery_finished_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Delivery Finished At"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "updated_at": {
+            "type": "number",
+            "title": "Updated At"
+          },
+          "failure_class": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Failure Class"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "details": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Details"
+          },
+          "stages": {
+            "items": {
+              "$ref": "#/components/schemas/MediaTaskStage"
+            },
+            "type": "array",
+            "title": "Stages"
+          },
+          "queue_wait_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Queue Wait Ms"
+          },
+          "task_runtime_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Runtime Ms"
+          },
+          "duration_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duration Ms"
+          },
+          "callback_wait_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Callback Wait Ms"
+          },
+          "delivery_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Delivery Ms"
+          },
+          "body": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MediaTaskBody"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "request_id",
+          "capability",
+          "state",
+          "bot_id",
+          "group_id",
+          "submitted_at",
+          "updated_at"
+        ],
+        "title": "MediaTaskDetail"
+      },
       "MediaTaskListData": {
         "properties": {
           "scope": {
@@ -43911,6 +44425,37 @@
         "type": "object",
         "title": "SystemRestartAvailabilityData"
       },
+      "TaskBodySetting": {
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled"
+          },
+          "retention_hours": {
+            "type": "integer",
+            "title": "Retention Hours",
+            "default": 24
+          }
+        },
+        "type": "object",
+        "required": [
+          "enabled"
+        ],
+        "title": "TaskBodySetting"
+      },
+      "TaskBodySettingUpdate": {
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled"
+          }
+        },
+        "type": "object",
+        "required": [
+          "enabled"
+        ],
+        "title": "TaskBodySettingUpdate"
+      },
       "UiPatch": {
         "properties": {
           "revision": {
@@ -45434,6 +45979,28 @@
         ],
         "title": "_ApiOkResponse[MediaReadinessData]"
       },
+      "_ApiOkResponse_MediaTaskDetail_": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": true,
+            "title": "Ok",
+            "default": true
+          },
+          "data": {
+            "$ref": "#/components/schemas/MediaTaskDetail"
+          },
+          "error": {
+            "type": "null",
+            "title": "Error"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "title": "_ApiOkResponse[MediaTaskDetail]"
+      },
       "_ApiOkResponse_MediaTaskListData_": {
         "properties": {
           "ok": {
@@ -45455,28 +46022,6 @@
           "data"
         ],
         "title": "_ApiOkResponse[MediaTaskListData]"
-      },
-      "_ApiOkResponse_MediaTaskRow_": {
-        "properties": {
-          "ok": {
-            "type": "boolean",
-            "const": true,
-            "title": "Ok",
-            "default": true
-          },
-          "data": {
-            "$ref": "#/components/schemas/MediaTaskRow"
-          },
-          "error": {
-            "type": "null",
-            "title": "Error"
-          }
-        },
-        "type": "object",
-        "required": [
-          "data"
-        ],
-        "title": "_ApiOkResponse[MediaTaskRow]"
       },
       "_ApiOkResponse_MediaTokenSyncResult_": {
         "properties": {
@@ -45741,6 +46286,28 @@
           "data"
         ],
         "title": "_ApiOkResponse[SystemRestartAvailabilityData]"
+      },
+      "_ApiOkResponse_TaskBodySetting_": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": true,
+            "title": "Ok",
+            "default": true
+          },
+          "data": {
+            "$ref": "#/components/schemas/TaskBodySetting"
+          },
+          "error": {
+            "type": "null",
+            "title": "Error"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "title": "_ApiOkResponse[TaskBodySetting]"
       },
       "_ApiOkResponse_Union_InstallJobSnapshot__NoneType__": {
         "properties": {

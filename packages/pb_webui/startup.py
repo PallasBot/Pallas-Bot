@@ -95,6 +95,9 @@ async def pb_webui_startup() -> None:
 
     if resolve_embedding_provider_name(get_llm_config()) == "local":
         schedule_setup()
+    from .task_body_scheduler import install_task_body_cleanup
+
+    install_task_body_cleanup()
     if not plugin_config.pallas_webui_enabled:
         return
     prime_shared_console_login()

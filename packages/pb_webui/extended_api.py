@@ -119,6 +119,7 @@ def register_extended_api(
     from .social_api import register_social_router
     from .stats_dashboard_api import register_stats_dashboard_router
     from .system_home_api import register_system_home_router
+    from .task_body_api import register_task_body_router
     from .ui_preferences_api import register_ui_preferences_router
     from .update_api import register_update_router
 
@@ -184,6 +185,13 @@ def register_extended_api(
     register_llm_product_router(router, x=x, plugin_config=plugin_config)
     register_media_tasks_router(router, x=x, plugin_config=plugin_config)
     register_chat_turns_router(router, x=x)
+    register_task_body_router(
+        router,
+        x=x,
+        check_write_token=lambda *, x_pallas_token=None, token=None: check_pallas_write_token(
+            plugin_config, x_pallas_token=x_pallas_token, token=token
+        ),
+    )
     register_logs_router(router, x=x, plugin_config=plugin_config)
     register_db_router(router, x=x, plugin_config=plugin_config)
     register_file_manager_router(router, x=x, plugin_config=plugin_config)

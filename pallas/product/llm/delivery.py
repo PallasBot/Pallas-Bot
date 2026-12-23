@@ -30,6 +30,7 @@ from pallas.product.llm.kernel.memory_governance import can_write_runtime_state_
 from pallas.product.llm.reply_effect import has_rejection_tone
 from pallas.product.llm.session_store import append_llm_message, compact_user_llm_history_with_summary
 from pallas.product.llm.task_metrics import record_bot_llm_route, record_bot_llm_task
+from pallas.product.llm.turn_body import observe_turn_body
 from pallas.product.llm.turn_telemetry import record_turn_event
 
 STICKER_IMAGE_MAX_SIDE = 320
@@ -892,6 +893,8 @@ async def deliver_llm_callback_success(
                     index,
                 )
                 break
+            if task_type in LEGACY_LLM_CHAT_TASK_TYPES:
+                await observe_turn_body(str(task.get("turn_id") or ""), group_id, output_text=str(segment))
             from pallas.product.llm.bot_reply_context import record_bot_reply_context
 
             record_bot_reply_context(

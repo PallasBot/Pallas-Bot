@@ -67,6 +67,7 @@ def register_ai_callback_http() -> None:
         return await register_ai_task_from_aux(
             task_id,
             body.task_status,
+            user_request=body.user_request,
             client_host=client_host,
             internal_token=x_pallas_internal_token,
         )

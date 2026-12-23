@@ -166,8 +166,11 @@ def test_build_event_accepts_only_cpa_no_output_shapes() -> None:
         "provider": "cpa",
         "failure_class": "no_output",
     }
-    event = build_turn_event(**base, no_output_shape="json_empty_choices")
+    event = build_turn_event(**base, no_output_shape="json_empty_choices",
+                             model="https://private.example/path", requested_model="sk-ABCDEF1234567890ABCDEF",
+                             reported_model="not-a-successful-response")
     assert event["no_output_shape"] == "json_empty_choices"
+    assert "model" not in event and "requested_model" not in event and "reported_model" not in event
 
     for invalid in (
         "https://private.example/prompt",
@@ -541,11 +544,20 @@ def test_chat_turn_timeline_scopes_and_preserves_delivery_after_feedback(tmp_pat
     from fastapi.testclient import TestClient
     from packages.pb_webui.chat_turns_api import register_chat_turns_router
 
+    from pallas.core.foundation import task_body_observation
+    from unittest.mock import Mock
+
+    read_body = Mock(return_value=None)
+    monkeypatch.setattr(task_body_observation, "read_task_body", read_body)
     monkeypatch.setattr(turn_telemetry, "plugin_data_dir", lambda *a, **kw: tmp_path)
     writer = TurnTelemetryWriter()
     turn = "a" * 32
     writer.record(turn_id=turn, stage="ingress", decision="proceed", text="私密内容", scope={"bot": 9, "group": 47})
     writer.record(turn_id=turn, stage="decision", decision="proceed", reason="reply")
+    writer.record(turn_id=turn, stage="provider", decision="failed", provider="primary", model="model-a",
+                  requested_provider="primary", requested_model="model-a")
+    writer.record(turn_id=turn, stage="provider", decision="success", provider="backup", model="model-b",
+                  requested_provider="primary", requested_model="model-a", reported_model="vendor/model-b:actual")
     writer.record(turn_id=turn, stage="delivery", decision="partial", sent_bubble_count=1)
     writer.record(turn_id=turn, stage="feedback", decision="success", reason="engaged")
     writer.record(turn_id="b"*32, stage="speak", decision="skip", reason="noise", scope={"group": 48})
@@ -560,8 +572,24 @@ def test_chat_turn_timeline_scopes_and_preserves_delivery_after_feedback(tmp_pat
     assert listing["total"] == 1 and listing["items"][0]["turn_id"] == turn
     response = client.get(f"{base}/{turn}", params={"bot_id": 9})
     assert "私密内容" not in response.text and "hash" not in response.text
+    assert response.json()["data"]["body"] is None
+    sample = {"input_text": "最近的触发语句", "output_text": "实际送达的一泡", "expires_at": 1799000000.0}
+    read_body.return_value = sample
+    detailed = client.get(f"{base}/{turn}", params={"bot_id": 9})
+    assert detailed.json()["data"]["body"] == sample
+    assert detailed.headers["Cache-Control"] == "private, no-store"
+    scoped_list = client.get(base, params={"group_id": 47})
+    assert "body" not in scoped_list.json()["data"]["items"][0]
+    assert sample["input_text"] not in scoped_list.text
+    read_body.reset_mock()
+    assert client.get(f"{base}/{turn}", params={"group_id": 48}).status_code == 404
+    read_body.assert_not_called()
+    read_body.return_value = None
     events = response.json()["data"]["events"]
-    assert [e["layer"] for e in events] == ["perception", "decision", "execution", "feedback"]
+    assert [e["layer"] for e in events] == ["perception", "decision", "expression", "expression", "execution", "feedback"]
+    assert events[2]["requested_model"] == "model-a" and events[2]["reported_model"] is None
+    assert events[3]["provider"] == "backup" and events[3]["model"] == "model-b"
+    assert events[3]["reported_model"] == "vendor/model-b:actual"
     assert events[-1]["reason"] == "engaged"
     assert client.get(base, params={"state": "failed"}).json()["data"]["total"] == 1
     assert client.get(base, params={"layer": "perception", "reason": "noise"}).json()["data"]["total"] == 1

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import math
 import os
@@ -420,8 +421,95 @@ def _mutate(mutator, *, now: float | None = None) -> Any:
         return result
 
 
+def _safe_draw_routing(routing: dict[str, Any] | None) -> dict[str, Any]:
+    if not isinstance(routing, dict):
+        return {}
+    from pallas.product.llm.secret_guard import redact_secrets
+
+    candidates: dict[str, str] = {}
+    for key in (
+        "requested_gateway",
+        "requested_provider",
+        "requested_model",
+        "last_gateway",
+        "last_provider",
+        "last_model",
+        "processed_gateway",
+        "processed_provider",
+        "processed_model",
+        "delivered_gateway",
+        "delivered_provider",
+        "delivered_model",
+        "response_model",
+    ):
+        raw = routing.get(key)
+        if not isinstance(raw, str):
+            continue
+        value = raw.strip()
+        if key.endswith("_gateway"):
+            if re.fullmatch(r"(?:primary|fallback(?:-[0-9]{1,3})?)", value):
+                candidates[key] = value
+        elif (
+            re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}", value)
+            and "://" not in value
+            and not value.lower().startswith(("http:", "https:", "file:", "data:", "base64:"))
+        ):
+            candidates[key] = value
+    safe: dict[str, Any] = {}
+    if candidates:
+        # Redact configured credentials as well as recognized secret formats; never
+        # copy a backend endpoint or an arbitrary response payload into the ledger.
+        raw = "\n".join(candidates.values())
+        clean, _ = redact_secrets(raw)
+        safe.update({
+            key: value
+            for (key, value), cleaned in zip(candidates.items(), clean.split("\n"), strict=False)
+            if value == cleaned
+        })
+    if type(routing.get("route_fallback")) is bool:
+        safe["route_fallback"] = routing["route_fallback"]
+    return safe
+
+
+def _task_body_key(record: dict[str, Any]) -> str:
+    # Bind the observation to the exact ledger identity; reusing a task ID cannot reveal old text.
+    identity = [record.get(key) for key in ("request_id", "bot_id", "group_id", "user_id", "submitted_at")]
+    return hashlib.sha256(json.dumps(identity, separators=(",", ":")).encode()).hexdigest()
+
+
+def read_media_task_body(record: dict[str, Any]) -> dict[str, str | float] | None:
+    if record.get("capability") != "draw":
+        return None
+    from pallas.core.foundation.task_body_observation import read_task_body
+
+    return read_task_body("media", _task_body_key(record))
+
+
+def _capture_draw_body(record: dict[str, Any], *, input_text: str | None = None, delivered: bool = False) -> None:
+    if record.get("capability") != "draw":
+        return
+    if not input_text and not delivered:
+        return
+    try:
+        from pallas.core.foundation.task_body_observation import record_task_body
+
+        record_task_body(
+            "media",
+            _task_body_key(record),
+            input_text=input_text,
+            output_text="已投递图片" if delivered else None,
+        )
+    except Exception as exc:  # noqa: BLE001 - diagnostic capture cannot affect delivery
+        _log_ledger_failure("task_body", str(record.get("request_id") or ""), exc)
+
+
 def _record_submitted(
-    task_id: str, task_status: dict[str, Any], now: float, *, local_draw_deadline: float | None = None
+    task_id: str,
+    task_status: dict[str, Any],
+    now: float,
+    *,
+    local_draw_deadline: float | None = None,
+    user_request: str | None = None,
 ) -> None:
     if _is_work_process():
         return
@@ -430,21 +518,24 @@ def _record_submitted(
     if _int_or_none(task_status.get("bot_id"), minimum=1) is None:
         return
 
-    def mutate(records: list[dict[str, Any]], current: float) -> None:
+    def mutate(records: list[dict[str, Any]], current: float) -> dict[str, Any] | None:
         record = _find_record(records, task_id)
         if record is not None:
-            return
+            return None
         created = _new_record(task_id, task_status, current)
         if created is not None:
             created["local_draw_deadline"] = local_draw_deadline
             records.append(created)
+        return created
 
-    _mutate(mutate, now=now)
+    created = _mutate(mutate, now=now)
+    if created is not None:
+        _capture_draw_body(created, input_text=user_request)
 
 
-def record_media_task_submitted(task_id: str, task_status: dict[str, Any]) -> None:
+def record_media_task_submitted(task_id: str, task_status: dict[str, Any], *, user_request: str | None = None) -> None:
     try:
-        _record_submitted(task_id, task_status, time.time())
+        _record_submitted(task_id, task_status, time.time(), user_request=user_request)
     except Exception as exc:  # noqa: BLE001
         _log_ledger_failure("submit", task_id, exc)
 
@@ -678,11 +769,19 @@ def _record_outcome(
     delivery_started_at: float | None = None,
     delivery_finished_at: float | None = None,
     local_draw_deadline: float | None = None,
+    routing: dict[str, Any] | None = None,
 ) -> None:
     if isinstance(task_status, dict) and str(task_status.get("task_type") or "").strip() not in MEDIA_TASK_TYPES:
         return
 
-    def mutate(records: list[dict[str, Any]], current: float) -> None:
+    safe_routing: dict[str, Any] = {}
+    if local_draw_deadline is not None and routing:
+        try:
+            safe_routing = _safe_draw_routing(routing)
+        except Exception as exc:  # noqa: BLE001 - metadata must never interrupt the ledger outcome
+            _log_ledger_failure("draw_routing", task_id, exc)
+
+    def mutate(records: list[dict[str, Any]], current: float) -> dict[str, Any] | None:
         existing = _find_record(records, task_id)
         if local_draw_deadline is not None:
             # A local observation has no callback authority and may never finish a
@@ -695,29 +794,33 @@ def _record_outcome(
                 or existing.get("submitted_at") != task_status.get("start_time")
                 or existing.get("state") not in _ACTIVE_STATES
             ):
-                return
+                return None
         elif existing is not None and existing.get("local_draw_deadline") is not None:
-            return
+            return None
         record = _ensure_record(records, task_id, task_status, current)
         if record is None:
-            return
+            return None
         if local_draw_deadline is not None and existing is None:
             record["local_draw_deadline"] = local_draw_deadline
         if record.get("state") == "cancelled" or record.get("hard_timeout"):
-            return
+            return None
         if record.get("processing_id") != processing_id:
-            return
+            return None
         if record.get("state") in {"succeeded", "failed"}:
-            return
+            return None
         if record.get("state") == "interrupted":
             # Only the very same claimed processing instance may correct a cutoff.
             if not processing_id or record.get("failure_class") != "delivery_unknown":
-                return
+                return None
             if not succeeded and failure_class == "delivery_unknown":
-                return
+                return None
+        if safe_routing:
+            details = record.setdefault("details", {})
+            if isinstance(details, dict):
+                details.update(safe_routing)
         if local_draw_deadline is not None and not succeeded and failure_class == "timeout":
             _finish_local_draw_timeout(record, current)
-            return
+            return None
         if result:
             details = record.setdefault("details", {})
             if isinstance(details, dict):
@@ -736,7 +839,7 @@ def _record_outcome(
             record["failure_class"] = None
             record["error"] = None
             _append_stage(record, "succeeded", current, detail)
-            return
+            return record if local_draw_deadline is not None or end is not None else None
         record["state"] = "interrupted" if failure_class == "delivery_unknown" else "failed"
         if local_draw_deadline is not None and failure_class == "cancelled":
             record["state"] = "cancelled"
@@ -745,8 +848,11 @@ def _record_outcome(
         record["error"] = record["failure_class"]
         _append_stage(record, record["state"], current, detail or record["failure_class"])
         _log_media_task_failure(record)
+        return None
 
-    _mutate(mutate, now=now)
+    delivered = _mutate(mutate, now=now)
+    if delivered is not None:
+        _capture_draw_body(delivered, delivered=True)
 
 
 def record_media_task_progress(

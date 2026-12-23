@@ -11,7 +11,7 @@ from collections import Counter, defaultdict
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from pallas.product.llm.turn_telemetry import TurnTelemetryWriter, hash_value
+from pallas.product.llm.turn_telemetry import TurnTelemetryWriter, hash_value, safe_provider_identity
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -106,6 +106,12 @@ def public_event(row: dict) -> dict:
     for name in ("reason", "speak_trigger", "failure_class", "delivery_status", "output_filter_action"):
         if isinstance(row.get(name), str) and _CODE.fullmatch(row[name]):
             event[name] = row[name]
+    if row["stage"] == "provider":
+        for name in ("provider", "model", "requested_provider", "requested_model", "reported_model"):
+            if name == "reported_model" and row["decision"] != "success":
+                continue
+            if identity := safe_provider_identity(row.get(name)):
+                event[name] = identity
     event["metrics"] = {key: row[key] for key in _METRICS if type(row.get(key)) is int}
     necessity = row.get("necessity")
     if isinstance(necessity, dict) and type(necessity.get("score")) is int:

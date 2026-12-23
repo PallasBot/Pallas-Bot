@@ -17,6 +17,7 @@ from pallas.product.llm.turn_budget import (
     await_within_budget,
     clamp_timeout_sec,
 )
+from pallas.product.llm.turn_telemetry import safe_provider_identity
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -69,6 +70,7 @@ def _parse_chat_completions_sse(
     tool_calls: dict[int, dict[str, Any]] = {}
     usage: Any = None
     has_usage = False
+    reported_models: set[str] = set()
     finish_reason: str | None = None
     data_lines: list[str] = []
     done = False
@@ -89,6 +91,8 @@ def _parse_chat_completions_sse(
             _raise_provider_output_error("invalid_payload")
         if not isinstance(chunk, dict) or "error" in chunk:
             _raise_provider_output_error("invalid_payload")
+        if identity := safe_provider_identity(chunk.get("model")):
+            reported_models.add(identity)
         if "usage" in chunk:
             usage = chunk["usage"]
             has_usage = True
@@ -205,6 +209,8 @@ def _parse_chat_completions_sse(
     data: dict[str, Any] = {"choices": [{"index": 0, "message": message, "finish_reason": finish_reason}]}
     if has_usage:
         data["usage"] = usage
+    if len(reported_models) == 1:
+        data["model"] = next(iter(reported_models))
     return data
 
 
@@ -360,7 +366,18 @@ async def complete_chat_message(
     explicit_model = str(model or "").strip()
     opts = options if isinstance(options, dict) else {}
     method = str(request_method or opts.get("request_method") or "chat_completions").strip().lower()
-    telemetry_kwargs = {"telemetry_context": telemetry_context} if telemetry_context is not None else {}
+
+    def route_telemetry(provider: object, model_name: object) -> dict[str, Any]:
+        if telemetry_context is None:
+            return {}
+        return {
+            "telemetry_context": {
+                **telemetry_context,
+                "requested_provider": safe_provider_identity(provider) or "",
+                "requested_model": safe_provider_identity(model_name) or "",
+            }
+        }
+
     budget_kwargs = {"turn_budget": turn_budget} if turn_budget is not None else {}
 
     async def post_provider_chat(*args, **kwargs):
@@ -394,7 +411,7 @@ async def complete_chat_message(
             request_method=method,
             task=task,
             provider_id=str(provider_id or ""),
-            **telemetry_kwargs,
+            **route_telemetry(provider_id, resolved_model),
             **budget_kwargs,
         )
 
@@ -402,6 +419,9 @@ async def complete_chat_message(
 
     candidates = resolve_endpoint_candidates_for_task(task)
     if candidates:
+        telemetry_kwargs = route_telemetry(
+            getattr(candidates[0], "provider_id", None), explicit_model or candidates[0].model
+        )
         last_error: _repo.LlmProviderError | httpx.TransportError | None = None
         for index, endpoint in enumerate(candidates):
             use_model = explicit_model if (explicit_model and index == 0) else endpoint.model
@@ -484,7 +504,7 @@ async def complete_chat_message(
         request_method=method,
         task=task,
         provider_id="",
-        **telemetry_kwargs,
+        **route_telemetry(None, resolved_model),
         **budget_kwargs,
     )
 
@@ -612,7 +632,20 @@ async def _post_provider_chat(
         )
 
     resolved_method = _repo.resolve_request_method(request_method, base_url)
-    provider_name = provider_id or _repo.host_from_url(base_url)
+
+    def diagnostic_identity(value: object) -> str:
+        identity = safe_provider_identity(value) or ""
+        if api_key and identity and (identity == api_key or len(api_key) >= 8 and api_key in identity):
+            return ""
+        return identity
+
+    provider_name = diagnostic_identity(provider_id)
+    diagnostic_model = diagnostic_identity(model)
+    if telemetry_context is not None:
+        telemetry_context = {
+            key: diagnostic_identity(value) if key in {"requested_provider", "requested_model"} else value
+            for key, value in telemetry_context.items()
+        }
     attempt = 0
     no_output_retry_used = False
 
@@ -636,7 +669,7 @@ async def _post_provider_chat(
                 decision="failed",
                 reason="tool_choice_retry" if _required_tool_choice_is_incompatible(exc) else "provider_request",
                 provider=provider_name,
-                model=model,
+                model=diagnostic_model,
                 request_method=resolved_method,
                 attempt=attempt,
                 latency_ms=int((time.monotonic() - attempt_started) * 1000),
@@ -646,16 +679,18 @@ async def _post_provider_chat(
             if exit_gate is not None:
                 await exit_gate()
             raise
+        reported_model = diagnostic_identity(result.pop("_reported_model", None)) or None
         _repo.note_llm_http_success()
         _repo._emit_provider_attempt(
             telemetry_context=telemetry_context,
             decision="success",
             reason="provider_request",
             provider=provider_name,
-            model=model,
+            model=diagnostic_model,
             request_method=resolved_method,
             attempt=attempt,
             latency_ms=int((time.monotonic() - attempt_started) * 1000),
+            reported_model=reported_model,
         )
         if exit_gate is not None:
             await exit_gate()
@@ -783,6 +818,8 @@ async def _post_anthropic_messages(
     failure_class = _provider_output_failure_class("anthropic_messages", data, message_obj)
     if failure_class:
         _raise_provider_output_error(failure_class)
+    if reported_model := safe_provider_identity(data.get("model")):
+        message_obj = {**message_obj, "_reported_model": reported_model}
     return message_obj
 
 
@@ -837,6 +874,8 @@ async def _post_responses(
     failure_class = _provider_output_failure_class("responses", data, message_obj)
     if failure_class:
         _raise_provider_output_error(failure_class)
+    if reported_model := safe_provider_identity(data.get("model")):
+        message_obj = {**message_obj, "_reported_model": reported_model}
     return message_obj
 
 
@@ -959,6 +998,8 @@ async def _post_chat_completions(
         if provider_id == "cpa" and failure_class == "no_output":
             no_output_shape = "sse_no_usable_output" if is_sse else "json_no_usable_message"
         _raise_provider_output_error(failure_class, no_output_shape=no_output_shape)
+    if reported_model := safe_provider_identity(data.get("model")):
+        message_obj = {**message_obj, "_reported_model": reported_model}
     return message_obj
 
 
@@ -1044,6 +1085,8 @@ async def _post_ollama_chat(
     failure_class = _provider_output_failure_class("ollama_chat", data, message_obj)
     if failure_class:
         _raise_provider_output_error(failure_class)
+    if reported_model := safe_provider_identity(data.get("model")):
+        message_obj = {**message_obj, "_reported_model": reported_model}
     return message_obj
 
 

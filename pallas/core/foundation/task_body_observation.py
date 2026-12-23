@@ -1,0 +1,180 @@
+"""Opt-in, bounded task diagnostics separate from telemetry and task ledgers."""
+
+from __future__ import annotations
+
+import os
+import re
+import sqlite3
+import time
+from contextlib import closing, contextmanager
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from pallas.core.foundation.paths import DATA_ROOT
+
+if TYPE_CHECKING:
+    from collections.abc import Generator
+
+RETENTION_HOURS = 24
+MAX_RECORDS = 10_000
+TEXT_LIMIT = 4_096
+_KINDS = frozenset({"media", "turn"})
+_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
+# Don't retain serialized media segments or embedded media payloads.
+_MEDIA_PAYLOAD = re.compile(r"\[CQ:[^\]]*\]|data:[^\s;,]+;base64,[A-Za-z0-9+/=]+|base64://\S+", re.IGNORECASE)
+
+
+def task_body_path() -> Path:
+    root = Path(os.environ["PALLAS_DATA_DIR"]) if os.environ.get("PALLAS_DATA_DIR") else DATA_ROOT
+    return root / "pb_webui" / "task_body_private" / "body.sqlite3"
+
+
+def marker_path(path: Path) -> Path:
+    return path.with_suffix(".enabled")
+
+
+def task_body_enabled() -> bool:
+    # Cheap precheck for high-frequency callers; each write rechecks under the DB lock.
+    try:
+        return marker_path(task_body_path()).is_file()
+    except OSError:
+        return False
+
+
+@contextmanager
+def transaction(*, create: bool = False, timeout: float = 2) -> Generator[sqlite3.Connection | None, None, None]:
+    path = task_body_path()
+    if not path.is_file():
+        if not create:
+            yield None
+            return
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        path.touch(mode=0o600, exist_ok=True)
+    with closing(sqlite3.connect(path, timeout=timeout)) as connection:
+        connection.execute("PRAGMA secure_delete=ON")
+        with connection:
+            connection.execute("BEGIN IMMEDIATE")
+            connection.execute("CREATE TABLE IF NOT EXISTS setting (id INTEGER PRIMARY KEY, enabled INTEGER NOT NULL)")
+            connection.execute("INSERT OR IGNORE INTO setting VALUES (1, 0)")
+            connection.execute("""CREATE TABLE IF NOT EXISTS bodies (
+                kind TEXT NOT NULL, task_id TEXT NOT NULL, expires_at REAL NOT NULL,
+                input_text TEXT, output_text TEXT, PRIMARY KEY (kind, task_id))""")
+            connection.execute("CREATE INDEX IF NOT EXISTS body_expiry ON bodies (expires_at)")
+            yield connection
+
+
+def enabled_in_transaction(connection: sqlite3.Connection) -> bool:
+    return connection.execute("SELECT enabled FROM setting WHERE id=1").fetchone()[0] == 1
+
+
+def purge_expired(connection: sqlite3.Connection, now: float) -> None:
+    connection.execute("DELETE FROM bodies WHERE expires_at <= ?", (now,))
+
+
+def get_task_body_setting() -> bool:
+    with transaction() as connection:
+        return connection is not None and enabled_in_transaction(connection)
+
+
+def set_task_body_enabled(enabled: bool) -> bool:
+    path = task_body_path()
+    with transaction(create=enabled) as connection:
+        if connection is not None:
+            connection.execute("UPDATE setting SET enabled=? WHERE id=1", (int(enabled),))
+            if enabled:
+                purge_expired(connection, time.time())
+                marker_path(path).touch(mode=0o600, exist_ok=True)
+            else:
+                connection.execute("DELETE FROM bodies")
+                marker_path(path).unlink(missing_ok=True)
+        else:
+            marker_path(path).unlink(missing_ok=True)
+    return enabled
+
+
+def safe_body(text: str | None) -> str | None:
+    if not isinstance(text, str) or not text.strip():
+        return None
+    from pallas.product.llm.secret_guard import redact_secrets
+
+    clean = redact_secrets(_MEDIA_PAYLOAD.sub("[媒体]", text))[0].strip()
+    return clean if len(clean) <= TEXT_LIMIT else clean[: TEXT_LIMIT - 1] + "…"
+
+
+def record_task_body(
+    kind: str,
+    task_id: str,
+    *,
+    input_text: str | None = None,
+    output_text: str | None = None,
+    append_output: bool = False,
+) -> None:
+    if kind not in _KINDS or not _ID.fullmatch(task_id) or not task_body_enabled():
+        return
+    try:
+        source, output = safe_body(input_text), safe_body(output_text)
+        if source is None and output is None:
+            return
+        now = time.time()
+        with transaction(timeout=0.05) as connection:
+            if connection is None or not enabled_in_transaction(connection):
+                return
+            purge_expired(connection, now)
+            row = connection.execute(
+                "SELECT input_text, output_text, expires_at FROM bodies WHERE kind=? AND task_id=?", (kind, task_id)
+            ).fetchone()
+            if row is not None:
+                previous_input, previous_output, expiry = row
+                source = previous_input if previous_input is not None else source
+                if output is None:
+                    output = previous_output
+                elif append_output and previous_output:
+                    output = previous_output + "\n" + output
+                    if len(output) > TEXT_LIMIT:
+                        output = output[: TEXT_LIMIT - 1] + "…"
+            else:
+                # A reply alone must not recreate expired/cleared history or an older task.
+                if source is None:
+                    return
+                expiry = now + RETENTION_HOURS * 3600
+            connection.execute(
+                "INSERT OR REPLACE INTO bodies VALUES (?, ?, ?, ?, ?)", (kind, task_id, expiry, source, output)
+            )
+            if connection.execute("SELECT COUNT(*) FROM bodies").fetchone()[0] > MAX_RECORDS:
+                connection.execute(
+                    "DELETE FROM bodies WHERE rowid IN (SELECT rowid FROM bodies ORDER BY expires_at LIMIT 1)"
+                )
+    except Exception:  # noqa: BLE001 - observations must not break message or media execution
+        return
+
+
+def read_task_body(kind: str, task_id: str) -> dict[str, str | float] | None:
+    if kind not in _KINDS or not _ID.fullmatch(task_id) or not task_body_enabled():
+        return None
+    try:
+        with transaction() as connection:
+            if connection is None or not enabled_in_transaction(connection):
+                return None
+            purge_expired(connection, time.time())
+            row = connection.execute(
+                "SELECT input_text, output_text, expires_at FROM bodies WHERE kind=? AND task_id=?", (kind, task_id)
+            ).fetchone()
+            if row is None:
+                return None
+            return {
+                key: value
+                for key, value in zip(("input_text", "output_text", "expires_at"), row, strict=True)
+                if value is not None
+            }
+    except (OSError, sqlite3.Error):
+        return None
+
+
+def cleanup_task_bodies() -> None:
+    """Called at startup and periodically, including periods without new tasks."""
+    with transaction() as connection:
+        if connection is not None:
+            purge_expired(connection, time.time())
+            if not enabled_in_transaction(connection):
+                connection.execute("DELETE FROM bodies")
+                marker_path(task_body_path()).unlink(missing_ok=True)

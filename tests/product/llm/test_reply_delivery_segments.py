@@ -614,6 +614,11 @@ async def test_behavior_record_marks_rejection_tone(monkeypatch: pytest.MonkeyPa
 
 @pytest.mark.asyncio
 async def test_failed_bubble_does_not_write_incomplete_logical_turn(monkeypatch: pytest.MonkeyPatch) -> None:
+    from pallas.product.llm import turn_body
+
+    body = Mock()
+    monkeypatch.setattr(turn_body, "task_body_enabled", lambda: True)
+    monkeypatch.setattr(turn_body, "record_task_body", body)
     sender = AsyncMock(
         side_effect=[
             type("Receipt", (), {"delivered": True, "message_id": 10})(),
@@ -644,7 +649,7 @@ async def test_failed_bubble_does_not_write_incomplete_logical_turn(monkeypatch:
             "user_text": "在吗",
             "behavior_scene": "banter",
             "source_tags": ["recent_chat"],
-            "turn_id": "partial-turn",
+            "turn_id": "a" * 32,
             "start_time": time.time() - 1,
         },
         bot=object(),
@@ -662,6 +667,7 @@ async def test_failed_bubble_does_not_write_incomplete_logical_turn(monkeypatch:
     assert outcome.sent_bubble_count == 1
     assert outcome.total_bubble_count == 3
     assert sender.await_count == 2
+    body.assert_called_once_with("turn", "a" * 32, input_text=None, output_text="第一条", append_output=True)
     append.assert_not_awaited()
     behavior.assert_not_called()
     snapshot.assert_not_called()

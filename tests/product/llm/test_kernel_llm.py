@@ -559,7 +559,7 @@ async def test_complete_chat_message_parses_cpa_envelope_usage(
 async def test_complete_chat_message_parses_cpa_stream(monkeypatch: pytest.MonkeyPatch) -> None:
     body = (
         ': ping\n\n'
-        'data: {"choices":[{"index":0,"delta":{"content":"hello ",\n'
+        'data: {"model":"vendor/model-c:real","choices":[{"index":0,"delta":{"content":"hello ",\n'
         'data: "reasoning_content":"draft "}}]}\n\n'
         'data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_a",'
         '"type":"function","function":{"name":"search_","arguments":"{\\"q\\":"}}]}}]}\n\n'
@@ -574,6 +574,9 @@ async def test_complete_chat_message_parses_cpa_stream(monkeypatch: pytest.Monke
         'data: [DONE]\n\n'
     ).replace("\n", "\r\n")
     recorded: list[dict[str, Any]] = []
+    events: list[dict[str, Any]] = []
+    monkeypatch.setattr("pallas.product.llm.provider_client.record_turn_event",
+                        lambda **kw: events.append(kw))
 
     class FakeResponse:
         status_code = 200
@@ -607,7 +610,10 @@ async def test_complete_chat_message_parses_cpa_stream(monkeypatch: pytest.Monke
         api_key="sk-test",
         cfg=cfg,
         provider_id="cpa",
+        telemetry_context={"turn_id": "a" * 32},
     )
+    assert events[-1]["reported_model"] == "vendor/model-c:real"
+    assert "_reported_model" not in message
 
     assert message["content"] == "hello world"
     assert message["reasoning_content"] == "draft "
@@ -885,6 +891,11 @@ async def test_complete_chat_message_falls_back_to_next_provider(
         save_providers_document,
     )
     from pallas.product.llm.turn_budget import LlmTurnBudget
+    from pallas.product.llm.turn_telemetry import build_turn_event
+
+    events: list[dict[str, object]] = []
+    monkeypatch.setattr("pallas.product.llm.provider_client.record_turn_event",
+                        lambda **kw: events.append(build_turn_event(hash_key=b"test", **kw)))
 
     store = tmp_path / "llm_providers.json"
     monkeypatch.setattr("pallas.product.llm.providers_store.providers_store_path", lambda: store)
@@ -922,7 +933,8 @@ async def test_complete_chat_message_falls_back_to_next_provider(
         def json(self) -> dict[str, Any]:
             if self.empty:
                 return {"choices": []}
-            return {"choices": [{"message": {"role": "assistant", "content": "fallback-ok"}}]}
+            return {"model": "vendor/model-b:actual",
+                    "choices": [{"message": {"role": "assistant", "content": "fallback-ok"}}]}
 
     class FakeClient:
         def __init__(self, *args: Any, **kwargs: Any) -> None:
@@ -947,8 +959,16 @@ async def test_complete_chat_message_falls_back_to_next_provider(
         cfg=LlmConfig(chat_timeout_sec=5.0, llm_chat_enabled=True),
         task="llm_chat",
         turn_budget=turn_budget,
+        telemetry_context={"turn_id": "a" * 32},
     )
     assert message["content"] == "fallback-ok"
+    assert "_reported_model" not in message
+    assert all(e["requested_provider"] == "primary" and e["requested_model"] == "model-a" for e in events)
+    assert events[0]["provider"] == "primary" and events[0]["decision"] == "failed"
+    assert "reported_model" not in events[0]
+    assert events[-1]["provider"] == "backup" and events[-1]["model"] == "model-b"
+    assert events[-1]["decision"] == "success" and events[-1]["reported_model"] == "vendor/model-b:actual"
+    assert "example" not in str(events) and "sk-backup" not in str(events)
     assert len(seen_urls) == (3 if primary_failure == "no_output" else 2)
     assert "primary.example" in seen_urls[0]
     if primary_failure == "no_output":

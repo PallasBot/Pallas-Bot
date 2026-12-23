@@ -531,7 +531,13 @@ def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open
     from types import SimpleNamespace
 
     from packages.llm_chat import chat_message
+    from pallas.product.llm import turn_body
     from pallas.product.llm.ambient_turn_window import window_for
+    from unittest.mock import Mock
+
+    body_capture = Mock()
+    monkeypatch.setattr(turn_body, "task_body_enabled", lambda: True)
+    monkeypatch.setattr(turn_body, "record_task_body", body_capture)
 
     cfg = chat_message.get_llm_config().model_copy(update={
         "llm_chat_enabled": True,
@@ -556,6 +562,8 @@ def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open
         clear_group_activity_for_tests()
         await say(47, 7, 21, "我的键盘")
         await say(47, 7, 22, "终于组好了")
+        assert [item.kwargs["input_text"] for item in body_capture.call_args_list] == ["我的键盘", "终于组好了"]
+        assert all(item.args[0] == "turn" and len(item.args[1]) == 32 for item in body_capture.call_args_list)
         await say(47, 8, 23, "有人知道怎么修电脑吗？")
         assert not selected
         window = window_for((9, 47))

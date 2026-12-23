@@ -132,5 +132,5 @@ addopts = ["--import-mode=importlib"]
 
 # 测试总量预算（CI 由 tools/check_test_budget.py 检查）；超限需在同一 PR 调整并说明原因。
 [tool.test_budget]
-max_files = 140
-max_collected = 2521  # CLI 后台启动回执增加一项回归
+max_files = 141  # 独立任务正文存储生命周期回归
+max_collected = 2525  # 正文默认关闭、清除、过期与上限，媒体任务正文隔离

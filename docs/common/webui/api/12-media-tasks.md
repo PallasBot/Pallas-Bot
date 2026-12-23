@@ -24,7 +24,7 @@
 
 时间缺失、倒序或不可信时返回空值，零毫秒是有效观测值。AI 生成失败、读取失败、无账号或无目标不产生投递耗时；明确发送失败为 `failed/delivery_failed`，未知送达（包括网络回执丢失、处理中断或截止未有结果）为 `interrupted/delivery_unknown`。提交端可标记 `connect_failed`（连接未建立）、`submit_rejected`（明确提交拒绝）、`auth_failed`、`queue_failed`；旧 `submit_failed` 表意通用。禁止把错误原文或文本兜底发送当成媒体送达证据。
 
-任务由 Bot 在任务登记、回调领取、结果投递、取消与超时时写入 `data/pb_webui/pallas_llm/media_tasks.json`（受跨进程文件锁保护，只保留 7 天内的终态记录与最近 500 条；可用 `PALLAS_MEDIA_TASK_RETENTION_SEC`、`PALLAS_MEDIA_TASK_MAX_RECORDS`、`PALLAS_MEDIA_TASK_TIMEOUT_SEC` 覆盖）。不保存 TTS 正文、Prompt 原文、鉴权信息或音频二进制。
+任务由 Bot 在任务登记、回调领取、结果投递、取消与超时时写入 `data/pb_webui/pallas_llm/media_tasks.json`（受跨进程文件锁保护，只保留 7 天内的终态记录与最近 500 条；可用 `PALLAS_MEDIA_TASK_RETENTION_SEC`、`PALLAS_MEDIA_TASK_MAX_RECORDS`、`PALLAS_MEDIA_TASK_TIMEOUT_SEC` 覆盖）。账本不保存 TTS 正文、Prompt 原文、鉴权信息或媒体二进制。画画用户实际文字需求和已确认图片投递结果可由「记录任务正文」开关按需记录在独立短期存储中（默认关闭，最长 24 小时，关闭即清除）；仅授权的任务详情返回可选 `body`，列表与日志均不含正文。旧画画插件或旧记录未采集时为空。 新版直连画画插件的结束记录还可在 `details` 中返回首次请求（`requested_model/provider/gateway`）、末次尝试（`last_model/provider/gateway`）、已解析有效图片的线路（`processed_model/provider/gateway`）、实际发送确认线路（`delivered_model/provider/gateway`）与线路切换标志 `route_fallback`；`response_model` 只取有效图片响应明示的顶层模型。处理线路请求模型不是实际处理模型；上游未回传时无法确认实际模型。路由元数据不受正文开关影响，不含网关 URL/密钥；旧插件和远端无可靠证据时不推算。
 
 阶段事件来自两侧：Bot 侧生命周期记录 `submitted`、`callback_received`、`delivery_started`、`succeeded` / `failed` / `cancelled` / `timeout` / `interrupted`；媒体服务侧通过 `POST /pallas/api/internal/media-tasks/{request_id}/progress`（AI Bearer 鉴权）推送 `event=stage`，`detail` 为阶段 ID（如 `queued`、`download`、`slice`、`separate`、`svc`、`mix`、`splice`、`synthesize`、`select_song`、`load_song`、`cache_hit`），`status` 为 `started` / `completed` / `failed`。内部进度接口只接受受控阶段与状态，任务不存在、已终态、收到回调或阶段不受支持时返回 `ignored`；只有实际领取的回调可纠正观测超时；任务管理器已确认的本地硬超时不可恢复。忽略或重复的进度不重写账本。
 
