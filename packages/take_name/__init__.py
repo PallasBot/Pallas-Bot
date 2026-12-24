@@ -32,7 +32,7 @@ __plugin_meta__ = PluginMetadata(
                 "trigger_method": "scheduler",
                 "trigger_scene": SCENE_AUTO,
                 "trigger_condition": "随机模仿群友名片",
-                "brief_des": "牛牛自动更换群名片",
+                "brief_des": "自动模仿群友名片，无需命令",
                 "detail_des": "牛牛会偶尔把自己的群名片换成群友的名字，有时还会顺手戳一下对方。",
             },
             {
@@ -40,8 +40,11 @@ __plugin_meta__ = PluginMetadata(
                 "trigger_method": "scheduler",
                 "trigger_scene": SCENE_AUTO,
                 "trigger_condition": "牛牛醉酒时",
-                "brief_des": "醉酒时随机更换群友名片",
-                "detail_des": "喝醉后会闹得更大，除了改自己的名字，还有机会把别人也一起改名。",
+                "brief_des": "醉酒时可能修改群友名片",
+                "detail_des": (
+                    "发送「牛牛喝酒」可进入醉酒状态；夺舍是定时随机触发的。"
+                    "若牛牛在群内有管理权限，还可能修改群友的群名片。"
+                ),
             },
             {
                 "func": "名片同步",
@@ -69,8 +72,7 @@ __plugin_meta__ = PluginMetadata(
                     {
                         "title": "醉酒夺舍",
                         "content": (
-                            "牛牛喝醉后夺舍更夸张，除了改自己的名片，还可能随机修改群友名片；"
-                            "可先让牛牛喝酒进入醉酒状态。"
+                            "牛牛喝醉后夺舍更夸张，有群管理权限时还可能随机修改群友名片；可先让牛牛喝酒进入醉酒状态。"
                         ),
                         "keywords": "醉酒,喝醉,夺舍,改别人,名片",
                     },

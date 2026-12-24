@@ -71,8 +71,11 @@ __plugin_meta__ = PluginMetadata(
                 "trigger_scene": SCENE_GROUP,
                 "trigger_condition": "牛牛喝酒 / 牛牛干杯 / 牛牛继续喝",
                 "command_permission": "drink.drink",
-                "brief_des": "饮酒并进入醉酒",
-                "detail_des": "喝得越多越容易醉，醉酒后说话和行为都会变得不一样，太过头还会睡着。",
+                "brief_des": "增加醉酒度；影响聊天与其他玩法",
+                "detail_des": (
+                    "发送「牛牛喝酒」「牛牛干杯」或「牛牛继续喝」增加本牛在本群的醉酒度；可能睡着，也会影响聊天、夺舍等玩法。"
+                    "若轮盘已开启，喝酒命令还可能让发命令的人加入本局。醉酒会随时间恢复。"
+                ),
             },
             {
                 "func": "牛牛醒一醒",
@@ -80,8 +83,10 @@ __plugin_meta__ = PluginMetadata(
                 "trigger_scene": SCENE_GROUP,
                 "trigger_condition": "牛牛醒一醒 / 牛牛别喝了",
                 "command_permission": "drink.sober_up",
-                "brief_des": "立即醒酒",
-                "detail_des": "让牛牛立刻清醒；如果它正在做梦，也会一起停下来。",
+                "brief_des": "立即醒酒；同时停止本群做梦",
+                "detail_des": (
+                    "发「牛牛醒一醒」或「牛牛别喝了」让当前群里的牛牛立刻醒酒；若它正在本群做梦，也会一起停下来。"
+                ),
             },
         ],
         "knowledge_sources": [

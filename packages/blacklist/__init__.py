@@ -64,10 +64,10 @@ __plugin_meta__ = PluginMetadata(
     name="牛牛黑名单",
     description="屏蔽指定用户或群，不再响应他们的消息。",
     usage=join_usage(
-        usage_line("牛牛拉黑 / 牛牛屏蔽 + QQ 或 @", "私聊为全局用户，群内仅本群"),
-        usage_line("牛牛拉黑群 / 牛牛屏蔽群 + 群号", "私聊须写群号；群内可省略为本群"),
-        usage_line("牛牛解禁 / 牛牛取消拉黑 + 目标", "解除用户拉黑"),
-        usage_line("牛牛解禁群 / 牛牛取消拉黑群 + 群号", "解除群拉黑"),
+        usage_line("牛牛拉黑 / 牛牛屏蔽 + QQ 或 @（支持多个）", "私聊为全局用户，群内仅本群"),
+        usage_line("牛牛拉黑群 / 牛牛屏蔽群 [群号…]", "私聊须写群号；群内可省略为本群"),
+        usage_line("牛牛解禁 / 牛牛取消拉黑 + QQ 或 @（支持多个）", "解除用户拉黑"),
+        usage_line("牛牛解禁群 / 牛牛取消拉黑群 [群号…]", "解除群拉黑"),
         usage_line("牛牛黑名单 / 牛牛查看黑名单", "查看全局或本群拉黑名单"),
         usage_line("添加屏蔽词 + 词", "群内为本群追加；私聊为当前 Bot 追加（作用于该 Bot 所有群与私聊）"),
         usage_line("删除屏蔽词 + 词", "移除本群或当前 Bot 的一个追加屏蔽词"),
@@ -112,8 +112,10 @@ __plugin_meta__ = PluginMetadata(
                 "trigger_scene": SCENE_BOTH,
                 "trigger_condition": "牛牛黑名单 / 牛牛查看黑名单",
                 "command_permission": "blacklist.list",
-                "brief_des": "查看拉黑名单",
-                "detail_des": "私聊看全局名单，群里看本群已经屏蔽了谁。",
+                "brief_des": "私聊查全局名单，群内查本群名单",
+                "detail_des": (
+                    "发「牛牛黑名单」：私聊查看全局拉黑用户及群；群内查看本群屏蔽用户及本群是否被全局群拉黑。"
+                ),
             },
             {
                 "func": "拉黑与解禁",
@@ -122,18 +124,24 @@ __plugin_meta__ = PluginMetadata(
                 "trigger_scene": SCENE_BOTH,
                 "trigger_condition": "牛牛拉黑 / 牛牛屏蔽 / 牛牛解禁 + QQ 或 @",
                 "command_permissions": ["blacklist.add", "blacklist.remove"],
-                "brief_des": "屏蔽用户消息",
-                "detail_des": "可写 QQ 或 @ 用户；私聊时作用更广，群里时只影响当前群。",
+                "brief_des": "批量拉黑/解禁用户；私聊全局、群内本群",
+                "detail_des": (
+                    "例如「牛牛拉黑 123456 234567」「牛牛解禁 @群友」；可填写多个 QQ 或艾特多个用户。牛牛自身不能拉黑；"
+                    "私聊为全局用户拉黑或解禁，群内仅作用当前群的屏蔽名单，不解除已存在的全局拉黑。"
+                ),
             },
             {
                 "func": "群拉黑与解禁",
                 "group": "名单操作",
                 "trigger_method": "on_cmd",
                 "trigger_scene": SCENE_BOTH,
-                "trigger_condition": "牛牛拉黑群 / 牛牛屏蔽群 / 牛牛解禁群 + 群号",
+                "trigger_condition": "牛牛拉黑群 / 牛牛屏蔽群 / 牛牛解禁群 [群号…]",
                 "command_permissions": ["blacklist.add", "blacklist.remove"],
-                "brief_des": "屏蔽整群消息",
-                "detail_des": "可按群号屏蔽或恢复某个群；在群里可直接作用当前群。",
+                "brief_des": "按群号批量屏蔽/恢复；群内可省略群号",
+                "detail_des": (
+                    "例如「牛牛拉黑群 123456 234567」「牛牛解禁群 123456」；可输入多个 5～15 位数字群号。"
+                    "群内只发「牛牛拉黑群」或「牛牛解禁群」则作用本群，私聊必须填写群号。"
+                ),
             },
             {
                 "func": "查看屏蔽词",

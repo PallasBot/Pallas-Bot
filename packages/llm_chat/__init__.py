@@ -142,8 +142,11 @@ __plugin_meta__ = PluginMetadata(
                 "trigger_condition": "群内 @牛牛 发消息",
                 "command_trigger": False,
                 "command_permission": "llm_chat.chat",
-                "brief_des": "和牛牛连续聊天。",
-                "detail_des": "像平时发消息一样 @ 它就行；它会记住这轮聊过的话，再顺着接下去。",
+                "brief_des": "@牛牛 即可多轮聊天，接续上下文",
+                "detail_des": (
+                    "例如 @牛牛 聊聊天，下一条可继续 @ 它接着问；"
+                    "会结合本轮上下文回答。开启的工具、聊天能力随实际配置而异。"
+                ),
             },
             {
                 "func": "酒后聊天",
@@ -153,7 +156,7 @@ __plugin_meta__ = PluginMetadata(
                 "trigger_condition": "醉酒时 @牛牛 / 牛牛 + 文本",
                 "command_trigger": False,
                 "command_permission": "llm_chat.chat",
-                "brief_des": "醉酒时和牛牛聊天。",
+                "brief_des": "醉酒后可 @牛牛 或直接叫它聊天",
                 "detail_des": (
                     "要先让牛牛喝酒（例如「牛牛喝酒」）；"
                     "醉酒后可 @ 它，或直接「牛牛 + 文本」搭话。"
@@ -167,8 +170,11 @@ __plugin_meta__ = PluginMetadata(
                 "trigger_scene": SCENE_GROUP,
                 "trigger_condition": "@牛牛 clear",
                 "command_permission": "llm_chat.clear",
-                "brief_des": "清空这轮聊天记忆。",
-                "detail_des": "让牛牛忘掉这轮刚聊过的话，不会改掉它平时的说话风格。也可在对话里明确说让它忘记。",
+                "brief_des": "清空本人和本群这只牛牛的本轮会话",
+                "detail_des": (
+                    "@牛牛 clear 清空当前用户与本群这只牛牛的本轮对话；"
+                    "不会重置群表达风格，也可明确要求它忘记刚聊的内容。"
+                ),
             },
             {
                 "func": "重置表达风格",
@@ -191,8 +197,8 @@ __plugin_meta__ = PluginMetadata(
                 "trigger_condition": "LLM状态 / llm状态",
                 "help_audience": "superuser",
                 "command_permission": "llm_chat.status",
-                "brief_des": "查看聊天服务状态。",
-                "detail_des": "私聊查看智能对话是否可用，以及当前大致状态。",
+                "brief_des": "查看模型、计量与聊天服务状态",
+                "detail_des": "私聊发「LLM状态」查看模型连通性、任务、Token 计量与开关；不可达时可能仅显示部分数据。",
             },
             {
                 "func": "测试缓存表情",
@@ -203,7 +209,7 @@ __plugin_meta__ = PluginMetadata(
                 "help_audience": "superuser",
                 "command_permission": "llm_chat.sticker_test",
                 "brief_des": "发送一张缓存表情图验证链路。",
-                "detail_des": "仅超级用户可用；无可用缓存图片时不会发送。",
+                "detail_des": "发送「牛牛测试缓存表情」验证缓存表情发送；无可用图片时不会发送。",
             },
             {
                 "func": "测试 LLM 表情",
@@ -214,7 +220,9 @@ __plugin_meta__ = PluginMetadata(
                 "help_audience": "superuser",
                 "command_permission": "llm_chat.sticker_test",
                 "brief_des": "验证 VLM 选择与表情派发。",
-                "detail_des": "仅超级用户可用；命令后需附上用于召回候选的文本。",
+                "detail_des": (
+                    "例如「牛牛测试LLM表情 太好笑了」，按文本从缓存图中召回并选择表情；没有足够的缓存候选时需稍后再试。"
+                ),
             },
             {
                 "func": "换模型",
@@ -224,8 +232,11 @@ __plugin_meta__ = PluginMetadata(
                 "trigger_condition": "换模型 / 牛牛换模型 [模型名]",
                 "help_audience": "superuser",
                 "command_permission": "llm_chat.switch_model",
-                "brief_des": "切换本地对话模型。",
-                "detail_des": "私聊发送可查看当前模型；带模型名则切换，无需重启 Celery，旧权重自动卸载。",
+                "brief_des": "查看或切换本地对话模型，无需重启",
+                "detail_des": (
+                    "私聊发送「换模型」查看当前模型；"
+                    "发送「换模型 <模型名>」切换本地模型，无需重启，旧权重自动卸载；模型服务不可用时请检查日志。"
+                ),
             },
             {
                 "func": "卸模型",

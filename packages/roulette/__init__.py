@@ -21,8 +21,8 @@ __plugin_meta__ = PluginMetadata(
     name="牛牛轮盘",
     description="在群里玩踢人或禁言轮盘，也能救人和补一枪。",
     usage=join_usage(
-        usage_line("牛牛轮盘 / 牛牛轮盘踢人 / 牛牛轮盘禁言", "启动轮盘（默认禁言模式）"),
-        usage_line("牛牛开枪", "参与当前局"),
+        usage_line("牛牛轮盘 / 牛牛轮盘踢人 / 牛牛轮盘禁言", "开局（沿用本群模式，初始禁言）"),
+        usage_line("牛牛开枪", "参与并开枪；喝酒、干杯也可加入"),
         usage_line("牛牛救一下 [@用户]", "解除禁言，有概率炸膛"),
         usage_line("牛牛补一枪 [@用户]", "追加禁言，有概率炸膛"),
     ),
@@ -62,7 +62,7 @@ __plugin_meta__ = PluginMetadata(
             llm_command_tool_row(
                 name="roulette.start",
                 command_id="roulette.start",
-                description="开始一局牛牛轮盘（默认禁言模式）。用户明确要求玩轮盘、开始轮盘时使用。",
+                description="按本群当前模式开始一局牛牛轮盘（初始禁言）。用户明确要求玩轮盘、开始轮盘时使用。",
                 parameters={"type": "object", "properties": {}},
                 command_template="牛牛轮盘",
                 hints=["轮盘", "玩轮盘", "开始轮盘", "来一局轮盘"],
@@ -102,11 +102,12 @@ __plugin_meta__ = PluginMetadata(
                 "group": "开局与模式",
                 "trigger_method": "on_message",
                 "trigger_scene": SCENE_GROUP,
-                "trigger_condition": "牛牛轮盘 / 牛牛轮盘踢人 / 牛牛轮盘禁言",
+                "trigger_condition": "牛牛轮盘",
                 "command_permission": "roulette.start",
-                "brief_des": "启动轮盘",
+                "brief_des": "开局；中弹可能被实际踢人或禁言",
                 "detail_des": (
-                    "牛牛是本群管理员或群主时才能开局；可选踢人或禁言模式，轮到谁中弹就按当前模式执行结果。"
+                    "发送「牛牛轮盘」按本群当前模式开局；处理消息的牛牛须为群管理员或群主。"
+                    "中弹者可能实际被踢出或禁言，群主不会受罚，牛牛不是群主时也无法惩罚群管理员。"
                 ),
             },
             {
@@ -116,8 +117,10 @@ __plugin_meta__ = PluginMetadata(
                 "trigger_scene": SCENE_GROUP,
                 "trigger_condition": "牛牛轮盘踢人 / 牛牛轮盘禁言 / 牛牛踢人轮盘 / 牛牛禁言轮盘",
                 "command_permission": "roulette.mode_switch",
-                "brief_des": "切换踢人/禁言模式",
-                "detail_des": "用「牛牛轮盘踢人」或「牛牛轮盘禁言」指定本局模式；默认禁言。",
+                "brief_des": "按踢人或禁言模式开局，并保留设置",
+                "detail_des": (
+                    "用「牛牛轮盘踢人」或「牛牛轮盘禁言」在可开局时指定模式；此设置保留给下次开局，初始为禁言。"
+                ),
             },
             {
                 "func": "参与轮盘",
@@ -126,8 +129,11 @@ __plugin_meta__ = PluginMetadata(
                 "trigger_scene": SCENE_GROUP,
                 "trigger_condition": "牛牛开枪",
                 "command_permission": "roulette.shot",
-                "brief_des": "参与轮盘",
-                "detail_des": "轮盘开始后，发「牛牛开枪」参与本局，结果按当前模式决定。",
+                "brief_des": "开枪参与；喝酒、干杯也能入局",
+                "detail_des": (
+                    "轮盘开启后发「牛牛开枪」参与并开枪；发「牛牛喝酒」「牛牛干杯」「牛牛继续喝」也可加入，"
+                    "但不会因此开枪。牛牛醉酒时，中弹可能波及多名参与者。"
+                ),
             },
             {
                 "func": "牛牛救一下",
@@ -136,8 +142,11 @@ __plugin_meta__ = PluginMetadata(
                 "trigger_scene": SCENE_GROUP,
                 "trigger_condition": "牛牛救一下 [@用户]",
                 "command_permission": "roulette.rescue",
-                "brief_des": "解除被禁言的用户",
-                "detail_des": "不带 @ 时帮大家解禁，带 @ 时只救那个人；有时会翻车。",
+                "brief_des": "救人解禁；可 @ 指定，多人也可",
+                "detail_des": (
+                    "「牛牛救一下」尝试解除本局记录的禁言；如「牛牛救一下 @群友」可指定一个或多个可操作用户。"
+                    "救人可能失败或使请求者反受当前模式的惩罚。"
+                ),
             },
             {
                 "func": "牛牛补一枪",
@@ -146,8 +155,11 @@ __plugin_meta__ = PluginMetadata(
                 "trigger_scene": SCENE_GROUP,
                 "trigger_condition": "牛牛补一枪 [@用户]",
                 "command_permission": "roulette.punish",
-                "brief_des": "对已禁言玩家追加惩罚",
-                "detail_des": "给已经中招的人再补一轮惩罚；可 @ 指定对象，也有翻车概率。",
+                "brief_des": "对本局已禁言玩家追加惩罚",
+                "detail_des": (
+                    "不带 @ 时对本局记录的被禁言成员追加惩罚；如「牛牛补一枪 @群友」指定一个或多个本局已禁言成员。"
+                    "补枪可能失败或使请求者反受惩罚。"
+                ),
             },
         ],
         "knowledge_sources": [
@@ -159,20 +171,23 @@ __plugin_meta__ = PluginMetadata(
                     {
                         "title": "如何开始轮盘",
                         "content": (
-                            "发送「牛牛轮盘」启动默认禁言模式；也可用「牛牛轮盘踢人」或「牛牛轮盘禁言」指定模式。"
+                            "发送「牛牛轮盘」按本群当前模式开局（初始禁言）；也可用「牛牛轮盘踢人」或「牛牛轮盘禁言」指定模式。"
                             "需要牛牛是本群管理员或群主才能开局。"
                         ),
                         "keywords": "轮盘,怎么玩,开始,踢人,禁言,牛牛轮盘",
                     },
                     {
                         "title": "如何参与轮盘",
-                        "content": "轮盘开始后，在群内发送「牛牛开枪」即可参与本局，中弹者按当前模式受罚。",
+                        "content": (
+                            "轮盘开始后，发送「牛牛开枪」参与并开枪，中弹按当前模式受罚；"
+                            "「牛牛喝酒」「牛牛干杯」「牛牛继续喝」也能加入但不触发开枪。醉酒时可能波及多名参与者。"
+                        ),
                         "keywords": "开枪,参与,怎么加入,中弹",
                     },
                     {
                         "title": "救人与补枪",
                         "content": (
-                            "「牛牛救一下 [@用户]」可尝试解除禁言，不带 @ 时帮大家解禁；"
+                            "「牛牛救一下 [@用户]」可尝试解除禁言，不带 @ 时处理本局记录的禁言；"
                             "「牛牛补一枪 [@用户]」对已中招者追加惩罚；两者均有翻车概率。"
                         ),
                         "keywords": "救一下,补一枪,解禁,追加,翻车",

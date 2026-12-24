@@ -66,7 +66,7 @@ __plugin_meta__ = PluginMetadata(
                 "trigger_scene": SCENE_BOTH,
                 "trigger_condition": "#pallas",
                 "command_permission": "pb_core.status",
-                "brief_des": "群内/私聊发 #pallas，查看运行状态与版本",
+                "brief_des": "查看运行版本、在线与运行状态",
                 "detail_des": "群内或私聊发送 #pallas。会返回当前牛 QQ、运行时长和运行模式，方便排查是否正常在线。",
             },
             {
@@ -101,9 +101,9 @@ __plugin_meta__ = PluginMetadata(
                 "command_permission": "pb_core.update_check",
                 "brief_des": "检查 / 应用更新；可开关自动更新与汇报",
                 "detail_des": (
-                    "仅超管私聊。发「牛牛更新」检查，「更新牛牛」更新本体；"
-                    "「应用」或 bot/webui/插件 应用更新；"
-                    "「自动 … 开|关」「汇报 开|关」「汇报号 QQ」改配置。"
+                    "私聊发「牛牛更新」检查，「更新牛牛」更新本体；"
+                    "「牛牛更新 webui」更新控制台、「牛牛更新 插件」更新插件。"
+                    "例如「牛牛更新 自动 bot 开」「牛牛更新 汇报 关」更改配置。汇报号设 QQ 或 0。"
                     "完整用法发「牛牛更新 帮助」。"
                 ),
             },
@@ -126,7 +126,7 @@ __plugin_meta__ = PluginMetadata(
                 "trigger_condition": "牛牛添加号主",
                 "help_audience": "superuser",
                 "command_permission": "pb_core.add_bot_admin",
-                "brief_des": "牛牛添加号主 号主QQ… [牛 目标牛QQ]",
+                "brief_des": "批量添加号主 QQ；可指定目标牛",
                 "detail_des": (
                     "仅超管私聊。例：「牛牛添加号主 123456」把 QQ 加为当前私聊牛的号主；"
                     "可一次多个号主 QQ；要配置别的牛时用「牛 目标牛QQ」，会自动写入/合并其 bot_config。"

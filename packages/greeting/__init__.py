@@ -21,6 +21,7 @@ __plugin_meta__ = PluginMetadata(
     name="牛牛欢迎",
     description="为新好友和新成员发送欢迎内容，并支持自定义。",
     usage=join_usage(
+        usage_line("牛牛 / 帕拉斯 / 单独 @牛牛", "随机语音问候"),
         usage_line("设置好友欢迎 / 清除好友欢迎", "私聊维护新好友欢迎"),
         usage_line("设置群欢迎 / 清除群欢迎", "群内维护入群欢迎"),
     ),
@@ -48,6 +49,16 @@ __plugin_meta__ = PluginMetadata(
         ),
         "menu_data": [
             {
+                "func": "语音问候",
+                "group": "自动欢迎",
+                "trigger_method": "on_message",
+                "trigger_scene": SCENE_GROUP,
+                "trigger_condition": "牛牛 / 帕拉斯 / 单独 @牛牛",
+                "command_trigger": False,
+                "brief_des": "叫牛牛的名字或单独艾特它，随机语音问候",
+                "detail_des": "群内发「牛牛」「帕拉斯」或单独 @牛牛，可随机收到问候语音；受冷却及语音资源影响。",
+            },
+            {
                 "func": "入群欢迎",
                 "group": "自动欢迎",
                 "trigger_method": "on_notice",
@@ -72,8 +83,8 @@ __plugin_meta__ = PluginMetadata(
                 "trigger_scene": SCENE_PRIVATE,
                 "trigger_condition": "设置好友欢迎",
                 "command_permission": "greeting.set_friend_welcome",
-                "brief_des": "自定义新好友欢迎",
-                "detail_des": "按提示发送文字、图片，或图文一起发，保存成好友欢迎内容。",
+                "brief_des": "私聊设置好友欢迎（文字/图片）",
+                "detail_des": "私聊发「设置好友欢迎」，按提示发送图文；多图保存首张，回复「取消」退出。",
             },
             {
                 "func": "清除好友欢迎",
@@ -92,8 +103,8 @@ __plugin_meta__ = PluginMetadata(
                 "trigger_scene": SCENE_GROUP,
                 "trigger_condition": "设置群欢迎",
                 "command_permission": "greeting.set_group_welcome",
-                "brief_des": "自定义本群入群欢迎",
-                "detail_des": "按提示发送文字、图片，或图文一起发，保存成当前群的欢迎内容。",
+                "brief_des": "群内设置入群欢迎（文字/图片）",
+                "detail_des": "发「设置群欢迎」，在同一群按提示发送图文；多图保存首张，回复「取消」退出。",
             },
             {
                 "func": "清除群欢迎",
@@ -112,6 +123,11 @@ __plugin_meta__ = PluginMetadata(
                 title="牛牛欢迎说明",
                 description="入群与加好友欢迎及自定义",
                 chunks=[
+                    {
+                        "title": "语音问候",
+                        "content": "群内发「牛牛」「帕拉斯」或单独 @牛牛，可随机收到问候语音；受冷却和语音资源影响。",
+                        "keywords": "问候,语音,牛牛,帕拉斯,艾特",
+                    },
                     {
                         "title": "自动欢迎",
                         "content": (

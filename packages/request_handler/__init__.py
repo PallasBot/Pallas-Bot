@@ -83,7 +83,9 @@ __plugin_meta__ = PluginMetadata(
                 "trigger_condition": "查看好友申请 / 查看入群申请",
                 "command_permissions": ["request.list_friends", "request.list_groups"],
                 "brief_des": "列出待处理好友与入群申请",
-                "detail_des": "看看现在还有哪些好友申请和入群申请没有处理。",
+                "detail_des": (
+                    "私聊发送「查看好友申请」或「查看入群申请」查看待处理列表，之后按 QQ 号、群号或引用通知处理。"
+                ),
             },
             {
                 "func": "快捷同意最近申请",
@@ -126,8 +128,8 @@ __plugin_meta__ = PluginMetadata(
                 "trigger_scene": SCENE_PRIVATE,
                 "trigger_condition": "同意好友 <QQ号>",
                 "command_permission": "request.approve_friend",
-                "brief_des": "按 QQ 同意好友",
-                "detail_des": "按 QQ 号同意指定好友申请。",
+                "brief_des": "按 QQ 号同意指定好友申请",
+                "detail_des": "例如「同意好友 123456」，只处理这个 QQ 的待处理好友申请。",
             },
             {
                 "func": "好友申请拒绝",
@@ -136,8 +138,8 @@ __plugin_meta__ = PluginMetadata(
                 "trigger_scene": SCENE_PRIVATE,
                 "trigger_condition": "拒绝好友 <QQ号>",
                 "command_permission": "request.reject_friend",
-                "brief_des": "按 QQ 拒绝好友",
-                "detail_des": "按 QQ 号拒绝指定好友申请。",
+                "brief_des": "按 QQ 号拒绝指定好友申请",
+                "detail_des": "例如「拒绝好友 123456」，只处理这个 QQ 的待处理好友申请。",
             },
             {
                 "func": "批量审批",
@@ -162,7 +164,7 @@ __plugin_meta__ = PluginMetadata(
                 "trigger_condition": "同意入群 / 拒绝入群 <群号>",
                 "command_permissions": ["request.approve_group", "request.reject_group"],
                 "brief_des": "按群号同意或拒绝",
-                "detail_des": "按群号处理指定群的入群申请。",
+                "detail_des": "例如「同意入群 123456」或「拒绝入群 123456」，按群号处理指定的待处理入群邀请。",
             },
             {
                 "func": "通知开关",
@@ -191,8 +193,11 @@ __plugin_meta__ = PluginMetadata(
                 "trigger_scene": SCENE_PRIVATE,
                 "trigger_condition": "设置自动同意 好友/入群 数量/默认",
                 "command_permission": "request.set_auto_limit",
-                "brief_des": "设置每日上限",
-                "detail_des": "只影响本账号。填 0 转手动，填「默认」跟随控制台；入群号主邀请始终自动通过且不占名额。",
+                "brief_des": "分别设置好友/入群每日自动同意上限",
+                "detail_des": (
+                    "例如「设置自动同意 好友 5」或「设置自动同意 入群 默认」；只影响本账号。"
+                    "填 0 转手动，填「默认」跟随控制台；入群号主邀请始终自动通过且不占名额。"
+                ),
             },
             {
                 "func": "自动同意开关",
@@ -208,7 +213,10 @@ __plugin_meta__ = PluginMetadata(
                     "request.disable_auto_group",
                 ],
                 "brief_des": "自动同意策略",
-                "detail_des": "查看或切换好友申请、入群申请的自动同意状态；关闭入群后号主邀请仍自动通过且不占名额。",
+                "detail_des": (
+                    "发送「查看自动同意」查看状态，如「开启自动同意好友」「关闭自动同意入群」可单独切换。"
+                    "关闭入群后号主邀请仍自动通过且不占名额。"
+                ),
             },
         ],
     },
