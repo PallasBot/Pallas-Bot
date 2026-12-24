@@ -976,3 +976,118 @@ def test_permission_owner_ring_ignores_non_command_chat_plaintext(monkeypatch):
 
     # 闲聊「今天天气不错」解析不出命令 → 仍按原能力环取模，不被权限环改变
     assert mod.federate_group_owner_deployment(733291779, plain="今天天气不错") in {"dep-a", "dep-b"}
+
+
+def test_service_health_prefers_reachable_singing_deployment_without_changing_other_commands(monkeypatch):
+    import time
+    from dataclasses import replace
+
+    from pallas.core.platform.federate.service_health import CommandServiceHealth
+
+    now = time.time()
+    prefixes = ("牛牛唱歌", "牛牛点歌", "一歌唱歌")
+    down = CommandServiceHealth(prefixes, "unavailable", now)
+    up = CommandServiceHealth(prefixes, "available", now)
+    mine = "dep-a"
+    peer = "dep-b"
+    monkeypatch.setattr(mod, "load_or_create_deployment_id", lambda: mine)
+    monkeypatch.setattr(mod, "federate_ingress_active", lambda: True)
+    monkeypatch.setattr(mod, "federate_prefer_local_owner", lambda: True)
+    monkeypatch.setattr(mod, "_cache_deployment_ids", frozenset({peer}))
+    caps = frozenset((*prefixes, "牛牛继续唱", "牛牛帮助"))
+    monkeypatch.setattr(mod, "collect_local_federate_command_capabilities", lambda: caps)
+    monkeypatch.setattr(mod, "_cache_deployment_capabilities", {peer: caps})
+    monkeypatch.setattr(mod, "_cache_deployment_permission_levels", {peer: None})
+    monkeypatch.setattr(mod, "_cache_deployment_present_groups", {peer: frozenset({123})})
+    monkeypatch.setattr(mod, "_local_command_service_health", down)
+    roster = mod.FederatePeerBotRoster(peer, peer, frozenset({222}), frozenset({222}), frozenset())
+    monkeypatch.setattr(mod, "_cache_deployment_rosters", {peer: replace(roster, command_service_health=up)})
+
+    for plain in ("牛牛唱歌", "牛牛唱歌 歌名", "牛牛点歌 歌名", "一歌唱歌 歌名"):
+        assert mod.federate_group_owner_deployment(123, plain=plain) == peer
+        assert not mod.should_process_federate_group_on_current_deployment(123, plain=plain)
+    for plain in ("牛牛继续唱", "牛牛帮助"):
+        assert mod.federate_group_owner_deployment(123, plain=plain) == mine
+
+    # Out-of-group peer or stricter permission cannot take the command.
+    monkeypatch.setattr(mod, "_cache_deployment_present_groups", {peer: frozenset({456})})
+    assert mod.federate_group_owner_deployment(123, plain="牛牛唱歌") == mine
+    monkeypatch.setattr(mod, "_cache_deployment_present_groups", {peer: frozenset({123})})
+    monkeypatch.setattr(mod, "_cache_deployment_permission_levels", {peer: {"sing.sing": "superuser"}})
+    monkeypatch.setattr(mod, "collect_local_command_plaintext_to_id", lambda: {"牛牛唱歌": "sing.sing"})
+    monkeypatch.setattr(mod, "collect_local_command_permission_levels", lambda: {"sing.sing": "everyone"})
+    assert mod.federate_group_owner_deployment(123, plain="牛牛唱歌 歌名") == mine
+    monkeypatch.setattr(mod, "_cache_deployment_permission_levels", {peer: None})
+
+    # Local recovery, remote failure, all unavailable, and expired legacy observations.
+    monkeypatch.setattr(mod, "_local_command_service_health", up)
+    monkeypatch.setattr(mod, "_cache_deployment_rosters", {peer: replace(roster, command_service_health=down)})
+    assert mod.federate_group_owner_deployment(123, plain="牛牛唱歌 歌名") == mine
+    monkeypatch.setattr(mod, "_local_command_service_health", down)
+    assert mod.federate_group_owner_deployment(123, plain="牛牛唱歌 歌名") == mine
+    monkeypatch.setattr(mod, "_local_command_service_health", replace(down, checked_at=0))
+    assert mod.federate_group_owner_deployment(123, plain="牛牛唱歌 歌名") == mine
+    monkeypatch.setattr(mod, "_local_command_service_health", down)
+    monkeypatch.setattr(mod, "_cache_deployment_rosters", {peer: roster})
+    assert mod.federate_group_owner_deployment(123, plain="牛牛唱歌 歌名") == peer
+
+
+def test_service_health_heartbeat_publishes_only_bounded_nonsecret_state(monkeypatch):
+    import time
+
+    from pallas.core.platform.federate.service_health import CommandServiceHealth, parse_command_service_health
+
+    client = MagicMock()
+    monkeypatch.setattr(mod, "get_federate_redis_client", lambda: client)
+    monkeypatch.setattr(mod, "federate_redis_prefix", lambda _cfg=None: "pallas:fed:pool")
+    monkeypatch.setattr(mod, "load_or_create_deployment_id", lambda: "dep-local")
+    monkeypatch.setattr(mod, "get_catalog_bot_ids", lambda: frozenset({111}))
+    monkeypatch.setattr(mod, "collect_local_present_group_ids", list)
+    health = CommandServiceHealth(("牛牛唱歌", "牛牛点歌"), "unavailable", time.time())
+    published, _ = mod._publish_local_federate_peer_bot_ids_with_groups_sync(command_service_health=health)
+    assert published
+    payload = json.loads(client.set.call_args.args[1])
+    published_health = payload["command_service_health"]
+    assert set(published_health) == {"prefixes", "state", "checked_at"}
+    assert parse_command_service_health(published_health) == health
+    payload["deployment_id"] = "dep-peer"
+    client.scan_iter.return_value = iter([b"pallas:fed:pool:peer_bots:dep-peer"])
+    client.get.return_value = json.dumps(payload)
+    mod.refresh_federate_peer_bot_ids_sync()
+    assert mod.get_federate_peer_bot_roster("dep-peer").command_service_health == health
+    assert parse_command_service_health({"prefixes": ["牛牛唱歌"], "state": "unexpected", "checked_at": 0}) is None
+    assert parse_command_service_health({"prefixes": ["牛牛唱歌"], "state": "available", "checked_at": True}) is None
+
+
+async def test_local_singing_health_observes_actual_service_unavailable_and_recovery(monkeypatch):
+    from types import SimpleNamespace
+
+    from pallas.core.platform.federate.service_health import probe_local_sing_command_health
+    from pallas.core.platform.plugin_runtime import resolve
+    from pallas.core.shared.service_probe import ServiceProbeResult
+    from pallas.product.service_gateways import media_probe
+
+    cfg = SimpleNamespace(sing_enable=True, sing_speakers={"牛牛": "pallas", "一歌": "custom"})
+    module = SimpleNamespace(
+        get_sing_config=lambda: cfg,
+        build_sing_command_prefixes=lambda _: [
+            "牛牛唱歌", "牛牛点歌", "牛牛继续唱", "一歌唱歌", "一歌什么歌",
+        ],
+    )
+    monkeypatch.setattr(resolve, "loaded_plugin_module_prefix", lambda _: "pallas_plugin_sing")
+    monkeypatch.setattr(resolve, "import_plugin_submodule", lambda *_: module)
+    unavailable = ServiceProbeResult("唱歌", "健康检查", False, None, None, "connection refused")
+    healthy = ServiceProbeResult("唱歌", "健康检查", True, 10, 200, None, health_state="healthy")
+    runtime = ServiceProbeResult("唱歌", "媒体任务", True, 12, 200, None, health_state="healthy")
+    probe = AsyncMock(side_effect=[[unavailable], [healthy, runtime]])
+    monkeypatch.setattr(media_probe, "probe_sing_server", probe)
+    first = await probe_local_sing_command_health()
+    assert first and first.state == "unavailable"
+    assert first.prefixes == ("牛牛唱歌", "牛牛点歌", "一歌唱歌")
+    recovered = await probe_local_sing_command_health()
+    assert recovered and recovered.state == "available"
+    assert probe.await_args.kwargs == {"cfg": cfg, "timeout_sec": 2.0}
+    cfg.sing_enable = False
+    disabled = await probe_local_sing_command_health()
+    assert disabled and disabled.state == "unavailable"
+    assert probe.await_count == 2

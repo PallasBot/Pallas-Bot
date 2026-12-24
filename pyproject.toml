@@ -133,4 +133,4 @@ addopts = ["--import-mode=importlib"]
 # 测试总量预算（CI 由 tools/check_test_budget.py 检查）；超限需在同一 PR 调整并说明原因。
 [tool.test_budget]
 max_files = 143  # 绘图归档与跨进程报错归档生命周期回归
-max_collected = 2533  # 增加部署级诊断命令联邦旁路和本地去重回归
+max_collected = 2536  # 增加部署诊断、本地去重与服务健康归属回归

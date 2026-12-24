@@ -174,6 +174,11 @@ def prepare_roster_sync(monkeypatch: pytest.MonkeyPatch, redis: BlockingRosterRe
     monkeypatch.setattr(mod, "local_federate_deployment_name", lambda: "local")
     monkeypatch.setattr(mod, "get_local_group_admin_bot_ids", lambda _group_id: None)
 
+    async def no_health():
+        return None
+
+    monkeypatch.setattr(mod, "probe_local_sing_command_health", no_health)
+
     async def build_roster(*, resolve_login_nicknames: bool = True) -> mod.FederatePeerBotRoster:
         _ = resolve_login_nicknames
         return mod.FederatePeerBotRoster(
@@ -373,6 +378,15 @@ async def test_roster_sync_never_reads_present_groups_on_event_loop(
     redis = BlockingRosterRedis(block_scan=False)
     prepare_roster_sync(monkeypatch, redis)
     mod._local_present_groups[7] = time.time()
+    health = mod.CommandServiceHealth(("牛牛唱歌",), "unavailable", time.time())
+    calls = 0
+
+    async def probe_health():
+        nonlocal calls
+        calls += 1
+        return health
+
+    monkeypatch.setattr(mod, "probe_local_sing_command_health", probe_health)
     loop = asyncio.get_running_loop()
     stop_pulse = threading.Event()
 
@@ -390,6 +404,10 @@ async def test_roster_sync_never_reads_present_groups_on_event_loop(
 
     assert not redis.main_thread_zrem.is_set()
     assert redis.loop_advanced_during_zrem is None
+    assert redis.published_payloads[-1]["command_service_health"] == health.payload()
+    assert mod._local_command_service_health == health
+    await mod.sync_federate_peer_bot_roster()
+    assert calls == 1
 
 
 @pytest.mark.asyncio

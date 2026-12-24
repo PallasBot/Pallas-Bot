@@ -25,6 +25,11 @@ from pallas.core.platform.federate.config import (
 )
 from pallas.core.platform.federate.deployment import load_or_create_deployment_id
 from pallas.core.platform.federate.redis_settings import get_federate_redis_client
+from pallas.core.platform.federate.service_health import (
+    CommandServiceHealth,
+    parse_command_service_health,
+    probe_local_sing_command_health,
+)
 from pallas.core.platform.ingress.fanout_bypass import GREETING_CALL_NAMES
 from pallas.core.platform.ingress.plugin_command_plaintext import (
     _extract_literal_prefix,
@@ -78,6 +83,7 @@ _cache_deployment_present_groups: dict[str, frozenset[int] | None] = {}
 _cache_deployment_group_admin_bot_ids: dict[str, dict[int, frozenset[int]] | None] = {}
 _cache_deployment_rosters: dict[str, FederatePeerBotRoster] = {}
 _cache_local_roster: FederatePeerBotRoster | None = None
+_local_command_service_health: CommandServiceHealth | None = None
 _local_present_groups: dict[int, float] = {}
 # 每群最近一次写远端 Redis 的时间戳（降频用）
 _last_remote_present_touch_ts: dict[int, float] = {}
@@ -108,6 +114,7 @@ class FederatePeerBotRoster:
     online_bot_ids: frozenset[int] | None
     public_bot_ids: frozenset[int]
     public_online_bot_names: dict[int, str] = field(default_factory=dict)
+    command_service_health: CommandServiceHealth | None = None
 
 
 @dataclass(frozen=True)
@@ -136,6 +143,7 @@ def clear_federate_peer_bot_cache_for_tests() -> None:
         _cache_deployment_permission_levels, \
         _cache_deployment_rosters, \
         _cache_local_roster, \
+        _local_command_service_health, \
         _cache_ids, \
         _local_public_online_nickname_cache, \
         _local_command_capabilities_cache, \
@@ -160,6 +168,7 @@ def clear_federate_peer_bot_cache_for_tests() -> None:
     _cache_deployment_permission_levels = {}
     _cache_deployment_rosters = {}
     _cache_local_roster = None
+    _local_command_service_health = None
     _local_present_groups = {}
     _last_remote_present_touch_ts = {}
     _local_public_online_nickname_cache = {}
@@ -672,6 +681,7 @@ def _publish_local_federate_peer_bot_ids_with_groups_sync(
     public_bot_ids: frozenset[int] | None = None,
     public_online_bot_names: dict[int, str] | None = None,
     local_present_snapshot: tuple[tuple[int, float], ...] | None = None,
+    command_service_health: CommandServiceHealth | None = None,
 ) -> tuple[bool, tuple[int, ...]]:
     if local_present_snapshot is None:
         present_groups = collect_local_present_group_ids()
@@ -718,6 +728,8 @@ def _publish_local_federate_peer_bot_ids_with_groups_sync(
     }
     if group_admin_bot_ids:
         payload_obj["group_admin_bot_ids"] = group_admin_bot_ids
+    if command_service_health and command_service_health.fresh(_PUBLISH_TTL_SEC):
+        payload_obj["command_service_health"] = command_service_health.payload()
     # 插件尚未加载时能力为空：不写字段，避免被当成「零能力」抢走全部命令归属
     if capabilities:
         payload_obj["command_capabilities"] = capabilities
@@ -927,6 +939,7 @@ def _read_federate_peer_bot_cache_sync() -> tuple[bool, _FederatePeerBotCacheSna
                     online_bot_ids=online_bot_ids,
                     public_bot_ids=public_bot_ids & bot_ids,
                     public_online_bot_names=_parse_public_online_bot_names(data, public_online_ids),
+                    command_service_health=parse_command_service_health(data.get("command_service_health")),
                 )
                 peer_ids.update(bot_ids)
     except Exception:
@@ -1301,6 +1314,25 @@ def _permission_owner_ring(
     return loosest
 
 
+def service_health_owner_ring(active: list[str], *, mine: str, plain: str | None) -> list[str]:
+    """只在原能力、权限、在场环内选择健康端；全部未知/故障时保留原归属。"""
+    if len(active) <= 1 or not plain:
+        return active
+    available: list[str] = []
+    unknown: list[str] = []
+    for dep in active:
+        roster = _cache_deployment_rosters.get(dep)
+        health = _local_command_service_health if dep == mine else (roster.command_service_health if roster else None)
+        if health is None or not health.fresh(_PUBLISH_TTL_SEC) or not health.covers(plain):
+            unknown.append(dep)
+        elif health.state == "available":
+            available.append(dep)
+        elif health.state != "unavailable":
+            unknown.append(dep)
+    # 不把「服务不可用」当作「未安装插件」；无人可接时仍由一个端处理失败。
+    return available or unknown or active
+
+
 def federate_group_owner_deployment(
     group_id: int,
     *,
@@ -1317,6 +1349,7 @@ def federate_group_owner_deployment(
     capable = _capable_owner_ring(active, mine=deployment_id, plain=plain, local_caps=local_caps)
     capable = _permission_owner_ring(capable, mine=deployment_id, plain=plain)
     ring = _present_owner_ring(capable, group_id=int(group_id), mine=deployment_id)
+    ring = service_health_owner_ring(ring, mine=deployment_id, plain=plain)
     if federate_prefer_local_owner() and deployment_id in ring:
         return deployment_id
     idx = federate_group_owner_ring_index(int(group_id), len(ring), now=now)
@@ -1405,7 +1438,7 @@ def should_yield_federate_ingress_for_peer_command(
 
 
 async def _sync_federate_peer_bot_roster_once(generation: int) -> None:
-    global _cache_deployment_ids, _cache_local_roster, _cache_ids, _cache_updated_mono
+    global _cache_deployment_ids, _cache_local_roster, _cache_ids, _cache_updated_mono, _local_command_service_health
     configured, active = await _await_federate_thread_io(_federate_peer_sync_status)
     if generation != _roster_sync_generation:
         return
@@ -1422,6 +1455,7 @@ async def _sync_federate_peer_bot_roster_once(generation: int) -> None:
             _cache_deployment_group_admin_bot_ids.clear()
             _cache_deployment_rosters.clear()
             _cache_local_roster = None
+            _local_command_service_health = None
             _cache_updated_mono = time.monotonic()
         return
     if not active:
@@ -1430,15 +1464,24 @@ async def _sync_federate_peer_bot_roster_once(generation: int) -> None:
     if generation != _roster_sync_generation:
         return
     _cache_local_roster = local_roster
-    _published, local_present_groups = await _await_federate_thread_io(
+    # 连通性探测只随已有心跳执行；连接/配置刷新触发的额外心跳复用短时观察。
+    health = _local_command_service_health
+    if health is None or not health.fresh(min(15.0, _REFRESH_INTERVAL_SEC)):
+        health = await probe_local_sing_command_health()
+    if generation != _roster_sync_generation:
+        return
+    published, local_present_groups = await _await_federate_thread_io(
         _publish_local_federate_peer_bot_ids_with_groups_sync,
         local_roster.bot_ids,
         public_bot_ids=local_roster.public_bot_ids,
         public_online_bot_names=local_roster.public_online_bot_names,
         local_present_snapshot=tuple(_local_present_groups.items()),
+        command_service_health=health,
     )
     if generation != _roster_sync_generation:
         return
+    if published:
+        _local_command_service_health = health
     cache_available, peer_cache = await _await_federate_thread_io(_read_federate_peer_bot_cache_sync)
     if generation != _roster_sync_generation or not cache_available or peer_cache is None:
         return
