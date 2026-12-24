@@ -61,7 +61,8 @@ from pallas.core.platform.shard.ingress_metrics import (
 
 _GATE_REGISTERED = False
 _PRE_SCHEDULER_GATE_COMPLETE: ContextVar[bool] = ContextVar("pre_scheduler_ingress_gate_complete", default=False)
-_LOCAL_ONLY_FEDERATE_COMMANDS = frozenset({"#pallas"})
+# 部署级诊断：各部署独立处理，同一部署内仍走 once claim。
+_LOCAL_ONLY_FEDERATE_COMMANDS = frozenset({"#pallas", "牛牛连通", "牛牛网关"})
 
 
 def ingress_gate_active() -> bool:

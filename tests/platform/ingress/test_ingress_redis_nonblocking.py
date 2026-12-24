@@ -71,6 +71,59 @@ async def test_chat_claim_keeps_original_lane_during_peer_refresh(monkeypatch: p
     assert claim["candidate_capability"] is None
 
 
+@pytest.mark.asyncio
+async def test_deployment_diagnostic_commands_bypass_federation_but_keep_local_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from collections import deque
+
+    from pallas.core.platform.ingress import claim_gate, unified_pass
+    from pallas.core.platform.multi_bot import dedup
+
+    _prepare_gate(monkeypatch, BlockingRedis(), "owner")
+    peer_yield = Mock(return_value=True)
+    owner = Mock(return_value=False)
+    command_lane = Mock(return_value=True)
+    federate_claim = AsyncMock(return_value=False)
+    monkeypatch.setattr(gate, "should_yield_federate_ingress_for_peer_command", peer_yield)
+    monkeypatch.setattr(gate, "should_process_federate_group_on_current_deployment", owner)
+    monkeypatch.setattr(gate, "command_lane_traffic", command_lane)
+    monkeypatch.setattr(gate, "claim_federate_group_message_ingress", federate_claim)
+    monkeypatch.setattr(gate, "run_ingress_message_claim", claim_gate.run_ingress_message_claim)
+
+    # Two deployments have independent in-memory claim state. Each accepts the
+    # same diagnostic command once, even if it is not the federated owner.
+    for first_bot_id in (111, 333):
+        monkeypatch.setattr(dedup, "_group_message_once_keys", set())
+        monkeypatch.setattr(dedup, "_group_message_once_order", deque())
+        monkeypatch.setattr(unified_pass, "_pass_keys", set())
+        monkeypatch.setattr(unified_pass, "_pass_order", deque())
+        for plain in ("#pallas", "牛牛连通", "牛牛网关"):
+            for bot_id in (first_bot_id, first_bot_id + 1):
+                event = _event()
+                event.self_id = bot_id
+                event.message = Message(plain)
+                event.raw_message = plain
+                if bot_id == first_bot_id:
+                    await gate.ingress_group_message_gate(Mock(self_id=str(bot_id)), event)
+                    assert unified_pass.unified_ingress_once_won(event)
+                else:
+                    with pytest.raises(IgnoredException, match="once claim lost"):
+                        await gate.ingress_group_message_gate(Mock(self_id=str(bot_id)), event)
+
+    peer_yield.assert_not_called()
+    owner.assert_not_called()
+    federate_claim.assert_not_awaited()
+
+    # Extra text and unrelated commands must not gain the diagnostic exemption.
+    for plain in ("牛牛连通 测试", "牛牛网关 查询", "牛牛画画"):
+        event = _event()
+        event.message = Message(plain)
+        event.raw_message = plain
+        with pytest.raises(IgnoredException, match="peer command capability"):
+            await gate.ingress_group_message_gate(Mock(self_id="111"), event)
+
+
 def _prepare_gate(monkeypatch: pytest.MonkeyPatch, redis: BlockingRedis, decision: str):
     monkeypatch.setattr(gate, "ingress_gate_active", lambda: True)
     monkeypatch.setattr(gate, "remember_local_group_bot", lambda *_args: None)
