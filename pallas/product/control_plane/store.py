@@ -48,17 +48,31 @@ def load_bootstrap_claim_ttl_sec() -> int | None:
         return None
 
 
-def bootstrap_state_valid(*, skew_sec: int = 120) -> bool:
+def bootstrap_state_valid(*, skew_sec: int = 0) -> bool:
     raw = _read_state_raw().get("control_plane_bootstrap")
     if not isinstance(raw, dict):
         return False
     expires = raw.get("expires_at")
-    if expires is None:
-        return bool(raw.get("fetched_at"))
     try:
+        if expires is None:
+            expires = int(raw.get("fetched_at") or 0) + 86400
         return int(expires) > int(time.time()) - skew_sec
     except (TypeError, ValueError):
         return False
+
+
+def bootstrap_renewal_due() -> bool:
+    """已落盘的租期提前续期；过期后仍可重试，不删除旧路由。"""
+    raw = _read_state_raw().get("control_plane_bootstrap")
+    if not isinstance(raw, dict):
+        return False
+    try:
+        fetched = int(raw["fetched_at"])
+        expires = int(raw.get("expires_at") or (fetched + 86400))
+    except (TypeError, ValueError, KeyError):
+        return True
+    lead_sec = min(300, max(60, (expires - fetched) // 10))
+    return time.time() >= expires - lead_sec
 
 
 def save_bootstrap_payload(
