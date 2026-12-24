@@ -9,13 +9,6 @@ FROM ${BASE_IMAGE}
 
 WORKDIR /app
 
-# CI 传入发版 tag 或 git describe，运行时 /health 的 pallas_bot 优先读此环境变量
-ARG PALLAS_BOT_VERSION=
-ENV PALLAS_BOT_VERSION=${PALLAS_BOT_VERSION}
-# CI 传入完整 commit，供无 Git 的容器校验 WebUI Release 兼容性
-ARG PALLAS_BOT_COMMIT=
-ENV PALLAS_BOT_COMMIT=${PALLAS_BOT_COMMIT}
-
 # 默认只使用 Docker CLI 连接显式挂载的宿主机 daemon；不在容器内启动 dockerd
 ARG INSTALL_DOCKER_CLI=1
 # 可选 Python 包索引；留空时使用 pip / uv 默认索引
@@ -69,6 +62,14 @@ COPY --from=postgres-client /usr/lib/postgresql/16/bin/pg_dump /usr/lib/postgres
 COPY . .
 ARG WEBUI_ZIP_SHA256
 RUN if [ -n "$WEBUI_ZIP_SHA256" ]; then echo "$WEBUI_ZIP_SHA256  resource/webui/dist.zip" | sha256sum -c -; fi
+
+# 版本元数据放在所有安装/校验层之后，提交 SHA 变化不会使依赖层失效。
+# CI 传入发版 tag 或 git describe，运行时 /health 的 pallas_bot 优先读此环境变量
+ARG PALLAS_BOT_VERSION=
+ENV PALLAS_BOT_VERSION=${PALLAS_BOT_VERSION}
+# CI 传入完整 commit，供无 Git 的容器校验 WebUI Release 兼容性
+ARG PALLAS_BOT_COMMIT=
+ENV PALLAS_BOT_COMMIT=${PALLAS_BOT_COMMIT}
 
 # `nb run` 默认执行 bot.py。
 CMD ["nb", "run"]

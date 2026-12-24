@@ -6,6 +6,20 @@ on:
   pull_request:
     branches: [ main, master, dev, dev-v2 ]
   workflow_dispatch:
+    inputs:
+      docker_cache:
+        description: 'Docker 缓存模式（同一 dev 提交比较 auto / cold 耗时）'
+        type: choice
+        options: [auto, cold]
+        default: auto
+
+permissions:
+  contents: read
+
+# 只取消被新提交替代的开发分支和 PR 检查，其他分支及手动验收独立运行。
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}-${{ (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) && 'latest' || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev') }}
 
 jobs:
   regression:
@@ -172,11 +186,65 @@ jobs:
             fi
           )
 
-      - name: Test Docker build
+      - name: Prepare Docker build
+        id: docker_build
+        env:
+          CACHE_MODE: ${{ inputs.docker_cache || 'auto' }}
+          BASE_REF: ${{ github.base_ref }}
         run: |
+          set -euo pipefail
           LABEL="$(git describe --tags --always --dirty 2>/dev/null || true)"
           if [ -z "${LABEL}" ]; then LABEL="sha-${GITHUB_SHA:0:7}"; fi
-          docker build --build-arg "PALLAS_BOT_VERSION=${LABEL}" --build-arg "PALLAS_BOT_COMMIT=${GITHUB_SHA}" -t test-build .
+          echo "label=${LABEL}" >> "$GITHUB_OUTPUT"
+
+          # 每周换 scope，避免在基础镜像未变时无限复用 apt/Python 依赖。
+          # 仅 dev 的 push 写入；PR 只读，正式分支和 cold 模式不使用跨运行缓存。
+          scope="bot-ci-amd64-$(date -u +%G-W%V)"
+          cache_read=""
+          cache_write=""
+          if [[ "$CACHE_MODE" == auto ]] &&
+             { [[ "$GITHUB_REF" == refs/heads/dev ]] ||
+               [[ "$GITHUB_EVENT_NAME" == pull_request && "$BASE_REF" == dev ]]; }; then
+            cache_read="type=gha,scope=$scope"
+            if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/dev ]]; then
+              # 只导出最终镜像需要的层；缓存失败不影响真实镜像验收。
+              cache_write="type=gha,scope=$scope,mode=min,timeout=60s,ignore-error=true"
+            fi
+          fi
+          echo "cache_read=${cache_read}" >> "$GITHUB_OUTPUT"
+          echo "cache_write=${cache_write}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@bb05f3f5519dd87d3ba754cc423b652a5edd6d2c  # v4
+
+      - name: Test Docker build
+        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a  # v7
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: linux/amd64
+          load: true
+          push: false
+          pull: true
+          no-cache: ${{ inputs.docker_cache == 'cold' }}
+          tags: test-build
+          cache-from: ${{ steps.docker_build.outputs.cache_read }}
+          cache-to: ${{ steps.docker_build.outputs.cache_write }}
+          build-args: |
+            PALLAS_BOT_VERSION=${{ steps.docker_build.outputs.label }}
+            PALLAS_BOT_COMMIT=${{ github.sha }}
+
+      - name: Verify Docker image version metadata
+        env:
+          EXPECTED_VERSION: ${{ steps.docker_build.outputs.label }}
+        run: |
+          docker run --rm --network none test-build python -c '
+          import os, sys
+          from pallas.core.foundation.bot_version import get_pallas_bot_version_for_health
+
+          assert get_pallas_bot_version_for_health() == sys.argv[1]
+          assert os.environ["PALLAS_BOT_COMMIT"] == sys.argv[2]
+          ' "$EXPECTED_VERSION" "$GITHUB_SHA"
 
       - name: Render Docker help menu with Chromium
         # 使用成品镜像、空数据目录和无外网环境，不能靠首次启动下载浏览器。
