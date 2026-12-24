@@ -41,12 +41,34 @@ def asks_about_weather(text: str) -> bool:
     )
 
 
+# 只为明确头像请求保留目标，不把「给我画一只猫」误当作头像改图。
+_DRAW_RECIPIENT = r"(?P<owner>我自己|你自己|自己|牛牛|我|你)"
+_DRAW_POLITE_PREFIX = r"^\s*(?:牛牛[，,\s]*)?(?:能不能|可以|能|请|麻烦)?\s*"
+_DRAW_AVATAR_EXPLICIT = re.compile(rf"{_DRAW_POLITE_PREFIX}(?:给|把|用|拿|将|帮)?\s*{_DRAW_RECIPIENT}(?:的)?头像")
+_DRAW_AVATAR_DECORATION = re.compile(
+    rf"{_DRAW_POLITE_PREFIX}给\s*{_DRAW_RECIPIENT}\s*(?:"
+    r"戴|加上|添加|换上|换个|换成|改成|改个|贴上|装上|穿上|P上|p上|"
+    r"画(?:上|个|一个|一顶|顶|一副|副|一条|条|一对|对)?\s*"
+    r"(?:圣诞帽|帽子|帽|眼镜|墨镜|围巾|口罩|耳环|头饰|发饰|皇冠|王冠|蝴蝶结|"
+    r"发型|胡子|领结|领带|衣服|外套))"
+)
+
+
+def draw_avatar_owner(text: str) -> str | None:
+    match = _DRAW_AVATAR_EXPLICIT.match(text) or _DRAW_AVATAR_DECORATION.match(text)
+    if match is None:
+        return None
+    return "bot" if match.group("owner") in {"你", "你自己", "牛牛"} else "sender"
+
+
 _SING_VERB = r"唱\s*一?\s*[个首]"
 SING_REQUEST = re.compile(_ADDRESS + _SING_VERB)
 MEDIA_REQUESTS = {
     "sing.sing": re.compile(_ADDRESS + rf"(?:{_SING_VERB}|翻唱|唱歌)"),
     "sing.request_song": re.compile(_ADDRESS + r"(?:点歌|放歌|放首|播放|点一首|播一首)"),
-    "draw.image": re.compile(_ADDRESS + r"(?:画一?[张个幅]|画图|画画|绘制|生图)"),
+    "draw.image": re.compile(
+        _ADDRESS + r"(?:给(?:你自己|我自己|你|牛牛|自己))?\s*(?:画一?[张个幅]|画图|画画|绘制|生图)"
+    ),
 }
 _MEDIA_STOP = re.compile(_ADDRESS + r"(?:别|不要|不用|停止|取消)(?:再)?(翻唱|唱|点歌|放歌|播放|画|绘制|生图)")
 
@@ -90,7 +112,8 @@ _STRUCTURE_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(放|播|听)\s*一?\s*(下|个)?\s*.{0,16}?(歌|曲)"), "sing"),
     # 喝酒：来杯、干一杯（醒酒仍走关键词）
     (re.compile(r"(来|干|喝)\s*一?\s*(杯|口|瓶)"), "drink"),
-    # 画画：来张、画一幅、牛牛画个猫
+    # 画画：来张、画一幅、牛牛画个猫、给你画个圣诞帽
+    (MEDIA_REQUESTS["draw.image"], "draw"),
     (re.compile(r"(来|画|抽)\s*一?\s*(张|幅)"), "draw"),
     (re.compile(r"牛牛\s*.{0,8}?画\s*一?\s*(个|张|幅)?"), "draw"),
     # 帮助：怎么用、如何玩

@@ -11,6 +11,7 @@ from nonebot import get_bot, logger
 from nonebot.adapters.onebot.v11 import GroupMessageEvent, Message, MessageSegment
 
 from pallas.core.perm import satisfies_command_permission
+from pallas.product.llm.tools.patterns import draw_avatar_owner
 
 if TYPE_CHECKING:
     from pallas.product.llm.tools.context import ToolInvokeContext
@@ -61,7 +62,7 @@ def serialize_event_source_segments(
     bot_key = str(resolved_bot_id) if resolved_bot_id is not None else ""
 
     raw: list[dict[str, Any]] = []
-    seen_at: set[str] = set()
+    plain_parts: list[str] = []
     for segment in message:
         seg_type = getattr(segment, "type", None)
         data = getattr(segment, "data", None) or {}
@@ -72,9 +73,6 @@ def serialize_event_source_segments(
             if qq is None or str(qq) in ("all", "0"):
                 continue
             key = str(qq)
-            if key in seen_at:
-                continue
-            seen_at.add(key)
             raw.append({"type": "at", "qq": key})
             continue
         if seg_type == "image":
@@ -93,6 +91,7 @@ def serialize_event_source_segments(
             continue
         if seg_type == "text":
             text = str(data.get("text") or "")
+            plain_parts.append(text)
             if text.strip() == "自己":
                 raw.append({"type": "text", "text": "自己"})
                 continue
@@ -110,7 +109,23 @@ def serialize_event_source_segments(
             continue
         break
 
-    return [item for item in raw if item.get("type") not in {"_ws", "_break"}]
+    # 唤醒 @bot 必须先排除，再去重，否则同一消息后面的显式 @bot 会丢失。
+    result: list[dict[str, Any]] = []
+    seen_at: set[str] = set()
+    for item in raw:
+        if item.get("type") in {"_ws", "_break"}:
+            continue
+        if item.get("type") == "at":
+            key = str(item.get("qq") or "")
+            if key in seen_at:
+                continue
+            seen_at.add(key)
+        result.append(item)
+    # 保留明确的头像目标而非原始正文，避免工具改写 prompt 时丢掉人称。
+    plain = "".join(plain_parts)
+    if owner := draw_avatar_owner(plain):
+        result.append({"type": "draw_avatar", "owner": owner})
+    return result
 
 
 def source_segments_for_command(
@@ -119,10 +134,31 @@ def source_segments_for_command(
     mode: str,
     bot_id: int | str | None = None,
     sender_id: int | str | None = None,
+    command_id: str = "",
 ) -> tuple[dict[str, Any], ...]:
-    """仅素材型命令携带原消息素材；忽略当前 bot 的唤醒 @。"""
+    """素材型命令携带原消息素材；画画允许无素材，而表情保留默认本人头像。"""
     if mode != "media":
         return ()
+    if command_id == "draw.draw":
+        # serialize_event_source_segments 已剥离前缀唤醒 @bot；保留正文明确的 @bot。
+        # 普通文字生图不应像表情一样隐式附上本人头像。
+        draw_segments: list[dict[str, Any]] = []
+        avatar_target: int | str | None = None
+        for item in segments:
+            if item.get("type") == "draw_avatar":
+                if item.get("owner") == "bot":
+                    avatar_target = bot_id
+                elif item.get("owner") == "sender":
+                    avatar_target = sender_id
+                continue
+            if sender_id is not None and item.get("type") == "text" and item.get("text") == "自己":
+                draw_segments.append({"type": "at", "qq": str(sender_id)})
+            else:
+                draw_segments.append(item)
+        if avatar_target is not None:
+            draw_segments.append({"type": "at", "qq": str(avatar_target)})
+        return tuple(draw_segments)
+    segments = tuple(item for item in segments if item.get("type") != "draw_avatar")
     current_bot_id = str(bot_id) if bot_id is not None else ""
     media_segments = tuple(
         item
@@ -215,6 +251,7 @@ async def dispatch_group_command_text(
         mode=source_segments_mode,
         bot_id=ctx.bot_id,
         sender_id=ctx.user_id,
+        command_id=command_id,
     )
     event = build_synthetic_group_event(
         bot_id=ctx.bot_id,

@@ -522,6 +522,10 @@ def test_media_choice_distinguishes_request_from_discussion(monkeypatch):
     register_media_tools()
     direct = assemble_tool_bundle(task="llm_chat", user_text="牛牛唱个体面")
     assert direct["tool_choice_prefer"] == "required"
+    for text in ("给我画个圣诞帽", "给你画个圣诞帽"):
+        meta = assemble_tool_bundle(task="llm_chat", user_text=text)
+        assert [s["function"]["name"] for s in meta["tool_schemas"]] == ["draw__image"], text
+        assert meta["tool_choice_prefer"] == "required", text
     assert assemble_tool_bundle(task="llm_chat", user_text="他唱一个就走了")["tool_schema_count"] == 0
     for text in ("你会唱歌吗", "昨天听牛牛唱歌了", "你会画图吗", "昨天有人点歌了", "画图怎么用", "唱歌好听吗"):
         meta = assemble_tool_bundle(task="llm_chat", user_text=text)

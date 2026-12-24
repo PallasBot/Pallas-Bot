@@ -253,3 +253,46 @@ def test_execute_tool_async_rejects_override_disabled_tool(monkeypatch: pytest.M
     assert called == []
     assert result["ok"] is False
     assert result["error"] == "tool_not_eligible"
+
+
+@pytest.mark.asyncio
+async def test_draw_command_dispatch_preserves_explicit_avatar_but_not_implicit_sender(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from nonebot.adapters.onebot.v11 import Message, MessageSegment
+
+    from pallas.product.llm.tools import command_invoke as invoke
+    from pallas.product.llm.tools.context import ToolInvokeContext
+
+    bot_id, user_id, friend_id = 10001, 20002, 30003
+    bot = SimpleNamespace(self_id=str(bot_id))
+    monkeypatch.setattr(invoke, "get_bot", lambda _id: bot)
+    monkeypatch.setattr(invoke, "satisfies_command_permission", AsyncMock(return_value=True))
+    dispatch = AsyncMock()
+    monkeypatch.setattr(invoke.nb_message, "handle_event", dispatch)
+    wake, friend = MessageSegment.at(bot_id), MessageSegment.at(friend_id)
+    text = MessageSegment.text(" 画一只猫")
+    for message, expected in (
+        (Message(wake + text), []),
+        (Message(wake + text + wake), [str(bot_id)]),
+        (Message(wake + text + friend), [str(friend_id)]),
+        (Message(text + MessageSegment.text("自己")), [str(user_id)]),
+        (Message(wake + MessageSegment.text(" 给我画个圣诞帽")), [str(user_id)]),
+        (Message(wake + MessageSegment.text(" 给你画个圣诞帽")), [str(bot_id)]),
+        (Message(wake + MessageSegment.text(" 给我画一只猫")), []),
+    ):
+        event = SimpleNamespace(original_message=message)
+        segments = invoke.serialize_event_source_segments(event, bot_id=bot_id)
+        ctx = ToolInvokeContext(bot_id=bot_id, group_id=1, user_id=user_id, source_segments=tuple(segments))
+        result = await invoke.dispatch_group_command_text(
+            ctx, command_id="draw.draw", command_text="牛牛画画 画一只猫", source_segments_mode="media"
+        )
+        assert result["ok"]
+        synthetic = dispatch.await_args.args[1]
+        assert synthetic.user_id == user_id
+        assert [str(seg.data["qq"]) for seg in synthetic.message if seg.type == "at"] == expected
+    # 表情等强制素材类指令继续默认调用者头像，防止本次改变现有玩法。
+    assert invoke.source_segments_for_command(
+        (), mode="media", bot_id=bot_id, sender_id=user_id, command_id="memes.make"
+    ) == ({"type": "at", "qq": str(user_id)},)
