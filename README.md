@@ -117,7 +117,7 @@ https://mcp.pallasbot.top/mcp
 | [Pallas-Bot-WebUI](https://github.com/PallasBot/Pallas-Bot-WebUI) | 控制台前端 |
 | [Pallas-Bot-AI](https://github.com/PallasBot/Pallas-Bot-AI) | 唱歌 / TTS 等 AI Runtime |
 | [TogetsuDo on Hugging Face](https://huggingface.co/TogetsuDo) | 社区 RVC / DDSP-SVC 音色模型下载 |
-| [Pallas-Bot-Community-Stats](https://github.com/PallasBot/Pallas-Bot-Community-Stats) | 社区统计与语料中心服务 |
+| [Pallas-Bot-Community-Stats](https://github.com/TogetsuDo/Pallas-Bot-Community-Stats) | 社区统计与语料中心服务 |
 | [community-plugin-index](https://github.com/PallasBot/community-plugin-index) | 社区插件商店索引 |
 
 ## 💻 开发与贡献
@@ -133,15 +133,14 @@ https://mcp.pallasbot.top/mcp
 
 ### 🌐 牛牛社区
 
-想看看大家都养出了什么样的牛牛？去社区中心逛逛，看看其他牛牛说过的金句，也欢迎投稿自家牛牛的聊天记录。
+想看看大家都养出了什么样的牛牛？去社区中心逛逛，看看全网在线牛牛、部署规模与社区状态。
 
 <a href="https://stats.pallasbot.top/"><img src="https://img.shields.io/badge/社区中心-stats.pallasbot.top-FE7D37" alt="社区中心"></a>
-<a href="https://stats.pallasbot.top/submit"><img src="https://img.shields.io/badge/投稿-牛牛金句-8A2BE2" alt="金句投稿"></a>
 
 <img src="https://img.shields.io/endpoint?url=https%3A%2F%2Fstats.pallasbot.top%2Fv1%2Fbadges%2Fdeployments-online" alt="deployments online">
 <img src="https://img.shields.io/endpoint?url=https%3A%2F%2Fstats.pallasbot.top%2Fv1%2Fbadges%2Fbots-online" alt="bots online">
 
-自己部署的牛牛也可以接入[社区共享语料](https://PallasBot.github.io/Pallas-Bot-Docs/common/corpus)。[在线统计与投稿说明](https://pallasbot.github.io/Pallas-Bot-Docs/common/community_stats)
+自己部署的牛牛也可以接入[社区共享语料](https://PallasBot.github.io/Pallas-Bot-Docs/common/corpus)。[在线统计与社区中心说明](https://pallasbot.github.io/Pallas-Bot-Docs/common/community_stats)
 
 <a id="qq-群"></a>
 
