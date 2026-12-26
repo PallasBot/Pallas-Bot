@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import time
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from nonebot import logger
 
@@ -11,7 +12,7 @@ from pallas.product.llm.behavior import infer_behavior_feedback
 from pallas.product.llm.behavior_store import (
     behavior_run_public_dict,
     list_behavior_runs_for_session,
-    settle_behavior_run_outcome,
+    settle_behavior_batch,
     update_behavior_run_annotation,
 )
 from pallas.product.llm.config import LlmConfig, get_llm_config
@@ -265,30 +266,23 @@ async def get_llm_history_session_detail(
     )
     if not summary_rows:
         return None
-    behavior_runs = list(
-        list_behavior_runs_for_session(
-            bot_id=int(bot_id),
-            group_id=normalize_group_scope(group_id),
-            user_id=int(user_id),
-            limit=50,
-        )
+    behavior_runs = await asyncio.to_thread(
+        list_behavior_runs_for_session,
+        bot_id=int(bot_id),
+        group_id=normalize_group_scope(group_id),
+        user_id=int(user_id),
+        limit=50,
     )
-    resolved_runs: list[dict[str, Any]] = []
+    pending = {}
     now = int(time.time())
     for item in behavior_runs:
         if now - item.created_at < 90:
-            resolved_runs.append(behavior_run_public_dict(item))
             continue
         outcome, payload = infer_behavior_feedback(run=item, turns=turns, ambient_turns=ambient_turns, now=now)
         if outcome is not None:
-            updated = settle_behavior_run_outcome(
-                item.request_id,
-                final_outcome=outcome,
-                auto_feedback_payload=payload,
-            )
-            if updated is not None:
-                item = updated
-        resolved_runs.append(behavior_run_public_dict(item))
+            pending[item.request_id] = outcome, payload
+    updated = await asyncio.to_thread(settle_behavior_batch, pending)
+    resolved_runs = [behavior_run_public_dict(updated.get(item.request_id, item)) for item in behavior_runs]
     return LlmHistorySessionDetail(
         session=summary_rows[0],
         turns=turns,
