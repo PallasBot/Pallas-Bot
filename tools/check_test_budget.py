@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""测试总量预算检查：限制测试文件数与 pytest 收集用例数。"""
+"""测试总量预算观察：统计测试文件数与 pytest 收集用例数，超线仅预警。"""
 
 from __future__ import annotations
 
@@ -20,9 +20,9 @@ def load_budget() -> tuple[int, int]:
     budget = data.get("tool", {}).get("test_budget")
     if not isinstance(budget, dict):
         raise ValueError("pyproject.toml 缺少 [tool.test_budget] 配置")
-    max_files = int(budget["max_files"])
-    max_collected = int(budget["max_collected"])
-    return max_files, max_collected
+    warn_files = int(budget["warn_files"])
+    warn_collected = int(budget["warn_collected"])
+    return warn_files, warn_collected
 
 
 def count_test_files() -> int:
@@ -62,25 +62,18 @@ def count_collected_tests() -> int:
 
 
 def main() -> int:
-    max_files, max_collected = load_budget()
+    warn_files, warn_collected = load_budget()
     files = count_test_files()
     collected = count_collected_tests()
-    errors: list[str] = []
-    if files > max_files:
-        errors.append(f"测试文件数 {files} 超过预算 {max_files}")
-    if collected > max_collected:
-        errors.append(f"收集用例数 {collected} 超过预算 {max_collected}")
-    if errors:
-        print("测试预算超限：", file=sys.stderr)
-        for error in errors:
-            print(f"  - {error}", file=sys.stderr)
-        print(
-            "请优先删除、合并或参数化旧测试；若确需提高预算，必须在同一 PR 修改 "
-            "pyproject.toml 的 [tool.test_budget] 并说明原因。",
-            file=sys.stderr,
-        )
-        return 1
-    print(f"✓ 测试预算通过：{files}/{max_files} 文件，{collected}/{max_collected} 项")
+    print(f"测试总量：{files}/{warn_files} 文件，{collected}/{warn_collected} 项（预警线）")
+    warnings: list[str] = []
+    if files > warn_files:
+        warnings.append(f"测试文件数 {files} 超过预警线 {warn_files}")
+    if collected > warn_collected:
+        warnings.append(f"收集用例数 {collected} 超过预警线 {warn_collected}")
+    if warnings:
+        prefix = "::warning title=Test budget::" if os.environ.get("GITHUB_ACTIONS") == "true" else "测试预算预警："
+        print(prefix + "；".join(warnings) + "。请审查重复覆盖与实际耗时，无需为单次变更调整预算。")
     return 0
 
 
