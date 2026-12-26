@@ -201,7 +201,8 @@ async def test_speak_excludes_invalid_payload_before_selection_and_dedup(monkeyp
     invalid = build_message(20021, "[CQ:markdown]", "invalid", 9)
     from packages.repeater import message_payload
     from packages.repeater.handlers import scheduler
-    from nonebot.adapters.onebot.v11 import ActionFailed, Message
+    from nonebot.adapters.onebot.v11 import ActionFailed, Message, MessageSegment
+    from pallas.core.shared.utils import media_cache
     from types import SimpleNamespace
 
     monkeypatch.setattr(message_payload, "_invalid_media", {})
@@ -211,13 +212,26 @@ async def test_speak_excludes_invalid_payload_before_selection_and_dedup(monkeyp
     assert not message_payload.media_unavailable(bot_id + 1, Message(expired), now=101)
     assert not message_payload.media_unavailable(bot_id, Message(expired), now=3800)
     send = AsyncMock(side_effect=ActionFailed(retcode=100, wording="HTTP download failed: 400"))
+    cache = AsyncMock(return_value=None)
+    monkeypatch.setattr(media_cache, "get_image", cache)
     monkeypatch.setattr(scheduler, "should_pause_tasks", lambda: False)
     monkeypatch.setattr(scheduler, "get_bot", lambda _: SimpleNamespace(call_api=send))
     monkeypatch.setattr(scheduler.Chat, "speak", AsyncMock(return_value=(bot_id, group_id, [Message(expired)], None)))
     await scheduler.speak_up()
     await scheduler.speak_up()
     send.assert_awaited_once()
-    valid = build_message(20022, "allowed-content", "allowed", 10)
+    assert send.await_args.kwargs["message"] == Message(expired)
+    cached = Message("图[CQ:image,file=ok.image,url=https://example.org/old][CQ:image,file=other,url=https://example.org/b]")
+    cache.side_effect = [b"cached", TimeoutError()]
+    scheduler.Chat.speak.return_value = (bot_id, group_id, [cached], None)
+    await scheduler.speak_up()
+    outgoing = send.await_args.kwargs["message"]
+    assert cache.await_args_list[-2].args == ("[CQ:image,file=ok.image]",)
+    assert outgoing[1] == MessageSegment.image(file=b"cached")
+    assert outgoing[2] == cached[2]
+    assert cached[1].data["file"] == "ok.image"
+    assert message_payload.media_unavailable(bot_id, cached)
+    valid = build_message(20022, "allowed-content[CQ:face,id=476,large=false,resultId=]", "allowed", 10)
     messages = [build_message(20001 + i, f"牛牛-warmup-{i}", f"warmup-{i}", i + 1) for i in range(8)]
     monkeypatch.setattr(message_scrub, "is_message_scrub_enabled", lambda: True)
     monkeypatch.setattr(group_extra, "_snapshot", {group_id: ("blocked",), 99: ("allowed",)})
@@ -233,7 +247,7 @@ async def test_speak_excludes_invalid_payload_before_selection_and_dedup(monkeyp
     reply_dict[group_id][bot_id] = [{"time": 1, "reply": "previous", "reply_keywords": "previous"}]
 
     def choose_valid(_persona, candidate_pool, *_args, **_kwargs):
-        assert [message.raw_message for message in candidate_pool] == ["allowed-content"]
+        assert [message.raw_message for message in candidate_pool] == [valid.raw_message]
         return candidate_pool[0]
 
     async def resolve_persona(*_args, **_kwargs):
@@ -256,8 +270,8 @@ async def test_speak_excludes_invalid_payload_before_selection_and_dedup(monkeyp
     result = await Speaker.speak(reply_dict, asyncio.Lock(), defaultdict(lambda: deque(maxlen=16)), asyncio.Lock())
 
     assert result is not None
-    assert str(result[2][0]) == "allowed-content"
+    assert result[2][0][1].data == {"id": "476", "large": False}
     assert not Speaker._recent_speak[group_id]
     await Speaker.confirm_speech(group_id, bot_id, result[2][0], reply_dict, asyncio.Lock())
-    assert list(Speaker._recent_speak[group_id]) == ["allowed-content"]
+    assert list(Speaker._recent_speak[group_id]) == [str(result[2][0])]
     assert all(record["reply"] != "[CQ:markdown]" for record in reply_dict[group_id][bot_id])

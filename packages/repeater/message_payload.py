@@ -1,13 +1,35 @@
 from __future__ import annotations
 
+import asyncio
 import re
 import time
 
-from nonebot.adapters.onebot.v11 import Message
+from nonebot.adapters.onebot.v11 import Message, MessageSegment
 
 from pallas.product.message_scrub import is_message_scrub_blocked_sync
 
 _invalid_media: dict[tuple[int, int], float] = {}
+
+
+async def prepare_speech_images(message: Message) -> Message:
+    """只替换发送副本中的普通图片，历史与隔离仍使用原始消息。"""
+    from pallas.core.shared.utils.media_cache import get_image, normalize_image_cq_code
+
+    outgoing = message
+    for index, segment in enumerate(message):
+        if segment.type != "image" or not segment.data.get("url"):
+            continue
+        if segment.data.get("emoji_id") or segment.data.get("type") == "flash":
+            continue
+        try:
+            content = await get_image(normalize_image_cq_code(segment))
+        except OSError:
+            continue
+        if content:
+            if outgoing is message:
+                outgoing = Message(message)
+            outgoing[index] = await asyncio.to_thread(MessageSegment.image, file=content)
+    return outgoing
 
 
 def media_key(bot_id: int, message: Message | str) -> tuple[int, int] | None:
