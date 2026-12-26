@@ -46,6 +46,9 @@ REPLY_DECISIONS = (
     "reply_skip_unplayable",
     "reply_skip_recent",
     "bundle_coalesced",
+    "bundle_expand",
+    "bundle_expand_found",
+    "bundle_expand_timeout",
     "bundle_repeat_bypass",
 )
 BUNDLE_REJECTIONS = ("empty", "count", "ban", "recent", "echo", "scope", "samples", "sources", "pick", "plan")

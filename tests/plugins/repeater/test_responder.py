@@ -715,6 +715,31 @@ async def test_context_find_threshold_filtering():
             assert bundle is not None
             assert bundle.message_pool == ["好呀", "另一句"]
             assert bundle.reply_source == "cross_group"
+            expanded = context.model_copy()
+            context.answers = [foreign]
+            with (
+                patch("pallas.product.corpus.reply_perf_config.reply_query_caps", return_value=(6, 1)),
+                patch("packages.repeater.responder.context_repo.expand_reply_snapshot", create=True,
+                      new=AsyncMock(return_value=expanded)) as expand,
+                patch("packages.repeater.responder.pg_pool_under_pressure", side_effect=lambda threshold: threshold < .5) as pressure,
+            ):
+                assert await Responder.find_reply_bundle(*args) is None
+                expand.assert_not_awaited()
+                pressure.side_effect = None
+                pressure.return_value = False
+                result = await Responder.find_reply_bundle(*args)
+                assert result and result.message_pool == ["好呀", "另一句"]
+                expand.assert_awaited_once()
+                with (
+                    patch("packages.repeater.responder.plugin_config.corpus_share_mode", "sharing_groups"),
+                    patch("pallas.product.sharing_groups.resolve_shared_group_ids", return_value={group_id, 80}),
+                ):
+                    assert await Responder.find_reply_bundle(*args) is None
+                chat_data.reply_query_unavailable = False
+                expand.side_effect = TimeoutError
+                assert await Responder.find_reply_bundle(*args) is None
+                assert chat_data.reply_query_unavailable
+            context.answers = expanded.answers
             with (
                 patch("packages.repeater.responder.plugin_config.corpus_share_mode", "sharing_groups"),
                 patch("pallas.product.sharing_groups.resolve_shared_group_ids", return_value={group_id, 80}),

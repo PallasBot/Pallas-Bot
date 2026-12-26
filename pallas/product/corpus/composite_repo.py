@@ -71,6 +71,12 @@ class CompositeContextRepository:
             schedule_corpus_prefetch(keywords)
         return None
 
+    async def expand_reply_snapshot(self, keywords: str) -> Context | None:
+        expand = getattr(self._local, "expand_reply_snapshot", None)
+        if remote_corpus_find_mode(self._cfg) == "sync" or not callable(expand):
+            return None
+        return await expand(keywords)
+
     async def _find_local_for_reply(self, keywords: str) -> Context | None:
         find_reply = getattr(self._local, "find_by_keywords_for_reply", None)
         if callable(find_reply):
