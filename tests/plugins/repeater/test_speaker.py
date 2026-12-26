@@ -96,6 +96,10 @@ async def test_speak_filters_banned_keywords(beanie_fixture):
             assert result is not None
             _, _, speak_list, _ = result
             assert str(speak_list[0]) == "allowed-content"
+            from packages.repeater.config import get_repeater_config
+
+            with patch.object(get_repeater_config(), "repeater_speak_enabled", False):
+                assert await Speaker.speak(reply_dict, reply_lock, recent_topics, topics_lock) is None
     finally:
         MessageStore._message_dict.clear()
         Speaker._recent_speak.clear()

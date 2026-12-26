@@ -424,6 +424,14 @@ def test_arknights_resource_budget_common_config_reports_restart_requirement(iso
     assert payload["application"]["runtime_status"] == "restart_required"
 
 
+def test_corpus_auto_with_manual_credentials_shows_enabled(monkeypatch):
+    from pallas.console.webui.corpus_federation_section import corpus_federation_payload
+
+    monkeypatch.setattr("pallas.product.corpus.config.community_manual_configured", lambda: True)
+    payload = corpus_federation_payload(current_values={"community_enabled": "auto"})
+    assert next(f for f in payload["fields"] if f["name"] == "community_enabled")["current"] is True
+
+
 # control_plane / corpus_federation / service_gateways 走专用 payload/patch，message_scrub 视运行开关注册，
 # 均不套用通用段覆盖约束。
 _GENERIC_SECTION_BUILDERS = (

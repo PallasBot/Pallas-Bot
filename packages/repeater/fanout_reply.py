@@ -330,6 +330,10 @@ async def deliver_repeater_answers(bot_id: int, group_id: int, answers, *, fanou
             log_secret_leak("group", leak_reason, str(msg or ""))
             continue
 
+        if isinstance(answers, PreparedReplies):
+            cfg = get_repeater_config()
+            if not (cfg.repeater_repeat_enabled if answers.continuous_repeat else cfg.repeater_answer_enabled):
+                return
         if isinstance(answers, PreparedReplies) and answers.corpus_token is not None:
             if answers.corpus_token != scope_token(corpus_scope(group_id)):
                 trace_decision(group_id, source_id, bot_id, "repeater_delivery", "scope_changed")

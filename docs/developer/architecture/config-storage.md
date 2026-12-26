@@ -40,6 +40,9 @@ pallas.toml  →  .env / .env.{ENVIRONMENT}  →  webui.json
 组包含名称、成员 QQ 群号、启停与按能力开关（当前接话语料 `corpus`、黑话 `jargon`、群记忆 `memory`），写入使用跨进程文件锁和原子替换，读取按文件元数据缓存。
 范围解析只取「本群 + 本群直接所属、已启用且开启该能力的组内成员」，不沿其他成员继续传递；读取异常时按未配置降级为仅本群。
 接话语料在 repeater 配置 `corpus_share_mode=sharing_groups` 时使用该范围，默认 `global` 保持原有全局跨群语义。
+`group_only` 只查本地库并仅接受本群的候选，跳过社区查询和预取；候选缓存按范围隔离，发送前复核范围。该选项不停止社区贡献或历史同步。社区接入后，`community_contribute=auto` 允许按中心策略贡献；只读需显式选 `false`，同时阻止历史同步。关闭远程查询不撤回已预取的语料。
+
+复读插件的 `repeater_answer_enabled`、`repeater_repeat_enabled`、`repeater_speak_enabled` 和 `repeater_learn_enabled` 默认开启，分别控制语料接话、连续跟读、定时发言和新接话配对学习。先判断连续跟读，再判断是否允许查接话缓存。关闭学习保留消息窗口和基础消息落库，不撤回已排队的学习任务，也不控制其他插件的数据处理。主动发言每轮读取最新等待系数，连说仍受接话与复读开关约束。
 群聊记忆在互通组开启 `memory` 能力后，读取当前群与直接成员群的同 Bot `group` 级记忆；关闭能力时保持单群隔离。
 
 **群黑话词条**保存在 `data/pallas_config/jargon.json`（`pallas/product/jargon.py`），按群归属并记录状态（pending/active/rejected）、置信度与证据消息；

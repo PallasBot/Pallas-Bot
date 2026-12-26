@@ -248,6 +248,10 @@ async def enqueue_repeater_learn(chat: Chat, event: GroupMessageEvent) -> bool:
     if message_dict is None:
         return skip("ineligible")
     enqueue_message_persist_job(message_dict, event)
+    from .config import get_repeater_config
+
+    if not get_repeater_config().repeater_learn_enabled:
+        return skip("disabled")
     from pallas.core.platform.ingress.message_load import chat_shed_reason
 
     under_lane = chat_shed_reason() == "lane"

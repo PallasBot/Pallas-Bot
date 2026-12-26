@@ -24,6 +24,14 @@ MINIMUMS = {
     "topics_importance": 0,
 }
 DEPENDENCIES = {
+    "answer_threshold": "repeater_answer_enabled",
+    "answer_threshold_weights": "repeater_answer_enabled",
+    "cross_group_threshold": "repeater_answer_enabled",
+    "repeat_threshold": "repeater_repeat_enabled",
+    "speak_threshold": "repeater_speak_enabled",
+    "speak_continuously_probability": "repeater_speak_enabled",
+    "speak_continuously_max_len": "repeater_speak_enabled",
+    "speak_poke_probability": "repeater_speak_enabled",
     "fanout_max_bots": "fanout_enabled",
     "enable_probability_reaction": "enable_reaction",
     "reaction_probability": "enable_probability_reaction",
@@ -31,6 +39,10 @@ DEPENDENCIES = {
     "reply_with_same_emoji": "enable_auto_reply_on_reaction",
 }
 COMMON = {
+    "repeater_answer_enabled",
+    "repeater_repeat_enabled",
+    "repeater_speak_enabled",
+    "repeater_learn_enabled",
     "answer_threshold",
     "answer_threshold_weights",
     "repeat_threshold",
@@ -61,6 +73,15 @@ def repeater_groups(fields: list[dict[str, Any]]) -> list[dict[str, Any]]:
             field["min_value"] = MINIMUMS[key]
         if key == "answer_threshold":
             field["ui_widget"] = {"kind": "answer_frequency", "presets": PRESETS}
+        if key == "speak_threshold":
+            field["ui_widget"] = {
+                "kind": "speak_frequency",
+                "presets": [
+                    {"label": "偶尔", "threshold": 10},
+                    {"label": "适中", "threshold": 5},
+                    {"label": "频繁", "threshold": 2},
+                ],
+            }
         title = field.get("ui_group") or "其他"
         area = {
             "接话": "接话与复读",

@@ -14,6 +14,7 @@ from pallas.api.platform import classify_send_queue_error
 from pallas.core.foundation.db.lifecycle_service import run_lifecycle_dataset_maintenance
 from pallas.core.platform.ingress.message_load import should_pause_tasks
 
+from ..config import get_repeater_config
 from ..message_payload import media_unavailable, quarantine_media, replay_blocked
 from ..message_store import MessageStore
 from ..model import Chat
@@ -56,6 +57,7 @@ async def prune_image_cache_daily() -> None:
 async def speak_up():
     if should_pause_tasks():
         return
+    cfg = get_repeater_config()
     ret = await Chat.speak()
     if not ret:
         return
@@ -73,6 +75,8 @@ async def speak_up():
 
     first = True
     for msg in messages:
+        if cfg != get_repeater_config() or not cfg.repeater_speak_enabled:
+            return
         if replay_blocked(msg, bot_id, group_id) or media_unavailable(bot_id, msg):
             continue
         logger.debug(
@@ -96,7 +100,7 @@ async def speak_up():
         first = False
         logger.info(format_plugin_event("speak_up", f"Bot [{bot_id}] spoke up in group [{group_id}]: {msg}"))
         await maybe_send_repeater_sticker_followup(bot, group_id, str(msg))
-        if target_id:
+        if target_id and get_repeater_config().repeater_speak_enabled:
             try:
                 await bot.call_api("group_poke", user_id=target_id, group_id=group_id)
             except ActionFailed:
