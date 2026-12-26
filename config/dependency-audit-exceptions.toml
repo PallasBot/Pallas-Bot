@@ -4,3 +4,8 @@
 # id = "CVE-YYYY-NNNN"
 # reason = "Why this temporary exception is needed"
 # expires = "YYYY-MM-DD"
+
+[[vulnerability]]
+id = "CVE-2026-137940"
+reason = "Pillow 13.0.0 尚无修复版。主仓、已检查插件及已安装依赖中未发现 ImageMath 整数除法或取模调用。升级修复版或引入该路径时移除此豁免。"
+expires = "2027-01-09"
