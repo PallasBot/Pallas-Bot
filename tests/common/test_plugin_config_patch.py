@@ -362,3 +362,25 @@ def test_plugin_config_model_by_name_resolves_official_pip_module(monkeypatch) -
     assert plugin_obj is not None
     assert module_name == "pallas_plugin_draw"
     assert cfg_cls is Config
+
+
+def test_config_search_indexes_metadata_without_reading_values_or_hidden_fields(monkeypatch) -> None:
+    from pallas.console.webui import config_search
+
+    class SearchConfig(BaseModel):
+        enable_kick_ban: bool = Field(default=True, description="Bot 被踢出群时自动拉黑")
+        api_key: str = Field(default="never-return-secret", description="服务密钥")
+        hidden_field: str = Field(default="hidden-secret", json_schema_extra={"ui_hidden": True})
+
+    monkeypatch.setattr(config_search, "plugin_config_model_by_name", lambda _: (None, "greeting", SearchConfig))
+    index = config_search.config_search_index([
+        {"resolved_plugin_id": "greeting", "configurable": True, "metadata": {"name": "牛牛欢迎"}},
+    ])
+    fields = [row for row in index["fields"] if row["source"] == "greeting"]
+    assert {row["name"] for row in fields} == {"enable_kick_ban", "api_key"}
+    assert fields[0]["label"] == "被踢出群时加入黑名单"
+    assert all(row["source_label"] == "牛牛欢迎" for row in fields)
+    assert "never-return-secret" not in repr(index)
+    assert "hidden-secret" not in repr(index)
+    assert all("current" not in row and "default" not in row for row in index["fields"])
+    assert any(row["name"] == "web_search_provider" and row["surface"] == "search" for row in index["fields"])

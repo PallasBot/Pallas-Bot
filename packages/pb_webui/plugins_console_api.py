@@ -10,9 +10,8 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from nonebot import logger
 from pydantic import BaseModel, ConfigDict, Field
 
-from packages.pb_webui.console_openapi_models import (
-    PluginCatalogRow as _PluginCatalogRow,
-)
+from packages.pb_webui.console_openapi_models import ConfigSearchIndexData as _ConfigSearchIndexData
+from packages.pb_webui.console_openapi_models import PluginCatalogRow as _PluginCatalogRow
 from packages.pb_webui.console_openapi_models import (
     PluginConfigApplyData as _PluginConfigApplyData,
 )
@@ -293,6 +292,20 @@ def register_plugins_console_router(
             copy_on_read=False,
         )
         return JSONResponse({"ok": True, "data": data})
+
+    @router.get(
+        f"{x}/config-search-index",
+        include_in_schema=True,
+        response_model=_ApiOkResponse[_ConfigSearchIndexData],
+    )
+    async def _config_search_index() -> dict[str, Any]:
+        from pallas.console.webui.config_search import config_search_index
+
+        async def _load() -> dict[str, Any]:
+            return await asyncio.to_thread(lambda: config_search_index(_list_plugins_dict()))
+
+        data = await cached_read(key="config-search-index", loader=_load, ttl_sec=60.0, stale_sec=300.0)
+        return {"ok": True, "data": data}
 
     @router.get(f"{x}/plugins/capabilities", include_in_schema=True)
     async def _plugins_capabilities() -> JSONResponse:

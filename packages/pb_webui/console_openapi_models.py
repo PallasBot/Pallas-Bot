@@ -569,6 +569,24 @@ class PluginConfigUnexpectedKeyData(BaseModel):
     value_preview: str
 
 
+class ConfigSearchField(BaseModel):
+    scope: str
+    source: str
+    source_label: str
+    name: str
+    label: str
+    description: str
+    env_key: str
+    group: str = ""
+    surface: str = ""
+    anchor: str = ""
+
+
+class ConfigSearchIndexData(BaseModel):
+    fields: list[ConfigSearchField]
+    complete: bool
+
+
 class PluginConfigData(BaseModel):
     """插件 / 通用配置表单载荷。须声明 field_groups 等扩展键，否则 GET 的 response_model 会剥掉分组。"""
 
