@@ -129,6 +129,39 @@ async def test_delivery_emits_status_for_complete_and_partial_bubbles(
 
 
 @pytest.mark.asyncio
+async def test_ambient_expiry_silences_only_unaddressed_first_bubble(monkeypatch: pytest.MonkeyPatch) -> None:
+    from pallas.core.platform.ingress import send_queue
+
+    events = []
+    monkeypatch.setattr(llm_delivery, "record_turn_event", _capture_events(events))
+    monkeypatch.setattr(llm_delivery, "should_append_llm_session", lambda _task: False)
+    monkeypatch.setattr(llm_delivery, "claim_ordinary_reply", lambda *_: True)
+    monkeypatch.setattr(llm_delivery, "get_llm_config", lambda: LlmConfig(llm_reply_postprocess_enabled=False))
+
+    async def expired(*args, **kwargs):
+        if send_queue._SEND_DEADLINE.get() is not None:
+            raise send_queue.SendExpiredError()
+        return SimpleNamespace(message_id=1, delivered=True)
+
+    monkeypatch.setattr("pallas.core.platform.ai_callback.delivery.send_group_message_with_receipt", expired)
+    for direct, tools, status in [(False, 0, "silent"), (True, 0, "sent"), (False, 1, "sent")]:
+        result = await llm_delivery.deliver_llm_callback_success(
+            "expiry",
+            {**_task(), "speak_trigger": "ambient", "is_to_me": direct},
+            bot=SimpleNamespace(self_id="99"),
+            group_id=42,
+            bot_id=99,
+            bot_id_str="99",
+            text="一起试试",
+            parsed_agent_trace={"tool_call_count": tools},
+            history_summary=None,
+            history_keep_messages=None,
+        )
+        assert result.status == status
+    assert any(event["reason"] == "ambient_expired" for event in events)
+
+
+@pytest.mark.asyncio
 async def test_delivery_records_queue_wait_for_only_first_text_bubble(monkeypatch: pytest.MonkeyPatch) -> None:
     from pallas.core.platform.ingress import send_queue
 

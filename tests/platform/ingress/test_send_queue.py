@@ -752,6 +752,49 @@ async def test_same_account_adapter_calls_respect_min_interval_across_workers(
 
 
 @pytest.mark.asyncio
+async def test_slow_media_leaves_capacity_for_chat(monkeypatch: pytest.MonkeyPatch) -> None:
+    release = asyncio.Event()
+    started = asyncio.Event()
+    calls = []
+
+    async def original(_adapter, _bot, _api, **data):
+        calls.append(data["group_id"])
+        if data["group_id"] != 3:
+            started.set()
+            await release.wait()
+
+    monkeypatch.setattr(send_queue, "_ORIGINAL_CALL_API", original)
+    monkeypatch.setattr(send_queue, "send_queue_worker_count", lambda: 2)
+    monkeypatch.setattr(send_queue, "send_queue_min_interval_sec", lambda: 0)
+    await send_queue.start_send_queue_workers()
+    bot = MagicMock(self_id="10001")
+    tasks = []
+    try:
+        for group in (1, 2):
+            tasks.append(
+                asyncio.create_task(
+                    send_queue.enqueue_call_api(
+                        None,
+                        bot,
+                        "send_msg",
+                        group_id=group,
+                        message=[{"type": "image", "data": {}}],
+                    )
+                )
+            )
+        await asyncio.wait_for(started.wait(), 1)
+        await asyncio.wait_for(send_queue.enqueue_call_api(None, bot, "send_group_msg", group_id=3, message="hello"), 1)
+        assert calls == [1, 3]
+        release.set()
+        await asyncio.gather(*tasks)
+        assert calls == [1, 3, 2]
+    finally:
+        release.set()
+        await send_queue.stop_send_queue_workers()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+@pytest.mark.asyncio
 async def test_different_accounts_send_in_parallel(monkeypatch: pytest.MonkeyPatch) -> None:
     first_started = asyncio.Event()
     release_first = asyncio.Event()

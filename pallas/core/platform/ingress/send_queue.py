@@ -4,6 +4,7 @@ import asyncio
 import contextvars
 import re
 import time
+from collections import deque
 from collections.abc import Awaitable, Callable, Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -176,11 +177,26 @@ def send_destination(item: SendQueueItem) -> tuple[str, str]:
     return "private", str(item.data.get("user_id", ""))
 
 
+def is_media_send(item: SendQueueItem) -> bool:
+    if item.single_send_before is not None or item.api in {"send_group_forward_msg", "send_private_forward_msg"}:
+        return True
+    message = item.data.get("message")
+    if isinstance(message, str):
+        return "[CQ:" in message and bool(re.search(r"\[CQ:(?:image|record|video|file|forward)[,\]]", message))
+    for segment in message if isinstance(message, (list, tuple)) else (message,):
+        kind = segment.get("type") if isinstance(segment, dict) else getattr(segment, "type", None)
+        if kind in ("image", "record", "video", "file", "forward"):
+            return True
+    return False
+
+
 class FairSendQueue(asyncio.PriorityQueue[tuple[int, int, int, tuple[str, str], SendQueueItem]]):
     """同优先级下每个目标每轮取一条；仅保留仍在排队的目标。"""
 
-    def __init__(self) -> None:
+    def __init__(self, workers: int) -> None:
         super().__init__()
+        self.media_slots = max(1, workers - 1)
+        self.waiting_media: deque[SendQueueItem] = deque()
         self.sequence = 0
         self.current_round: dict[int, int] = {}
         self.last_round: dict[tuple[int, tuple[str, str]], int] = {}
@@ -201,6 +217,12 @@ class FairSendQueue(asyncio.PriorityQueue[tuple[int, int, int, tuple[str, str], 
         if self.last_round[key] == turn:
             del self.last_round[key]
         return item
+
+    def release_media(self) -> None:
+        self.media_slots += 1
+        if self.waiting_media:
+            self.schedule(self.waiting_media.popleft())
+            self.task_done()
 
 
 def should_queue_api(api: str) -> bool:
@@ -689,9 +711,18 @@ async def _send_queue_worker(_worker_id: int) -> None:
         return
     while True:
         item = await queue.next_item()
+        media = is_media_send(item)
+        if media and not queue.media_slots:
+            # 保留原任务计数，媒体槽释放后再入队，不占用文本发送 worker。
+            queue.waiting_media.append(item)
+            continue
+        if media:
+            queue.media_slots -= 1
         try:
             await _execute_queue_item(item)
         finally:
+            if media:
+                queue.release_media()
             queue.task_done()
 
 
@@ -808,8 +839,8 @@ async def start_send_queue_workers() -> None:
     _STOPPING = False
     _CAPACITY_CHANGED = asyncio.Event()
     _STOP_COMPLETE = asyncio.Event()
-    _QUEUE = FairSendQueue()
     worker_count = send_queue_worker_count()
+    _QUEUE = FairSendQueue(worker_count)
     _WORKERS = [
         asyncio.create_task(_send_queue_worker(idx), name=f"ingress_send_queue_{idx}") for idx in range(worker_count)
     ]
@@ -828,6 +859,9 @@ async def _finish_send_queue_stop(
         if tasks or retry_tasks:
             await asyncio.gather(*tasks, *retry_tasks, return_exceptions=True)
         if queue is not None:
+            while queue.waiting_media:
+                queue.waiting_media.popleft()
+                queue.task_done()
             while True:
                 try:
                     queue.get_nowait()
