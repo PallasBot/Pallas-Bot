@@ -26,6 +26,7 @@ from pallas.core.foundation.db import (
 )
 from pallas.core.foundation.fs_lock import atomic_write_text
 from pallas.core.foundation.startup_report import register_startup_scheduled
+from pallas.product.llm.active_groups import recent_groups
 from pallas.product.llm.memory.person_facts import replace_person_facts_by_scope_batch
 from pallas.product.llm.sender_identity import sender_kind
 
@@ -116,20 +117,16 @@ def _initial_sticker_habit_cursor(now_ts: int) -> tuple[int, int]:
 async def _active_group_ids(repo, *, now_ts: int, cursors: dict[int, tuple[int, int]]) -> set[int]:
     from nonebot import get_bots
 
-    group_ids: set[int] = set(cursors.keys())
+    bot_ids = set()
     cutoff = now_ts - _ACTIVE_GROUP_WINDOW_SEC
     for bot in get_bots().values():
         try:
             bot_id = int(getattr(bot, "self_id", 0) or 0)
         except (TypeError, ValueError):
             continue
-        if bot_id <= 0:
-            continue
-        try:
-            group_ids.update(await repo.list_recent_group_ids_for_bot(bot_id, since_time=cutoff, limit=128))
-        except Exception as exc:
-            logger.warning("表情包习惯扫描无法列出账号 [{}] 的活跃群：{}", bot_id, exc)
-    return group_ids
+        if bot_id > 0:
+            bot_ids.add(bot_id)
+    return set(cursors) | await recent_groups(repo, bot_ids, cutoff)
 
 
 async def _scan_group_messages(

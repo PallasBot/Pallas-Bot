@@ -23,6 +23,7 @@ from pallas.core.foundation.logging import log_rate_limited
 from pallas.core.foundation.startup_report import register_startup_scheduled
 from pallas.core.platform.work_jobs.models import WorkJob
 from pallas.core.platform.work_jobs.runtime import build_work_job_store
+from pallas.product.llm.active_groups import recent_groups
 
 if TYPE_CHECKING:
     from pallas.core.platform.work_jobs.store import WorkJobStore
@@ -789,15 +790,7 @@ async def _sweep_semantic_groups() -> None:
     if is_llm_plugin_globally_disabled():
         return
 
-    seen_groups: set[int] = set()
-    _local = await _local_bot_ids()
-    for bot_id in _local:
-        try:
-            group_ids = await repo.list_recent_group_ids_for_bot(bot_id, since_time=cutoff, limit=128)
-        except Exception as exc:
-            logger.warning("群洞察扫描无法列出账号 [{}] 的活跃群：{}", bot_id, exc)
-            continue
-        seen_groups.update(group_ids)
+    seen_groups = await recent_groups(repo, await _local_bot_ids(), cutoff)
     if not seen_groups:
         return
 
@@ -925,14 +918,7 @@ async def _sweep_jargon_groups() -> None:
     now_ts = int(time.time())
     day = _sweep_slot(now_ts)
     cutoff = now_ts - _JARGON_LOOKBACK_SEC
-    seen_groups: set[int] = set()
-    for bot_id in await _local_bot_ids():
-        try:
-            group_ids = await repo.list_recent_group_ids_for_bot(bot_id, since_time=cutoff, limit=128)
-        except Exception as exc:
-            logger.warning("群洞察黑话扫描无法列出账号 [{}] 的活跃群：{}", bot_id, exc)
-            continue
-        seen_groups.update(group_ids)
+    seen_groups = await recent_groups(repo, await _local_bot_ids(), cutoff)
     jobs = []
     selected, _jargon_cursor = rotate_groups(sorted(seen_groups), _jargon_cursor, slot=day)
     for group_id in selected:

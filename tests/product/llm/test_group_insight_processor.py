@@ -13,6 +13,28 @@ from pallas.product.llm.group_insight_processor import (
 )
 
 
+async def recent_groups_for_bots(bot_ids, *, since_time, limit):
+    import sqlite3
+    from pallas.core.foundation.db.repository_pg.message_repo import recent_groups_query
+
+    db = sqlite3.connect(":memory:")
+    try:
+        db.execute("create table message(bot_id int, group_id int, time int)")
+        db.executemany(
+            "insert into message values(?,?,?)",
+            [
+                (100, 42, since_time), (100, 7, since_time), (100, 7, since_time), (100, 43, since_time),
+                (200, 7, since_time), (200, 8, since_time), (200, 1, since_time - 1), (300, 6, since_time),
+            ],
+        )
+        stmt = recent_groups_query(bot_ids, since_time=since_time, limit=min(limit, 2))
+        rows = db.execute(str(stmt.compile(compile_kwargs={"literal_binds": True}))).fetchall()
+        assert rows == [(100, 7), (100, 42), (200, 7), (200, 8)]
+        return {group for _, group in rows}
+    finally:
+        db.close()
+
+
 def _msg(message_id, user_id, plain_text, *, time=1000, bot_id=0, reply_to_message_id=0):
     return SimpleNamespace(
         message_id=message_id,
@@ -511,10 +533,7 @@ async def test_sweep_semantic_groups_dedups_groups_and_skips_needed_check(monkey
         async def enqueue(self, job):
             enqueued.append(job)
 
-    async def fake_list_group_ids(self, bot_id, *, since_time, limit=32):
-        return [42, 7] if bot_id == 100 else [7, 8]
-
-    repo = type("R", (), {"list_recent_group_ids_for_bot": fake_list_group_ids})()
+    repo = SimpleNamespace(recent_groups_for_bots=recent_groups_for_bots)
     monkeypatch.setattr(mod, "make_message_repository", lambda: repo)
 
     async def fake_local_bot_ids():

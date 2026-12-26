@@ -25,6 +25,32 @@ def _pick_weighted_max(seq, weights):
     return [seq[weights.index(max(weights))]]
 
 
+@pytest.mark.asyncio
+async def test_expansion_survives_cancelled_waiter_without_reusing_finished_snapshot(monkeypatch):
+    from pallas.core.foundation.db.repository_pg.context_repo import PgContextRepository
+
+    repo = PgContextRepository()
+    started = asyncio.Event()
+    release = asyncio.Event()
+    calls = []
+
+    async def load(word, *, expand):
+        calls.append(word)
+        started.set()
+        await release.wait()
+        return len(calls)
+
+    monkeypatch.setattr(repo, "_find_by_keywords_for_reply_snapshot", load)
+    first = asyncio.create_task(repo.expand_reply_snapshot("短词"))
+    await started.wait()
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    release.set()
+    assert await repo.expand_reply_snapshot("短词") == 1
+    assert await repo.expand_reply_snapshot("短词") == 2
+
+
 def test_reply_cache_isolates_account_group_and_disabled_entries(monkeypatch):
     from packages.repeater import bundle_cache as cache
 
@@ -720,6 +746,31 @@ async def test_context_find_threshold_filtering():
             assert bundle is not None
             assert bundle.message_pool == ["好呀", "另一句"]
             assert bundle.reply_source == "cross_group"
+            expanded = context.model_copy()
+            context.answers = [foreign]
+            with (
+                patch("pallas.product.corpus.reply_perf_config.reply_query_caps", return_value=(6, 1)),
+                patch("packages.repeater.responder.context_repo.expand_reply_snapshot", create=True,
+                      new=AsyncMock(return_value=expanded)) as expand,
+                patch("packages.repeater.responder.pg_pool_under_pressure", side_effect=lambda threshold: threshold < .5) as pressure,
+            ):
+                assert await Responder.find_reply_bundle(*args) is None
+                expand.assert_not_awaited()
+                pressure.side_effect = None
+                pressure.return_value = False
+                result = await Responder.find_reply_bundle(*args)
+                assert result and result.message_pool == ["好呀", "另一句"]
+                expand.assert_awaited_once()
+                with (
+                    patch("packages.repeater.responder.plugin_config.corpus_share_mode", "sharing_groups"),
+                    patch("pallas.product.sharing_groups.resolve_shared_group_ids", return_value={group_id, 80}),
+                ):
+                    assert await Responder.find_reply_bundle(*args) is None
+                chat_data.reply_query_unavailable = False
+                expand.side_effect = TimeoutError
+                assert await Responder.find_reply_bundle(*args) is None
+                assert chat_data.reply_query_unavailable
+            context.answers = expanded.answers
             with patch("packages.repeater.responder.plugin_config.corpus_share_mode", "group_only"):
                 assert await Responder.find_reply_bundle(*args) is None
                 context.answers.append(high_answer)

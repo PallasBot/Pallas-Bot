@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import random
 import time
@@ -11,7 +12,7 @@ from nonebot import get_bots, logger
 from nonebot.adapters.onebot.v11 import Message
 
 from pallas.core.foundation.config import BotConfig
-from pallas.core.foundation.db import Answer
+from pallas.core.foundation.db import Answer, Context
 from pallas.core.foundation.db.context_repo_access import context_repo
 from pallas.core.foundation.db.pool_budget import is_pg_pool_timeout_error, pg_pool_under_pressure
 from pallas.core.platform.ingress.hotpath_metrics import BUNDLE_REJECTIONS, record_bundle_stages, record_reply_decision
@@ -33,6 +34,35 @@ if TYPE_CHECKING:
 
 
 plugin_config = get_repeater_config()
+
+
+async def expand_if_truncated(chat: "ChatData", context: Context, started: float) -> Context | None:
+    from pallas.product.corpus.find_cache import reply_db_fail_active
+    from pallas.product.corpus.reply_perf_config import reply_answers_cap, reply_query_caps
+
+    from .bundle_lookup import repeater_bundle_timeout_sec
+
+    keywords = chat.keywords
+    _, cap = reply_query_caps(keywords)
+    if len(context.answers) != cap or cap >= reply_answers_cap():
+        return None
+    expand = getattr(context_repo, "expand_reply_snapshot", None)
+    if not callable(expand):
+        return None
+    limit = repeater_bundle_timeout_sec()
+    remaining = limit - (time.perf_counter() - started) if limit else 1.0
+    if remaining < 0.2 or pg_pool_under_pressure(threshold=0.25) or reply_db_fail_active(keywords):
+        chat.reply_query_unavailable = True
+        return None
+    try:
+        async with asyncio.timeout(min(0.15, remaining / 2)):
+            return await expand(keywords)
+    except Exception as exc:
+        if not isinstance(exc, TimeoutError) and not is_pg_pool_timeout_error(exc):
+            raise
+        chat.reply_query_unavailable = True
+        record_reply_decision("bundle_expand_timeout")
+        return None
 
 
 def corpus_scope(group_id: int) -> tuple[int, ...] | None:
@@ -763,22 +793,23 @@ class Responder:
                 pre_answer.messages += answer.messages
 
         rejected = set()
-        for answer in context.answers:
+
+        def consider(answer: Answer) -> None:
             count = answer.count
             if not is_drunk and count < answer_count_threshold:
                 rejected.add("count")
-                continue
+                return
 
             answer_key = answer.keywords
             if answer_key in ban_keywords:
                 rejected.add("ban")
-                continue
+                return
             if answer_key in recent_replies:
                 rejected.add("recent")
-                continue
+                return
             if answer_key == keywords:
                 rejected.add("echo")
-                continue
+                return
 
             if (
                 answer.group_id != group_id
@@ -786,28 +817,47 @@ class Responder:
                 and answer.group_id not in allowed_group_ids
             ):
                 rejected.add("scope")
-                continue
+                return
             allowed = eligible_samples(answer, chat_data, recent_message, recent_sent)
             if not allowed:
                 rejected.add("samples")
-                continue
+                return
             answer = answer.model_copy(update={"messages": allowed})
 
             if answer.group_id == group_id:
                 candidate_append(candidate_answers, answer)
-                continue
+                return
             if is_drunk and count > answer_count_threshold:
                 candidate_append(candidate_answers, answer)
-                continue
+                return
             sources = source_groups[answer_key]
             sources.add(answer.group_id)
             if len(sources) < cross_group_threshold:
                 rejected.add("sources")
                 candidate_append(other_group_cache, answer)
-                continue
+                return
             if pending := other_group_cache.pop(answer_key, None):
                 candidate_append(candidate_answers, pending)
             candidate_append(candidate_answers, answer)
+
+        for answer in context.answers:
+            consider(answer)
+        if not candidate_answers:
+            started = time.perf_counter()
+            expanded = await expand_if_truncated(chat_data, context, t_db)
+            elapsed = time.perf_counter() - started
+            db_find_ms += elapsed * 1000
+            t_select += elapsed
+            if expanded and corpus_scope(group_id) == scope:
+                # 用同一份新快照重新计数，避免并发学习导致两页重复或禁用规则过期。
+                other_group_cache.clear()
+                source_groups.clear()
+                rejected.clear()
+                ban_keywords = await BanManager.find_ban_keywords(context=expanded, group_id=group_id)
+                for answer in expanded.answers:
+                    consider(answer)
+                if candidate_answers:
+                    record_reply_decision("bundle_expand_found")
 
         if not candidate_answers:
             reason = next((key for key in reversed(BUNDLE_REJECTIONS) if key in rejected), "empty")

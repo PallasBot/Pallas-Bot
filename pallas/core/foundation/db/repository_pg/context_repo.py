@@ -18,6 +18,7 @@ from pallas.core.foundation.db.repository_pg.lifecycle import (
     _s,
     cached_reply_query_snapshot,
     clear_reply_query_snapshot_cache,
+    shared_reply_expansion,
 )
 from pallas.core.foundation.db.repository_pg.schema import (
     ContextAnswerMessageRow,
@@ -257,14 +258,19 @@ class PgContextRepository:
         """接话路径：轻量列查询 + 限量 Answer/Message，避免 ORM 关联热路径放大。"""
         return await self._find_by_keywords_for_reply_snapshot(keywords)
 
-    async def _find_by_keywords_for_reply_snapshot(self, keywords: str) -> Context | None:
+    async def expand_reply_snapshot(self, keywords: str) -> Context | None:
+        return await shared_reply_expansion(keywords, self._find_by_keywords_for_reply_snapshot)
+
+    async def _find_by_keywords_for_reply_snapshot(self, keywords: str, *, expand: bool = False) -> Context | None:
         """一次受限快照读取接话所需的 context、ban、answer 与 message。"""
         from pallas.core.foundation.db.modules import Answer, Ban, Context
 
         khash = keywords_hash(keywords)
-        from pallas.product.corpus.reply_perf_config import reply_query_caps
+        from pallas.product.corpus.reply_perf_config import reply_answers_cap, reply_query_caps
 
         msg_cap, ans_cap = reply_query_caps(keywords)
+        if expand:
+            ans_cap = min(ans_cap * 2, reply_answers_cap())
         t_start = time.monotonic()
         async with _repo.get_session(read_only=True) as session:
             acquired = time.monotonic()

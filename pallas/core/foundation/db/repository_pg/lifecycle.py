@@ -52,6 +52,7 @@ _engine: AsyncEngine | None = None
 _session_factory: async_sessionmaker[AsyncSession] | None = None
 _reply_query_snapshot_cache: OrderedDict[str, tuple[float, Any]] = OrderedDict()
 _reply_query_snapshot_inflight: dict[str, asyncio.Task[Any]] = {}
+_reply_expansions: dict[str, asyncio.Task[Any]] = {}
 _reply_query_snapshot_lock = asyncio.Lock()
 
 
@@ -561,10 +562,11 @@ async def get_session(*, read_only: bool = False):
     caller = pg_session_caller_hint_entry()
     session = _session_factory()
     # 只读路径用 AUTOCOMMIT：多段 SELECT 之间不会长期占着 idle in transaction 连接。
-    if read_only:
-        await session.connection(execution_options={"isolation_level": "AUTOCOMMIT"})
     t0 = time.monotonic()
     try:
+        if read_only:
+            await session.connection(execution_options={"isolation_level": "AUTOCOMMIT"})
+            t0 = time.monotonic()
         yield session
     except BaseException:
         # CancelledError 非 Exception 子类；清理须 shield，避免 close/rollback 再被取消导致连接未归还池
@@ -669,11 +671,36 @@ async def clear_reply_query_snapshot_cache(keywords: str | None = None) -> None:
         if keywords is None:
             _reply_query_snapshot_cache.clear()
             _reply_query_snapshot_inflight.clear()
+            _reply_expansions.clear()
             return
         key = keywords.strip()
         if key:
             _reply_query_snapshot_cache.pop(key, None)
             _reply_query_snapshot_inflight.pop(key, None)
+            _reply_expansions.pop(key, None)
+
+
+async def shared_reply_expansion(keywords: str, loader) -> Any:
+    """补查只共享在途任务，等待方超时不打断数据库连接的清理。"""
+    from pallas.core.platform.ingress.hotpath_metrics import record_reply_decision
+    from pallas.product.corpus.reply_perf_config import reply_snapshot_query_timeout_sec
+
+    key = keywords.strip()
+    task = _reply_expansions.get(key)
+    if task is None:
+        record_reply_decision("bundle_expand")
+        query = loader(key, expand=True)
+        task = asyncio.create_task(asyncio.wait_for(query, timeout=reply_snapshot_query_timeout_sec()))
+        _reply_expansions[key] = task
+
+        def finish(completed: asyncio.Task[Any]) -> None:
+            if _reply_expansions.get(key) is completed:
+                _reply_expansions.pop(key)
+            if not completed.cancelled():
+                completed.exception()
+
+        task.add_done_callback(finish)
+    return await asyncio.shield(task)
 
 
 def finish_reply_snapshot(key: str, task: asyncio.Task[Any]) -> None:

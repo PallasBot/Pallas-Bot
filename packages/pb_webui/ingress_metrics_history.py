@@ -19,7 +19,14 @@ if TYPE_CHECKING:
 
 INGRESS_HISTORY_RETENTION_SEC = 7 * 24 * 60 * 60
 _GATE_KEYS = {key: f"repeater_{key}" for key in REPEATER_GATE_COUNTERS}
-_HOTPATH_COUNTERS = (*LEARN_SKIP_COUNTERS, "learn_enqueued_under_lane", *REPLY_COUNTERS)
+_HOTPATH_COUNTERS = (
+    *LEARN_SKIP_COUNTERS,
+    "learn_enqueued_under_lane",
+    "message_persist_reused",
+    "message_persist_buffered",
+    "message_persist_skipped_full",
+    *REPLY_COUNTERS,
+)
 _OPTIONAL_COUNTER_KEYS = (*_HOTPATH_COUNTERS, *OVERLOAD_COUNTERS, *_GATE_KEYS.values())
 _REPLY_TIMINGS = tuple(
     f"{stage}_ms_{pct}"
