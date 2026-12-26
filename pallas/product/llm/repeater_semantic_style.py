@@ -1041,15 +1041,13 @@ def claim_semantic_label_budget(n: int = 1) -> bool:
         return True
     from pallas.product.llm.daily_budget import insight_limit, natural_day_key
 
-    background = insight_labeling.get()
-    limit = semantic_label_limit(background=background)
+    limit = semantic_label_limit(background=insight_labeling.get())
     if limit is None:
         return False
     with semantic_style_data_lock():
         now = int(time.time())
         day_key = natural_day_key(now)
-        if background:
-            limit = insight_limit(limit, now)
+        limit = insight_limit(limit, now)
         state = _semantic_label_budget_state()
         used = int(state.get(day_key) or 0)
         if limit > 0 and used + n > limit:

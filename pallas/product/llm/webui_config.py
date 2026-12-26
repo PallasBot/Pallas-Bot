@@ -1006,10 +1006,10 @@ class LlmWebuiConfig(BaseModel):
         le=50000,
         description=field_help(
             "语义风格标注每日预算（次数）",
-            "默认 600。群洞察处理器从 message 表重建成对样本后调用 LLM 标注语料的每日调用次数上限；0 表示不限制",
-            "到达上限后当天不再消费新的语义标注任务，游标保留，次日恢复",
+            "默认 600 次，0 表示不限制。实时标注和群洞察共享当天额度",
+            "北京时间零点可用 25%，08、14、20 点累计可用 50%、75%、100%，未用额度当日结转",
         ),
-        json_schema_extra={"ui_impact": "只影响群洞察的语义风格标注任务；达到上限后暂停消费新任务，游标保留到次日。"},
+        json_schema_extra={"ui_impact": "达到本时段上限后暂停语义标注，下一时段有额度时恢复。"},
     )
     llm_sticker_habit_enabled: bool = Field(
         default=True,
