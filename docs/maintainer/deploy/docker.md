@@ -323,3 +323,6 @@ docker compose --env-file ./pallas-bot/config/compose.env --profile mongo up -d
 ::: details 排障：Compose 项目名缺失
 仓库 compose 已设 `name: pallas-bot`。仍报错时用 `docker compose -p pallas-bot ...`，或避免特殊字符目录名。
 :::
+
+
+控制台「更新 → 网络与镜像」中的出站代理作用于容器内 Bot / WebUI 的 GitHub Release 下载与版本检查，不配置 Docker daemon 的镜像拉取代理。自定义地址使用容器可访问的代理地址；容器内的 localhost 并非宿主机。

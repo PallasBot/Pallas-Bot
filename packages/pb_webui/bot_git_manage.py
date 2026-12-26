@@ -30,6 +30,7 @@ from pallas.core.shared.utils.git_mirror import (
     iter_mirrors_for_failover,
 )
 from pallas.core.shared.utils.github_release import fetch_github_releases
+from pallas.core.shared.utils.update_network import update_git_options, update_httpx_options
 
 ProgressReporter = Callable[[int, str], None]
 
@@ -379,7 +380,7 @@ async def load_bot_git_history_payload(
             )
 
     if not git_available and history_mode == "release" and deploy.get("deployment_mode") == "docker":
-        async with httpx.AsyncClient(follow_redirects=True, timeout=20.0) as client:
+        async with httpx.AsyncClient(**update_httpx_options(), follow_redirects=True, timeout=20.0) as client:
             releases = await fetch_github_releases(
                 repo,
                 client=client,
@@ -461,12 +462,14 @@ async def apply_bot_git_target(
         mirror: MirrorSpec | None = None,
     ) -> tuple[int, str, str]:
         prefix = git_instead_of_args(mirror) if mirror is not None else []
+        proxy_args, command_env = update_git_options(env) if mirror is not None else ([], env)
         proc = await asyncio.create_subprocess_exec(
             "git",
+            *proxy_args,
             *prefix,
             *args,
             cwd=str(root),
-            env=env,
+            env=command_env,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from fastapi import APIRouter, Header, HTTPException, Query
 from fastapi.responses import JSONResponse
@@ -23,9 +23,28 @@ from pallas.core.shared.utils.git_mirror import (
     save_git_mirror_config,
     validate_custom_proxy_prefix,
 )
+from pallas.core.shared.utils.update_network import (
+    normalize_update_network,
+    probe_update_network,
+    save_update_network,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+
+
+class UpdateNetworkBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    mode: Literal["environment", "direct", "custom"] = "environment"
+    proxy_url: str = Field(default="", max_length=512)
+
+
+def validate_update_network(body: UpdateNetworkBody) -> dict[str, str]:
+    try:
+        return normalize_update_network(body.mode, body.proxy_url)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
 
 
 class GitMirrorPreferredBody(BaseModel):
@@ -172,6 +191,29 @@ def register_git_mirror_router(
     @router.get(f"{x}/git-mirror/info", include_in_schema=True)
     async def _git_mirror_info() -> JSONResponse:
         return JSONResponse({"ok": True, "data": git_mirror_info_payload()})
+
+    @router.put(f"{x}/git-mirror/network", include_in_schema=True)
+    async def _update_network(
+        body: UpdateNetworkBody,
+        token: str | None = Query(default=None),
+        x_pallas_token: str | None = Header(default=None, alias="X-Pallas-Token"),
+    ) -> JSONResponse:
+        check_write_token(x_pallas_token=x_pallas_token, token=token)
+        config = validate_update_network(body)
+        data = save_update_network(**config)
+        from packages.pb_webui.console_read_cache import drop_read_cache
+
+        drop_read_cache(("update_check_bot:", "update_check_webui:"))
+        return JSONResponse({"ok": True, "data": data})
+
+    @router.post(f"{x}/git-mirror/network/probe", include_in_schema=True)
+    async def _update_network_probe(
+        body: UpdateNetworkBody,
+        token: str | None = Query(default=None),
+        x_pallas_token: str | None = Header(default=None, alias="X-Pallas-Token"),
+    ) -> JSONResponse:
+        check_write_token(x_pallas_token=x_pallas_token, token=token)
+        return JSONResponse({"ok": True, "data": await probe_update_network(validate_update_network(body))})
 
     @router.put(f"{x}/git-mirror/preferred", include_in_schema=True)
     async def _git_mirror_preferred(

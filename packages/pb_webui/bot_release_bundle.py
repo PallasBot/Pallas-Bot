@@ -167,7 +167,7 @@ async def install_docker_release_bundle(
         report(15, "下载 Release 部署包…")
         for url in urls:
             try:
-                await asyncio.to_thread(sync_stream_download_to_file, url, archive_path)
+                await asyncio.to_thread(sync_stream_download_to_file, url, archive_path, update_network=True)
                 errors.clear()
                 break
             except Exception as err:  # noqa: BLE001

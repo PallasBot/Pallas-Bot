@@ -51,6 +51,7 @@ from pallas.core.shared.utils.stream_download import (
     format_download_byte_size,
     sync_stream_download_to_file,
 )
+from pallas.core.shared.utils.update_network import update_git_options, update_httpx_options
 
 ProgressReporter = Callable[[int, str], None]
 
@@ -72,6 +73,7 @@ async def resolve_github_release_asset_urls(
         release_apis.append(github_release_api_url(repo, ""))
     with github_request_ssl_env():
         async with httpx.AsyncClient(
+            **update_httpx_options(),
             follow_redirects=True,
             timeout=httpx.Timeout(30.0, connect=10.0),
             headers={"User-Agent": "Pallas-Bot-PallasWebUI/1.0"},
@@ -148,6 +150,7 @@ def parse_webui_release_manifest(payload: object) -> dict[str, int | str]:
 async def _fetch_webui_release_list(repo: str, *, token: str = "") -> list[dict[str, Any]]:
     with github_request_ssl_env():
         async with httpx.AsyncClient(
+            **update_httpx_options(),
             follow_redirects=True,
             timeout=httpx.Timeout(30.0, connect=10.0),
             headers={"User-Agent": "Pallas-Bot-PallasWebUI/1.0"},
@@ -158,6 +161,7 @@ async def _fetch_webui_release_list(repo: str, *, token: str = "") -> list[dict[
                 limit=None,
                 token=token,
                 mirror_scope="webui",
+                raise_on_error=True,
             )
 
 
@@ -169,6 +173,7 @@ async def _fetch_webui_release_manifest(url: str, *, token: str = "") -> object:
     headers.update(github_auth_headers(token))
     with github_request_ssl_env():
         async with httpx.AsyncClient(
+            **update_httpx_options(),
             follow_redirects=True,
             timeout=httpx.Timeout(30.0, connect=10.0),
             headers={"User-Agent": "Pallas-Bot-PallasWebUI/1.0"},
@@ -466,6 +471,7 @@ def _sync_download_webui_zip(
                 timeout=httpx.Timeout(300.0, connect=60.0),
                 progress_percent_step=5,
                 on_progress=progress,
+                update_network=True,
             )
             logger.info("[WebUI] WebUI dist download completed through mirror [{}]", mirror_id)
             return
@@ -788,6 +794,7 @@ async def _fetch_bot_commit_compare_status(
     headers.update(github_auth_headers(token))
     with github_request_ssl_env():
         async with httpx.AsyncClient(
+            **update_httpx_options(),
             follow_redirects=True,
             timeout=httpx.Timeout(30.0, connect=10.0),
             headers={"User-Agent": "Pallas-Bot-PallasWebUI/1.0"},
@@ -810,7 +817,7 @@ async def _fetch_bot_commit_compare_status(
                     "[WebUI] Bot commit compare 请求失败：{}",
                     format_exception_for_log(e),
                 )
-                return ""
+                raise WebuiReleaseCompatibilityError("无法连接 GitHub 检查 Bot 版本兼容性，请检查更新网络设置") from e
     return str(data.get("status") or "").strip().lower() if isinstance(data, dict) else ""
 
 
@@ -965,12 +972,14 @@ async def _fetch_bot_origin_refs(*, on_progress: ProgressReporter | None = None)
         mirror: MirrorSpec | None = None,
     ) -> tuple[int, str, str]:
         prefix = git_instead_of_args(mirror) if mirror is not None else []
+        proxy_args, command_env = update_git_options(env) if mirror is not None else ([], env)
         proc = await asyncio.create_subprocess_exec(
             "git",
+            *proxy_args,
             *prefix,
             *args,
             cwd=str(root),
-            env=env,
+            env=command_env,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
@@ -1150,6 +1159,7 @@ async def resolve_compatible_webui_release(
         channel_label = "开发版" if channel == "dev" else "正式版本"
         raise WebuiReleaseCompatibilityError(f"指定 WebUI Release {pinned_tag} 不存在或不是可下载的{channel_label}")
 
+    manifest_network_error = False
     for release, release_tag in candidates:
         asset_url = _webui_release_asset_url(release, asset_name)
         manifest_url = _webui_release_asset_url(release, "release-manifest.json")
@@ -1160,7 +1170,10 @@ async def resolve_compatible_webui_release(
             manifest = parse_webui_release_manifest(
                 await _fetch_webui_release_manifest(manifest_url, token=token),
             )
-        except Exception as e:  # noqa: BLE001
+        except httpx.HTTPError:
+            manifest_network_error = True
+            continue
+        except (ValueError, TypeError) as e:
             logger.debug(
                 "[WebUI] Release [{}] manifest 无效，跳过：{}",
                 release_tag,
@@ -1186,6 +1199,8 @@ async def resolve_compatible_webui_release(
             **({"release_history": releases} if include_release_history else {}),
         }
 
+    if manifest_network_error:
+        raise WebuiReleaseCompatibilityError("无法获取 WebUI 发布清单，请检查更新网络设置")
     if pinned_tag:
         raise WebuiReleaseCompatibilityError(f"指定 WebUI Release {pinned_tag} 与当前 Bot 不兼容")
     channel_label = "开发版" if channel == "dev" else "Release"
@@ -1229,6 +1244,9 @@ async def list_webui_release_versions(
         async with semaphore:
             try:
                 manifest = parse_webui_release_manifest(await _fetch_webui_release_manifest(manifest_url, token=token))
+            except httpx.HTTPError:
+                entry["reason"] = "无法获取发布清单，请检查更新网络设置"
+                return entry
             except Exception as exc:  # noqa: BLE001
                 entry["reason"] = f"发布清单无效：{format_exception_for_log(exc)}"
                 return entry

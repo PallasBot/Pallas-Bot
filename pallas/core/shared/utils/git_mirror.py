@@ -13,6 +13,7 @@ from pallas.core.foundation.config.repo_settings import (
     repo_webui_settings_lock,
     repo_webui_settings_path,
 )
+from pallas.core.shared.utils.update_network import load_update_network, update_httpx_options
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable, Iterator, Sequence
@@ -601,6 +602,7 @@ def build_git_mirror_info() -> dict[str, object]:
     community_rows = list_community_plugin_git_info()
     official_rows = list_official_extension_mirror_rows()
     return {
+        "update_network": load_update_network(),
         "preferred_id": cfg["preferred_id"],
         "custom_proxy_prefix": cfg["custom_proxy_prefix"],
         "scopes": scopes,
@@ -775,6 +777,7 @@ async def probe_preferred_mirror(mirror_id: str | None = None) -> dict[str, obje
     url = rewrite_github_url(_PROBE_RAW_URL, mirror)
     try:
         async with httpx.AsyncClient(
+            **update_httpx_options(),
             timeout=httpx.Timeout(15.0, connect=10.0),
             follow_redirects=True,
         ) as client:

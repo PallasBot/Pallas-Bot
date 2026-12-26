@@ -8,6 +8,8 @@ from typing import Literal, TypedDict
 
 import httpx
 
+from pallas.core.shared.utils.update_network import update_httpx_options
+
 DEFAULT_STREAM_DOWNLOAD_CHUNK = 256 * 1024
 DEFAULT_PROGRESS_PERCENT_STEP = 10
 DEFAULT_PROGRESS_BYTES_STEP = 5 * 1024 * 1024
@@ -64,6 +66,7 @@ def sync_stream_download_to_file(
     progress_percent_step: int = DEFAULT_PROGRESS_PERCENT_STEP,
     progress_bytes_step: int = DEFAULT_PROGRESS_BYTES_STEP,
     on_progress: Callable[[StreamDownloadProgress], None] | None = None,
+    update_network: bool = False,
 ) -> int:
     """同步流式 GET 写入 ``dest``；返回写入字节数。
 
@@ -82,7 +85,12 @@ def sync_stream_download_to_file(
     _unlink_quiet(part)
 
     try:
-        with httpx.Client(follow_redirects=follow_redirects, timeout=eff_timeout, headers=hdrs) as client:
+        with httpx.Client(
+            **(update_httpx_options() if update_network else {}),
+            follow_redirects=follow_redirects,
+            timeout=eff_timeout,
+            headers=hdrs,
+        ) as client:
             with client.stream("GET", url) as resp:
                 resp.raise_for_status()
                 raw_len = resp.headers.get("content-length")

@@ -23,6 +23,7 @@ from urllib.parse import quote, unquote, urlparse
 import httpx
 
 from pallas.core.shared.utils.git_mirror import iter_mirrors_for_failover, request_with_mirrors
+from pallas.core.shared.utils.update_network import update_httpx_options
 
 if TYPE_CHECKING:
     from collections.abc import Generator
@@ -258,6 +259,7 @@ async def fetch_release_notes_range(
     headers.update(github_auth_headers(token))
     with github_request_ssl_env():
         async with httpx.AsyncClient(
+            **(update_httpx_options() if mirror_scope in {"bot", "webui"} else {}),
             follow_redirects=True,
             timeout=httpx.Timeout(15.0, connect=8.0),
             headers=headers,
@@ -319,7 +321,12 @@ async def fetch_latest_release_tag_via_github_web(
         return {"tag": tag, "html_url": final_url}
 
     with github_request_ssl_env():
-        async with httpx.AsyncClient(follow_redirects=True, timeout=eff_timeout, headers=headers) as client:
+        async with httpx.AsyncClient(
+            **(update_httpx_options() if mirror_scope in {"bot", "webui"} else {}),
+            follow_redirects=True,
+            timeout=eff_timeout,
+            headers=headers,
+        ) as client:
             return await request_with_mirrors(page_url, mirrors, getter)
 
 
@@ -330,6 +337,7 @@ async def fetch_github_releases(
     limit: int | None = 10,
     token: str = "",
     mirror_scope: str | None = "bot",
+    raise_on_error: bool = False,
 ) -> list[dict[str, Any]]:
     """从 GitHub API 获取最近的 release 列表。
 
@@ -357,6 +365,8 @@ async def fetch_github_releases(
         try:
             resp = await request_with_mirrors(next_url, mirrors, getter)
         except Exception:  # noqa: BLE001
+            if raise_on_error:
+                raise
             return pages
         data = resp.json()
         if not isinstance(data, list):
@@ -422,6 +432,7 @@ async def fetch_latest_release(
 
     with github_request_ssl_env():
         async with httpx.AsyncClient(
+            **(update_httpx_options() if mirror_scope in {"bot", "webui"} else {}),
             follow_redirects=True,
             timeout=httpx.Timeout(15.0, connect=8.0),
             headers=headers,

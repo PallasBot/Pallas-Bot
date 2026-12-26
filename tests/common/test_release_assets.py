@@ -354,7 +354,8 @@ async def test_update_page_shows_stale_summary_without_waiting_and_fresh_check_p
             now = 1050.0
             visible = (await client.get(url)).json()["data"]
             assert visible == initial
-            assert calls == 1 and not entered.is_set()
+            assert calls == 1
+            assert not entered.is_set()
             one = asyncio.create_task(client.get(url, params={"mode": "fresh"}))
             await asyncio.wait_for(entered.wait(), timeout=2)
             two = asyncio.create_task(client.get(url, params={"mode": "fresh"}))
@@ -370,7 +371,8 @@ async def test_update_page_shows_stale_summary_without_waiting_and_fresh_check_p
 
             now = 1121.0
             cached = (await client.get(url, params={"mode": "cached"})).json()["data"]
-            assert cached["refresh_pending"] and cached["bot"] == initial["bot"]
+            assert cached["refresh_pending"]
+            assert cached["bot"] == initial["bot"]
             assert not cached["bot"].get("error")
         finally:
             release.set()
@@ -405,3 +407,55 @@ async def test_bot_git_status_and_history_share_origin_fetch(webui_modules, monk
 
     await update_manager.fetch_bot_origin_refs(force=True)
     assert runner.await_count == 2
+
+
+def test_update_proxy_modes_and_persistence(tmp_path, monkeypatch):
+    from pallas.core.shared.utils import update_network
+
+    monkeypatch.delenv("SSL_CERT_FILE", raising=False)
+    monkeypatch.delenv("SSL_CERT_DIR", raising=False)
+    path = tmp_path / "webui.json"
+    path.write_text('{"git_mirror":{"preferred_id":"github"},"env":{"EXAMPLE":"1"}}')
+    monkeypatch.setattr(update_network, "repo_webui_settings_path", lambda: path)
+    assert update_network.update_httpx_options() == {}
+    update_network.save_update_network("custom", "socks5h://127.0.0.1:7890")
+    assert update_network.update_httpx_options() == {"trust_env": False, "proxy": "socks5h://127.0.0.1:7890"}
+    assert json.loads(path.read_text())["git_mirror"]["preferred_id"] == "github"
+    args, env = update_network.update_git_options({"NO_PROXY": "*", "HTTPS_PROXY": "bogus", "PATH": "/bin"})
+    assert env == {"PATH": "/bin"}
+    assert "remote.origin.proxy=socks5h://127.0.0.1:7890" in args
+    update_network.save_update_network("direct")
+    assert update_network.update_httpx_options() == {"trust_env": False}
+
+
+@pytest.mark.parametrize("url", ["http://user:secret@localhost:7890", "http://localhost:7890/path"])
+def test_update_proxy_rejects_credentials_or_path(url):
+    from pallas.core.shared.utils.update_network import normalize_update_network
+
+    with pytest.raises(ValueError, match="请输入含端口"):
+        normalize_update_network("custom", url)
+
+
+@pytest.mark.asyncio
+async def test_probe_routes_through_explicit_proxy_despite_environment(monkeypatch):
+    import asyncio
+
+    from pallas.core.shared.utils.update_network import probe_update_network
+
+    seen = []
+
+    async def handler(reader, writer):
+        seen.append(await reader.readline())
+        writer.write(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
+        await writer.drain()
+        writer.close()
+        await writer.wait_closed()
+
+    server = await asyncio.start_server(handler, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    monkeypatch.setenv("NO_PROXY", "*")
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:1")
+    async with server:
+        result = await probe_update_network({"mode": "custom", "proxy_url": f"http://127.0.0.1:{port}"})
+    assert not result["ok"]
+    assert seen == [b"CONNECT api.github.com:443 HTTP/1.1\r\n"]
