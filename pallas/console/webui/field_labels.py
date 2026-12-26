@@ -4,6 +4,10 @@ from __future__ import annotations
 
 # 键为 Pydantic 字段名；插件与通用配置共用。
 FIELD_LABELS: dict[str, str] = {
+    "repeater_answer_enabled": "日常接话",
+    "repeater_repeat_enabled": "连续复读",
+    "repeater_speak_enabled": "主动发言",
+    "repeater_learn_enabled": "学习接话语料",
     "ai_server_host": "AI 服务主机",
     "ai_server_port": "AI 服务端口",
     "answer_threshold": "接话门槛",

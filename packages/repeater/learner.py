@@ -6,6 +6,7 @@ from pallas.core.foundation.db import Answer, Context
 from pallas.core.foundation.db import Message as MessageModel
 from pallas.core.foundation.db.context_repo_access import context_repo
 
+from .config import get_repeater_config
 from .context_exists_cache import context_exists_for_learn, note_context_exists
 from .learner_context import group_messages_before
 from .message_store import MessageStore
@@ -32,7 +33,7 @@ class Learner:
         学习这句话
         """
 
-        if len(chat_data.raw_message.strip()) == 0:
+        if not get_repeater_config().repeater_learn_enabled or not chat_data.raw_message.strip():
             return False
 
         from .responder import Responder

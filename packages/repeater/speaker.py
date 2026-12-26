@@ -15,6 +15,7 @@ from pallas.product.persona.scorer import scaled_speak_threshold, speak_keyword_
 
 from .activity_gate import blocks_proactive_speak
 from .ban_manager import BanManager
+from .config import get_repeater_config
 from .message_payload import media_unavailable, parse_replayable_message, replay_blocked
 from .message_store import MessageStore
 from .model import Chat, ChatData
@@ -29,11 +30,7 @@ if TYPE_CHECKING:
 class Speaker:
     """主动发言模块，根据群聊活跃度自动触发发言"""
 
-    SPEAK_THRESHOLD = Chat.SPEAK_THRESHOLD
     SPEAK_FLAG = Chat.SPEAK_FLAG
-    SPEAK_CONTINUOUSLY_PROBABILITY = Chat.SPEAK_CONTINUOUSLY_PROBABILITY
-    SPEAK_POKE_PROBABILITY = Chat.SPEAK_POKE_PROBABILITY
-    SPEAK_CONTINUOUSLY_MAX_LEN = Chat.SPEAK_CONTINUOUSLY_MAX_LEN
     DUPLICATE_REPLY = Chat.DUPLICATE_REPLY
     REPLY_FLAG = Chat.REPLY_FLAG
 
@@ -103,6 +100,9 @@ class Speaker:
         """
         根据群聊活跃度判断是否主动发言，返回 (bot_id, group_id, 消息列表, 戳一戳目标) 或 None
         """
+        cfg = get_repeater_config()
+        if not cfg.repeater_speak_enabled:
+            return None
         basic_msgs_len = 10
         basic_delay = 600
 
@@ -160,7 +160,7 @@ class Speaker:
                     activity_persona = persona
 
             eff_speak_threshold = scaled_speak_threshold(
-                Speaker.SPEAK_THRESHOLD,
+                cfg.speak_threshold,
                 ResolvedPersona(speak_bias=speak_bias),
             )
             from pallas.product.persona.activity_ingress import activity_speak_threshold_multiplier
@@ -218,8 +218,8 @@ class Speaker:
             ]
 
             while (
-                random.random() < Speaker.SPEAK_CONTINUOUSLY_PROBABILITY
-                and len(speak_list) < Speaker.SPEAK_CONTINUOUSLY_MAX_LEN
+                random.random() < cfg.speak_continuously_probability
+                and len(speak_list) < cfg.speak_continuously_max_len
             ):
                 pre_msg = str(speak_list[-1])
 
@@ -241,7 +241,7 @@ class Speaker:
                 speak_list.extend(new_messages)
 
             target_id = None
-            if random.random() < Speaker.SPEAK_POKE_PROBABILITY:
+            if random.random() < cfg.speak_poke_probability:
                 target_id = random.choice(group_msgs).user_id
 
             return (bot_id, group_id, speak_list, target_id)

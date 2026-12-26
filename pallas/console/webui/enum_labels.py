@@ -59,6 +59,7 @@ FIELD_CHOICE_LABELS: dict[str, dict[str, str]] = {
         "html": "HTML / Playwright（新版）",
     },
     "corpus_share_mode": {
+        "group_only": "仅本群",
         "global": "所有群共享",
         "sharing_groups": "互通组共享",
     },

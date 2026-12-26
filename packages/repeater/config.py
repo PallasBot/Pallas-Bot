@@ -18,6 +18,26 @@ def _ui(group: str, order: int, **extra: object) -> dict[str, object]:
 
 
 class Config(BaseModel, extra="ignore"):
+    repeater_answer_enabled: bool = Field(
+        default=True,
+        description=field_help("按语料接话", "关闭后仍可连续复读和主动发言"),
+        json_schema_extra=_ui("接话", 1),
+    )
+    repeater_repeat_enabled: bool = Field(
+        default=True,
+        description=field_help("跟随群友连续发送的相同消息", "关闭不影响语料学习"),
+        json_schema_extra=_ui("复读", 1),
+    )
+    repeater_speak_enabled: bool = Field(
+        default=True,
+        description=field_help("定时从本群近期消息中选一句主动发言", "关闭也会停止主动戳人"),
+        json_schema_extra=_ui("主动发言", 1),
+    )
+    repeater_learn_enabled: bool = Field(
+        default=True,
+        description=field_help("从新消息学习接话配对", "关闭后仍记录消息、处理已入队任务并可使用已有语料"),
+        json_schema_extra=_ui("学习与共享", 1),
+    )
     answer_threshold: int = Field(
         default=3,
         description="调低后更容易使用出现次数较少的回复；实际接话还取决于语料和群聊状态",
@@ -50,11 +70,11 @@ class Config(BaseModel, extra="ignore"):
         description="通常需在这些群中出现过才可跨群使用；直接对牛牛说话时只需 1 个群，仍受共享范围限制",
         json_schema_extra=_ui("学习与共享", 20),
     )
-    corpus_share_mode: Literal["global", "sharing_groups"] = Field(
+    corpus_share_mode: Literal["global", "sharing_groups", "group_only"] = Field(
         default="global",
         description=field_help(
             "所有群共享时，一个群学到的回复可能出现在另一个群",
-            "互通组仅限已启用「接话语料」的组；向社区上传由社区共享接话库单独控制",
+            "仅本群只查本机本群回复；互通组仅限已启用「接话语料」的组；社区上传由基础配置单独控制",
         ),
         json_schema_extra=_ui("学习与共享", 10),
     )

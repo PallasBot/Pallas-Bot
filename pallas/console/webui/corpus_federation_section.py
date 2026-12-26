@@ -85,11 +85,11 @@ def _jsonable(v: Any) -> Any:
 
 
 def _community_enabled_bool(cur: Any) -> bool:
-    if cur is True or cur == "true":
-        return True
-    if cur is False or cur == "false":
-        return False
-    return False
+    if cur == "auto":
+        from pallas.product.corpus.config import community_manual_configured
+
+        return community_manual_configured()
+    return cur is True or cur == "true"
 
 
 def _field_row(key: str, cur: Any, *, model_fields: dict) -> dict[str, Any]:
@@ -118,9 +118,9 @@ def _field_row(key: str, cur: Any, *, model_fields: dict) -> dict[str, Any]:
         from pallas.console.webui.field_help import field_help
 
         row["description"] = field_help(
-            "是否从社区共享语料池读取回复",
-            "开启后接话时可查本机语料之外的共享池；关闭则只用本机语料",
-            "首次开启前请确认下方地址与口令已就绪",
+            "接入社区共享语料池",
+            "只读取时请关闭「把新学到的回复上传到社区」，再选择后台预取或当场查询",
+            "贡献选自动时，接入后可能上传关键词和回复原文；关闭查询不会停止贡献",
         )
         row["current"] = _community_enabled_bool(cur)
     elif key == "merge_order":
