@@ -39,6 +39,16 @@ def _semantic_style():
     return repeater_semantic_style
 
 
+class SearchServiceHealth(BaseModel):
+    requests: int
+    successes: int
+    average_ms: int
+    last_status: str
+    last_ms: int
+    consecutive_failures: int
+    cooldown_seconds: int
+
+
 class SearchProbeRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     provider: WebSearchProvider
@@ -532,6 +542,12 @@ def register_llm_product_router(
         except Exception as e:  # noqa: BLE001
             raise HTTPException(status_code=500, detail=str(e)) from e
         return JSONResponse({"ok": True, "data": data})
+
+    @router.get(f"{x}/llm/tools/search/health", response_model=_ApiOkResponse[dict[str, SearchServiceHealth]])
+    async def search_service_health() -> JSONResponse:
+        from pallas.product.llm.search_health import search_health
+
+        return JSONResponse({"ok": True, "data": search_health.snapshot()})
 
     @router.post(f"{x}/llm/tools/search/probe", response_model=_ApiOkResponse[SearchProbeResult])
     async def search_probe(

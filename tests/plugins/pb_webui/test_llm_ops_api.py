@@ -295,7 +295,7 @@ def _isolate_repo_settings(tmp_path, monkeypatch):
     for key in list(os.environ):
         if key.upper().startswith((
             "LLM_", "TAVILY_", "WEB_SEARCH_", "KEENABLE_", "TINYFISH_", "DEEPSEEK_SEARCH_",
-            "ANYSEARCH_", "FIRECRAWL_", "EXA_", "BOCHA_",
+            "ANYSEARCH_", "FIRECRAWL_", "EXA_", "BOCHA_", "JINA_", "BRAVE_", "STEPSEARCH_",
         )):
             monkeypatch.delenv(key, raising=False)
     rs.clear_merged_repo_settings_cache()

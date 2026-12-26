@@ -14,9 +14,9 @@ from pallas.product.llm.search_providers import DEFAULT_FALLBACK, PROVIDERS, Web
 
 VectorRetrieveMode = Literal["keyword", "embedding", "hybrid", "vector"]
 EmbeddingProviderChoice = Literal["", "stub", "openai", "local"]
-WebSearchStrategy = Literal["error_switch", "primary_only", "empty_switch"]
+WebSearchStrategy = Literal["error_switch", "primary_only", "empty_switch", "round_robin"]
 WEB_SEARCH_PROVIDERS = tuple(PROVIDERS)
-WEB_SEARCH_STRATEGIES = ("error_switch", "primary_only", "empty_switch")
+WEB_SEARCH_STRATEGIES = ("error_switch", "primary_only", "empty_switch", "round_robin")
 
 
 def default_web_search_fallback_order() -> list[str]:
@@ -622,7 +622,7 @@ class LlmWebuiConfig(BaseModel):
         default="error_switch",
         description=field_help(
             "主用搜索失败时怎么处理",
-            "失败时回退=依次尝试备用服务（默认，推荐）；仅使用主用=主用失败就直接报错，不切换备用",
+            "默认失败时回退；仅使用主用时不切换；轮询时主用和备用依次优先，失败后继续尝试",
             "默认空结果视为成功；选择失败或无结果时切换，会将同一搜索词发给后续服务，可能额外计费",
         ),
     )
@@ -638,6 +638,9 @@ class LlmWebuiConfig(BaseModel):
     firecrawl_api_key: str = search_key_field("Firecrawl")
     exa_api_key: str = search_key_field("Exa")
     bocha_api_key: str = search_key_field("博查")
+    jina_api_key: str = search_key_field("Jina")
+    brave_api_key: str = search_key_field("Brave Search")
+    stepsearch_api_key: str = search_key_field("阶跃 StepSearch")
     anysearch_anonymous: bool = Field(
         default=False,
         description=field_help("未填写密钥时允许向 AnySearch 发送搜索词", "按 IP 限额，密钥失效不会自动改用匿名访问"),

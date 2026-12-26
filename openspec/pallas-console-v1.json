@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Pallas-Bot 控制台 API",
-    "version": "v4.7.1-23-gf4769cb2-dirty",
+    "version": "v4.7.1-24-g9b35c848-dirty",
     "description": "仅包含控制台 API 前缀下的接口。"
   },
   "paths": {
@@ -25757,6 +25757,87 @@
         }
       }
     },
+    "/pallas/api/llm/tools/search/health": {
+      "get": {
+        "tags": [
+          "Pallas-Bot 控制台"
+        ],
+        "summary": "Search Service Health",
+        "operationId": "search_service_health_pallas_api_llm_tools_search_health_get",
+        "parameters": [
+          {
+            "name": "token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Token"
+            }
+          },
+          {
+            "name": "X-Pallas-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Pallas-Token"
+            }
+          },
+          {
+            "name": "X-Pallas-Api-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Pallas-Api-Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ApiOkResponse_dict_str__SearchServiceHealth__"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/pallas/api/llm/tools/search/probe": {
       "post": {
         "tags": [
@@ -45225,7 +45306,10 @@
               "anysearch",
               "firecrawl",
               "exa",
-              "bocha"
+              "bocha",
+              "jina",
+              "brave",
+              "stepsearch"
             ],
             "title": "Provider"
           }
@@ -45259,6 +45343,49 @@
           "elapsed_ms"
         ],
         "title": "SearchProbeResult"
+      },
+      "SearchServiceHealth": {
+        "properties": {
+          "requests": {
+            "type": "integer",
+            "title": "Requests"
+          },
+          "successes": {
+            "type": "integer",
+            "title": "Successes"
+          },
+          "average_ms": {
+            "type": "integer",
+            "title": "Average Ms"
+          },
+          "last_status": {
+            "type": "string",
+            "title": "Last Status"
+          },
+          "last_ms": {
+            "type": "integer",
+            "title": "Last Ms"
+          },
+          "consecutive_failures": {
+            "type": "integer",
+            "title": "Consecutive Failures"
+          },
+          "cooldown_seconds": {
+            "type": "integer",
+            "title": "Cooldown Seconds"
+          }
+        },
+        "type": "object",
+        "required": [
+          "requests",
+          "successes",
+          "average_ms",
+          "last_status",
+          "last_ms",
+          "consecutive_failures",
+          "cooldown_seconds"
+        ],
+        "title": "SearchServiceHealth"
       },
       "SemanticExamplesSummary": {
         "properties": {
@@ -48103,6 +48230,32 @@
           "data"
         ],
         "title": "_ApiOkResponse[dict[str, Any]]"
+      },
+      "_ApiOkResponse_dict_str__SearchServiceHealth__": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": true,
+            "title": "Ok",
+            "default": true
+          },
+          "data": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/SearchServiceHealth"
+            },
+            "type": "object",
+            "title": "Data"
+          },
+          "error": {
+            "type": "null",
+            "title": "Error"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "title": "_ApiOkResponse[dict[str, SearchServiceHealth]]"
       },
       "_ApiOkResponse_dict_str___PromptOverrideBody__": {
         "properties": {
