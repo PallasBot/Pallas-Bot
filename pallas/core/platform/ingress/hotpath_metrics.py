@@ -49,6 +49,7 @@ REPLY_DECISIONS = (
     "bundle_coalesced",
     "bundle_expand",
     "bundle_expand_found",
+    "bundle_expand_skip_count",
     "bundle_expand_timeout",
     "bundle_repeat_bypass",
 )

@@ -763,9 +763,16 @@ async def test_context_find_threshold_filtering():
                 expand.assert_not_awaited()
                 pressure.side_effect = None
                 pressure.return_value = False
-                result = await Responder.find_reply_bundle(*args)
+                with patch("pallas.product.persona.scorer.scaled_answer_threshold", return_value=3):
+                    context.answers = [low_answer]
+                    assert await Responder.find_reply_bundle(*args) is None
+                    expand.assert_not_awaited()
+                    context.answers = [foreign]
+                    result = await Responder.find_reply_bundle(*args)
                 assert result and result.message_pool == ["好呀", "另一句"]
                 expand.assert_awaited_once()
+                with patch("pallas.product.persona.scorer.scaled_answer_threshold", return_value=4):
+                    assert await Responder.find_reply_bundle(chat_data, _Config(1), *args[2:]) is not None
                 with (
                     patch("packages.repeater.responder.plugin_config.corpus_share_mode", "sharing_groups"),
                     patch("pallas.product.sharing_groups.resolve_shared_group_ids", return_value={group_id, 80}),
