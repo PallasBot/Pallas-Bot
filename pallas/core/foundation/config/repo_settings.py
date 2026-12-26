@@ -375,12 +375,27 @@ def repo_settings_disk_revision() -> tuple[tuple[int, int], ...]:
 
 _merged_settings_cache: tuple[tuple[tuple[int, int], ...], dict[str, str]] | None = None
 _loop_settings: dict[asyncio.AbstractEventLoop, dict[str, str]] = {}
+_loop_revisions: dict[asyncio.AbstractEventLoop, tuple[tuple[int, int], ...]] = {}
+
+
+def runtime_settings_revision() -> tuple[tuple[int, int], ...]:
+    """运行时读者共享本轮快照；保存与并发校验仍直接读磁盘。"""
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return repo_settings_disk_revision()
+    revisions = _loop_revisions
+    if loop not in revisions:
+        revisions[loop] = repo_settings_disk_revision()
+        loop.call_soon(revisions.pop, loop, None)
+    return revisions[loop]
 
 
 def clear_merged_repo_settings_cache() -> None:
-    global _merged_settings_cache, _loop_settings
+    global _merged_settings_cache, _loop_settings, _loop_revisions
     # 替换容器，避免写入前已开始的读取回填新一轮缓存。
     _loop_settings = {}
+    _loop_revisions = {}
     _merged_settings_cache = None
 
 
@@ -400,7 +415,7 @@ def merged_repo_settings_upper() -> dict[str, str]:
 def read_merged_settings_by_revision() -> dict[str, str]:
     global _merged_settings_cache
     cached = _merged_settings_cache
-    rev = repo_settings_disk_revision()
+    rev = runtime_settings_revision()
     if cached is not None and cached[0] == rev:
         return cached[1]
     merged: dict[str, str] = {}

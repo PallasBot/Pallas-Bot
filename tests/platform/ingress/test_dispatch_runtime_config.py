@@ -121,7 +121,7 @@ def test_send_queue_max_depth_floor_is_32(monkeypatch: pytest.MonkeyPatch) -> No
 def test_runtime_config_snapshot_rebuilds_when_disk_revision_changes(monkeypatch: pytest.MonkeyPatch) -> None:
     state: dict[str, Any] = {"rev": ((1, 1),), "env": {}}
     checks = []
-    monkeypatch.setattr(config, "repo_settings_disk_revision", lambda: checks.append(1) or state["rev"])
+    monkeypatch.setattr(config, "runtime_settings_revision", lambda: checks.append(1) or state["rev"])
     monkeypatch.setattr(config, "monotonic", lambda: state.get("now", 0))
     monkeypatch.setattr(config, "dispatch_env_raw", lambda key: state["env"].get(key))
 

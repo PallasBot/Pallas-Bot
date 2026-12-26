@@ -6,7 +6,7 @@ import asyncio
 import time
 from typing import Any
 
-from pallas.core.foundation.config.repo_settings import repo_env_raw_value, repo_settings_disk_revision
+from pallas.core.foundation.config.repo_settings import repo_env_raw_value, runtime_settings_revision
 
 _POOL_SNAPSHOT_TTL_SEC = 0.12
 _capacity_cache: int | None = None
@@ -25,7 +25,7 @@ def clear_pool_budget_runtime_cache() -> None:
 
 def pg_pool_capacity() -> int:
     global _capacity_cache, _capacity_rev
-    rev = repo_settings_disk_revision()
+    rev = runtime_settings_revision()
     if _capacity_cache is not None and _capacity_rev == rev:
         return _capacity_cache
 

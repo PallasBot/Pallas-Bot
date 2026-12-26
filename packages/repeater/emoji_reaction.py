@@ -455,10 +455,19 @@ def _check_reaction_event(event: NoticeEvent) -> bool:
     return str(operator_id) != str(event.self_id) and not is_peer_bot(operator_id)
 
 
+def accepts_reaction(event: NoticeEvent) -> bool:
+    return (
+        plugin_config.enable_auto_reply_on_reaction
+        and event.message_id not in sent_reactions.get(str(event.self_id), {})
+        and _check_reaction_event(event)
+    )
+
+
 auto_reaction_add = on_notice(
     rule=Rule(_check_reaction_event),
 )
 auto_reaction_add.__pallas_notice_types__ = ("reaction", "group_msg_emoji_like")
+auto_reaction_add.__pallas_event_prefilter__ = staticmethod(accepts_reaction)
 
 
 @auto_reaction_add.handle()

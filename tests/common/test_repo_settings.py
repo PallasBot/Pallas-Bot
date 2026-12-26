@@ -351,7 +351,12 @@ def test_merged_repo_settings_cache_by_disk_revision(tmp_path: Path, monkeypatch
             checks += 1
             return revision()
 
+        from pallas.core.foundation.db import pool_budget
+
         monkeypatch.setattr(rs, "repo_settings_disk_revision", count_revision)
+        pool_budget.clear_pool_budget_runtime_cache()
+        assert pool_budget.pg_pool_capacity() > 0
+        assert pool_budget.pg_pool_capacity() > 0
         for _ in range(20):
             assert rs.repo_env_raw_value("FOO") == "v2_extra"
         assert checks == 1

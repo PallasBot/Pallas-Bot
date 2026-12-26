@@ -11,7 +11,7 @@ from pallas.console.webui.field_help import field_help
 from pallas.core.foundation.config.repo_settings import (
     repo_env_raw_value,
     repo_layered_dotenv_files_exist,
-    repo_settings_disk_revision,
+    runtime_settings_revision,
 )
 from pallas.core.foundation.db.pool_budget import cap_by_pg_pool
 from pallas.core.platform.ingress.fleet_dispatch_scale import scaled_dispatch_int
@@ -553,7 +553,7 @@ def get_ingress_dispatch_runtime_config() -> IngressDispatchRuntimeConfig:
         now = monotonic()
         if _cached is not None and now < _next_revision_check:
             return _cached
-        rev = repo_settings_disk_revision()
+        rev = runtime_settings_revision()
         if _cached is None or _cached_rev != rev:
             _cached = IngressDispatchRuntimeConfig.from_env()
             _cached_rev = rev
