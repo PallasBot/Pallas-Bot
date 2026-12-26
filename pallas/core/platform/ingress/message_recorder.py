@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from nonebot.log import logger
@@ -56,11 +57,25 @@ def build_message(event: GroupMessageEvent, bot: Bot) -> Message:
     )
 
 
+@dataclass(slots=True)
+class MessageReceipt:
+    key: tuple[int, int, int] | None = None
+
+
+def message_persisted(event: Event, payload: dict[str, object]) -> bool:
+    receipt = getattr(event, "_pallas_message_receipt", None)
+    return isinstance(receipt, MessageReceipt) and receipt.key == (
+        payload.get("group_id"),
+        payload.get("bot_id"),
+        payload.get("message_id"),
+    )
+
+
 class MessageRecorder:
     """有界队列 + 后台批量落库的旁路记录器。"""
 
     def __init__(self, *, queue_max: int = _QUEUE_MAX, batch_size: int = _FLUSH_BATCH_SIZE) -> None:
-        self._queue: asyncio.Queue[Message] = asyncio.Queue(maxsize=queue_max)
+        self._queue: asyncio.Queue[tuple[Message, MessageReceipt]] = asyncio.Queue(maxsize=queue_max)
         self._batch_size = batch_size
         self._repo = make_message_repository()
         self._writer: asyncio.Task[None] | None = None
@@ -84,7 +99,9 @@ class MessageRecorder:
             logger.exception("message_recorder build message failed")
             return
         try:
-            self._queue.put_nowait(message)
+            receipt = MessageReceipt()
+            event._pallas_message_receipt = receipt
+            self._queue.put_nowait((message, receipt))
         except asyncio.QueueFull:
             logger.warning("message_recorder queue full, dropping message")
 
@@ -109,7 +126,7 @@ class MessageRecorder:
 
     async def _run_writer(self) -> None:
         while True:
-            batch: list[Message] = []
+            batch: list[tuple[Message, MessageReceipt]] = []
             try:
                 first = await self._queue.get()
             except asyncio.CancelledError:
@@ -121,9 +138,13 @@ class MessageRecorder:
                 except asyncio.QueueEmpty:
                     break
             try:
-                await self._repo.bulk_insert(batch)
+                await self._repo.bulk_insert([message for message, _ in batch])
             except Exception as exc:
                 logger.error("message_recorder bulk_insert failed for [{}] messages: [{}]", len(batch), exc)
+            else:
+                for message, receipt in batch:
+                    if message.message_id:
+                        receipt.key = (message.group_id, message.bot_id, message.message_id)
             finally:
                 for _ in batch:
                     self._queue.task_done()

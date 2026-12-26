@@ -35,7 +35,30 @@ def _event() -> GroupMessageEvent:
     })
 
 
-def test_original_message_is_used_for_chat_and_persistence() -> None:
+async def check_persistence_receipt(monkeypatch, saved, bot, payload):
+    from unittest.mock import AsyncMock
+
+    from packages.repeater import learn_queue
+    from pallas.core.platform.ingress.message_recorder import MessageRecorder
+
+    queue = asyncio.Queue()
+    monkeypatch.setattr(learn_queue, "message_queue", lambda: queue)
+    recorder = MessageRecorder(batch_size=1)
+    recorder._repo = SimpleNamespace(bulk_insert=AsyncMock(side_effect=[RuntimeError(), None]))
+    failed = _event()
+    recorder.capture(failed, bot)
+    recorder.capture(saved, bot)
+    assert learn_queue.enqueue_message_persist_job(payload, saved)
+    await recorder.start()
+    await recorder.stop()
+    assert learn_queue.enqueue_message_persist_job(payload, failed)
+    assert learn_queue.enqueue_message_persist_job(dict(payload, bot_id=11), saved)
+    assert learn_queue.enqueue_message_persist_job(payload, saved)
+    assert queue.qsize() == 3
+
+
+@pytest.mark.asyncio
+async def test_original_message_is_used_for_chat_and_persistence(monkeypatch) -> None:
     from packages.repeater.model import Chat
     from packages.repeater.work_payload import chat_data_to_dict, chat_data_to_message_dict
     from pallas.core.platform.ingress.message_recorder import build_message
@@ -60,6 +83,7 @@ def test_original_message_is_used_for_chat_and_persistence() -> None:
     assert chat_data_to_dict(chat_data)["raw_message"] == chat_data.raw_message
     assert chat_data_to_message_dict(chat_data)["raw_message"] == chat_data.raw_message
     assert build_message(event, bot).raw_message == original
+    await check_persistence_receipt(monkeypatch, event, bot, chat_data_to_message_dict(chat_data))
 
 
 def test_plain_text_chat_representation_is_unchanged() -> None:

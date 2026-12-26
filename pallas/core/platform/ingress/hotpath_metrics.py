@@ -97,6 +97,7 @@ _COUNTERS = (
     *LEARN_SKIP_COUNTERS,
     "learn_completed",
     "message_persist_buffered",
+    "message_persist_reused",
     "message_persist_skipped_full",
     "chat_shed_sidework",
     "llm_path_skipped_shed",
@@ -332,6 +333,11 @@ def record_learn_skip(reason: str) -> None:
 def record_learn_completed() -> None:
     _rollover_if_needed()
     _state["learn_completed"] += 1
+
+
+def record_message_persist_reused() -> None:
+    _rollover_if_needed()
+    _state["message_persist_reused"] += 1
 
 
 def record_message_persist_buffered() -> None:

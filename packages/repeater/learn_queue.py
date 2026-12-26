@@ -278,6 +278,13 @@ async def enqueue_repeater_learn(chat: Chat, event: GroupMessageEvent) -> bool:
 
 def enqueue_message_persist_job(message_dict: dict[str, object], event: GroupMessageEvent) -> bool:
     """message 落库独立于 learn 压力：进独立队列，由同一批 worker 优先消费。"""
+    from pallas.core.platform.ingress.message_recorder import message_persisted
+
+    if message_persisted(event, message_dict):
+        from pallas.core.platform.ingress.hotpath_metrics import record_message_persist_reused
+
+        record_message_persist_reused()
+        return True
     job = WorkJob.create(
         kind="repeater.message",
         payload={"message": message_dict},
