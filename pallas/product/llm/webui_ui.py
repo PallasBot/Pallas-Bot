@@ -415,6 +415,14 @@ SEARCH_GROUPS: list[dict[str, Any]] = [
         ),
         description="地址和密钥都填了才会参与回退。",
     ),
+    _group(
+        "search-tinyfish",
+        "TinyFish",
+        "search",
+        "essential",
+        ("tinyfish_api_key",),
+        description="填入 TinyFish 密钥后生效；默认排在备用顺序最后，已自定义备用顺序时需手动加入。",
+    ),
 ]
 
 SEARCH_FIELD_NAMES: tuple[str, ...] = (
@@ -425,6 +433,7 @@ SEARCH_FIELD_NAMES: tuple[str, ...] = (
     "deepseek_search_api_key",
     "web_search_api_url",
     "tavily_api_key",
+    "tinyfish_api_key",
 )
 
 MEDIA_FIELD_NAMES: tuple[str, ...] = ("ai_server_host", "ai_server_port")

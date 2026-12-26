@@ -77,7 +77,7 @@ def register_web_tools() -> None:
             capabilities=frozenset({ToolCapability.READ_ONLY.value, ToolCapability.EXTERNAL_NETWORK.value}),
             hints=_WEB_SEARCH_HINTS,
             estimated_duration_ms=3000,
-            max_execution_ms=26000,
+            max_execution_ms=34000,
             background_ok=True,
         )
     )
@@ -114,6 +114,9 @@ _logger = logging.getLogger(__name__)
 KEENABLE_SEARCH_URL = "https://api.keenable.ai/v1/search"
 DEEPSEEK_SEARCH_URL = "https://api.deepseek.com/v1/tools/search"
 DEEPSEEK_SEARCH_MAX_QUERY_LENGTH = 128
+TINYFISH_SEARCH_URL = "https://api.search.tinyfish.ai"
+TINYFISH_SEARCH_MAX_QUERY_LENGTH = 2000
+TINYFISH_CLIENT_NAME = "Pallas-Bot"
 WEB_SEARCH_BACKEND_TIMEOUT_SEC = 8.0
 
 
@@ -145,8 +148,8 @@ def _setting_list(key: str, default: tuple[str, ...]) -> list[str]:
     return [part.strip() for part in raw.replace(";", ",").split(",") if part.strip()]
 
 
-WEB_SEARCH_PROVIDER_ORDER = ("keenable", "deepseek", "tavily")
-WEB_SEARCH_DEFAULT_FALLBACK = ("deepseek", "tavily")
+WEB_SEARCH_PROVIDER_ORDER = ("keenable", "deepseek", "tavily", "tinyfish")
+WEB_SEARCH_DEFAULT_FALLBACK = ("deepseek", "tavily", "tinyfish")
 
 
 def resolve_web_search_order() -> list[str]:
@@ -170,7 +173,7 @@ def resolve_web_search_backends() -> list[tuple[str, str, dict[str, Any]]]:
     """按配置的主用 / 备用顺序返回可用搜索后端 (endpoint, api_key, 额外请求字段)。
 
     默认主用 Keenable，备用 DeepSeek Search API、WEB_SEARCH_API_URL + TAVILY_API_KEY
-    （Tavily 或其它兼容接口），保持旧配置兼容。未填写密钥的服务会被跳过。
+    （Tavily 或其它兼容接口）、TinyFish，保持旧配置兼容。未填写密钥的服务会被跳过。
     """
     available: dict[str, tuple[str, str, dict[str, Any]]] = {}
     keenable_key = _setting("KEENABLE_API_KEY")
@@ -183,6 +186,9 @@ def resolve_web_search_backends() -> list[tuple[str, str, dict[str, Any]]]:
     api_key = _setting("TAVILY_API_KEY")
     if endpoint and api_key:
         available["tavily"] = (endpoint, api_key, {})
+    tinyfish_key = _setting("TINYFISH_API_KEY")
+    if tinyfish_key:
+        available["tinyfish"] = (TINYFISH_SEARCH_URL, tinyfish_key, {})
     return [available[name] for name in resolve_web_search_order() if name in available]
 
 
@@ -261,13 +267,22 @@ async def handle_web_search(arguments: dict[str, Any], context: ToolInvokeContex
             for endpoint, api_key, extra in backends:
                 if endpoint == DEEPSEEK_SEARCH_URL and len(query) > DEEPSEEK_SEARCH_MAX_QUERY_LENGTH:
                     continue
+                if endpoint == TINYFISH_SEARCH_URL and len(query) > TINYFISH_SEARCH_MAX_QUERY_LENGTH:
+                    continue
                 try:
                     async with asyncio.timeout(WEB_SEARCH_BACKEND_TIMEOUT_SEC):
-                        response = await client.post(
-                            endpoint,
-                            json={"query": query, **extra},
-                            headers={"Authorization": f"Bearer {api_key}"},
-                        )
+                        if endpoint == TINYFISH_SEARCH_URL:
+                            response = await client.get(
+                                endpoint,
+                                params={"query": query},
+                                headers={"X-API-Key": api_key, "X-TF-Client-Name": TINYFISH_CLIENT_NAME},
+                            )
+                        else:
+                            response = await client.post(
+                                endpoint,
+                                json={"query": query, **extra},
+                                headers={"Authorization": f"Bearer {api_key}"},
+                            )
                         response.raise_for_status()
                         payload = response.json()
                     results = normalize_search_results(payload)

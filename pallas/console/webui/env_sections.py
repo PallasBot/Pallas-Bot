@@ -343,6 +343,7 @@ def _llm_section() -> WebuiEnvSection:
             "deepseek_search_api_key": "DEEPSEEK_SEARCH_API_KEY",
             "web_search_api_url": "WEB_SEARCH_API_URL",
             "tavily_api_key": "TAVILY_API_KEY",
+            "tinyfish_api_key": "TINYFISH_API_KEY",
             "llm_chat_max_concurrency": "LLM_CHAT_MAX_CONCURRENCY",
             "llm_chat_queue_enabled": "LLM_CHAT_QUEUE_ENABLED",
             "llm_chat_queue_max": "LLM_CHAT_QUEUE_MAX",

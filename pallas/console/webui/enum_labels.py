@@ -64,6 +64,7 @@ FIELD_CHOICE_LABELS: dict[str, dict[str, str]] = {
         "keenable": "Keenable",
         "deepseek": "DeepSeek 搜索",
         "tavily": "Tavily / 兼容接口",
+        "tinyfish": "TinyFish",
     },
     "web_search_strategy": {
         "error_switch": "失败时切换备用",

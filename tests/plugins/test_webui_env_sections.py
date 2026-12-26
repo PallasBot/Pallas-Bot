@@ -529,7 +529,7 @@ def isolated_webui_settings(tmp_path, monkeypatch):
     monkeypatch.setattr(rs, "_load_legacy_dotenv_upper", dict)
     monkeypatch.setattr(webui_export_toml, "repo_webui_export_toml_path", lambda: tmp_path / "export.toml")
     for key in list(os.environ):
-        if key.upper().startswith(("LLM_", "TAVILY_", "WEB_SEARCH_", "KEENABLE_")):
+        if key.upper().startswith(("LLM_", "TAVILY_", "WEB_SEARCH_", "KEENABLE_", "TINYFISH_")):
             monkeypatch.delenv(key, raising=False)
     rs.clear_merged_repo_settings_cache()
     clear_llm_config_cache()
@@ -582,6 +582,45 @@ def test_llm_search_policy_patch_roundtrip(isolated_webui_settings) -> None:
     assert key_only["application"]["runtime_status"] == "applied"
     mixed = apply_webui_env_section_patch("llm", {"keenable_api_key": "", "llm_runtime_snapshot_enabled": True})
     assert mixed["application"]["runtime_status"] == "unknown"
+
+
+async def test_tinyfish_search_backend_sends_get_with_its_own_key(isolated_webui_settings, monkeypatch) -> None:
+    import httpx
+
+    from pallas.console.webui import apply_webui_env_section_patch
+    from pallas.product.llm.tools import web
+
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if request.url.params.get("query") == "401":
+            return httpx.Response(401, json={"error": {"code": "unauthorized", "message": "bad key"}})
+        return httpx.Response(200, json={"results": [{"title": "T", "url": "https://example.com/", "snippet": "S"}]})
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real_client(transport=httpx.MockTransport(handler), **kw))
+
+    apply_webui_env_section_patch("llm", {"web_search_provider": "tinyfish", "tinyfish_api_key": " tf-test-key "})
+    result = await web.handle_web_search({"query": "最新 Python 版本"})
+    assert result["ok"] is True
+    assert result["result"]["results"] == [{"title": "T", "url": "https://example.com/", "snippet": "S"}]
+    sent = requests[-1]
+    assert sent.method == "GET"
+    assert sent.url.host == "api.search.tinyfish.ai"
+    assert sent.url.params["query"] == "最新 Python 版本"
+    assert sent.headers["X-API-Key"] == "tf-test-key"
+    assert sent.headers["X-TF-Client-Name"] == "Pallas-Bot"
+    assert "authorization" not in sent.headers
+
+    count = len(requests)
+    too_long = await web.handle_web_search({"query": "x" * 2001})
+    assert too_long["error"] == "web_search_failed"
+    assert len(requests) == count
+
+    apply_webui_env_section_patch("llm", {"deepseek_search_api_key": "ds-test-key"})
+    assert (await web.handle_web_search({"query": "401"}))["ok"] is True
+    assert [r.url.host for r in requests[count:]] == ["api.search.tinyfish.ai", "api.deepseek.com"]
 
 
 def test_runtime_snapshot_webui_opt_in_roundtrip(isolated_webui_settings) -> None:
