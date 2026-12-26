@@ -772,6 +772,15 @@ def register_system_home_router(
             },
         }
 
+    @router.get(f"{x}/repeater-metrics/group", response_model=_ApiOkResponse[dict[str, Any]])
+    async def repeater_group(
+        response: Response, group_id: int = Query(gt=0, lt=2**63), replay: bool = False
+    ) -> dict[str, Any]:
+        from pallas.core.platform.ingress.repeater_groups import group_report
+
+        response.headers["Cache-Control"] = "no-store"
+        return {"ok": True, "data": await group_report(group_id, replay=replay)}
+
     @router.post(f"{x}/repeater-metrics/search", response_model=_ApiOkResponse[RepeaterArchiveSearchData])
     async def repeater_archive_search(body: RepeaterArchiveSearch, response: Response) -> dict[str, Any]:
         from pallas.core.foundation.repeater_archive import search_records

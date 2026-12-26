@@ -142,6 +142,10 @@ class Timeline:
     learn_ms: float | None = None
     complete_origin: bool = True
     archive_epoch: int | None = None
+    replay: list[int] | None = None
+    selected: list[int] | None = None
+    duplicate: bool = False
+    delivery: str | None = None
 
     def append(self, stage: str, end: float, reason: str = "") -> None:
         end = max(self.last, end)
@@ -283,6 +287,10 @@ def snapshot(key: Key) -> dict[str, Any] | None:
         "bot_id": key[2],
         "at": row.at,
         "outcome": row.outcome,
+        "replay": row.replay,
+        "selected": row.selected,
+        "duplicate": row.duplicate,
+        "delivery": row.delivery,
         "steps": row.steps.copy(),
         "learn": row.learn,
         "learn_ms": row.learn_ms,

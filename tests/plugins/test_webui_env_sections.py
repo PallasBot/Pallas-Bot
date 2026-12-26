@@ -552,6 +552,36 @@ def isolated_webui_settings(tmp_path, monkeypatch):
     clear_llm_config_cache()
 
 
+def test_config_history_rollback_checks_current_and_excludes_secrets(isolated_webui_settings):
+    from pallas.console.webui.config_history import history, save
+    from pallas.core.foundation.config import repo_settings as rs
+
+    save("pb_core", {"smtp_port": 2525, "smtp_password": "private-test"})
+    latest = history("pb_core")[0]
+    assert "private-test" not in str(latest)
+    with pytest.raises(ValueError):
+        save("pb_core", {"__rollback__": {"id": latest["id"]}})
+    save("pb_core", {"__rollback__": {"id": latest["id"], "field": "smtp_port"}})
+    assert "PALLAS_SMTP_PORT" not in rs._load_webui_json_upper()
+    assert rs.repo_env_raw_value("PALLAS_SMTP_PASSWORD") == "private-test"
+    save("repeater", {"repeat_threshold": 4, "speak_threshold": 6})
+    batch = history("repeater")[0]
+    save("repeater", {"repeat_threshold": 5})
+    with pytest.raises(ValueError):
+        save("repeater", {"__rollback__": {"id": batch["id"]}})
+    assert rs.repo_env_raw_value("SPEAK_THRESHOLD") == "6"
+    save("repeater", {"__rollback__": {"id": history("repeater")[0]["id"]}})
+    assert rs.repo_env_raw_value("REPEAT_THRESHOLD") == "4"
+    key = "repeater_group_overrides"
+    save("repeater", {key: {"1": {"repeat_threshold": 3}}})
+    save("repeater", {key: {"1": {"repeat_threshold": 4}}})
+    batch = history("repeater")[0]
+    save("repeater", {key: {"1": {"repeat_threshold": 4}, "2": {"repeat_threshold": 6}}})
+    save("repeater", {"__rollback__": {"id": batch["id"], "field": key, "group": "1"}})
+    import json
+    assert json.loads(rs.repo_env_raw_value(key.upper())) == {"1": {"repeat_threshold": 3}, "2": {"repeat_threshold": 6}}
+
+
 def test_clear_override_validates_inherited_pair_and_keeps_other_settings(isolated_webui_settings, monkeypatch):
     from pallas.console.webui import plugin_api
     from pallas.core.foundation.config import repo_settings as rs

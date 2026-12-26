@@ -10,6 +10,7 @@ import os
 import stat
 import tomllib
 from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
 
 from nonebot.log import logger
@@ -22,6 +23,7 @@ from pallas.core.foundation.fs_lock import atomic_write_text, interprocess_file_
 from pallas.core.foundation.paths import PROJECT_ROOT as _REPO_ROOT
 
 _log = logging.getLogger(__name__)
+settings_change_hook: ContextVar[Any] = ContextVar("settings_change_hook", default=None)
 _original_environment: dict[str, str | None] = {}
 
 
@@ -620,6 +622,8 @@ def _upsert_repo_settings_items(
         if not inherit <= items.keys() or not inherit <= env.keys():
             raise ValueError("覆盖已变化，请刷新配置后重试")
         fallback = inherited_repo_settings(set(inherit)) if inherit else {}
+        if hook := settings_change_hook.get():
+            hook(doc, {key: None if key in inherit else items[key] for key in keys})
         logger.info("配置落盘，keys [{}]（值已省略）", ",".join(keys))
         for k, v in items.items():
             key = (k or "").strip().upper()
@@ -689,6 +693,8 @@ def _remove_repo_settings_keys_locked(doc: dict[str, Any], keys: list[str], path
     if not isinstance(env, dict):
         return False
     removed = False
+    if hook := settings_change_hook.get():
+        hook(doc, {key.upper(): None for key in keys if key.upper() in env})
     for raw in keys:
         key = (raw or "").strip().upper()
         if key in env:

@@ -118,6 +118,9 @@ async def speak_up():
                 quarantine_media(bot_id, msg)
             logger.warning("Bot [{}] failed proactive speech in group [{}] due to [{}]", bot_id, group_id, reason)
             return
+        from pallas.core.platform.ingress.repeater_groups import record_speech
+
+        record_speech(group_id)
         await Speaker.confirm_speech(group_id, bot_id, msg, Chat._reply_dict, Chat._reply_lock, first=first)
         first = False
         logger.info(format_plugin_event("speak_up", f"Bot [{bot_id}] spoke up in group [{group_id}]: {msg}"))
