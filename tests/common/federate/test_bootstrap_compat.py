@@ -1,3 +1,4 @@
+import json
 import time
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -59,6 +60,37 @@ def bootstrap_env(tmp_path, monkeypatch):
 
     yield install, requests, clear, cfg
     store.reset_community_stats_state_cache_for_tests()
+
+
+async def test_snapshot_retries_until_acknowledged(bootstrap_env, monkeypatch):
+    from pallas.product.community_stats import reporter
+    from pallas.product.corpus import config, local_hot
+
+    install, requests, *_ = bootstrap_env
+    install(
+        iter([
+            httpx.Response(503),
+            httpx.Response(200, json={"snapshot_accepted": False}),
+            httpx.Response(200, json={"ok": True}),
+            httpx.Response(200, json={"ok": True}),
+        ])
+    )
+    cfg = reporter.CommunityStatsConfig(roster_public=False)
+    monkeypatch.setattr(reporter, "get_community_stats_config", lambda: cfg)
+    monkeypatch.setattr(reporter, "build_heartbeat_payload", lambda **kw: {"deployment_id": DEPLOYMENT})
+    monkeypatch.setattr(config, "community_contribute_enabled", lambda: True)
+    builds = []
+
+    async def build():
+        builds.append(1)
+        return [{"keywords": "demo", "score": len(builds)}]
+
+    monkeypatch.setattr(local_hot, "build_corpus_hot_snapshot_items", build)
+    assert [await reporter.send_community_stats_heartbeat() for _ in range(4)] == [False, True, True, True]
+    snapshots = [json.loads(req.content).get("corpus_hot_snapshot") for req in requests]
+    assert snapshots[0] and snapshots[0] == snapshots[1]
+    assert snapshots[2] != snapshots[1] and snapshots[3] is None
+    assert len(builds) == 2
 
 
 @pytest.mark.parametrize(

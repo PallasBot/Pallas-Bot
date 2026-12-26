@@ -9,6 +9,7 @@ from nonebot_plugin_apscheduler import scheduler
 
 from pallas.product.community_stats.config import get_community_stats_config
 from pallas.product.community_stats.reporter import (
+    clear_pending_snapshot,
     send_community_stats_heartbeat,
     should_run_community_stats_reporter,
 )
@@ -48,6 +49,7 @@ async def reload_community_stats_reporter() -> None:
     from pallas.product.community_stats.config import clear_community_stats_config_cache
 
     clear_community_stats_config_cache()
+    clear_pending_snapshot()
     if scheduler.get_job(_JOB_ID):
         scheduler.remove_job(_JOB_ID)
     if should_run_community_stats_reporter():

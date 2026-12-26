@@ -109,9 +109,10 @@ def _is_uuid(value: str) -> bool:
     return True
 
 
-def touch_corpus_hot_snapshot_unix(seen_unix: int) -> None:
+def touch_corpus_hot_snapshot_unix(seen_unix: int, endpoint: str) -> None:
     data = _read_state_raw()
     data["corpus_hot_snapshot_unix"] = int(seen_unix)
+    data["corpus_hot_snapshot_endpoint"] = endpoint
     _write_state(data)
 
 

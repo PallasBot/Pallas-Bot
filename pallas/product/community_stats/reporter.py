@@ -17,12 +17,19 @@ from pallas.product.community_stats.endpoints import (
 from pallas.product.community_stats.store import (
     load_or_create_deployment_id,
     save_heartbeat_endpoint,
+    touch_corpus_hot_snapshot_unix,
     touch_last_heartbeat_ok_unix,
     touch_primary_probe_unix,
 )
 from pallas.product.message_scrub.quiet_http_loggers import scrub_http_log_noise
 
 _HTTP_TIMEOUT_SEC = 15.0
+_pending_snapshot: tuple[str, str, int, dict[str, object]] | None = None
+
+
+def clear_pending_snapshot() -> None:
+    global _pending_snapshot
+    _pending_snapshot = None
 
 
 def should_run_community_stats_reporter() -> bool:
@@ -56,16 +63,27 @@ def build_heartbeat_payload(*, show_qq_by_account: dict[int, bool] | None = None
     return payload
 
 
-async def maybe_build_corpus_hot_snapshot(cfg: CommunityStatsConfig) -> dict[str, object] | None:
-    from pallas.product.community_stats.store import _read_state_raw, touch_corpus_hot_snapshot_unix
+async def maybe_build_corpus_hot_snapshot(
+    cfg: CommunityStatsConfig, endpoint: str, deployment: str
+) -> dict[str, object] | None:
+    global _pending_snapshot
+    from pallas.product.community_stats.store import load_community_stats_state
     from pallas.product.corpus.config import community_contribute_enabled
     from pallas.product.corpus.local_hot import build_corpus_hot_snapshot_items
 
     if not community_contribute_enabled():
+        clear_pending_snapshot()
         return None
     now = int(time.time())
-    last = int(_read_state_raw().get("corpus_hot_snapshot_unix") or 0)
-    if now - last < max(300, int(cfg.corpus_hot_snapshot_interval_sec)):
+    interval = max(300, int(cfg.corpus_hot_snapshot_interval_sec))
+    if _pending_snapshot:
+        target, owner, sampled, snapshot = _pending_snapshot
+        if (target, owner) == (endpoint, deployment) and 0 <= now - sampled < interval:
+            return snapshot
+        clear_pending_snapshot()
+    state = load_community_stats_state()
+    last = int(state.get("corpus_hot_snapshot_unix") or 0)
+    if state.get("corpus_hot_snapshot_endpoint", endpoint) == endpoint and 0 <= now - last < interval:
         return None
     try:
         items = await build_corpus_hot_snapshot_items()
@@ -74,8 +92,9 @@ async def maybe_build_corpus_hot_snapshot(cfg: CommunityStatsConfig) -> dict[str
         return None
     if not items:
         return None
-    touch_corpus_hot_snapshot_unix(now)
-    return {"as_of": now, "items": items[:40]}
+    snapshot = {"as_of": now, "items": items[:40]}
+    _pending_snapshot = endpoint, deployment, now, snapshot
+    return snapshot
 
 
 def _headers(cfg: CommunityStatsConfig) -> dict[str, str]:
@@ -96,6 +115,15 @@ async def _post_heartbeat(
 ) -> bool:
     resp = await client.post(endpoint, json=payload, headers=_headers(cfg), timeout=timeout_sec)
     if resp.status_code == 200:
+        if "corpus_hot_snapshot" in payload:
+            try:
+                body = resp.json()
+            except ValueError:
+                body = None
+            if isinstance(body, dict) and body.get("ok", True) is True:
+                if body.get("snapshot_accepted", True) is True:
+                    touch_corpus_hot_snapshot_unix(int(time.time()), endpoint)
+                clear_pending_snapshot()
         save_heartbeat_endpoint(endpoint)
         touch_last_heartbeat_ok_unix()
         logger.debug(
@@ -131,7 +159,7 @@ async def send_community_stats_heartbeat() -> bool:
         if inventory:
             show_qq_by_account = await bot_community_roster_show_qq_by_accounts(list(inventory))
     payload = build_heartbeat_payload(show_qq_by_account=show_qq_by_account)
-    snapshot = await maybe_build_corpus_hot_snapshot(cfg)
+    snapshot = await maybe_build_corpus_hot_snapshot(cfg, urls[0], str(payload["deployment_id"]))
     if snapshot is not None:
         payload["corpus_hot_snapshot"] = snapshot
     try:

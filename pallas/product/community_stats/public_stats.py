@@ -127,9 +127,8 @@ def _parse_stats_body(body: Any, stats_url: str) -> dict[str, Any]:
 
 
 async def _fetch_from_urls(urls: list[str], *, timeout_sec: float) -> dict[str, Any]:
-    scrub_http_log_noise()
     last_err: Exception | None = None
-    async with httpx.AsyncClient(timeout=timeout_sec) as client:
+    async with scrub_http_log_noise(), httpx.AsyncClient(timeout=timeout_sec) as client:
         for stats_url in urls:
             try:
                 resp = await client.get(stats_url)
@@ -268,9 +267,8 @@ async def fetch_community_corpus_hot(
     mode_norm = mode if mode in {"pool", "recent", "fleet"} else "fleet"
     period_norm = period if period in {"day", "week", "month"} else "day"
     limit_norm = max(5, min(int(limit), 80))
-    scrub_http_log_noise()
     last_err: Exception | None = None
-    async with httpx.AsyncClient(timeout=_STATS_TIMEOUT_SEC) as client:
+    async with scrub_http_log_noise(), httpx.AsyncClient(timeout=_STATS_TIMEOUT_SEC) as client:
         for base_url in urls:
             url = f"{base_url}?mode={mode_norm}&period={period_norm}&limit={limit_norm}"
             try:
