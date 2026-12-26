@@ -208,6 +208,8 @@ def verify_api_key(secret: str | None) -> bool:
             if str(row.get("last_used_at") or "") != now:
                 row["last_used_at"] = now
                 _write_api_keys(rows)
+            if request := current_http_request():
+                request.state.console_key_id = row.get("id")
             return True
     return False
 

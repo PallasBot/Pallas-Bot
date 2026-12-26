@@ -376,6 +376,11 @@ async def deliver_repeater_answers(bot_id: int, group_id: int, answers, *, fanou
             first_send_deadline = None
             if message_preview_enabled():
                 capture_delivered(key, msg.extract_plain_text())
+            if isinstance(answers, PreparedReplies):
+                from pallas.core.platform.ingress.repeater_groups import record_delivery
+
+                mode = "cross" if answers.reply_source == "cross_group" else "local"
+                record_delivery(key, "repeat" if answers.continuous_repeat else mode)
             trace_decision(group_id, source_id, bot_id, "repeater_delivery", "sent")
             if isinstance(answers, PreparedReplies):
                 await answers.confirm(msg)

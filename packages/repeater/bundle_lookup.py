@@ -60,6 +60,7 @@ async def find_reply_bundle_bounded(chat: Chat) -> Any | None:
     from .responder import corpus_scope, plugin_config
 
     if not plugin_config.for_group(group_id).repeater_answer_enabled:
+        mark(data, "lookup", "answer_disabled")
         return None
     scope = corpus_scope(group_id)
     key = (group_id, bot_id, raw_message, keywords)

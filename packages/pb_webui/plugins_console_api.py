@@ -37,7 +37,7 @@ from packages.pb_webui.console_openapi_models import (
     _ApiOkResponse,
 )
 from packages.pb_webui.console_openapi_models import plugin_config_response as _plugin_config_response
-from pallas.console.webui import PluginConfigApplyError, apply_plugin_config_patch, plugin_config_payload
+from pallas.console.webui import PluginConfigApplyError, plugin_config_payload
 
 from .config import Config
 from .console_read_cache import cached_read, drop_read_cache
@@ -1649,6 +1649,12 @@ def register_plugins_console_router(
             },
         })
 
+    @router.get(f"{x}/plugins/{{plugin_name}}/config/history", response_model=_ApiOkResponse[list[dict[str, Any]]])
+    async def _plugin_config_history(plugin_name: str) -> JSONResponse:
+        from pallas.console.webui.config_history import history
+
+        return JSONResponse({"ok": True, "data": history(plugin_name)}, headers={"Cache-Control": "no-store"})
+
     @router.get(
         f"{x}/plugins/{{plugin_name}}/config",
         include_in_schema=True,
@@ -1720,7 +1726,9 @@ def register_plugins_console_router(
     ) -> JSONResponse:
         check_pallas_write_token(plugin_config, x_pallas_token=x_pallas_token, token=token)
         try:
-            data = apply_plugin_config_patch(plugin_name, dict(body.values or {}))
+            from pallas.console.webui.config_history import save
+
+            data = save(plugin_name, dict(body.values or {}))
         except PluginConfigApplyError as e:
             raise HTTPException(status_code=500, detail=e.detail) from None
         except ValueError as e:

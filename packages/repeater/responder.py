@@ -134,6 +134,7 @@ class PreparedReplies:
     corpus_token: str | None = "global"
     source_message_id: int | None = None
     continuous_repeat: bool = False
+    reply_source: str = "same_group"
 
     async def __aiter__(self):
         for message in self.messages:
@@ -552,6 +553,7 @@ class Responder:
             token,
             source_message_id=getattr(chat_data, "message_id", None),
             continuous_repeat=bundle.pick_path == "continuous_repeat",
+            reply_source=bundle.reply_source,
         )
 
     @staticmethod
@@ -799,9 +801,13 @@ class Responder:
                 pre_answer.messages += answer.messages
 
         rejected = set()
+        max_count = 0
 
         def consider(answer: Answer) -> None:
+            nonlocal max_count
             count = answer.count
+            if allowed_group_ids is None or answer.group_id == group_id or answer.group_id in allowed_group_ids:
+                max_count = max(max_count, count)
             if not is_drunk and count < answer_count_threshold:
                 rejected.add("count")
                 return
@@ -859,12 +865,22 @@ class Responder:
                 other_group_cache.clear()
                 source_groups.clear()
                 rejected.clear()
+                max_count = 0
                 ban_keywords = await BanManager.find_ban_keywords(context=expanded, group_id=group_id)
                 for answer in expanded.answers:
                     consider(answer)
                 if candidate_answers:
                     record_reply_decision("bundle_expand_found")
 
+        if not is_drunk:
+            from pallas.core.platform.ingress.repeater_groups import record_sample
+
+            discount = int(chat_data.keywords_len == ChatData._keywords_size)
+            thresholds = [
+                scaled_answer_threshold(base - discount, persona, in_hosted_activity=in_hosted_activity)
+                for base in range(1, 5)
+            ]
+            record_sample(chat_data, [int(max_count > 0 and max_count >= t) for t in thresholds])
         if not candidate_answers:
             reason = next((key for key in reversed(BUNDLE_REJECTIONS) if key in rejected), "empty")
             record_reply_decision(f"bundle_reject_{reason}")
@@ -927,6 +943,10 @@ class Responder:
         reply_source = "same_group" if int(final_answer.group_id) == int(group_id) else "cross_group"
         recent_hit = answer_str in recent_message
         repeat_hit = answer_str in recent_sent
+        if not is_drunk:
+            from pallas.core.platform.ingress.repeater_groups import record_selection
+
+            record_selection(chat_data, [int(final_answer.count >= t) for t in thresholds], repeat_hit)
 
         plan = Responder._plan_from_answer_text(answer_str, answer_keywords)
         if plan is None:

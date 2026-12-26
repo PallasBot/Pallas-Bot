@@ -268,6 +268,21 @@ def read_record(group_id: int, message_id: int, bot_id: int) -> tuple[dict[str, 
         return None
 
 
+def group_timelines(group_id: int) -> list[dict[str, Any]]:
+    """只读取判定轨迹，不取消息和回复正文。"""
+    epoch = _epoch
+    if epoch is None:
+        return []
+    with _transaction() as db:
+        if db is None or _setting(db) != (1, epoch):
+            return []
+        rows = db.execute(
+            "SELECT timeline FROM entries WHERE group_id=? AND expires_at>? ORDER BY at DESC LIMIT 5000",
+            (group_id, time.time()),
+        ).fetchall()
+    return [json.loads(row[0]) for row in rows] if epoch == _epoch else []
+
+
 def search_records(
     *,
     keyword: str = "",

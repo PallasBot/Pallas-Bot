@@ -455,7 +455,9 @@ def apply_plugin_config_raw_toml(plugin_name: str, text: str) -> dict[str, Any]:
             patch[leaf["name"]] = value
     if not patch:
         raise ValueError("没有可识别的插件配置键")
-    return apply_plugin_config_patch(plugin_name, patch)
+    from .config_history import save
+
+    return save(plugin_name, patch)
 
 
 def apply_plugin_config_patch(

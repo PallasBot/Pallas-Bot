@@ -41,6 +41,40 @@ def entry(now, message_id, source, *, bot=1, group=2):
     )
 
 
+def test_offline_replay_learns_only_from_previous_messages():
+    from pallas.core.platform.ingress.repeater_groups import replay_messages
+
+    rows = [SimpleNamespace(message_id=i, raw_message=k, keywords=k, time=i) for i, k in enumerate("ABABA")]
+    result = replay_messages([rows[0], *rows])
+    assert result["messages"] == 5
+    assert result["hits"] == 3
+    assert result["replay"] == [3, 1, 0, 0]
+    for row in rows:
+        row.keywords = ""
+        row.plain_text = row.raw_message
+    assert replay_messages(rows, lambda text, topK: [text]) == result
+
+
+def test_group_replay_scopes_and_deduplicates(configured):
+    from pallas.core.platform.ingress.repeater_groups import summarize
+
+    archive.configure_archive(True)
+    first = entry(configured[0], 1, "private")
+    first.timeline.update(outcome="sent", delivery="cross", learn="enqueued", replay=[1, 1, 0, 0], selected=[1, 0, 0, 0])
+    second = entry(configured[0], 2, "hidden")
+    second.timeline.update(steps=[{"stage": "select", "reason": "reject_count"}], replay=[1, 0, 0, 0])
+    archive._write_batch(archive.archive_epoch(), [first, second, entry(configured[0], 3, "other", group=4)])
+    rows = archive.group_timelines(2)
+    result = summarize([*rows, first.timeline])
+    assert result["messages"] == 2 and result["cross"] == result["answers"] == result["learned"] == 1
+    assert result["reasons"] == {"reject_count": 1}
+    assert result["replay"] == [2, 1, 0, 0]
+    assert result["references"] == result["retained"] == [1, 0, 0, 0]
+    assert "private" not in str(result)
+    configured[0] += 86401
+    assert not archive.group_timelines(2)
+
+
 def test_opt_in_restart_search_and_disable(configured):
     assert not archive.archive_path().exists()
     assert not archive.search_records()["archive_enabled"]

@@ -88,6 +88,8 @@ def repeater_groups(fields: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 ],
             }
         title = field.get("ui_group") or "其他"
+        if key in {"topics_size", "topics_importance", "image_candidate_weight"}:
+            title = "候选排序"
         area = {
             "接话": "接话与复读",
             "复读": "接话与复读",
@@ -97,9 +99,10 @@ def repeater_groups(fields: list[dict[str, Any]]) -> list[dict[str, Any]]:
             "学习与持久化": "高级设置",
             "多账号接话": "高级设置",
             "诊断": "高级设置",
+            "候选排序": "高级设置",
         }.get(title, title)
         group = groups.setdefault(title, {"id": f"ui:{title}", "title": title, "area": area, "field_names": []})
-        if title in {"学习与持久化", "诊断"}:
+        if title in {"学习与持久化", "诊断", "候选排序", "多账号接话"}:
             group["advanced"] = True
         group["field_names"].append(key)
     return list(groups.values())
