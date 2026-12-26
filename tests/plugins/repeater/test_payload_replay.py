@@ -126,6 +126,15 @@ def test_replay_validation_keeps_escaped_data_or_rejects_the_whole_message(segme
         assert parsed is None
 
 
+def test_face_replay_restores_boolean_and_omits_blank_result():
+    from packages.repeater.message_payload import parse_replayable_message
+
+    msg = parse_replayable_message("[CQ:face,id=476,resultId=,large=false][CQ:face,id=5,large=True,resultId=2]")
+    assert msg[0].data == {"id": "476", "large": False}
+    assert msg[1].data == {"id": "5", "large": True, "resultId": "2"}
+    assert parse_replayable_message("prefix[CQ:face,id=]") is None
+
+
 def test_event_message_conversion_keeps_legacy_fallbacks() -> None:
     from pallas.core.platform.ingress.message_payload import event_message_to_cq
 

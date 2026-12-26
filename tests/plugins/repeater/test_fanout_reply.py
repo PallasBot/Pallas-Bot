@@ -248,6 +248,11 @@ async def test_send_repeater_answers_records_corpus_route_once(monkeypatch):
 @pytest.mark.asyncio
 async def test_send_repeater_answers_registers_sent_message_for_reply_context(monkeypatch):
     import packages.repeater as repeater
+    from packages.repeater import message_payload
+
+    monkeypatch.setattr(message_payload, "_invalid_media", {})
+    expired = Message("[CQ:image,file=expired]")
+    attempts = []
 
     class FakeConfig:
         async def refresh_cooldown(self, _key: str) -> None:
@@ -255,7 +260,8 @@ async def test_send_repeater_answers_registers_sent_message_for_reply_context(mo
 
     class FakeBot:
         async def send_group_msg(self, **_kwargs):
-            if str(_kwargs["message"]) == "失败片段":
+            if _kwargs["message"] == expired:
+                attempts.append(1)
                 raise ActionFailed(retcode=100, message="HTTP download failed: 400")
             return {"message_id": 70001}
 
@@ -275,7 +281,7 @@ async def test_send_repeater_answers_registers_sent_message_for_reply_context(mo
 
     confirm = AsyncMock()
     prepared = PreparedReplies(
-        [Message("原句"), Message("失败片段")], confirm, "trigger", "answer", source_message_id=-700
+        [Message("原句"), expired, expired], confirm, "trigger", "answer", source_message_id=-700
     )
 
     async def pass_proc(item, *_args):
@@ -292,6 +298,7 @@ async def test_send_repeater_answers_registers_sent_message_for_reply_context(mo
     monkeypatch.setattr("pallas.product.llm.bot_reply_context.record_bot_reply_context", recorder)
 
     await fanout_reply.send_repeater_answers(10001, 20002, prepared)
+    assert attempts == [1]
     confirm.assert_awaited_once_with(Message("复读回复"))
     preview = timeline.snapshot_message_preview((20002, -700, 10001))
     assert preview is not None

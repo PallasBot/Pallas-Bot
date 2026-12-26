@@ -51,6 +51,9 @@ def test_invalid_message_payload_is_not_retryable_or_risk_limited() -> None:
 
     face = ActionFailed(retcode=100, wording="QQ system face id 526 is absent from the current catalog")
     assert send_queue.classify_send_queue_error("send_group_msg", face) == "invalid_message_payload"
+    for detail in ("face.large must be a boolean", "face.resultId must not be empty"):
+        error = ActionFailed(retcode=100, wording=detail)
+        assert send_queue.classify_send_queue_error("send_group_msg", error) == "invalid_message_payload"
 
     error = ActionFailed(
         retcode=1400,
