@@ -708,6 +708,12 @@ async def deliver_llm_callback_success(
     delivery_segments = list(reply_segments)
     ordinary_cancel_reason = ""
     tool_trace = parsed_agent_trace or task.get("agent_trace")
+    ambient_text = (
+        task_type == LLM_CHAT_TASK_TYPE
+        and task.get("speak_trigger") == "ambient"
+        and not task.get("is_to_me")
+        and not (isinstance(tool_trace, dict) and tool_trace.get("tool_call_count"))
+    )
     if delivery_segments and task_type == LLM_CHAT_TASK_TYPE and not bool(task.get("is_to_me", False)):
         from pallas.product.llm.group_activity import should_abandon_ordinary_reply
         from pallas.product.llm.reply_necessity import ambient_clarification_only
@@ -720,8 +726,7 @@ async def deliver_llm_callback_success(
         )
         if (
             not ordinary_cancel_reason
-            and trigger == "ambient"
-            and not (isinstance(tool_trace, dict) and tool_trace.get("tool_call_count"))
+            and ambient_text
             and ambient_clarification_only(str(task.get("user_text") or ""), learned_reply_text)
         ):
             ordinary_cancel_reason = "ambient_clarification"
@@ -854,28 +859,37 @@ async def deliver_llm_callback_success(
                 if gate_skip_reason:
                     break
             from pallas.core.platform.ai_callback.delivery import send_group_message_with_receipt
+            from pallas.core.platform.ingress.send_queue import SendExpiredError, capture_send_queue_wait, send_deadline
             from pallas.product.llm.sticker_followup import llm_sticker_followup_origin
 
             ownership = suppress_outgoing_sticker_followup() if sticker_followup_owned else nullcontext()
             llm_origin = task_type in LEGACY_LLM_CHAT_TASK_TYPES
             origin = llm_sticker_followup_origin() if llm_origin else nullcontext()
             queue_wait_observation = nullcontext()
+            deadline = nullcontext()
             if index == 0 and llm_origin:
-                from pallas.core.platform.ingress.send_queue import capture_send_queue_wait
-
                 if not claim_ordinary_reply(task, _safe_int(group_id), _safe_int(bot_id)):
                     ordinary_cancel_reason = "reply_already_claimed"
                     reply_text = ""
                     break
                 queue_wait_observation = capture_send_queue_wait(capture_first_send_queue_wait)
-            with ownership, origin, queue_wait_observation:
-                receipt = await send_group_message_with_receipt(
-                    bot,
-                    group_id,
-                    segment,
-                    reply_to_message_id=reply_to_message_id if index == 0 else None,
-                    at_user_id=at_user_id if index == 0 else None,
-                )
+                if ambient_text:
+                    deadline = send_deadline(delivery_started_at + 15)
+            try:
+                with ownership, origin, queue_wait_observation, deadline:
+                    receipt = await send_group_message_with_receipt(
+                        bot,
+                        group_id,
+                        segment,
+                        reply_to_message_id=reply_to_message_id if index == 0 else None,
+                        at_user_id=at_user_id if index == 0 else None,
+                    )
+            except SendExpiredError:
+                if not ambient_text or index:
+                    raise
+                ordinary_cancel_reason = "ambient_expired"
+                reply_text = ""
+                break
             if index == 0:
                 bot_message_id = receipt.message_id
                 if receipt.delivered:
