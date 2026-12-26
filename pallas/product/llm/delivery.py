@@ -707,14 +707,24 @@ async def deliver_llm_callback_success(
     learned_reply_text = "\n".join(reply_segments)
     delivery_segments = list(reply_segments)
     ordinary_cancel_reason = ""
+    tool_trace = parsed_agent_trace or task.get("agent_trace")
     if delivery_segments and task_type == LLM_CHAT_TASK_TYPE and not bool(task.get("is_to_me", False)):
         from pallas.product.llm.group_activity import should_abandon_ordinary_reply
+        from pallas.product.llm.reply_necessity import ambient_clarification_only
 
+        trigger = str(task.get("speak_trigger") or "")
         ordinary_cancel_reason = should_abandon_ordinary_reply(
             group_id,
             source_message_id=task.get("message_id"),
-            trigger=str(task.get("speak_trigger") or ""),
+            trigger=trigger,
         )
+        if (
+            not ordinary_cancel_reason
+            and trigger == "ambient"
+            and not (isinstance(tool_trace, dict) and tool_trace.get("tool_call_count"))
+            and ambient_clarification_only(str(task.get("user_text") or ""), learned_reply_text)
+        ):
+            ordinary_cancel_reason = "ambient_clarification"
         if ordinary_cancel_reason:
             delivery_segments = []
             reply_text = ""
@@ -974,7 +984,6 @@ async def deliver_llm_callback_success(
             "agent_delivery",
             delivery_reason,
         )
-    tool_trace = parsed_agent_trace or task.get("agent_trace")
     emit_turn_delivery_telemetry(
         task_id,
         task,

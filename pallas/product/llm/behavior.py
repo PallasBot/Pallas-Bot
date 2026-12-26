@@ -399,6 +399,19 @@ def confirmed_topics(run: BehaviorRun, followup: str) -> list[str]:
     return sorted(term for term in shared if term.isalpha() and 2 <= len(term) <= 16)
 
 
+def topic_followup(run: BehaviorRun, turns: list[Any]) -> str:
+    first = turns[0]
+    if len(turns) < 2 or not re.fullmatch(r"(?:嗯+|对|是的|对啊|哈哈+)[，。！!~～]*", first.content.strip()):
+        return first.content
+    second = turns[1]
+    if (
+        int(second.created_at) - int(first.created_at) <= 10
+        and getattr(second, "user_id", None) == getattr(first, "user_id", None) == run.user_id
+    ):
+        return second.content
+    return first.content
+
+
 def derailment_signals(text: str) -> list[str]:
     return [token for token in _DERAILED_TOKENS if token in text]
 
@@ -543,6 +556,6 @@ def infer_behavior_feedback(
     if shadow_feedback is not None:
         payload["shadow_feedback"] = shadow_feedback
     if window_session_turns and outcome in (BehaviorOutcome.NEUTRAL, BehaviorOutcome.ENGAGED):
-        if topics := confirmed_topics(run, window_turns[0].content):
+        if topics := confirmed_topics(run, topic_followup(run, window_turns)):
             payload["confirmed_topics"] = topics
     return outcome, payload
