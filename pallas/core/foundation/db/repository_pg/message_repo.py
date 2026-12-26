@@ -34,6 +34,22 @@ def row_to_message(row: MessageRow) -> Message:
     )
 
 
+def recent_groups_query(bot_ids: set[int], *, since_time: int, limit: int):
+    pairs = (
+        select(MessageRow.bot_id, MessageRow.group_id)
+        .where(MessageRow.bot_id.in_(bot_ids), MessageRow.time >= since_time)
+        .distinct()
+        .subquery()
+    )
+    rank = func.row_number().over(partition_by=pairs.c.bot_id, order_by=pairs.c.group_id)
+    ranked = select(pairs, rank.label("rn")).subquery()
+    return (
+        select(ranked.c.bot_id, ranked.c.group_id)
+        .where(ranked.c.rn <= max(1, min(limit, 512)))
+        .order_by(ranked.c.bot_id, ranked.c.group_id)
+    )
+
+
 class PgMessageRepository:
     # MessageRow 有 8 列，asyncpg 单语句参数上限 32767，保守取 4000 行/批
     _BULK_BATCH_SIZE = 4000
@@ -156,6 +172,11 @@ class PgMessageRepository:
             result = await session.execute(stmt)
             rows = list(result.scalars().all())
         return [row_to_message(r) for r in rows]
+
+    async def recent_groups_for_bots(self, bot_ids: set[int], *, since_time: int, limit: int) -> set[int]:
+        stmt = recent_groups_query(bot_ids, since_time=since_time, limit=limit)
+        async with _repo.get_session(read_only=True) as session:
+            return {int(row[1]) for row in await session.execute(stmt)}
 
     async def list_recent_group_ids_for_bot(
         self,
