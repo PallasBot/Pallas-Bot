@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Pallas-Bot 控制台 API",
-    "version": "4dbfcf1-dirty",
+    "version": "607c386-dirty",
     "description": "仅包含控制台 API 前缀下的接口。"
   },
   "paths": {
@@ -29511,6 +29511,87 @@
         }
       }
     },
+    "/pallas/api/db/storage": {
+      "get": {
+        "tags": [
+          "Pallas-Bot 控制台"
+        ],
+        "summary": " Db Storage",
+        "operationId": "_db_storage_pallas_api_db_storage_get",
+        "parameters": [
+          {
+            "name": "token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Token"
+            }
+          },
+          {
+            "name": "X-Pallas-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Pallas-Token"
+            }
+          },
+          {
+            "name": "X-Pallas-Api-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Pallas-Api-Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbStorageResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/pallas/api/db/health": {
       "get": {
         "tags": [
@@ -39304,6 +39385,156 @@
           "message"
         ],
         "title": "ConfigApplicationData"
+      },
+      "DbSqliteFiles": {
+        "properties": {
+          "database_bytes": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Database Bytes"
+          },
+          "wal_bytes": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Wal Bytes"
+          },
+          "shm_bytes": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Shm Bytes"
+          }
+        },
+        "type": "object",
+        "required": [
+          "database_bytes",
+          "wal_bytes",
+          "shm_bytes"
+        ],
+        "title": "DbSqliteFiles"
+      },
+      "DbStorageObject": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "size_bytes": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Size Bytes"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "size_bytes"
+        ],
+        "title": "DbStorageObject"
+      },
+      "DbStorageResponse": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "title": "Ok",
+            "default": true
+          },
+          "data": {
+            "$ref": "#/components/schemas/DbStorageUsage"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "title": "DbStorageResponse"
+      },
+      "DbStorageUsage": {
+        "properties": {
+          "backend": {
+            "type": "string",
+            "enum": [
+              "sqlite",
+              "postgresql",
+              "mongodb"
+            ],
+            "title": "Backend"
+          },
+          "scope": {
+            "type": "string",
+            "enum": [
+              "sqlite_files",
+              "managed_objects"
+            ],
+            "title": "Scope"
+          },
+          "total_bytes": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total Bytes"
+          },
+          "known_table_bytes": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Known Table Bytes"
+          },
+          "tables_complete": {
+            "type": "boolean",
+            "title": "Tables Complete"
+          },
+          "measured_at": {
+            "type": "number",
+            "title": "Measured At"
+          },
+          "tables": {
+            "items": {
+              "$ref": "#/components/schemas/DbStorageObject"
+            },
+            "type": "array",
+            "title": "Tables"
+          },
+          "sqlite_files": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DbSqliteFiles"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "backend",
+          "scope",
+          "total_bytes",
+          "known_table_bytes",
+          "tables_complete",
+          "measured_at",
+          "tables"
+        ],
+        "title": "DbStorageUsage"
       },
       "DiskVolume": {
         "properties": {

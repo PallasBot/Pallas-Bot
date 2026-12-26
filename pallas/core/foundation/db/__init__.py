@@ -48,6 +48,32 @@ from .runtime import (
     require_supported_db_backend,
 )
 
+# 初始化与存储占用统计共用已注册的集合清单。
+MONGO_DOCUMENT_MODELS = (
+    BotConfigModule,
+    GroupConfigModule,
+    UserConfigModule,
+    Message,
+    BackgroundJob,
+    Context,
+    BlackList,
+    BlacklistAudit,
+    ImageCache,
+    SchemaMigration,
+    AdminMember,
+    PallasACL,
+    LlmChatMessage,
+    LlmMemoryEntry,
+    LlmRelationshipNote,
+    LlmMemoryEntity,
+    LlmMemoryEdge,
+    LlmMemoryCategory,
+    LlmMemoryHierStatus,
+    StickerLabel,
+    StickerLibraryItem,
+    UserStickerStat,
+)
+
 CONTEXT_REPO_REGISTRY: dict[str, Callable[[], ContextRepository]] = {}
 MESSAGE_REPO_REGISTRY: dict[str, Callable[[], MessageRepository]] = {}
 BLACKLIST_REPO_REGISTRY: dict[str, Callable[[], BlackListRepository]] = {}
@@ -322,30 +348,7 @@ async def init_mongodb_db() -> None:
     logger.info("[DB] MongoDB [{}] 已连接：地址 [{}:{}]", db_name, host, port)
     await init_beanie(
         database=mongo_client[db_name],
-        document_models=[
-            BotConfigModule,
-            GroupConfigModule,
-            UserConfigModule,
-            Message,
-            BackgroundJob,
-            Context,
-            BlackList,
-            BlacklistAudit,
-            ImageCache,
-            SchemaMigration,
-            AdminMember,
-            PallasACL,
-            LlmChatMessage,
-            LlmMemoryEntry,
-            LlmRelationshipNote,
-            LlmMemoryEntity,
-            LlmMemoryEdge,
-            LlmMemoryCategory,
-            LlmMemoryHierStatus,
-            StickerLabel,
-            StickerLibraryItem,
-            UserStickerStat,
-        ],
+        document_models=list(MONGO_DOCUMENT_MODELS),
     )
     _mongodb_initialized = True
     logger.info("[DB] MongoDB {} 已连接", db_name)

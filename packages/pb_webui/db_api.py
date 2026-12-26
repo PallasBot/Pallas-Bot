@@ -13,6 +13,8 @@ from nonebot import logger
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.background import BackgroundTask
 
+from pallas.core.foundation.db.storage_usage import DbStorageUsage
+
 from .console_read_cache import cached_read, drop_read_cache
 from .extended_common import (
     check_pallas_write_token,
@@ -487,6 +489,11 @@ class _DbMigrateMongoPgBody(BaseModel):
     tables: list[str] = Field(default_factory=list, max_length=32)
 
 
+class DbStorageResponse(BaseModel):
+    ok: bool = True
+    data: DbStorageUsage
+
+
 def register_db_router(
     router: APIRouter,
     *,
@@ -515,6 +522,31 @@ def register_db_router(
             logger.exception("[WebUI] 数据库概览失败")
             raise HTTPException(status_code=500, detail=str(e)) from e
         return JSONResponse({"ok": True, "data": data})
+
+    @router.get(f"{x}/db/storage", response_model=DbStorageResponse)
+    async def _db_storage() -> DbStorageResponse:
+        from pallas.core.foundation.db import get_db_backend
+        from pallas.core.foundation.db.storage_usage import database_storage_usage
+
+        async def load_storage() -> dict[str, Any]:
+            try:
+                return (await database_storage_usage()).model_dump(mode="json")
+            except Exception as exc:  # noqa: BLE001
+                # The shared cache logs loader error messages during stale fallback.
+                raise RuntimeError("数据库占用统计暂不可用") from exc
+
+        try:
+            data = await cached_read(
+                key=f"db_storage:{get_db_backend()}",
+                loader=load_storage,
+                ttl_sec=60.0,
+                stale_sec=300.0,
+                swr=True,
+            )
+        except Exception as exc:  # noqa: BLE001
+            # Do not surface connection strings, database names or filesystem paths.
+            raise HTTPException(status_code=503, detail="数据库占用统计暂不可用") from exc
+        return DbStorageResponse(data=DbStorageUsage.model_validate(data))
 
     @router.get(f"{x}/db/health", include_in_schema=True)
     async def _db_health() -> JSONResponse:

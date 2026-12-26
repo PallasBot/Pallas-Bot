@@ -3,6 +3,7 @@
 | 方法 | 路径 | 写 | 说明 |
 | --- | --- | --- | --- |
 | GET | `/db/overview` | | 表概览、行数、后端类型 |
+| GET | `/db/storage` | | Bot 数据库总占用、各表/集合实际存储量（含索引）与采样时间 |
 | GET | `/db/health` | | 健康状态、原因摘要、连接池摘要 |
 | GET | `/db/tables` | | 表白名单元数据与是否可分页浏览 |
 | GET | `/db/table-rows` | | 白名单表分页只读（`bot_config`/`group_config`/`user_config`/`blacklist`/`blacklist_audit`） |
@@ -27,6 +28,8 @@
 
 `/db/table-rows` 的 `table` 参数支持 `bot_config` / `group_config` / `user_config` / `blacklist` / `blacklist_audit`；
 `/db/table-row` 的写入参数仍仅支持前三种 config 表，黑名单审计只读。
+
+`/db/storage` 为只读、独立缓存（60 秒）统计。PostgreSQL/MongoDB 合计仅包含 Bot 注册的表或集合及索引，不包含同库其他应用的数据；SQLite 总量为数据库主文件、WAL 与 SHM 文件大小之和，各表包含表及索引 B-tree 页，合计可能不等于文件大小。统计不含日志、备份、外部图片文件或 Redis。部分不可测对象返回 null，不以 0 冒充已测结果；采样时间与已测表合计可用于标识部分或缓存结果。
 
 备份为异步 job；大表读取有超时（WebUI 使用 `DB_HEAVY_READ_TIMEOUT_MS`）。
 

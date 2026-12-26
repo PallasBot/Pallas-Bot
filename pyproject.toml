@@ -132,5 +132,5 @@ addopts = ["--import-mode=importlib"]
 
 # 测试总量预算（CI 由 tools/check_test_budget.py 检查）；超限需在同一 PR 调整并说明原因。
 [tool.test_budget]
-max_files = 144  # 增加控制面 bootstrap 生命周期回归
-max_collected = 2549  # 增加 bootstrap 响应校验、续期及路由保持回归
+max_files = 145  # 增加数据库存储占用回归
+max_collected = 2554  # 增加数据库存储占用回归（5 项）
