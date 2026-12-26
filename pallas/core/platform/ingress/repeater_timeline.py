@@ -8,6 +8,8 @@ from math import ceil
 from time import monotonic, time
 from typing import Any
 
+from pallas.core.foundation import repeater_archive
+
 type Key = tuple[int, int | None, int]
 
 _RECORD_TTL = 120
@@ -52,6 +54,7 @@ def _capture_source(key: Key, row: "Timeline", text: str | None) -> None:
         return
     timer = get_running_loop().call_later(remaining, _forget_preview, key)
     _previews[key] = MessagePreview(text, expires_at, timer)
+    _enqueue_archive(key, row)
 
 
 def capture_source(event: Any, text: str) -> None:
@@ -69,6 +72,8 @@ def capture_delivered(key: Key, text: str) -> None:
         item.delivered.append(_preview_text(text))
     else:
         item.more = True
+    if row := records.get(key):
+        _enqueue_archive(key, row)
 
 
 def _preview_text(text: str) -> str | None:
@@ -136,6 +141,7 @@ class Timeline:
     learn: str | None = None
     learn_ms: float | None = None
     complete_origin: bool = True
+    archive_epoch: int | None = None
 
     def append(self, stage: str, end: float, reason: str = "") -> None:
         end = max(self.last, end)
@@ -179,21 +185,36 @@ def begin(event: Any) -> None:
         return
     origin = getattr(event, "_repeat_received", None)
     start = origin if origin is not None else now
-    row = Timeline(start, start, time() - (now - start), complete_origin=origin is not None)
+    row = Timeline(
+        start,
+        start,
+        time() - (now - start),
+        complete_origin=origin is not None,
+        archive_epoch=repeater_archive.archive_epoch(),
+    )
     if origin is not None:
         if queued := getattr(event, "_repeat_queued", None):
             row.append("ingress", queued)
             row.append("scheduler", getattr(event, "_repeat_scheduled", now))
         row.append("dispatch", now)
     store(key, row)
+    _enqueue_archive(key, row)
 
 
 def branch(source: Key, bot_id: int) -> None:
     row = records.get(source)
     if row and bot_id != source[2] and monotonic() - row.start < _RECORD_TTL:
         key = (*source[:2], bot_id)
-        branch_row = Timeline(row.start, row.last, row.at, row.steps.copy(), complete_origin=row.complete_origin)
+        branch_row = Timeline(
+            row.start,
+            row.last,
+            row.at,
+            row.steps.copy(),
+            complete_origin=row.complete_origin,
+            archive_epoch=row.archive_epoch,
+        )
         store(key, branch_row)
+        _enqueue_archive(key, branch_row)
         if _preview_enabled and (item := _previews.get(source)) is not None:
             _capture_source(key, branch_row, item.source)
 
@@ -222,6 +243,7 @@ def step(key: Key, stage: str, reason: str = "") -> None:
     if stage == "learn":
         row.learn = reason
         row.learn_ms = round((now - row.start) * 1000, 2)
+        _enqueue_archive(key, row)
         return
     if row.outcome != "pending" or len(row.steps) >= 64:
         return
@@ -238,6 +260,7 @@ def step(key: Key, stage: str, reason: str = "") -> None:
             row.outcome = "skipped"
     if row.outcome != "pending":
         records.move_to_end(key)
+        _enqueue_archive(key, row)
     if row.outcome == "sent" and row.complete_origin:
         values: dict[str, float] = defaultdict(float)
         for item in row.steps:
@@ -266,6 +289,30 @@ def snapshot(key: Key) -> dict[str, Any] | None:
         "total_ms": round((row.last - row.start) * 1000, 2),
         "complete_origin": row.complete_origin,
     }
+
+
+def _enqueue_archive(key: Key, row: Timeline) -> None:
+    if row.archive_epoch is None or row.archive_epoch != repeater_archive.archive_epoch():
+        return
+    timeline = snapshot(key)
+    if timeline is None:
+        return
+    from .reply_coordination import decision_trace
+
+    timeline["decision_stages"] = decision_trace(key[0], key[1]).get(key[2], {}) if key[1] else {}
+    item = _previews.get(key)
+    repeater_archive.enqueue(
+        row.archive_epoch,
+        timeline,
+        item.source if item else None,
+        tuple(item.delivered) if item else (),
+        item.more if item else False,
+    )
+
+
+def archive_decision(key: Key) -> None:
+    if repeater_archive.archive_epoch() is not None and (row := records.get(key)):
+        _enqueue_archive(key, row)
 
 
 def percentiles() -> dict[str, dict[str, float]]:

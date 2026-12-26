@@ -278,7 +278,7 @@ def test_container_metrics_are_scoped_and_unknown_is_not_unlimited(tmp_path, mon
 
 
 @pytest.mark.asyncio
-async def test_runtime_endpoint_samples_first_request_and_shares_system_snapshot(monkeypatch) -> None:
+async def test_runtime_endpoint_samples_first_request_and_shares_system_snapshot(monkeypatch, tmp_path) -> None:
     from unittest.mock import AsyncMock, Mock
 
     import psutil
@@ -449,6 +449,41 @@ async def test_runtime_endpoint_samples_first_request_and_shares_system_snapshot
             for other in ({"group_id": 104}, {"bot_id": 102}, {"message_id": 89}):
                 assert (await client.get(path, params=params | other)).json()["data"]["stages"] == {}
             assert (await client.get(path, params=params | {"message_id": 0})).status_code == 422
+            # Archived records are available after the recent process cache expires.
+            from pallas.core.foundation import repeater_archive
+
+            monkeypatch.setenv("PALLAS_DATA_DIR", str(tmp_path))
+            monkeypatch.setattr(
+                "pallas.product.llm.secret_guard.collect_secret_values", lambda **_: ["synthetic-secret"]
+            )
+            repeater_archive.configure_archive(True)
+            timeline.configure_message_preview(True)
+            try:
+                fresh = SimpleNamespace(self_id=101, group_id=103, message_id=-90)
+                timeline.begin(fresh)
+                timeline.capture_source(fresh, "归档关键词 synthetic-secret")
+                trace_decision(103, -90, 101, "gate", "accepted")
+                trace_decision(103, -90, 101, "candidate", "none")
+                trace_decision(103, -90, 101, "agent", "skip:ambient_no_topic")
+                await repeater_archive.flush_archive()
+                clock[0] += 121
+                monkeypatch.setattr(home, "get_bots", dict)
+                search = await client.post(
+                    "/pallas/api/repeater-metrics/search", json={"keyword": "归档关键词", "bot_id": 101}
+                )
+                assert search.status_code == 200
+                assert search.headers["cache-control"] == "no-store"
+                archived_rows = search.json()["data"]["recent"]
+                assert [row["message_id"] for row in archived_rows] == [-90]
+                assert "synthetic-secret" not in search.text
+                result = await client.get(path, params=params | {"message_id": -90, "include_content": True})
+                assert result.json()["data"]["archived"]
+                assert result.json()["data"]["stages"]["agent"] == "skip:ambient_no_topic"
+                assert result.json()["data"]["message_preview"]["source"] == "归档关键词 [已屏蔽]"
+            finally:
+                repeater_archive.configure_archive(False)
+                timeline.configure_message_preview(False)
+            assert not (await client.post("/pallas/api/repeater-metrics/search", json={})).json()["data"]["recent"]
     finally:
         clear_extended_read_cache()
 

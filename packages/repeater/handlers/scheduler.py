@@ -23,6 +23,23 @@ from ..runtime_stats import prune_repeater_runtime_caches
 driver = get_driver()
 
 
+@scheduler.scheduled_job("interval", minutes=1, id="pallas_repeater_archive_cleanup")
+async def cleanup_repeater_archive() -> None:
+    from pallas.core.foundation.repeater_archive import cleanup_archive
+
+    try:
+        await asyncio.to_thread(cleanup_archive)
+    except Exception:  # noqa: BLE001
+        logger.warning("Repeater diagnostic archive cleanup failed")
+
+
+@driver.on_shutdown
+async def flush_repeater_archive() -> None:
+    from pallas.core.foundation.repeater_archive import flush_archive
+
+    await flush_archive()
+
+
 async def run_image_cache_prune() -> None:
     try:
         await run_lifecycle_dataset_maintenance("image_cache")

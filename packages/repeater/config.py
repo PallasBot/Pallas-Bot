@@ -179,6 +179,14 @@ class Config(BaseModel, extra="ignore"):
         ),
         json_schema_extra=_ui("诊断", 10),
     )
+    diagnostic_message_archive: bool = Field(
+        default=False,
+        description=field_help(
+            "本地诊断归档（24 小时）",
+            "仅本机保留新诊断与通过审查的正文；最多 5 万条或 128 MiB 内容；关闭即清除归档",
+        ),
+        json_schema_extra=_ui("诊断", 20),
+    )
     enable_reaction: bool = Field(
         default=True,
         description="控制随机回应和 QQ 小黄脸回应；跟随群友回应、追加表情包分别设置",
@@ -233,13 +241,15 @@ class Config(BaseModel, extra="ignore"):
 
 
 def sync_repeater_runtime_constants(cfg: Config) -> None:
+    from pallas.core.foundation.repeater_archive import configure_archive
     from pallas.core.platform.ingress.repeater_timeline import configure_message_preview
 
     from . import emoji_reaction as emoji_mod
     from . import model as model_mod
     from . import responder as resp_mod
 
-    configure_message_preview(cfg.diagnostic_message_preview)
+    configure_archive(cfg.diagnostic_message_archive)
+    configure_message_preview(cfg.diagnostic_message_preview or cfg.diagnostic_message_archive)
     for mod in (model_mod, resp_mod, emoji_mod):
         mod.plugin_config = cfg
 

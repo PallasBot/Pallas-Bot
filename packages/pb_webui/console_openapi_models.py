@@ -774,10 +774,28 @@ class RepeaterMessagePreview(BaseModel):
     remaining_ms: int
 
 
+class RepeaterArchiveSearch(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    keyword: str = Field(default="", max_length=128)
+    message_id: int | None = None
+    bot_id: int | None = Field(default=None, gt=0)
+    group_id: int | None = Field(default=None, gt=0)
+    offset: int = Field(default=0, ge=0, le=50_000)
+    limit: int = Field(default=50, ge=1, le=100)
+
+
+class RepeaterArchiveSearchData(BaseModel):
+    archive_enabled: bool
+    recent: list[RepeaterTimeline]
+    has_more: bool
+
+
 class RepeaterTraceData(BaseModel):
     stages: dict[str, str]
     timeline: RepeaterTimeline | None = None
     preview_enabled: bool = False
+    archived: bool = False
     message_preview: RepeaterMessagePreview | None = None
 
 

@@ -58,6 +58,11 @@ pallas.toml  →  .env / .env.{ENVIRONMENT}  →  webui.json
 启动及每分钟清理到期记录，每次正文读取也检查到期时间；仅已通过鉴权和任务范围校验的详情接口可查询完整正文。聊天回合列表可显式请求当前页触发文字的限长预览，不返回投递正文。
 手动导出或备份目录时应排除该临时诊断目录。
 
+**复读本地诊断归档**独立默认关闭，不会将现有实时正文开关自动升级为磁盘留存。开启后仅记录新复读诊断与通过检查的限长正文，
+批量后台写入本机 `data/pb_webui/repeater_archive_private/diagnostics.sqlite3`。保留最多 24 小时、5 万条或 128 MiB 内容，
+以先达到的限制为准；过期条目不参与查询，定时清理；关闭清除本地归档并使旧写入失效。归档不属于语料、社区同步或业务数据库备份。
+手动备份数据目录时同样应排除该目录。
+
 启动：`bot.py` 在 `nonebot.init()` 前调用 `apply_repo_settings_to_environ()`，仅填充环境中尚未存在的键（保留 Docker Compose 注入）。
 
 数据库备份 CLI 在解析参数后也调用 `apply_repo_settings_to_environ()`，读取同一合并配置；它不初始化 NoneBot，已有进程环境变量仍优先。

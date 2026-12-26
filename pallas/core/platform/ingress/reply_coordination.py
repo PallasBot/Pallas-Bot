@@ -45,6 +45,9 @@ def trace_decision(group_id: int | None, message_id: int | None, bot_id: int, st
         from .repeater_timeline import step
 
         step((group_id, message_id, bot_id), stage, reason)
+    from .repeater_timeline import archive_decision
+
+    archive_decision((group_id, message_id, bot_id))
 
 
 def trace_repeater(event: GroupMessageEvent, stage: str, reason: str) -> None:

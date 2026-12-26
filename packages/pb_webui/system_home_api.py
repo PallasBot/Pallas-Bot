@@ -26,6 +26,8 @@ from packages.pb_webui.console_openapi_models import (
     IngressDispatchHistoryData as _IngressDispatchHistoryData,
 )
 from packages.pb_webui.console_openapi_models import (
+    RepeaterArchiveSearch,
+    RepeaterArchiveSearchData,
     RepeaterMetricsData,
     RepeaterTraceData,
     _ApiOkResponse,
@@ -770,6 +772,20 @@ def register_system_home_router(
             },
         }
 
+    @router.post(f"{x}/repeater-metrics/search", response_model=_ApiOkResponse[RepeaterArchiveSearchData])
+    async def repeater_archive_search(body: RepeaterArchiveSearch, response: Response) -> dict[str, Any]:
+        from pallas.core.foundation.repeater_archive import search_records
+
+        response.headers["Cache-Control"] = "no-store"
+        if body.message_id == 0:
+            raise HTTPException(status_code=422, detail="消息 ID 不能为 0")
+        if any(
+            value is not None and not -(2**63) <= value < 2**63
+            for value in (body.message_id, body.bot_id, body.group_id)
+        ):
+            raise HTTPException(status_code=422, detail="ID 超出范围")
+        return {"ok": True, "data": await asyncio.to_thread(search_records, **body.model_dump())}
+
     @router.get(f"{x}/repeater-metrics/trace", response_model=_ApiOkResponse[RepeaterTraceData])
     async def repeater_trace(
         response: Response,
@@ -778,6 +794,7 @@ def register_system_home_router(
         message_id: int = Query(),
         include_content: bool = Query(default=False),
     ) -> dict[str, Any]:
+        from pallas.core.foundation.repeater_archive import read_record
         from pallas.core.platform.ingress.repeater_timeline import (
             message_preview_enabled,
             snapshot,
@@ -789,6 +806,8 @@ def register_system_home_router(
         response.headers["Cache-Control"] = "no-store"
         if not message_id:
             raise HTTPException(status_code=422, detail="消息 ID 不能为 0")
+        if any(not -(2**63) <= value < 2**63 for value in (message_id, bot_id, group_id)):
+            raise HTTPException(status_code=422, detail="ID 超出范围")
         stages = {}
         timeline = None
         preview = None
@@ -798,9 +817,18 @@ def register_system_home_router(
             timeline = snapshot(key)
             if include_content and timeline is not None:
                 preview = snapshot_message_preview(key)
+        archived = False
+        if timeline is None:
+            record = await asyncio.to_thread(read_record, group_id, message_id, bot_id)
+            if record is not None:
+                timeline, archive_preview = record
+                stages = timeline.pop("decision_stages", {})
+                preview = archive_preview if include_content else None
+                archived = True
         return {
             "ok": True,
             "data": {
+                "archived": archived,
                 "stages": stages,
                 "timeline": timeline,
                 "preview_enabled": message_preview_enabled(),

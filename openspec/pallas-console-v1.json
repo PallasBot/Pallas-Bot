@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Pallas-Bot 控制台 API",
-    "version": "ab19126-dirty",
+    "version": "abad94a-dirty",
     "description": "仅包含控制台 API 前缀下的接口。"
   },
   "paths": {
@@ -12166,6 +12166,97 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/_ApiOkResponse_RepeaterMetricsData_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/pallas/api/repeater-metrics/search": {
+      "post": {
+        "tags": [
+          "Pallas-Bot 控制台"
+        ],
+        "summary": "Repeater Archive Search",
+        "operationId": "repeater_archive_search_pallas_api_repeater_metrics_search_post",
+        "parameters": [
+          {
+            "name": "token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Token"
+            }
+          },
+          {
+            "name": "X-Pallas-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Pallas-Token"
+            }
+          },
+          {
+            "name": "X-Pallas-Api-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Pallas-Api-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RepeaterArchiveSearch"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ApiOkResponse_RepeaterArchiveSearchData_"
                 }
               }
             }
@@ -45179,6 +45270,94 @@
         ],
         "title": "RedisSettingsSnapshot"
       },
+      "RepeaterArchiveSearch": {
+        "properties": {
+          "keyword": {
+            "type": "string",
+            "maxLength": 128,
+            "title": "Keyword",
+            "default": ""
+          },
+          "message_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Message Id"
+          },
+          "bot_id": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bot Id"
+          },
+          "group_id": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Group Id"
+          },
+          "offset": {
+            "type": "integer",
+            "maximum": 50000.0,
+            "minimum": 0.0,
+            "title": "Offset",
+            "default": 0
+          },
+          "limit": {
+            "type": "integer",
+            "maximum": 100.0,
+            "minimum": 1.0,
+            "title": "Limit",
+            "default": 50
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "RepeaterArchiveSearch"
+      },
+      "RepeaterArchiveSearchData": {
+        "properties": {
+          "archive_enabled": {
+            "type": "boolean",
+            "title": "Archive Enabled"
+          },
+          "recent": {
+            "items": {
+              "$ref": "#/components/schemas/RepeaterTimeline"
+            },
+            "type": "array",
+            "title": "Recent"
+          },
+          "has_more": {
+            "type": "boolean",
+            "title": "Has More"
+          }
+        },
+        "type": "object",
+        "required": [
+          "archive_enabled",
+          "recent",
+          "has_more"
+        ],
+        "title": "RepeaterArchiveSearchData"
+      },
       "RepeaterLaneActivity": {
         "properties": {
           "attempts": {
@@ -45522,6 +45701,11 @@
           "preview_enabled": {
             "type": "boolean",
             "title": "Preview Enabled",
+            "default": false
+          },
+          "archived": {
+            "type": "boolean",
+            "title": "Archived",
             "default": false
           },
           "message_preview": {
@@ -47763,6 +47947,28 @@
           "data"
         ],
         "title": "_ApiOkResponse[RedisSettingsSnapshot]"
+      },
+      "_ApiOkResponse_RepeaterArchiveSearchData_": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": true,
+            "title": "Ok",
+            "default": true
+          },
+          "data": {
+            "$ref": "#/components/schemas/RepeaterArchiveSearchData"
+          },
+          "error": {
+            "type": "null",
+            "title": "Error"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "title": "_ApiOkResponse[RepeaterArchiveSearchData]"
       },
       "_ApiOkResponse_RepeaterMetricsData_": {
         "properties": {

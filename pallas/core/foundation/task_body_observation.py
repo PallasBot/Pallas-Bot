@@ -94,12 +94,12 @@ def set_task_body_enabled(enabled: bool) -> bool:
     return enabled
 
 
-def safe_body(text: str | None) -> str | None:
+def safe_body(text: str | None, *, secrets: list[str] | None = None) -> str | None:
     if not isinstance(text, str) or not text.strip():
         return None
     from pallas.product.llm.secret_guard import redact_secrets
 
-    clean = redact_secrets(_MEDIA_PAYLOAD.sub("[媒体]", text))[0].strip()
+    clean = redact_secrets(_MEDIA_PAYLOAD.sub("[媒体]", text), secrets=secrets)[0].strip()
     return clean if len(clean) <= TEXT_LIMIT else clean[: TEXT_LIMIT - 1] + "…"
 
 
