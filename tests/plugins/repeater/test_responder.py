@@ -732,6 +732,18 @@ async def test_context_find_threshold_filtering():
                 recent_topics,
             )
             assert result == (["high_msg"], "ans_high")
+            from packages.repeater.candidates import CandidatePolicy
+            from packages.repeater.decision import DecisionSnapshot
+            from packages.repeater.ranking import RankingContext
+            from pallas.product.persona.model import ResolvedPersona
+
+            policy = CandidatePolicy(group_id, "ctx_kw", 2, 2, False, None, set(), set())
+            ranking = RankingContext(ResolvedPersona(), "normal", 0, [], [])
+            snapshot = DecisionSnapshot(context.answers, policy, [], ranking)
+            candidates, selection = Responder.replay_snapshot(snapshot, lambda a: a.messages, seed=17)
+            assert selection and selection.plan == result
+            assert candidates.reasons == ["count", None]
+            assert candidates.answers == {"ans_high": high_answer}
             foreign = high_answer.model_copy(update={"group_id": 80, "messages": ["好呀", "[CQ:at,qq=123]"]})
             context.answers = [foreign, foreign.model_copy()]
             args = (chat_data, config, reply_dict, message_dict, recent_topics)
@@ -751,6 +763,13 @@ async def test_context_find_threshold_filtering():
             assert bundle is not None
             assert bundle.message_pool == ["好呀", "另一句"]
             assert bundle.reply_source == "cross_group"
+            import random
+
+            state = random.getstate()
+            first = await Responder.find_reply_bundle(*args, seed=17)
+            assert first == await Responder.find_reply_bundle(*args, seed=17)
+            assert first and first.message_pool == bundle.message_pool
+            assert random.getstate() == state
             expanded = context.model_copy()
             context.answers = [foreign]
             with (
