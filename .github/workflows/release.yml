@@ -250,7 +250,9 @@ jobs:
 
             完整变更与修复细节见[本版 CHANGELOG](https://github.com/${{ github.repository }}/blob/${{ steps.get_version.outputs.version }}/CHANGELOG.md)。
 
-            ${{ steps.changelog.outputs.thanks }}## 下载与部署
+            ${{ steps.changelog.outputs.thanks }}
+
+            ## 下载与部署
 
             Docker 镜像和部署包均已包含控制台，无需另行下载 `dist.zip`。
 
