@@ -15,17 +15,22 @@ from typing import Any
 from nonebot import logger
 
 from pallas.product.llm.config import LlmConfig, get_llm_config
-from pallas.product.llm.inference_params import task_token_budget
+from pallas.product.llm.daily_budget import used_today
 from pallas.product.llm.kernel.memory_governance import can_read_persistent_memory
-from pallas.product.llm.memory import observation
-from pallas.product.llm.memory.rate_limit import DailyBudget, WriteCooldown, memory_llm_sem
+from pallas.product.llm.memory import auto_state, observation
+from pallas.product.llm.memory.extraction import Extraction, extraction_stats
 from pallas.product.llm.memory.store import is_llm_memory_store_available
-from pallas.product.llm.provider_client import complete_chat_message
+from pallas.product.llm.provider_client.client import task_quota_paused
 from pallas.product.llm.session_store import list_group_ambient_messages
 
-_last_write_at = WriteCooldown()
 _in_flight: set[tuple[int, int]] = set()
-_daily_budget = DailyBudget()
+_TASK = "memory_ip_knowledge"
+_IP_HINT = re.compile(
+    r"《[^》]+》|游戏|动漫|动画|番剧|电影|小说|漫画|原著|剧场版|角色|主角|反派|女主|男主|设定|"
+    r"世界观|剧情|主线|支线|结局|伏笔|编剧|配音|声优|第[一二三四五六七八九十百\d]+[集季话章卷部]|"
+    r"副本|关卡|技能|天赋|被动|机制|伤害|冷却|装备|武器|卡池|干员|阵营|阵容|职业|boss|dlc",
+    re.IGNORECASE,
+)
 
 _IP_SYSTEM_PROMPT = """你是群聊 IP 知识提炼助手。从群聊摘录中找出「可复用的 IP 事实」。
 
@@ -48,25 +53,9 @@ def _transcript(turns: list[Any]) -> str:
     participants = {
         int(getattr(turn, "user_id", 0) or 0) for turn in user_turns if int(getattr(turn, "user_id", 0) or 0)
     }
-    if len(user_turns) < 3 or len(participants) < 2:
+    if len(user_turns) < 3 or len(participants) < 2 or not any(_IP_HINT.search(t.content[:240]) for t in user_turns):
         return ""
     return observation.numbered(user_turns)
-
-
-def _cooldown_ok(bot_id: int, group_id: int, *, cooldown_sec: int) -> bool:
-    return _last_write_at.ok((int(bot_id), int(group_id)), cooldown_sec)
-
-
-def _mark_written(bot_id: int, group_id: int) -> None:
-    _last_write_at.mark((int(bot_id), int(group_id)))
-
-
-def _daily_budget_ok(*, cfg: LlmConfig) -> bool:
-    return _daily_budget.ok(int(cfg.llm_memory_auto_ip_daily_budget))
-
-
-def _bump_daily_budget(*, cfg: LlmConfig) -> None:
-    _daily_budget.bump(int(cfg.llm_memory_auto_ip_daily_budget))
 
 
 def _parse_facts(raw: str) -> list[dict[str, Any]]:
@@ -134,67 +123,32 @@ async def maybe_auto_save_ip_knowledge(
     if await llm_plugin_disabled_for_scope(bot_id, group_id):
         return False
     bid, gid = int(bot_id), int(group_id)
-    if not _cooldown_ok(bid, gid, cooldown_sec=c.llm_memory_auto_ip_cooldown_sec):
-        return False
-    from pallas.product.llm.provider_client.client import task_quota_paused
-
-    if not _daily_budget_ok(cfg=c) or task_quota_paused("memory_ip_knowledge", c):
-        return False
     key = (bid, gid)
-    if key in _in_flight:
+    if key in _in_flight or task_quota_paused(_TASK, c):
         return False
+    job = Extraction(_TASK, key, c.llm_memory_auto_ip_cooldown_sec, c.llm_memory_auto_ip_daily_budget)
     _in_flight.add(key)
     try:
+        if not await asyncio.to_thread(job.ready):
+            return False
         try:
             turns = await list_group_ambient_messages(bid, gid, limit=16, cfg=c, cap_to_session_window=False)
         except Exception as exc:
             logger.warning("Auto IP knowledge history read failed for bot [{}] and group [{}]: [{}]", bid, gid, exc)
             return False
         turns = observation.clean(turns)
-        transcript = _transcript(turns)
-        if not transcript:
-            return False
-        try:
-            async with memory_llm_sem():
-                message = await complete_chat_message(
-                    [{"role": "system", "content": _IP_SYSTEM_PROMPT}, {"role": "user", "content": transcript}],
-                    model="",
-                    options={
-                        "temperature": 0,
-                        "max_tokens": task_token_budget("memory_extract"),
-                    },
-                    task="memory_ip_knowledge",
-                    cfg=c,
-                    telemetry_context={"group_id": str(int(gid or 0))},
-                )
-        except Exception as exc:
-            logger.warning("Auto IP knowledge extract failed for bot [{}] and group [{}]: [{}]", bid, gid, exc)
-            # 传输失败不扣每日预算，但记录冷却，避免 provider 故障时反复重试刷请求
-            _mark_written(bid, gid)
-            return False
-        # 收到模型响应即已产生调用成本，无论是否解析出可用事实都计入预算
-        _bump_daily_budget(cfg=c)
-        _mark_written(bid, gid)
-        facts = _parse_facts(str(message.get("content") or "") if isinstance(message, dict) else "")
-        if not facts:
-            return False
-        saved = 0
-        for item in facts[:5]:
-            evidence = observation.citations(turns, item.get("evidence"))
-            if not evidence:
-                continue
-            ok = await asyncio.to_thread(observation.observe, key, 0, _fact_to_content(item), evidence)
-            if ok:
-                saved += 1
-        if saved:
-            logger.info(
-                "Auto IP knowledge queued {} candidate(s) for bot [{}] in group [{}]",
-                saved,
-                bid,
-                gid,
-            )
-            return True
-        return False
+
+        async def apply(raw: str) -> tuple[int, bool]:
+            saved = 0
+            for item in _parse_facts(raw)[:5]:
+                evidence = observation.citations(turns, item.get("evidence"))
+                if evidence and await asyncio.to_thread(observation.observe, key, 0, _fact_to_content(item), evidence):
+                    saved += 1
+            if saved:
+                logger.info("Auto IP knowledge queued [{}] candidates for bot [{}] in group [{}]", saved, bid, gid)
+            return saved, bool(saved)
+
+        return bool(await job.run(c, _IP_SYSTEM_PROMPT, _transcript(turns), apply))
     finally:
         _in_flight.discard(key)
 
@@ -213,14 +167,13 @@ def schedule_auto_save_ip_knowledge(*, bot_id: int, group_id: int | None, cfg: L
 
 
 def clear_auto_ip_cooldown_for_tests() -> None:
-    _last_write_at.clear()
     _in_flight.clear()
-    _daily_budget.reset()
 
 
 def auto_ip_status_snapshot() -> dict[str, Any]:
     return {
-        "tracked_groups": _last_write_at.tracked(),
+        "tracked_groups": auto_state.extraction_count(_TASK),
         "in_flight": len(_in_flight),
-        "daily_budget_used": _daily_budget.used(),
+        "daily_budget_used": int(used_today(_TASK)["calls"]),
+        **extraction_stats(_TASK),
     }

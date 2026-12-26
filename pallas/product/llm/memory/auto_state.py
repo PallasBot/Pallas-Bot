@@ -126,6 +126,57 @@ def mark_cooldown(bot_id: int, group_id: int, *, scope: str = "episode") -> None
         _write_state(path, state)
 
 
+def extraction_path(task: str) -> Path:
+    path = memory_auto_state_path()
+    return path.with_name(f"{path.stem}_{task}.json")
+
+
+def extraction_count(task: str) -> int:
+    return len(_read_state(extraction_path(task))["cooldown"])
+
+
+def extraction_ready(task: str, key: str, cooldown: int) -> bool:
+    state = _read_state(extraction_path(task))
+    now = time.time()
+    return state["inflight"].get(key, 0) <= now and state["cooldown"].get(key, 0) + cooldown <= now
+
+
+def reserve_extraction(task: str, key: str, signature: str, cooldown: int, limit: int) -> bool:
+    from pallas.product.llm.daily_budget import reserve_today
+    from pallas.product.llm.task_metrics import record_bot_llm_task
+
+    path = extraction_path(task)
+    with interprocess_file_lock(path.with_suffix(".lock")):
+        state = _read_state(path)
+        now = time.time()
+        _cleanup_expired_inflight(state, now=now)
+        for old, ts in list(state["cooldown"].items()):
+            if now - ts > 7 * 86400:
+                del state["cooldown"][old]
+                state["summary_signature"].pop(old, None)
+        if key in state["inflight"] or state["cooldown"].get(key, 0) + cooldown > now:
+            return False
+        if state["summary_signature"].get(key) == signature:
+            record_bot_llm_task(task, "extract_duplicate")
+            return False
+        if not reserve_today(task, limit=limit):
+            return False
+        state["cooldown"][key] = now
+        state["inflight"][key] = now + DEFAULT_INFLIGHT_TTL_SEC
+        _write_state(path, state)
+        return True
+
+
+def finish_extraction(task: str, key: str, signature: str | None) -> None:
+    path = extraction_path(task)
+    with interprocess_file_lock(path.with_suffix(".lock")):
+        state = _read_state(path)
+        state["inflight"].pop(key, None)
+        if signature:
+            state["summary_signature"][key] = signature
+        _write_state(path, state)
+
+
 def summary_signature_matches(bot_id: int, group_id: int, signature: str) -> bool:
     state = _read_state(memory_auto_state_path())
     return state["summary_signature"].get(_state_key(bot_id, group_id)) == str(signature)

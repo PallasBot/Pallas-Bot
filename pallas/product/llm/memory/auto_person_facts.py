@@ -14,17 +14,20 @@ from typing import Any
 from nonebot import logger
 
 from pallas.product.llm.config import LlmConfig, get_llm_config
-from pallas.product.llm.inference_params import task_token_budget
+from pallas.product.llm.daily_budget import used_today
 from pallas.product.llm.kernel.memory_governance import can_read_persistent_memory
-from pallas.product.llm.memory import observation
+from pallas.product.llm.memory import auto_state, observation
+from pallas.product.llm.memory.extraction import Extraction, extraction_stats
 from pallas.product.llm.memory.person_facts import list_person_facts
-from pallas.product.llm.memory.rate_limit import DailyBudget, WriteCooldown, memory_llm_sem
-from pallas.product.llm.provider_client import complete_chat_message
+from pallas.product.llm.provider_client.client import task_quota_paused
 from pallas.product.llm.session_store import list_user_llm_messages
 
-_last_write_at = WriteCooldown()
 _in_flight: set[tuple[int, int, int]] = set()
-_daily_budget = DailyBudget()
+_TASK = "memory_person_facts"
+_PERSON_HINT = re.compile(
+    r"喜欢|最爱|爱好|讨厌|受不了|雷点|过敏|偏爱|热爱|一直|经常|每天|每周|从小|平时|爱玩|爱吃|"
+    r"习惯|坚持|多年|几年|长期|打算|准备|计划|目标|专业|毕业|工作|职业|我(?:是|在|想学|不吃|只玩)"
+)
 
 _USER_TURNS_LIMIT = 8
 _MAX_FACT_LEN = 64
@@ -71,24 +74,18 @@ def person_fact_is_admissible(content: str) -> bool:
     return not re.search(r"累计.{0,8}\d+|签到\d+|重复.{0,4}(?:词|句|发)", text)
 
 
-def _user_turns(turns: list[Any]) -> str:
-    return observation.numbered(observation.clean(turns)[:_USER_TURNS_LIMIT])
-
-
-def _cooldown_ok(bot_id: int, group_id: int, user_id: int, *, cooldown_sec: int) -> bool:
-    return _last_write_at.ok((int(bot_id), int(group_id), int(user_id)), cooldown_sec)
-
-
-def _mark_written(bot_id: int, group_id: int, user_id: int) -> None:
-    _last_write_at.mark((int(bot_id), int(group_id), int(user_id)))
-
-
-def _daily_budget_ok(*, cfg: LlmConfig) -> bool:
-    return _daily_budget.ok(int(cfg.llm_memory_auto_person_facts_daily_budget))
-
-
-def _bump_daily_budget(*, cfg: LlmConfig) -> None:
-    _daily_budget.bump(int(cfg.llm_memory_auto_person_facts_daily_budget))
+def personal_turns(turns: list[Any], uid: int) -> list[Any]:
+    result = []
+    for turn in observation.clean([t for t in turns if t.user_id == uid]):
+        text = turn.content.strip()[:240]
+        if len(observation.key(text)) < 4 or text.endswith(("?", "？", "吗", "么")):
+            continue
+        if re.fullmatch(r"(?:你好|早上好|晚安|谢谢|哈哈|嗯|哦|好的|收到|牛牛|[啊呀啦哈！!。~\s])+", text):
+            continue
+        result.append(turn)
+    if len(result) < 3 or not any(_PERSON_HINT.search(t.content[:240]) for t in result):
+        return []
+    return result[:_USER_TURNS_LIMIT]
 
 
 def _parse_facts(raw: str, *, evidence: dict | None = None, turns=()) -> list[str]:
@@ -147,105 +144,85 @@ async def maybe_auto_save_person_facts(
     if await llm_plugin_disabled_for_scope(bot_id, group_id):
         return 0
     bid, gid, uid = int(bot_id), int(group_id), int(user_id)
-    if not _cooldown_ok(bid, gid, uid, cooldown_sec=c.llm_memory_auto_person_facts_cooldown_sec):
-        return 0
-    from pallas.product.llm.provider_client.client import task_quota_paused
-
-    if not _daily_budget_ok(cfg=c) or task_quota_paused("memory_person_facts", c):
-        return 0
     key = (bid, gid, uid)
-    if key in _in_flight:
+    if key in _in_flight or task_quota_paused(_TASK, c):
         return 0
+    job = Extraction(
+        _TASK, key, c.llm_memory_auto_person_facts_cooldown_sec, c.llm_memory_auto_person_facts_daily_budget
+    )
     _in_flight.add(key)
     try:
+        if not await asyncio.to_thread(job.ready):
+            return 0
         try:
             turns = await list_user_llm_messages(bid, gid, uid, limit=_USER_TURNS_LIMIT, cfg=c)
         except Exception as exc:
             logger.warning("Auto person facts history read failed for bot [{}] and group [{}]: [{}]", bid, gid, exc)
             return 0
-        turns = observation.clean([t for t in turns if t.user_id == uid])[:_USER_TURNS_LIMIT]
-        transcript = _user_turns(turns)
-        if not transcript:
-            return 0
-        try:
-            async with memory_llm_sem():
-                message = await complete_chat_message(
-                    [{"role": "system", "content": _SYSTEM_PROMPT}, {"role": "user", "content": transcript}],
-                    model="",
-                    options={
-                        "temperature": 0.3,
-                        "max_tokens": task_token_budget("memory_extract"),
-                    },
-                    task="memory_person_facts",
-                    cfg=c,
-                    telemetry_context={"group_id": str(int(gid or 0))},
-                )
-        except Exception as exc:
-            logger.warning("Auto person facts extract failed for bot [{}] and group [{}]: [{}]", bid, gid, exc)
-            return 0
-        finally:
-            # 请求已发出即计入预算，避免失败后同一用户反复重试
-            _bump_daily_budget(cfg=c)
-        _mark_written(bid, gid, uid)
-        evidence_by_fact = {}
-        raw = str(message.get("content") or "") if isinstance(message, dict) else ""
-        facts = _parse_facts(raw, evidence=evidence_by_fact, turns=turns)
-        from pallas.product.llm.memory.policy import has_transient_signal
-        from pallas.product.llm.memory.relationship_profile import relationship_fact_slot
-        from pallas.product.message_scrub.vulgar_lexicon import memory_guidance_block_reason
+        turns = personal_turns(turns, uid)
 
-        facts = [
-            item
-            for item in facts
-            if len(item) >= 2
-            and not has_transient_signal(item)
-            and not memory_guidance_block_reason(item)
-            and not relationship_fact_slot(item)
-            and person_fact_is_admissible(item)
-        ][:5]
-        if not facts:
-            return 0
-        existing = await asyncio.to_thread(_existing_contents, bot_id=bid, group_id=gid, user_id=uid)
-        saved = 0
-        saved_contents: list[str] = []
-        for content in facts:
-            if not evidence_by_fact[content] or observation.key(content) in {observation.key(s) for s in existing}:
+        async def apply(raw: str) -> tuple[int, bool]:
+            return await save_person_facts(key, turns, raw, c)
+
+        return await job.run(c, _SYSTEM_PROMPT, observation.numbered(turns), apply)
+    finally:
+        _in_flight.discard(key)
+
+
+async def save_person_facts(key: tuple[int, int, int], turns: list[Any], raw: str, c: LlmConfig) -> tuple[int, bool]:
+    bid, gid, uid = key
+    evidence_by_fact = {}
+    facts = _parse_facts(raw, evidence=evidence_by_fact, turns=turns)
+    from pallas.product.llm.memory.policy import has_transient_signal
+    from pallas.product.llm.memory.relationship_profile import relationship_fact_slot
+    from pallas.product.message_scrub.vulgar_lexicon import memory_guidance_block_reason
+
+    facts = [
+        item
+        for item in facts
+        if len(item) >= 2
+        and not has_transient_signal(item)
+        and not memory_guidance_block_reason(item)
+        and not relationship_fact_slot(item)
+        and person_fact_is_admissible(item)
+    ][:5]
+    if not facts:
+        return 0, False
+    current = await asyncio.to_thread(_existing_contents, bot_id=bid, group_id=gid, user_id=uid)
+    existing = {observation.key(s) for s in current}
+    saved = 0
+    extracted = False
+    saved_contents: list[str] = []
+    for content in facts:
+        if observation.key(content) in existing:
+            continue
+        try:
+            candidate = await asyncio.to_thread(
+                observation.observe, (bid, gid), uid, content, evidence_by_fact[content], existing=existing
+            )
+            if not candidate:
                 continue
-            try:
-                candidate = await asyncio.to_thread(
-                    observation.observe, (bid, gid), uid, content, evidence_by_fact[content], existing=existing
-                )
-                if (
-                    not candidate
-                    or candidate["kind"] != "person"
-                    or candidate["status"] != "pending"
-                    or candidate["count"] < 2
-                ):
-                    continue
+            if candidate["kind"] == "person" and candidate["status"] == "pending" and candidate["count"] >= 2:
                 await observation.review((bid, gid), {**candidate, "action": "confirm"})
                 saved += 1
                 saved_contents.append(content)
-                existing.add(content.casefold())
-            except Exception as exc:
-                logger.warning("Auto person fact save failed for bot [{}] and group [{}]: [{}]", bid, gid, exc)
-        if saved:
-            try:
-                from pallas.product.llm.memory.graph.extract import schedule_extract_after_episode_write
+                existing.add(observation.key(content))
+            extracted = True
+        except Exception as exc:
+            logger.warning("Auto person fact save failed for bot [{}] and group [{}]: [{}]", bid, gid, exc)
+    if saved:
+        schedule_person_graph(bid, gid, saved_contents, c)
+        logger.info("Auto person facts saved {} fact(s) for user [{}] in group [{}]", saved, uid, gid)
+    return saved, extracted
 
-                schedule_extract_after_episode_write(
-                    bot_id=bid,
-                    group_id=gid,
-                    text="\n".join(saved_contents),
-                    cfg=c,
-                )
-            except Exception as exc:  # noqa: BLE001
-                logger.warning(
-                    "Auto person fact graph extract hook failed for bot [{}] and group [{}]: [{}]", bid, gid, exc
-                )
-            logger.info("Auto person facts saved {} fact(s) for user [{}] in group [{}]", saved, uid, gid)
-        return saved
-    finally:
-        _in_flight.discard(key)
+
+def schedule_person_graph(bid: int, gid: int, contents: list[str], cfg: LlmConfig) -> None:
+    try:
+        from pallas.product.llm.memory.graph.extract import schedule_extract_after_episode_write
+
+        schedule_extract_after_episode_write(bot_id=bid, group_id=gid, text="\n".join(contents), cfg=cfg)
+    except Exception as exc:
+        logger.warning("Auto person fact graph extract hook failed for bot [{}] and group [{}]: [{}]", bid, gid, exc)
 
 
 def schedule_auto_save_person_facts(
@@ -258,13 +235,6 @@ def schedule_auto_save_person_facts(
     c = cfg or get_llm_config()
     if group_id is None or not user_id or not c.llm_memory_auto_person_facts_enabled:
         return
-    if not _cooldown_ok(
-        int(bot_id),
-        int(group_id),
-        int(user_id),
-        cooldown_sec=c.llm_memory_auto_person_facts_cooldown_sec,
-    ) or not _daily_budget_ok(cfg=c):
-        return
     try:
         asyncio.get_running_loop().create_task(
             maybe_auto_save_person_facts(bot_id=bot_id, group_id=group_id, user_id=user_id, cfg=c),
@@ -275,14 +245,13 @@ def schedule_auto_save_person_facts(
 
 
 def clear_auto_person_facts_cooldown_for_tests() -> None:
-    _last_write_at.clear()
     _in_flight.clear()
-    _daily_budget.reset()
 
 
 def auto_person_facts_status_snapshot() -> dict[str, Any]:
     return {
-        "tracked_users": _last_write_at.tracked(),
+        "tracked_users": auto_state.extraction_count(_TASK),
         "in_flight": len(_in_flight),
-        "daily_budget_used": _daily_budget.used(),
+        "daily_budget_used": int(used_today(_TASK)["calls"]),
+        **extraction_stats(_TASK),
     }

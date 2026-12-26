@@ -274,6 +274,12 @@ async def build_memory_stats(*, bot_id: int | None = None, group_id: int | None 
         "rag_top_k": int(cfg.llm_memory_rag_top_k),
         "vector_retrieve": str(cfg.llm_vector_retrieve),
     }
+    if bot_id is None and group_id is None:
+        from pallas.product.llm.memory.extraction import extraction_stats
+
+        base["extraction_today"] = {
+            task: extraction_stats(task) for task in ("memory_person_facts", "memory_ip_knowledge", "memory_episode")
+        }
     if not available:
         return {**base, "entry_count": 0, "group_count": 0, "source_counts": {}}
     from pallas.product.llm.memory.store import _use_mongodb_backend, _use_sqlalchemy_backend

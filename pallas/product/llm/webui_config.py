@@ -1218,14 +1218,14 @@ class LlmWebuiConfig(BaseModel):
         description=field_help(
             "每天最多做几次「多人共同事件」自动摘要",
             "默认 30。想控制模型费用调低（如 10）；0=不限制",
-            "摘要会额外调用一次模型；此预算用于防止高频群聊把费用刷爆",
+            "北京时间 0、8、14、20 点累计开放约 25%、50%、75%、100% 的额度；失败也计入，重启保留",
         ),
     )
     llm_memory_auto_ip_enabled: bool = Field(
         default=False,
         description=field_help(
             "要不要自动从群聊提炼 IP 知识（游戏/番剧设定等）",
-            "开=群聊讨论到任何作品时，由模型自动判定并提炼稳定设定写入记忆；默认关，需要时再开",
+            "开启后仅对含作品或设定线索的多人讨论调用模型，提炼的候选需确认后写入记忆",
             "会额外调用模型；每群冷却 + 每日预算上限",
         ),
     )
@@ -1236,7 +1236,7 @@ class LlmWebuiConfig(BaseModel):
         description=field_help(
             "每天最多提炼几次 IP 知识",
             "默认 100。想控制模型费用调低（如 50）；0=不限制",
-            "须开启「自动提炼 IP 知识」",
+            "所有账号共享，空结果和失败也计入；重启保留，北京时间零点重置",
         ),
     )
     llm_memory_auto_ip_cooldown_sec: int = Field(
@@ -1254,7 +1254,7 @@ class LlmWebuiConfig(BaseModel):
         description=field_help(
             "要不要自动总结群友的长期个人偏好",
             "开=按用户近期消息归纳稳定偏好并写入人物资料（推荐）；关=不自动总结",
-            "同一用户有冷却与每日总预算；只记录明显且可复用的偏好",
+            "至少积累 3 条有效发言且有偏好或经历线索才尝试提取；相同内容不重复分析",
         ),
     )
     llm_memory_auto_person_facts_cooldown_sec: int = Field(
@@ -1274,7 +1274,7 @@ class LlmWebuiConfig(BaseModel):
         description=field_help(
             "每天最多自动总结几次群友偏好",
             "默认 200。想控制费用调低；0=不限制",
-            "须开启「自动总结群友个人偏好」",
+            "所有账号共享，空结果和失败也计入；重启保留，北京时间零点重置",
         ),
     )
     llm_memory_graph_extract_enabled: bool = Field(

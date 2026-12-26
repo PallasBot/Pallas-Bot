@@ -16,8 +16,17 @@ _TASKS = frozenset({
     "affect_refine",
     "sticker_label",
     "sticker_vision",
+    "memory_person_facts",
+    "memory_ip_knowledge",
+    "memory_episode",
 })
 _EVENTS = frozenset({
+    "extract_prefilter",
+    "extract_duplicate",
+    "extract_empty",
+    "extract_success",
+    "extract_failed",
+    "extract_filtered",
     "submit_ok",
     "submit_skip",
     "background_enqueued",
