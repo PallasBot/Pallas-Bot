@@ -33,6 +33,37 @@ class NestedConfig(BaseModel):
 
 class RepeaterConfig(BaseModel):
     learn_concurrency: int = 1
+    answer_threshold: int = 3
+    answer_threshold_weights: list[int] = [7, 23, 70]
+    reaction_probability: float = 0.1
+
+
+def test_repeater_rejects_invalid_changes_before_writing(monkeypatch) -> None:
+    from pallas.console.webui import plugin_api
+
+    monkeypatch.setattr(plugin_api, "plugin_config_model_by_name", lambda _: (None, "repeater.config", RepeaterConfig))
+    monkeypatch.setattr(plugin_api, "read_current_plugin_config", lambda *_: RepeaterConfig())
+    monkeypatch.setattr(plugin_api, "upsert_repo_settings_items", lambda _: pytest.fail("unexpected write"))
+    for patch in (
+        {"answer_threshold": 2},
+        {"answer_threshold_weights": []},
+        {"answer_threshold_weights": [0, 0]},
+        {"answer_threshold_weights": [-1, 2]},
+        {"reaction_probability": 1.01},
+    ):
+        with pytest.raises(ValueError):
+            plugin_api.apply_plugin_config_patch("repeater", patch)
+
+
+def test_repeater_presets_round_trip_without_overwriting_legacy_values() -> None:
+    from pallas.console.webui.repeater_settings import repeater_groups, validate_repeater_changes
+
+    fields = [{"name": "answer_threshold"}, {"name": "answer_threshold_weights"}]
+    repeater_groups(fields)
+    for preset in fields[0]["ui_widget"]["presets"]:
+        values = {"answer_threshold": preset["threshold"], "answer_threshold_weights": preset["weights"]}
+        validate_repeater_changes(values, set(values))
+    validate_repeater_changes({"answer_threshold": 0, "learn_concurrency": 4}, {"learn_concurrency"})
 
 
 def test_normalize_patch_null_list_uses_empty_list() -> None:

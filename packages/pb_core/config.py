@@ -154,6 +154,8 @@ def pb_core_webui_payload(*, current_values: dict[str, Any] | None = None) -> di
         part = _section_payload(section_id, current_values=part_current) if part_current else preview
         part_fields = list(part.get("fields") or [])
         for row in part_fields:
+            if row["name"] in {"command_start", "scrub_review_providers", "inbound_filter_substrings"}:
+                row["ui_tier"] = "common"
             if row.get("env_key"):
                 row.setdefault("value_source", sources.get(row["env_key"], "default"))
         fields.extend(part_fields)
@@ -162,6 +164,8 @@ def pb_core_webui_payload(*, current_values: dict[str, Any] | None = None) -> di
             field_groups.extend(
                 {
                     **group,
+                    "area": section_id,
+                    "area_title": section_titles[section_id],
                     "id": f"{section_id}__{group.get('id', 'default')}",
                 }
                 for group in groups
@@ -169,6 +173,8 @@ def pb_core_webui_payload(*, current_values: dict[str, Any] | None = None) -> di
         elif part_fields:
             field_groups.append({
                 "id": section_id,
+                "area": section_id,
+                "area_title": section_titles[section_id],
                 "title": section_titles.get(section_id, section_id),
                 "field_names": [f["name"] for f in part_fields],
             })
@@ -196,6 +202,11 @@ def apply_pb_core_patch(patch: dict[str, Any]) -> dict[str, Any]:
     if not patch:
         raise ValueError("patch 为空")
     buckets = _split_patch(patch)
+    if len(buckets) > 1:
+        from pallas.console.webui.env_sections import preflight_core_patch
+
+        for section_id, subpatch in buckets.items():
+            preflight_core_patch(section_id, subpatch)
     merged_values: dict[str, Any] = {}
     completed_sections: list[str] = []
     runtime_statuses: list[str] = []

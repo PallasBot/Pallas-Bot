@@ -119,6 +119,10 @@ def plugin_nested_field_leaves(
 
 def plugin_config_field_groups(plugin_name: str, fields: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
     canonical = canonical_plugin_id((plugin_name or "").strip())
+    if canonical == "repeater":
+        from .repeater_settings import repeater_groups
+
+        return repeater_groups(fields)
     if canonical != "pb_stats":
         return None
     visible = [f["name"] for f in fields if not f.get("ui_hidden")]
@@ -486,6 +490,11 @@ def apply_plugin_config_patch(
         validated = validated_obj.model_dump(mode="python")
     except ValidationError as e:
         raise ValueError(format_validation_error(e)) from e
+    canonical = canonical_plugin_id((plugin_name or "").strip())
+    if canonical == "repeater":
+        from .repeater_settings import validate_repeater_changes
+
+        validate_repeater_changes(validated, set(normalized))
     env_items = {plugin_field_env_key(plugin_name, k): env_value_to_str(_nested_get(validated, k)) for k in normalized}
     upsert_repo_settings_items(env_items)
     runtime_status = "unknown"
@@ -501,7 +510,6 @@ def apply_plugin_config_patch(
     except Exception:
         runtime_status = "reload_failed"
         logger.exception("Plugin configuration save could not reload the metadata index for plugin [{}]", plugin_name)
-    canonical = canonical_plugin_id((plugin_name or "").strip())
     if canonical == "repeater" and {"learn_concurrency", "learn_queue_max_size"} & normalized.keys():
         try:
             schedule_repeater_learn_reload()
