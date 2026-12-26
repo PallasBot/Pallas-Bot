@@ -35,6 +35,7 @@ class Speaker:
     REPLY_FLAG = Chat.REPLY_FLAG
 
     _recent_speak = defaultdict(lambda: deque(maxlen=Chat.DUPLICATE_REPLY))
+    _failed_activity: dict[int, int] = {}
 
     @staticmethod
     async def confirm_speech(group_id, bot_id, message, reply_dict, reply_lock, *, first=True):
@@ -127,6 +128,8 @@ class Speaker:
 
         async with MessageStore._message_lock:
             message_items = list(MessageStore._message_dict.items())
+            for group_id in Speaker._failed_activity.keys() - MessageStore._message_dict.keys():
+                del Speaker._failed_activity[group_id]
         popularity = sorted(message_items, key=cmp_to_key(group_popularity_cmp))
 
         cur_time = time.time()
@@ -138,6 +141,9 @@ class Speaker:
             group_replies = reply_dict[group_id]
             if not len(group_replies) or len(group_msgs) < basic_msgs_len:
                 continue
+            if Speaker._failed_activity.get(group_id) == group_msgs[-1].time:
+                continue
+            Speaker._failed_activity.pop(group_id, None)
 
             candidate_bot_ids = [bid for bid, rows in group_replies.items() if bid and rows]
             if not candidate_bot_ids or any(

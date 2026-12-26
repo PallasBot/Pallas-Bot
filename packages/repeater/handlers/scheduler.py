@@ -107,6 +107,8 @@ async def speak_up():
             group_id,
             len(str(msg)),
         )
+        recent = MessageStore._message_dict.get(group_id)
+        latest = recent[-1].time if recent else None
         try:
             from pallas.product.llm.sticker_followup import suppress_outgoing_sticker_followup
 
@@ -114,6 +116,8 @@ async def speak_up():
                 await bot.call_api("send_group_msg", message=outgoing, group_id=group_id)
         except ActionFailed as e:
             reason = classify_send_queue_error("send_group_msg", e)
+            if latest is not None and reason in {"delivery_unconfirmed", "message_rejected"}:
+                Speaker._failed_activity[group_id] = latest
             if reason == "invalid_message_payload" and "http download failed" in str(e).lower():
                 quarantine_media(bot_id, msg)
             logger.warning("Bot [{}] failed proactive speech in group [{}] due to [{}]", bot_id, group_id, reason)

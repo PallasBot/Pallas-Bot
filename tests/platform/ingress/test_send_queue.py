@@ -565,6 +565,7 @@ def test_nudge_wording_is_scoped_to_known_operation_and_exact_code(api: str, wor
     ("wording", "reason"),
     [
         ("send group message rejected: result=120 err=", "message_rejected"),
+        ("group message delivery was not confirmed: QQ returned no message receipt", "delivery_unconfirmed"),
         ("send group message rejected: result=1200 err=", "other"),
         ("send group message rejected: result=120 err=unknown", "other"),
         ("send temp message rejected: result=103 err=群主禁止成员临时会话", "temporary_session_forbidden"),
