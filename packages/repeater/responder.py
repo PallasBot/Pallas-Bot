@@ -36,7 +36,7 @@ if TYPE_CHECKING:
 plugin_config = get_repeater_config()
 
 
-async def expand_if_truncated(chat: "ChatData", context: Context, started: float) -> Context | None:
+async def expand_if_truncated(chat: "ChatData", context: Context, started: float, min_count: int) -> Context | None:
     from pallas.product.corpus.find_cache import reply_db_fail_active
     from pallas.product.corpus.reply_perf_config import reply_answers_cap, reply_query_caps
 
@@ -48,6 +48,10 @@ async def expand_if_truncated(chat: "ChatData", context: Context, started: float
         return None
     expand = getattr(context_repo, "expand_reply_snapshot", None)
     if not callable(expand):
+        return None
+    # PG 按次数降序取样，末条低于门槛时同一快照的后续行也不合格。
+    if context.answers[-1].count < min_count:
+        record_reply_decision("bundle_expand_skip_count")
         return None
     limit = repeater_bundle_timeout_sec()
     remaining = limit - (time.perf_counter() - started) if limit else 1.0
@@ -846,7 +850,7 @@ class Responder:
             consider(answer)
         if not candidate_answers:
             started = time.perf_counter()
-            expanded = await expand_if_truncated(chat_data, context, t_db)
+            expanded = await expand_if_truncated(chat_data, context, t_db, 0 if is_drunk else answer_count_threshold)
             elapsed = time.perf_counter() - started
             db_find_ms += elapsed * 1000
             t_select += elapsed
