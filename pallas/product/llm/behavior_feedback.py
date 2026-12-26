@@ -260,7 +260,7 @@ class Participation:
 
     def candidate_rank(self, score: int) -> tuple[int, int, bool, bool]:
         return (
-            -1 if self.new_share else int(bool(self.topic or self.plan)),
+            int(bool(self.topic or self.plan)),
             score,
             bool(self.topic and self.topic.voluntary),
             bool(self.topic and self.topic.last_engaged),
@@ -299,8 +299,12 @@ def is_new_share(text: str) -> bool:
 
     return bool(
         is_low_value_social_turn(text, sustained=True)
-        and re.match(r"^我(?:刚刚?|今天|昨天|最近)?[\u4e00-\u9fff]{1,3}了[\u4e00-\u9fff]{3,}", text)
-        and not re.search(r"^我(?:的|们|知道|听说|忘|不|没)|验证码|\d{5}|[你他她@：:「」“”\[\]]", text)
+        and re.match(
+            r"^我(?:(?:刚刚?|今天|昨天|最近)?[\u4e00-\u9fff]{1,3}了[\u4e00-\u9fff]{3,}|"
+            r"最近在[学练做玩读](?!一[个件])[\u4e00-\u9fff]{2,})",
+            text,
+        )
+        and not re.search(r"^我(?:的|们|知道|听说|忘|不|没)|验证码|\d{5}|(?<!吉)他|[你她@：:「」“”\[\]]", text)
         and not SERIOUS_TURN_RE.search(text)
         and allows_topic_followup(text)
         and not is_followup_stop_request(text)

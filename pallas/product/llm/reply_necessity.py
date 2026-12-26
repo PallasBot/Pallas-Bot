@@ -58,6 +58,10 @@ SINGULAR_ADDRESS = re.compile(r"^(?:请问|那|所以|可是|但是)?[，, ]*你
 _OPEN_GROUP_RE = re.compile(
     r"^(?:大家|各位|有人|有没有人|谁|你们|群里|请问|求推荐).*(?:吗|么|呢|[?？]|推荐|知道|会|能|怎么|哪|什么|谁|几|多少|帮|建议|想法)"
 )
+_CONTEXT_ONLY_QUESTION = re.compile(
+    r"(?:你们|大家|各位)(?:知道吗|怎么了|怎么看|觉得呢)|"
+    r"[这那]个(?:到底|又|还)?(?:应该|要|能|该)?(?:怎么|咋|如何)(?:选|弄|用|办|搞|操作)[啊呀呢]?"
+)
 _ACHIEVEMENT_TIME = r"终于|第一次|刚刚?|今天"
 _ACHIEVEMENT_RESULT = r"成功|做完|写完|做好|完成|出窑|烧好|拿到|考过|通过|做出来"
 ACHIEVEMENT_MARKERS = re.compile(rf"(?:{_ACHIEVEMENT_TIME}|{_ACHIEVEMENT_RESULT}|搞定|拿到证|上线)了?")
@@ -284,6 +288,25 @@ def score_reply_necessity(
     return ReplyNecessityScore(score=score, detail=",".join(parts) or "base")
 
 
+def ambient_clarification_only(text: str, reply: str) -> bool:
+    """只拦整条都在确认所指的反问，保留分享后的好奇和带实质回答的多泡回复。"""
+    if not (is_ambient_question(text) or looks_like_open_group_question(text)):
+        return False
+    if not re.search(r"[?？]|你说的是哪", reply):
+        return False
+    parts = [s.strip() for s in re.split(r"[，,。！？?!；;\n]+", reply) if s.strip()]
+    if not parts or len(parts) > 3:
+        return False
+    clarification = False
+    for part in parts:
+        if re.fullmatch(r"(?:我也?)?(?:不太?确定|没看懂|没看明白|不清楚|不知道)", part):
+            continue
+        if not re.fullmatch(r"(?:你说的是|这是|是)?哪[个款项位种][\w·]{1,14}", part):
+            return False
+        clarification = True
+    return clarification
+
+
 def ambient_topic_block(
     text: str, *, topic_interest: bool, has_recent_back_and_forth: bool, give_space: bool = False
 ) -> str:
@@ -294,6 +317,8 @@ def ambient_topic_block(
         return "bystander"
     if not text or is_noise_fragment(text):
         return "noise"
+    if not topic_interest and _CONTEXT_ONLY_QUESTION.fullmatch(text.rstrip("？?！!。~～ ")):
+        return "ambient_no_topic"
     if looks_like_open_group_question(text) or looks_like_shared_achievement(text):
         return ""
     if has_recent_back_and_forth:

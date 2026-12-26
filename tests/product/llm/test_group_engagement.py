@@ -250,7 +250,10 @@ def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open
         assert evaluate_reply_necessity_gate(text=question, ambient_selected=True, recent_bot_reply_count=1).decision == "skip"
         assert evaluate_reply_necessity_gate(text=question, ambient_selected=True, user_affinity=-1).decision == "skip"
         assert evaluate_reply_necessity_gate(text=question, ambient_selected=True, has_recent_back_and_forth=True).decision == "skip"
-    for fragment in ("什么鬼", "两三百吗", "你是人吗？？？？？？？"):
+    for fragment in ("什么鬼", "两三百吗", "你是人吗？？？？？？？", "这个到底应该怎么选啊", "你们知道吗", "你们怎么了"):
+        assert evaluate_speak_perception(
+            plain_text=fragment, aliases=(), is_to_me=True, bot_id=9, group_id=47,
+        ).should_speak
         assert evaluate_reply_necessity_gate(text=fragment, ambient_selected=True).decision == "skip"
         assert evaluate_speak_perception(
             plain_text=fragment, aliases=(), is_to_me=False, bot_id=9, group_id=47,
@@ -302,6 +305,15 @@ def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open
         "auto_feedback_payload": {"voluntary_reply": True},
     })
     short_answer = answer.model_copy(update={"content": "蓝色的"})
+    ack = answer.model_copy(update={"content": "嗯", "created_at": 115})
+
+    def split_topics(first, second):
+        return infer_behavior_feedback(run=volunteered, turns=[first, second], now=200)[1].get("confirmed_topics", [])
+
+    assert "键盘" in split_topics(ack, answer)
+    assert not split_topics(ack, answer.model_copy(update={"user_id": 8}))
+    assert not split_topics(ack, answer.model_copy(update={"created_at": 180}))
+    assert not split_topics(ack.model_copy(update={"content": "别说了"}), answer)
     outcome, evidence = infer_behavior_feedback(run=volunteered, turns=[short_answer], now=200)
     assert "键盘" in evidence.get("confirmed_topics", [])
     assert not confirmed_topics(volunteered, "这就下班了")
@@ -354,11 +366,11 @@ def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open
     def newcomer(text, *, unquoted=True):
         return behavior_feedback.participation_for_turn((9, 99, 8), text, cfg, ambient=True, unquoted=unquoted)
 
-    for share in ("我换了新键盘", "我刚烤了一盘蔓越莓饼干", "我今天拍到了两只白鹭"):
+    for share in ("我换了新键盘", "我刚烤了一盘蔓越莓饼干", "我今天拍到了两只白鹭", "我最近在练指弹吉他"):
         fresh = newcomer(share)
         assert fresh.scores(share) and not fresh.topic
         assert fresh.candidate_rank(45) < familiar_turn.candidate_rank(40)
-        assert fresh.candidate_rank(45) < behavior_feedback.Participation().candidate_rank(35)
+        assert fresh.candidate_rank(45) > behavior_feedback.Participation().candidate_rank(35)
         assert not newcomer(share, unquoted=False).scores(share)
         assert evaluate_speak_perception(
             plain_text=share, aliases=(), is_to_me=False, bot_id=9, group_id=99,
@@ -366,7 +378,8 @@ def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open
         ).reason == "ambient_candidate"
         assert evaluate_reply_necessity_gate(text=share, ambient_selected=True, topic_interest=True).decision == "proceed"
         assert decide_current_turn_by_rule(CurrentTurnDecisionInput(text=share, topic_interest=True)).action.value == "REPLY"
-    for private in ("我的键盘", "我知道了啊哈哈", "我换了手机号", "我给你买了新键盘", "我去了医院检查", "我换了新键盘，别再问"):
+    for private in ("我的键盘", "我知道了啊哈哈", "我换了手机号", "我给你买了新键盘", "我去了医院检查", "我换了新键盘，别再问",
+                    "我最近在做一件事情", "我最近在读他的日记"):
         assert not newcomer(private).scores(private)
     assert evaluate_speak_perception(
         plain_text=update, aliases=(), is_to_me=False, topic_interest=active_turn.scores(update),
@@ -671,6 +684,16 @@ def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open
     clear_group_activity_for_tests()
     observe_human_message(44, 10, message_id=30, now=300)
     assert not should_abandon_ordinary_reply(44, source_message_id=30, trigger="ambient")
+    from pallas.product.llm.reply_necessity import ambient_clarification_only
+
+    question = "这个关卡能不能直接跳过？"
+    clarification = "不确定，你说的是哪个游戏里的关卡？"
+    assert ambient_clarification_only(question, clarification)
+    assert ambient_clarification_only(question, "哪个游戏的关卡？\n我不太确定")
+    assert not ambient_clarification_only(question, "通关一次就能跳过。你说的是哪个游戏？")
+    assert not ambient_clarification_only(question, "你说的是哪个游戏？我玩过的都能跳过。")
+    assert not ambient_clarification_only(question, "哪个关卡都能跳过")
+    assert not ambient_clarification_only("我刚买了新游戏", "你说的是哪个游戏？")
     observe_human_message(44, 11, message_id=31, stop_request=True, now=301)
     assert should_abandon_ordinary_reply(44, source_message_id=30, trigger="ambient") == "stop_request"
     clear_group_activity_for_tests()
