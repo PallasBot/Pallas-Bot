@@ -235,7 +235,7 @@ def _normalize_patch(patch: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def apply_corpus_federation_patch(patch: dict[str, Any]) -> dict[str, Any]:
+def prepare_corpus_patch(patch: dict[str, Any]) -> tuple[dict[str, str], dict[str, Any]]:
     from .env_sections import WebuiConfigInputError
 
     try:
@@ -260,6 +260,11 @@ def apply_corpus_federation_patch(patch: dict[str, Any]) -> dict[str, Any]:
         raise WebuiConfigInputError from None
     items = {_FIELD_TO_ENV[k]: env_value_to_str(validated[k]) for k in patch if k in _FIELD_TO_ENV}
     items.update({_PERF_FIELD_TO_ENV[k]: env_value_to_str(validated_perf[k]) for k in patch if k in _PERF_FIELD_TO_ENV})
+    return items, {**validated, **validated_perf}
+
+
+def apply_corpus_federation_patch(patch: dict[str, Any]) -> dict[str, Any]:
+    items, values = prepare_corpus_patch(patch)
     upsert_repo_settings_items(items)
     reload_failed = False
     try:
@@ -334,7 +339,7 @@ def apply_corpus_federation_patch(patch: dict[str, Any]) -> dict[str, Any]:
         from nonebot import logger
 
         logger.warning("corpus_federation hot reload failed: {}", e)
-    data = corpus_federation_payload(current_values={**validated, **validated_perf})
+    data = corpus_federation_payload(current_values=values)
     from .env_sections import common_config_application
 
     data["application"] = common_config_application("reload_failed" if reload_failed else "unknown")

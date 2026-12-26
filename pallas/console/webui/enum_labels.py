@@ -59,7 +59,7 @@ FIELD_CHOICE_LABELS: dict[str, dict[str, str]] = {
         "html": "HTML / Playwright（新版）",
     },
     "corpus_share_mode": {
-        "global": "全局共享",
+        "global": "所有群共享",
         "sharing_groups": "互通组共享",
     },
     "web_search_provider": {name: service.label for name, service in PROVIDERS.items()},

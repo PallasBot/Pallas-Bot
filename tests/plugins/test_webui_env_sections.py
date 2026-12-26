@@ -817,3 +817,13 @@ def test_mcp_server_toggle_roundtrip_and_reload(isolated_webui_settings, monkeyp
         assert reloads == [(True, [False]), (True, [True])]
     finally:
         clear_llm_config_cache()
+
+
+def test_core_checks_all_sections_before_writing(isolated_webui_settings):
+    from packages.pb_core.config import apply_pb_core_patch
+    from pallas.console.webui.env_sections import WebuiConfigInputError
+
+    before = isolated_webui_settings.read_bytes() if isolated_webui_settings.exists() else None
+    with pytest.raises(WebuiConfigInputError):
+        apply_pb_core_patch({"smtp_server": "smtp.example.com", "claim_ttl_sec": 1})
+    assert (isolated_webui_settings.read_bytes() if isolated_webui_settings.exists() else None) == before
