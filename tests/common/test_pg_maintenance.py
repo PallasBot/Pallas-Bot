@@ -2,12 +2,26 @@ import asyncio
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import event, select
 
 from pallas.core.foundation.db import blob_store, repository_pg
 from pallas.core.foundation.db.image_cache_migration import migrate_image_cache_blobs
+from pallas.core.foundation.db.pg_activity_diagnostics import collect_pg_activity_snapshot
 from pallas.core.foundation.db.repository_pg.image_cache_repo import PgImageCacheRepository
 from pallas.core.foundation.db.repository_pg.schema import ImageCacheRow
+
+
+@pytest.mark.asyncio
+async def test_missing_statements_view(pg_engine):
+    queries = []
+    event.listen(pg_engine.sync_engine, "before_cursor_execute", lambda conn, cur, sql, *args: queries.append(sql))
+    async with pg_engine.begin() as conn:
+        available = await conn.exec_driver_sql("SELECT to_regclass('pg_stat_statements')")
+        if available.scalar():
+            pytest.skip("requires an instance without pg_stat_statements")
+        snap = await collect_pg_activity_snapshot()
+    assert not snap.error and snap.state_counts and not snap.statements_available
+    assert not any("FROM pg_stat_statements" in query for query in queries)
 
 
 @pytest.mark.asyncio
