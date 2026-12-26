@@ -225,7 +225,7 @@ def _maybe_feedback_emoji_fit(emoji_code: str, *, score: int) -> None:
 
 
 sent_reactions: dict[str, dict[int, float]] = {}
-_auto_reaction_tasks: set[asyncio.Task[None]] = set()
+_auto_reaction_tasks: dict[tuple[str, int], asyncio.Task[None]] = {}
 last_cleanup_time = 0
 plugin_config = get_repeater_config()
 AUTO_REACTION_TIMEOUT_S = 3.0
@@ -361,6 +361,9 @@ async def run_auto_reaction_send(
 
 
 def dispatch_auto_reaction_send(bot: Bot, event: Event, emoji_code: str) -> bool:
+    key = (str(bot.self_id), event.message_id)  # type: ignore[attr-defined]
+    if key in _auto_reaction_tasks or has_sent_reaction(*key):
+        return False
     if len(_auto_reaction_tasks) >= AUTO_REACTION_MAX_PENDING:
         logger.debug(
             format_business_event(
@@ -379,8 +382,8 @@ def dispatch_auto_reaction_send(bot: Bot, event: Event, emoji_code: str) -> bool
         run_auto_reaction_send(bot, event, emoji_code),
         name=f"repeater_auto_reaction_{bot.self_id}_{event.message_id}",  # type: ignore[attr-defined]
     )
-    _auto_reaction_tasks.add(task)
-    task.add_done_callback(_auto_reaction_tasks.discard)
+    _auto_reaction_tasks[key] = task
+    task.add_done_callback(lambda _: _auto_reaction_tasks.pop(key, None))
     return True
 
 
@@ -455,10 +458,24 @@ def _check_reaction_event(event: NoticeEvent) -> bool:
     return str(operator_id) != str(event.self_id) and not is_peer_bot(operator_id)
 
 
+def reaction_code(event: NoticeEvent) -> str:
+    likes = getattr(event, "likes", None)
+    if isinstance(likes, list) and likes:
+        code = likes[0].get("emoji_id") if isinstance(likes[0], dict) else None
+    else:
+        code = getattr(event, "code", None)
+    return str(code).strip() if type(code) in (str, int) else ""
+
+
 def accepts_reaction(event: NoticeEvent) -> bool:
+    message_id = getattr(event, "message_id", None)
+    bot_id = str(event.self_id)
     return (
         plugin_config.enable_auto_reply_on_reaction
-        and event.message_id not in sent_reactions.get(str(event.self_id), {})
+        and message_id is not None
+        and message_id not in sent_reactions.get(bot_id, {})
+        and (bot_id, message_id) not in _auto_reaction_tasks
+        and bool(reaction_code(event))
         and _check_reaction_event(event)
     )
 
@@ -478,11 +495,7 @@ async def handle_auto_reaction(bot: Bot, event: NoticeEvent, state: T_State):
         logger.debug(f"[Reaction] Bot {bot_id} auto reply on reaction is disabled")
         return
     message_id = event.message_id  # type: ignore[attr-defined]
-    emoji_code = ""
-    if hasattr(event, "likes") and isinstance(event.likes, list) and len(event.likes) > 0:  # type: ignore[attr-defined]
-        emoji_code = str(event.likes[0].get("emoji_id", ""))  # type: ignore[attr-defined]
-    elif hasattr(event, "code"):
-        emoji_code = str(event.code)  # type: ignore[attr-defined]
+    emoji_code = reaction_code(event)
 
     if not emoji_code:
         logger.debug(f"[Reaction] No valid emoji found in event for message {message_id}")

@@ -270,7 +270,7 @@ async def deliver_repeater_answers(bot_id: int, group_id: int, answers, *, fanou
     from packages.repeater import post_proc
 
     from .ban_manager import BanManager
-    from .message_payload import replay_blocked
+    from .message_payload import media_unavailable, quarantine_media, replay_blocked
 
     log_tag = "fanout" if fanout else "reply"
     send_context = "repeater_fanout" if fanout else "repeater_reply"
@@ -304,6 +304,8 @@ async def deliver_repeater_answers(bot_id: int, group_id: int, answers, *, fanou
         record_bot_llm_route("repeater", "corpus_select")
 
     async for item in answers:
+        if media_unavailable(bot_id, item):
+            continue
         msg = await post_proc(item, bot_id, group_id)
         if not msg:
             continue
@@ -418,6 +420,8 @@ async def deliver_repeater_answers(bot_id: int, group_id: int, answers, *, fanou
             if is_risk_limited_send_error("send_group_msg", e):
                 return
             if reason in {"media_download_failed", "invalid_message_payload"}:
+                if reason == "invalid_message_payload" and "http download failed" in str(e).lower():
+                    quarantine_media(bot_id, item)
                 continue
 
             if not await BotConfig(bot_id).security():

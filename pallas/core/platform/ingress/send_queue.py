@@ -326,6 +326,8 @@ def _classify_message_send_error(api: str, retcode: Any, detail: str, compact: s
         return None
     if (
         'message element "markdown" field "text" must not be empty' in detail
+        or "face.large must be a boolean" in detail
+        or "face.resultid must not be empty" in detail
         or ("qq system face id" in detail and "is absent from the current catalog" in detail)
         or 'message segment "mface" is missing required or usable fields' in detail
         or 'message element "mface" field "emojiid" must be exactly 32 hexadecimal characters' in detail

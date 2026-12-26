@@ -229,6 +229,10 @@ def test_reaction_notice_only_runs_eligible_matchers(monkeypatch) -> None:
     monkeypatch.setattr(reaction, "sent_reactions", {"11": {7: 1}})
     assert not accepts_event(reaction.auto_reaction_add, event)
     event.self_id = 44
+    assert not accepts_event(reaction.auto_reaction_add, event)
+    event.likes = [{"emoji_id": None}]
+    assert not accepts_event(reaction.auto_reaction_add, event)
+    event.likes = [{"emoji_id": "66"}]
     assert accepts_event(reaction.auto_reaction_add, event)
     event.user_id = "22"
     assert not accepts_event(reaction.auto_reaction_add, event)
@@ -239,6 +243,34 @@ def test_reaction_notice_only_runs_eligible_matchers(monkeypatch) -> None:
     assert not reaction._check_reaction_event(event)
     event.operator_id = 33
     assert reaction._check_reaction_event(event)
+
+
+def test_reaction_burst_reserves_per_bot_until_send_finishes(monkeypatch):
+    from unittest.mock import AsyncMock
+    from packages.repeater import emoji_reaction as reaction
+
+    monkeypatch.setattr(reaction, "sent_reactions", {})
+    monkeypatch.setattr(reaction, "_maybe_feedback_emoji_fit", lambda *a, **kw: None)
+
+    async def burst():
+        event = SimpleNamespace(message_id=-7, group_id=1)
+        bots = [
+            SimpleNamespace(
+                self_id=i, get_version_info=AsyncMock(return_value={"app_name": "LLOneBot"}), call_api=AsyncMock()
+            )
+            for i in (11, 22)
+        ]
+        bots[0].call_api.side_effect = RuntimeError("offline")
+        for bot in bots:
+            assert sum(reaction.dispatch_auto_reaction_send(bot, event, "66") for _ in range(500)) == 1
+        await asyncio.gather(*reaction._auto_reaction_tasks.values())
+        assert not reaction.dispatch_auto_reaction_send(bots[1], event, "66")
+        bots[0].call_api.side_effect = None
+        assert reaction.dispatch_auto_reaction_send(bots[0], event, "66")
+        await asyncio.gather(*reaction._auto_reaction_tasks.values())
+        assert [bot.call_api.await_count for bot in bots] == [2, 1]
+
+    asyncio.run(burst())
 
 
 def test_build_route_index_excludes_private_only_menu_rows(monkeypatch: pytest.MonkeyPatch) -> None:
