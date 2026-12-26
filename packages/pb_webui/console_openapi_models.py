@@ -593,6 +593,7 @@ class PluginConfigData(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     plugin: str
+    revision: str | None = None
     module: str = ""
     fields: list[PluginConfigFieldData]
     unexpected_keys: list[PluginConfigUnexpectedKeyData] = Field(default_factory=list)
@@ -690,6 +691,24 @@ def plugin_config_response(value: dict[str, Any]) -> dict[str, Any]:
 
 class PluginConfigRawData(BaseModel):
     toml: str = ""
+    revision: str | None = None
+
+
+class PluginConfigChange(BaseModel):
+    field: str
+    label: str
+    hidden: bool
+    before: str | None = None
+    after: str | None = None
+    groups: list[str] = Field(default_factory=list)
+
+
+class PluginConfigBatch(BaseModel):
+    id: str
+    plugin: str
+    actor: str
+    at: float
+    changes: list[PluginConfigChange]
 
 
 class ShardObservabilityData(BaseModel):
@@ -755,6 +774,39 @@ class RepeaterLatency(BaseModel):
     p50: float
     p95: float
     p99: float
+
+
+class RepeaterOfflineSample(BaseModel):
+    messages: int
+    hits: int
+    repeats: int
+    replay: list[int]
+    limited: bool
+
+
+class RepeaterGroupReport(BaseModel):
+    messages: int
+    branches: int
+    answered: int
+    sent: int
+    answers: int
+    cross: int
+    repeat: int
+    unclassified: int
+    learned: int
+    proactive: int
+    archived: int
+    reasons: dict[str, int]
+    lookups: int
+    hits: int
+    sample_count: int
+    selected_count: int
+    replay: list[int]
+    retained: list[int]
+    duplicates: list[int]
+    references: list[int]
+    since: float | None
+    offline: RepeaterOfflineSample | None = None
 
 
 class RepeaterMetricsData(BaseModel):

@@ -269,6 +269,10 @@ def apply_corpus_federation_patch(patch: dict[str, Any], *, inherit: frozenset[s
         upsert_repo_settings_items(items, inherit=inherit.intersection(items))
     else:
         upsert_repo_settings_items(items)
+    return activate_corpus(patch, values)
+
+
+def activate_corpus(patch: dict[str, Any], values: dict[str, Any]) -> dict[str, Any]:
     reload_failed = False
     try:
         from pallas.product.corpus.config import clear_corpus_config_cache

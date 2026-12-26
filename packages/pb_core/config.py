@@ -9,50 +9,15 @@ from pydantic import BaseModel, ConfigDict
 from pallas.console.webui.inheritance import attach_inheritance, resolve_inheritance
 from pallas.console.webui.registry import PluginWebuiConfigHooks, register_plugin_webui_config
 
-# 各段字段归属（用于 PATCH 路由）
-_MESSAGE_SCRUB_FIELDS = frozenset({
-    "inbound_filter_substrings",
-    "scrub_lexicon_path",
-    "scrub_lexicon_extra",
-    "scrub_review_providers",
-    "scrub_api_url",
-    "inbound_filter_api_url",
-    "inbound_filter_api_key",
-    "inbound_filter_api_timeout_sec",
-    "inbound_filter_api_fail_open",
-    "scrub_baidu_api_key",
-    "scrub_baidu_secret_key",
-    "scrub_baidu_censor_url",
-    "scrub_baidu_strategy_id",
-    "scrub_baidu_block_suspected",
-})
-_MAIL_FIELDS = frozenset({"smtp_user", "smtp_password", "smtp_server", "smtp_port", "smtp_notice_email"})
-_COMMAND_START_FIELDS = frozenset({"command_start"})
-_INGRESS_FANOUT_FIELDS = frozenset({"greeting_fanout_texts"})
-_INGRESS_DISPATCH_FIELDS = frozenset({
-    "matcher_dispatch_enabled",
-    "chat_drop_on_overload",
-    "route_index_enabled",
-    "dispatch_lanes_enabled",
-    "lane_chat_adaptive_max",
-    "send_queue_enabled",
-    "gate_queue_warn_ms",
-})
-
-_PB_CORE_SECTION_ORDER: tuple[tuple[str, frozenset[str]], ...] = (
-    ("command_start", _COMMAND_START_FIELDS),
-    ("message_scrub", _MESSAGE_SCRUB_FIELDS),
-    ("ingress_fanout", _INGRESS_FANOUT_FIELDS),
-    ("ingress_dispatch", _INGRESS_DISPATCH_FIELDS),
-    ("mail", _MAIL_FIELDS),
-    ("control_plane", frozenset()),  # 动态解析
-    ("corpus_federation", frozenset()),
-)
-
-_FIELD_TO_SECTION: dict[str, str] = {}
-for _sid, _names in _PB_CORE_SECTION_ORDER:
-    for _name in _names:
-        _FIELD_TO_SECTION[_name] = _sid
+SECTION_TITLES = {
+    "command_start": "命令前缀",
+    "message_scrub": "消息审查",
+    "ingress_fanout": "全员同响命令",
+    "ingress_dispatch": "消息处理与发送",
+    "mail": "邮件发送（SMTP）",
+    "control_plane": "多机协同",
+    "corpus_federation": "社区共享接话库",
+}
 
 
 class Config(BaseModel):
@@ -61,37 +26,10 @@ class Config(BaseModel):
     model_config = ConfigDict(extra="allow")
 
 
-def _load_control_plane_field_names() -> frozenset[str]:
-    from pallas.console.webui.control_plane_section import _FIELD_ORDER
-
-    return frozenset(_FIELD_ORDER)
-
-
-def _load_corpus_field_names() -> frozenset[str]:
-    from pallas.console.webui.corpus_federation_section import _WEBUI_FIELD_NAMES
-
-    return frozenset(_WEBUI_FIELD_NAMES)
-
-
-def _ensure_field_routes() -> None:
-    for name in _load_control_plane_field_names():
-        _FIELD_TO_SECTION.setdefault(name, "control_plane")
-    for name in _load_corpus_field_names():
-        _FIELD_TO_SECTION.setdefault(name, "corpus_federation")
-
-
-_ensure_field_routes()
-
-
 def field_section_id(field_name: str) -> str | None:
-    sid = _FIELD_TO_SECTION.get(field_name)
-    if sid:
-        return sid
-    if field_name in _load_control_plane_field_names():
-        return "control_plane"
-    if field_name in _load_corpus_field_names():
-        return "corpus_federation"
-    return None
+    from pallas.console.webui.env_sections import core_field_names
+
+    return next((sid for sid in SECTION_TITLES if field_name in core_field_names(sid)), None)
 
 
 def _section_payload(section_id: str, *, current_values: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -137,17 +75,9 @@ def pb_core_webui_payload(*, current_values: dict[str, Any] | None = None) -> di
     sources = repo_env_setting_sources_upper()
     fields: list[dict[str, Any]] = []
     field_groups: list[dict[str, Any]] = []
-    section_titles = {
-        "command_start": "命令前缀",
-        "message_scrub": "消息审查",
-        "ingress_fanout": "全员同响命令",
-        "ingress_dispatch": "消息处理与发送",
-        "mail": "邮件发送（SMTP）",
-        "control_plane": "多机协同",
-        "corpus_federation": "社区共享接话库",
-    }
+    section_titles = SECTION_TITLES
 
-    for section_id, _ in _PB_CORE_SECTION_ORDER:
+    for section_id in section_titles:
         if not _section_visible(section_id):
             continue
         preview = _section_payload(section_id)
@@ -213,70 +143,40 @@ def _split_patch(patch: dict[str, Any]) -> dict[str, dict[str, Any]]:
 
 
 def apply_pb_core_patch(patch: dict[str, Any]) -> dict[str, Any]:
+    from pallas.console.webui.env_sections import prepare_section
+    from pallas.core.foundation.config.repo_settings import upsert_repo_settings_items
+
     if not patch:
         raise ValueError("patch 为空")
     inherit = frozenset()
     if "__inherit__" in patch:
         patch, inherit = resolve_inheritance(patch, pb_core_webui_payload()["fields"])
     buckets = _split_patch(patch)
-    options = {"inherit": inherit} if inherit else {}
-    if len(buckets) > 1:
-        from pallas.console.webui.env_sections import preflight_core_patch
-
-        for section_id, subpatch in buckets.items():
-            preflight_core_patch(section_id, subpatch)
+    sections = {sid: prepare_section(sid, changes) for sid, changes in buckets.items()}
+    items = {k: v for section in sections.values() for k, v in section.items.items()}
+    remove = frozenset(key for section in sections.values() for key in section.remove)
+    upsert_repo_settings_items(items, inherit=inherit, remove=remove)
     merged_values: dict[str, Any] = {}
-    completed_sections: list[str] = []
     runtime_statuses: list[str] = []
-    for index, (section_id, subpatch) in enumerate(buckets.items()):
-        section_returned = False
+    for section_id, section in sections.items():
         try:
-            if section_id == "control_plane":
-                from pallas.console.webui.control_plane_section import apply_control_plane_patch
-
-                last_payload = apply_control_plane_patch(subpatch, **options)
-            elif section_id == "corpus_federation":
-                from pallas.console.webui.corpus_federation_section import apply_corpus_federation_patch
-
-                last_payload = apply_corpus_federation_patch(subpatch, **options)
-            else:
-                from pallas.console.webui.env_sections import apply_webui_env_section_patch
-
-                last_payload = apply_webui_env_section_patch(section_id, subpatch, **options)
-            section_returned = True
-            completed_sections.append(section_id)
+            last_payload = section.activate()
             runtime_statuses.append(
                 str((last_payload.get("application") or {}).get("runtime_status") or "unknown"),
             )
             for row in last_payload.get("fields") or []:
                 merged_values[str(row["name"])] = row.get("current")
-        except Exception as exc:
-            from pallas.console.webui.env_sections import WebuiConfigInputError
+        except Exception:
+            from nonebot import logger
 
-            if not completed_sections and not section_returned and isinstance(exc, WebuiConfigInputError):
-                raise
-            from pallas.console.webui.plugin_api import PluginConfigApplyError
-
-            if section_returned and index == len(buckets) - 1:
-                save_state, write_state = "unknown", "written"
-            elif completed_sections:
-                save_state, write_state = "partial", "partial"
-            else:
-                save_state, write_state = "unknown", "unknown"
-            raise PluginConfigApplyError(
-                save_state=save_state,
-                write_state=write_state,
-                saved_sections=completed_sections,
-                failed_section=section_id,
-            ) from None
+            logger.warning("配置已保存，分区 [{}] 热载失败", section_id)
+            runtime_statuses.append("reload_failed")
     try:
         data = pb_core_webui_payload(current_values=merged_values)
         from pallas.console.webui.env_sections import common_config_application
 
         if "reload_failed" in runtime_statuses:
             runtime_status = "reload_failed"
-        elif "unknown" in runtime_statuses:
-            runtime_status = "unknown"
         elif "restart_required" in runtime_statuses:
             runtime_status = "restart_required"
         elif runtime_statuses and all(status == "applied" for status in runtime_statuses):
@@ -290,7 +190,7 @@ def apply_pb_core_patch(patch: dict[str, Any]) -> dict[str, Any]:
         raise PluginConfigApplyError(
             save_state="unknown",
             write_state="written",
-            saved_sections=completed_sections,
+            saved_sections=list(sections),
             failed_section="unknown",
         ) from None
     return data

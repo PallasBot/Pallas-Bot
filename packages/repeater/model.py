@@ -122,6 +122,7 @@ class Chat:
     ANSWER_THRESHOLD_WEIGHTS = plugin_config.answer_threshold_weights
     TOPICS_SIZE = plugin_config.topics_size
     TOPICS_IMPORTANCE = plugin_config.topics_importance
+    IMAGE_CANDIDATE_WEIGHT = plugin_config.image_candidate_weight
     CROSS_GROUP_THRESHOLD = plugin_config.cross_group_threshold
     REPEAT_THRESHOLD = plugin_config.repeat_threshold
     SPEAK_THRESHOLD = plugin_config.speak_threshold

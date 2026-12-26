@@ -433,7 +433,7 @@ def plugin_config_raw_toml(plugin_name: str) -> str:
     return "\n".join(lines)
 
 
-def apply_plugin_config_raw_toml(plugin_name: str, text: str) -> dict[str, Any]:
+def apply_plugin_config_raw_toml(plugin_name: str, text: str, *, revision: str | None = None) -> dict[str, Any]:
     import tomllib
 
     raw = (text or "").strip()
@@ -457,7 +457,7 @@ def apply_plugin_config_raw_toml(plugin_name: str, text: str) -> dict[str, Any]:
         raise ValueError("没有可识别的插件配置键")
     from .config_history import save
 
-    return save(plugin_name, patch)
+    return save(plugin_name, patch, revision=revision)
 
 
 def apply_plugin_config_patch(

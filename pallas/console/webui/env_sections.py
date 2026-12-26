@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import importlib
 from dataclasses import dataclass
-from functools import lru_cache
-from typing import Any
+from functools import lru_cache, partial
+from typing import TYPE_CHECKING, Any
 
 from nonebot.log import logger
 from pydantic import BaseModel, ValidationError
@@ -17,6 +17,9 @@ from pallas.core.foundation.config.repo_settings import (
     upsert_repo_settings_items,
 )
 from pallas.core.foundation.paths import PACKAGE_ROOT
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 
 @lru_cache(maxsize=1)
@@ -759,18 +762,42 @@ def validate_env_patch(s: WebuiEnvSection, current: dict[str, Any], patch: dict[
         raise WebuiConfigInputError from None
 
 
-def preflight_core_patch(section_id: str, patch: dict[str, Any]) -> None:
+@dataclass(frozen=True)
+class PreparedSection:
+    items: dict[str, str]
+    activate: Callable[[], dict[str, Any]]
+    remove: frozenset[str] = frozenset()
+
+
+def core_field_names(section_id: str) -> frozenset[str]:
     if section_id == "control_plane":
-        from .control_plane_section import prepare_control_plane_patch
+        from .control_plane_section import _FIELD_ORDER
 
-        prepare_control_plane_patch(patch)
-    elif section_id == "corpus_federation":
-        from .corpus_federation_section import prepare_corpus_patch
+        return frozenset(_FIELD_ORDER)
+    if section_id == "corpus_federation":
+        from .corpus_federation_section import _WEBUI_FIELD_NAMES
 
-        prepare_corpus_patch(patch)
-    else:
-        section = _resolve_webui_env_section(section_id)
-        validate_env_patch(section, section.read_current().model_dump(mode="python"), patch)
+        return frozenset(_WEBUI_FIELD_NAMES)
+    section = _resolve_webui_env_section(section_id)
+    return frozenset(section.field_to_env) - section.skip_fields
+
+
+def prepare_section(section_id: str, patch: dict[str, Any]) -> PreparedSection:
+    if section_id == "control_plane":
+        from .control_plane_section import activate_control_plane, cleared_coord_keys, prepare_control_plane_patch
+
+        items, values = prepare_control_plane_patch(patch)
+        return PreparedSection(items, partial(activate_control_plane, items, values), cleared_coord_keys(items))
+    if section_id == "corpus_federation":
+        from .corpus_federation_section import activate_corpus, prepare_corpus_patch
+
+        items, values = prepare_corpus_patch(patch)
+        return PreparedSection(items, partial(activate_corpus, patch, values))
+    section = _resolve_webui_env_section(section_id)
+    current = section.read_current().model_dump(mode="python")
+    validated = validate_env_patch(section, current, patch)
+    items = {section.field_to_env[k]: env_value_to_str(validated[k]) for k in patch}
+    return PreparedSection(items, partial(activate_section, section, patch, current, validated, items))
 
 
 def apply_webui_env_section_patch(
@@ -791,14 +818,17 @@ def apply_webui_env_section_patch(
         data = apply_service_gateways_patch(patch)
         data["application"] = common_config_application("unknown")
         return data
-    s = _resolve_webui_env_section(section_id)
-    current = s.read_current().model_dump(mode="python")
-    validated = validate_env_patch(s, current, patch)
-    items = {s.field_to_env[k]: env_value_to_str(validated[k]) for k in patch}
+    prepared = prepare_section(section_id, patch)
+    items = prepared.items
     if inherit:
         upsert_repo_settings_items(items, inherit=inherit.intersection(items))
     else:
         upsert_repo_settings_items(items)
+    return prepared.activate()
+
+
+def activate_section(s: WebuiEnvSection, patch: dict, current: dict, validated: dict, items: dict) -> dict:
+    section_id = s.id
     runtime_status = "unknown"
     if section_id == "llm":
         from pallas.core.foundation.config.repo_settings import purge_misplaced_ai_env_keys_from_webui

@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Pallas-Bot 控制台 API",
-    "version": "v4.7.1-43-gcae8683f-dirty",
+    "version": "v4.7.1-50-gc752399b-dirty",
     "description": "仅包含控制台 API 前缀下的接口。"
   },
   "paths": {
@@ -12267,7 +12267,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/_ApiOkResponse_dict_str__Any__"
+                  "$ref": "#/components/schemas/_ApiOkResponse_RepeaterGroupReport_"
                 }
               }
             }
@@ -19422,7 +19422,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/_ApiOkResponse_list_dict_str__Any___"
+                  "$ref": "#/components/schemas/_ApiOkResponse_list_PluginConfigBatch__"
                 }
               }
             }
@@ -19807,7 +19807,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/_PluginConfigRawBody"
+                "$ref": "#/components/schemas/packages__pb_webui__plugins_console_api___PluginConfigRawBody"
               }
             }
           }
@@ -20370,7 +20370,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/_PluginConfigRawBody"
+                "$ref": "#/components/schemas/packages__pb_webui__common_config_api___PluginConfigRawBody"
               }
             }
           }
@@ -40027,6 +40027,17 @@
             "type": "string",
             "title": "Plugin"
           },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision"
+          },
           "module": {
             "type": "string",
             "title": "Module",
@@ -44458,6 +44469,17 @@
             "type": "string",
             "title": "Plugin"
           },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision"
+          },
           "module": {
             "type": "string",
             "title": "Module",
@@ -44684,11 +44706,110 @@
         ],
         "title": "PluginConfigApplyErrorResponse"
       },
+      "PluginConfigBatch": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "plugin": {
+            "type": "string",
+            "title": "Plugin"
+          },
+          "actor": {
+            "type": "string",
+            "title": "Actor"
+          },
+          "at": {
+            "type": "number",
+            "title": "At"
+          },
+          "changes": {
+            "items": {
+              "$ref": "#/components/schemas/PluginConfigChange"
+            },
+            "type": "array",
+            "title": "Changes"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "plugin",
+          "actor",
+          "at",
+          "changes"
+        ],
+        "title": "PluginConfigBatch"
+      },
+      "PluginConfigChange": {
+        "properties": {
+          "field": {
+            "type": "string",
+            "title": "Field"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "hidden": {
+            "type": "boolean",
+            "title": "Hidden"
+          },
+          "before": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Before"
+          },
+          "after": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "After"
+          },
+          "groups": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Groups"
+          }
+        },
+        "type": "object",
+        "required": [
+          "field",
+          "label",
+          "hidden"
+        ],
+        "title": "PluginConfigChange"
+      },
       "PluginConfigData": {
         "properties": {
           "plugin": {
             "type": "string",
             "title": "Plugin"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision"
           },
           "module": {
             "type": "string",
@@ -44972,6 +45093,17 @@
             "type": "string",
             "title": "Toml",
             "default": ""
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision"
           }
         },
         "type": "object",
@@ -45728,6 +45860,151 @@
         ],
         "title": "RepeaterArchiveSearchData"
       },
+      "RepeaterGroupReport": {
+        "properties": {
+          "messages": {
+            "type": "integer",
+            "title": "Messages"
+          },
+          "branches": {
+            "type": "integer",
+            "title": "Branches"
+          },
+          "answered": {
+            "type": "integer",
+            "title": "Answered"
+          },
+          "sent": {
+            "type": "integer",
+            "title": "Sent"
+          },
+          "answers": {
+            "type": "integer",
+            "title": "Answers"
+          },
+          "cross": {
+            "type": "integer",
+            "title": "Cross"
+          },
+          "repeat": {
+            "type": "integer",
+            "title": "Repeat"
+          },
+          "unclassified": {
+            "type": "integer",
+            "title": "Unclassified"
+          },
+          "learned": {
+            "type": "integer",
+            "title": "Learned"
+          },
+          "proactive": {
+            "type": "integer",
+            "title": "Proactive"
+          },
+          "archived": {
+            "type": "integer",
+            "title": "Archived"
+          },
+          "reasons": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Reasons"
+          },
+          "lookups": {
+            "type": "integer",
+            "title": "Lookups"
+          },
+          "hits": {
+            "type": "integer",
+            "title": "Hits"
+          },
+          "sample_count": {
+            "type": "integer",
+            "title": "Sample Count"
+          },
+          "selected_count": {
+            "type": "integer",
+            "title": "Selected Count"
+          },
+          "replay": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Replay"
+          },
+          "retained": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Retained"
+          },
+          "duplicates": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Duplicates"
+          },
+          "references": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "References"
+          },
+          "since": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Since"
+          },
+          "offline": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RepeaterOfflineSample"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "messages",
+          "branches",
+          "answered",
+          "sent",
+          "answers",
+          "cross",
+          "repeat",
+          "unclassified",
+          "learned",
+          "proactive",
+          "archived",
+          "reasons",
+          "lookups",
+          "hits",
+          "sample_count",
+          "selected_count",
+          "replay",
+          "retained",
+          "duplicates",
+          "references",
+          "since"
+        ],
+        "title": "RepeaterGroupReport"
+      },
       "RepeaterLaneActivity": {
         "properties": {
           "attempts": {
@@ -45935,6 +46212,42 @@
           "lanes"
         ],
         "title": "RepeaterMetricsData"
+      },
+      "RepeaterOfflineSample": {
+        "properties": {
+          "messages": {
+            "type": "integer",
+            "title": "Messages"
+          },
+          "hits": {
+            "type": "integer",
+            "title": "Hits"
+          },
+          "repeats": {
+            "type": "integer",
+            "title": "Repeats"
+          },
+          "replay": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Replay"
+          },
+          "limited": {
+            "type": "boolean",
+            "title": "Limited"
+          }
+        },
+        "type": "object",
+        "required": [
+          "messages",
+          "hits",
+          "repeats",
+          "replay",
+          "limited"
+        ],
+        "title": "RepeaterOfflineSample"
       },
       "RepeaterStep": {
         "properties": {
@@ -48363,6 +48676,28 @@
         ],
         "title": "_ApiOkResponse[RepeaterArchiveSearchData]"
       },
+      "_ApiOkResponse_RepeaterGroupReport_": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": true,
+            "title": "Ok",
+            "default": true
+          },
+          "data": {
+            "$ref": "#/components/schemas/RepeaterGroupReport"
+          },
+          "error": {
+            "type": "null",
+            "title": "Error"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "title": "_ApiOkResponse[RepeaterGroupReport]"
+      },
       "_ApiOkResponse_RepeaterMetricsData_": {
         "properties": {
           "ok": {
@@ -49195,7 +49530,7 @@
         ],
         "title": "_ApiOkResponse[list[PluginCatalogRow]]"
       },
-      "_ApiOkResponse_list_dict_str__Any___": {
+      "_ApiOkResponse_list_PluginConfigBatch__": {
         "properties": {
           "ok": {
             "type": "boolean",
@@ -49205,8 +49540,7 @@
           },
           "data": {
             "items": {
-              "additionalProperties": true,
-              "type": "object"
+              "$ref": "#/components/schemas/PluginConfigBatch"
             },
             "type": "array",
             "title": "Data"
@@ -49220,7 +49554,7 @@
         "required": [
           "data"
         ],
-        "title": "_ApiOkResponse[list[dict[str, Any]]]"
+        "title": "_ApiOkResponse[list[PluginConfigBatch]]"
       },
       "_BasePromptEnabledBody": {
         "properties": {
@@ -52590,24 +52924,23 @@
         ],
         "title": "_PluginBackupRestoreBody"
       },
-      "_PluginConfigRawBody": {
-        "properties": {
-          "toml": {
-            "type": "string",
-            "title": "Toml",
-            "default": ""
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "title": "_PluginConfigRawBody"
-      },
       "_PluginConfigUpdateBody": {
         "properties": {
           "values": {
             "additionalProperties": true,
             "type": "object",
             "title": "Values"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision"
           }
         },
         "additionalProperties": false,
@@ -54355,6 +54688,41 @@
         "additionalProperties": false,
         "type": "object",
         "title": "_UserConfigPatch"
+      },
+      "packages__pb_webui__common_config_api___PluginConfigRawBody": {
+        "properties": {
+          "toml": {
+            "type": "string",
+            "title": "Toml",
+            "default": ""
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "_PluginConfigRawBody"
+      },
+      "packages__pb_webui__plugins_console_api___PluginConfigRawBody": {
+        "properties": {
+          "toml": {
+            "type": "string",
+            "title": "Toml",
+            "default": ""
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "_PluginConfigRawBody"
       }
     }
   },

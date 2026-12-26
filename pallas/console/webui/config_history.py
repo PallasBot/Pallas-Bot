@@ -105,7 +105,14 @@ def rollback(plugin: str, request: Any, fields: dict) -> tuple[dict, dict]:
     return patch, expected
 
 
-def save(plugin: str, patch: dict[str, Any]) -> dict:
+def save(plugin: str, patch: dict[str, Any], *, revision: str | None = None) -> dict:
+    with repo.guard_settings_version(revision) as version:
+        data = save_snapshot(plugin, patch)
+        data["revision"] = version[0]
+        return data
+
+
+def save_snapshot(plugin: str, patch: dict[str, Any]) -> dict:
     fields = {row["name"]: row for row in plugin_api.plugin_config_payload(plugin)["fields"]}
     expected = {}
     if "__rollback__" in patch:

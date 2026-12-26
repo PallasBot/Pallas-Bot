@@ -10,7 +10,6 @@ from pydantic_core import PydanticUndefined
 from pallas.console.webui.field_help import field_help, normalize_field_description
 from pallas.core.foundation.config.repo_settings import (
     env_value_to_str,
-    remove_repo_settings_keys,
     repo_env_raw_value,
     upsert_repo_settings_items,
 )
@@ -309,12 +308,20 @@ def prepare_control_plane_patch(patch: dict[str, Any]) -> tuple[dict[str, str], 
 
 def apply_control_plane_patch(patch: dict[str, Any], *, inherit: frozenset[str] = frozenset()) -> dict[str, Any]:
     items, validated = prepare_control_plane_patch(patch)
-    if inherit:
-        upsert_repo_settings_items(items, inherit=inherit.intersection(items))
+    remove = cleared_coord_keys(items)
+    if inherit or remove:
+        upsert_repo_settings_items(items, inherit=inherit.intersection(items), remove=remove)
     else:
         upsert_repo_settings_items(items)
-    if "coord_redis_url" in patch and not str(validated.get("coord_redis_url") or "").strip():
-        remove_repo_settings_keys(["PALLAS_FEDERATE_COORD_REDIS_URL"])
+    return activate_control_plane(items, validated)
+
+
+def cleared_coord_keys(items: dict[str, str]) -> frozenset[str]:
+    key = "PALLAS_FEDERATE_COORD_REDIS_URL"
+    return frozenset({key}) if items.get(key) == "" else frozenset()
+
+
+def activate_control_plane(items: dict[str, str], validated: dict[str, Any]) -> dict[str, Any]:
     repair_misplaced_federate_redis_env()
 
     runtime_status = "unknown"
