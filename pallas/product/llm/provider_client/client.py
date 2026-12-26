@@ -537,6 +537,9 @@ async def complete_chat_message(
         assert last_error is not None
         raise last_error
 
+    if task == "turn_decision":
+        raise _repo.LlmProviderError("turn decision model not configured")
+
     resolved_base = str(c.llm_base_url or "").strip()
     resolved_key = explicit_key or str(c.llm_api_key or "").strip()
     resolved_model = explicit_model or str(c.llm_model or "").strip()

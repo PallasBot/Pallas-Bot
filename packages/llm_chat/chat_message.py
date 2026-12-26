@@ -62,6 +62,7 @@ from pallas.product.llm.current_turn_decision import (
     CurrentTurnDecision,
     CurrentTurnDecisionInput,
     CurrentTurnDeliveryStyle,
+    current_turn_model_configured,
     decide_current_turn_with_model,
     should_skip_group_ambient_for_turn,
 )
@@ -736,7 +737,7 @@ async def handle_llm_chat(
                     ),
                     resolve=submit_selected,
                 ),
-                model_enabled=llm_cfg.llm_current_turn_decision_enabled,
+                model_enabled=current_turn_model_configured(),
             )
             return
         record_speak(decision)
@@ -1452,7 +1453,7 @@ async def prepare_and_submit_llm_chat_turn(
                 trace("decision", "skip", "ambient_target_unavailable")
                 record_event_stage("reply_gate", "skipped", reason="ambient_target_unavailable")
                 return
-        model_enabled = bool(getattr(llm_cfg, "llm_current_turn_decision_enabled", False))
+        model_enabled = current_turn_model_configured()
         current_turn_decision = preselected or await decide_current_turn_with_model(
             CurrentTurnDecisionInput(
                 text=focus_text,

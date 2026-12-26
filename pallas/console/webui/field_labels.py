@@ -181,7 +181,6 @@ FIELD_LABELS: dict[str, str] = {
     "llm_chat_queue_wait_sec": "排队等待超时（秒）",
     "conversation_feature_level": "对话能力档位",
     "llm_reply_gate_enabled": "跳过不需要回复的消息",
-    "llm_current_turn_decision_enabled": "回复前先判断本轮动作",
     "llm_persona_output_firewall": "人设输出防火墙",
     "llm_shut_up_silence_enabled": "闭嘴静默",
     "llm_shut_up_silence_min_sec": "闭嘴静默最短（秒）",

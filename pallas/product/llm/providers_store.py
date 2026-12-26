@@ -838,8 +838,18 @@ def resolve_endpoint_candidates_for_task(task: str = "llm_chat") -> list[Resolve
     routing = doc.get("routing") if isinstance(doc.get("routing"), dict) else {}
     from pallas.product.llm.task_routing import routing_candidate_slots
 
-    candidates = routing_candidate_slots(routing, task_name)
-    if not candidates:
+    decision_task = task_name == "turn_decision"
+    if decision_task:
+        # Optional task: never inherit other tasks' provider defaults or tier summaries.
+        candidates = [
+            (str((routing.get("tasks") or {}).get(task_name) or "").strip(), ""),
+        ]
+        backup_model = str((routing.get("task_backup_models") or {}).get(task_name) or "").strip()
+        if backup_model:
+            candidates.append((str((routing.get("task_backups") or {}).get(task_name) or "").strip(), backup_model))
+    else:
+        candidates = routing_candidate_slots(routing, task_name)
+    if not candidates and not decision_task:
         for row in doc.get("providers") or []:
             if isinstance(row, dict) and str(row.get("id") or "").strip():
                 candidates.append((str(row["id"]).strip(), ""))
@@ -854,9 +864,12 @@ def resolve_endpoint_candidates_for_task(task: str = "llm_chat") -> list[Resolve
         if row.get("enabled", True) is False:
             continue
         base_url = resolve_provider_base_url(row)
-        model = model_override or provider_task_model(row, task_name)
+        if decision_task:
+            model = model_override or str((row.get("task_models") or {}).get(task_name) or "").strip()
+        else:
+            model = model_override or provider_task_model(row, task_name)
         kind = str(row.get("kind") or "remote").strip().lower() or "remote"
-        if kind == "local":
+        if kind == "local" and not decision_task:
             from pallas.product.llm.local_routing_store import load_local_routing_document, resolve_local_task_model
 
             local_doc = load_local_routing_document()

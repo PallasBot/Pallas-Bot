@@ -237,7 +237,22 @@ async def resolve_task_route(task: str, *, explicit_model: str | None = None) ->
         )
 
     from pallas.product.llm.config import get_llm_config
-    from pallas.product.llm.providers_store import export_providers_for_api, resolve_endpoint_for_task
+    from pallas.product.llm.providers_store import (
+        export_providers_for_api,
+        resolve_endpoint_candidates_for_task,
+        resolve_endpoint_for_task,
+    )
+
+    if normalized_task == "turn_decision":
+        candidates = resolve_endpoint_candidates_for_task(normalized_task)
+        primary = candidates[0] if candidates else None
+        return TaskRouteSpec(
+            task=normalized_task,
+            resolved_model=primary.model if primary else None,
+            provider_hint=primary.provider_id if primary else None,
+            source="config",
+            fallback_models=tuple(item.model for item in candidates[1:]),
+        )
 
     cfg = get_llm_config()
     endpoint = resolve_endpoint_for_task(normalized_task)

@@ -779,3 +779,57 @@ async def test_current_turn_decision_retries_configured_task_backup(
         ("https://primary.example.com/v1", "decision-primary"),
         ("https://backup.example.com/v1", "decision-backup"),
     ]
+
+
+@pytest.mark.asyncio
+async def test_decision_model_is_opt_in_by_task_model_and_can_be_cleared(monkeypatch, tmp_path) -> None:
+    from pallas.product.llm.config import LlmConfig
+    from pallas.product.llm.current_turn_decision import current_turn_model_configured
+    from pallas.product.llm.providers_store import clear_providers_store_cache, save_providers_document
+    from pallas.product.llm.task_routing import resolve_task_route
+
+    monkeypatch.setattr("pallas.product.llm.providers_store.providers_store_path", lambda: tmp_path / "providers.json")
+    monkeypatch.setattr("pallas.product.llm.providers_store._read_ai_providers_toml", lambda: None)
+    clear_providers_store_cache()
+    monkeypatch.setattr(
+        "pallas.product.llm.provider_client.get_llm_config",
+        lambda: LlmConfig(llm_base_url="https://legacy.example/v1", llm_model="legacy", llm_chat_enabled=True),
+    )
+    doc = {
+        "providers": [
+            {
+                "id": "cloud",
+                "base_url": "https://cloud.example/v1",
+                "default_model": "chat",
+                "task_models": {},
+            }
+        ],
+        "routing": {"tasks": {"turn_decision": "cloud"}, "chain_fallback": ["cloud"]},
+    }
+    attempted = []
+
+    async def request(*args, **kwargs):
+        attempted.append(kwargs["model"])
+        return {"content": '{"action":"PASS"}'}
+
+    monkeypatch.setattr("pallas.product.llm.provider_client._post_provider_chat", request)
+    turn = CurrentTurnDecisionInput(text="不用回复", is_to_me=True)
+    save_providers_document(doc)
+    assert not current_turn_model_configured()
+    assert (await resolve_task_route("turn_decision")).resolved_model is None
+    assert (await decide_current_turn_with_model(turn, enabled=current_turn_model_configured())).trace.source == "rule"
+    assert not attempted
+
+    doc["providers"][0]["task_models"]["turn_decision"] = "decision"
+    save_providers_document(doc)
+    assert current_turn_model_configured()
+    assert (await resolve_task_route("turn_decision")).resolved_model == "decision"
+    await decide_current_turn_with_model(turn, enabled=current_turn_model_configured())
+    assert attempted == ["decision"]
+
+    doc["providers"][0]["task_models"].clear()
+    save_providers_document(doc)
+    assert not current_turn_model_configured()
+    # A pending turn that was selected before the configuration changed must not fall back to legacy chat.
+    await decide_current_turn_with_model(turn, enabled=True)
+    assert attempted == ["decision"]

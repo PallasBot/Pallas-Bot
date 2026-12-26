@@ -97,10 +97,9 @@ STRATEGY_GROUPS: list[dict[str, Any]] = [
         "advanced",
         (
             "llm_governance_enabled",
-            "llm_current_turn_decision_enabled",
             "llm_chat_max_concurrency",
         ),
-        description="限制同时处理的智能对话数量，启用排队与背压保护，并可开启本轮动作决策。",
+        description="限制同时处理的智能对话数量，启用排队与背压保护。",
     ),
     _group(
         "speak-tuning",

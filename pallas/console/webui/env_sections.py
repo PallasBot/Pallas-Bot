@@ -350,7 +350,6 @@ def _llm_section() -> WebuiEnvSection:
             "llm_chat_queue_wait_sec": "LLM_CHAT_QUEUE_WAIT_SEC",
             "conversation_feature_level": "CONVERSATION_FEATURE_LEVEL",
             "llm_reply_gate_enabled": "LLM_REPLY_GATE_ENABLED",
-            "llm_current_turn_decision_enabled": "LLM_CURRENT_TURN_DECISION_ENABLED",
             "llm_shut_up_silence_enabled": "LLM_SHUT_UP_SILENCE_ENABLED",
             "llm_shut_up_silence_min_sec": "LLM_SHUT_UP_SILENCE_MIN_SEC",
             "llm_shut_up_silence_max_sec": "LLM_SHUT_UP_SILENCE_MAX_SEC",

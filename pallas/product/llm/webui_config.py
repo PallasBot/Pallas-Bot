@@ -734,14 +734,6 @@ class LlmWebuiConfig(BaseModel):
             "开启后这类消息不会提交模型；想逗着玩可临时关掉",
         ),
     )
-    llm_current_turn_decision_enabled: bool = Field(
-        default=False,
-        description=field_help(
-            "判断是否回复、怎么回复和是否使用工具；合并连发时可从最多三位群友的话题中选一个或全部跳过",
-            "开=多加一次模型决策请求再决定动作（多一次耗时与费用）；关=走规则判定后直接生成（默认，省一次模型往返）",
-            "开启后请到「接入 → 任务编排」里给「本轮动作决策」选提供方与模型",
-        ),
-    )
     llm_shut_up_silence_enabled: bool = Field(
         default=True,
         description=field_help(
@@ -1530,7 +1522,6 @@ def get_llm_webui_config() -> LlmWebuiConfig:
         llm_chat_max_concurrency=cfg.llm_chat_max_concurrency,
         conversation_feature_level=cfg.conversation_feature_level or "",  # type: ignore[arg-type]
         llm_reply_gate_enabled=cfg.llm_reply_gate_enabled,
-        llm_current_turn_decision_enabled=cfg.llm_current_turn_decision_enabled,
         llm_shut_up_silence_enabled=cfg.llm_shut_up_silence_enabled,
         llm_shut_up_silence_min_sec=cfg.llm_shut_up_silence_min_sec,
         llm_shut_up_silence_max_sec=cfg.llm_shut_up_silence_max_sec,

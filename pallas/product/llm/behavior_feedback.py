@@ -26,6 +26,7 @@ from pallas.product.llm.behavior import (
     infer_behavior_feedback,
 )
 from pallas.product.llm.behavior_store import list_behavior_runs, settle_behavior_batch
+from pallas.product.llm.current_turn_decision import current_turn_model_configured
 from pallas.product.llm.session_store import (
     is_llm_session_store_available,
     list_group_ambient_messages,
@@ -436,7 +437,7 @@ def participation_for_turn(
             return Participation(topic=topic, new_plan=True)
     if topic or is_new_share(text):
         return Participation(topic=topic, new_share=not topic)
-    if learning and cfg.llm_current_turn_decision_enabled and cfg.llm_ambient_turn_window:
+    if learning and cfg.llm_ambient_turn_window and current_turn_model_configured():
         return explore_social_turn((bot, group, user), text)
     return Participation()
 

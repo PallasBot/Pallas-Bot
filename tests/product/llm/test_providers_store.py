@@ -919,7 +919,7 @@ def test_explicit_task_backup_removal_does_not_inherit_summary(tmp_path: Path, m
     assert [e.model for e in resolve_endpoint_candidates_for_task("drunk")] == [
         "gpt-6-luna", "deepseek/deepseek-flash",
     ]
-    assert [e.model for e in resolve_endpoint_candidates_for_task("turn_decision")] == ["other-model"]
+    assert resolve_endpoint_candidates_for_task("turn_decision") == []
     assert _chain_fallback_models(saved, task="llm_chat", primary_provider="cpa", primary_model="gpt-6-luna") == ()
     assert _chain_fallback_models(saved, task="drunk", primary_provider="cpa", primary_model="gpt-6-luna") == (
         "deepseek/deepseek-flash",
@@ -945,4 +945,4 @@ def test_cleared_tier_backup_does_not_inherit_other_tier_primary(tmp_path: Path,
         },
     })
     assert [e.provider_id for e in resolve_endpoint_candidates_for_task("llm_chat")] == ["a"]
-    assert [e.provider_id for e in resolve_endpoint_candidates_for_task("turn_decision")] == ["b", "a"]
+    assert resolve_endpoint_candidates_for_task("turn_decision") == []

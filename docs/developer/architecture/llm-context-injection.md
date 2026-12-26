@@ -197,7 +197,7 @@ Provider 已显式声明 `image` 时，`vision_messages` 在请求前下载这�
 
 本轮决策判 `PASS`（`CurrentTurnAction.PASS`，规则来源：短社交、非 to_me 的低价值话）时，传统上是纯静默。现可走**低投入出口**（`pallas/product/llm/low_engagement.py`）：
 
-- 门控：`trace.source == "rule"` 且非 to_me（不依赖 `llm_current_turn_decision_enabled`，规则 PASS 在开关开/关时都免费产生）。
+- 门控：`trace.source == "rule"` 且非 to_me（不依赖回复决策模型配置，规则 PASS 免费产生）。
 - 掷概率（按最近 Bot 回复数：0→0.35、1–2→0.20、3–4→0.10、≥5→0.05），未命中仍静默。
 - 命中则从本地极短句池取 ≤12 字 soft 短句（群表达 active + 内置池 + emoji 兜底，`_last_used_cache` 防连续重复），`send` 一条后记录 `current_turn_low_engagement`，**不调用 LLM**。
 
@@ -216,7 +216,7 @@ Provider 已显式声明 `image` 时，`vision_messages` 在请求前下载这�
 - 模型决策的 ID 支持非零整数及既有 Pydantic 数字字符串转换；0、布尔值、非法值与候选之外的伪造 ID 不会生成有效 QUOTE。发送侧 `delivery.py:_resolve_quote_reply_target` 再校验所引用 ID 必须精确存在于任务的 `reply_candidate_ids`，否则降级为纯文本；引用装饰只加在首个发送段。
 - 原始 reply ID 为 0 时，解析器仍返回 0，`event_has_reply_target` 的既有 matcher 路由语义不变；当前轮决策仍拒绝 0（延续旧 schema 对 0 的拒绝行为），准备任务捕获该验证失败并跳过提交；0 不会登记为候选，也不能通过 QUOTE 校验。共享 extractor 也用于复读禁言：raw-only 负引用可在命令文本中触发 matcher，但仍需 @ 到本 Bot，且继续经过原有 `repeater.ban` 命令权限 / ACL；direct handler 仅为该负 ID 路径增加回退，正数 raw-only 行为不变。
 
-来源：审计发现 `delivery_style=QUOTE` 实际从未决出—— rule 路径原本不产 QUOTE、且 model 判定被 `llm_current_turn_decision_enabled=False` 掐死。本机制不新建配置、不增加 LLM 调用。
+来源：审计发现 `delivery_style=QUOTE` 实际从未决出—— rule 路径原本不产 QUOTE、且未配置回复决策模型时不会产生模型判定。本机制不新建配置、不增加 LLM 调用。
 
 ### 长会话压缩
 

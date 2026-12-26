@@ -338,6 +338,7 @@ def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open
     assert not build_topic_interests([later, run], 90200 + 15 * 86400)
     text = "我换了新键盘"
     from pallas.product.llm import behavior_feedback
+    monkeypatch.setattr(behavior_feedback, "current_turn_model_configured", lambda: False)
 
     monkeypatch.setattr(behavior_feedback, "_interests", interests)
     assert behavior_feedback.matched_interest(9, 47, 7, text)
@@ -579,6 +580,7 @@ def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open
     })
     selected = []
     monkeypatch.setattr(chat_message, "get_llm_config", lambda: cfg)
+    monkeypatch.setattr(chat_message, "current_turn_model_configured", lambda: False)
     monkeypatch.setattr(chat_message, "is_llm_chat_service_enabled", lambda: True)
     monkeypatch.setattr(chat_message, "enqueue_chat", lambda bot, event, **kw: selected.append(kw))
     monkeypatch.setattr(chat_message, "emit_turn_telemetry", lambda **kw: None)
@@ -613,7 +615,8 @@ def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open
         from pallas.product.llm import provider_client
         from unittest.mock import AsyncMock
 
-        cfg.llm_current_turn_decision_enabled = True
+        monkeypatch.setattr(chat_message, "current_turn_model_configured", lambda: True)
+        monkeypatch.setattr(behavior_feedback, "current_turn_model_configured", lambda: True)
         choose_topic = AsyncMock(return_value={"content": (
             '{"action":"REPLY","social_action":"ANSWER","delivery_style":"QUOTE","reply_message_id":-27}'
         )})
@@ -696,7 +699,8 @@ def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open
         cancel_window((9, 51))
         await asyncio.gather(inflight, return_exceptions=True)
         assert inflight.cancelled() and len(selected) == 2
-        cfg.llm_current_turn_decision_enabled = False
+        monkeypatch.setattr(chat_message, "current_turn_model_configured", lambda: False)
+        monkeypatch.setattr(behavior_feedback, "current_turn_model_configured", lambda: False)
         for sender, voluntary in ((7, True), (8, False)):
             interests[9, 53, sender] = {"键盘": behavior_feedback.TopicInterest("键盘", voluntary)}
         await say(53, 7, 34, "我换了新键盘")

@@ -429,12 +429,19 @@ def _resolve_reply_message_id(
     return selected_id if selected_id in candidate_ids else None
 
 
+def current_turn_model_configured() -> bool:
+    """Only usable, explicitly assigned decision models enable the optional call."""
+    from pallas.product.llm.providers_store import resolve_endpoint_candidates_for_task
+
+    return bool(resolve_endpoint_candidates_for_task("turn_decision"))
+
+
 async def decide_current_turn_with_model(
     turn: CurrentTurnDecisionInput,
     *,
     enabled: bool,
 ) -> CurrentTurnDecision:
-    """Use the turn-decision task route only when the explicit feature flag is enabled."""
+    """Use the configured decision route when enabled; otherwise run the rules."""
     if turn.required_tool_intent and turn.tools_permitted:
         return decide_current_turn(turn, model_enabled=False)
     if not enabled:
