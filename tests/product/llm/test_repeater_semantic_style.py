@@ -647,7 +647,10 @@ def test_semantic_label_budget_claim_is_atomic_and_bounded(tmp_path, monkeypatch
         lambda: SimpleNamespace(llm_semantic_style_realtime_daily_limit=3),
     )
 
-    monkeypatch.setattr("pallas.product.llm.daily_budget.insight_limit", lambda limit, now: 1)
+    from pallas.product.llm.daily_budget import natural_day_start
+
+    midnight = natural_day_start()
+    monkeypatch.setattr(mod.time, "time", lambda: midnight + 7 * 3600)
     token = mod.insight_labeling.set(True)
     try:
         assert mod.claim_semantic_label_budget(2) is False
@@ -660,7 +663,12 @@ def test_semantic_label_budget_claim_is_atomic_and_bounded(tmp_path, monkeypatch
             assert not daily_jargon_budget_ok()
     finally:
         mod.insight_labeling.reset(token)
-    assert mod.claim_semantic_label_budget(2) is True
+    assert not mod.claim_semantic_label_budget(2)
+    assert mod.claim_semantic_label_budget()
+    assert not mod.semantic_label_budget_ok()
+    monkeypatch.setattr(mod.time, "time", lambda: midnight + 8 * 3600)
+    assert mod.semantic_label_budget_ok()
+    assert mod.claim_semantic_label_budget()
     assert mod.claim_semantic_label_budget(2) is False
     assert mod.semantic_label_budget_used_today() == 2
 
