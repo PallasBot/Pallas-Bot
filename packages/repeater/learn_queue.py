@@ -250,7 +250,7 @@ async def enqueue_repeater_learn(chat: Chat, event: GroupMessageEvent) -> bool:
     enqueue_message_persist_job(message_dict, event)
     from .config import get_repeater_config
 
-    if not get_repeater_config().repeater_learn_enabled:
+    if not get_repeater_config().for_group(event.group_id).repeater_learn_enabled:
         return skip("disabled")
     from pallas.core.platform.ingress.message_load import chat_shed_reason
 

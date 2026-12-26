@@ -33,7 +33,11 @@ def is_forced_repeat_teaching(
     repeat_threshold: int | None = None,
 ) -> bool:
     """当前句与前序人类消息已连续相同，达到跟复读阈值（默认 3 连）。"""
-    rt = int(repeat_threshold if repeat_threshold is not None else get_repeater_config().repeat_threshold)
+    rt = int(
+        repeat_threshold
+        if repeat_threshold is not None
+        else get_repeater_config().for_group(chat_data.group_id).repeat_threshold
+    )
     if rt < 2 or len(prior_group_msgs) < rt - 1:
         return False
     ignore = repeat_ignore_user_ids()

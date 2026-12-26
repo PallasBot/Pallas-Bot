@@ -24,6 +24,11 @@ MINIMUMS = {
     "topics_importance": 0,
 }
 DEPENDENCIES = {
+    "learn_concurrency": "repeater_learn_enabled",
+    "learn_queue_max_size": "repeater_learn_enabled",
+    "topics_size": "repeater_answer_enabled",
+    "topics_importance": "repeater_answer_enabled",
+    "image_candidate_weight": "repeater_answer_enabled",
     "answer_threshold": "repeater_answer_enabled",
     "answer_threshold_weights": "repeater_answer_enabled",
     "cross_group_threshold": "repeater_answer_enabled",
@@ -94,6 +99,8 @@ def repeater_groups(fields: list[dict[str, Any]]) -> list[dict[str, Any]]:
             "诊断": "高级设置",
         }.get(title, title)
         group = groups.setdefault(title, {"id": f"ui:{title}", "title": title, "area": area, "field_names": []})
+        if title in {"学习与持久化", "诊断"}:
+            group["advanced"] = True
         group["field_names"].append(key)
     return list(groups.values())
 

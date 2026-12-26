@@ -263,9 +263,12 @@ def prepare_corpus_patch(patch: dict[str, Any]) -> tuple[dict[str, str], dict[st
     return items, {**validated, **validated_perf}
 
 
-def apply_corpus_federation_patch(patch: dict[str, Any]) -> dict[str, Any]:
+def apply_corpus_federation_patch(patch: dict[str, Any], *, inherit: frozenset[str] = frozenset()) -> dict[str, Any]:
     items, values = prepare_corpus_patch(patch)
-    upsert_repo_settings_items(items)
+    if inherit:
+        upsert_repo_settings_items(items, inherit=inherit.intersection(items))
+    else:
+        upsert_repo_settings_items(items)
     reload_failed = False
     try:
         from pallas.product.corpus.config import clear_corpus_config_cache

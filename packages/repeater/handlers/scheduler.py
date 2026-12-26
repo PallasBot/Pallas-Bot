@@ -92,7 +92,7 @@ async def speak_up():
 
     first = True
     for msg in messages:
-        if cfg != get_repeater_config() or not cfg.repeater_speak_enabled:
+        if cfg != get_repeater_config() or not cfg.for_group(group_id).repeater_speak_enabled:
             return
         if replay_blocked(msg, bot_id, group_id) or media_unavailable(bot_id, msg):
             continue
@@ -117,7 +117,7 @@ async def speak_up():
         first = False
         logger.info(format_plugin_event("speak_up", f"Bot [{bot_id}] spoke up in group [{group_id}]: {msg}"))
         await maybe_send_repeater_sticker_followup(bot, group_id, str(msg))
-        if target_id and get_repeater_config().repeater_speak_enabled:
+        if target_id and get_repeater_config().for_group(group_id).repeater_speak_enabled:
             try:
                 await bot.call_api("group_poke", user_id=target_id, group_id=group_id)
             except ActionFailed:

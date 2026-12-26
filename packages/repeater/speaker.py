@@ -100,9 +100,7 @@ class Speaker:
         """
         根据群聊活跃度判断是否主动发言，返回 (bot_id, group_id, 消息列表, 戳一戳目标) 或 None
         """
-        cfg = get_repeater_config()
-        if not cfg.repeater_speak_enabled:
-            return None
+        defaults = get_repeater_config()
         basic_msgs_len = 10
         basic_delay = 600
 
@@ -133,7 +131,8 @@ class Speaker:
 
         cur_time = time.time()
         for group_id, group_msgs in popularity:
-            if blocks_proactive_speak(group_id):
+            cfg = defaults.for_group(group_id)
+            if not cfg.repeater_speak_enabled or blocks_proactive_speak(group_id):
                 continue
 
             group_replies = reply_dict[group_id]

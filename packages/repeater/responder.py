@@ -598,12 +598,13 @@ class Responder:
     @staticmethod
     def repeat_bundle(chat_data: "ChatData", reply_dict, message_dict) -> tuple[bool, ReplyBundle | None]:
         """判定是否形成复读，返回 (是否命中复读分支, 应发送的 bundle)。"""
-        if not plugin_config.repeater_repeat_enabled:
+        cfg = plugin_config.for_group(chat_data.group_id)
+        if not cfg.repeater_repeat_enabled:
             return False, None
         group_id = chat_data.group_id
         raw_message = chat_data.raw_message
         if not is_forced_repeat_teaching(
-            chat_data, message_dict.get(group_id, []), repeat_threshold=Responder.REPEAT_THRESHOLD
+            chat_data, message_dict.get(group_id, []), repeat_threshold=cfg.repeat_threshold
         ):
             return False, None
         group_bot_replies = reply_dict[group_id][chat_data.bot_id]
@@ -638,7 +639,8 @@ class Responder:
         repeat_hit, repeat_bundle = Responder.repeat_bundle(chat_data, reply_dict, message_dict)
         if repeat_hit:
             return repeat_bundle
-        if not plugin_config.repeater_answer_enabled:
+        cfg = plugin_config.for_group(group_id)
+        if not cfg.repeater_answer_enabled:
             return None
 
         plain_text = str(getattr(chat_data, "plain_text", "") or "").strip()
@@ -737,9 +739,9 @@ class Responder:
         if is_drunk:
             answer_count_threshold = 1
         else:
-            answer_count_threshold = random.choices(
-                Responder.ANSWER_THRESHOLD_CHOICE_LIST, weights=Responder.ANSWER_THRESHOLD_WEIGHTS
-            )[0]
+            weights = cfg.answer_threshold_weights
+            choices = range(cfg.answer_threshold - len(weights) + 1, cfg.answer_threshold + 1)
+            answer_count_threshold = random.choices(choices, weights=weights)[0]
             from .model import ChatData
 
             if chat_data.keywords_len == ChatData._keywords_size:

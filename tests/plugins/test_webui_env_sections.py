@@ -552,6 +552,32 @@ def isolated_webui_settings(tmp_path, monkeypatch):
     clear_llm_config_cache()
 
 
+def test_clear_override_validates_inherited_pair_and_keeps_other_settings(isolated_webui_settings, monkeypatch):
+    from pallas.console.webui import plugin_api
+    from pallas.core.foundation.config import repo_settings as rs
+
+    monkeypatch.setattr(rs, "_original_environment", {})
+    rs.repo_config_path().write_text('[env]\nANSWER_THRESHOLD = 2\nPALLAS_SMTP_PORT = 2525\n')
+    rs.upsert_repo_settings_items({"ANSWER_THRESHOLD": "5", "PALLAS_SMTP_PORT": "465"})
+    rs.clear_merged_repo_settings_cache()
+    with pytest.raises(ValueError):
+        plugin_api.apply_plugin_config_patch("repeater", {"__inherit__": ["answer_threshold"]})
+    assert rs.repo_env_raw_value("ANSWER_THRESHOLD") == "5"
+    plugin_api.apply_plugin_config_patch("repeater", {"__inherit__": ["answer_threshold"], "answer_threshold_weights": [1, 2]})
+    assert rs.repo_env_raw_value("ANSWER_THRESHOLD") == "2"
+    assert rs.repo_env_setting_sources_upper()["ANSWER_THRESHOLD"] == "pallas_toml"
+    assert rs.repo_env_raw_value("PALLAS_SMTP_PORT") == "465"
+    plugin_api.apply_plugin_config_patch("pb_core", {"__inherit__": ["smtp_port"]})
+    assert rs.repo_env_raw_value("PALLAS_SMTP_PORT") == "2525"
+    monkeypatch.setenv("REPEATER_LEARN_ENABLED", "false")
+    rs.upsert_repo_settings_items({"REPEATER_LEARN_ENABLED": "true"})
+    plugin_api.apply_plugin_config_patch("repeater", {"__inherit__": ["repeater_learn_enabled"]})
+    assert os.environ["REPEATER_LEARN_ENABLED"] == "false"
+    assert rs.repo_env_setting_sources_upper()["REPEATER_LEARN_ENABLED"] == "process_env"
+    with pytest.raises(ValueError):
+        plugin_api.apply_plugin_config_patch("repeater", {"__inherit__": ["SMTP_PORT"]})
+
+
 def test_llm_memory_ops_patch_roundtrip(isolated_webui_settings) -> None:
     from pallas.console.webui import apply_webui_env_section_patch
     from pallas.product.llm.ops_config import memory_ops_patch_dict

@@ -22,6 +22,7 @@ from pallas.core.foundation.fs_lock import atomic_write_text, interprocess_file_
 from pallas.core.foundation.paths import PROJECT_ROOT as _REPO_ROOT
 
 _log = logging.getLogger(__name__)
+_original_environment: dict[str, str | None] = {}
 
 
 def repo_root() -> Path:
@@ -535,6 +536,11 @@ def repo_env_raw_value_fresh(key_upper: str) -> str | None:
     raise OSError("repository settings changed while reading")
 
 
+def inherited_repo_settings(keys: set[str]) -> dict[str, str | None]:
+    disk = {**_load_pallas_toml_upper(), **_load_legacy_dotenv_upper()}
+    return {key: disk.get(key, _original_environment.get(key)) for key in keys}
+
+
 def apply_repo_settings_to_environ() -> None:
     """在 ``nonebot.init()`` 前调用：将磁盘配置写入 ``os.environ``。"""
     from pallas.core.foundation.command_start_config import DEFAULT_COMMAND_START_JSON
@@ -544,6 +550,7 @@ def apply_repo_settings_to_environ() -> None:
     for k, v in merged_repo_settings_upper().items():
         if is_misplaced_ai_env_key(k):
             continue
+        _original_environment.setdefault(k, os.environ.get(k))
         if k not in os.environ:
             os.environ[k] = v
     # NoneBot 默认仅 ``{"/"}``；发行缺省带上空前缀，中文命令无需斜杠。
@@ -578,6 +585,7 @@ def _upsert_repo_settings_items(
     items: dict[str, str],
     *,
     only_if_missing: tuple[str, ...] = (),
+    inherit: frozenset[str] = frozenset(),
 ) -> bool:
     from .ai_service_env import is_misplaced_ai_env_key
     from .webui_export_toml import _export_webui_inspection_toml_locked, rebuild_webui_json_sections
@@ -597,6 +605,9 @@ def _upsert_repo_settings_items(
         guarded_keys = {key.strip().upper() for key in only_if_missing if key.strip()}
         if guarded_keys and any(str(key).strip().upper() in guarded_keys for key in env):
             return False
+        if not inherit <= items.keys() or not inherit <= env.keys():
+            raise ValueError("覆盖已变化，请刷新配置后重试")
+        fallback = inherited_repo_settings(set(inherit)) if inherit else {}
         logger.info("配置落盘，keys [{}]（值已省略）", ",".join(keys))
         for k, v in items.items():
             key = (k or "").strip().upper()
@@ -604,7 +615,10 @@ def _upsert_repo_settings_items(
                 continue
             if is_misplaced_ai_env_key(key):
                 continue
-            env[key] = v
+            if key in inherit:
+                env.pop(key)
+            else:
+                env[key] = v
         doc["sections"] = rebuild_webui_json_sections(env)
         try:
             _atomic_write_text(
@@ -620,7 +634,12 @@ def _upsert_repo_settings_items(
             key = (k or "").strip().upper()
             if not key or is_misplaced_ai_env_key(key):
                 continue
-            os.environ[key] = v
+            _original_environment.setdefault(key, os.environ.get(key))
+            value = fallback.get(key, v)
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
     if any((k or "").strip().upper() == "PALLAS_COMMAND_PERMISSION_OVERRIDES" for k in items):
         try:
             from pallas.core.perm.config import clear_cmd_perm_cache
@@ -638,9 +657,9 @@ def _upsert_repo_settings_items(
     return True
 
 
-def upsert_repo_settings_items(items: dict[str, str]) -> None:
+def upsert_repo_settings_items(items: dict[str, str], *, inherit: frozenset[str] = frozenset()) -> None:
     """WebUI / 插件配置保存：写入统一 ``data/pallas_config/webui.json``。"""
-    _upsert_repo_settings_items(items)
+    _upsert_repo_settings_items(items, inherit=inherit)
 
 
 def upsert_repo_settings_items_if_missing(

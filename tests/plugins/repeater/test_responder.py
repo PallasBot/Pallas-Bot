@@ -86,6 +86,11 @@ async def test_bundle_lookup_tracks_corpus_scope(monkeypatch):
     chat = SimpleNamespace(chat_data=data, find_reply_bundle=AsyncMock(side_effect=["全局", None, "互通"]))
     lookup = bundle_lookup.find_reply_bundle_bounded
     assert await lookup(chat) == "全局"
+    with patch.object(responder.plugin_config, "repeater_group_overrides", {"11": {"repeater_answer_enabled": False}}):
+        assert await lookup(chat) is None
+        assert responder.plugin_config.for_group(12).repeater_answer_enabled
+    with pytest.raises(ValueError):
+        type(responder.plugin_config)(repeater_group_overrides={"11": {"corpus_share_mode": "global"}})
     with patch.object(responder.plugin_config, "repeater_answer_enabled", False):
         assert await lookup(chat) is None
     monkeypatch.setattr(responder.plugin_config, "corpus_share_mode", "sharing_groups")
