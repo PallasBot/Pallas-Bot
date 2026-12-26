@@ -38,6 +38,7 @@ from packages.pb_webui.console_openapi_models import (
 )
 from pallas.core.shared.utils.format_exception import format_exception_for_log
 
+from .bot_resource_metrics import bot_disk_metrics, bot_process_metrics
 from .console_meta_store import get_console_meta, merge_console_version_from_disk
 from .console_read_cache import cached_read
 from .container_metrics import docker_runtime_metrics
@@ -516,6 +517,7 @@ def _runtime_metrics() -> dict[str, Any]:
         "python": platform.python_version(),
         "hostname": hostname_s or None,
         "boot_time": boot_time,
+        "bot": {**bot_process_metrics(), "disk": bot_disk_metrics()},
         "cpu_model": cpu_model(),
         "cpu_percent": cpu_percent,
         "cpu_per_core": cpu_per_core,

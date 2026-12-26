@@ -297,6 +297,8 @@ async def test_runtime_endpoint_samples_first_request_and_shares_system_snapshot
 
     monkeypatch.setattr(psutil, "cpu_percent", sample)
     monkeypatch.setattr(home, "docker_runtime_metrics", lambda: None)
+    monkeypatch.setattr(home, "bot_process_metrics", lambda: {"started_at": 123, "memory_uss": 200})
+    monkeypatch.setattr(home, "bot_disk_metrics", lambda: {"bytes": 400, "same_disk": True})
     gpu = Mock(return_value={"available": False, "devices": []})
     monkeypatch.setattr(home, "_gpu_metrics", gpu)
     plugins = AsyncMock(return_value=[])
@@ -319,6 +321,7 @@ async def test_runtime_endpoint_samples_first_request_and_shares_system_snapshot
             assert runtime["cpu_percent"] == 30.0
             assert runtime["cpu_per_core"] == [20.0, 40.0]
             assert runtime["sampled_at"] > 0
+            assert runtime["bot"] == {"started_at": 123, "memory_uss": 200, "disk": {"bytes": 400, "same_disk": True}}
             assert calls == [(0.2, True)]
             plugins.assert_not_awaited()
             bots.assert_not_awaited()
@@ -422,11 +425,17 @@ async def test_runtime_endpoint_samples_first_request_and_shares_system_snapshot
             assert "确认投递" not in overview_preview.text
             monkeypatch.setattr(group_online_cache, "recent_local_group_bot_ids", lambda group: [])
             assert (await client.get(preview_path, params=preview_params)).json()["data"]["recent"] == []
-            monkeypatch.setattr(group_online_cache, "recent_local_group_bot_ids", lambda group: [101] if group == 103 else [])
+            monkeypatch.setattr(
+                group_online_cache, "recent_local_group_bot_ids", lambda group: [101] if group == 103 else []
+            )
             timeline.configure_message_preview(False)
-            assert (await client.get(preview_path, params=preview_params)).json()["data"]["recent"][0]["trigger_preview"] is None
+            assert (await client.get(preview_path, params=preview_params)).json()["data"]["recent"][0][
+                "trigger_preview"
+            ] is None
             timeline.configure_message_preview(True)
-            assert (await client.get(preview_path, params=preview_params)).json()["data"]["recent"][0]["trigger_preview"] is None
+            assert (await client.get(preview_path, params=preview_params)).json()["data"]["recent"][0][
+                "trigger_preview"
+            ] is None
             timeline.capture_source(event, "新的触发")
             for scope in ({"group_id": 104}, {"bot_id": 102}):
                 hidden = await client.get(path, params=params | scope | {"include_content": True})
@@ -526,3 +535,98 @@ async def test_plugin_auto_update_policy_skips_notify_and_locked(tmp_path, monke
         "pallas-plugin-duel": "4.0.31",
         "interact": "0.1.11",
     }
+
+
+def test_bot_resource_process_uses_uss_not_rss(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    import psutil
+
+    from packages.pb_webui import bot_resource_metrics as metrics
+
+    process = SimpleNamespace(create_time=lambda: 123.0, memory_full_info=lambda: SimpleNamespace(rss=900, uss=200))
+    monkeypatch.setattr(psutil, "Process", lambda: process)
+    assert metrics.bot_process_metrics() == {"started_at": 123.0, "memory_uss": 200}
+    process.memory_full_info = lambda: SimpleNamespace(rss=900)
+    assert metrics.bot_process_metrics() == {"started_at": 123.0, "memory_uss": None}
+
+
+def test_bot_resource_disk_deduplicates_and_ignores_links(tmp_path) -> None:
+    import os
+
+    from packages.pb_webui.bot_resource_metrics import _scan_data_roots
+
+    data = tmp_path / "data"
+    data.mkdir()
+    payload = data / "archive"
+    payload.write_bytes(b"x" * 4096)
+    os.link(payload, data / "hardlink")
+    external = tmp_path / "external"
+    external.write_bytes(b"x" * 8192)
+    try:
+        (data / "symlink").symlink_to(external)
+    except OSError:
+        pytest.skip("Symlinks unavailable")
+    runtime = data / "runtimes" / "pallas-bot-ai"
+    runtime.mkdir(parents=True)
+    (runtime / "model.bin").write_bytes(b"x" * 8192)
+    nested = data / "nested"
+    nested.mkdir()
+    (nested / "link-dir").symlink_to(tmp_path, target_is_directory=True)
+    result = _scan_data_roots((data, nested), tmp_path)
+    blocks = getattr(payload.stat(), "st_blocks", None)
+    assert result["bytes"] == (blocks * 512 if blocks is not None else payload.stat().st_size)
+    assert result["same_disk"]
+    assert result["allocated"] == (blocks is not None)
+    assert result["complete"]
+    limited = _scan_data_roots((data,), tmp_path, entry_limit=1)
+    assert not limited["complete"]
+
+
+def test_bot_resource_disk_cache_includes_unavailable_results(monkeypatch, tmp_path) -> None:
+    from packages.pb_webui import bot_resource_metrics as metrics
+
+    calls = []
+
+    def scan(roots, disk_root):
+        calls.append((roots, disk_root))
+        return {"bytes": None}
+
+    monkeypatch.setattr(metrics, "DATA_ROOT", tmp_path)
+    monkeypatch.setattr(metrics, "_disk_cache", None)
+    monkeypatch.setattr(metrics, "_disk_scan", None)
+    monkeypatch.delenv("PALLAS_DATA_DIR", raising=False)
+    monkeypatch.setattr(metrics, "_scan_data_roots", scan)
+    assert metrics.bot_disk_metrics() == {"bytes": None, "pending": True}
+    metrics._disk_scan.join(timeout=2)
+    assert metrics.bot_disk_metrics() == {"bytes": None}
+    assert len(calls) == 1
+    monkeypatch.setenv("PALLAS_DATA_DIR", str(tmp_path / "configured"))
+    assert metrics.bot_disk_metrics() == {"bytes": None, "pending": True}
+    metrics._disk_scan.join(timeout=2)
+    assert calls[-1][0] == (tmp_path, tmp_path / "configured")
+    assert len(calls) == 2
+
+
+def test_bot_resource_disk_skips_remote_roots_and_mounts(monkeypatch, tmp_path) -> None:
+    from packages.pb_webui import bot_resource_metrics as metrics
+
+    root = tmp_path / "data"
+    root.mkdir()
+    remote = root / "remote"
+    remote.mkdir()
+    (remote / "other-service").write_bytes(b"x" * 4096)
+    local = root / "local"
+    local.write_bytes(b"y" * 4096)
+    monkeypatch.setattr(metrics, "_mount_points", lambda: ({remote}, (remote,)))
+    result = metrics._scan_data_roots((root, remote), tmp_path)
+    blocks = getattr(local.stat(), "st_blocks", None)
+    assert result["bytes"] == (blocks * 512 if blocks is not None else local.stat().st_size)
+    assert not result["complete"]
+    assert not result["same_disk"]
+    assert metrics._scan_data_roots((remote,), tmp_path)["bytes"] is None
+    # A bind mount can have the same device ID as its parent.
+    monkeypatch.setattr(metrics, "_mount_points", lambda: ({remote}, ()))
+    local_scan = metrics._scan_data_roots((root,), tmp_path)
+    assert local_scan["bytes"] == result["bytes"]
+    assert not local_scan["complete"]
