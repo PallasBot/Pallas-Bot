@@ -149,7 +149,9 @@ async def maybe_auto_save_person_facts(
     bid, gid, uid = int(bot_id), int(group_id), int(user_id)
     if not _cooldown_ok(bid, gid, uid, cooldown_sec=c.llm_memory_auto_person_facts_cooldown_sec):
         return 0
-    if not _daily_budget_ok(cfg=c):
+    from pallas.product.llm.provider_client.client import task_quota_paused
+
+    if not _daily_budget_ok(cfg=c) or task_quota_paused("memory_person_facts", c):
         return 0
     key = (bid, gid, uid)
     if key in _in_flight:

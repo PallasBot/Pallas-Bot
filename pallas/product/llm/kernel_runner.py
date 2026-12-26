@@ -18,6 +18,7 @@ from pallas.product.llm.execution_budget import (
 )
 from pallas.product.llm.governance import LlmChatGovernance
 from pallas.product.llm.models import ChatSubmitRequest, ChatSubmitResult
+from pallas.product.llm.provider_client import ModelQuotaCooldownError
 from pallas.product.llm.tool_loop import complete_with_tool_loop
 from pallas.product.llm.turn_budget import LlmTurnBudgetExceeded
 
@@ -167,6 +168,11 @@ async def run_kernel_chat_job(
                 delivery_source="semantic_direct",
                 record_runtime_trace=False,
             )
+            return
+        from pallas.product.llm.provider_client.client import task_quota_paused
+
+        if metadata.get("speak_trigger") == "ambient" and task_quota_paused(task, cfg):
+            await record_exit_gate_skip("model_quota_cooldown")
             return
         content, assistant_message = await complete_with_tool_loop(
             system_prompt=system_prompt,
@@ -358,7 +364,10 @@ async def run_kernel_chat_job(
         except Exception:
             logger.debug("LLM task cleanup failed after turn budget exhausted for request [{}]", request_id)
     except Exception as exc:
-        logger.exception("LLM kernel chat failed for request [{}]", request_id)
+        if isinstance(exc, ModelQuotaCooldownError):
+            logger.debug("LLM quota cooldown blocked request [{}]", request_id)
+        else:
+            logger.exception("LLM kernel chat failed for request [{}]", request_id)
         try:
             from pallas.product.llm.runtime_debug import append_runtime_trace
 

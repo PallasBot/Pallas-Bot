@@ -134,7 +134,9 @@ async def maybe_compact_session_history(
         return False
     if not _compact_ok(bid, gid, uid, cooldown_sec=int(c.llm_session_summary_cooldown_sec)):
         return False
-    if not _daily_budget_ok(cfg=c):
+    from pallas.product.llm.provider_client.client import task_quota_paused
+
+    if not _daily_budget_ok(cfg=c) or task_quota_paused("memory_session_summary", c):
         return False
     # 首次 await 前认领 scope，读取/生成/压缩全程由 finally 释放
     _in_flight.add(key)

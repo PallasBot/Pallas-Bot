@@ -15,13 +15,17 @@ from pallas.product.llm.provider_client import (
 from pallas.product.llm.providers_store import resolve_provider_api_keys
 
 
-def test_resolve_provider_api_keys_preserves_order() -> None:
+def test_provider_api_keys_preserve_order_and_prefer_tuple() -> None:
     assert resolve_provider_api_keys({"api_keys": ["sk-b", "sk-a"], "api_key": "sk-b"}) == [
         "sk-b",
         "sk-a",
     ]
     assert resolve_provider_api_keys({"api_key": "sk-only"}) == ["sk-only"]
     assert resolve_provider_api_keys({}) == []
+    endpoint = SimpleNamespace(api_key="sk-old", api_keys=("sk-1", "sk-2"))
+    assert endpoint_api_keys(endpoint, fallback="sk-fb") == ["sk-1", "sk-2"]
+    endpoint2 = SimpleNamespace(api_key="sk-single", api_keys=())
+    assert endpoint_api_keys(endpoint2, fallback="sk-fb") == ["sk-single"]
 
 
 def test_should_failover_api_key_statuses() -> None:
@@ -38,13 +42,6 @@ def test_should_failover_api_key_statuses() -> None:
 def test_mask_api_key_hint() -> None:
     assert mask_api_key_hint("sk-abcdefgh") == "sk-abc*****fgh"
     assert mask_api_key_hint("short-key") == "****"
-
-
-def test_endpoint_api_keys_prefers_tuple() -> None:
-    endpoint = SimpleNamespace(api_key="sk-old", api_keys=("sk-1", "sk-2"))
-    assert endpoint_api_keys(endpoint, fallback="sk-fb") == ["sk-1", "sk-2"]
-    endpoint2 = SimpleNamespace(api_key="sk-single", api_keys=())
-    assert endpoint_api_keys(endpoint2, fallback="sk-fb") == ["sk-single"]
 
 
 @pytest.mark.asyncio
@@ -128,6 +125,45 @@ async def test_chat_does_not_failover_key_on_400(monkeypatch: pytest.MonkeyPatch
         )
     assert exc_info.value.status == 400
     assert calls == ["sk-1"]
+
+
+@pytest.mark.asyncio
+async def test_model_quota_recovers_and_preserves_other_keys(monkeypatch):
+    from pallas.product.llm import provider_client as pc
+    from pallas.product.llm.provider_client import client
+
+    calls = []
+
+    async def post(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            pc.raise_provider_http_error(SimpleNamespace(status_code=429, text='{"error":{"code":"model_cooldown"}}'))
+        if len(calls) == 3:
+            with pytest.raises(pc.ModelQuotaCooldownError):
+                await pc._post_provider_chat([], api_key="a", **opts)
+        return {"choices": [{"message": {"role": "assistant", "content": "ok"}}]}
+
+    clock = SimpleNamespace(monotonic=lambda: 100)
+    monkeypatch.setattr(client, "time", clock)
+    monkeypatch.setattr(client, "_quota_until", {})
+    monkeypatch.setattr("pallas.product.llm.providers_store.resolve_endpoint_candidates_for_task", lambda task: [])
+    monkeypatch.setattr(pc, "_post_chat_completions", post)
+    opts = dict(base_url="https://quota.test", model="m", options={}, tools=[], timeout_sec=10)
+    for task in ("llm_chat", "memory"):
+        with pytest.raises(LlmProviderError):
+            await pc._post_provider_chat([], api_key="a", task=task, **opts)
+    assert len(calls) == 1
+    cfg = SimpleNamespace(llm_base_url=opts["base_url"], llm_api_key="a", llm_model="m")
+    assert client.task_quota_paused("memory_ip_knowledge", cfg)
+    await pc._post_provider_chat([], api_key="b", **opts)
+    clock.monotonic = lambda: 401
+    assert not client.task_quota_paused("memory_ip_knowledge", cfg)
+    await pc._post_provider_chat([], api_key="a", **opts)
+    assert len(calls) == 3
+    assert not client.task_quota_paused("memory_ip_knowledge", cfg)
+    with pytest.raises(LlmProviderError) as error:
+        pc.raise_provider_http_error(SimpleNamespace(status_code=429, text='{"error":{"code":"rate_limit_exceeded"}}'))
+    assert not error.value.quota_exhausted
 
 
 @pytest.mark.asyncio

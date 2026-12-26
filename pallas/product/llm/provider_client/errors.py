@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from urllib.parse import urlparse
 
 import httpx
@@ -32,6 +33,7 @@ class LlmProviderError(Exception):
     ) -> None:
         super().__init__(message)
         self.status = status
+        self.quota_exhausted = False
         self.failure_class = (
             failure_class
             if failure_class is None
@@ -46,6 +48,10 @@ class LlmProviderError(Exception):
             and no_output_shape in NO_OUTPUT_SHAPES
             else None
         )
+
+
+class ModelQuotaCooldownError(LlmProviderError):
+    """上游已明确额度不足，本次没有发出 HTTP 请求。"""
 
 
 # 同 Provider 内换下一把密钥；400 等业务错误不换
@@ -171,8 +177,16 @@ def format_provider_transport_error(exc: BaseException, *, url: str = "") -> str
     return " · ".join(parts)
 
 
-def raise_provider_http_error(response: httpx.Response) -> None:
-    raise LlmProviderError(
-        format_provider_http_error(response.status_code, response.text or ""),
-        status=response.status_code,
-    ) from None
+def raise_provider_http_error(response: httpx.Response, *, redact: bool = False) -> None:
+    status = response.status_code
+    detail = f"provider status {status}" if redact else format_provider_http_error(status, response.text or "")
+    exc = LlmProviderError(detail, status=status)
+    if status == 429:
+        try:
+            data = json.loads(getattr(response, "text", "") or "{}")
+        except ValueError:
+            data = {}
+        error = data.get("error", data) if isinstance(data, dict) else None
+        if isinstance(error, dict):
+            exc.quota_exhausted = error.get("code") in ("model_cooldown", "usage_limit_reached", "insufficient_quota")
+    raise exc from None

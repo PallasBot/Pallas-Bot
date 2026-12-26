@@ -21,6 +21,7 @@ from pallas.core.platform.shard.coord import ai_task_registry as reg
 def reset_task_manager(monkeypatch):
     from pallas.core.foundation.config import TaskManager
 
+    monkeypatch.setattr("pallas.core.platform.coord.redis_settings.coord_redis_configured", lambda: False)
     monkeypatch.setattr("pallas.core.platform.coord.redis_settings.coord_redis_enabled", lambda: False)
     monkeypatch.setattr(TaskManager, "_tasks", {})
     monkeypatch.setattr(TaskManager, "_terminal", {})

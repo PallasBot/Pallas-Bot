@@ -55,6 +55,7 @@ async def test_enqueue_repeater_learn_captures_idempotent_work_job(monkeypatch: 
     from pallas.core.platform.ingress import message_load
 
     message_load.signal_overload(3, source="lane")
+    monkeypatch.setattr("pallas.core.foundation.db.pool_budget.pg_pool_under_pressure", lambda threshold: threshold <= 0.3)
     assert await learn_queue.enqueue_repeater_learn(chat, event) is True
     assert hotpath_metrics.hotpath_metrics_snapshot()["learn_enqueued_under_lane"] == 1
 
@@ -64,6 +65,8 @@ async def test_enqueue_repeater_learn_captures_idempotent_work_job(monkeypatch: 
     assert learn_job.payload == payload.to_dict()
     assert hotpath_metrics.hotpath_metrics_snapshot()["learn_enqueued"] == 1
     assert hotpath_metrics.hotpath_metrics_snapshot()["learn_buffered"] == 1
+    monkeypatch.setattr(learn_queue, "_FLUSH_BATCH_SIZE", 1)
+    assert learn_queue.learn_pressure_reason() == "pg"
 
 
 @pytest.mark.asyncio

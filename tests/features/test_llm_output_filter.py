@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from pallas.core.platform.ai_callback.task_types import LLM_CHAT_TASK_TYPE
 from pallas.product.llm.config import LlmConfig
 from pallas.product.llm.output_filter import (
@@ -11,13 +13,13 @@ from pallas.product.llm.output_filter import (
 )
 
 
-def test_match_output_filter_chat_hard_block_celebration_template(monkeypatch) -> None:
-    from pallas.product.llm.config import LlmConfig
+@pytest.fixture(autouse=True)
+def builtin_filter_config(monkeypatch) -> None:
+    cfg = LlmConfig()
+    monkeypatch.setattr("pallas.product.llm.config.get_llm_config", lambda: cfg)
 
-    monkeypatch.setattr(
-        "pallas.product.llm.config.get_llm_config",
-        lambda: LlmConfig(llm_output_filter_chat_hard_phrases=list(CHAT_HARD_BLOCK_PHRASES)),
-    )
+
+def test_match_output_filter_chat_hard_block_celebration_template() -> None:
     hit = match_output_filter("晚安！希望每个庆典都能顺利举行", "chat")
     assert hit is not None
     assert hit.tier == "hard_block"

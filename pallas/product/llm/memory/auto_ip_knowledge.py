@@ -136,7 +136,9 @@ async def maybe_auto_save_ip_knowledge(
     bid, gid = int(bot_id), int(group_id)
     if not _cooldown_ok(bid, gid, cooldown_sec=c.llm_memory_auto_ip_cooldown_sec):
         return False
-    if not _daily_budget_ok(cfg=c):
+    from pallas.product.llm.provider_client.client import task_quota_paused
+
+    if not _daily_budget_ok(cfg=c) or task_quota_paused("memory_ip_knowledge", c):
         return False
     key = (bid, gid)
     if key in _in_flight:

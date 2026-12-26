@@ -7,9 +7,14 @@ from pallas.core.platform.shard.coord import ai_task_registry as mod
 
 
 @pytest.fixture(autouse=True)
-def clear_redis_caches():
+def clear_redis_caches(monkeypatch):
     from pallas.core.platform.coord import redis_claim as rc
     from pallas.core.platform.coord import redis_settings as rs
+
+    monkeypatch.setattr(rs, "coord_redis_configured", lambda: False)
+    monkeypatch.setattr(rs, "coord_redis_enabled", lambda: False)
+    monkeypatch.setattr(TaskManager, "_tasks", {})
+    monkeypatch.setattr(TaskManager, "_terminal", {})
 
     def clear_settings_cache() -> None:
         for setting in (rs.coord_redis_claim_ttl_sec, rs.coord_redis_enabled):

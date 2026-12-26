@@ -789,6 +789,7 @@ async def test_run_ai_callback_draw_image_success(monkeypatch: pytest.MonkeyPatc
                 "user_id": 333,
                 "task_type": DRAW_IMAGE_TASK_TYPE,
                 "count_usage": True,
+                "start_time": 1700000000.0,
             }
         ),
     )
@@ -807,7 +808,7 @@ async def test_run_ai_callback_draw_image_success(monkeypatch: pytest.MonkeyPatc
     assert result == {"message": "ok"}
     bot.call_api.assert_awaited_once()
     bump_usage.assert_called_once_with((222, 333), True)
-    persist.assert_called_once_with(png, 222, 333)
+    persist.assert_called_once_with(png, 222, 333, bot_id=111, request_id="draw-task-1", submitted_at=1700000000.0)
     record_success.assert_called_once()
 
 

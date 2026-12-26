@@ -96,6 +96,7 @@ class PreparedReplies:
     reply_keywords: str
     corpus_token: str | None = "global"
     source_message_id: int | None = None
+    continuous_repeat: bool = False
 
     async def __aiter__(self):
         for message in self.messages:
@@ -513,6 +514,7 @@ class Responder:
             answer_keywords,
             token,
             source_message_id=getattr(chat_data, "message_id", None),
+            continuous_repeat=bundle.pick_path == "continuous_repeat",
         )
 
     @staticmethod

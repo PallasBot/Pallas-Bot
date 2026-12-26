@@ -54,7 +54,7 @@ DISTRESS_RE = re.compile(r"难受|难过|烦|累|崩溃|倒霉|失败了|没过|
 SERIOUS_TURN_RE = re.compile(DISTRESS_RE.pattern + r"|求助|怎么办|咋办|帮我|停梗|别开玩笑|别调侃|认真点")
 _NOISE_RE = re.compile(r"^[\W_\d]{1,6}$", re.UNICODE)
 _SHORT_VENT_RE = re.compile(r"(?:烦|唉|累|难受|没绷住|服了|崩溃)[，,。.!！?？~～\s]*$")
-SINGULAR_ADDRESS = re.compile(r"^(?:请问|那)你(?!们)")
+SINGULAR_ADDRESS = re.compile(r"^(?:请问|那|所以|可是|但是)?[，, ]*你(?!们)")
 _OPEN_GROUP_RE = re.compile(
     r"^(?:大家|各位|有人|有没有人|谁|你们|群里|请问|求推荐).*(?:吗|么|呢|[?？]|推荐|知道|会|能|怎么|哪|什么|谁|几|多少|帮|建议|想法)"
 )

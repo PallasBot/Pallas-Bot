@@ -209,6 +209,17 @@ def test_infer_behavior_outcome_detects_engaged() -> None:
 def test_infer_behavior_outcome_detects_ignored_after_window() -> None:
     run = BehaviorRun(request_id="req-1", created_at=100, scene=BehaviorScene.SMALLTALK)
     assert infer_behavior_outcome(run=run, turns=[], now=220) == BehaviorOutcome.IGNORED
+    from pallas.product.llm.behavior import observe_group_activity
+
+    run = run.model_copy(update={"bot_id": 101, "group_id": 102, "user_id": 103})
+    observe_group_activity(101, 102, 104, 115)
+    assert infer_behavior_outcome(run=run, turns=[], now=220) == BehaviorOutcome.IGNORED
+    observe_group_activity(101, 102, 103, 130)
+    observe_group_activity(101, 102, 103, 200)
+    outcome, evidence = infer_behavior_feedback(run=run, turns=[], now=220)
+    assert outcome == BehaviorOutcome.NEUTRAL
+    assert evidence["shadow_feedback"]["reason"] == "same_user_activity"
+    assert evidence["observed_turn_count"] == 1
 
 
 def test_infer_behavior_outcome_uses_group_ambient_reply() -> None:

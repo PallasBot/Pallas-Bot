@@ -40,11 +40,15 @@ def test_dispatch_threshold_changes_between_events_only() -> None:
         __pallas_notice_types__ = ("group_recall",)
 
     limits = iter([1, 3])
-    sizes = iter([1, 2, 2, 2, 2, 2])
+    sizes = iter([1, 2, 2, 2, 2, 2, 2])
     adapter = MatcherAdapter(batch_size=lambda: next(sizes), threshold=lambda: next(limits))
     signals = []
 
     async def check(*args, **kwargs):
+        if args[2].notice_type == "stop":
+            from nonebot.exception import StopPropagation
+
+            raise StopPropagation
         return SimpleNamespace(acquired=True)
 
     async def dispatch(kind="message", notice=None):
@@ -75,6 +79,7 @@ def test_dispatch_threshold_changes_between_events_only() -> None:
     assert asyncio.run(dispatch("notice", "group_msg_emoji_like")).matchers_run == 2
     assert asyncio.run(dispatch("notice", "group_recall")).matchers_run == 3
     assert asyncio.run(dispatch("notice")).matchers_run == 3
+    assert len(asyncio.run(dispatch("notice", "stop")).selected_matcher_modules) == 1
     assert not signals
     assert asyncio.run(dispatch()).matchers_run == 3
     assert len(signals) == 1
