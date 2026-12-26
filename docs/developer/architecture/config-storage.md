@@ -36,6 +36,8 @@ pallas.toml  →  .env / .env.{ENVIRONMENT}  →  webui.json
 黑名单状态分别保存在 `user_config` / `group_config`；拉黑、解禁及群内用户屏蔽的操作历史统一追加到
 `blacklist_audit`，记录目标、动作、操作者、原因与时间，不参与配置合并。
 
+基础配置与复读配置的 `inherit_preview` 只读展示取消覆盖后的来源及解析值。密钥不提供预览，可能包含凭据的服务地址隐藏下层值。保存时重新读取下层配置并联合校验，不采信客户端预览。`restart_required` 表示已知需要重启的字段，其他项以保存反馈为准。
+
 **跨群共享组**保存在 `data/pallas_config/sharing_groups.json`，由 `pallas/product/sharing_groups.py` 读写：
 组包含名称、成员 QQ 群号、启停与按能力开关（当前接话语料 `corpus`、黑话 `jargon`、群记忆 `memory`），写入使用跨进程文件锁和原子替换，读取按文件元数据缓存。
 范围解析只取「本群 + 本群直接所属、已启用且开启该能力的组内成员」，不沿其他成员继续传递；读取异常时按未配置降级为仅本群。

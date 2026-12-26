@@ -382,7 +382,7 @@ def plugin_config_payload(
         "unexpected_keys": plugin_unexpected_env_keys(plugin_name, cfg_cls),
         "hot_reload": True,
     }
-    attach_inheritance(fields)
+    attach_inheritance(fields, preview=plugin_name == "repeater")
     groups = plugin_config_field_groups(plugin_name, fields)
     if groups:
         payload["field_groups"] = groups

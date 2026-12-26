@@ -536,9 +536,21 @@ def repo_env_raw_value_fresh(key_upper: str) -> str | None:
     raise OSError("repository settings changed while reading")
 
 
+def inherited_repo_entries(keys: set[str]) -> dict[str, tuple[str, str | None]]:
+    entries = dict.fromkeys(keys, ("default", None))
+    for source, values in (
+        ("process_env", _original_environment),
+        ("pallas_toml", _load_pallas_toml_upper()),
+        ("legacy_env", _load_legacy_dotenv_upper()),
+    ):
+        for key in keys & values.keys():
+            if values[key] is not None:
+                entries[key] = (source, values[key])
+    return entries
+
+
 def inherited_repo_settings(keys: set[str]) -> dict[str, str | None]:
-    disk = {**_load_pallas_toml_upper(), **_load_legacy_dotenv_upper()}
-    return {key: disk.get(key, _original_environment.get(key)) for key in keys}
+    return {key: raw for key, (_, raw) in inherited_repo_entries(keys).items()}
 
 
 def apply_repo_settings_to_environ() -> None:
