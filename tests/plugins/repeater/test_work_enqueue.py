@@ -65,8 +65,12 @@ async def test_enqueue_repeater_learn_captures_idempotent_work_job(monkeypatch: 
     assert learn_job.payload == payload.to_dict()
     assert hotpath_metrics.hotpath_metrics_snapshot()["learn_enqueued"] == 1
     assert hotpath_metrics.hotpath_metrics_snapshot()["learn_buffered"] == 1
-    monkeypatch.setattr(learn_queue, "_FLUSH_BATCH_SIZE", 1)
+    monkeypatch.setattr(learn_queue, "_FLUSH_BATCH_SIZE", 2)
+    learn_queue.learn_queue().put_nowait(learn_job)
+    assert learn_queue.learn_pressure_reason() is None
+    learn_queue.learn_queue().put_nowait(learn_job)
     assert learn_queue.learn_pressure_reason() == "pg"
+    learn_queue.clear_repeater_learn_runtime_state()
 
 
 @pytest.mark.asyncio

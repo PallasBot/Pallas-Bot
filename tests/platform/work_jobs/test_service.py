@@ -669,6 +669,10 @@ async def test_work_consumer_survives_run_once_exception(monkeypatch: pytest.Mon
 
     from pallas.core.platform.work_jobs import service
 
+    claims = []
+    monkeypatch.setattr(service, "_CLAIM_TIMEOUT_COOLDOWN_SEC", 0.01)
+    monkeypatch.setattr(service, "log_work_lane_claim_error", lambda kind, error, *, timed_out: claims.append(timed_out))
+
     class Worker:
         def __init__(self) -> None:
             self.calls = 0
@@ -677,6 +681,8 @@ async def test_work_consumer_survives_run_once_exception(monkeypatch: pytest.Mon
             self.calls += 1
             if self.calls == 1:
                 raise RuntimeError("boom")
+            if self.calls == 2:
+                raise service.WorkJobClaimError(TimeoutError())
             return False
 
     worker = Worker()
@@ -690,7 +696,8 @@ async def test_work_consumer_survives_run_once_exception(monkeypatch: pytest.Mon
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
 
-    assert worker.calls >= 2
+    assert worker.calls >= 3
+    assert claims == [True]
 
 
 @pytest.mark.asyncio
