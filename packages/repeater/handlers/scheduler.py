@@ -15,7 +15,7 @@ from pallas.core.foundation.db.lifecycle_service import run_lifecycle_dataset_ma
 from pallas.core.platform.ingress.message_load import should_pause_tasks
 
 from ..config import get_repeater_config
-from ..message_payload import media_unavailable, quarantine_media, replay_blocked
+from ..message_payload import media_unavailable, prepare_speech_images, quarantine_media, replay_blocked
 from ..message_store import MessageStore
 from ..model import Chat
 from ..runtime_stats import prune_repeater_runtime_caches
@@ -94,7 +94,12 @@ async def speak_up():
     for msg in messages:
         if cfg != get_repeater_config() or not cfg.for_group(group_id).repeater_speak_enabled:
             return
-        if replay_blocked(msg, bot_id, group_id) or media_unavailable(bot_id, msg):
+        if media_unavailable(bot_id, msg):
+            continue
+        outgoing = await prepare_speech_images(msg)
+        if cfg != get_repeater_config():
+            return
+        if replay_blocked(msg, bot_id, group_id):
             continue
         logger.debug(
             "[Repeater] Bot [{}] prepared proactive speech in group [{}] with content length [{}]",
@@ -106,7 +111,7 @@ async def speak_up():
             from pallas.product.llm.sticker_followup import suppress_outgoing_sticker_followup
 
             with suppress_outgoing_sticker_followup():
-                await bot.call_api("send_group_msg", message=msg, group_id=group_id)
+                await bot.call_api("send_group_msg", message=outgoing, group_id=group_id)
         except ActionFailed as e:
             reason = classify_send_queue_error("send_group_msg", e)
             if reason == "invalid_message_payload" and "http download failed" in str(e).lower():
