@@ -222,6 +222,8 @@ async def send_repeater_emotion_image(
             bot_id=int(bot_id),
         )
     )
+    # 表情跟随新建的 ChatData 尚无分词结果，预先填充同一实例的 cached_property。
+    await asyncio.to_thread(getattr, chat.chat_data, "keywords")
     bundle = await chat.find_reply_bundle()
     if bundle is None:
         return False

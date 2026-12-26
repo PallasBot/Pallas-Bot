@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import io
 import time
@@ -339,25 +340,32 @@ async def _render_markdown(
     )
     image = render_result.image
 
-    image = resize_image_if_needed(image)
-
-    encoded = encode_help_image_for_send(image)
+    image = await asyncio.to_thread(resize_image_if_needed, image)
+    encoded = await asyncio.to_thread(encode_help_image_for_send, image)
     img_bytes = io.BytesIO(encoded)
 
     return img_bytes, image
+
+
+def encode_rendered_bytes(data: bytes) -> bytes:
+    with Image.open(io.BytesIO(data)) as image:
+        return encode_help_image_for_send(image.convert("RGBA"))
+
+
+async def cached_help_image(cache_key: str, style_name: str, group_id: int | None) -> bytes | None:
+    cached = load_cached_image(cache_key, style_name, group_id)
+    if cached and len(cached) > _HELP_IMAGE_MAX_SEND_BYTES:
+        cached = await asyncio.to_thread(encode_rendered_bytes, cached)
+        save_image_to_cache(cached, cache_key, style_name, group_id)
+    return cached
 
 
 async def render_markdown_to_image(
     markdown_content: str, style_name: str, available_styles: dict, group_id: int | None = None
 ) -> bytes:
     # 首先尝试从本地加载图片
-    cached_image = load_cached_image(markdown_content, style_name, group_id)
+    cached_image = await cached_help_image(markdown_content, style_name, group_id)
     if cached_image:
-        if len(cached_image) > _HELP_IMAGE_MAX_SEND_BYTES:
-            with Image.open(io.BytesIO(cached_image)) as im:
-                fixed = encode_help_image_for_send(im.convert("RGBA"))
-            save_image_to_cache(fixed, markdown_content, style_name, group_id)
-            return fixed
         return cached_image
 
     # 如果缓存中没有，则渲染图片
@@ -377,17 +385,14 @@ async def render_v3_image_bytes(
     group_id: int | None,
     style_name: str,
 ) -> bytes:
-    cached = load_cached_image(cache_key, style_name, group_id)
+    cached = await cached_help_image(cache_key, style_name, group_id)
     if cached:
-        if len(cached) > _HELP_IMAGE_MAX_SEND_BYTES:
-            with Image.open(io.BytesIO(cached)) as im:
-                fixed = encode_help_image_for_send(im.convert("RGBA"))
-            save_image_to_cache(fixed, cache_key, style_name, group_id)
-            return fixed
         return cached
 
-    work = resize_image_if_needed(image)
-    encoded = encode_help_image_for_send(work.convert("RGBA"))
+    def encode() -> bytes:
+        return encode_help_image_for_send(resize_image_if_needed(image).convert("RGBA"))
+
+    encoded = await asyncio.to_thread(encode)
     save_image_to_cache(encoded, cache_key, style_name, group_id)
     return encoded
 
@@ -400,20 +405,14 @@ async def render_help_html_image_bytes(
     style_name: str,
 ) -> bytes:
     """渲染 HTML 帮助图并复用统一的磁盘缓存与上传压缩。"""
-    cached = load_cached_image(cache_key, style_name, group_id)
+    cached = await cached_help_image(cache_key, style_name, group_id)
     if cached:
-        if len(cached) > _HELP_IMAGE_MAX_SEND_BYTES:
-            with Image.open(io.BytesIO(cached)) as im:
-                fixed = encode_help_image_for_send(im.convert("RGBA"))
-            save_image_to_cache(fixed, cache_key, style_name, group_id)
-            return fixed
         return cached
 
     from .html_renderer import render_help_template
 
     rendered = await render_help_template(context)
-    with Image.open(io.BytesIO(rendered)) as im:
-        encoded = encode_help_image_for_send(im.convert("RGBA"))
+    encoded = await asyncio.to_thread(encode_rendered_bytes, rendered)
     save_image_to_cache(encoded, cache_key, style_name, group_id)
     return encoded
 
