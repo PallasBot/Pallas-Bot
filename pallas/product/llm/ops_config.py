@@ -73,8 +73,8 @@ class LlmMemoryOpsConfig(BaseModel):
     llm_relationship_affinity_enabled: bool = True
     llm_relationship_affinity_ambient_enabled: bool = True
     llm_relationship_affinity_delta_max: float = Field(default=0.20, ge=0.0, le=1.0)
-    llm_relationship_affinity_llm_cooldown_s: int = Field(default=24, ge=0, le=86400)
-    llm_relationship_affinity_llm_daily_limit: int = Field(default=1000, ge=0, le=100000)
+    llm_relationship_affinity_llm_cooldown_s: int = Field(default=120, ge=0, le=86400)
+    llm_relationship_affinity_llm_daily_limit: int = Field(default=200, ge=0, le=100000)
     llm_relationship_affinity_daily_decay_step: float = Field(default=0.005, ge=0.0, le=1.0)
     llm_relationship_affinity_silence_threshold: float = Field(default=-0.45, ge=-1.0, le=0.0)
     llm_relationship_affinity_silence_max_penalty: int = Field(default=40, ge=0, le=200)

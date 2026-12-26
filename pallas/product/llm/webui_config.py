@@ -1402,23 +1402,23 @@ class LlmWebuiConfig(BaseModel):
         ),
     )
     llm_relationship_affinity_llm_cooldown_s: int = Field(
-        default=24,
+        default=120,
         ge=0,
         le=86400,
         description=field_help(
-            "规则词表判不出好感时，交给大模型判定的最小间隔（秒）",
-            "默认 24。太小会频繁调大模型；越大越省调用，但反应会变慢",
-            "只有规则命中不了的话才走大模型",
+            "同一 Bot 在同一群对同一用户调用大模型判定好感度的最小间隔（秒）",
+            "默认 120，0 表示不设冷却",
+            "仅在规则未命中且消息有态度或关系线索时调用",
         ),
     )
     llm_relationship_affinity_llm_daily_limit: int = Field(
-        default=1000,
+        default=200,
         ge=0,
         le=100000,
         description=field_help(
             "每天最多让大模型判定几次好感度",
-            "默认 1000。防止规则判不出时无上限调用大模型产生费用；0=不限制",
-            "与冷却间隔共同约束；超出后当天不再用大模型判定",
+            "默认所有账号合计 200 次，0 表示不限制；中性结果和失败也计入",
+            "重启保留计数，北京时间零点重置；达到上限后仍执行本地规则",
         ),
         json_schema_extra={"ui_impact": "只影响规则无法判断时的大模型好感判定；不改变已有关系数值。"},
     )

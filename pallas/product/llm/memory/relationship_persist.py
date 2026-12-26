@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import re
 
 from nonebot import logger
 
 from pallas.product.llm.config import LlmConfig, get_llm_config
+from pallas.product.llm.daily_budget import reserve_today
 from pallas.product.llm.memory.affinity_scorer import score_affinity_with_llm
-from pallas.product.llm.memory.rate_limit import DailyBudget, WriteCooldown
+from pallas.product.llm.memory.rate_limit import WriteCooldown
 from pallas.product.llm.memory.relationship import relationship_auto_fact_is_admissible
 from pallas.product.llm.memory.relationship_auto import (
     extract_relationship_affinity_delta,
@@ -20,15 +22,26 @@ from pallas.product.llm.memory.relationship_store import upsert_relationship_pro
 _HARD_SPEAK_TRIGGERS = frozenset({"to_me", "mention", "followup", "alias"})
 _AMBIENT_TRIGGERS = frozenset({"ambient"})
 _affinity_llm_last_scored = WriteCooldown()
-_affinity_llm_daily_budget = DailyBudget()
+_AFFINITY_HINT = re.compile(
+    r"(?:你|您|牛牛)(?:可真|真|也太|太|好(?:暖|贴心|温柔|烦|凶)|怎么这么|怎么又|让我|对我|总是|一直)"
+    r"|喜欢|讨厌|佩服|感谢|谢谢|多亏|幸亏|心疼|失望|嫌弃|想你|抱抱|陪我|懂我|在乎|信任|对不起|抱歉"
+    r"|我是|我叫|叫我|称呼我|我更希望|我偏好|我不爱|以后别|不要再"
+)
 
 
-def _affinity_llm_daily_budget_ok(*, cfg: LlmConfig) -> bool:
-    return _affinity_llm_daily_budget.ok(int(getattr(cfg, "llm_relationship_affinity_llm_daily_limit", 0) or 0))
+def reserve_affinity_score(key: tuple[int, int, int], text: str, cfg: LlmConfig) -> bool:
+    from pallas.product.llm.provider_client.client import task_quota_paused
 
-
-def _bump_affinity_llm_daily_budget(*, cfg: LlmConfig) -> None:
-    _affinity_llm_daily_budget.bump(int(getattr(cfg, "llm_relationship_affinity_llm_daily_limit", 0) or 0))
+    if not (_AFFINITY_HINT.search(text) or ("我" in text and relationship_auto_fact_is_admissible(text))):
+        return False
+    if not _affinity_llm_last_scored.ok(key, cfg.llm_relationship_affinity_llm_cooldown_s):
+        return False
+    if task_quota_paused("llm.relationship.affinity", cfg):
+        return False
+    if not reserve_today("llm_affinity", limit=cfg.llm_relationship_affinity_llm_daily_limit):
+        return False
+    _affinity_llm_last_scored.mark(key)
+    return True
 
 
 async def maybe_persist_relationship_from_utterance(
@@ -54,11 +67,10 @@ async def maybe_persist_relationship_from_utterance(
 
     fact: str | None = None
     source = "auto"
-    if is_hard:
-        if c.llm_relationship_observe_enabled:
-            fact = parse_relationship_observe(plain_text)
-            if fact:
-                source = "observe"
+    if is_hard and c.llm_relationship_observe_enabled:
+        fact = parse_relationship_observe(plain_text)
+        if fact:
+            source = "observe"
 
     warmth_add = 0.0
     assertiveness_add = 0.0
@@ -67,32 +79,18 @@ async def maybe_persist_relationship_from_utterance(
 
     affinity_add = 0.0
     affinity_source = "rules"
-    use_llm = False
-    if c.llm_relationship_affinity_enabled and (is_hard or is_ambient):
+    if c.llm_relationship_affinity_enabled:
         affinity_add = extract_relationship_affinity_delta(plain_text)
-        if affinity_add == 0.0 and is_hard:
-            use_llm = True
-
-    if use_llm:
-        key = (int(bot_id), int(group_id or 0), int(user_id))
-        cooldown = max(0, int(getattr(c, "llm_relationship_affinity_llm_cooldown_s", 24) or 24))
-        if _affinity_llm_last_scored.ok(key, cooldown):
-            _affinity_llm_last_scored.mark(key)
-            if _affinity_llm_daily_budget_ok(cfg=c):
-                scored = await score_affinity_with_llm(plain_text, cfg=c)
-                if scored is not None and scored.get("affinity_delta") is not None:
-                    affinity_add = float(scored["affinity_delta"])
-                    affinity_source = "llm"
-                    _bump_affinity_llm_daily_budget(cfg=c)
-                    # 事实准入独立于好感度；中性消息也可能包含直接事实。
-                    note = str(scored.get("stable_note") or "").strip()
-                    if (
-                        note
-                        and float(scored.get("confidence") or 0.0) >= 0.5
-                        and relationship_auto_fact_is_admissible(note)
-                    ):
-                        fact = note
-                        source = "observe"
+        key = (bot_id, group_id or 0, user_id)
+        if is_hard and not fact and affinity_add == 0.0 and reserve_affinity_score(key, plain_text, c):
+            scored = await score_affinity_with_llm(plain_text, cfg=c)
+            if scored is not None:
+                affinity_add = float(scored["affinity_delta"])
+                affinity_source = "llm"
+                note = scored["stable_note"]
+                if note and scored["confidence"] >= 0.5 and relationship_auto_fact_is_admissible(note):
+                    fact = note
+                    source = "observe"
 
     if not fact and warmth_add == 0.0 and assertiveness_add == 0.0 and affinity_add == 0.0:
         return False
@@ -162,4 +160,3 @@ def schedule_persist_relationship_from_utterance(
 
 def clear_affinity_state_for_tests() -> None:
     _affinity_llm_last_scored.clear()
-    _affinity_llm_daily_budget.reset()
