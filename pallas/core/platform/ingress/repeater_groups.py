@@ -8,6 +8,7 @@ from typing import Any
 from pallas.core.foundation import repeater_archive
 
 from . import repeater_timeline as timeline
+from .repeater_thresholds import base_thresholds, threshold_flags
 
 speech: deque[tuple[float, int]] = deque(maxlen=5000)
 
@@ -101,8 +102,8 @@ def replay_messages(rows: list, extract=None) -> dict:
         messages += 1
         count = best[key]
         hits += int(count > 0)
-        for i in range(min(count + int(count > 0 and len(tags) == 2), 4)):
-            passed[i] += 1
+        for i, flag in enumerate(threshold_flags(count, base_thresholds(len(tags) == 2))):
+            passed[i] += flag
         if previous:
             old_key, old_text = previous
             if old_text == row.raw_message:
