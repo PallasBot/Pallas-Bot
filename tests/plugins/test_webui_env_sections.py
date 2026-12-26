@@ -560,6 +560,15 @@ def test_clear_override_validates_inherited_pair_and_keeps_other_settings(isolat
     rs.repo_config_path().write_text('[env]\nANSWER_THRESHOLD = 2\nPALLAS_SMTP_PORT = 2525\n')
     rs.upsert_repo_settings_items({"ANSWER_THRESHOLD": "5", "PALLAS_SMTP_PORT": "465"})
     rs.clear_merged_repo_settings_cache()
+    def preview(plugin, name):
+        fields = plugin_api.plugin_config_payload(plugin)["fields"]
+        return next(row for row in fields if row["name"] == name).get("inherit_preview")
+
+    assert preview("repeater", "answer_threshold") == {"value": 2, "source": "pallas_toml"}
+    monkeypatch.setenv("PALLAS_SMTP_PASSWORD", "private")
+    rs.upsert_repo_settings_items({"PALLAS_SMTP_PASSWORD": "override"})
+    assert preview("pb_core", "smtp_password") is None
+    assert preview("pb_core", "smtp_port") == {"value": 2525, "source": "pallas_toml"}
     with pytest.raises(ValueError):
         plugin_api.apply_plugin_config_patch("repeater", {"__inherit__": ["answer_threshold"]})
     assert rs.repo_env_raw_value("ANSWER_THRESHOLD") == "5"
@@ -571,6 +580,7 @@ def test_clear_override_validates_inherited_pair_and_keeps_other_settings(isolat
     assert rs.repo_env_raw_value("PALLAS_SMTP_PORT") == "2525"
     monkeypatch.setenv("REPEATER_LEARN_ENABLED", "false")
     rs.upsert_repo_settings_items({"REPEATER_LEARN_ENABLED": "true"})
+    assert preview("repeater", "repeater_learn_enabled") == {"value": False, "source": "process_env"}
     plugin_api.apply_plugin_config_patch("repeater", {"__inherit__": ["repeater_learn_enabled"]})
     assert os.environ["REPEATER_LEARN_ENABLED"] == "false"
     assert rs.repo_env_setting_sources_upper()["REPEATER_LEARN_ENABLED"] == "process_env"

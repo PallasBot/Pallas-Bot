@@ -160,6 +160,7 @@ def pb_core_webui_payload(*, current_values: dict[str, Any] | None = None) -> di
 
                 row["default"] = list(DEFAULT_COMMAND_START)
                 row["impact"] = "修改后需重启 Bot"
+                row["restart_required"] = True
             if row["name"] in {
                 "corpus_backfill_interval_sec",
                 "corpus_backfill_batch_size",
@@ -170,7 +171,6 @@ def pb_core_webui_payload(*, current_values: dict[str, Any] | None = None) -> di
                 row["ui_tier"] = "common"
             if row.get("env_key"):
                 row.setdefault("value_source", sources.get(row["env_key"], "default"))
-        attach_inheritance(part_fields)
         fields.extend(part_fields)
         groups = part.get("field_groups")
         if groups:
@@ -192,6 +192,7 @@ def pb_core_webui_payload(*, current_values: dict[str, Any] | None = None) -> di
                 "field_names": [f["name"] for f in part_fields],
             })
 
+    attach_inheritance(fields, preview=True)
     return {
         "plugin": "pb_core",
         "module": "packages.pb_core",

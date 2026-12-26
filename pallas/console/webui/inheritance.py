@@ -3,12 +3,12 @@
 import json
 from typing import Any
 
-from pallas.core.foundation.config.repo_settings import inherited_repo_settings
+from pallas.core.foundation.config.repo_settings import inherited_repo_entries, inherited_repo_settings
 
 from .field_meta import is_secret_field
 
 
-def attach_inheritance(fields: list[dict[str, Any]]) -> None:
+def attach_inheritance(fields: list[dict[str, Any]], *, preview: bool = False) -> None:
     for row in fields:
         key = row["env_key"]
         if (
@@ -21,6 +21,30 @@ def attach_inheritance(fields: list[dict[str, Any]]) -> None:
         ):
             continue
         row["can_inherit"] = row.get("value_source") == "webui"
+    if preview:
+        attach_previews([row for row in fields if row.get("can_inherit")])
+
+
+def attach_previews(rows: list[dict[str, Any]]) -> None:
+    if not rows:
+        return
+    try:
+        entries = inherited_repo_entries({row["env_key"] for row in rows})
+    except (OSError, ValueError):
+        return
+    for row in rows:
+        source, raw = entries[row["env_key"]]
+        try:
+            value = fallback_value(row, raw)
+            json.dumps(value, allow_nan=False)
+        except (ValueError, TypeError, RecursionError):
+            row["inherit_preview"] = {"source": source, "invalid": True}
+            continue
+        # 自定义服务地址可能在 URL 中携带凭据。
+        if raw and row["name"].endswith(("_url", "_api_base")):
+            row["inherit_preview"] = {"source": source, "redacted": True}
+        else:
+            row["inherit_preview"] = {"source": source, "value": value}
 
 
 def fallback_value(row: dict[str, Any], raw: str | None) -> Any:
