@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Pallas-Bot 控制台 API",
-    "version": "v4.7.1-24-g9b35c848-dirty",
+    "version": "d2393aa-dirty",
     "description": "仅包含控制台 API 前缀下的接口。"
   },
   "paths": {
@@ -29965,6 +29965,111 @@
             }
           },
           {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 128,
+              "description": "字面搜索词；过滤后分页，配置表受现有读取上限约束",
+              "default": "",
+              "title": "Q"
+            },
+            "description": "字面搜索词；过滤后分页，配置表受现有读取上限约束"
+          },
+          {
+            "name": "token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Token"
+            }
+          },
+          {
+            "name": "X-Pallas-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Pallas-Token"
+            }
+          },
+          {
+            "name": "X-Pallas-Api-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Pallas-Api-Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/pallas/api/db/blacklist-audit/latest": {
+      "get": {
+        "tags": [
+          "Pallas-Bot 控制台"
+        ],
+        "summary": " Blacklist Audit Latest",
+        "operationId": "_blacklist_audit_latest_pallas_api_db_blacklist_audit_latest_get",
+        "parameters": [
+          {
+            "name": "targets",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4500,
+              "description": "逗号分隔 scope:group:target，最多100个",
+              "title": "Targets"
+            },
+            "description": "逗号分隔 scope:group:target，最多100个"
+          },
+          {
             "name": "token",
             "in": "query",
             "required": false,
@@ -49417,6 +49522,18 @@
               }
             ],
             "title": "Message Scrub Extra"
+          },
+          "audit_reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Audit Reason"
           }
         },
         "additionalProperties": false,
@@ -53413,6 +53530,18 @@
               }
             ],
             "title": "Banned"
+          },
+          "audit_reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Audit Reason"
           }
         },
         "additionalProperties": false,

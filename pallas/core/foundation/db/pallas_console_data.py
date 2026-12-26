@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import re
 from typing import Any
 
 from pallas.core.foundation.db import get_db_backend
@@ -501,53 +503,91 @@ def normalize_console_table_name(table: str) -> str:
     return aliases[name]
 
 
+def _search_config_rows(rows: list[dict[str, Any]], query: str) -> list[dict[str, Any]]:
+    # 配置表仍沿用原有 10k 条读取上限，仅搜索允许公开的字段。
+    if not query:
+        return rows
+    needle = query.casefold()
+    return [row for row in rows if needle in json.dumps(row, ensure_ascii=False, default=str).casefold()]
+
+
+def _search_numeric_id(query: str) -> int | None:
+    if query.isascii() and query.isdecimal() and len(query) <= 19:
+        value = int(query)
+        if 0 < value <= 2**63 - 1:
+            return value
+    return None
+
+
 async def list_console_table_rows(
     table: str,
     *,
     offset: int = 0,
     limit: int = 50,
+    q: str = "",
 ) -> dict[str, Any]:
-    """白名单表分页只读；大表拒绝。"""
+    """白名单表分页只读；先过滤再分页，配置表仍受原读取上限约束。"""
     name = normalize_console_table_name(table)
     if name in _OVERVIEW_ONLY_TABLES:
         raise ValueError(f"表 {name} 仅支持概览，不支持分页浏览")
     if name not in _BROWSEABLE_TABLES:
         raise ValueError(f"表不在只读白名单: {table}")
 
+    query = q.strip()
+    if len(query) > 128:
+        raise ValueError("搜索词最长 128 个字符")
     off = max(0, int(offset))
     lim = max(1, min(int(limit), _TABLE_ROW_PAGE_MAX))
     backend = get_db_backend()
 
     if name == "bot_config":
         rows = await list_all_bot_configs_public()
-        page = rows[off : off + lim]
-        return {"table": name, "offset": off, "limit": lim, "total": len(rows), "rows": page}
-    if name == "group_config":
+    elif name == "group_config":
         rows = await list_group_configs_public(_GROUP_LIST_CAP)
-        page = rows[off : off + lim]
-        return {"table": name, "offset": off, "limit": lim, "total": len(rows), "rows": page}
-    if name == "user_config":
+    elif name == "user_config":
         rows = await list_user_configs_public(_USER_LIST_CAP)
-        page = rows[off : off + lim]
-        return {"table": name, "offset": off, "limit": lim, "total": len(rows), "rows": page}
-    if name == "blacklist":
-        return await _list_blacklist_rows_public(offset=off, limit=lim, backend=backend)
-    if name == "blacklist_audit":
-        return await _list_blacklist_audit_rows_public(offset=off, limit=lim, backend=backend)
+    elif name == "blacklist":
+        data = await _list_blacklist_rows_public(offset=off, limit=lim, backend=backend, query=query)
+        return {**data, "query": query}
+    elif name == "blacklist_audit":
+        data = await _list_blacklist_audit_rows_public(offset=off, limit=lim, backend=backend, query=query)
+        return {**data, "query": query}
+    else:
+        raise ValueError(f"表不在只读白名单: {table}")
 
-    raise ValueError(f"表不在只读白名单: {table}")
+    rows = _search_config_rows(rows, query)
+    return {
+        "table": name,
+        "offset": off,
+        "limit": lim,
+        "total": len(rows),
+        "rows": rows[off : off + lim],
+        "query": query,
+    }
 
 
-async def _list_blacklist_rows_public(*, offset: int, limit: int, backend: str) -> dict[str, Any]:
+async def _list_blacklist_rows_public(
+    *,
+    offset: int,
+    limit: int,
+    backend: str,
+    query: str = "",
+) -> dict[str, Any]:
+    group_id = _search_numeric_id(query)
+    if query and group_id is None:
+        return {"table": "blacklist", "offset": offset, "limit": limit, "total": 0, "rows": []}
     if _is_pg_backend(backend):
         from sqlalchemy import func, select
 
         from pallas.core.foundation.db.repository_pg import BlackListRow, get_session
 
+        clauses = [BlackListRow.group_id == group_id] if group_id is not None else []
         async with get_session(read_only=True) as session:
-            total = int((await session.execute(select(func.count()).select_from(BlackListRow))).scalar_one())
+            total = int(
+                (await session.execute(select(func.count()).select_from(BlackListRow).where(*clauses))).scalar_one()
+            )
             result = await session.execute(
-                select(BlackListRow).order_by(BlackListRow.group_id).offset(offset).limit(limit)
+                select(BlackListRow).where(*clauses).order_by(BlackListRow.group_id).offset(offset).limit(limit)
             )
             rows = [
                 {
@@ -565,10 +605,13 @@ async def _list_blacklist_rows_public(*, offset: int, limit: int, backend: str) 
         from pallas.core.foundation.db.repository_pg.schema import BlackListRow
         from pallas.core.foundation.db.sqlite_storage import get_sqlite_session
 
+        clauses = [BlackListRow.group_id == group_id] if group_id is not None else []
         async with get_sqlite_session() as session:
-            total = int((await session.execute(select(func.count()).select_from(BlackListRow))).scalar_one())
+            total = int(
+                (await session.execute(select(func.count()).select_from(BlackListRow).where(*clauses))).scalar_one()
+            )
             result = await session.execute(
-                select(BlackListRow).order_by(BlackListRow.group_id).offset(offset).limit(limit)
+                select(BlackListRow).where(*clauses).order_by(BlackListRow.group_id).offset(offset).limit(limit)
             )
             rows = [
                 {
@@ -584,8 +627,9 @@ async def _list_blacklist_rows_public(*, offset: int, limit: int, backend: str) 
 
     from pallas.core.foundation.db.modules import BlackList
 
-    total = int(await BlackList.find_all().count())
-    docs = await BlackList.find_all().skip(offset).limit(limit).to_list()
+    criteria = {"group_id": group_id} if group_id is not None else {}
+    total = int(await BlackList.find(criteria).count())
+    docs = await BlackList.find(criteria).sort([("group_id", 1), ("_id", 1)]).skip(offset).limit(limit).to_list()
     rows = [
         {
             "group_id": int(d.group_id),
@@ -616,48 +660,208 @@ def _blacklist_audit_row_public(row: Any) -> dict[str, Any]:
     }
 
 
-async def _list_blacklist_audit_rows_public(*, offset: int, limit: int, backend: str) -> dict[str, Any]:
-    if _is_pg_backend(backend):
-        from sqlalchemy import func, select
+_AUDIT_SEARCH_ALIASES = {
+    "全局用户": ("target_type", "user"),
+    "封禁群": ("target_type", "group"),
+    "群内用户": ("target_type", "group_user"),
+    "拉黑": ("action", "ban"),
+    "解禁": ("action", "unban"),
+    "被踢": ("operator", "system:kick_me"),
+    "脏话自动拉黑": ("operator", "system:rage"),
+}
 
-        from pallas.core.foundation.db.repository_pg import BlacklistAuditRow, get_session
 
-        async with get_session(read_only=True) as session:
-            total = int((await session.execute(select(func.count()).select_from(BlacklistAuditRow))).scalar_one())
-            result = await session.execute(
-                select(BlacklistAuditRow)
-                .order_by(BlacklistAuditRow.created_at.desc(), BlacklistAuditRow.id.desc())
-                .offset(offset)
-                .limit(limit)
-            )
-            rows = [_blacklist_audit_row_public(row) for row in result.scalars().all()]
-        return {"table": "blacklist_audit", "offset": offset, "limit": limit, "total": total, "rows": rows}
-    if backend == "sqlite":
+def _audit_sql_clauses(model: Any, query: str) -> list[Any]:
+    if not query:
+        return []
+    from sqlalchemy import func, or_
+
+    terms = [
+        func.lower(getattr(model, field)).contains(query.lower(), autoescape=True)
+        for field in ("target_type", "action", "operator", "reason")
+    ]
+    numeric = _search_numeric_id(query)
+    if numeric is not None:
+        terms.extend((model.target_id == numeric, model.group_id == numeric))
+    alias = _AUDIT_SEARCH_ALIASES.get(query)
+    if alias:
+        terms.append(getattr(model, alias[0]) == alias[1])
+    return [or_(*terms)]
+
+
+def _audit_mongo_filter(query: str) -> dict[str, Any]:
+    if not query:
+        return {}
+    terms = [
+        {field: {"$regex": re.escape(query), "$options": "i"}}
+        for field in ("target_type", "action", "operator", "reason")
+    ]
+    numeric = _search_numeric_id(query)
+    if numeric is not None:
+        terms.extend(({"target_id": numeric}, {"group_id": numeric}))
+    alias = _AUDIT_SEARCH_ALIASES.get(query)
+    if alias:
+        terms.append({alias[0]: alias[1]})
+    return {"$or": terms}
+
+
+async def _list_blacklist_audit_rows_public(
+    *,
+    offset: int,
+    limit: int,
+    backend: str,
+    query: str = "",
+) -> dict[str, Any]:
+    if _is_pg_backend(backend) or backend == "sqlite":
         from sqlalchemy import func, select
 
         from pallas.core.foundation.db.repository_pg.schema import BlacklistAuditRow
-        from pallas.core.foundation.db.sqlite_storage import get_sqlite_session
 
-        async with get_sqlite_session() as session:
-            total = int((await session.execute(select(func.count()).select_from(BlacklistAuditRow))).scalar_one())
+        if backend == "sqlite":
+            from pallas.core.foundation.db.sqlite_storage import get_sqlite_session
+
+            context = get_sqlite_session()
+        else:
+            from pallas.core.foundation.db.repository_pg import get_session
+
+            context = get_session(read_only=True)
+
+        clauses = _audit_sql_clauses(BlacklistAuditRow, query)
+        async with context as session:
+            total = int(
+                (
+                    await session.execute(select(func.count()).select_from(BlacklistAuditRow).where(*clauses))
+                ).scalar_one()
+            )
             result = await session.execute(
                 select(BlacklistAuditRow)
+                .where(*clauses)
                 .order_by(BlacklistAuditRow.created_at.desc(), BlacklistAuditRow.id.desc())
                 .offset(offset)
                 .limit(limit)
             )
             rows = [_blacklist_audit_row_public(row) for row in result.scalars().all()]
-        return {"table": "blacklist_audit", "offset": offset, "limit": limit, "total": total, "rows": rows}
+    elif backend == "mongodb":
+        from pallas.core.foundation.db.modules import BlacklistAudit
 
-    if backend != "mongodb":
+        criteria = _audit_mongo_filter(query)
+        total = int(await BlacklistAudit.find(criteria).count())
+        docs = (
+            await BlacklistAudit
+            .find(criteria)
+            .sort([("created_at", -1), ("_id", -1)])
+            .skip(offset)
+            .limit(limit)
+            .to_list()
+        )
+        rows = [_blacklist_audit_row_public(doc) for doc in docs]
+    else:
+        raise ValueError(f"不支持的 DB 后端: {backend}")
+    return {"table": "blacklist_audit", "offset": offset, "limit": limit, "total": total, "rows": rows}
+
+
+def parse_blacklist_audit_targets(raw: str) -> list[tuple[str, int, int | None]]:
+    targets: list[tuple[str, int, int | None]] = []
+    for item in raw.split(","):
+        parts = item.split(":")
+        if len(parts) != 3:
+            raise ValueError("无效黑名单对象")
+        scope, group, target = parts
+        target_id = _search_numeric_id(target)
+        group_id = _search_numeric_id(group) if group else None
+        if (
+            target_id is None
+            or scope not in {"user", "group", "group_user"}
+            or (scope == "group_user" and group_id is None)
+            or (scope != "group_user" and group)
+        ):
+            raise ValueError("无效黑名单对象")
+        targets.append((scope, target_id, group_id))
+    if not targets or len(targets) > 100:
+        raise ValueError("每次最多查询 100 个黑名单对象")
+    return list(dict.fromkeys(targets))
+
+
+async def latest_blacklist_audit_rows(raw_targets: str) -> list[dict[str, Any]]:
+    """只读取指定对象最新审计；避免客户端逐条请求或扫描完整历史。"""
+    targets = parse_blacklist_audit_targets(raw_targets)
+    backend = get_db_backend()
+    if _is_pg_backend(backend) or backend == "sqlite":
+        from sqlalchemy import and_, case, func, or_, select
+
+        from pallas.core.foundation.db.repository_pg.schema import BlacklistAuditRow
+
+        model = BlacklistAuditRow
+        predicates = []
+        for scope, target, group in targets:
+            clauses = [model.target_type == scope, model.target_id == target]
+            if scope == "group_user":
+                clauses.append(model.group_id == group)
+            predicates.append(and_(*clauses))
+        group_key = case((model.target_type == "group_user", model.group_id), else_=None)
+        ranked = (
+            select(
+                model.id.label("audit_id"),
+                func
+                .row_number()
+                .over(
+                    partition_by=(model.target_type, model.target_id, group_key),
+                    order_by=(model.created_at.desc(), model.id.desc()),
+                )
+                .label("rank"),
+            )
+            .where(or_(*predicates))
+            .subquery()
+        )
+        stmt = select(model).join(ranked, ranked.c.audit_id == model.id).where(ranked.c.rank == 1)
+        if backend == "sqlite":
+            from pallas.core.foundation.db.sqlite_storage import get_sqlite_session
+
+            context = get_sqlite_session()
+        else:
+            from pallas.core.foundation.db.repository_pg import get_session
+
+            context = get_session(read_only=True)
+        async with context as session:
+            rows = [
+                _blacklist_audit_row_public(row)
+                for row in (await session.execute(stmt.order_by(model.created_at.desc(), model.id.desc())))
+                .scalars()
+                .all()
+            ]
+    elif backend == "mongodb":
+        from pallas.core.foundation.db.modules import BlacklistAudit
+
+        predicates = [
+            {"target_type": scope, "target_id": target, **({"group_id": group} if scope == "group_user" else {})}
+            for scope, target, group in targets
+        ]
+        pipeline = [
+            {"$match": {"$or": predicates}},
+            {"$sort": {"created_at": -1, "_id": -1}},
+            {
+                "$group": {
+                    "_id": {
+                        "scope": "$target_type",
+                        "target": "$target_id",
+                        "group": {"$cond": [{"$eq": ["$target_type", "group_user"]}, "$group_id", None]},
+                    },
+                    "doc": {"$first": "$$ROOT"},
+                }
+            },
+            {"$sort": {"doc.created_at": -1, "doc._id": -1}},
+        ]
+        docs = await BlacklistAudit.aggregate(pipeline).to_list()
+        rows = [_blacklist_audit_row_public(BlacklistAudit.model_validate(item["doc"])) for item in docs]
+    else:
         raise ValueError(f"不支持的 DB 后端: {backend}")
 
-    from pallas.core.foundation.db.modules import BlacklistAudit
-
-    total = int(await BlacklistAudit.find_all().count())
-    docs = await BlacklistAudit.find_all().sort([("created_at", -1), ("_id", -1)]).skip(offset).limit(limit).to_list()
-    rows = [_blacklist_audit_row_public(doc) for doc in docs]
-    return {"table": "blacklist_audit", "offset": offset, "limit": limit, "total": total, "rows": rows}
+    # 旧群封禁可能没有 group_id，仍按对象选一条最新审计。
+    latest: dict[tuple[str, int, int | None], dict[str, Any]] = {}
+    for row in rows:
+        key = (row["target_type"], row["target_id"], row["group_id"] if row["target_type"] == "group_user" else None)
+        latest.setdefault(key, row)
+    return list(latest.values())
 
 
 _MONGO_AGG_COLLECTIONS: dict[str, type] = {}

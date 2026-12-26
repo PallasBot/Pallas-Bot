@@ -580,17 +580,33 @@ def register_db_router(
         table: str = Query(..., description="白名单表名"),
         offset: int = Query(default=0, ge=0),
         limit: int = Query(default=50, ge=1, le=100),
+        q: str = Query(default="", max_length=128, description="字面搜索词；过滤后分页，配置表受现有读取上限约束"),
     ) -> JSONResponse:
         from pallas.core.foundation.db.pallas_console_data import list_console_table_rows
 
         try:
-            data = await list_console_table_rows(table, offset=offset, limit=limit)
+            data = await list_console_table_rows(table, offset=offset, limit=limit, q=q)
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
         except Exception as e:  # noqa: BLE001
             logger.exception("[WebUI] 表分页读取失败")
             raise HTTPException(status_code=500, detail=str(e)) from e
         return JSONResponse({"ok": True, "data": data})
+
+    @router.get(f"{x}/db/blacklist-audit/latest", include_in_schema=True)
+    async def _blacklist_audit_latest(
+        targets: str = Query(..., min_length=1, max_length=4500, description="逗号分隔 scope:group:target，最多100个"),
+    ) -> JSONResponse:
+        from pallas.core.foundation.db.pallas_console_data import latest_blacklist_audit_rows
+
+        try:
+            rows = await latest_blacklist_audit_rows(targets)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        except Exception as e:  # noqa: BLE001
+            logger.exception("[WebUI] 黑名单审计摘要读取失败")
+            raise HTTPException(status_code=500, detail="黑名单审计摘要读取失败") from e
+        return JSONResponse({"ok": True, "data": rows})
 
     @router.get(f"{x}/db/migrate/mongo-to-pg/info", include_in_schema=True)
     async def _db_migrate_mongo_pg_info() -> JSONResponse:
