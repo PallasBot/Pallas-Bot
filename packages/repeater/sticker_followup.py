@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import random
 from typing import Any
 
@@ -83,9 +84,10 @@ async def maybe_send_repeater_sticker_followup(
     from pallas.product.llm.delivery import prepare_sticker_image
 
     try:
+        prepared = await asyncio.to_thread(prepare_sticker_image, image)
         await bot.call_api(
             "send_group_msg",
-            message=MessageSegment.image(file=prepare_sticker_image(image)),
+            message=MessageSegment.image(file=prepared),
             group_id=int(group_id),
         )
     except Exception as exc:

@@ -6,8 +6,6 @@ from collections import defaultdict, deque
 from functools import cmp_to_key
 from typing import TYPE_CHECKING, Any
 
-from nonebot.adapters.onebot.v11 import Message
-
 from pallas.core.foundation.config import BotConfig
 from pallas.product.persona import resolve_persona
 from pallas.product.persona.model import ResolvedPersona
@@ -23,6 +21,8 @@ from .responder import Responder
 
 if TYPE_CHECKING:
     import asyncio
+
+    from nonebot.adapters.onebot.v11 import Message
 
     from pallas.core.foundation.db import Message as MessageModel
 
@@ -191,6 +191,7 @@ class Speaker:
                     and "\n" not in cur_raw_message
                     and not replay_blocked(cur_raw_message, bot_id, group_id)  # noqa: B023
                     and (parsed := parse_replayable_message(cur_raw_message)) is not None
+                    and ("[CQ:face," not in cur_raw_message or str(parsed) not in recently)  # noqa: B023
                     and not media_unavailable(bot_id, parsed)  # noqa: B023
                 )
 
@@ -210,11 +211,10 @@ class Speaker:
                 recently,
                 reply_shape=reply_shape,
             )
-            speak = first_message.raw_message
-
-            speak_list = [
-                Message(speak),
-            ]
+            speak = parse_replayable_message(first_message.raw_message)
+            if speak is None:
+                continue
+            speak_list = [speak]
 
             while (
                 random.random() < cfg.speak_continuously_probability
