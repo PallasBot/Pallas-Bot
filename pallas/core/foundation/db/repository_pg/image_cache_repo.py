@@ -4,16 +4,21 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import stat
+from itertools import batched
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import and_, case, delete, func, literal_column, or_, select, update
+from sqlalchemy import and_, case, delete, func, literal_column, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from pallas.core.foundation.db import repository_pg as _repo
 from pallas.core.foundation.db.blob_store import (
+    canonical_image_blob_hash,
     delete_image_blob,
+    image_blob_abs_path,
     image_blob_rel_path,
+    image_blob_size,
     read_image_blob_at,
     write_image_blob,
 )
@@ -22,6 +27,54 @@ from pallas.core.foundation.db.repository_pg.schema import ImageCacheRow
 
 if TYPE_CHECKING:
     from pallas.core.foundation.db.modules import ImageCache
+
+_IMAGE_BLOB_LOCK_NAMESPACE = 0x50414C4C
+
+
+def image_blob_lock_key(content_hash: str) -> int:
+    """Return a process-stable PostgreSQL advisory-lock key for a content hash."""
+    return int.from_bytes(hashlib.sha256(content_hash.encode("utf-8")).digest()[:4], "big", signed=True)
+
+
+async def acquire_image_blob_locks(session, *hashes: str) -> None:
+    """同一批按锁键排序，避免并发清理以相反次序等待。"""
+    if session.get_bind().dialect.name == "sqlite":
+        await session.execute(text("BEGIN IMMEDIATE"))
+        return
+    await session.connection(execution_options={"isolation_level": "READ COMMITTED"})
+    await session.execute(
+        text(
+            "SELECT pg_advisory_xact_lock(:namespace, k) "
+            "FROM (SELECT DISTINCT k FROM unnest(CAST(:keys AS integer[])) AS t(k) ORDER BY k) AS locks"
+        ),
+        {"namespace": _IMAGE_BLOB_LOCK_NAMESPACE, "keys": [image_blob_lock_key(h) for h in hashes]},
+    )
+
+
+def image_cache_blob_snapshot(cache: ImageCache) -> tuple[bytes | None, str | None, str | None]:
+    data = bytes(cache.blob_data) if cache.blob_data else None
+    return data, _s(cache.content_hash), hashlib.sha256(data).hexdigest() if data else None
+
+
+async def image_cache_legacy_alias_matches(session, cq_code: str, alias: str, data: bytes, actual_hash: str) -> bool:
+    """Only trust a mismatched hash when the locked row still owns the same bytes."""
+    row = (
+        await session.execute(
+            select(ImageCacheRow.content_hash, ImageCacheRow.blob_data, ImageCacheRow.blob_path)
+            .where(ImageCacheRow.cq_code == cq_code)
+            .with_for_update()
+        )
+    ).first()
+    if row is None or row.content_hash != alias:
+        return False
+    stored_data = bytes(row.blob_data) if row.blob_data else None
+    if stored_data is None:
+        if not row.blob_path or canonical_image_blob_hash(row.blob_path) != actual_hash:
+            return False
+        stored_data = await asyncio.to_thread(read_image_blob_at, row.blob_path)
+    if stored_data is None:
+        return False
+    return stored_data == data and hashlib.sha256(stored_data).hexdigest() == actual_hash
 
 
 def row_to_image_cache(row: ImageCacheRow) -> ImageCache:
@@ -46,39 +99,56 @@ def image_cache_has_blob_clause():
     )
 
 
-def image_cache_persist_blob(cache: ImageCache) -> dict[str, Any]:
-    """blob_data 有值时写文件，返回入库用的 content_hash/blob_path/blob_size。"""
-    data = cache.blob_data
+def image_cache_persist_blob(data: bytes | None, content_hash: str | None) -> dict[str, Any]:
+    """在调用方持有 hash 锁时发布或复用内容匹配的 PG blob。"""
     if not data:
         return {}
-    content_hash = cache.content_hash or hashlib.sha256(data).hexdigest()
+    if not content_hash:
+        raise ValueError("image blob content_hash is required")
+    if hashlib.sha256(data).hexdigest() != content_hash:
+        raise ValueError("image cache content_hash does not match blob_data")
+    path = image_blob_abs_path(content_hash)
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError:
+        blob_size = write_image_blob(content_hash, data)
+    else:
+        if not stat.S_ISREG(mode):
+            raise ValueError("existing image blob is not a regular file")
+        if path.read_bytes() != data:
+            raise ValueError("existing image blob content does not match blob_data")
+        blob_size = len(data)
     return {
-        "content_hash": content_hash,
         "blob_path": str(image_blob_rel_path(content_hash)),
-        "blob_size": write_image_blob(content_hash, data),
+        "blob_size": blob_size,
     }
 
 
-async def image_cache_cleanup_blobs(hashes: list[str | None], *, session_factory: Any | None = None) -> None:
+async def image_cache_cleanup_blobs(
+    hashes: list[str | None], *, blob_paths: tuple[str | None, ...] = (), session_factory=None
+) -> list[tuple[str, int]]:
     present = {h for h in hashes if h}
+    present.update(h for path in blob_paths if path and (h := canonical_image_blob_hash(path)))
     if not present:
-        return
-    session_context = (
-        session_factory(read_only=True) if session_factory is not None else _repo.get_session(read_only=True)
-    )
-    async with session_context as session:
-        rows = (
-            (
-                await session.execute(
-                    select(ImageCacheRow.content_hash).where(ImageCacheRow.content_hash.in_(tuple(present))).distinct()
+        return []
+    session_factory = session_factory or _repo.get_session
+    removed = []
+    for batch in batched(present, 256):
+        async with session_factory() as session:
+            await acquire_image_blob_locks(session, *batch)
+            paths = [str(image_blob_rel_path(h)) for h in batch]
+            rows = await session.execute(
+                select(ImageCacheRow.content_hash, ImageCacheRow.blob_path).where(
+                    or_(ImageCacheRow.content_hash.in_(batch), ImageCacheRow.blob_path.in_(paths))
                 )
             )
-            .scalars()
-            .all()
-        )
-    referenced = set(rows)
-    for content_hash in present - referenced:
-        delete_image_blob(content_hash)
+            referenced = {h for digest, path in rows for h in (digest, canonical_image_blob_hash(path)) if h}
+            for content_hash in set(batch) - referenced:
+                size = image_blob_size(content_hash)
+                if delete_image_blob(content_hash):
+                    removed.append((content_hash, size))
+            await session.commit()
+    return removed
 
 
 async def image_cache_fill_blob(cache: ImageCache | None):
@@ -137,9 +207,26 @@ class SqlAlchemyImageCacheRepository:
             return await self._fill_blob(row_to_image_cache(row) if row else None)
 
     async def bind_content_hash(self, cq_code: str, content_hash: str) -> None:
+        content_hash = _s(content_hash) or ""
         async with self.session() as session:
+            await acquire_image_blob_locks(session, content_hash)
+            row = (
+                await session.execute(
+                    select(ImageCacheRow.id, ImageCacheRow.blob_data, ImageCacheRow.blob_path)
+                    .where(ImageCacheRow.cq_code == cq_code)
+                    .with_for_update()
+                )
+            ).first()
+            if row is None:
+                await session.commit()
+                return
+            data = bytes(row.blob_data) if row.blob_data else None
+            if data is None and row.blob_path:
+                data = await asyncio.to_thread(read_image_blob_at, row.blob_path)
+            if not data or hashlib.sha256(data).hexdigest() != content_hash:
+                raise ValueError("image cache content_hash does not match stored blob")
             await session.execute(
-                update(ImageCacheRow).where(ImageCacheRow.cq_code == cq_code).values(content_hash=content_hash)
+                update(ImageCacheRow).where(ImageCacheRow.id == row.id).values(content_hash=content_hash)
             )
             await session.commit()
 
@@ -167,49 +254,39 @@ class SqlAlchemyImageCacheRepository:
         return [cache for cache in await asyncio.gather(*(self._fill_blob(c) for c in caches)) if cache]
 
     async def insert(self, cache) -> None:
-        """并发下相同 cq_code 的第二次 insert 等价为 no-op。"""
-        blob = image_cache_persist_blob(cache)
-        values: dict[str, Any] = {
-            "cq_code": _s(cache.cq_code) or "",
-            "content_hash": _s(blob.get("content_hash") or cache.content_hash),
-            "blob_path": blob.get("blob_path"),
-            "blob_size": blob.get("blob_size"),
-            "ref_times": cache.ref_times,
-            "date": cache.date,
-        }
-        # 迁移期：blob 尚未文件化时沿用旧 bytea 列
-        if not blob and cache.blob_data:
-            values["blob_data"] = cache.blob_data
-        async with self.session() as session:
-            stmt = self._insert(values)
-            await session.execute(stmt.on_conflict_do_nothing(index_elements=["cq_code"]))
-            await session.commit()
+        await self.store(cache, replace=False)
 
     async def save(self, cache) -> None:
-        """upsert 语义：存在则更新，否则插入。"""
-        blob = image_cache_persist_blob(cache)
-        values: dict[str, Any] = {
-            "cq_code": _s(cache.cq_code) or "",
-            "content_hash": _s(blob.get("content_hash") or cache.content_hash),
-            "blob_path": blob.get("blob_path"),
-            "blob_size": blob.get("blob_size"),
-            "ref_times": cache.ref_times,
-            "date": cache.date,
-        }
-        if not blob and cache.blob_data:
-            values["blob_data"] = cache.blob_data
+        await self.store(cache, replace=True)
+
+    async def store(self, cache, *, replace: bool) -> None:
+        data, requested_hash, actual_hash = image_cache_blob_snapshot(cache)
+        blob_hash = actual_hash or requested_hash
+        stored_hash = requested_hash or actual_hash
         async with self.session() as session:
-            stmt = self._insert(values)
-            set_ = {
-                "ref_times": stmt.excluded.ref_times,
-                "date": stmt.excluded.date,
-                "content_hash": stmt.excluded.content_hash,
-                "blob_path": stmt.excluded.blob_path,
-                "blob_size": stmt.excluded.blob_size,
+            if blob_hash:
+                await acquire_image_blob_locks(session, blob_hash)
+            if data and requested_hash and actual_hash and requested_hash != actual_hash:
+                if not replace or not await image_cache_legacy_alias_matches(
+                    session, _s(cache.cq_code) or "", requested_hash, data, actual_hash
+                ):
+                    raise ValueError("image cache content_hash does not match blob_data or trusted row")
+            blob = image_cache_persist_blob(data, blob_hash)
+            values: dict[str, Any] = {
+                "cq_code": _s(cache.cq_code) or "",
+                "content_hash": stored_hash,
+                "blob_path": blob.get("blob_path"),
+                "blob_size": blob.get("blob_size"),
+                "blob_data": None,
+                "ref_times": cache.ref_times,
+                "date": cache.date,
             }
-            if not blob:
-                set_["blob_data"] = stmt.excluded.blob_data
-            stmt = stmt.on_conflict_do_update(index_elements=["cq_code"], set_=set_)
+            stmt = self._insert(values)
+            if replace:
+                set_ = {key: stmt.excluded[key] for key in values if key != "cq_code"}
+                stmt = stmt.on_conflict_do_update(index_elements=["cq_code"], set_=set_)
+            else:
+                stmt = stmt.on_conflict_do_nothing(index_elements=["cq_code"])
             await session.execute(stmt)
             await session.commit()
 
@@ -223,43 +300,37 @@ class SqlAlchemyImageCacheRepository:
             await session.commit()
 
     async def delete_old(self, before_date: int) -> None:
-        while True:
-            async with self.session(read_only=True) as session:
-                rows = (
-                    await session.execute(
-                        select(ImageCacheRow.id, ImageCacheRow.content_hash)
-                        .where(ImageCacheRow.date < int(before_date))
-                        .limit(1000)
-                    )
-                ).all()
-            if not rows:
-                break
-            ids = [int(row[0]) for row in rows]
-            async with self.session() as session:
-                await session.execute(delete(ImageCacheRow).where(ImageCacheRow.id.in_(ids)))
-                await session.commit()
-            await image_cache_cleanup_blobs([str(row[1]) for row in rows], session_factory=self.session)
-            if len(rows) < 1000:
-                break
+        await self.delete_matching(ImageCacheRow.date < int(before_date))
 
     async def delete_low_ref(self, ref_threshold: int) -> None:
+        await self.delete_matching(ImageCacheRow.ref_times < ref_threshold)
+
+    async def delete_matching(self, condition) -> None:
         while True:
-            async with self.session(read_only=True) as session:
+            async with self.session() as session:
+                if self._dialect_name == "sqlite":
+                    await session.execute(text("BEGIN IMMEDIATE"))
                 rows = (
                     await session.execute(
-                        select(ImageCacheRow.id, ImageCacheRow.content_hash)
-                        .where(ImageCacheRow.ref_times < ref_threshold)
-                        .limit(1000)
+                        select(ImageCacheRow.id).where(condition).limit(1000).with_for_update(skip_locked=True)
                     )
                 ).all()
-            if not rows:
-                break
-            ids = [int(row[0]) for row in rows]
-            async with self.session() as session:
-                await session.execute(delete(ImageCacheRow).where(ImageCacheRow.id.in_(ids)))
+                if not rows:
+                    break
+                ids = [int(row[0]) for row in rows]
+                result = await session.execute(
+                    delete(ImageCacheRow)
+                    .where(ImageCacheRow.id.in_(ids))
+                    .returning(ImageCacheRow.content_hash, ImageCacheRow.blob_path)
+                )
+                deleted_rows = result.all()
                 await session.commit()
-            await image_cache_cleanup_blobs([str(row[1]) for row in rows], session_factory=self.session)
-            if len(rows) < 1000:
+            await image_cache_cleanup_blobs(
+                [row[0] for row in deleted_rows],
+                blob_paths=tuple(row[1] for row in deleted_rows),
+                session_factory=self.session,
+            )
+            if len(deleted_rows) < 1000:
                 break
 
     async def prune(self, policy) -> Any:
@@ -285,10 +356,12 @@ class SqlAlchemyImageCacheRepository:
                 stmt = select(func.coalesce(func.sum(blob_size_expr), 0))
                 return int((await session.execute(stmt)).scalar_one())
 
-        async def delete_batch(where_clause, *, size_limit: int | None = None) -> tuple[int, int]:
-            async with self.session(read_only=True) as session:
+        async def delete_batch(where_clause, *, size_limit: int | None = None) -> tuple[int, int, int]:
+            async with self.session() as session:
+                if self._dialect_name == "sqlite":
+                    await session.execute(text("BEGIN IMMEDIATE"))
                 stmt = (
-                    select(ImageCacheRow.id, ImageCacheRow.content_hash, blob_size_expr)
+                    select(ImageCacheRow.id, blob_size_expr)
                     .where(where_clause)
                     .order_by(
                         case((ImageCacheRow.ref_times <= 1, 0), else_=1),
@@ -296,33 +369,48 @@ class SqlAlchemyImageCacheRepository:
                         ImageCacheRow.id,
                     )
                     .limit(batch_size)
+                    .with_for_update(skip_locked=True)
                 )
-                rows = list((await session.execute(stmt)).all())
+                candidates = list((await session.execute(stmt)).all())
+                if not candidates:
+                    return 0, 0, 0
+                rows = candidates
                 if size_limit is not None:
                     selected = []
                     selected_bytes = 0
                     for row in rows:
                         selected.append(row)
-                        selected_bytes += int(row[2])
+                        selected_bytes += int(row[1])
                         if selected_bytes >= size_limit:
                             break
                     rows = selected
-                if not rows:
-                    return 0, 0
                 ids = [int(row[0]) for row in rows]
-                hashes = [str(row[1]) for row in rows]
-            async with self.session() as session:
-                await session.execute(delete(ImageCacheRow).where(ImageCacheRow.id.in_(ids)))
+                deleted = list(
+                    (
+                        await session.execute(
+                            delete(ImageCacheRow)
+                            .where(ImageCacheRow.id.in_(ids))
+                            .returning(
+                                ImageCacheRow.id,
+                                ImageCacheRow.content_hash,
+                                blob_size_expr,
+                                ImageCacheRow.blob_path,
+                            )
+                        )
+                    ).all()
+                )
                 await session.commit()
-            await image_cache_cleanup_blobs(hashes, session_factory=self.session)
-            return len(rows), sum(int(row[2]) for row in rows)
+            await image_cache_cleanup_blobs(
+                [row[1] for row in deleted], blob_paths=tuple(row[3] for row in deleted), session_factory=self.session
+            )
+            return len(deleted), sum(int(row[2]) for row in deleted), len(candidates)
 
         expired = or_(
             ImageCacheRow.date < int(policy.absolute_before),
             and_(ImageCacheRow.date < int(policy.single_use_before), ImageCacheRow.ref_times <= 1),
         )
         while True:
-            rows, blob_bytes = await delete_batch(expired)
+            rows, blob_bytes, _candidate_count = await delete_batch(expired)
             deleted_rows += rows
             deleted_blob_bytes += blob_bytes
             if rows < batch_size:
@@ -330,15 +418,21 @@ class SqlAlchemyImageCacheRepository:
 
         remaining_blob_bytes = await total_blob_bytes()
         while remaining_blob_bytes > max_blob_bytes:
-            rows, blob_bytes = await delete_batch(
+            required_bytes = remaining_blob_bytes - max_blob_bytes
+            rows, blob_bytes, candidate_count = await delete_batch(
                 literal_column("true"),
-                size_limit=remaining_blob_bytes - max_blob_bytes,
+                size_limit=required_bytes,
             )
             if not rows:
                 break
             deleted_rows += rows
             deleted_blob_bytes += blob_bytes
-            remaining_blob_bytes = max(0, remaining_blob_bytes - blob_bytes)
+            # This is a fresh snapshot after the committed batch; concurrent writes may change it again.
+            remaining_blob_bytes = await total_blob_bytes()
+            if remaining_blob_bytes <= max_blob_bytes or blob_bytes >= required_bytes or candidate_count < batch_size:
+                break
+
+        remaining_blob_bytes = await total_blob_bytes()
 
         return ImageCachePruneResult(
             deleted_rows=deleted_rows,
