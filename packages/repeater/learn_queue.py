@@ -117,9 +117,10 @@ def learn_pressure_reason() -> str | None:
 
     if reason := learn_shed_reason():
         return f"shed_{reason}"
-    # 写入仍等池占用降至 25% 以下。短时波动最多多缓冲一批，给接话留出容量。
+    # 消息优先落库，但不挤占学习的一批缓冲；任一队列积压时停止扩张。
     if pg_pool_under_pressure(threshold=0.55) or (
-        pg_pool_under_pressure(threshold=0.25) and learn_queue().qsize() + message_queue().qsize() >= _FLUSH_BATCH_SIZE
+        pg_pool_under_pressure(threshold=0.25)
+        and max(learn_queue().qsize(), message_queue().qsize()) >= _FLUSH_BATCH_SIZE
     ):
         return "pg"
     return "queue" if learn_queue_under_pressure() else None

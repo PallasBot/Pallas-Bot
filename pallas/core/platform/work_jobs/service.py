@@ -279,6 +279,12 @@ async def run_work_consumer(worker: WorkJobWorker, *, idle_backoff: bool = True)
             polled = await worker.run_once()
         except asyncio.CancelledError:
             raise
+        except WorkJobClaimError as exc:
+            timed_out = is_work_claim_timeout(exc.original)
+            log_work_lane_claim_error("generic", exc.original, timed_out=timed_out)
+            await asyncio.sleep(_CLAIM_TIMEOUT_COOLDOWN_SEC if timed_out else _CLAIM_ERROR_COOLDOWN_SEC)
+            idle_rounds = 0
+            continue
         except Exception as exc:
             reason = str(exc).strip()
             logger.warning(

@@ -11,6 +11,7 @@ import time
 import unicodedata
 from collections import Counter, deque
 from contextlib import contextmanager
+from contextvars import ContextVar
 from operator import itemgetter
 from pathlib import Path
 from threading import RLock
@@ -1021,17 +1022,34 @@ def record_semantic_label_budget(n: int = 1) -> None:
         logger.warning("记录语义标注预算失败：{}", exc)
 
 
+insight_labeling = ContextVar("insight_labeling", default=False)
+
+
+def semantic_label_limit(*, background: bool) -> int | None:
+    from pallas.product.llm.config import get_llm_config
+    from pallas.product.llm.provider_client.client import task_quota_paused
+
+    cfg = get_llm_config()
+    if background and task_quota_paused("repeater.semantic_style", cfg):
+        return None
+    return max(0, int(getattr(cfg, "llm_semantic_style_realtime_daily_limit", 0) or 0))
+
+
 def claim_semantic_label_budget(n: int = 1) -> bool:
     """在发起语义标注请求前原子预占每日预算。"""
     if n <= 0:
         return True
-    from pallas.product.llm.config import get_llm_config
+    from pallas.product.llm.daily_budget import insight_limit, natural_day_key
 
-    limit = max(0, int(getattr(get_llm_config(), "llm_semantic_style_realtime_daily_limit", 0) or 0))
-    from pallas.product.llm.daily_budget import natural_day_key
-
-    day_key = natural_day_key()
+    background = insight_labeling.get()
+    limit = semantic_label_limit(background=background)
+    if limit is None:
+        return False
     with semantic_style_data_lock():
+        now = int(time.time())
+        day_key = natural_day_key(now)
+        if background:
+            limit = insight_limit(limit, now)
         state = _semantic_label_budget_state()
         used = int(state.get(day_key) or 0)
         if limit > 0 and used + n > limit:
@@ -1048,17 +1066,15 @@ def claim_semantic_label_budget(n: int = 1) -> bool:
 
 
 def semantic_label_budget_ok(*, day_key: str | None = None) -> bool:
-    """语义风格每日 LLM 标注预算闸：消费侧检查今日累计是否已达上限。
+    """群洞察预检本时段的累计可用额度，实际请求前仍原子预占。"""
+    from pallas.product.llm.daily_budget import insight_limit
 
-    上限配置 ``llm_semantic_style_realtime_daily_limit``，默认 600 次/天。
-    达到上限返回 False，由调用方跳过本次标注（软上限，不阻塞入队、不影响游标轮转）。
-    """
-    from pallas.product.llm.config import get_llm_config
-
-    limit = max(0, int(getattr(get_llm_config(), "llm_semantic_style_realtime_daily_limit", 0) or 0))
-    if limit <= 0:
+    limit = semantic_label_limit(background=True)
+    if limit is None:
+        return False
+    if limit == 0:
         return True
-    return semantic_label_budget_used_today(day_key=day_key) < limit
+    return semantic_label_budget_used_today(day_key=day_key) < insight_limit(limit)
 
 
 def semantic_style_legacy_migration_marker_path() -> Path:

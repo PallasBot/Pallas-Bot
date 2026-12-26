@@ -23,6 +23,16 @@ class MatcherDispatchResult:
     any_matcher_executed: bool
 
 
+def accepts_event(matcher: type, event: Event) -> bool:
+    hint = getattr(matcher, "__pallas_event_prefilter__", None)
+    if hint is None or getattr(matcher, "expire_time", None):
+        return True
+    try:
+        return hint(event) is not False
+    except Exception:
+        return True  # 非标准事件仍交给完整规则检查。
+
+
 def accepts_notice(matcher: type, notice: str) -> bool:
     if getattr(matcher, "expire_time", None):
         return True
@@ -135,7 +145,7 @@ class MatcherAdapter:
                 eligible = [item for item in eligible if accepts_notice(item, notice)]
             elif event_type == "meta_event":
                 eligible = [item for item in eligible if plain_alconna_rule(item) is None]
-            selected = select_matchers(eligible)
+            selected = [item for item in select_matchers(eligible) if accepts_event(item, event)]
             if llm_command is not None:
                 selected = [item for item in selected if matcher_module_key(item) in llm_command["route_modules"]]
             elif chat_degraded:

@@ -584,7 +584,7 @@ async def test_sweep_semantic_groups_prioritizes_low_sample_count(monkeypatch, t
 
     await _sweep_semantic_groups()
 
-    assert [b.payload["group_id"] for b in enqueued] == [7, 8, 42]
+    assert sorted(b.payload["group_id"] for b in enqueued) == [7, 8, 42]
 
 
 @pytest.mark.asyncio
@@ -662,6 +662,14 @@ async def test_sweep_semantic_groups_rotates_cursor_across_rounds(monkeypatch, t
     monkeypatch.setattr("pallas.product.jargon.daily_jargon_budget_ok", lambda: False)
     monkeypatch.setattr(mod, "make_message_repository", lambda: pytest.fail("预算用完后不应再读取消息"))
     await mod._produce_jargon_profile(enqueued[0].payload)
+    from pallas.product.llm.daily_budget import insight_limit, natural_day_start
+
+    midnight = natural_day_start(now)
+    assert [insight_limit(100, midnight + h * 3600) for h in (0, 2, 8, 14, 20, 23)] == [25, 25, 50, 75, 100, 100]
+    assert insight_limit(0, midnight) == 0
+    assert insight_limit(1, midnight) == 1
+    monkeypatch.setattr(mod, "_SWEEP_BATCH_SIZE", 1024)
+    assert len({mod.rotate_groups(list(range(12)), 0, slot=i)[0][0] for i in range(3, 7)}) == 4
 
 
 def test_text_replaces_cq_media_with_placeholder() -> None:

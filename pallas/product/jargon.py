@@ -30,10 +30,14 @@ JARGON_MAX_TERMS = 5
 
 
 def daily_jargon_budget_ok() -> bool:
-    from pallas.product.llm.daily_budget import used_today
+    from pallas.product.llm.config import get_llm_config
+    from pallas.product.llm.daily_budget import insight_limit, used_today
+    from pallas.product.llm.provider_client.client import task_quota_paused
 
+    if task_quota_paused("group_jargon", get_llm_config()):
+        return False
     used = used_today("llm_jargon", key="extract").get("calls", 0.0)
-    return used < JARGON_DAILY_EXTRACT_LIMIT
+    return used < insight_limit(JARGON_DAILY_EXTRACT_LIMIT)
 
 
 _store_lock = threading.Lock()
@@ -529,13 +533,14 @@ async def learn_jargon_from_messages(
     cfg: Any | None = None,
 ) -> dict[str, int]:
     from pallas.product.llm.config import get_llm_config
-    from pallas.product.llm.daily_budget import reserve_today
+    from pallas.product.llm.daily_budget import insight_limit, reserve_today
+    from pallas.product.llm.provider_client.client import task_quota_paused
 
     c = cfg or get_llm_config()
     stats = {"extracted": 0, "saved": 0, "activated": 0}
-    if not messages:
+    if not messages or task_quota_paused("group_jargon", c):
         return stats
-    if not reserve_today("llm_jargon", key="extract", count=1, limit=JARGON_DAILY_EXTRACT_LIMIT):
+    if not reserve_today("llm_jargon", key="extract", count=1, limit=insight_limit(JARGON_DAILY_EXTRACT_LIMIT)):
         return stats
     by_id = {int(item.get("message_id") or 0): str(item.get("text") or "") for item in messages}
     try:

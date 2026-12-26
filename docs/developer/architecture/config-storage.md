@@ -31,6 +31,8 @@ pallas.toml  →  .env / .env.{ENVIRONMENT}  →  webui.json
 
 读取：`merged_repo_settings_upper()` / `repo_env_raw_value()`（磁盘优先于 `os.environ`）。
 
+同一事件循环轮次内，合并配置、连接池容量和派发配置复用一次磁盘版本检查。保存时主动清除快照；写入冲突检测仍直接读取磁盘。派发配置保留原有的 250 毫秒检查间隔。
+
 黑名单状态分别保存在 `user_config` / `group_config`；拉黑、解禁及群内用户屏蔽的操作历史统一追加到
 `blacklist_audit`，记录目标、动作、操作者、原因与时间，不参与配置合并。
 

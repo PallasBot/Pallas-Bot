@@ -223,7 +223,15 @@ def test_reaction_notice_only_runs_eligible_matchers(monkeypatch) -> None:
     finally:
         command.destroy()
     assert reaction._check_reaction_event(event)
+    from pallas.core.platform.message_runtime.matcher_adapter import accepts_event
+
+    monkeypatch.setattr(reaction.plugin_config, "enable_auto_reply_on_reaction", True)
+    monkeypatch.setattr(reaction, "sent_reactions", {"11": {7: 1}})
+    assert not accepts_event(reaction.auto_reaction_add, event)
+    event.self_id = 44
+    assert accepts_event(reaction.auto_reaction_add, event)
     event.user_id = "22"
+    assert not accepts_event(reaction.auto_reaction_add, event)
     assert not reaction._check_reaction_event(event)
     event.notice_type = "reaction"
     event.sub_type = "add"

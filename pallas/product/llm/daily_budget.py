@@ -45,6 +45,14 @@ def natural_day_start(now: int | None = None) -> int:
     return int(day.replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
 
 
+def insight_limit(limit: int, now: int | None = None) -> int:
+    """北京时间 02、08、14、20 点四轮累计可用量；午夜重启沿用首轮份额。"""
+    current = int(time.time()) if now is None else now
+    hour = (current - natural_day_start(current)) // 3600
+    rounds = 1 + max(0, hour - 2) // 6
+    return (max(0, limit) * rounds + 3) // 4
+
+
 def _budget_path(name: str) -> Path:
     return plugin_data_dir("pb_webui", create=True) / f"{name}_budget.json"
 
