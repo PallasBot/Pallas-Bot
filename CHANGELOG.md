@@ -6,6 +6,8 @@
 
 ### Added
 
+- 联网搜索支持 Jina、Brave Search 和阶跃 StepSearch，可在主用与备用间轮询；连续失败的服务会临时暂停，控制台可查看成功率和耗时。
+
 - 联网搜索新增 AnySearch、Firecrawl、Exa 和博查，支持单独测试已保存的服务、按需开启匿名访问和无结果时切换备用。
 
 - `web.search` 支持可选 TinyFish（TinySearch）后端，使用专用 `TINYFISH_API_KEY`；默认排在备用顺序最后，超过 2000 字符的搜索词跳过该后端。

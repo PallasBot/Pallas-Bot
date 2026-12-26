@@ -102,8 +102,9 @@ uv run python tools/migrate_env_to_pallas.py
 | --- | --- |
 | `LLM_TOOLS_ENABLED` | 允许调用工具 |
 | `LLM_TOOLS_SELECTIVE` | 按意图筛选工具 |
-| `WEB_SEARCH_PROVIDER` | 主用搜索服务：`keenable`（默认）/ `deepseek` / `tavily` / `tinyfish` / `anysearch` / `firecrawl` / `exa` / `bocha` |
-| `WEB_SEARCH_STRATEGY` | 多源策略：`error_switch`（失败切换备用，默认）/ `empty_switch`（失败或无结果时切换）/ `primary_only`（仅主用） |
+| `WEB_SEARCH_PROVIDER` | 主用搜索服务：`keenable`（默认）/ `deepseek` / `tavily` / `tinyfish` / `anysearch` / `firecrawl` / `exa` / `bocha` / `jina` / `brave` / `stepsearch` |
+| `WEB_SEARCH_STRATEGY` | 多源策略：`error_switch`（失败切换备用，默认）/ `empty_switch`（失败或无结果时切换）/ `primary_only`（仅主用）/ `round_robin`（在主用和已选备用间轮询，失败时回退） |
+| `JINA_API_KEY` / `BRAVE_API_KEY` / `STEPSEARCH_API_KEY` | Jina、Brave Search 和阶跃网页搜索专用密钥，选择为主用或加入备用后使用 |
 | `ANYSEARCH_API_KEY` / `FIRECRAWL_API_KEY` / `EXA_API_KEY` / `BOCHA_API_KEY` | 对应服务的独立搜索密钥；还需选择为主用或加入备用顺序 |
 | `ANYSEARCH_ANONYMOUS` / `FIRECRAWL_ANONYMOUS` | 允许未填密钥时按 IP 匿名请求，默认关闭；密钥失效不会切换匿名，服务商可能限制代理网络 |
 | `WEB_SEARCH_FALLBACK_ORDER` | 备用顺序 JSON 数组，默认 `["deepseek", "tavily", "tinyfish"]` |

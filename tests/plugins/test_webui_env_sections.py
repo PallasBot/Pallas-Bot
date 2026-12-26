@@ -531,7 +531,7 @@ def isolated_webui_settings(tmp_path, monkeypatch):
     for key in list(os.environ):
         if key.upper().startswith((
             "LLM_", "TAVILY_", "WEB_SEARCH_", "KEENABLE_", "TINYFISH_", "DEEPSEEK_SEARCH_",
-            "ANYSEARCH_", "FIRECRAWL_", "EXA_", "BOCHA_",
+            "ANYSEARCH_", "FIRECRAWL_", "EXA_", "BOCHA_", "JINA_", "BRAVE_", "STEPSEARCH_",
         )):
             monkeypatch.delenv(key, raising=False)
     rs.clear_merged_repo_settings_cache()
@@ -585,6 +585,61 @@ def test_llm_search_policy_patch_roundtrip(isolated_webui_settings) -> None:
     assert key_only["application"]["runtime_status"] == "applied"
     mixed = apply_webui_env_section_patch("llm", {"keenable_api_key": "", "llm_runtime_snapshot_enabled": True})
     assert mixed["application"]["runtime_status"] == "unknown"
+
+
+async def test_search_rotation_and_circuit_recovery(isolated_webui_settings, monkeypatch) -> None:
+    import httpx
+
+    from pallas.console.webui import apply_webui_env_section_patch
+    from pallas.product.llm.tools import web
+    from pallas.product.llm.search_health import SearchHealth
+
+    now = 100
+    online = True
+    sent = []
+
+    def handler(request):
+        sent.append(request.url.host)
+        if request.url.host == "s.jina.ai":
+            assert request.headers["authorization"] == "Bearer jina-token"
+            assert request.url.params["q"] == "test"
+            return httpx.Response(200 if online else 503, json={"data": [{"title": "Jina"}]})
+        if request.url.host == "api.search.brave.com":
+            assert request.headers["x-subscription-token"] == "brave-token"
+            return httpx.Response(200, json={"web": {"results": [{"title": "Brave"}]}})
+        assert request.url.host == "api.stepfun.com"
+        assert request.headers["authorization"] == "Bearer step-token"
+        assert json.loads(request.content)["n"] == 8
+        return httpx.Response(200, json={"results": [{"title": "Step"}]})
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real_client(transport=httpx.MockTransport(handler), **kw))
+    apply_webui_env_section_patch("llm", {
+        "web_search_provider": "jina", "web_search_strategy": "round_robin",
+        "web_search_fallback_order": ["exa", "brave", "stepsearch", "jina"],
+        "jina_api_key": "jina-token", "brave_api_key": "brave-token", "stepsearch_api_key": "step-token",
+    })
+    monkeypatch.setattr(web, "search_health", SearchHealth(clock=lambda: now))
+
+    async def search():
+        response = await web.handle_web_search({"query": "test"})
+        return response["result"]["results"][0]["title"]
+
+    assert [await search() for _ in range(4)] == ["Jina", "Brave", "Step", "Jina"]
+    apply_webui_env_section_patch("llm", {"web_search_strategy": "error_switch"})
+    online = False
+    assert [await search() for _ in range(4)] == ["Brave"] * 4
+    assert sent.count("s.jina.ai") == 5
+    row = web.search_health.snapshot()["jina"]
+    assert (row["requests"], row["successes"], row["cooldown_seconds"]) == (5, 2, 60)
+    assert "token" not in str(row)
+    online = True
+    now += 61
+    assert web.search_health.acquire("jina")
+    assert not web.search_health.acquire("jina")
+    web.search_health.finish("jina", "", 0)
+    assert await search() == "Jina"
+    assert web.search_health.snapshot()["jina"]["consecutive_failures"] == 0
 
 
 async def test_web_search_opt_in_fallback_and_isolated_probe(isolated_webui_settings, monkeypatch) -> None:

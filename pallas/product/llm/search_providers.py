@@ -3,7 +3,19 @@
 from dataclasses import dataclass
 from typing import Literal
 
-WebSearchProvider = Literal["keenable", "deepseek", "tavily", "tinyfish", "anysearch", "firecrawl", "exa", "bocha"]
+WebSearchProvider = Literal[
+    "keenable",
+    "deepseek",
+    "tavily",
+    "tinyfish",
+    "anysearch",
+    "firecrawl",
+    "exa",
+    "bocha",
+    "jina",
+    "brave",
+    "stepsearch",
+]
 DEFAULT_FALLBACK = ("deepseek", "tavily", "tinyfish")
 
 
@@ -40,4 +52,7 @@ PROVIDERS: dict[WebSearchProvider, SearchProvider] = {
     ),
     "exa": SearchProvider("Exa", "https://api.exa.ai/search", "exa_api_key"),
     "bocha": SearchProvider("博查 Bocha", "https://api.bochaai.com/v1/web-search", "bocha_api_key"),
+    "jina": SearchProvider("Jina", "https://s.jina.ai/", "jina_api_key"),
+    "brave": SearchProvider("Brave Search", "https://api.search.brave.com/res/v1/web/search", "brave_api_key"),
+    "stepsearch": SearchProvider("阶跃 StepSearch", "https://api.stepfun.com/v1/search", "stepsearch_api_key"),
 }
