@@ -69,6 +69,8 @@ LLM turn telemetry 从消息进入 `llm_chat` handler 后开始，以随机 `tur
 
 非合并队列取出的旧消息不沿用触发处理的新消息 `turn_id`；`PendingChat` 未保存原 ID，因此 prepare 会创建新的处理 ID，该 ID 可能没有对应的 ingress 事件。
 
+后台结算的反馈事件与入站事件共用单线程写入队列，避免两者争抢分片写锁。后台反馈单独限额 8 条，每条最多等待 50ms 获取队列位置，事件循环不等待。反馈结算以行为记录为准，遥测仍可能因过载、进程退出或文件写入失败而缺失。
+
 事件写入独立的 `data/pb_webui/llm_telemetry/v2/` JSONL 文件，并由按日 report 聚合；旧事件继续留在父目录并参与 report 读取。`hmac.key` 保留在父目录原路径。事件只保留固定 allowlist、文本形态与长度分桶，以及运行时 HMAC hash；不写入用户消息、Bot 回复、prompt、异常正文或原始 Bot/群/用户/消息 ID。`turn_id` 会随异步 TaskManager metadata 贯穿到 Provider 和 callback delivery。数值延迟分别表示上下文装配、每次 Provider 请求、任务登记至首条成功发送的文本气泡、投递入口至最后一次文本气泡发送尝试，以及首条文本气泡的队列等待。队列等待从 queue-call 入场计至首次 worker 开始处理，包含容量等待，不含限速等待、网络发送与重试退避；仅在 observer 实际收到首次 worker 回调时记录。直发、未测量、队列超时 / 丢弃、首个 worker 前取消和旧事件缺少该字段时均保持未知，按已存在的 delivery event 计为 unknown 并排除出 P50/P95；report 无法推断未写入 telemetry 的 delivery event，也无法区分混合的新旧进程、直发来源及非 LLM delivery。
 
 新事件写入 `llm_telemetry/v2/turn_events-<本地日期>-v2-*.jsonl` 分片，生成的日报写入同目录的 `turn_report-<本地日期>-v2.json`。Bot 进程启动后约 5 分钟开始每 6 小时检查一次，只扫描该 v2 子目录并自动删除超过 14 个本地日的事件分片和日报；保留当天及此前 13 个本地日（含当天共 14 日），父目录内任何旧命名文件都不会被自动清理。快照 / 事件追加以同一个 50ms 单调时钟 deadline 累计限制线程锁与进程锁等待；竞争时跳过本次旁路写入并限频记录，不阻塞聊天。该期限只约束锁等待，不保证目录或文件 I/O 的耗时；清理先在锁外枚举，删除前通过稳定锁复核文件状态，锁文件不会删除或重建。空闲的旧日期分片可回收，进程崩溃后操作系统会释放锁。旧版多进程部署共用数据卷时，仍须确认共享文件系统正确传播 `flock` / 文件锁；本地多进程测试不能证明任意网络文件系统的锁语义。

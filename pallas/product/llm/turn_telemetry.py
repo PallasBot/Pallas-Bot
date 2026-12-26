@@ -739,6 +739,7 @@ def _build_report(turns: dict[str, list[dict[str, object]]], *, day_key: str) ->
 
 _WRITES = ThreadPoolExecutor(max_workers=1, thread_name_prefix="turn-telemetry")
 _WRITE_SLOTS = threading.BoundedSemaphore(256)
+_FEEDBACK_SLOTS = threading.BoundedSemaphore(8)
 
 
 def record_turn_event(**fields: object) -> None:
@@ -747,21 +748,27 @@ def record_turn_event(**fields: object) -> None:
         if _DEFAULT_WRITER is None:
             _DEFAULT_WRITER = TurnTelemetryWriter()
         writer = _DEFAULT_WRITER
+        slots = _WRITE_SLOTS
+        slot_timeout = 0.0
         try:
             asyncio.get_running_loop()
         except RuntimeError:
-            writer.record(**fields)
-            return
-        if not _WRITE_SLOTS.acquire(blocking=False):
+            if fields.get("stage") != "feedback":
+                writer.record(**fields)
+                return
+            # 一批最多 300 条，复用写线程但不能占满入站队列。
+            slots = _FEEDBACK_SLOTS
+            slot_timeout = 0.05
+        if not slots.acquire(timeout=slot_timeout):
             writer._log_failure()
             return
         try:
             event = build_turn_event(hash_key=writer.hash_key, **fields)
             future = _WRITES.submit(writer.emit, event)
         except Exception:
-            _WRITE_SLOTS.release()
+            slots.release()
             raise
-        future.add_done_callback(lambda _: _WRITE_SLOTS.release())
+        future.add_done_callback(lambda _: slots.release())
     except Exception:
         log_rate_limited(
             logger,

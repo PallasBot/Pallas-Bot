@@ -277,6 +277,34 @@ def test_writer_direct_emit_validates_no_output_shape_before_writing(tmp_path) -
 
 
 @pytest.mark.asyncio
+async def test_background_feedback_survives_busy_ingress_writer(tmp_path, monkeypatch) -> None:
+    writer = TurnTelemetryWriter(tmp_path, instance_id="test")
+    monkeypatch.setattr(turn_telemetry, "_DEFAULT_WRITER", writer)
+    started = threading.Event()
+    release = threading.Event()
+    append = turn_telemetry.append_regular_file
+
+    def slow_ingress(path, line):
+        if json.loads(line)["stage"] == "ingress":
+            started.set()
+            release.wait(timeout=2)
+        append(path, line)
+
+    monkeypatch.setattr(turn_telemetry, "append_regular_file", slow_ingress)
+    turn_telemetry.record_turn_event(turn_id="incoming", stage="ingress", decision="proceed")
+    try:
+        assert await asyncio.to_thread(started.wait, 1)
+        await asyncio.to_thread(
+            turn_telemetry.record_turn_event, turn_id="previous", stage="feedback", decision="success"
+        )
+    finally:
+        release.set()
+    await asyncio.wrap_future(turn_telemetry._WRITES.submit(lambda: None))
+    events = next((tmp_path / "v2").glob("*.jsonl")).read_text().splitlines()
+    assert [json.loads(line)["stage"] for line in events] == ["ingress", "feedback"]
+
+
+@pytest.mark.asyncio
 async def test_writer_failure_is_contained(tmp_path, monkeypatch) -> None:
     import asyncio
     import threading
