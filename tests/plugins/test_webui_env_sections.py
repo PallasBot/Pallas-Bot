@@ -529,7 +529,10 @@ def isolated_webui_settings(tmp_path, monkeypatch):
     monkeypatch.setattr(rs, "_load_legacy_dotenv_upper", dict)
     monkeypatch.setattr(webui_export_toml, "repo_webui_export_toml_path", lambda: tmp_path / "export.toml")
     for key in list(os.environ):
-        if key.upper().startswith(("LLM_", "TAVILY_", "WEB_SEARCH_", "KEENABLE_", "TINYFISH_")):
+        if key.upper().startswith((
+            "LLM_", "TAVILY_", "WEB_SEARCH_", "KEENABLE_", "TINYFISH_", "DEEPSEEK_SEARCH_",
+            "ANYSEARCH_", "FIRECRAWL_", "EXA_", "BOCHA_",
+        )):
             monkeypatch.delenv(key, raising=False)
     rs.clear_merged_repo_settings_cache()
     clear_llm_config_cache()
@@ -582,6 +585,55 @@ def test_llm_search_policy_patch_roundtrip(isolated_webui_settings) -> None:
     assert key_only["application"]["runtime_status"] == "applied"
     mixed = apply_webui_env_section_patch("llm", {"keenable_api_key": "", "llm_runtime_snapshot_enabled": True})
     assert mixed["application"]["runtime_status"] == "unknown"
+
+
+async def test_web_search_opt_in_fallback_and_isolated_probe(isolated_webui_settings, monkeypatch) -> None:
+    import httpx
+
+    from pallas.console.webui import apply_webui_env_section_patch
+    from pallas.product.llm.tools import web
+
+    sent = []
+
+    def handler(request):
+        sent.append(request)
+        if request.headers.get("authorization") == "Bearer invalid-key":
+            return httpx.Response(401, json={"error": "invalid-key"})
+        return httpx.Response(200, json={
+            "api.anysearch.com": {"code": 0, "data": {"results": []}},
+            "api.firecrawl.dev": {"success": True, "data": {"web": []}},
+            "api.exa.ai": {"results": [{"highlights": ["one", "two"]}]},
+            "api.bochaai.com": {"code": 200, "data": {"webPages": {"value": [{"name": "result"}]}}},
+        }[request.url.host])
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real_client(transport=httpx.MockTransport(handler), **kw))
+    payload = apply_webui_env_section_patch("llm", {
+        "web_search_provider": "anysearch",
+        "web_search_fallback_order": ["firecrawl", "exa", "bocha"],
+    })
+    fields = {f["name"]: f for f in payload["fields"]}
+    assert fields["anysearch_anonymous"]["ui_group"] == "search-anysearch"
+    assert (await web.handle_web_search({"query": "test"}))["error"] == "web_search_unconfigured"
+    assert not sent
+    apply_webui_env_section_patch("llm", {
+        "anysearch_anonymous": True, "firecrawl_anonymous": True, "exa_api_key": "exa-key", "bocha_api_key": "bocha-key",
+    })
+    assert (await web.handle_web_search({"query": "test"}))["result"]["count"] == 0
+    assert len(sent) == 1
+    apply_webui_env_section_patch("llm", {"web_search_strategy": "empty_switch"})
+    result = await web.handle_web_search({"query": "test"})
+    assert result["result"]["results"][0]["snippet"] == "one two"
+    assert [r.url.host for r in sent[1:]] == ["api.anysearch.com", "api.firecrawl.dev", "api.exa.ai"]
+    assert all("authorization" not in r.headers for r in sent)
+    assert sent[-1].headers["x-api-key"] == "exa-key"
+    assert (await web.probe_web_search("bocha"))["count"] == 1
+    assert sent[-1].headers["authorization"] == "Bearer bocha-key"
+    assert len(sent) == 5
+    apply_webui_env_section_patch("llm", {"anysearch_api_key": "invalid-key"})
+    probe = await web.probe_web_search("anysearch")
+    assert probe["status"] == "http_401" and "invalid-key" not in str(probe)
+    assert len(sent) == 6
 
 
 async def test_tinyfish_search_backend_sends_get_with_its_own_key(isolated_webui_settings, monkeypatch) -> None:

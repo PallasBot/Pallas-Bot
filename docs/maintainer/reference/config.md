@@ -102,8 +102,10 @@ uv run python tools/migrate_env_to_pallas.py
 | --- | --- |
 | `LLM_TOOLS_ENABLED` | 允许调用工具 |
 | `LLM_TOOLS_SELECTIVE` | 按意图筛选工具 |
-| `WEB_SEARCH_PROVIDER` | 主用搜索服务：`keenable`（默认）/ `deepseek` / `tavily` / `tinyfish` |
-| `WEB_SEARCH_STRATEGY` | 多源策略：`error_switch`（失败切换备用，默认）/ `primary_only`（仅主用） |
+| `WEB_SEARCH_PROVIDER` | 主用搜索服务：`keenable`（默认）/ `deepseek` / `tavily` / `tinyfish` / `anysearch` / `firecrawl` / `exa` / `bocha` |
+| `WEB_SEARCH_STRATEGY` | 多源策略：`error_switch`（失败切换备用，默认）/ `empty_switch`（失败或无结果时切换）/ `primary_only`（仅主用） |
+| `ANYSEARCH_API_KEY` / `FIRECRAWL_API_KEY` / `EXA_API_KEY` / `BOCHA_API_KEY` | 对应服务的独立搜索密钥；还需选择为主用或加入备用顺序 |
+| `ANYSEARCH_ANONYMOUS` / `FIRECRAWL_ANONYMOUS` | 允许未填密钥时按 IP 匿名请求，默认关闭；密钥失效不会切换匿名，服务商可能限制代理网络 |
 | `WEB_SEARCH_FALLBACK_ORDER` | 备用顺序 JSON 数组，默认 `["deepseek", "tavily", "tinyfish"]` |
 | `KEENABLE_API_KEY` | 可选 Keenable 搜索服务 Bearer 密钥（请求 `https://api.keenable.ai/v1/search`） |
 | `DEEPSEEK_SEARCH_API_KEY` | 可选 DeepSeek 独立 Search API Bearer 密钥（固定请求 `https://api.deepseek.com/v1/tools/search`）；不读取模型用途的 `DEEPSEEK_API_KEY` |
@@ -111,7 +113,7 @@ uv run python tools/migrate_env_to_pallas.py
 | `TAVILY_API_KEY` | 兼容搜索服务 Bearer 密钥（与 `WEB_SEARCH_API_URL` 配对） |
 | `TINYFISH_API_KEY` | 可选 TinyFish 搜索密钥（`GET https://api.search.tinyfish.ai`，以 `X-API-Key` 发送，附带固定 `X-TF-Client-Name: Pallas-Bot`）；不指定地区与语言时按美国、英文返回 |
 
-搜索词会发送给配置的第三方服务，请避免包含个人或敏感内容。DeepSeek Search API query 限 1–128 个 Unicode 字符；更长时跳过 DeepSeek 并原样尝试后续后端，不会截断；没有后备时返回 `web_search_failed`。其 API 每 1,000 次成功且有结果的请求当前收费 5 元，空结果不计费；搜索专用密钥与模型用途的 `DEEPSEEK_API_KEY` 及 `TAVILY_API_KEY` 均独立。默认按 Keenable、DeepSeek、兼容接口、TinyFish 的顺序尝试；TinyFish 搜索词超过 2000 字符时跳过；可在控制台调整主用服务、仅主用或多源回退及备用顺序。空结果为成功响应，不会继续回退。使用 Keenable 前请阅读其[数据隐私说明](https://docs.keenable.ai/data-privacy)；其它服务请查看对应服务商隐私政策。操作说明见 [联网搜索](/guide/ai#联网搜索)。
+搜索词会发送给配置的第三方服务，请避免包含个人或敏感内容。DeepSeek Search API query 限 1–128 个 Unicode 字符；更长时跳过 DeepSeek 并原样尝试后续后端，不会截断；没有后备时返回 `web_search_failed`。其 API 每 1,000 次成功且有结果的请求当前收费 5 元，空结果不计费；搜索专用密钥与模型用途的 `DEEPSEEK_API_KEY` 及 `TAVILY_API_KEY` 均独立。默认按 Keenable、DeepSeek、兼容接口、TinyFish 的顺序尝试；TinyFish 搜索词超过 2000 字符时跳过。仅 `empty_switch` 在空结果时继续回退。使用 Keenable 前请阅读其[数据隐私说明](https://docs.keenable.ai/data-privacy)；其它服务请查看对应服务商隐私政策。操作说明见 [联网搜索](/guide/ai#联网搜索)。
 
 ## 相关阅读
 
