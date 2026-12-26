@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 
 import pytest
 from nonebot.log import logger
@@ -24,16 +25,19 @@ def isolated_archive(monkeypatch, tmp_path):
     metrics._invalidate_log_error_public_cache()
 
 
-def test_aux_sink_captures_errors_once_with_exception_and_redacts_credentials():
+def test_aux_sink_captures_errors_once_with_exception_and_redacts_credentials(monkeypatch):
     from packages.pb_webui import console_metrics_runtime as metrics
 
+    monkeypatch.setenv("ARCHIVE_TEST_SECRET", "configured-sentinel")
     archive.install_error_archive_sink(source="work")
     archive.install_error_archive_sink(source="work")
     logger.warning("ordinary retry")
     try:
-        raise RuntimeError("test upstream https://example.local/?token=private-query")
+        raise RuntimeError("test upstream https://example.local/?token=private-query redis://:private-pass@localhost/0")
     except RuntimeError:
-        logger.exception("provider error authorization: Bearer private-value")
+        logger.exception(
+            "provider error authorization: Bearer private-value {}", '{"api_key":"private-key"} configured-sentinel'
+        )
     logger.error("repeat error")
     logger.error("repeat error")
     rows = metrics._log_error_log_public(source="work", limit=10)
@@ -46,6 +50,13 @@ def test_aux_sink_captures_errors_once_with_exception_and_redacts_credentials():
     assert "private-query" not in str(rows)
     assert "ordinary retry" not in str(rows)
     assert metrics._log_error_log_public(source="hub") == []
+    path = archive.log_archive_path("log_errors")
+    saved = path.read_text()
+    assert "private-pass" not in saved and "private-key" not in saved and "configured-sentinel" not in saved
+    legacy = {"message": "{'Authorization': 'Bearer private-old'}", "traceback": 'password="private old"'}
+    path.write_text(json.dumps(legacy) + "\n")
+    assert "private" not in str(archive.read_log_archive_entries("log_errors"))
+    assert not archive.read_log_archive_entries("log_errors", matches=lambda row: "private" in str(row))
 
 
 def test_search_and_source_filter_before_limit():

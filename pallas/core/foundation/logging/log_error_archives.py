@@ -30,19 +30,25 @@ _THREAD_LOCK = threading.Lock()
 _MUTATION_LISTENERS: list[Callable[[], None]] = []
 _CAPTURE_SINK_ID: int | None = None
 _CREDENTIAL_RE = re.compile(
-    r"(?i)(\b(?:authorization|api[-_ ]?key|access[-_ ]?token|password|secret)\s*[:=]\s*)"
-    r"(?:bearer\s+)?[^\s,;\]\"']+"
+    r"""(?i)(\b(?:authorization|api[-_ ]?key|access[-_ ]?token|token|password|passwd|secret)["']?\s*[:=]\s*)"""
+    r"""(?:(?:bearer|basic)\s+)?(?:\[已屏蔽\]|"(?:\\.|[^"\\\n])*"?|'(?:\\.|[^'\\\n])*'?|[^\s,;\]"']+)"""
 )
-_URL_AUTH_RE = re.compile(r"(://)[^/\s:@]+:[^/\s@]+@")
-_URL_QUERY_RE = re.compile(r"(https?://[^\s?]+)\?[^\s\]\"']+")
+_URL_AUTH_RE = re.compile(r"(://)[^/\s:@]*:[^/\s@]+@")
+_URL_QUERY_RE = re.compile(r"(https?://[^\s?]+)\?(?:\[已屏蔽\]|[^\s\]\"']+)")
 _KEY_RE = re.compile(r"\b(?:sk-|pls_|gh[pousr]_)[A-Za-z0-9_-]{16,}\b")
 
 
-def _redact_log_text(value: str) -> str:
-    value = _CREDENTIAL_RE.sub(r"\1[已屏蔽]", value)
-    value = _URL_AUTH_RE.sub(r"\1[已屏蔽]@", value)
-    value = _URL_QUERY_RE.sub(r"\1?[已屏蔽]", value)
-    return _KEY_RE.sub("[已屏蔽]", value)
+def redact_archive_fields(entry: dict[str, Any], secrets: list[str]) -> None:
+    from pallas.product.llm.secret_guard import redact_secrets
+
+    for key in ("message", "traceback"):
+        value = entry.get(key)
+        if not isinstance(value, str):
+            continue
+        value = _URL_AUTH_RE.sub(r"\1[已屏蔽]@", value)
+        value = _URL_QUERY_RE.sub(r"\1?[已屏蔽]", value)
+        value = _CREDENTIAL_RE.sub(r"\1[已屏蔽]", value)
+        entry[key] = redact_secrets(_KEY_RE.sub("[已屏蔽]", value), secrets=secrets)[0]
 
 
 def capture_log_error(record: dict[str, Any], *, source: str = "hub") -> bool:
@@ -61,8 +67,8 @@ def capture_log_error(record: dict[str, Any], *, source: str = "hub") -> bool:
             "at": int(time.time()),
             "plugin": module,
             "exc_type": exc_type,
-            "message": _redact_log_text(msg)[:2000],
-            "traceback": _redact_log_text(tb)[:50_000] + ("\n…(truncated)" if len(tb) > 50_000 else ""),
+            "message": msg,
+            "traceback": tb,
         },
     )
 
@@ -134,9 +140,16 @@ def _trim_archive(path: Path) -> None:
 
 
 def append_log_archive_entry(name: LogArchiveName, entry: dict[str, Any]) -> bool:
-    clean = {key: value for key, value in entry.items() if key != "raw_line"}
-    line = json.dumps(clean, ensure_ascii=False) + "\n"
     try:
+        from pallas.product.llm.secret_guard import collect_secret_values
+
+        clean = {key: value for key, value in entry.items() if key != "raw_line"}
+        redact_archive_fields(clean, collect_secret_values(read_only=True))
+        if isinstance(clean.get("message"), str):
+            clean["message"] = clean["message"][:2000]
+        if isinstance(clean.get("traceback"), str) and len(clean["traceback"]) > 50_000:
+            clean["traceback"] = clean["traceback"][:50_000] + "\n…(truncated)"
+        line = json.dumps(clean, ensure_ascii=False) + "\n"
         with _archive_lock():
             path = log_archive_path(name, create=True)
             with path.open("a", encoding="utf-8") as stream:
@@ -158,6 +171,9 @@ def read_log_archive_entries(
         rows = path.read_text(encoding="utf-8").splitlines()
     except OSError:
         return []
+    from pallas.product.llm.secret_guard import collect_secret_values
+
+    secrets = collect_secret_values(read_only=True)
     out: list[dict[str, Any]] = []
     # 搜索时先遍历仍在归档中的记录，再取最近匹配项；绝不只搜最近 120 条。
     for line in rows if matches is not None else rows[-max(limit * 2, limit, 1) :]:
@@ -165,7 +181,10 @@ def read_log_archive_entries(
             item = json.loads(line)
         except (TypeError, ValueError):
             continue
-        if isinstance(item, dict) and (matches is None or matches(item)):
+        if not isinstance(item, dict):
+            continue
+        redact_archive_fields(item, secrets)
+        if matches is None or matches(item):
             out.append(item)
     return out[-max(1, limit) :]
 

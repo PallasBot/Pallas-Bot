@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import time
@@ -57,7 +58,7 @@ def _collect_from_object(values: set[str], obj: Any, *, depth: int = 0) -> None:
             _collect_from_object(values, item, depth=depth + 1)
 
 
-def collect_secret_values() -> list[str]:
+def collect_secret_values(*, read_only: bool = False) -> list[str]:
     """收集当前运行时配置中的敏感值（覆盖环境变量、仓库配置与 Provider 存储）。"""
     values: set[str] = set()
     sources: dict[str, str] = {}
@@ -72,9 +73,14 @@ def collect_secret_values() -> list[str]:
         if _SECRET_ENV_NAME_RE.search(str(key or "")):
             _add_secret_value(values, value)
     try:
-        from pallas.product.llm.providers_store import load_providers_document
+        from pallas.product.llm.providers_store import load_providers_document, providers_store_path
 
-        _collect_from_object(values, load_providers_document())
+        # 日志 sink 内不能调用可能写配置或再次记录日志的加载器。
+        if read_only:
+            document = json.loads(providers_store_path().read_text(encoding="utf-8"))
+        else:
+            document = load_providers_document()
+        _collect_from_object(values, document)
     except Exception:
         pass
     return sorted(values, key=len, reverse=True)
