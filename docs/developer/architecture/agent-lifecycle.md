@@ -96,7 +96,9 @@ Pallas-Bot 的普通 LLM 聊天在 Bot 进程内完成。本文说明维护者�
 
 显式后台工具任务在受理时只返回任务编号与状态，不宣称完成；同一会话主体携带相同 `idempotency_key` 的重复受理复用已有任务，不重复调度。联网工具可在参数中传 `background=true`（或由工具 metadata 的 `background_tool_names` 指定）转入后台，调用参数中的 `background` 标志会在校验后剥离，不进入 handler。后台任务进入终态后结果不可被迟到或重复的失败/完成回调改写，也不再次生成事件；完成时会把结果计入 `task_store` 的 `background_result` 唤醒任务并回投原会话，原会话下一次工具轮询也会收到同一事件（事件被回投确认或工具轮询消费后只交付一次）。媒体 AI callback 的非法状态在领取任务前拒绝，已领取或终态任务不会被重复回调再次投递。
 
-WebUI 可覆盖单工具的描述、hints 与可见性（**AI 配置 → 对话策略 → 工具**）。`web.search` 与控制台共用 `search_providers.PROVIDERS`，通过 `web_search_provider` 的选项和 `search-<服务名>` 字段组描述各服务。默认按 Keenable、DeepSeek、兼容接口、TinyFish 的顺序回退；AnySearch、Firecrawl、Exa、博查需显式加入。单次请求限 8 秒，整条回退链限 32 秒；仅 `empty_switch` 在空结果时继续。控制台 `POST /llm/tools/search/probe` 使用已保存配置及固定查询，仅探测指定服务，不回退、不返回原始内容。见 [AI 扩展 · 联网搜索](/guide/ai#联网搜索)。
+WebUI 可覆盖单工具的描述、hints 与可见性（**AI 配置 → 对话策略 → 工具**）。`web.search` 与控制台共用 `search_providers.PROVIDERS`，通过 `web_search_provider` 的选项和 `search-<服务名>` 字段组描述各服务。默认按 Keenable、DeepSeek、兼容接口、TinyFish 的顺序回退；其它服务需显式加入。单次请求限 8 秒，整条回退链限 32 秒；仅 `empty_switch` 在空结果时继续，`round_robin` 在符合条件的主用和备用间轮换起点。
+
+`search_health.SearchHealth` 在进程内按服务统计请求次数、成功次数、耗时与连续失败次数，不存储搜索词、密钥或响应。连续失败 3 次熔断 60 秒，冷却后仅放行一个恢复请求。`GET /llm/tools/search/health` 只读统计；`POST /llm/tools/search/probe` 使用已保存配置及固定查询，仅探测指定服务，不回退、不返回原始内容，成功可提前恢复。MCP 工具仍单独经过服务器允许列表、只读和审批检查，暂不参与自动回退。见 [AI 扩展 · 联网搜索](/guide/ai#联网搜索)。
 
 新增工具优先复用注册表与能力标签，不要绕过工具循环直接在消息入口执行。
 

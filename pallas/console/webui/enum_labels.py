@@ -66,6 +66,7 @@ FIELD_CHOICE_LABELS: dict[str, dict[str, str]] = {
     "web_search_strategy": {
         "error_switch": "失败时切换备用",
         "empty_switch": "失败或无结果时切换",
+        "round_robin": "自动轮询",
         "primary_only": "仅使用主用",
     },
 }

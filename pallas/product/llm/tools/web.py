@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import urljoin, urlparse
 
 from pallas.core.foundation.logging.throttle import log_rate_limited
+from pallas.product.llm.search_health import search_health
 from pallas.product.llm.search_providers import DEFAULT_FALLBACK, PROVIDERS, anonymous_enabled
 from pallas.product.llm.tools.contracts import ToolCapability
 from pallas.product.llm.tools.registry import LlmToolSpec, register_tool
@@ -121,6 +122,7 @@ SEARCH_PARAMS = {
     "firecrawl": {"limit": _MAX_SEARCH_RESULTS, "sources": ["web"]},
     "exa": {"numResults": _MAX_SEARCH_RESULTS, "contents": {"highlights": True}},
     "bocha": {"count": _MAX_SEARCH_RESULTS, "summary": True},
+    "stepsearch": {"n": _MAX_SEARCH_RESULTS},
 }
 
 
@@ -186,6 +188,13 @@ async def request_search(client: Any, query: str, backend: tuple[str, str, str])
             response = await client.get(
                 endpoint, params={"query": query}, headers={"X-API-Key": key, "X-TF-Client-Name": "Pallas-Bot"}
             )
+        elif name in {"brave", "jina"}:
+            headers = {"X-Subscription-Token": key} if name == "brave" else {"Authorization": f"Bearer {key}"}
+            response = await client.get(
+                endpoint,
+                params={"q": query, "count": _MAX_SEARCH_RESULTS},
+                headers={"Accept": "application/json", **headers},
+            )
         else:
             headers = {"Authorization": f"Bearer {key}"} if key else {}
             if name == "exa":
@@ -195,6 +204,10 @@ async def request_search(client: Any, query: str, backend: tuple[str, str, str])
             )
         response.raise_for_status()
         payload = response.json()
+    return parse_search_response(name, payload)
+
+
+def parse_search_response(name: str, payload: Any) -> list[dict[str, str]]:
     if isinstance(payload, dict):
         if payload.get("success") is False or payload.get("error"):
             raise ValueError("search_provider_error")
@@ -204,6 +217,14 @@ async def request_search(client: Any, query: str, backend: tuple[str, str, str])
             payload = payload["data"]["webPages"]["value"]
         elif name == "firecrawl":
             payload = payload["data"]["web"]
+        elif name == "brave":
+            payload = payload.get("web", {}).get("results", [])
+        elif name == "jina":
+            payload = payload["data"]
+        elif name == "stepsearch":
+            payload = payload["results"]
+    if name in {"brave", "jina", "stepsearch"} and not isinstance(payload, list):
+        raise ValueError("invalid_search_results")
     return normalize_search_results(payload)
 
 
@@ -226,7 +247,9 @@ async def probe_web_search(name: str) -> dict[str, Any]:
         status = f"http_{exc.response.status_code}"
     except Exception:
         status = "failed"
-    return {"status": status, "count": count, "elapsed_ms": round((time.monotonic() - start) * 1000)}
+    elapsed_ms = round((time.monotonic() - start) * 1000)
+    search_health.finish(name, status, elapsed_ms, probe=True)
+    return {"status": status, "count": count, "elapsed_ms": elapsed_ms}
 
 
 def _clean_web_text(value: object, *, max_len: int) -> str:
@@ -283,12 +306,51 @@ def normalize_search_results(payload: Any, *, limit: int = _MAX_SEARCH_RESULTS) 
     return results
 
 
+async def search_chain(
+    client: Any, query: str, backends: dict[str, tuple[str, str, str]]
+) -> list[dict[str, str]] | None:
+    strategy = _setting("WEB_SEARCH_STRATEGY").lower()
+    candidates = [
+        name for name in backends if not PROVIDERS[name].query_limit or len(query) <= PROVIDERS[name].query_limit
+    ]
+    order = search_health.order(candidates, rotate=strategy == "round_robin")
+    results = None
+    deadline = time.monotonic() + 32
+    for name in order:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        if not search_health.acquire(name):
+            continue
+        start = time.monotonic()
+        status = ""
+        try:
+            async with asyncio.timeout(remaining):
+                results = await request_search(client, query, backends[name])
+            status = "ok" if results else "empty"
+            if results or strategy != "empty_switch":
+                break
+        except TimeoutError:
+            status = "timeout"
+        except Exception:
+            status = "failed"
+            log_rate_limited(
+                _logger,
+                "warning",
+                f"llm.web_search.backend_failure.{name}",
+                f"Search service [{name}] failed; checking fallback",
+            )
+        finally:
+            search_health.finish(name, status, round((time.monotonic() - start) * 1000))
+    return results
+
+
 async def handle_web_search(arguments: dict[str, Any], context: ToolInvokeContext | None = None) -> dict[str, Any]:
     del context
     query = str((arguments or {}).get("query") or "").strip()
     if not query:
         return {"ok": False, "error": "query_required"}
-    backends = [backend for name in resolve_web_search_order() if (backend := search_backend(name))]
+    backends = {name: backend for name in resolve_web_search_order() if (backend := search_backend(name))}
     if not backends:
         return {
             "ok": False,
@@ -300,25 +362,10 @@ async def handle_web_search(arguments: dict[str, Any], context: ToolInvokeContex
     except ImportError:
         return {"ok": False, "error": "httpx_unavailable"}
 
-    switch_empty = _setting("WEB_SEARCH_STRATEGY").lower() == "empty_switch"
     results = None
     try:
-        async with httpx.AsyncClient(timeout=None) as client, asyncio.timeout(32):
-            for backend in backends:
-                limit = PROVIDERS[backend[0]].query_limit
-                if limit and len(query) > limit:
-                    continue
-                try:
-                    results = await request_search(client, query, backend)
-                    if results or not switch_empty:
-                        break
-                except Exception:
-                    log_rate_limited(
-                        _logger,
-                        "warning",
-                        "llm.web_search.backend_failure",
-                        "web.search backend request failed; checking fallback",
-                    )
+        async with httpx.AsyncClient(timeout=None) as client:
+            results = await search_chain(client, query, backends)
     except Exception:
         log_rate_limited(
             _logger,
