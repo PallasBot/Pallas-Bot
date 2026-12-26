@@ -316,6 +316,16 @@ def test_infer_behavior_feedback_marks_no_followup_as_shadow_only_evidence() -> 
     }
     assert map_behavior_outcome_score(outcome) == -1
 
+def test_same_second_feedback_preserves_user_scope():
+    from types import SimpleNamespace
+
+    run = BehaviorRun(request_id="tie", created_at=100, user_id=22, scene=BehaviorScene.SMALLTALK)
+    same = SimpleNamespace(role="user", user_id=22, created_at=100, content="收到")
+    other = SimpleNamespace(role="user", user_id=33, created_at=100, content="路过")
+    for turns, ambient in (([same], []), ([], [same])):
+        assert infer_behavior_feedback(run=run, turns=turns, ambient_turns=ambient, now=400) == (None, {})
+    assert infer_behavior_feedback(run=run, turns=[other], ambient_turns=[other], now=400)[0] == BehaviorOutcome.IGNORED
+
 
 def test_infer_behavior_feedback_marks_bystander_only_as_shadow_evidence() -> None:
     run = BehaviorRun(

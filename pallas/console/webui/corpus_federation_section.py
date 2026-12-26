@@ -85,11 +85,11 @@ def _jsonable(v: Any) -> Any:
 
 
 def _community_enabled_bool(cur: Any) -> bool:
-    if cur is True or cur == "true":
-        return True
-    if cur is False or cur == "false":
-        return False
-    return False
+    if cur == "auto":
+        from pallas.product.corpus.config import community_manual_configured
+
+        return community_manual_configured()
+    return cur is True or cur == "true"
 
 
 def _field_row(key: str, cur: Any, *, model_fields: dict) -> dict[str, Any]:
@@ -118,9 +118,9 @@ def _field_row(key: str, cur: Any, *, model_fields: dict) -> dict[str, Any]:
         from pallas.console.webui.field_help import field_help
 
         row["description"] = field_help(
-            "是否从社区共享语料池读取回复",
-            "开启后接话时可查本机语料之外的共享池；关闭则只用本机语料",
-            "首次开启前请确认下方地址与口令已就绪",
+            "接入社区共享语料池",
+            "只读取时请关闭「把新学到的回复上传到社区」，再选择后台预取或当场查询",
+            "贡献选自动时，接入后可能上传关键词和回复原文；关闭查询不会停止贡献",
         )
         row["current"] = _community_enabled_bool(cur)
     elif key == "merge_order":
@@ -235,7 +235,7 @@ def _normalize_patch(patch: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def apply_corpus_federation_patch(patch: dict[str, Any]) -> dict[str, Any]:
+def prepare_corpus_patch(patch: dict[str, Any]) -> tuple[dict[str, str], dict[str, Any]]:
     from .env_sections import WebuiConfigInputError
 
     try:
@@ -260,6 +260,11 @@ def apply_corpus_federation_patch(patch: dict[str, Any]) -> dict[str, Any]:
         raise WebuiConfigInputError from None
     items = {_FIELD_TO_ENV[k]: env_value_to_str(validated[k]) for k in patch if k in _FIELD_TO_ENV}
     items.update({_PERF_FIELD_TO_ENV[k]: env_value_to_str(validated_perf[k]) for k in patch if k in _PERF_FIELD_TO_ENV})
+    return items, {**validated, **validated_perf}
+
+
+def apply_corpus_federation_patch(patch: dict[str, Any]) -> dict[str, Any]:
+    items, values = prepare_corpus_patch(patch)
     upsert_repo_settings_items(items)
     reload_failed = False
     try:
@@ -334,7 +339,7 @@ def apply_corpus_federation_patch(patch: dict[str, Any]) -> dict[str, Any]:
         from nonebot import logger
 
         logger.warning("corpus_federation hot reload failed: {}", e)
-    data = corpus_federation_payload(current_values={**validated, **validated_perf})
+    data = corpus_federation_payload(current_values=values)
     from .env_sections import common_config_application
 
     data["application"] = common_config_application("reload_failed" if reload_failed else "unknown")

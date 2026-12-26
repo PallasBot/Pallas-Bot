@@ -130,7 +130,7 @@ python_functions = ["test_*"]
 # 模块名冲突导致全量收集报 import file mismatch；importlib 模式按文件路径唯一导入。
 addopts = ["--import-mode=importlib"]
 
-# 测试总量预算（CI 由 tools/check_test_budget.py 检查）；超限需在同一 PR 调整并说明原因。
+# 测试数量预警线：超过时提示审查，不阻断 CI；根据实际耗时和长期增长趋势调整。
 [tool.test_budget]
-max_files = 145  # 增加数据库存储占用回归
-max_collected = 2561  # TinyFish 搜索后端与发布说明致谢回归
+warn_files = 160
+warn_collected = 3000

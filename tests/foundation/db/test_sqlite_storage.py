@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import os
 import select as io_select
 import sqlite3
@@ -43,6 +44,47 @@ async def sqlite_file(tmp_path):
         yield path
     finally:
         await dispose_sqlite_storage()
+
+
+@pytest.mark.asyncio
+async def test_history_limit_breaks_ties_by_latest_turn(sqlite_file, monkeypatch):
+    from pallas.product.llm.session_store_pg import LlmChatMessageRow, SqlAlchemyLlmSessionMessageBackend
+
+    backend = SqlAlchemyLlmSessionMessageBackend()
+    monkeypatch.setattr(backend, "_get_session", lambda **kw: get_sqlite_session())
+    async with get_sqlite_session() as session:
+        for user, ts, body in [(1, 10, "a"), (2, 10, "b"), (2, 10, "c"), (1, 9, "old")]:
+            session.add(LlmChatMessageRow(bot_id=1, group_id=2, user_id=user, role="user", content=body, created_at=ts))
+        await session.commit()
+    rows = await backend.list_history_sessions(bot_id=1, group_id=2, user_id=None, limit=1)
+    assert [(r.user_id, r.last_content, r.turn_count) for r in rows] == [(2, "c", 2)]
+
+
+@pytest.mark.asyncio
+async def test_sqlite_blob_gc_rechecks_path_alias(sqlite_file, tmp_path, monkeypatch):
+    from pallas.core.foundation.db import blob_store, make_sqlite_image_cache_repository
+    from pallas.core.foundation.db.repository_pg.schema import ImageCacheRow
+
+    monkeypatch.setattr(blob_store, "_BLOB_ROOT", tmp_path)
+    key = blob_store.blob_sha256(b"shared")
+    blob_store.write_image_blob(key, b"shared")
+    async with get_sqlite_session() as session:
+        for date, digest in [(1, key), (2, "a" * 64)]:
+            session.add(
+                ImageCacheRow(
+                    cq_code=str(date),
+                    date=date,
+                    content_hash=digest,
+                    blob_path=str(blob_store.image_blob_rel_path(key)),
+                    ref_times=1,
+                )
+            )
+        await session.commit()
+    repo = make_sqlite_image_cache_repository()
+    await repo.delete_old(2)
+    assert blob_store.read_image_blob(key) == b"shared"
+    await repo.delete_old(3)
+    assert blob_store.read_image_blob(key) is None
 
 
 @pytest.mark.asyncio
@@ -175,7 +217,7 @@ async def test_sqlite_image_and_sticker_repositories_persist_across_restart(sqli
     assert isinstance(image_repo, ImageCacheRepository)
     image = ImageCache.model_construct(
         cq_code="[CQ:image,url=https://example.invalid/test.png]",
-        content_hash="a" * 64,
+        content_hash=hashlib.sha256(b"persisted image bytes").hexdigest(),
         blob_data=b"persisted image bytes",
         blob_path=None,
         blob_size=None,
@@ -273,7 +315,7 @@ async def test_sqlite_image_cache_blob_write_failure_propagates(sqlite_file, mon
     monkeypatch.setattr(pg_image_cache_repo, "write_image_blob", fail_write)
     cache = ImageCache.model_construct(
         cq_code="[CQ:image,url=https://example.invalid/full.png]",
-        content_hash="b" * 64,
+        content_hash=hashlib.sha256(b"not persisted").hexdigest(),
         blob_data=b"not persisted",
         blob_path=None,
         blob_size=None,

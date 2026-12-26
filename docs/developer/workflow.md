@@ -56,6 +56,10 @@ uv run pytest   # 若改动涉及已有测试覆盖的行为
 
 改动 **Pallas-Bot-WebUI** 或主仓内嵌控制台静态资源时，须在 **≤560px** 窄屏下自检布局。见 [WebUI 前端开发](webui.md)。
 
+## 测试数量预算
+
+`uv run python tools/check_test_budget.py` 统计测试文件与 pytest 全量收集用例数。预警线见 `pyproject.toml` 的 `[tool.test_budget]`；超出时仅提示审查，不阻断 CI，也无需在普通 PR 中调整预算。收集失败、真实回归失败及安全审计仍须通过。优先审查重复覆盖、真实回归价值及实际耗时，不为数量指标删减有效测试。
+
 ## CI 性能预算与三仓审计
 
 Bot、WebUI、AI 共用只读统计入口（无需安装项目依赖）：

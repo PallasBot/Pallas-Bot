@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from pallas.product.llm.search_providers import PROVIDERS
+
 # 跨字段复用的枚举值 → 展示文案。
 GLOBAL_CHOICE_LABELS: dict[str, str] = {
     "auto": "自动",
@@ -57,17 +59,15 @@ FIELD_CHOICE_LABELS: dict[str, dict[str, str]] = {
         "html": "HTML / Playwright（新版）",
     },
     "corpus_share_mode": {
-        "global": "全局共享",
+        "group_only": "仅本群",
+        "global": "所有群共享",
         "sharing_groups": "互通组共享",
     },
-    "web_search_provider": {
-        "keenable": "Keenable",
-        "deepseek": "DeepSeek 搜索",
-        "tavily": "Tavily / 兼容接口",
-        "tinyfish": "TinyFish",
-    },
+    "web_search_provider": {name: service.label for name, service in PROVIDERS.items()},
     "web_search_strategy": {
         "error_switch": "失败时切换备用",
+        "empty_switch": "失败或无结果时切换",
+        "round_robin": "自动轮询",
         "primary_only": "仅使用主用",
     },
 }

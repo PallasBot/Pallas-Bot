@@ -62,7 +62,7 @@ class CompositeContextRepository:
         mode = remote_corpus_find_mode(self._cfg)
         if mode == "sync":
             return await self.find_by_keywords(keywords)
-        ctx = await self._find_local_for_reply(keywords)
+        ctx = await self.find_local_for_reply(keywords)
         if self.local_first_has_answers(ctx):
             return ctx
         if mode == "prefetch":
@@ -77,7 +77,7 @@ class CompositeContextRepository:
             return None
         return await expand(keywords)
 
-    async def _find_local_for_reply(self, keywords: str) -> Context | None:
+    async def find_local_for_reply(self, keywords: str) -> Context | None:
         find_reply = getattr(self._local, "find_by_keywords_for_reply", None)
         if callable(find_reply):
             return await find_reply(keywords)

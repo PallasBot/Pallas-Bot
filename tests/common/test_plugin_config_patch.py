@@ -33,6 +33,37 @@ class NestedConfig(BaseModel):
 
 class RepeaterConfig(BaseModel):
     learn_concurrency: int = 1
+    answer_threshold: int = 3
+    answer_threshold_weights: list[int] = [7, 23, 70]
+    reaction_probability: float = 0.1
+
+
+def test_repeater_rejects_invalid_changes_before_writing(monkeypatch) -> None:
+    from pallas.console.webui import plugin_api
+
+    monkeypatch.setattr(plugin_api, "plugin_config_model_by_name", lambda _: (None, "repeater.config", RepeaterConfig))
+    monkeypatch.setattr(plugin_api, "read_current_plugin_config", lambda *_: RepeaterConfig())
+    monkeypatch.setattr(plugin_api, "upsert_repo_settings_items", lambda _: pytest.fail("unexpected write"))
+    for patch in (
+        {"answer_threshold": 2},
+        {"answer_threshold_weights": []},
+        {"answer_threshold_weights": [0, 0]},
+        {"answer_threshold_weights": [-1, 2]},
+        {"reaction_probability": 1.01},
+    ):
+        with pytest.raises(ValueError):
+            plugin_api.apply_plugin_config_patch("repeater", patch)
+
+
+def test_repeater_presets_round_trip_without_overwriting_legacy_values() -> None:
+    from pallas.console.webui.repeater_settings import repeater_groups, validate_repeater_changes
+
+    fields = [{"name": "answer_threshold"}, {"name": "answer_threshold_weights"}]
+    repeater_groups(fields)
+    for preset in fields[0]["ui_widget"]["presets"]:
+        values = {"answer_threshold": preset["threshold"], "answer_threshold_weights": preset["weights"]}
+        validate_repeater_changes(values, set(values))
+    validate_repeater_changes({"answer_threshold": 0, "learn_concurrency": 4}, {"learn_concurrency"})
 
 
 def test_normalize_patch_null_list_uses_empty_list() -> None:
@@ -331,3 +362,25 @@ def test_plugin_config_model_by_name_resolves_official_pip_module(monkeypatch) -
     assert plugin_obj is not None
     assert module_name == "pallas_plugin_draw"
     assert cfg_cls is Config
+
+
+def test_config_search_indexes_metadata_without_reading_values_or_hidden_fields(monkeypatch) -> None:
+    from pallas.console.webui import config_search
+
+    class SearchConfig(BaseModel):
+        enable_kick_ban: bool = Field(default=True, description="Bot 被踢出群时自动拉黑")
+        api_key: str = Field(default="never-return-secret", description="服务密钥")
+        hidden_field: str = Field(default="hidden-secret", json_schema_extra={"ui_hidden": True})
+
+    monkeypatch.setattr(config_search, "plugin_config_model_by_name", lambda _: (None, "greeting", SearchConfig))
+    index = config_search.config_search_index([
+        {"resolved_plugin_id": "greeting", "configurable": True, "metadata": {"name": "牛牛欢迎"}},
+    ])
+    fields = [row for row in index["fields"] if row["source"] == "greeting"]
+    assert {row["name"] for row in fields} == {"enable_kick_ban", "api_key"}
+    assert fields[0]["label"] == "被踢出群时加入黑名单"
+    assert all(row["source_label"] == "牛牛欢迎" for row in fields)
+    assert "never-return-secret" not in repr(index)
+    assert "hidden-secret" not in repr(index)
+    assert all("current" not in row and "default" not in row for row in index["fields"])
+    assert any(row["name"] == "web_search_provider" and row["surface"] == "search" for row in index["fields"])

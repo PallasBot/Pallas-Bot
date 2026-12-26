@@ -271,6 +271,7 @@ def _log_level_section() -> WebuiEnvSection:
 
 def _llm_section() -> WebuiEnvSection:
     # LLM 段字段与读写逻辑归 `pallas.product.llm.webui_config` 所有。
+    from pallas.product.llm.search_providers import PROVIDERS
     from pallas.product.llm.webui_config import LlmWebuiConfig, get_llm_webui_config
 
     return WebuiEnvSection(
@@ -339,11 +340,7 @@ def _llm_section() -> WebuiEnvSection:
             "web_search_provider": "WEB_SEARCH_PROVIDER",
             "web_search_strategy": "WEB_SEARCH_STRATEGY",
             "web_search_fallback_order": "WEB_SEARCH_FALLBACK_ORDER",
-            "keenable_api_key": "KEENABLE_API_KEY",
-            "deepseek_search_api_key": "DEEPSEEK_SEARCH_API_KEY",
-            "web_search_api_url": "WEB_SEARCH_API_URL",
-            "tavily_api_key": "TAVILY_API_KEY",
-            "tinyfish_api_key": "TINYFISH_API_KEY",
+            **{name: name.upper() for service in PROVIDERS.values() for name in service.fields},
             "llm_chat_max_concurrency": "LLM_CHAT_MAX_CONCURRENCY",
             "llm_chat_queue_enabled": "LLM_CHAT_QUEUE_ENABLED",
             "llm_chat_queue_max": "LLM_CHAT_QUEUE_MAX",
@@ -752,6 +749,30 @@ def common_config_application(runtime_status: str) -> dict[str, Any]:
     }
 
 
+def validate_env_patch(s: WebuiEnvSection, current: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:
+    allowed = s.field_to_env.keys() - set(s.skip_fields)
+    if not patch.keys() <= allowed:
+        raise WebuiConfigInputError
+    try:
+        return s.model_cls(**{**current, **patch}).model_dump(mode="python")
+    except ValidationError:
+        raise WebuiConfigInputError from None
+
+
+def preflight_core_patch(section_id: str, patch: dict[str, Any]) -> None:
+    if section_id == "control_plane":
+        from .control_plane_section import prepare_control_plane_patch
+
+        prepare_control_plane_patch(patch)
+    elif section_id == "corpus_federation":
+        from .corpus_federation_section import prepare_corpus_patch
+
+        prepare_corpus_patch(patch)
+    else:
+        section = _resolve_webui_env_section(section_id)
+        validate_env_patch(section, section.read_current().model_dump(mode="python"), patch)
+
+
 def apply_webui_env_section_patch(section_id: str, patch: dict[str, Any]) -> dict[str, Any]:
     from .control_plane_section import CONTROL_PLANE_SECTION_ID, apply_control_plane_patch
     from .corpus_federation_section import CORPUS_FEDERATION_SECTION_ID, apply_corpus_federation_patch
@@ -770,15 +791,7 @@ def apply_webui_env_section_patch(section_id: str, patch: dict[str, Any]) -> dic
         return data
     s = _resolve_webui_env_section(section_id)
     current = s.read_current().model_dump(mode="python")
-    allowed = set(s.field_to_env.keys()) - set(s.skip_fields)
-    for k in patch:
-        if k not in allowed:
-            raise WebuiConfigInputError
-    merged = {**current, **patch}
-    try:
-        validated = s.model_cls(**merged).model_dump(mode="python")
-    except ValidationError:
-        raise WebuiConfigInputError from None
+    validated = validate_env_patch(s, current, patch)
     items = {s.field_to_env[k]: env_value_to_str(validated[k]) for k in patch}
     upsert_repo_settings_items(items)
     runtime_status = "unknown"

@@ -60,6 +60,8 @@ async def test_bundle_lookup_tracks_corpus_scope(monkeypatch):
     chat = SimpleNamespace(chat_data=data, find_reply_bundle=AsyncMock(side_effect=["全局", None, "互通"]))
     lookup = bundle_lookup.find_reply_bundle_bounded
     assert await lookup(chat) == "全局"
+    with patch.object(responder.plugin_config, "repeater_answer_enabled", False):
+        assert await lookup(chat) is None
     monkeypatch.setattr(responder.plugin_config, "corpus_share_mode", "sharing_groups")
     assert await lookup(chat) is None
     assert await lookup(chat) is None
@@ -264,7 +266,10 @@ async def test_context_find_repeat_detection():
                     side_effect=AssertionError("cache must not short-circuit repeat"),
                 ),
             ):
-                bundle = await bundle_lookup.find_reply_bundle_bounded(cast("Any", _FakeChat()))
+                with patch("packages.repeater.responder.plugin_config.repeater_answer_enabled", False):
+                    bundle = await bundle_lookup.find_reply_bundle_bounded(cast("Any", _FakeChat()))
+                with patch("packages.repeater.responder.plugin_config.repeater_repeat_enabled", False):
+                    assert Responder.repeat_bundle(chat_data, reply_dict, message_dict) == (False, None)
                 assert bundle is not None
                 assert bundle.repeat_hit is True
                 assert bundle.pick_path == "continuous_repeat"
@@ -740,6 +745,11 @@ async def test_context_find_threshold_filtering():
                 assert await Responder.find_reply_bundle(*args) is None
                 assert chat_data.reply_query_unavailable
             context.answers = expanded.answers
+            with patch("packages.repeater.responder.plugin_config.corpus_share_mode", "group_only"):
+                assert await Responder.find_reply_bundle(*args) is None
+                context.answers.append(high_answer)
+                assert (await Responder.find_reply_bundle(*args)).message_pool == ["high_msg"]
+                context.answers.pop()
             with (
                 patch("packages.repeater.responder.plugin_config.corpus_share_mode", "sharing_groups"),
                 patch("pallas.product.sharing_groups.resolve_shared_group_ids", return_value={group_id, 80}),

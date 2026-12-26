@@ -18,6 +18,29 @@ from pallas.product.llm.providers_store import (
 )
 from pallas.product.llm.submit_gate import assess_llm_kernel_submit_gate
 
+def test_embedding_batch_and_reconfigured_provider(monkeypatch):
+    from pallas.product.llm.knowledge import embedding_provider as providers
+    from pallas.product.llm.knowledge.embedding_client import parse_embeddings_response
+
+    first = {"index": 0, "embedding": [1]}
+    second = {"index": 1, "embedding": [2]}
+    assert parse_embeddings_response({"data": [second, first]}) == [[1], [2]]
+    for bad in (
+        first,
+        None,
+        {"index": 2, "embedding": [1]},
+        {"embedding": [True]},
+        {"embedding": [float("nan")]},
+        {"embedding": [1, 2]},
+    ):
+        assert parse_embeddings_response({"data": [first, bad]}) == []
+    monkeypatch.setattr(providers, "_provider_cache", {})
+    monkeypatch.setattr(providers, "resolve_embedding_provider_name", lambda cfg: "openai")
+    monkeypatch.setattr(providers, "resolve_remote_embedding_model", lambda cfg: "model")
+    a, b = LlmConfig(), LlmConfig()
+    assert providers.get_embedding_provider(a).cfg is a
+    assert providers.get_embedding_provider(b).cfg is b
+
 
 def test_providers_store_roundtrip(tmp_path: Path, monkeypatch) -> None:
     store = tmp_path / "llm_providers.json"

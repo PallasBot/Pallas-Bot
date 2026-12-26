@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from pallas.product.llm.search_providers import PROVIDERS
+
 
 def _group(
     group_id: str,
@@ -388,53 +390,13 @@ SEARCH_GROUPS: list[dict[str, Any]] = [
         ),
         description="选择主用搜索服务、失败时是否切换备用，以及备用服务的尝试顺序。",
     ),
-    _group(
-        "search-keenable",
-        "Keenable",
-        "search",
-        "essential",
-        ("keenable_api_key",),
-        description="优先尝试；填入搜索密钥后生效。",
-    ),
-    _group(
-        "search-deepseek",
-        "DeepSeek 搜索",
-        "search",
-        "essential",
-        ("deepseek_search_api_key",),
-        description="使用独立的搜索密钥，不是对话模型的密钥。",
-    ),
-    _group(
-        "search-tavily",
-        "Tavily / 兼容接口",
-        "search",
-        "essential",
-        (
-            "web_search_api_url",
-            "tavily_api_key",
-        ),
-        description="地址和密钥都填了才会参与回退。",
-    ),
-    _group(
-        "search-tinyfish",
-        "TinyFish",
-        "search",
-        "essential",
-        ("tinyfish_api_key",),
-        description="填入 TinyFish 密钥后生效；默认排在备用顺序最后，已自定义备用顺序时需手动加入。",
+    *(
+        _group(f"search-{name}", service.label, "search", "essential", service.fields)
+        for name, service in PROVIDERS.items()
     ),
 ]
 
-SEARCH_FIELD_NAMES: tuple[str, ...] = (
-    "web_search_provider",
-    "web_search_strategy",
-    "web_search_fallback_order",
-    "keenable_api_key",
-    "deepseek_search_api_key",
-    "web_search_api_url",
-    "tavily_api_key",
-    "tinyfish_api_key",
-)
+SEARCH_FIELD_NAMES = tuple(name for group in SEARCH_GROUPS for name in group["field_names"])
 
 MEDIA_FIELD_NAMES: tuple[str, ...] = ("ai_server_host", "ai_server_port")
 TOOLS_PANEL_FIELD_NAMES: tuple[str, ...] = ("mcp_servers", "llm_mcp_http_allowlist")
@@ -1070,6 +1032,9 @@ def field_surface_map() -> dict[str, dict[str, Any]]:
                 "tier": "advanced",
                 "order": order,
             }
+    for group in SEARCH_GROUPS:
+        for order, name in enumerate(group["field_names"]):
+            result[name].update(group=group["id"], order=order, tier=group["tier"])
     for name in MEDIA_FIELD_NAMES:
         result[name] = {"surface": "media", "group": "", "tier": "advanced", "order": 0}
     for name in TOOLS_PANEL_FIELD_NAMES:

@@ -57,8 +57,8 @@ class CorpusFederationWebuiConfig(BaseModel):
         default="local",
         description=field_help(
             "接话时按什么顺序查找语料",
-            "选「先本机再共享池」时，本机没有合适回复才会查社区；选「只用本机」则完全不查共享池",
-            "关闭共享语料后建议改为「只用本机」",
+            "当场查询按此顺序查找；后台预取在本机未命中时独立查询社区",
+            "停止联网读取请关闭「本机没有时查社区」；不影响已经存入本机的回复",
         ),
     )
     merge_strategy: Literal["local_first", "merge_counts"] = Field(
@@ -89,7 +89,7 @@ class CorpusFederationWebuiConfig(BaseModel):
         description=field_help(
             "是否把本机新学到的回复上传到共享池",
             "自动：在已接入共享语料时默认允许上传；也可强制开启或关闭",
-            "仅上传关键词与短句，不含群号与 QQ",
+            "上传时群号字段置零，但关键词和回复原文可能包含个人信息",
         ),
     )
     corpus_backfill_enabled: bool = Field(

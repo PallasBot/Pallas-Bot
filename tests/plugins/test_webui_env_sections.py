@@ -424,6 +424,14 @@ def test_arknights_resource_budget_common_config_reports_restart_requirement(iso
     assert payload["application"]["runtime_status"] == "restart_required"
 
 
+def test_corpus_auto_with_manual_credentials_shows_enabled(monkeypatch):
+    from pallas.console.webui.corpus_federation_section import corpus_federation_payload
+
+    monkeypatch.setattr("pallas.product.corpus.config.community_manual_configured", lambda: True)
+    payload = corpus_federation_payload(current_values={"community_enabled": "auto"})
+    assert next(f for f in payload["fields"] if f["name"] == "community_enabled")["current"] is True
+
+
 # control_plane / corpus_federation / service_gateways 走专用 payload/patch，message_scrub 视运行开关注册，
 # 均不套用通用段覆盖约束。
 _GENERIC_SECTION_BUILDERS = (
@@ -529,7 +537,10 @@ def isolated_webui_settings(tmp_path, monkeypatch):
     monkeypatch.setattr(rs, "_load_legacy_dotenv_upper", dict)
     monkeypatch.setattr(webui_export_toml, "repo_webui_export_toml_path", lambda: tmp_path / "export.toml")
     for key in list(os.environ):
-        if key.upper().startswith(("LLM_", "TAVILY_", "WEB_SEARCH_", "KEENABLE_", "TINYFISH_")):
+        if key.upper().startswith((
+            "LLM_", "TAVILY_", "WEB_SEARCH_", "KEENABLE_", "TINYFISH_", "DEEPSEEK_SEARCH_",
+            "ANYSEARCH_", "FIRECRAWL_", "EXA_", "BOCHA_", "JINA_", "BRAVE_", "STEPSEARCH_",
+        )):
             monkeypatch.delenv(key, raising=False)
     rs.clear_merged_repo_settings_cache()
     clear_llm_config_cache()
@@ -582,6 +593,110 @@ def test_llm_search_policy_patch_roundtrip(isolated_webui_settings) -> None:
     assert key_only["application"]["runtime_status"] == "applied"
     mixed = apply_webui_env_section_patch("llm", {"keenable_api_key": "", "llm_runtime_snapshot_enabled": True})
     assert mixed["application"]["runtime_status"] == "unknown"
+
+
+async def test_search_rotation_and_circuit_recovery(isolated_webui_settings, monkeypatch) -> None:
+    import httpx
+
+    from pallas.console.webui import apply_webui_env_section_patch
+    from pallas.product.llm.tools import web
+    from pallas.product.llm.search_health import SearchHealth
+
+    now = 100
+    online = True
+    sent = []
+
+    def handler(request):
+        sent.append(request.url.host)
+        if request.url.host == "s.jina.ai":
+            assert request.headers["authorization"] == "Bearer jina-token"
+            assert request.url.params["q"] == "test"
+            return httpx.Response(200 if online else 503, json={"data": [{"title": "Jina"}]})
+        if request.url.host == "api.search.brave.com":
+            assert request.headers["x-subscription-token"] == "brave-token"
+            return httpx.Response(200, json={"web": {"results": [{"title": "Brave"}]}})
+        assert request.url.host == "api.stepfun.com"
+        assert request.headers["authorization"] == "Bearer step-token"
+        assert json.loads(request.content)["n"] == 8
+        return httpx.Response(200, json={"results": [{"title": "Step"}]})
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real_client(transport=httpx.MockTransport(handler), **kw))
+    apply_webui_env_section_patch("llm", {
+        "web_search_provider": "jina", "web_search_strategy": "round_robin",
+        "web_search_fallback_order": ["exa", "brave", "stepsearch", "jina"],
+        "jina_api_key": "jina-token", "brave_api_key": "brave-token", "stepsearch_api_key": "step-token",
+    })
+    monkeypatch.setattr(web, "search_health", SearchHealth(clock=lambda: now))
+
+    async def search():
+        response = await web.handle_web_search({"query": "test"})
+        return response["result"]["results"][0]["title"]
+
+    assert [await search() for _ in range(4)] == ["Jina", "Brave", "Step", "Jina"]
+    apply_webui_env_section_patch("llm", {"web_search_strategy": "error_switch"})
+    online = False
+    assert [await search() for _ in range(4)] == ["Brave"] * 4
+    assert sent.count("s.jina.ai") == 5
+    row = web.search_health.snapshot()["jina"]
+    assert (row["requests"], row["successes"], row["cooldown_seconds"]) == (5, 2, 60)
+    assert "token" not in str(row)
+    online = True
+    now += 61
+    assert web.search_health.acquire("jina")
+    assert not web.search_health.acquire("jina")
+    web.search_health.finish("jina", "", 0)
+    assert await search() == "Jina"
+    assert web.search_health.snapshot()["jina"]["consecutive_failures"] == 0
+
+
+async def test_web_search_opt_in_fallback_and_isolated_probe(isolated_webui_settings, monkeypatch) -> None:
+    import httpx
+
+    from pallas.console.webui import apply_webui_env_section_patch
+    from pallas.product.llm.tools import web
+
+    sent = []
+
+    def handler(request):
+        sent.append(request)
+        if request.headers.get("authorization") == "Bearer invalid-key":
+            return httpx.Response(401, json={"error": "invalid-key"})
+        return httpx.Response(200, json={
+            "api.anysearch.com": {"code": 0, "data": {"results": []}},
+            "api.firecrawl.dev": {"success": True, "data": {"web": []}},
+            "api.exa.ai": {"results": [{"highlights": ["one", "two"]}]},
+            "api.bochaai.com": {"code": 200, "data": {"webPages": {"value": [{"name": "result"}]}}},
+        }[request.url.host])
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real_client(transport=httpx.MockTransport(handler), **kw))
+    payload = apply_webui_env_section_patch("llm", {
+        "web_search_provider": "anysearch",
+        "web_search_fallback_order": ["firecrawl", "exa", "bocha"],
+    })
+    fields = {f["name"]: f for f in payload["fields"]}
+    assert fields["anysearch_anonymous"]["ui_group"] == "search-anysearch"
+    assert (await web.handle_web_search({"query": "test"}))["error"] == "web_search_unconfigured"
+    assert not sent
+    apply_webui_env_section_patch("llm", {
+        "anysearch_anonymous": True, "firecrawl_anonymous": True, "exa_api_key": "exa-key", "bocha_api_key": "bocha-key",
+    })
+    assert (await web.handle_web_search({"query": "test"}))["result"]["count"] == 0
+    assert len(sent) == 1
+    apply_webui_env_section_patch("llm", {"web_search_strategy": "empty_switch"})
+    result = await web.handle_web_search({"query": "test"})
+    assert result["result"]["results"][0]["snippet"] == "one two"
+    assert [r.url.host for r in sent[1:]] == ["api.anysearch.com", "api.firecrawl.dev", "api.exa.ai"]
+    assert all("authorization" not in r.headers for r in sent)
+    assert sent[-1].headers["x-api-key"] == "exa-key"
+    assert (await web.probe_web_search("bocha"))["count"] == 1
+    assert sent[-1].headers["authorization"] == "Bearer bocha-key"
+    assert len(sent) == 5
+    apply_webui_env_section_patch("llm", {"anysearch_api_key": "invalid-key"})
+    probe = await web.probe_web_search("anysearch")
+    assert probe["status"] == "http_401" and "invalid-key" not in str(probe)
+    assert len(sent) == 6
 
 
 async def test_tinyfish_search_backend_sends_get_with_its_own_key(isolated_webui_settings, monkeypatch) -> None:
@@ -710,3 +825,13 @@ def test_mcp_server_toggle_roundtrip_and_reload(isolated_webui_settings, monkeyp
         assert reloads == [(True, [False]), (True, [True])]
     finally:
         clear_llm_config_cache()
+
+
+def test_core_checks_all_sections_before_writing(isolated_webui_settings):
+    from packages.pb_core.config import apply_pb_core_patch
+    from pallas.console.webui.env_sections import WebuiConfigInputError
+
+    before = isolated_webui_settings.read_bytes() if isolated_webui_settings.exists() else None
+    with pytest.raises(WebuiConfigInputError):
+        apply_pb_core_patch({"smtp_server": "smtp.example.com", "claim_ttl_sec": 1})
+    assert (isolated_webui_settings.read_bytes() if isolated_webui_settings.exists() else None) == before

@@ -66,6 +66,9 @@ async def expand_if_truncated(chat: "ChatData", context: Context, started: float
 
 
 def corpus_scope(group_id: int) -> tuple[int, ...] | None:
+    if plugin_config.corpus_share_mode == "group_only":
+        # 空元组禁止所有外群来源，缓存与单成员互通组分开。
+        return ()
     if plugin_config.corpus_share_mode != "sharing_groups":
         return None
     from pallas.product.sharing_groups import resolve_shared_group_ids
@@ -595,6 +598,8 @@ class Responder:
     @staticmethod
     def repeat_bundle(chat_data: "ChatData", reply_dict, message_dict) -> tuple[bool, ReplyBundle | None]:
         """判定是否形成复读，返回 (是否命中复读分支, 应发送的 bundle)。"""
+        if not plugin_config.repeater_repeat_enabled:
+            return False, None
         group_id = chat_data.group_id
         raw_message = chat_data.raw_message
         if not is_forced_repeat_teaching(
@@ -633,6 +638,8 @@ class Responder:
         repeat_hit, repeat_bundle = Responder.repeat_bundle(chat_data, reply_dict, message_dict)
         if repeat_hit:
             return repeat_bundle
+        if not plugin_config.repeater_answer_enabled:
+            return None
 
         plain_text = str(getattr(chat_data, "plain_text", "") or "").strip()
         if not getattr(chat_data, "is_plain_text", False) and not plain_text:
@@ -669,7 +676,10 @@ class Responder:
             )
             return None
 
-        find_reply = getattr(context_repo, "find_by_keywords_for_reply", None)
+        scope = corpus_scope(group_id)
+        find_reply = getattr(context_repo, "find_local_for_reply", None) if scope == () else None
+        if not callable(find_reply):
+            find_reply = getattr(context_repo, "find_by_keywords_for_reply", None)
         t_db = time.perf_counter()
         try:
             if callable(find_reply):
@@ -746,7 +756,8 @@ class Responder:
         else:
             cross_group_threshold = Responder.CROSS_GROUP_THRESHOLD
 
-        scope = corpus_scope(group_id)
+        if scope != corpus_scope(group_id):
+            return None
         allowed_group_ids = set(scope) if scope is not None else None
 
         t_ban = time.perf_counter()

@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Pallas-Bot 控制台 API",
-    "version": "607c386-dirty",
+    "version": "ab19126-dirty",
     "description": "仅包含控制台 API 前缀下的接口。"
   },
   "paths": {
@@ -14244,6 +14244,87 @@
         }
       }
     },
+    "/pallas/api/config-search-index": {
+      "get": {
+        "tags": [
+          "Pallas-Bot 控制台"
+        ],
+        "summary": " Config Search Index",
+        "operationId": "_config_search_index_pallas_api_config_search_index_get",
+        "parameters": [
+          {
+            "name": "token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Token"
+            }
+          },
+          {
+            "name": "X-Pallas-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Pallas-Token"
+            }
+          },
+          {
+            "name": "X-Pallas-Api-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Pallas-Api-Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ApiOkResponse_ConfigSearchIndexData_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/pallas/api/plugins/capabilities": {
       "get": {
         "tags": [
@@ -25757,6 +25838,178 @@
         }
       }
     },
+    "/pallas/api/llm/tools/search/health": {
+      "get": {
+        "tags": [
+          "Pallas-Bot 控制台"
+        ],
+        "summary": "Search Service Health",
+        "operationId": "search_service_health_pallas_api_llm_tools_search_health_get",
+        "parameters": [
+          {
+            "name": "token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Token"
+            }
+          },
+          {
+            "name": "X-Pallas-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Pallas-Token"
+            }
+          },
+          {
+            "name": "X-Pallas-Api-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Pallas-Api-Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ApiOkResponse_dict_str__SearchServiceHealth__"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/pallas/api/llm/tools/search/probe": {
+      "post": {
+        "tags": [
+          "Pallas-Bot 控制台"
+        ],
+        "summary": "Search Probe",
+        "operationId": "search_probe_pallas_api_llm_tools_search_probe_post",
+        "parameters": [
+          {
+            "name": "token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Token"
+            }
+          },
+          {
+            "name": "X-Pallas-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Pallas-Token"
+            }
+          },
+          {
+            "name": "X-Pallas-Api-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Pallas-Api-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SearchProbeRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ApiOkResponse_SearchProbeResult_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/pallas/api/llm/tools/mcp/probe": {
       "post": {
         "tags": [
@@ -29791,6 +30044,111 @@
               "default": 50,
               "title": "Limit"
             }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 128,
+              "description": "字面搜索词；过滤后分页，配置表受现有读取上限约束",
+              "default": "",
+              "title": "Q"
+            },
+            "description": "字面搜索词；过滤后分页，配置表受现有读取上限约束"
+          },
+          {
+            "name": "token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Token"
+            }
+          },
+          {
+            "name": "X-Pallas-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Pallas-Token"
+            }
+          },
+          {
+            "name": "X-Pallas-Api-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Pallas-Api-Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/pallas/api/db/blacklist-audit/latest": {
+      "get": {
+        "tags": [
+          "Pallas-Bot 控制台"
+        ],
+        "summary": " Blacklist Audit Latest",
+        "operationId": "_blacklist_audit_latest_pallas_api_db_blacklist_audit_latest_get",
+        "parameters": [
+          {
+            "name": "targets",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4500,
+              "description": "逗号分隔 scope:group:target，最多100个",
+              "title": "Targets"
+            },
+            "description": "逗号分隔 scope:group:target，最多100个"
           },
           {
             "name": "token",
@@ -39386,6 +39744,85 @@
         ],
         "title": "ConfigApplicationData"
       },
+      "ConfigSearchField": {
+        "properties": {
+          "scope": {
+            "type": "string",
+            "title": "Scope"
+          },
+          "source": {
+            "type": "string",
+            "title": "Source"
+          },
+          "source_label": {
+            "type": "string",
+            "title": "Source Label"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "description": {
+            "type": "string",
+            "title": "Description"
+          },
+          "env_key": {
+            "type": "string",
+            "title": "Env Key"
+          },
+          "group": {
+            "type": "string",
+            "title": "Group",
+            "default": ""
+          },
+          "surface": {
+            "type": "string",
+            "title": "Surface",
+            "default": ""
+          },
+          "anchor": {
+            "type": "string",
+            "title": "Anchor",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "scope",
+          "source",
+          "source_label",
+          "name",
+          "label",
+          "description",
+          "env_key"
+        ],
+        "title": "ConfigSearchField"
+      },
+      "ConfigSearchIndexData": {
+        "properties": {
+          "fields": {
+            "items": {
+              "$ref": "#/components/schemas/ConfigSearchField"
+            },
+            "type": "array",
+            "title": "Fields"
+          },
+          "complete": {
+            "type": "boolean",
+            "title": "Complete"
+          }
+        },
+        "type": "object",
+        "required": [
+          "fields",
+          "complete"
+        ],
+        "title": "ConfigSearchIndexData"
+      },
       "DbSqliteFiles": {
         "properties": {
           "database_bytes": {
@@ -45122,6 +45559,99 @@
         ],
         "title": "RepeaterTriggerPreview"
       },
+      "SearchProbeRequest": {
+        "properties": {
+          "provider": {
+            "type": "string",
+            "enum": [
+              "keenable",
+              "deepseek",
+              "tavily",
+              "tinyfish",
+              "anysearch",
+              "firecrawl",
+              "exa",
+              "bocha",
+              "jina",
+              "brave",
+              "stepsearch"
+            ],
+            "title": "Provider"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "provider"
+        ],
+        "title": "SearchProbeRequest"
+      },
+      "SearchProbeResult": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "count": {
+            "type": "integer",
+            "title": "Count"
+          },
+          "elapsed_ms": {
+            "type": "integer",
+            "title": "Elapsed Ms"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status",
+          "count",
+          "elapsed_ms"
+        ],
+        "title": "SearchProbeResult"
+      },
+      "SearchServiceHealth": {
+        "properties": {
+          "requests": {
+            "type": "integer",
+            "title": "Requests"
+          },
+          "successes": {
+            "type": "integer",
+            "title": "Successes"
+          },
+          "average_ms": {
+            "type": "integer",
+            "title": "Average Ms"
+          },
+          "last_status": {
+            "type": "string",
+            "title": "Last Status"
+          },
+          "last_ms": {
+            "type": "integer",
+            "title": "Last Ms"
+          },
+          "consecutive_failures": {
+            "type": "integer",
+            "title": "Consecutive Failures"
+          },
+          "cooldown_seconds": {
+            "type": "integer",
+            "title": "Cooldown Seconds"
+          }
+        },
+        "type": "object",
+        "required": [
+          "requests",
+          "successes",
+          "average_ms",
+          "last_status",
+          "last_ms",
+          "consecutive_failures",
+          "cooldown_seconds"
+        ],
+        "title": "SearchServiceHealth"
+      },
       "SemanticExamplesSummary": {
         "properties": {
           "profile_ref": {
@@ -46728,6 +47258,28 @@
         ],
         "title": "_ApiOkResponse[CommunityConnectivityCheckData]"
       },
+      "_ApiOkResponse_ConfigSearchIndexData_": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": true,
+            "title": "Ok",
+            "default": true
+          },
+          "data": {
+            "$ref": "#/components/schemas/ConfigSearchIndexData"
+          },
+          "error": {
+            "type": "null",
+            "title": "Error"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "title": "_ApiOkResponse[ConfigSearchIndexData]"
+      },
       "_ApiOkResponse_DrawArchiveDeleteResult_": {
         "properties": {
           "ok": {
@@ -47255,6 +47807,28 @@
           "data"
         ],
         "title": "_ApiOkResponse[RepeaterTraceData]"
+      },
+      "_ApiOkResponse_SearchProbeResult_": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": true,
+            "title": "Ok",
+            "default": true
+          },
+          "data": {
+            "$ref": "#/components/schemas/SearchProbeResult"
+          },
+          "error": {
+            "type": "null",
+            "title": "Error"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "title": "_ApiOkResponse[SearchProbeResult]"
       },
       "_ApiOkResponse_ShardObservabilityData_": {
         "properties": {
@@ -47943,6 +48517,32 @@
           "data"
         ],
         "title": "_ApiOkResponse[dict[str, Any]]"
+      },
+      "_ApiOkResponse_dict_str__SearchServiceHealth__": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": true,
+            "title": "Ok",
+            "default": true
+          },
+          "data": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/SearchServiceHealth"
+            },
+            "type": "object",
+            "title": "Data"
+          },
+          "error": {
+            "type": "null",
+            "title": "Error"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "title": "_ApiOkResponse[dict[str, SearchServiceHealth]]"
       },
       "_ApiOkResponse_dict_str___PromptOverrideBody__": {
         "properties": {
@@ -49104,6 +49704,18 @@
               }
             ],
             "title": "Message Scrub Extra"
+          },
+          "audit_reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Audit Reason"
           }
         },
         "additionalProperties": false,
@@ -53100,6 +53712,18 @@
               }
             ],
             "title": "Banned"
+          },
+          "audit_reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Audit Reason"
           }
         },
         "additionalProperties": false,

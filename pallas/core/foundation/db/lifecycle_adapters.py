@@ -10,7 +10,7 @@ from typing import Any, Protocol
 
 from sqlalchemy import delete, text
 
-from pallas.core.foundation.db.blob_store import delete_image_blob, iter_image_blob_files
+from pallas.core.foundation.db.blob_store import canonical_image_blob_hash, delete_image_blob, iter_image_blob_files
 from pallas.core.foundation.db.sticker_library_blob_store import (
     STICKER_LIBRARY_BLOBS_OBJECT,
     delete_sticker_library_blob,
@@ -277,9 +277,9 @@ class PostgresLifecycleAdapter:
     async def _image_cache_referenced_hashes(self) -> set[str]:
         async with self.session_factory(read_only=True) as session:
             result = await session.execute(
-                text("SELECT content_hash FROM image_cache WHERE blob_path IS NOT NULL AND content_hash IS NOT NULL")
+                text("SELECT content_hash, blob_path FROM image_cache WHERE blob_path IS NOT NULL")
             )
-            return {str(row[0]) for row in result}
+            return {h for digest, path in result for h in (digest, canonical_image_blob_hash(path)) if h}
 
     async def preview_image_cache_files(self) -> tuple[int, int]:
         orphans = orphan_image_cache_files(await self._image_cache_referenced_hashes())
@@ -287,9 +287,10 @@ class PostgresLifecycleAdapter:
 
     async def prune_image_cache_files(self) -> tuple[int, int]:
         orphans = orphan_image_cache_files(await self._image_cache_referenced_hashes())
-        for content_hash, _size in orphans:
-            delete_image_blob(content_hash)
-        return len(orphans), sum(size for _, size in orphans)
+        from .repository_pg.image_cache_repo import image_cache_cleanup_blobs
+
+        removed = await image_cache_cleanup_blobs([key for key, _ in orphans], session_factory=self.session_factory)
+        return len(removed), sum(size for _, size in removed)
 
     async def _sticker_label_orphan_hashes(self) -> list[str]:
         async with self.session_factory(read_only=True) as session:
@@ -485,9 +486,9 @@ class SqliteLifecycleAdapter:
     async def _image_cache_referenced_hashes(self) -> set[str]:
         async with self.session_factory() as session:
             result = await session.execute(
-                text("SELECT content_hash FROM image_cache WHERE blob_path IS NOT NULL AND content_hash IS NOT NULL")
+                text("SELECT content_hash, blob_path FROM image_cache WHERE blob_path IS NOT NULL")
             )
-            return {str(row[0]) for row in result}
+            return {h for digest, path in result for h in (digest, canonical_image_blob_hash(path)) if h}
 
     async def preview_image_cache_files(self) -> tuple[int, int]:
         orphans = orphan_image_cache_files(await self._image_cache_referenced_hashes())
@@ -495,9 +496,10 @@ class SqliteLifecycleAdapter:
 
     async def prune_image_cache_files(self) -> tuple[int, int]:
         orphans = orphan_image_cache_files(await self._image_cache_referenced_hashes())
-        for content_hash, _size in orphans:
-            delete_image_blob(content_hash)
-        return len(orphans), sum(size for _, size in orphans)
+        from .repository_pg.image_cache_repo import image_cache_cleanup_blobs
+
+        removed = await image_cache_cleanup_blobs([key for key, _ in orphans], session_factory=self.session_factory)
+        return len(removed), sum(size for _, size in removed)
 
     async def _sticker_label_orphan_hashes(self) -> list[str]:
         async with self.session_factory() as session:

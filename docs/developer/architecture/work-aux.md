@@ -2,6 +2,10 @@
 
 `work aux` 是与消息进程并列的后台消费者。它把可重试、会写数据库或产生派生数据的工作移出 ingress；普通单进程部署不需要 Redis，任务默认保存在当前 PostgreSQL、MongoDB 或显式启用的单机 SQLite outbox。
 
+## 图片缓存回收
+
+PostgreSQL 按文件内容哈希获取事务锁，SQLite 使用 `BEGIN IMMEDIATE` 串行化写入与回收。清理先提交行删除，再在锁内按哈希和文件路径复查引用。PostgreSQL 存量图片迁移先锁哈希再锁行，清空旧二进制列前核对实际文件内容。
+
 ## 消息路径
 
 ```mermaid

@@ -232,7 +232,7 @@ def _coerce_int(value: Any, *, field_name: str, min_v: int) -> int:
     return parsed
 
 
-def apply_control_plane_patch(patch: dict[str, Any]) -> dict[str, Any]:
+def prepare_control_plane_patch(patch: dict[str, Any]) -> tuple[dict[str, str], dict[str, Any]]:
     from .env_sections import WebuiConfigInputError
 
     allowed = set(_FIELD_ORDER)
@@ -304,6 +304,11 @@ def apply_control_plane_patch(patch: dict[str, Any]) -> dict[str, Any]:
     if "coord_redis_url" in patch and not str(validated.get("coord_redis_url") or "").strip():
         items["PALLAS_FEDERATE_COORD_REDIS_URL"] = ""
 
+    return items, validated
+
+
+def apply_control_plane_patch(patch: dict[str, Any]) -> dict[str, Any]:
+    items, validated = prepare_control_plane_patch(patch)
     upsert_repo_settings_items(items)
     if "coord_redis_url" in patch and not str(validated.get("coord_redis_url") or "").strip():
         remove_repo_settings_keys(["PALLAS_FEDERATE_COORD_REDIS_URL"])
@@ -343,7 +348,7 @@ def apply_control_plane_patch(patch: dict[str, Any]) -> dict[str, Any]:
         logger.warning("control_plane hot reload failed: {}", e)
 
     out = validated.copy()
-    out["enabled"] = str(merged.get("enabled") or _enabled_raw())
+    out["enabled"] = items.get("PALLAS_CONTROL_PLANE_ENABLED") or _enabled_raw()
     data = control_plane_payload(current_values=out)
     from .env_sections import common_config_application
 

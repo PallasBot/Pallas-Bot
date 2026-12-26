@@ -126,7 +126,7 @@ async def _apply_group_config_patch(group_id: int, body: _GroupConfigPatch) -> d
     previous_banned = bool(getattr(current, "banned", False))
     previous_blocked = {int(user_id) for user_id in (getattr(current, "blocked_user_ids", None) or [])}
     fields: dict[str, Any] = {}
-    for field_name, raw in body.model_dump(exclude_none=True).items():
+    for field_name, raw in body.model_dump(exclude_none=True, exclude={"audit_reason"}).items():
         if field_name == "disabled_plugins" and raw is not None:
             fields[field_name] = [str(s).strip() for s in raw if str(s).strip()]
         elif field_name == "roulette_mode":
@@ -161,7 +161,7 @@ async def _apply_group_config_patch(group_id: int, body: _GroupConfigPatch) -> d
             group_id=group_id,
             action="ban" if bool(fields["banned"]) else "unban",
             operator="webui",
-            reason="WebUI 修改群封禁",
+            reason=(body.audit_reason or "").strip() or "WebUI 修改群封禁",
         )
     if "blocked_user_ids" in fields:
         next_blocked = set(fields["blocked_user_ids"])
@@ -172,7 +172,7 @@ async def _apply_group_config_patch(group_id: int, body: _GroupConfigPatch) -> d
                 group_id=group_id,
                 action="ban",
                 operator="webui",
-                reason="WebUI 修改群内屏蔽名单",
+                reason=(body.audit_reason or "").strip() or "WebUI 修改群内屏蔽名单",
             )
         for user_id in sorted(previous_blocked - next_blocked):
             await record_blacklist_audit(
@@ -181,7 +181,7 @@ async def _apply_group_config_patch(group_id: int, body: _GroupConfigPatch) -> d
                 group_id=group_id,
                 action="unban",
                 operator="webui",
-                reason="WebUI 修改群内屏蔽名单",
+                reason=(body.audit_reason or "").strip() or "WebUI 修改群内屏蔽名单",
             )
     if "blocked_user_ids" in fields:
         from packages.blacklist import apply_group_blocked_users_change
@@ -209,17 +209,17 @@ async def _apply_user_config_patch(user_id: int, body: _UserConfigPatch) -> dict
     repo = make_user_config_repository()
     current, _created = await repo.get_or_create(user_id, banned=False)
     previous_banned = bool(getattr(current, "banned", False))
-    fields = body.model_dump(exclude_none=True)
+    fields = body.model_dump(exclude_none=True, exclude={"audit_reason"})
     await repo.upsert_fields(user_id, fields)
     if "banned" in fields:
-        await repo.upsert_fields(user_id, {"banned_by": "webui", "banned_at": int(time.time())})
         if bool(fields["banned"]) != previous_banned:
+            await repo.upsert_fields(user_id, {"banned_by": "webui", "banned_at": int(time.time())})
             await record_blacklist_audit(
                 target_type="user",
                 target_id=user_id,
                 action="ban" if bool(fields["banned"]) else "unban",
                 operator="webui",
-                reason="WebUI 修改全局封禁",
+                reason=(body.audit_reason or "").strip() or "WebUI 修改全局封禁",
             )
         from packages.blacklist import apply_user_banned_change
 
@@ -275,12 +275,14 @@ class _GroupConfigPatch(BaseModel):
     banned: bool | None = None
     blocked_user_ids: list[int] | None = None
     message_scrub_extra: _GroupScrubExtra = None
+    audit_reason: str | None = Field(default=None, max_length=200)
 
 
 class _UserConfigPatch(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     banned: bool | None = None
+    audit_reason: str | None = Field(default=None, max_length=200)
 
 
 def register_instances_configs_router(
@@ -474,7 +476,7 @@ def register_instances_configs_router(
         x_pallas_token: str | None = Header(default=None, alias="X-Pallas-Token"),
     ) -> JSONResponse:
         check_pallas_write_token(plugin_config, x_pallas_token=x_pallas_token, token=token)
-        if not body.model_dump(exclude_none=True):
+        if not body.model_dump(exclude_none=True, exclude={"audit_reason"}):
             raise HTTPException(status_code=400, detail="body 为空")
         try:
             data = await _apply_group_config_patch(group_id, body)
@@ -523,7 +525,7 @@ def register_instances_configs_router(
         x_pallas_token: str | None = Header(default=None, alias="X-Pallas-Token"),
     ) -> JSONResponse:
         check_pallas_write_token(plugin_config, x_pallas_token=x_pallas_token, token=token)
-        if not body.model_dump(exclude_none=True):
+        if not body.model_dump(exclude_none=True, exclude={"audit_reason"}):
             raise HTTPException(status_code=400, detail="body 为空")
         try:
             data = await _apply_user_config_patch(user_id, body)

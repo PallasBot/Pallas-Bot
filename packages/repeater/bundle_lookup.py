@@ -57,8 +57,10 @@ async def find_reply_bundle_bounded(chat: Chat) -> Any | None:
             record_reply_decision("bundle_repeat_bypass")
             return repeat_bundle
 
-    from .responder import corpus_scope
+    from .responder import corpus_scope, plugin_config
 
+    if not plugin_config.repeater_answer_enabled:
+        return None
     scope = corpus_scope(group_id)
     key = (group_id, bot_id, raw_message, keywords)
     hit, negative, cached = lookup_cached_reply_bundle(*key, scope=scope)

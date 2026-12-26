@@ -72,6 +72,16 @@ async def test_enqueue_repeater_learn_captures_idempotent_work_job(monkeypatch: 
     assert learn_queue.learn_pressure_reason() == "pg"
     learn_queue.clear_repeater_learn_runtime_state()
 
+    from packages.repeater.config import get_repeater_config
+
+    monkeypatch.setattr(get_repeater_config(), "repeater_learn_enabled", False)
+    event.message_id = 100
+    assert not await learn_queue.enqueue_repeater_learn(chat, event)
+    assert learn_queue.learn_queue().empty()
+    assert learn_queue.message_queue().qsize() == 1
+    assert hotpath_metrics.hotpath_metrics_snapshot()["learn_skipped_disabled"] == 1
+    learn_queue.clear_repeater_learn_runtime_state()
+
 
 @pytest.mark.asyncio
 async def test_enqueue_repeater_learn_buffers_job_without_waiting_for_outbox(monkeypatch: pytest.MonkeyPatch) -> None:

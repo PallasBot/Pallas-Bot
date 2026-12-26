@@ -16,6 +16,7 @@ from typing import Any
 LEARN_SKIP_COUNTERS = (
     "learn_skipped_claim",
     "learn_skipped_ineligible",
+    "learn_skipped_disabled",
     "learn_skipped_pressure",
     "learn_skipped_shed",
     "learn_skipped_shed_matcher",

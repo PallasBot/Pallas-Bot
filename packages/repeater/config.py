@@ -18,14 +18,34 @@ def _ui(group: str, order: int, **extra: object) -> dict[str, object]:
 
 
 class Config(BaseModel, extra="ignore"):
+    repeater_answer_enabled: bool = Field(
+        default=True,
+        description=field_help("按语料接话", "关闭后仍可连续复读和主动发言"),
+        json_schema_extra=_ui("接话", 1),
+    )
+    repeater_repeat_enabled: bool = Field(
+        default=True,
+        description=field_help("跟随群友连续发送的相同消息", "关闭不影响语料学习"),
+        json_schema_extra=_ui("复读", 1),
+    )
+    repeater_speak_enabled: bool = Field(
+        default=True,
+        description=field_help("定时从本群近期消息中选一句主动发言", "关闭也会停止主动戳人"),
+        json_schema_extra=_ui("主动发言", 1),
+    )
+    repeater_learn_enabled: bool = Field(
+        default=True,
+        description=field_help("从新消息学习接话配对", "关闭后仍记录消息、处理已入队任务并可使用已有语料"),
+        json_schema_extra=_ui("学习与共享", 1),
+    )
     answer_threshold: int = Field(
         default=3,
-        description="数值越大，Bot 越少接话；想让 Bot 更常接话就调低",
+        description="调低后更容易使用出现次数较少的回复；实际接话还取决于语料和群聊状态",
         json_schema_extra=_ui("接话", 10),
     )
     answer_threshold_weights: list[int] = Field(
         default=[7, 23, 70],
-        description="按阈值从低到高填写各档权重（JSON 数组）；权重越大，越容易选中该档",
+        description="从低到高填写各档权重，最高档为接话门槛；例如门槛 3、权重 [7,23,70] 对应 1、2、3 档",
         json_schema_extra=_ui("接话", 20),
     )
     topics_size: int = Field(
@@ -47,41 +67,41 @@ class Config(BaseModel, extra="ignore"):
     )
     cross_group_threshold: int = Field(
         default=2,
-        description="同一句短语至少在多少个可共享的群里出现后，才能跨群使用",
-        json_schema_extra=_ui("接话", 50),
+        description="通常需在这些群中出现过才可跨群使用；直接对牛牛说话时只需 1 个群，仍受共享范围限制",
+        json_schema_extra=_ui("学习与共享", 20),
     )
-    corpus_share_mode: Literal["global", "sharing_groups"] = Field(
+    corpus_share_mode: Literal["global", "sharing_groups", "group_only"] = Field(
         default="global",
         description=field_help(
-            "接话语料跨群共享范围",
-            "默认所有群共享；选择互通模式后，仅在本群加入且已启用「接话语料」的有效互通组内共享",
+            "所有群共享时，一个群学到的回复可能出现在另一个群",
+            "仅本群只查本机本群回复；互通组仅限已启用「接话语料」的组；社区上传由基础配置单独控制",
         ),
-        json_schema_extra=_ui("接话", 55),
+        json_schema_extra=_ui("学习与共享", 10),
     )
     repeat_threshold: int = Field(
         default=3,
-        description="群里连续出现多少次相同消息后触发复读",
+        description="设为 3 时，群友连续发送 3 次相同消息后，牛牛会尝试跟着复读",
         json_schema_extra=_ui("复读", 10),
     )
     repeat_ignore_user_ids: list[int] = Field(
         default_factory=list,
         description="这些 QQ 号的消息不参与复读判定和学习",
-        json_schema_extra=_ui("复读", 20),
+        json_schema_extra=_ui("学习与共享", 30),
     )
     speak_threshold: int = Field(
         default=5,
-        description="数值越小，Bot 越常主动发言",
+        description="数值越大，牛牛通常会等待更久再主动发言；实际等待时间随群聊节奏变化",
         json_schema_extra=_ui("主动发言", 10),
     )
     duplicate_reply: int = Field(
         default=10,
         description="发出回复后，接下来多少轮内不再选用同一条回复",
-        json_schema_extra=_ui("主动发言", 20),
+        json_schema_extra=_ui("回复方式", 10),
     )
     split_probability: float = Field(
         default=0.5,
         description="按逗号拆分回复、分多条发送的概率；例如 0.5 表示 50%",
-        json_schema_extra=_ui("主动发言", 30),
+        json_schema_extra=_ui("回复方式", 20),
     )
     speak_continuously_probability: float = Field(
         default=0.5,
@@ -139,7 +159,7 @@ class Config(BaseModel, extra="ignore"):
             "允许同群的多个 Bot 一起接话",
             "只运行一个 Bot 时保持关闭",
         ),
-        json_schema_extra=_ui("学习与持久化", 60),
+        json_schema_extra=_ui("多账号接话", 10),
     )
     fanout_max_bots: int = Field(
         default=0,
@@ -149,7 +169,7 @@ class Config(BaseModel, extra="ignore"):
             "同群最多同时接话的 Bot 数量",
             "仅在允许多个 Bot 一起接话时生效；0 表示不限数量",
         ),
-        json_schema_extra=_ui("学习与持久化", 70),
+        json_schema_extra=_ui("多账号接话", 20),
     )
     diagnostic_message_preview: bool = Field(
         default=False,
@@ -161,7 +181,7 @@ class Config(BaseModel, extra="ignore"):
     )
     enable_reaction: bool = Field(
         default=True,
-        description="允许 Bot 在 QQ 消息上添加表情回应",
+        description="控制随机回应和 QQ 小黄脸回应；跟随群友回应、追加表情包分别设置",
         json_schema_extra=_ui("表情回应", 10),
     )
     enable_probability_reaction: bool = Field(
@@ -193,22 +213,22 @@ class Config(BaseModel, extra="ignore"):
         default=0.12,
         ge=0.0,
         le=1.0,
-        description="复读纯文本后，再发一张缓存表情图的概率",
-        json_schema_extra=_ui("表情回应", 70),
+        description="文字回复后再发一张表情包的概率；设为 0 即关闭，不影响 QQ 表情回应",
+        json_schema_extra=_ui("追加表情包", 10),
     )
     sticker_followup_cooldown_sec: int = Field(
         default=90,
         ge=0,
         le=86400,
         description="同一群两次附图的最短间隔（秒）；设为 0 仍会过滤重复图片",
-        json_schema_extra=_ui("表情回应", 80),
+        json_schema_extra=_ui("追加表情包", 20),
     )
     sticker_followup_max_per_hour: int = Field(
         default=12,
         ge=0,
         le=1000,
         description="每个群每小时最多追加多少张表情图",
-        json_schema_extra=_ui("表情回应", 90),
+        json_schema_extra=_ui("追加表情包", 30),
     )
 
 
