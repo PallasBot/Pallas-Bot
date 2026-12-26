@@ -703,6 +703,9 @@ async def handle_llm_chat(
                 stop_matching_plan((bot_id, group_id, user_id), plain or msg, skipped=True)
 
         if window and participation and decision.reason == "ambient_candidate":
+            if participation.explore and (not mergeable or not message_id or not user_id):
+                record_speak(SpeakDecision(False, "ambient_no_topic", 0))
+                return
 
             def submit_selected(result: SpeakDecision, chosen: CurrentTurnDecision | None) -> None:
                 if result.should_speak and get_llm_config() is not llm_cfg:
@@ -720,6 +723,9 @@ async def handle_llm_chat(
             window.offer(
                 AmbientCandidate(
                     rank=participation.candidate_rank(decision.score),
+                    explore=participation.explore,
+                    interest=participation.interest,
+                    reception=participation.reception,
                     sender=user_id,
                     message_id=message_id,
                     text=plain if mergeable and len(plain) <= 160 else "",
@@ -1307,7 +1313,11 @@ async def prepare_and_submit_llm_chat_turn(
             ambient=speak_trigger == "ambient",
             unquoted=not replied_message_id and protocol_reply is None,
         )
-        topic_interest = speak_trigger == "ambient" and participation.scores(focus_text)
+        topic_interest = (
+            speak_trigger == "ambient"
+            and (not participation.explore or preselected is not None)
+            and participation.scores(focus_text)
+        )
         plan = participation.plan
         signals = participation.signals(
             affinity=relationship_affinity, topic_interest=topic_interest, multi_party=has_multi_party
@@ -1934,6 +1944,7 @@ async def prepare_and_submit_llm_chat_turn(
                     "self_aliases": self_aliases[:8],
                     "command_source_segments": command_source_segments,
                     "social_action": turn_policy.social_action,
+                    "model_selected": current_turn_decision.trace.source == "model",
                     "give_space": turn_policy.give_space,
                     "reply_target": reply_target,
                     "reply_total_length_band": reply_shape.total_length_band,

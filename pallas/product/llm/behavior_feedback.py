@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from nonebot import get_driver, logger
@@ -19,6 +19,8 @@ from pallas.core.foundation.logging import log_rate_limited
 from pallas.product.llm.behavior import (
     BehaviorOutcome,
     BehaviorRun,
+    BehaviorScene,
+    classify_behavior_scene,
     derailment_signals,
     expresses_interest,
     infer_behavior_feedback,
@@ -218,6 +220,63 @@ def build_topic_interests(runs: list[BehaviorRun], now: int, *, for_account: boo
     return {key: terms for key, terms in interests.items() if terms}
 
 
+@dataclass(slots=True)
+class SocialHistory:
+    topics: dict[str, int] = field(default_factory=dict)
+    scenes: dict[str, int] = field(default_factory=dict)
+
+    def correct(self, run: BehaviorRun) -> None:
+        self.scenes[run.scene] = 0
+        for term in list(self.topics):
+            if term in run.user_text.lower() or term in run.reply_text.lower():
+                del self.topics[term]
+
+    def observe(self, run: BehaviorRun, *, own: bool, engaged: bool) -> None:
+        from pallas.product.llm.memory.followup_guard import episode_topics
+
+        if engaged:
+            self.scenes[run.scene] = self.scenes.get(run.scene, 0) + 1
+        confirmed = run.auto_feedback_payload.get("confirmed_topics") or ()
+        for term in episode_topics(run.user_text) & episode_topics(run.reply_text):
+            if not term.isalpha() or not 2 <= len(term) <= 16:
+                continue
+            points = int(own) + int(engaged and term in confirmed)
+            if points:
+                self.topics[term] = self.topics.get(term, 0) + points
+
+
+SocialIndex = dict[tuple[int, int, int], SocialHistory]
+_social_history: SocialIndex = {}
+
+
+def build_social_history(runs: list[BehaviorRun], now: int) -> SocialIndex:
+    """短期选题依据，不授予共同经历或偏好。"""
+    from pallas.product.llm.memory.followup_guard import allows_topic_followup
+
+    scores: SocialIndex = {}
+    for run in sorted(runs, key=lambda r: r.created_at):
+        if run.disabled or not (run.bot_id and run.group_id and run.user_id) or not 0 < run.created_at <= now:
+            continue
+        if now - run.created_at >= 14 * 86400 or run.final_outcome is None:
+            continue
+        scope = run.bot_id, run.group_id, run.user_id
+        feedback = run.auto_feedback_payload
+        direct = feedback.get("source") in {"session", "mixed"} and not feedback.get("shadow_feedback")
+        if run.final_outcome in (BehaviorOutcome.AWKWARD, BehaviorOutcome.DERAILED):
+            if direct and scope in scores:
+                scores[scope].correct(run)
+            continue
+        if run.scene in (BehaviorScene.LIGHT_HELP, BehaviorScene.PROVOCATION) or feedback.get("rejection_tone"):
+            continue
+        picked = feedback.get("voluntary_reply") is True and feedback.get("social_pick") is True
+        own = picked or (direct and expresses_interest(run.reply_text))
+        engaged = direct and run.final_outcome == BehaviorOutcome.ENGAGED
+        if not (own or engaged) or not allows_topic_followup(run.user_text + run.reply_text):
+            continue
+        scores.setdefault(scope, SocialHistory()).observe(run, own=own, engaged=engaged)
+    return scores
+
+
 def matched_interest(bot_id: int, group_id: int | None, user_id: int, text: str) -> TopicInterest | None:
     from pallas.product.llm.memory.followup_guard import allows_topic_followup
 
@@ -238,6 +297,9 @@ class Participation:
     choice: str = ""
     give_space: bool = False
     new_share: bool = False
+    explore: bool = False
+    interest: int = 0
+    reception: int = 0
 
     def signals(self, *, affinity: float | None, topic_interest: bool, multi_party: bool) -> tuple[str, ...]:
         return tuple(
@@ -251,6 +313,9 @@ class Participation:
                 ("active_plan", self.plan),
                 ("new_plan", self.new_plan),
                 ("new_share", self.new_share),
+                ("explore", self.explore),
+                ("learned_interest", self.interest > 0),
+                ("scene_engaged", self.reception > 0),
                 ("checkin", self.checkin),
                 ("preference", self.choice),
                 ("multi_party", multi_party),
@@ -269,7 +334,7 @@ class Participation:
     def scores(self, text: str) -> bool:
         from pallas.product.llm.reply_necessity import is_low_value_social_turn
 
-        if self.plan or self.new_plan or self.new_share:
+        if self.plan or self.new_plan or self.new_share or self.explore:
             return True
         if not self.topic:
             return False
@@ -291,24 +356,49 @@ class Participation:
         return self.topic.hint() if ambient and self.topic and not self.topic.choice else ""
 
 
-def is_new_share(text: str) -> bool:
-    """只给带具体对象的本人近况一次普通候选资格。"""
+def allows_social_candidate(text: str) -> bool:
     from pallas.product.llm.followup_window import is_followup_stop_request
     from pallas.product.llm.memory.followup_guard import allows_topic_followup
     from pallas.product.llm.reply_necessity import SERIOUS_TURN_RE, is_low_value_social_turn
 
     return bool(
         is_low_value_social_turn(text, sustained=True)
-        and re.match(
-            r"^我(?:(?:刚刚?|今天|昨天|最近)?[\u4e00-\u9fff]{1,3}了[\u4e00-\u9fff]{3,}|"
-            r"最近在[学练做玩读](?!一[个件])[\u4e00-\u9fff]{2,})",
-            text,
-        )
         and not re.search(r"^我(?:的|们|知道|听说|忘|不|没)|验证码|\d{5}|(?<!吉)他|[你她@：:「」“”\[\]]", text)
         and not SERIOUS_TURN_RE.search(text)
         and allows_topic_followup(text)
         and not is_followup_stop_request(text)
         and not derailment_signals(text)
+    )
+
+
+def is_new_share(text: str) -> bool:
+    return bool(
+        re.match(
+            r"^我(?:(?:刚刚?|今天|昨天|最近)?[\u4e00-\u9fff]{1,3}了[\u4e00-\u9fff]{3,}|"
+            r"最近在[学练做玩读](?!一[个件])[\u4e00-\u9fff]{2,})",
+            text,
+        )
+        and allows_social_candidate(text)
+    )
+
+
+def explore_social_turn(scope: tuple[int, int, int], text: str) -> Participation:
+    from pallas.product.llm.memory.followup_guard import episode_topics
+    from pallas.product.llm.message_guard import contains_likely_prompt_injection
+
+    if not allows_social_candidate(text) or contains_likely_prompt_injection(text):
+        return Participation()
+    terms = {term for term in episode_topics(text) if term.isalpha()}
+    if len(terms) < 3:
+        return Participation()
+    history = _social_history.get(scope)
+    if not history:
+        return Participation(explore=True)
+    scene = classify_behavior_scene(user_text=text, recent_texts=[], has_multi_party_overlap=False)
+    return Participation(
+        explore=True,
+        interest=max(history.topics.get(term, 0) for term in terms),
+        reception=history.scenes.get(scene, 0),
     )
 
 
@@ -326,7 +416,8 @@ def participation_for_turn(
         return Participation(give_space=True)
     topic = None
     choice = ""
-    if can_read_behavioral_learning(cfg):
+    learning = can_read_behavioral_learning(cfg)
+    if learning:
         if _pause_until.get((bot, group, user), 0) > time.time():
             return Participation(give_space=True)
         topic = matched_interest(bot, group, user, text)
@@ -343,7 +434,11 @@ def participation_for_turn(
                 return Participation(plan=due, checkin=True)
         if is_plan_share(text, user, cfg):
             return Participation(topic=topic, new_plan=True)
-    return Participation(topic=topic, new_share=not topic and is_new_share(text))
+    if topic or is_new_share(text):
+        return Participation(topic=topic, new_share=not topic)
+    if learning and cfg.llm_current_turn_decision_enabled and cfg.llm_ambient_turn_window:
+        return explore_social_turn((bot, group, user), text)
+    return Participation()
 
 
 async def settle_pending_behavior_runs(*, now: int | None = None) -> int:
@@ -351,7 +446,7 @@ async def settle_pending_behavior_runs(*, now: int | None = None) -> int:
     if not is_llm_session_store_available():
         return 0
     now = int(now or time.time())
-    global _interests, _account_choices, _pause_until
+    global _interests, _account_choices, _pause_until, _social_history
     runs = await asyncio.to_thread(list_behavior_runs, limit=_SETTLE_RUN_LIMIT)
     pending = {}
     for run in runs:
@@ -385,6 +480,7 @@ async def settle_pending_behavior_runs(*, now: int | None = None) -> int:
     from pallas.product.llm.memory.followup_guard import refresh_plan_index
 
     _interests = await asyncio.to_thread(build_topic_interests, runs, now)
+    _social_history = await asyncio.to_thread(build_social_history, runs, now)
     _pause_until = feedback_pauses(runs, now)
     if get_llm_config().llm_account_choices_enabled:
         long_term = await asyncio.to_thread(build_topic_interests, runs, now, for_account=True)

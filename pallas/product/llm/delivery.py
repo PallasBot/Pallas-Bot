@@ -1179,6 +1179,9 @@ async def deliver_llm_callback_success(
                 and isinstance(trace, dict)
                 and not trace.get("tool_call_count")
             )
+            social_pick = (
+                voluntary_reply and task.get("model_selected") and task.get("social_action") in {"ACK", "JOKE"}
+            )
             append_behavior_run(
                 BehaviorRun(
                     request_id=task_id,
@@ -1202,6 +1205,7 @@ async def deliver_llm_callback_success(
                     ],
                     behavior_hint_text=str(task.get("behavior_hint") or "").strip(),
                     auto_feedback_payload={
+                        **({"social_pick": True} if social_pick else {}),
                         **({"agent_trace": parsed_agent_trace} if parsed_agent_trace else {}),
                         "bubble_count": len(delivery_segments),
                         "bubble_rhythm": "multi" if len(delivery_segments) > 1 else "single",

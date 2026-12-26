@@ -34,7 +34,7 @@ _TASK_TOKEN_BUDGETS: dict[TaskBudgetKey, int] = {
     "drunk": 240,
     "affect_refine": 512,
     "memory_extract": 160,
-    "turn_decision": 48,
+    "turn_decision": 512,
     "repeater.semantic_style": 2048,
     "group_jargon": 1024,
     "sticker_vision": 2048,

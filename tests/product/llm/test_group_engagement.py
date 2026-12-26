@@ -345,7 +345,26 @@ def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open
     assert not interests[9, 47, 7]["键盘"].voluntary
     from pallas.product.llm.behavior import BehaviorOutcome
 
+    # 自己挑过的话题可以再考虑，但不代表对方感兴趣。
+    picked = volunteered.model_copy(update={
+        "final_outcome": BehaviorOutcome.IGNORED,
+        "auto_feedback_payload": {
+            "voluntary_reply": True, "social_pick": True, "shadow_feedback": {"reason": "timeout_without_followup"},
+        },
+    })
+    assert not build_topic_interests([picked], 90200)
+    learn = behavior_feedback.build_social_history
+    scope = 9, 47, 7
+    history = learn([picked], 90200)[scope]
+    assert history.topics["键盘"] == 1 and not history.scenes
+    assert not learn([picked, correction], 92000)[scope].topics
+    assert not learn([picked], 90200 + 14 * 86400)
+    assert not learn([picked.model_copy(update={"auto_feedback_payload": {"voluntary_reply": True}})], 90200)
+
     engaged = later.model_copy(update={"final_outcome": BehaviorOutcome.ENGAGED})
+    assert learn([engaged], 90200)[scope].scenes["smalltalk"] == 1
+    assert not learn([engaged, correction], 92000)[scope].scenes["smalltalk"]
+    assert not learn([engaged.model_copy(update={"scene": "light_help"})], 90200)
     active = build_topic_interests([run, engaged], 90200)[9, 47, 7]["键盘"]
     active_turn = behavior_feedback.Participation(topic=active)
     familiar_turn = behavior_feedback.Participation(topic=interests[9, 47, 7]["键盘"])
@@ -644,6 +663,31 @@ def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open
         await say(50, 8, 29, "我第一次做陶杯成功了！")
         await window_for((9, 50)).finish()
         assert len(selected) == 2
+        # 陌生话题只能搭已有抽样；同人有过自主选择时可单独交给模型。
+        await say(57, 7, 101, "面包烤成了板砖，笑死")
+        assert window_for((9, 57)).finish() is None
+        assert choose_topic.await_count == 2
+        monkeypatch.setattr(behavior_feedback, "_social_history", {
+            (9, 57, 7): behavior_feedback.SocialHistory(topics={"面包": 1}),
+            (9, 59, 7): behavior_feedback.SocialHistory(scenes={"smalltalk": 1}),
+        })
+        choose_topic.return_value = {"content": '{"action":"PASS"}'}
+        await say(57, 7, 102, "面包今天又能砸核桃了")
+        await window_for((9, 57)).finish()
+        assert len(selected) == 2
+        assert json.loads(choose_topic.await_args.args[0][-1]["content"])[0]["interest"] == 1
+        await say(58, 7, 103, "面包烤成了板砖，笑死")
+        await say(58, 8, 104, "大家有没有做面包的建议？")
+        await window_for((9, 58)).finish()
+        assert {o["id"] for o in json.loads(choose_topic.await_args.args[0][-1]["content"])} == {103, 104}
+        assert len(selected) == 2
+        await say(59, 7, 105, "这边的医院换了新设备")
+        assert window_for((9, 59)).finish() is None
+        await say(59, 7, 106, "山顶的云全变成粉色了")
+        choose_topic.return_value = {"content": "invalid"}
+        await window_for((9, 59)).finish()
+        assert len(selected) == 2
+        assert json.loads(choose_topic.await_args.args[0][-1]["content"])[0]["reception"] == 1
         await say(51, 7, 26, "大家有没有做面包的建议？")
         await say(51, 8, -27, "我第一次做陶杯成功了！")
         inflight = window_for((9, 51)).finish()
