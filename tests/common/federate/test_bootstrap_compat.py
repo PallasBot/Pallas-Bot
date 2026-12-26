@@ -15,6 +15,13 @@ DEPLOYMENT = "11111111-1111-4111-8111-111111111111"
 COORD = {"redis_url": "redis://coord.invalid:6379/0", "redis_prefix": "pool", "claim_ttl_sec": 3600}
 
 
+def test_explicit_federate_id_works_without_community_store(monkeypatch):
+    from pallas.core.platform.federate import config
+
+    monkeypatch.setattr(store, "load_community_stats_state", Mock(side_effect=OSError("unavailable")))
+    assert config.resolved_federate_id(config.FederateConfig(federate_id=" explicit ")) == "explicit"
+
+
 def payload(**changes):
     return (
         dict(

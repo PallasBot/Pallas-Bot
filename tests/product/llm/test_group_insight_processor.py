@@ -24,12 +24,14 @@ async def recent_groups_for_bots(bot_ids, *, since_time, limit):
             "insert into message values(?,?,?)",
             [
                 (100, 42, since_time), (100, 7, since_time), (100, 7, since_time), (100, 43, since_time),
-                (200, 7, since_time), (200, 8, since_time), (200, 1, since_time - 1), (300, 6, since_time),
+                (200, 7, since_time), (200, 8, since_time + 7 * 86400), (200, 1, since_time - 1), (300, 6, since_time),
+                (100, 7, since_time + 86400), (100, 42, since_time + 2 * 86400 - 1),
             ],
         )
-        stmt = recent_groups_query(bot_ids, since_time=since_time, limit=min(limit, 2))
-        rows = db.execute(str(stmt.compile(compile_kwargs={"literal_binds": True}))).fetchall()
-        assert rows == [(100, 7), (100, 42), (200, 7), (200, 8)]
+        for days in (1, 7):
+            stmt = recent_groups_query(bot_ids, since_time=since_time, limit=min(limit, 2), days=days)
+            rows = db.execute(str(stmt.compile(compile_kwargs={"literal_binds": True}))).fetchall()
+            assert rows == [(100, 7), (100, 42), (200, 7), (200, 8)]
         return {group for _, group in rows}
     finally:
         db.close()

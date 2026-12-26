@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import stat
 import threading
 from dataclasses import dataclass
 from pathlib import Path  # noqa: TC003
@@ -31,11 +32,11 @@ def providers_store_path() -> Path:
 def providers_store_disk_revision() -> tuple[int, int] | None:
     """返回 (mtime_ns, size)；文件不存在则为 None。"""
     path = providers_store_path()
-    if not path.is_file():
-        return None
     try:
         st = path.stat()
-    except OSError:
+    except (OSError, ValueError):
+        return None
+    if not stat.S_ISREG(st.st_mode):
         return None
     return (int(st.st_mtime_ns), int(st.st_size))
 

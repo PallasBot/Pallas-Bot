@@ -14,8 +14,8 @@ from pydantic import BaseModel
 
 from pallas.core.foundation.config.repo_settings import (
     repo_env_raw_value,
-    repo_settings_disk_revision,
     repo_settings_files_exist,
+    runtime_settings_revision,
 )
 
 from .registry import PluginWebuiConfigHooks, register_plugin_webui_config
@@ -142,7 +142,7 @@ def install_hot_reload_config[C: BaseModel](
 
     def get() -> C:
         nonlocal cached, disk_rev
-        rev = repo_settings_disk_revision()
+        rev = runtime_settings_revision()
         with lock:
             if disk_rev is not None and rev != disk_rev:
                 cached = None

@@ -697,7 +697,7 @@ def register_system_home_router(
 
         from .manager import inspect_bot_deployment
 
-        deploy = inspect_bot_deployment()
+        deploy = await asyncio.to_thread(inspect_bot_deployment)
         return {
             "ok": True,
             "data": {

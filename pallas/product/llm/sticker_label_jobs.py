@@ -83,6 +83,12 @@ def sticker_label_runtime_redis_key() -> str:
     return sticker_label_runtime_state.sticker_label_runtime_redis_key()
 
 
+async def sticker_label_gates() -> tuple[bool, bool]:
+    """一次读取暂停和熔断状态，避免在消息循环同步访问 Redis。"""
+    state = await asyncio.to_thread(sticker_label_runtime_state.snapshot)
+    return bool(state["paused"]), time.time() < float(state["circuit_until"])
+
+
 def sticker_label_realtime_budget_ok() -> bool:
     """实时标注每日预算闸：按当日已成功标注次数限制，避免无上限消耗。"""
     from pallas.product.llm.config import get_llm_config
@@ -172,15 +178,16 @@ async def enqueue_sticker_label_candidate(*, cache_key: str, content: bytes, sou
 
     if not llm_calls_enabled():
         return False
-    if lazy_sticker_labels_paused():
+    paused, circuit_open = await sticker_label_gates()
+    if paused:
         return False
-    if not sticker_label_realtime_budget_ok():
+    if not await asyncio.to_thread(sticker_label_realtime_budget_ok):
         from pallas.product.llm.task_metrics import record_bot_llm_task
 
         record_bot_llm_task("sticker_label", "submit_skip")
         return False
     source_name = source.value
-    if sticker_label_circuit_open():
+    if circuit_open:
         from pallas.product.llm.task_metrics import record_bot_llm_task
 
         record_bot_llm_task("sticker_label", "submit_skip")
@@ -363,7 +370,7 @@ async def handle_sticker_label_visual(payload: dict[str, Any]) -> None:
     expected_hash = str(payload.get("content_hash") or "").strip()
     observation = dict(payload.get("observation") or {})
     observation.update({"state": "running", "started_at": time.time()})
-    if sticker_label_circuit_open():
+    if await asyncio.to_thread(sticker_label_circuit_open):
         from pallas.product.llm.task_metrics import record_bot_llm_task
 
         record_bot_llm_task("sticker_label", "submit_skip")
@@ -399,7 +406,7 @@ async def handle_sticker_label_visual(payload: dict[str, Any]) -> None:
             pass
         await sticker_label_repository().upsert(label)
         await sync_sticker_library_label(label, content, payload.get("source"))
-        sticker_label_circuit_record(True)
+        await asyncio.to_thread(sticker_label_circuit_record, True)
         from pallas.product.llm.task_metrics import record_bot_llm_task
 
         record_bot_llm_task("sticker_label", "callback_ok")
@@ -435,7 +442,7 @@ async def handle_sticker_label_visual(payload: dict[str, Any]) -> None:
             logger.info("Sticker label content was rejected for job [{}]: [{}]", job_id, type(exc).__name__)
             return
         if failure_state not in {"parse_error", "no_vision"}:
-            sticker_label_circuit_record(False)
+            await asyncio.to_thread(sticker_label_circuit_record, False)
             record_bot_llm_task("sticker_label", "callback_fail")
         observation.update({
             "state": failure_state,

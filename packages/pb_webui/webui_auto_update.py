@@ -389,7 +389,7 @@ async def _run_bot_target(*, config: Any | None = None, force: bool = False) -> 
         )
         return out
 
-    deploy = inspect_bot_deployment()
+    deploy = await asyncio.to_thread(inspect_bot_deployment)
     eligible, skip_reason = bot_auto_update_eligibility(deploy, update_track)
     if not eligible:
         out = {"result": "skipped", "reason": f"deploy:{skip_reason or 'unknown'}"}

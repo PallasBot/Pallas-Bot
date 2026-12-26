@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import time
 from typing import TYPE_CHECKING
 
-from sqlalchemy import and_, case, func, or_, select
+from sqlalchemy import and_, case, func, or_, select, union_all
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import aliased
 
@@ -34,13 +35,23 @@ def row_to_message(row: MessageRow) -> Message:
     )
 
 
-def recent_groups_query(bot_ids: set[int], *, since_time: int, limit: int):
-    pairs = (
-        select(MessageRow.bot_id, MessageRow.group_id)
-        .where(MessageRow.bot_id.in_(bot_ids), MessageRow.time >= since_time)
-        .distinct()
-        .subquery()
-    )
+DAY_SECONDS = 86400
+MAX_BIGINT = 2**63 - 1
+
+
+def recent_groups_query(bot_ids: set[int], *, since_time: int, limit: int, days: int = 1):
+    base = select(MessageRow.bot_id, MessageRow.group_id).where(MessageRow.bot_id.in_(bot_ids)).distinct()
+    # 双侧范围让 PG 通用计划也能使用时间索引。尾段包含所有未来时间戳。
+    windows = []
+    for day in range(max(1, days)):
+        start = since_time + day * DAY_SECONDS
+        end = start + DAY_SECONDS - 1 if day + 1 < days else MAX_BIGINT
+        windows.append(base.where(MessageRow.time >= start, MessageRow.time <= end))
+    if days > 1:
+        daily = union_all(*windows).subquery()
+        pairs = select(daily).distinct().subquery()
+    else:
+        pairs = windows[0].subquery()
     rank = func.row_number().over(partition_by=pairs.c.bot_id, order_by=pairs.c.group_id)
     ranked = select(pairs, rank.label("rn")).subquery()
     return (
@@ -174,7 +185,8 @@ class PgMessageRepository:
         return [row_to_message(r) for r in rows]
 
     async def recent_groups_for_bots(self, bot_ids: set[int], *, since_time: int, limit: int) -> set[int]:
-        stmt = recent_groups_query(bot_ids, since_time=since_time, limit=limit)
+        days = max(1, min(7, (int(time.time()) - since_time) // DAY_SECONDS))
+        stmt = recent_groups_query(bot_ids, since_time=since_time, limit=limit, days=days)
         async with _repo.get_session(read_only=True) as session:
             return {int(row[1]) for row in await session.execute(stmt)}
 

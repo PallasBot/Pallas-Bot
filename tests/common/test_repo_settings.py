@@ -471,10 +471,17 @@ def test_get_invalidates_cache_when_webui_json_changes(tmp_path: Path, monkeypat
     handle = install_hot_reload_config(Cfg, config_module="test.shard_reload")
     assert handle.get().flag is False
     webui.write_text('{"env": {"FLAG": "true"}}', encoding="utf-8")
-    import time
+    async def check_reload():
+        assert handle.get().flag is True
+        webui.write_text('{"env": {"FLAG": "false"}}', encoding="utf-8")
+        assert handle.get().flag is True
+        await asyncio.sleep(0)
+        assert handle.get().flag is False
+        webui.write_text('{"env": {"FLAG": "true"}}', encoding="utf-8")
+        rs.clear_merged_repo_settings_cache()
+        assert handle.get().flag is True
 
-    time.sleep(0.05)
-    assert handle.get().flag is True
+    asyncio.run(check_reload())
 
 
 def test_apply_repo_settings_does_not_override_environ(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
