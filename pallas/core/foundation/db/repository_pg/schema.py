@@ -93,15 +93,16 @@ class ContextRow(Base):
     ban: Mapped[list[ContextBanRow]] = relationship("ContextBanRow", cascade="all, delete-orphan", lazy="noload")
 
 
+MESSAGE_EVENT_KEY = ("group_id", "bot_id", "message_id", "time", "user_id")
+
+
 class MessageRow(Base):
     __tablename__ = "message"
     __table_args__ = (
         Index("ix_message_time", "time"),
         Index("ix_message_group_time", "group_id", "time"),
         Index("ix_message_group_user_time", "group_id", "user_id", "time"),
-        # 消息幂等落库锚点：同 (group_id, bot_id, message_id) 只留一条。
-        # message_id 为 NULL 的行不参与冲突（PG 中 NULL <> NULL，互不冲突）。
-        Index("uq_message_group_bot_message_id", "group_id", "bot_id", "message_id", unique=True),
+        Index("uq_message_event", *MESSAGE_EVENT_KEY, unique=True),
         {"sqlite_autoincrement": True},
     )
 

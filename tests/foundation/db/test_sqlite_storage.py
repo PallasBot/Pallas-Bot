@@ -137,6 +137,13 @@ async def test_sqlite_file_stores_messages_config_and_jobs_across_restart(sqlite
         message_ids = (await session.execute(select(MessageRow.id))).scalars().all()
     assert message_ids == [1]
 
+    newer = message.model_copy(update={"time": message.time + 86400, "user_id": 77})
+    await messages.bulk_insert([message, newer, newer, newer.model_copy(update={"bot_id": 88})])
+    recent = await messages.find_recent_distinct_in_group(message.group_id)
+    assert [row.user_id for row in recent] == [message.user_id, 77]
+    matches = await messages.find_by_message_ids(message.group_id, [message.message_id])
+    assert len(matches) == 2 and all(row.user_id == 77 for row in matches)
+
     config = SqliteConfigRepository("bot_config", "account")
     row, created = await config.get_or_create(3023094357, admins=[3023094357])
     assert created is True
@@ -161,7 +168,7 @@ async def test_sqlite_file_stores_messages_config_and_jobs_across_restart(sqlite
     await init_sqlite_storage(sqlite_file)
     try:
         persisted_messages = await SqliteMessageRepository().find_recent_in_group(733291779, limit=10)
-        assert len(persisted_messages) == 1
+        assert len(persisted_messages) == 3
         assert persisted_messages[0].raw_message == "sqlite-persistence-proof"
 
         config = SqliteConfigRepository("bot_config", "account")
@@ -643,7 +650,7 @@ async def test_sqlite_interrupted_bootstrap_rolls_back_and_can_retry(tmp_path, m
     await init_sqlite_storage(path)
     try:
         with sqlite3.connect(path) as connection:
-            assert connection.execute("PRAGMA user_version").fetchone()[0] == 4
+            assert connection.execute("PRAGMA user_version").fetchone()[0] == 5
     finally:
         await dispose_sqlite_storage()
 
@@ -655,13 +662,16 @@ async def test_sqlite_migrates_v2_database_to_sticker_library_schema(tmp_path) -
     await dispose_sqlite_storage()
     with sqlite3.connect(path) as connection:
         connection.execute("DROP TABLE sticker_library")
+        connection.execute("DROP INDEX uq_message_event")
+        connection.execute("CREATE UNIQUE INDEX uq_message_group_bot_message_id ON message(group_id, bot_id, message_id)")
         connection.execute("ALTER TABLE llm_memory_entry DROP COLUMN subject_user_id")
         connection.execute("PRAGMA user_version = 2")
 
     await init_sqlite_storage(path)
     try:
         with sqlite3.connect(path) as connection:
-            assert connection.execute("PRAGMA user_version").fetchone()[0] == 4
+            assert connection.execute("PRAGMA user_version").fetchone()[0] == 5
+            assert not any(row[1] == "uq_message_group_bot_message_id" for row in connection.execute("PRAGMA index_list(message)"))
             connection.execute("SELECT subject_user_id FROM llm_memory_entry")
             assert (
                 connection.execute(
@@ -680,13 +690,13 @@ async def test_sqlite_rejects_schema_version_without_migration(tmp_path) -> None
     await dispose_sqlite_storage()
 
     with sqlite3.connect(path) as connection:
-        connection.execute("PRAGMA user_version = 5")
+        connection.execute("PRAGMA user_version = 6")
 
     with pytest.raises(RuntimeError, match="newer than supported"):
         await init_sqlite_storage(path)
 
     with sqlite3.connect(path) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 5
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 6
         assert (
             connection.execute(
                 "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' LIMIT 1"
@@ -845,10 +855,10 @@ async def test_sqlite_file_validator_rejects_incomplete_real_schema(sqlite_file,
     with sqlite3.connect(sqlite_file) as connection:
         connection.execute("PRAGMA foreign_keys = OFF")
         if defect == "partial_unique":
-            connection.execute("DROP INDEX uq_message_group_bot_message_id")
+            connection.execute("DROP INDEX uq_message_event")
             connection.execute(
-                "CREATE UNIQUE INDEX uq_message_group_bot_message_id "
-                "ON message (group_id, bot_id, message_id) WHERE message_id > 0"
+                "CREATE UNIQUE INDEX uq_message_event "
+                "ON message (group_id, bot_id, message_id, time, user_id) WHERE message_id > 0"
             )
             connection.execute(
                 """
@@ -1176,7 +1186,7 @@ asyncio.run(main())
     assert second.returncode != 0, second_output
     assert "active [bot] runtime" in second_output[1]
     with sqlite3.connect(database) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 5
 
 
 def test_sqlite_bot_and_work_runtimes_coexist_across_processes(tmp_path) -> None:

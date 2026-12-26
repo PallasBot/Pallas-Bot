@@ -16,8 +16,8 @@ from pallas.core.foundation.fs_lock import interprocess_file_lock, try_interproc
 from pallas.core.foundation.paths import PROJECT_ROOT
 
 _APPLICATION_ID = 0x50414C4C
-_SCHEMA_VERSION = 4
-_SQLITE_MIGRATIONS = frozenset({2, 3})
+_SCHEMA_VERSION = 5
+_SQLITE_MIGRATIONS = frozenset({2, 3, 4})
 _SQLITE_RUNTIME_ROLES = ("bot", "work")
 _engine: AsyncEngine | None = None
 _session_factory: async_sessionmaker[AsyncSession] | None = None
@@ -138,6 +138,10 @@ def _migrate_sqlite_schema(connection) -> None:
         StickerLibraryRow.__table__.create(connection, checkfirst=True)
     if "subject_user_id" not in {col["name"] for col in inspect(connection).get_columns("llm_memory_entry")}:
         connection.exec_driver_sql("ALTER TABLE llm_memory_entry ADD COLUMN subject_user_id BIGINT")
+    connection.exec_driver_sql(
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_message_event ON message (group_id, bot_id, message_id, time, user_id)"
+    )
+    connection.exec_driver_sql("DROP INDEX IF EXISTS uq_message_group_bot_message_id")
     connection.exec_driver_sql(f"PRAGMA user_version = {_SCHEMA_VERSION}")
 
 

@@ -9,8 +9,8 @@ from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import aliased
 
 from pallas.core.foundation.db.repository_pg.lifecycle import _s
-from pallas.core.foundation.db.repository_pg.message_repo import row_to_message
-from pallas.core.foundation.db.repository_pg.schema import MessageRow
+from pallas.core.foundation.db.repository_pg.message_repo import latest_message_copies, row_to_message
+from pallas.core.foundation.db.repository_pg.schema import MESSAGE_EVENT_KEY, MessageRow
 from pallas.core.foundation.db.sqlite_storage import get_sqlite_session
 
 if TYPE_CHECKING:
@@ -66,7 +66,10 @@ class SqliteMessageRepository:
             MessageRow,
             func
             .row_number()
-            .over(partition_by=partition_key, order_by=(MessageRow.time.desc(), MessageRow.id.desc()))
+            .over(
+                partition_by=(MessageRow.message_id, partition_key, MessageRow.time, MessageRow.user_id),
+                order_by=MessageRow.id.desc(),
+            )
             .label("_message_rank"),
         ).where(MessageRow.group_id == int(group_id))
         if before_time is not None:
@@ -110,7 +113,7 @@ class SqliteMessageRepository:
         )
         async with get_sqlite_session() as session:
             rows = list((await session.execute(stmt)).scalars().all())
-        return [row_to_message(row) for row in rows]
+        return latest_message_copies(rows)
 
     async def list_group_messages_after(
         self,
@@ -181,6 +184,6 @@ class SqliteMessageRepository:
                     }
                     for message in messages[start : start + self._BULK_BATCH_SIZE]
                 ]
-                stmt = insert(MessageRow).on_conflict_do_nothing(index_elements=["group_id", "bot_id", "message_id"])
+                stmt = insert(MessageRow).on_conflict_do_nothing(index_elements=MESSAGE_EVENT_KEY)
                 await session.execute(stmt, values)
             await session.commit()

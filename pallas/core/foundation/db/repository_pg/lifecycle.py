@@ -391,7 +391,7 @@ _MESSAGE_UNIQUE_ANCHOR_STEP = "ddl.message_unique_anchor"
 
 
 def _ensure_pg_message_unique_anchor(connection) -> None:
-    """message 表补 (group_id, bot_id, message_id) 唯一锚点，落库幂等。
+    """按群、账号、消息号、协议时间和发送人幂等落库。
 
     先删历史重复行（保留最小 id）再建唯一约束；message_id 为 NULL 的行不参与冲突。
     删除只需一次：取事务级 advisory lock 串行化多进程后查 schema_migrations marker，
@@ -420,15 +420,28 @@ def _ensure_pg_message_unique_anchor(connection) -> None:
                 "AND a.group_id = b.group_id "
                 "AND a.bot_id = b.bot_id "
                 "AND a.message_id = b.message_id "
+                "AND a.time = b.time AND a.user_id = b.user_id "
                 "AND a.id > b.id"
             )
         )
     connection.execute(
         text(
-            "CREATE UNIQUE INDEX IF NOT EXISTS uq_message_group_bot_message_id "
-            "ON message (group_id, bot_id, message_id)"
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_message_event "
+            "ON message (group_id, bot_id, message_id, time, user_id)"
         )
     )
+    valid = connection.execute(
+        text(
+            "SELECT indisvalid AND indisunique FROM pg_index WHERE indexrelid = 'uq_message_event'::regclass "
+            "AND indrelid = 'message'::regclass AND indpred IS NULL AND indnkeyatts = 5 "
+            "AND ARRAY(SELECT attname::text FROM pg_attribute WHERE attrelid=indexrelid "
+            "AND attnum BETWEEN 1 AND 5 ORDER BY attnum) "
+            "= ARRAY['group_id','bot_id','message_id','time','user_id']"
+        )
+    ).scalar()
+    if not valid:
+        raise RuntimeError("Invalid message event index; retaining previous unique index")
+    connection.execute(text("DROP INDEX IF EXISTS uq_message_group_bot_message_id"))
     if not already_applied:
         connection.execute(
             text(
