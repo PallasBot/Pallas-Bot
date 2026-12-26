@@ -19,6 +19,10 @@ from packages.pb_webui.console_openapi_models import (
     PluginConfigApplyErrorResponse as _PluginConfigApplyErrorResponse,
 )
 from packages.pb_webui.console_openapi_models import (
+    PluginConfigBatch,
+    _ApiOkResponse,
+)
+from packages.pb_webui.console_openapi_models import (
     PluginConfigData as _PluginConfigData,
 )
 from packages.pb_webui.console_openapi_models import (
@@ -33,11 +37,9 @@ from packages.pb_webui.console_openapi_models import (
 from packages.pb_webui.console_openapi_models import (
     PluginGovernanceUpdateData as _PluginGovernanceUpdateData,
 )
-from packages.pb_webui.console_openapi_models import (
-    _ApiOkResponse,
-)
 from packages.pb_webui.console_openapi_models import plugin_config_response as _plugin_config_response
 from pallas.console.webui import PluginConfigApplyError, plugin_config_payload
+from pallas.core.foundation.config.repo_settings import SettingsConflictError, settings_version
 
 from .config import Config
 from .console_read_cache import cached_read, drop_read_cache
@@ -231,12 +233,14 @@ class _PluginConfigUpdateBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     values: dict[str, Any] = Field(default_factory=dict)
+    revision: str | None = None
 
 
 class _PluginConfigRawBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     toml: str = ""
+    revision: str | None = None
 
 
 PluginConfigUpdateBody = _PluginConfigUpdateBody
@@ -1649,7 +1653,7 @@ def register_plugins_console_router(
             },
         })
 
-    @router.get(f"{x}/plugins/{{plugin_name}}/config/history", response_model=_ApiOkResponse[list[dict[str, Any]]])
+    @router.get(f"{x}/plugins/{{plugin_name}}/config/history", response_model=_ApiOkResponse[list[PluginConfigBatch]])
     async def _plugin_config_history(plugin_name: str) -> JSONResponse:
         from pallas.console.webui.config_history import history
 
@@ -1662,6 +1666,7 @@ def register_plugins_console_router(
         responses={200: {"model": _ApiOkResponse[_PluginConfigData]}},
     )
     async def _plugin_config_get(plugin_name: str) -> dict[str, Any]:
+        revision = settings_version()
         try:
             data = plugin_config_payload(plugin_name)
         except ValueError:
@@ -1669,7 +1674,7 @@ def register_plugins_console_router(
             data = {"plugin": plugin_name, "module": "", "fields": [], "unexpected_keys": []}
         except Exception as e:  # noqa: BLE001
             raise HTTPException(status_code=500, detail=str(e)) from e
-        return _plugin_config_response(data)
+        return _plugin_config_response({**data, "revision": revision})
 
     @router.get(
         f"{x}/plugins/{{plugin_name}}/config/raw",
@@ -1681,11 +1686,12 @@ def register_plugins_console_router(
         from pallas.console.webui.plugin_api import plugin_config_raw_toml
 
         _ensure_plugin_raw_config_supported(plugin_name)
+        revision = settings_version()
         try:
             text = plugin_config_raw_toml(plugin_name)
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
-        return {"ok": True, "data": {"toml": text}}
+        return {"ok": True, "data": {"toml": text, "revision": revision}}
 
     @router.put(
         f"{x}/plugins/{{plugin_name}}/config/raw",
@@ -1707,7 +1713,9 @@ def register_plugins_console_router(
         check_pallas_write_token(plugin_config, x_pallas_token=x_pallas_token, token=token)
         _ensure_plugin_raw_config_supported(plugin_name)
         try:
-            data = apply_plugin_config_raw_toml(plugin_name, str(body.toml or ""))
+            data = apply_plugin_config_raw_toml(plugin_name, str(body.toml or ""), revision=body.revision)
+        except SettingsConflictError as e:
+            raise HTTPException(status_code=409, detail=str(e)) from e
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
         return _plugin_config_response(data)
@@ -1728,7 +1736,9 @@ def register_plugins_console_router(
         try:
             from pallas.console.webui.config_history import save
 
-            data = save(plugin_name, dict(body.values or {}))
+            data = save(plugin_name, dict(body.values or {}), revision=body.revision)
+        except SettingsConflictError as e:
+            raise HTTPException(status_code=409, detail=str(e)) from e
         except PluginConfigApplyError as e:
             raise HTTPException(status_code=500, detail=e.detail) from None
         except ValueError as e:

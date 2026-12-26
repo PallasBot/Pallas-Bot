@@ -552,6 +552,38 @@ def isolated_webui_settings(tmp_path, monkeypatch):
     clear_llm_config_cache()
 
 
+def test_core_save_one_commit_and_stale_draft(isolated_webui_settings, monkeypatch):
+    from pallas.console.webui.config_history import history, save
+    from pallas.core.foundation.config import repo_settings as rs
+
+    writes = []
+    write = rs._atomic_write_text
+    def track(path, text):
+        if path == rs.repo_webui_settings_path():
+            writes.append(text)
+        write(path, text)
+    monkeypatch.setattr(rs, "_atomic_write_text", track)
+    saved = save("pb_core", {"smtp_port": 2525, "gate_queue_warn_ms": 120})
+    assert len(writes) == 1
+    assert len(history("pb_core")[0]["changes"]) == 2
+    save("pb_core", {"smtp_port": 2526}, revision=saved["revision"])
+    with pytest.raises(rs.SettingsConflictError):
+        save("pb_core", {"smtp_port": 2527}, revision=saved["revision"])
+    assert rs.repo_env_raw_value("PALLAS_SMTP_PORT") == "2526"
+    with rs.guard_settings_version(rs.settings_version()):
+        rs.repo_webui_settings_path().write_bytes(rs.repo_webui_settings_path().read_bytes() + b" ")
+        with pytest.raises(rs.SettingsConflictError):
+            rs.upsert_repo_settings_items({"PALLAS_SMTP_PORT": "2529"})
+    original = rs.repo_webui_settings_path().read_bytes()
+    def fail(*args):
+        raise OSError("disk full")
+    monkeypatch.setattr(rs, "_atomic_write_text", fail)
+    with pytest.raises(OSError):
+        save("pb_core", {"smtp_port": 2528, "gate_queue_warn_ms": 140})
+    assert rs.repo_webui_settings_path().read_bytes() == original
+    assert rs.repo_env_raw_value("PALLAS_SMTP_PORT") == "2526"
+
+
 def test_config_history_rollback_checks_current_and_excludes_secrets(isolated_webui_settings):
     from pallas.console.webui.config_history import history, save
     from pallas.core.foundation.config import repo_settings as rs

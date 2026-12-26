@@ -24,6 +24,30 @@ from pallas.core.foundation.paths import PROJECT_ROOT as _REPO_ROOT
 
 _log = logging.getLogger(__name__)
 settings_change_hook: ContextVar[Any] = ContextVar("settings_change_hook", default=None)
+_write_revision: ContextVar[list[str] | None] = ContextVar("settings_revision", default=None)
+
+
+class SettingsConflictError(ValueError):
+    def __init__(self):
+        super().__init__("配置已被其他操作修改，请刷新后核对再保存")
+
+
+def settings_version() -> str:
+    return ",".join(f"{mtime}:{size}" for mtime, size in repo_settings_disk_revision()) or "initial"
+
+
+@contextmanager
+def guard_settings_version(expected: str | None) -> Generator[list[str], None, None]:
+    version = [settings_version()]
+    if expected is not None and expected != version[0]:
+        raise SettingsConflictError
+    token = _write_revision.set(version)
+    try:
+        yield version
+    finally:
+        _write_revision.reset(token)
+
+
 _original_environment: dict[str, str | None] = {}
 
 
@@ -598,6 +622,7 @@ def _load_webui_json_document() -> dict[str, Any]:
 def _upsert_repo_settings_items(
     items: dict[str, str],
     *,
+    remove: frozenset[str] = frozenset(),
     only_if_missing: tuple[str, ...] = (),
     inherit: frozenset[str] = frozenset(),
 ) -> bool:
@@ -611,6 +636,9 @@ def _upsert_repo_settings_items(
     )
     path = repo_webui_settings_path()
     with repo_webui_settings_lock(path):
+        version = _write_revision.get()
+        if version and version[0] != settings_version():
+            raise SettingsConflictError
         doc = _load_webui_json_document()
         env = doc.setdefault("env", {})
         if not isinstance(env, dict):
@@ -623,7 +651,12 @@ def _upsert_repo_settings_items(
             raise ValueError("覆盖已变化，请刷新配置后重试")
         fallback = inherited_repo_settings(set(inherit)) if inherit else {}
         if hook := settings_change_hook.get():
-            hook(doc, {key: None if key in inherit else items[key] for key in keys})
+            updates = {k.strip().upper(): v for k, v in items.items()}
+            hook(doc, {key: None if key in inherit or key in remove else updates[key] for key in keys})
+            # 热载可能派生后台任务，不能把本次请求的写入上下文传给它们。
+            settings_change_hook.set(None)
+        if version:
+            _write_revision.set(None)
         logger.info("配置落盘，keys [{}]（值已省略）", ",".join(keys))
         for k, v in items.items():
             key = (k or "").strip().upper()
@@ -631,8 +664,8 @@ def _upsert_repo_settings_items(
                 continue
             if is_misplaced_ai_env_key(key):
                 continue
-            if key in inherit:
-                env.pop(key)
+            if key in inherit or key in remove:
+                env.pop(key, None)
             else:
                 env[key] = v
         doc["sections"] = rebuild_webui_json_sections(env)
@@ -642,6 +675,8 @@ def _upsert_repo_settings_items(
                 json.dumps(doc, ensure_ascii=False, indent=2) + "\n",
             )
             clear_merged_repo_settings_cache()
+            if version:
+                version[0] = settings_version()
             _export_webui_inspection_toml_locked(env, doc["sections"])
         except Exception:
             logger.exception("配置落盘失败，keys [{}]", ",".join(keys))
@@ -651,7 +686,7 @@ def _upsert_repo_settings_items(
             if not key or is_misplaced_ai_env_key(key):
                 continue
             _original_environment.setdefault(key, os.environ.get(key))
-            value = fallback.get(key, v)
+            value = None if key in remove else fallback.get(key, v)
             if value is None:
                 os.environ.pop(key, None)
             else:
@@ -673,9 +708,11 @@ def _upsert_repo_settings_items(
     return True
 
 
-def upsert_repo_settings_items(items: dict[str, str], *, inherit: frozenset[str] = frozenset()) -> None:
+def upsert_repo_settings_items(
+    items: dict[str, str], *, inherit: frozenset[str] = frozenset(), remove: frozenset[str] = frozenset()
+) -> None:
     """WebUI / 插件配置保存：写入统一 ``data/pallas_config/webui.json``。"""
-    _upsert_repo_settings_items(items, inherit=inherit)
+    _upsert_repo_settings_items(items, inherit=inherit, remove=remove)
 
 
 def upsert_repo_settings_items_if_missing(

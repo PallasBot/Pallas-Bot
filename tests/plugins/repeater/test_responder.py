@@ -825,6 +825,28 @@ async def test_reply_post_proc_via_responder():
         reply_dict.clear()
 
 
+def test_reload_updates_existing_group_windows_and_learning(monkeypatch):
+    from packages.repeater import config, responder
+    from packages.repeater.ban_manager import BanManager
+    from packages.repeater.message_store import MessageStore
+    from packages.repeater.model import Chat
+    from packages.repeater.speaker import Speaker
+
+    old = responder.plugin_config
+    monkeypatch.setattr(Chat, "_recent_topics", {1: deque("abc", maxlen=3)})
+    monkeypatch.setattr(Speaker, "_recent_speak", {1: deque("abc", maxlen=3)})
+    try:
+        config.sync_repeater_runtime_constants(old.model_copy(update={
+            "topics_size": 2, "duplicate_reply": 1, "save_count_threshold": 345, "cross_group_threshold": 17,
+        }))
+        assert list(Chat._recent_topics[1]) == ["b", "c"]
+        assert list(Speaker._recent_speak[1]) == ["c"]
+        assert MessageStore.SAVE_COUNT_THRESHOLD == 345
+        assert BanManager.CROSS_GROUP_THRESHOLD == 17
+    finally:
+        config.sync_repeater_runtime_constants(old)
+
+
 def test_choose_reply_mode_prefers_ghost_when_chaos_bias_is_high():
     from packages.repeater.responder import Responder
     from pallas.product.persona.model import ResolvedPersona

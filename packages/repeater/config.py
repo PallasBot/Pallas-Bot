@@ -1,3 +1,4 @@
+from collections import deque
 from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
@@ -300,6 +301,9 @@ def sync_repeater_runtime_constants(cfg: Config) -> None:
     from . import emoji_reaction as emoji_mod
     from . import model as model_mod
     from . import responder as resp_mod
+    from .ban_manager import BanManager
+    from .message_store import MessageStore
+    from .speaker import Speaker
 
     configure_archive(cfg.diagnostic_message_archive)
     configure_message_preview(cfg.diagnostic_message_preview or cfg.diagnostic_message_archive)
@@ -307,42 +311,20 @@ def sync_repeater_runtime_constants(cfg: Config) -> None:
         mod.plugin_config = cfg
 
     choice = list(range(cfg.answer_threshold - len(cfg.answer_threshold_weights) + 1, cfg.answer_threshold + 1))
-    chat_attrs = {
-        "ANSWER_THRESHOLD": cfg.answer_threshold,
-        "ANSWER_THRESHOLD_WEIGHTS": cfg.answer_threshold_weights,
-        "TOPICS_SIZE": cfg.topics_size,
-        "TOPICS_IMPORTANCE": cfg.topics_importance,
-        "IMAGE_CANDIDATE_WEIGHT": cfg.image_candidate_weight,
-        "CROSS_GROUP_THRESHOLD": cfg.cross_group_threshold,
-        "REPEAT_THRESHOLD": cfg.repeat_threshold,
-        "SPEAK_THRESHOLD": cfg.speak_threshold,
-        "DUPLICATE_REPLY": cfg.duplicate_reply,
-        "SPLIT_PROBABILITY": cfg.split_probability,
-        "SPEAK_CONTINUOUSLY_PROBABILITY": cfg.speak_continuously_probability,
-        "SPEAK_POKE_PROBABILITY": cfg.speak_poke_probability,
-        "SPEAK_CONTINUOUSLY_MAX_LEN": cfg.speak_continuously_max_len,
-        "SAVE_TIME_THRESHOLD": cfg.save_time_threshold,
-        "SAVE_COUNT_THRESHOLD": cfg.save_count_threshold,
-        "SAVE_RESERVED_SIZE": cfg.save_reserved_size,
-        "ANSWER_THRESHOLD_CHOICE_LIST": choice,
-    }
-    responder_attrs = {
-        "ANSWER_THRESHOLD": cfg.answer_threshold,
-        "ANSWER_THRESHOLD_WEIGHTS": cfg.answer_threshold_weights,
-        "TOPICS_SIZE": cfg.topics_size,
-        "TOPICS_IMPORTANCE": cfg.topics_importance,
-        "IMAGE_CANDIDATE_WEIGHT": cfg.image_candidate_weight,
-        "CROSS_GROUP_THRESHOLD": cfg.cross_group_threshold,
-        "REPEAT_THRESHOLD": cfg.repeat_threshold,
-        "DUPLICATE_REPLY": cfg.duplicate_reply,
-        "SPLIT_PROBABILITY": cfg.split_probability,
-        "SAVE_RESERVED_SIZE": cfg.save_reserved_size,
-        "ANSWER_THRESHOLD_CHOICE_LIST": choice,
-    }
-    for name, value in chat_attrs.items():
-        setattr(model_mod.Chat, name, value)
-    for name, value in responder_attrs.items():
-        setattr(resp_mod.Responder, name, value)
+    # 旧类属性只同步同名配置；各模块使用同一份已校验快照。
+    for cls in (model_mod.Chat, resp_mod.Responder, MessageStore, Speaker, BanManager):
+        for key in Config.model_fields:
+            if hasattr(cls, key.upper()):
+                setattr(cls, key.upper(), getattr(cfg, key))
+    for cls in (model_mod.Chat, resp_mod.Responder):
+        cls.ANSWER_THRESHOLD_CHOICE_LIST = choice.copy()
+    for windows, size in (
+        (model_mod.Chat._recent_topics, cfg.topics_size),
+        (Speaker._recent_speak, cfg.duplicate_reply),
+    ):
+        for group_id, window in windows.items():
+            if window.maxlen != size:
+                windows[group_id] = deque(window, maxlen=size)
 
 
 def on_repeater_config_reload(cfg: Config) -> None:

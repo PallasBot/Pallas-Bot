@@ -28,6 +28,7 @@ from packages.pb_webui.console_openapi_models import (
 from packages.pb_webui.console_openapi_models import (
     RepeaterArchiveSearch,
     RepeaterArchiveSearchData,
+    RepeaterGroupReport,
     RepeaterMetricsData,
     RepeaterTraceData,
     _ApiOkResponse,
@@ -772,7 +773,7 @@ def register_system_home_router(
             },
         }
 
-    @router.get(f"{x}/repeater-metrics/group", response_model=_ApiOkResponse[dict[str, Any]])
+    @router.get(f"{x}/repeater-metrics/group", response_model=_ApiOkResponse[RepeaterGroupReport])
     async def repeater_group(
         response: Response, group_id: int = Query(gt=0, lt=2**63), replay: bool = False
     ) -> dict[str, Any]:
