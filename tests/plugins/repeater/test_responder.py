@@ -25,6 +25,32 @@ def _pick_weighted_max(seq, weights):
     return [seq[weights.index(max(weights))]]
 
 
+@pytest.mark.asyncio
+async def test_expansion_survives_cancelled_waiter_without_reusing_finished_snapshot(monkeypatch):
+    from pallas.core.foundation.db.repository_pg.context_repo import PgContextRepository
+
+    repo = PgContextRepository()
+    started = asyncio.Event()
+    release = asyncio.Event()
+    calls = []
+
+    async def load(word, *, expand):
+        calls.append(word)
+        started.set()
+        await release.wait()
+        return len(calls)
+
+    monkeypatch.setattr(repo, "_find_by_keywords_for_reply_snapshot", load)
+    first = asyncio.create_task(repo.expand_reply_snapshot("短词"))
+    await started.wait()
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    release.set()
+    assert await repo.expand_reply_snapshot("短词") == 1
+    assert await repo.expand_reply_snapshot("短词") == 2
+
+
 def test_reply_cache_isolates_account_group_and_disabled_entries(monkeypatch):
     from packages.repeater import bundle_cache as cache
 

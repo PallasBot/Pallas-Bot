@@ -54,6 +54,21 @@ def test_cfg_bool_parses_common_truthy() -> None:
 
 
 @pytest.mark.asyncio
+async def test_pg_read_session_closes_when_acquisition_cancelled(monkeypatch):
+    import asyncio
+
+    from pallas.core.foundation.db.repository_pg import lifecycle
+
+    session = AsyncMock()
+    session.connection.side_effect = asyncio.CancelledError
+    monkeypatch.setattr(lifecycle, "_session_factory", lambda: session)
+    with pytest.raises(asyncio.CancelledError):
+        async with lifecycle.get_session(read_only=True):
+            pytest.fail("connection acquisition failed")
+    session.close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_pg_session_diagnostics_do_not_block_cleanup(monkeypatch):
     from pallas.core.foundation.db import pool_diagnostics
     from pallas.core.foundation.db.repository_pg import lifecycle

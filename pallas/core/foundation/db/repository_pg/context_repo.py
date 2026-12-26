@@ -18,6 +18,7 @@ from pallas.core.foundation.db.repository_pg.lifecycle import (
     _s,
     cached_reply_query_snapshot,
     clear_reply_query_snapshot_cache,
+    shared_reply_expansion,
 )
 from pallas.core.foundation.db.repository_pg.schema import (
     ContextAnswerMessageRow,
@@ -258,10 +259,7 @@ class PgContextRepository:
         return await self._find_by_keywords_for_reply_snapshot(keywords)
 
     async def expand_reply_snapshot(self, keywords: str) -> Context | None:
-        from pallas.core.platform.ingress.hotpath_metrics import record_reply_decision
-
-        record_reply_decision("bundle_expand")
-        return await self._find_by_keywords_for_reply_snapshot(keywords, expand=True)
+        return await shared_reply_expansion(keywords, self._find_by_keywords_for_reply_snapshot)
 
     async def _find_by_keywords_for_reply_snapshot(self, keywords: str, *, expand: bool = False) -> Context | None:
         """一次受限快照读取接话所需的 context、ban、answer 与 message。"""
