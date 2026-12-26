@@ -1,6 +1,6 @@
 import time
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import httpx
 import pytest
@@ -124,6 +124,27 @@ async def test_early_renewal_does_not_clear_working_cache(bootstrap_env):
     assert store.load_community_stats_state()["control_plane_bootstrap"]["expires_at"] == new["expires_at"]
     assert bootstrap_store.load_bootstrap_coord() == COORD
     clear.assert_not_called()
+
+    from pallas.core.platform.federate import peer_bots, redis_settings
+
+    redis_settings.clear_federate_redis_client_cache()
+    try:
+        with (
+            patch.object(redis_settings, "resolve_federate_redis_url", return_value=COORD["redis_url"]),
+            patch.object(redis_settings, "federate_redis_ping", side_effect=[False, False, True, True]),
+            patch.object(peer_bots, "federate_ingress_enabled", return_value=True),
+            patch.object(peer_bots, "resolved_federate_id", return_value="pool"),
+            patch.object(peer_bots, "federate_ingress_active", redis_settings.federate_redis_available),
+        ):
+            assert not redis_settings.federate_redis_available()
+            assert redis_settings.get_federate_redis_client() is None
+            assert peer_bots._federate_peer_sync_status() == (True, True)
+            recovered = redis_settings.get_federate_redis_client()
+            assert recovered is not None
+            assert peer_bots._federate_peer_sync_status() == (True, True)
+            assert redis_settings.get_federate_redis_client() is recovered
+    finally:
+        redis_settings.clear_federate_redis_client_cache()
 
 
 async def test_explicit_refresh_accepts_route_change(bootstrap_env):

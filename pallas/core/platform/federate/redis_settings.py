@@ -52,6 +52,17 @@ def clear_federate_redis_client_cache() -> None:
     federate_redis_available.cache_clear()
 
 
+def retry_failed_redis_probes() -> None:
+    """由名册心跳线程重试失败探测，保留已建立的客户端。"""
+    if federate_redis_available.cache_info().currsize and not federate_redis_available():
+        federate_redis_available.cache_clear()
+        if not federate_redis_available():
+            return
+    if get_federate_redis_client.cache_info().currsize and get_federate_redis_client() is None:
+        get_federate_redis_client.cache_clear()
+        get_federate_redis_client()
+
+
 def federate_redis_ping(url: str) -> bool:
     try:
         import redis

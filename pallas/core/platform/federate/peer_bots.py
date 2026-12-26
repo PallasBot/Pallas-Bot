@@ -24,7 +24,7 @@ from pallas.core.platform.federate.config import (
     resolved_federate_id,
 )
 from pallas.core.platform.federate.deployment import load_or_create_deployment_id
-from pallas.core.platform.federate.redis_settings import get_federate_redis_client
+from pallas.core.platform.federate.redis_settings import get_federate_redis_client, retry_failed_redis_probes
 from pallas.core.platform.federate.service_health import (
     CommandServiceHealth,
     parse_command_service_health,
@@ -1017,6 +1017,8 @@ def refresh_federate_peer_bot_ids_sync() -> frozenset[int]:
 
 def _federate_peer_sync_status() -> tuple[bool, bool]:
     configured = federate_ingress_enabled() and bool(resolved_federate_id())
+    if configured:
+        retry_failed_redis_probes()
     return configured, configured and federate_ingress_active()
 
 
