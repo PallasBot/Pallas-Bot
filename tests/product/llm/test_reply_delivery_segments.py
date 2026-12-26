@@ -536,6 +536,8 @@ async def test_multi_bubble_behavior_records_logical_text_and_shape(monkeypatch:
             "task_type": "llm_chat",
             "speak_trigger": "ambient",
             "message_id": -702,
+            "social_action": "JOKE",
+            "model_selected": True,
             "bot_id": 99,
             "group_id": 42,
             "user_id": 7,
@@ -555,6 +557,7 @@ async def test_multi_bubble_behavior_records_logical_text_and_shape(monkeypatch:
     run = recorded[0]
     assert run.reply_text == "行\n就这样"
     assert run.auto_feedback_payload["voluntary_reply"]
+    assert run.auto_feedback_payload["social_pick"]
     assert run.bubble_count == 2
     assert run.bubble_rhythm == "multi"
     assert not claim_reply(42, -702, 100, "repeater")

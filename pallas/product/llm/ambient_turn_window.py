@@ -29,6 +29,12 @@ class AmbientCandidate:
     text: str
     sample: Callable[[], SpeakDecision]
     resolve: Callable[[SpeakDecision, CurrentTurnDecision | None], None]
+    explore: bool = False
+    interest: int = 0
+    reception: int = 0
+
+    def priority(self) -> tuple:
+        return (not self.explore, self.interest, self.reception, self.rank)
 
     def skip(self, reason: str = "ambient_coalesced") -> None:
         self.resolve(SpeakDecision(False, reason, self.rank[1]), None)
@@ -56,7 +62,7 @@ class AmbientWindow:
         resolve = candidate.resolve
         candidate.resolve = lambda result, decision: context.run(resolve, result, decision)
         self.candidates.insert(0, candidate)
-        self.candidates.sort(key=lambda item: item.rank, reverse=True)
+        self.candidates.sort(key=AmbientCandidate.priority, reverse=True)
         kept = []
         for item in self.candidates:
             if len(kept) >= (3 if model_enabled else 1) or any(item.sender == other.sender for other in kept):
@@ -77,9 +83,13 @@ class AmbientWindow:
                 item.skip()
             return None
         first, *others = candidates
+        if first.explore and not (first.interest or first.reception):
+            for item in candidates:
+                item.skip("ambient_no_topic")
+            return None
         result = first.sample()
         if (
-            others
+            (others or first.explore)
             and result.should_speak
             and all(item.text and item.message_id and item.sender > 0 for item in candidates)
         ):
@@ -89,7 +99,10 @@ class AmbientWindow:
             return task
         for item in others:
             item.skip()
-        first.resolve(result, None)
+        if first.explore and result.should_speak:
+            first.skip("ambient_no_selection")
+        else:
+            first.resolve(result, None)
         return None
 
     def selection_done(self, task: asyncio.Task[None]) -> None:
@@ -101,7 +114,13 @@ async def choose_topic(candidates: list[AmbientCandidate]) -> None:
     """用已有轮次决策名额选人，个人记忆和工具权限在选定后单独检查。"""
     options = [
         ReplyTargetCandidate(
-            message_id=item.message_id, sender_id=item.sender, text=item.text, mutual=item.rank[2], engaged=item.rank[3]
+            message_id=item.message_id,
+            sender_id=item.sender,
+            text=item.text,
+            mutual=item.rank[2],
+            engaged=item.rank[3],
+            interest=item.interest,
+            reception=item.reception,
         )
         for item in candidates
     ]
