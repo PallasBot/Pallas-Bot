@@ -346,6 +346,8 @@ def _classify_interaction_send_error(api: str, detail: str, compact: str) -> str
 def _classify_message_send_error(api: str, retcode: Any, detail: str, compact: str) -> str | None:
     if api not in _HIGH_PRIORITY_APIS:
         return None
+    if "group message delivery was not confirmed" in detail:
+        return "delivery_unconfirmed"
     if (
         'message element "markdown" field "text" must not be empty' in detail
         or "face.large must be a boolean" in detail

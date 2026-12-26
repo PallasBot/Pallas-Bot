@@ -176,6 +176,51 @@ async def test_speak_recent_dedup_avoids_same_message_twice(beanie_fixture):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "wording",
+    [
+        "group message delivery was not confirmed: QQ returned no message receipt",
+        "send group message rejected: result=120 err=",
+    ],
+)
+async def test_failed_proactive_speech_waits_for_new_activity(monkeypatch, wording):
+    from types import SimpleNamespace
+
+    from nonebot.adapters.onebot.v11 import ActionFailed
+    from packages.repeater.handlers import scheduler
+    from packages.repeater.message_store import MessageStore
+    from packages.repeater.speaker import Speaker
+    from pallas.core.foundation.db import Message
+
+    group, bot = 39397, 10001
+    messages = [
+        Message.model_construct(group_id=group, user_id=20001, bot_id=bot, raw_message="一起玩", keywords="玩", time=i)
+        for i in range(10)
+    ]
+    history = [{"time": 1, "reply": "previous"}]
+    send = AsyncMock(side_effect=ActionFailed(retcode=100, wording=wording))
+    monkeypatch.setattr(MessageStore, "_message_dict", {group: messages})
+    monkeypatch.setattr(Speaker, "_recent_speak", defaultdict(deque))
+    monkeypatch.setattr(scheduler.Chat, "_reply_dict", {group: {bot: history}})
+    monkeypatch.setattr(scheduler, "should_pause_tasks", lambda: False)
+    monkeypatch.setattr(scheduler, "get_bot", lambda _: SimpleNamespace(call_api=send))
+    monkeypatch.setattr("packages.repeater.speaker.resolve_persona", _default_resolve_persona)
+    monkeypatch.setattr("packages.repeater.speaker.BanManager.find_ban_keywords", AsyncMock(return_value=set()))
+    monkeypatch.setattr("packages.repeater.speaker.BotConfig.taken_name", AsyncMock(return_value=-1))
+    monkeypatch.setattr("packages.repeater.speaker.random.random", lambda: 1.0)
+    monkeypatch.setattr("packages.repeater.speaker.time.time", lambda: 10000)
+
+    await scheduler.speak_up()
+    await scheduler.speak_up()
+    send.assert_awaited_once()
+    assert len(history) == 1 and not Speaker._recent_speak[group]
+
+    messages.append(messages[-1].model_copy(update={"time": 10001}))
+    monkeypatch.setattr("packages.repeater.speaker.time.time", lambda: 100000)
+    assert await scheduler.Chat.speak() is not None
+
+
+@pytest.mark.asyncio
 async def test_speak_excludes_invalid_payload_before_selection_and_dedup(monkeypatch) -> None:
     from pallas.product import message_scrub
     from pallas.product.message_scrub import group_extra
