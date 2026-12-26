@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import time
+from collections import OrderedDict, deque
 from enum import StrEnum
 from typing import Any
 
@@ -406,6 +407,25 @@ def expresses_interest(reply: str) -> bool:
     return bool(re.search(r"我(?:也|还|挺|好)?(?:想看|喜欢|好奇|想试|想吃|想听)|给我看看", reply))
 
 
+_activity: OrderedDict[tuple[int, int, int], deque[int]] = OrderedDict()
+
+
+def observe_group_activity(bot_id: int, group_id: int, user_id: int, now: int) -> None:
+    """仅保存入站时间，补足未进入 LLM 会话的群聊活动。"""
+    while _activity and next(iter(_activity.values()))[-1] < now - 600:
+        _activity.popitem(last=False)
+    key = bot_id, group_id, user_id
+    times = _activity.pop(key, None)
+    if times is None:
+        if len(_activity) >= 8192:
+            _activity.popitem(last=False)
+        times = deque(maxlen=64)
+    while times and times[0] < now - 600:
+        times.popleft()
+    times.append(now)
+    _activity[key] = times
+
+
 def infer_behavior_feedback(
     *,
     run: BehaviorRun,
@@ -429,20 +449,6 @@ def infer_behavior_feedback(
         if str(getattr(item, "role", "")).strip() == "user"
         and int(getattr(item, "created_at", 0) or 0) > int(run.created_at)
     ]
-    if not later_user_turns and not ambient_later_turns:
-        if int(now) - int(run.created_at) >= max(20, int(window_sec)):
-            return BehaviorOutcome.IGNORED, {
-                "source": "timeout",
-                "matched_signal": "timeout_without_followup",
-                "matched_tokens": [],
-                "observed_turn_count": 0,
-                "shadow_feedback": {
-                    "status": "insufficient_evidence",
-                    "reason": "timeout_without_followup",
-                    "observed_turn_count": 0,
-                },
-            }
-        return None, {}
     window_limit = max(20, int(window_sec))
 
     def within_window(item: object) -> bool:
@@ -455,15 +461,29 @@ def infer_behavior_feedback(
         key=lambda item: int(getattr(item, "created_at", 0) or 0),
     )[:3]
     if not window_turns:
-        return BehaviorOutcome.NEUTRAL, {
-            "source": "mixed" if window_ambient_turns and window_session_turns else "session",
-            "matched_signal": "followup_outside_window",
+        end = run.created_at + window_limit
+        times = _activity.get((run.bot_id, run.group_id, run.user_id), ())
+        observed = sum(run.created_at < ts <= end and now - 600 <= ts <= now for ts in times)
+        if observed:
+            if now < end:
+                return None, {}
+            source, signal = "ambient", "same_user_activity"
+        elif later_user_turns or ambient_later_turns:
+            source, signal = "session", "followup_outside_window"
+        elif now >= end:
+            source, signal = "timeout", "timeout_without_followup"
+        else:
+            return None, {}
+        outcome = BehaviorOutcome.IGNORED if source == "timeout" else BehaviorOutcome.NEUTRAL
+        return outcome, {
+            "source": source,
+            "matched_signal": signal,
             "matched_tokens": [],
-            "observed_turn_count": 0,
+            "observed_turn_count": observed,
             "shadow_feedback": {
                 "status": "insufficient_evidence",
-                "reason": "followup_outside_window",
-                "observed_turn_count": 0,
+                "reason": signal,
+                "observed_turn_count": observed,
             },
         }
     merged = " ".join(str(getattr(item, "content", "") or "").strip() for item in window_turns)

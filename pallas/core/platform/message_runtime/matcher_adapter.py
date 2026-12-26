@@ -113,11 +113,6 @@ class MatcherAdapter:
                 any_matcher_executed = True
                 acquired_matcher_modules.append(str(getattr(matcher, "plugin_name", "") or "<unknown>"))
 
-        def handle_stop_propagation(_exc_group) -> None:
-            nonlocal break_flag
-            break_flag = True
-            nb_message.logger.debug("Stop event propagation")
-
         event_type = event.get_type() if hasattr(event, "get_type") else None
         notice = getattr(event, "notice_type", None) if event_type == "notice" else None
         for priority in sorted(matcher_pools.keys()):
@@ -164,16 +159,16 @@ class MatcherAdapter:
                 signal_overload(3.0)
                 threshold = None
 
-            with nb_message.catch({
-                nb_message.StopPropagation: handle_stop_propagation,
-                Exception: nb_message._handle_exception("<r><bg #f8bbd0>Error when checking Matcher.</bg #f8bbd0></r>"),
-            }):
+            try:
                 for start in range(0, len(selected), batch_size):
-                    if break_flag:
-                        break
                     async with nb_message.anyio.create_task_group() as task_group:
                         for matcher in selected[start : start + batch_size]:
                             task_group.start_soon(nb_message.run_coro_with_shield, run_selected_matcher(matcher))
+            except* nb_message.StopPropagation:
+                break_flag = True
+                nb_message.logger.debug("Stop event propagation")
+            except* Exception:
+                nb_message.logger.exception("Matcher checks failed at priority [{}]", priority)
 
         return MatcherDispatchResult(
             selected_matcher_modules=tuple(selected_matcher_modules),

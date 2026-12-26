@@ -39,6 +39,7 @@ from pallas.product.llm.behavior import (
     build_retaliation_hint,
     classify_behavior_scene,
     detect_attack_pressure,
+    observe_group_activity,
     select_behavior_patterns,
 )
 from pallas.product.llm.behavior_feedback import participation_for_turn
@@ -464,6 +465,8 @@ async def handle_llm_chat(
             cfg=cfg,
         )
 
+    if group_id and user_id != bot_id and plain.strip() and llm_cfg.llm_session_group_ambient_enabled:
+        observe_group_activity(bot_id, group_id, user_id, int(time.time()))
     if group_id and (is_to_me or stop_requested):
         cancel_window((bot_id, group_id))
     emit_turn_telemetry(

@@ -195,11 +195,34 @@ async def test_speak_excludes_invalid_payload_before_selection_and_dedup(monkeyp
         )
 
     invalid = build_message(20021, "[CQ:markdown]", "invalid", 9)
+    from packages.repeater import message_payload
+    from packages.repeater.handlers import scheduler
+    from nonebot.adapters.onebot.v11 import ActionFailed, Message
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(message_payload, "_invalid_media", {})
+    expired = "[CQ:image,file=expired.jpg,url=https://example.org/old]"
+    message_payload.quarantine_media(bot_id, Message(expired), now=100)
+    assert message_payload.media_unavailable(bot_id, Message(expired), now=101)
+    assert not message_payload.media_unavailable(bot_id + 1, Message(expired), now=101)
+    assert not message_payload.media_unavailable(bot_id, Message(expired), now=3800)
+    send = AsyncMock(side_effect=ActionFailed(retcode=100, wording="HTTP download failed: 400"))
+    monkeypatch.setattr(scheduler, "should_pause_tasks", lambda: False)
+    monkeypatch.setattr(scheduler, "get_bot", lambda _: SimpleNamespace(call_api=send))
+    monkeypatch.setattr(scheduler.Chat, "speak", AsyncMock(return_value=(bot_id, group_id, [Message(expired)], None)))
+    await scheduler.speak_up()
+    await scheduler.speak_up()
+    send.assert_awaited_once()
     valid = build_message(20022, "allowed-content", "allowed", 10)
     messages = [build_message(20001 + i, f"牛牛-warmup-{i}", f"warmup-{i}", i + 1) for i in range(8)]
     monkeypatch.setattr(message_scrub, "is_message_scrub_enabled", lambda: True)
     monkeypatch.setattr(group_extra, "_snapshot", {group_id: ("blocked",), 99: ("allowed",)})
-    messages.extend([invalid, build_message(20023, "old-BLOCKED-text", "old", 9), valid])
+    messages.extend([
+        invalid,
+        build_message(20023, "old-BLOCKED-text", "old", 9),
+        build_message(20024, expired, "image", 9),
+        valid,
+    ])
     monkeypatch.setattr(MessageStore, "_message_dict", defaultdict(list, {group_id: messages}))
     monkeypatch.setattr(Speaker, "_recent_speak", defaultdict(lambda: deque(maxlen=Speaker.DUPLICATE_REPLY)))
     reply_dict = defaultdict(lambda: defaultdict(list))

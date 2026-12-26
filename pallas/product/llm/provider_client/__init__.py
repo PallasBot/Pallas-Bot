@@ -33,6 +33,7 @@ from pallas.product.llm.provider_client.client import (
 from pallas.product.llm.provider_client.errors import (
     API_KEY_FAILOVER_STATUSES,
     LlmProviderError,
+    ModelQuotaCooldownError,
     _emit_provider_attempt,
     _provider_failure_class,
     format_provider_http_error,
@@ -92,6 +93,7 @@ __all__ = [
     "API_KEY_FAILOVER_STATUSES",
     "LlmConfig",
     "LlmProviderError",
+    "ModelQuotaCooldownError",
     "_append_responses_reasoning_item",
     "_content_as_text",
     "_emit_provider_attempt",

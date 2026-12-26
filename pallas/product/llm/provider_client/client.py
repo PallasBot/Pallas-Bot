@@ -28,6 +28,53 @@ _required_tool_choice_incompatible: set[tuple[str, str]] = set()
 
 ANTHROPIC_VERSION = "2023-06-01"
 
+# 同一端点的聊天与后台任务共享冷却；保留换密钥、换模型的机会。
+_quota_until: dict[tuple[str, str, str, int], float] = {}
+
+
+def quota_key(provider: str, base_url: str, model: str, api_key: str) -> tuple[str, str, str, int]:
+    return provider, base_url.rstrip("/"), model, hash(api_key)
+
+
+def task_quota_paused(task: str, cfg: _repo.LlmConfig) -> bool:
+    if not _quota_until:
+        return False
+    from pallas.product.llm.providers_store import resolve_endpoint_candidates_for_task
+
+    endpoints = resolve_endpoint_candidates_for_task(task)
+    fallback = str(cfg.llm_api_key or "").strip()
+    now = time.monotonic()
+    if not endpoints:
+        key = quota_key("", str(cfg.llm_base_url or "").strip(), str(cfg.llm_model or "").strip(), fallback)
+        return _quota_until.get(key, 0) > now
+    return all(
+        _quota_until.get(quota_key(endpoint.provider_id, endpoint.base_url, endpoint.model, key), 0) > now
+        for endpoint in endpoints
+        for key in _repo.endpoint_api_keys(endpoint, fallback=fallback)
+    )
+
+
+async def request_with_quota(
+    key: tuple[str, str, str, int], send: Callable[[], Awaitable[dict[str, Any]]]
+) -> dict[str, Any]:
+    until = _quota_until.get(key)
+    if until is not None:
+        if time.monotonic() < until:
+            raise _repo.ModelQuotaCooldownError("model quota cooldown", status=429)
+        # 冷却到期只放行一个真实请求探测，取消或失败时也释放探测位。
+        _quota_until[key] = float("inf")
+    try:
+        return await send()
+    except _repo.LlmProviderError as exc:
+        if exc.quota_exhausted:
+            if key not in _quota_until and len(_quota_until) >= 512:
+                _quota_until.pop(next(iter(_quota_until)))
+            _quota_until[key] = time.monotonic() + 300
+        raise
+    finally:
+        if until is not None and _quota_until.get(key) == float("inf"):
+            del _quota_until[key]
+
 
 def clear_tool_choice_compatibility_cache() -> None:
     _required_tool_choice_incompatible.clear()
@@ -696,10 +743,16 @@ async def _post_provider_chat(
             await exit_gate()
         return result
 
+    async def guarded_attempt(options_for_attempt: dict[str, Any]) -> dict[str, Any]:
+        return await request_with_quota(
+            quota_key(provider_id, base_url, model, api_key),
+            lambda: request_attempt(options_for_attempt),
+        )
+
     async def request_attempt_with_no_output_retry(options_for_attempt: dict[str, Any]) -> dict[str, Any]:
         nonlocal no_output_retry_used
         try:
-            return await request_attempt(options_for_attempt)
+            return await guarded_attempt(options_for_attempt)
         except Exception as exc:
             if (
                 turn_budget is None
@@ -709,11 +762,13 @@ async def _post_provider_chat(
             ):
                 raise
             no_output_retry_used = True
-            return await request_attempt(options_for_attempt)
+            return await guarded_attempt(options_for_attempt)
 
     started = time.monotonic()
     try:
         result = await request_attempt_with_no_output_retry(use_options)
+    except _repo.ModelQuotaCooldownError:
+        raise
     except exit_gate_errors:
         raise
     except LlmTurnBudgetExceeded:
@@ -854,10 +909,7 @@ async def _post_responses(
             response.status_code,
             len(response.content),
         )
-        raise _repo.LlmProviderError(
-            f"provider status {response.status_code}",
-            status=response.status_code,
-        )
+        _repo.raise_provider_http_error(response, redact=True)
     data = _provider_response_json(response)
     if not isinstance(data, dict):
         _raise_provider_output_error("invalid_payload")

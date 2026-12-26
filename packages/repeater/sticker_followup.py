@@ -88,7 +88,8 @@ async def maybe_send_repeater_sticker_followup(
             message=MessageSegment.image(file=prepare_sticker_image(image)),
             group_id=int(group_id),
         )
-    except Exception:
+    except Exception as exc:
+        logger.warning("Repeater sticker delivery failed in group [{}] with [{}]", group_id, type(exc).__name__)
         return False
     from pallas.product.llm.sticker_labels import content_hash_for_bytes
 

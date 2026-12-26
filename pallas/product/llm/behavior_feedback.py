@@ -363,7 +363,7 @@ async def settle_pending_behavior_runs(*, now: int | None = None) -> int:
             continue
         try:
             turns = await list_user_llm_messages(bot_id, run.group_id, user_id, limit=50)
-            ambient = await list_group_ambient_messages(bot_id, run.group_id, limit=50)
+            ambient = await list_group_ambient_messages(bot_id, run.group_id, limit=50, cap_to_session_window=False)
         except Exception as exc:
             log_rate_limited(logger, "warning", "behavior_feedback.query", "行为反馈查询失败：{}", exc)
             continue

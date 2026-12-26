@@ -268,7 +268,7 @@ class PgContextRepository:
         t_start = time.monotonic()
         async with _repo.get_session(read_only=True) as session:
             acquired = time.monotonic()
-            context_row = (
+            row = (
                 (
                     await session.execute(
                         text(
@@ -280,29 +280,12 @@ class PgContextRepository:
                                     'reason', b.reason, 'time', b.time
                                 ) ORDER BY b.id)
                                 FROM context_ban b WHERE b.context_id = c.id
-                            ), '[]'::jsonb) AS bans
-                        FROM context c WHERE c.keywords_hash = :khash
-                        """
-                        ),
-                        {"khash": khash},
-                    )
-                )
-                .mappings()
-                .one_or_none()
-            )
-            context_done = time.monotonic()
-            row = None
-            answer_ms = None
-            if context_row is not None:
-                answer_row = (
-                    (
-                        await session.execute(
-                            text(
-                                """
+                            ), '[]'::jsonb) AS bans, replies.answers
+                        FROM context c CROSS JOIN LATERAL (
                             WITH answers AS (
                                 SELECT a.id, a.keywords, a.group_id, a.count, a.time
                                 FROM context_answer a
-                                WHERE a.context_id = :context_id
+                                WHERE a.context_id = c.id
                                 ORDER BY a.count DESC, a.time DESC LIMIT :ans_cap
                             )
                             SELECT COALESCE(jsonb_agg(jsonb_build_object(
@@ -317,16 +300,16 @@ class PgContextRepository:
                                     WHERE answer_id = a.id ORDER BY id DESC LIMIT :msg_cap
                                 ) recent
                             ) m
-                            """
-                            ),
-                            {"context_id": context_row["id"], "ans_cap": ans_cap, "msg_cap": msg_cap},
-                        )
+                        ) replies WHERE c.keywords_hash = :khash
+                        """
+                        ),
+                        {"khash": khash, "ans_cap": ans_cap, "msg_cap": msg_cap},
                     )
-                    .mappings()
-                    .one()
                 )
-                row = {**context_row, "answers": answer_row["answers"]}
-                answer_ms = (time.monotonic() - context_done) * 1000.0
+                .mappings()
+                .one_or_none()
+            )
+            context_done = time.monotonic()
         elapsed_ms = (time.monotonic() - t_start) * 1000.0
         from pallas.core.platform.ingress.hotpath_metrics import record_stage_duration
 
@@ -351,9 +334,9 @@ class PgContextRepository:
         self._log_reply_query_slow(
             keywords=keywords,
             elapsed_ms=elapsed_ms,
-            context_ms=context_ms,
+            context_ms=None,
             ban_ms=None,
-            answer_ms=answer_ms,
+            answer_ms=None,
             message_ms=None,
             ban_count=len(bans),
             answer_count=len(answers),
@@ -396,12 +379,9 @@ class PgContextRepository:
         if elapsed_ms < threshold_ms:
             return
         logger.debug(
-            "Corpus reply query used the slow path in [{:.1f}]ms: context and bans [{:.1f}]ms, "
-            "answers and messages [{:.1f}]ms; counts were ban [{}], answers [{}], "
+            "Corpus reply query used the slow path in [{:.1f}]ms; counts were ban [{}], answers [{}], "
             "messages [{}], hit [{}], and keyword length [{}].",
             elapsed_ms,
-            context_ms or 0.0,
-            answer_ms or 0.0,
             ban_count,
             answer_count,
             message_count,

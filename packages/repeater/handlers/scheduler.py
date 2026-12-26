@@ -10,11 +10,11 @@ from nonebot.exception import ActionFailed
 from nonebot_plugin_apscheduler import scheduler
 
 from pallas.api.logging import format_plugin_event
+from pallas.api.platform import classify_send_queue_error
 from pallas.core.foundation.db.lifecycle_service import run_lifecycle_dataset_maintenance
-from pallas.core.foundation.logging.bridge import format_business_event
 from pallas.core.platform.ingress.message_load import should_pause_tasks
 
-from ..message_payload import replay_blocked
+from ..message_payload import media_unavailable, quarantine_media, replay_blocked
 from ..message_store import MessageStore
 from ..model import Chat
 from ..runtime_stats import prune_repeater_runtime_caches
@@ -69,10 +69,11 @@ async def speak_up():
         return
 
     from ..speaker import Speaker
+    from ..sticker_followup import maybe_send_repeater_sticker_followup
 
     first = True
     for msg in messages:
-        if replay_blocked(msg, bot_id, group_id):
+        if replay_blocked(msg, bot_id, group_id) or media_unavailable(bot_id, msg):
             continue
         logger.debug(
             "[Repeater] Bot [{}] prepared proactive speech in group [{}] with content length [{}]",
@@ -84,39 +85,22 @@ async def speak_up():
             from pallas.product.llm.sticker_followup import suppress_outgoing_sticker_followup
 
             with suppress_outgoing_sticker_followup():
-                await bot.call_api(
-                    "send_group_msg",
-                    **{
-                        "message": msg,
-                        "group_id": group_id,
-                    },
-                )
-
-            await Speaker.confirm_speech(group_id, bot_id, msg, Chat._reply_dict, Chat._reply_lock, first=first)
-            first = False
-            from ..sticker_followup import maybe_send_repeater_sticker_followup
-
-            await maybe_send_repeater_sticker_followup(bot, group_id, str(msg))
-            if target_id:
-                await bot.call_api(
-                    "group_poke",
-                    **{
-                        "user_id": target_id,
-                        "group_id": group_id,
-                    },
-                )
-            suffix = f" and poked user [{target_id}]" if target_id else ""
-            logger.info(
-                format_plugin_event(
-                    "speak_up",
-                    f"Bot [{bot_id}] spoke up in group [{group_id}]: {msg}{suffix}",
-                )
-            )
+                await bot.call_api("send_group_msg", message=msg, group_id=group_id)
         except ActionFailed as e:
-            logger.warning(
-                format_business_event("主动发言", "发送失败", bot=bot_id, group=group_id, error=type(e).__name__)
-            )
+            reason = classify_send_queue_error("send_group_msg", e)
+            if reason == "invalid_message_payload" and "http download failed" in str(e).lower():
+                quarantine_media(bot_id, msg)
+            logger.warning("Bot [{}] failed proactive speech in group [{}] due to [{}]", bot_id, group_id, reason)
             return
+        await Speaker.confirm_speech(group_id, bot_id, msg, Chat._reply_dict, Chat._reply_lock, first=first)
+        first = False
+        logger.info(format_plugin_event("speak_up", f"Bot [{bot_id}] spoke up in group [{group_id}]: {msg}"))
+        await maybe_send_repeater_sticker_followup(bot, group_id, str(msg))
+        if target_id:
+            try:
+                await bot.call_api("group_poke", user_id=target_id, group_id=group_id)
+            except ActionFailed:
+                logger.warning("Bot [{}] failed to poke after proactive speech in group [{}]", bot_id, group_id)
         await asyncio.sleep(random.randint(2, 5))
 
 

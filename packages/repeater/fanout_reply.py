@@ -42,6 +42,16 @@ _FANOUT_BOT_IDS_CACHE: dict[int, tuple[float, list[int]]] = {}
 _PENDING_REPLIES: set[tuple[int, int, str]] = set()
 # 复读/接话的每群冷却（秒）。比 BotConfig 默认 5s 略长，进一步压一压刷屏感。
 REPEATER_REPLY_COOLDOWN = 8
+_fanout_slots: dict[int, list[float]] = {}
+
+
+def fanout_slots(group_id: int) -> list[float]:
+    now = time.monotonic()
+    if len(_fanout_slots) >= 4096 and group_id not in _fanout_slots:
+        _fanout_slots.pop(next(iter(_fanout_slots)))
+    slots = _fanout_slots.setdefault(group_id, [])
+    slots[:] = [ts for ts in slots if ts > now - 10]
+    return slots
 
 
 @dataclass(frozen=True, slots=True)
@@ -325,16 +335,25 @@ async def deliver_repeater_answers(bot_id: int, group_id: int, answers, *, fanou
                 trace_decision(group_id, source_id, bot_id, "repeater_delivery", "scope_changed")
                 return
 
-        if not claimed and isinstance(answers, PreparedReplies):
-            if first_send_deadline is not None and time.monotonic() >= first_send_deadline:
-                trace_decision(group_id, source_id, bot_id, "repeater_delivery", "expired")
+        if first_send_deadline is not None and time.monotonic() >= first_send_deadline:
+            trace_decision(group_id, source_id, bot_id, "repeater_delivery", "expired")
+            return
+        slots = None
+        if fanout and not (isinstance(answers, PreparedReplies) and answers.continuous_repeat):
+            slots = fanout_slots(group_id)
+            if len(slots) >= 4:
+                trace_decision(group_id, source_id, bot_id, "repeater_delivery", "fanout_limit")
                 return
+
+        if not claimed and isinstance(answers, PreparedReplies):
             step(key, "outbound")
             claimed = claim_reply(group_id, source_id, bot_id, "fanout" if fanout else "repeater")
             if not claimed:
                 step(key, "repeater_delivery", "duplicate")
                 return
 
+        if slots is not None:
+            slots.append(time.monotonic())
         try:
             from pallas.product.llm.sticker_followup import suppress_outgoing_sticker_followup
 

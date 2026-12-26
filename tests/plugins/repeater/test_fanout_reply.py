@@ -211,6 +211,7 @@ async def test_send_repeater_answers_records_corpus_route_once(monkeypatch):
     clock = Mock()
     clock.monotonic.return_value = 0
     monkeypatch.setattr(fanout_reply, "time", clock)
+    monkeypatch.setattr(fanout_reply, "_fanout_slots", {})
     monkeypatch.setattr(send_queue, "time", clock)
     elapsed = 5
 
@@ -233,6 +234,13 @@ async def test_send_repeater_answers_records_corpus_route_once(monkeypatch):
         assert bot.calls == 3
         snap = llm_task_metrics_snapshot()
         assert snap["by_task"]["other"]["route_counts"] == {"corpus_select": 1}
+        elapsed = 0
+        for account in (111, 112, 113):
+            await fanout_reply.send_repeater_answers(account, 222, answers(), fanout=True)
+        assert bot.calls == 7
+        clock.monotonic.return_value += 10
+        await fanout_reply.send_repeater_answers(111, 222, answers(), fanout=True)
+        assert bot.calls == 11
     finally:
         clear_llm_task_metrics_for_tests()
 

@@ -215,7 +215,7 @@ def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open
     from pallas.product.llm.reply_necessity import evaluate_reply_necessity_gate
     from pallas.product.llm.reply_variation import should_wait_for_more
 
-    for text in ("请问你是刚才那个人吗", "那你截个图发给我，我看看能不能找到", "我刚上线就看到你在线", "我上线了"):
+    for text in ("你不是睡够了才上班的吗", "你这也不是挺爽的吗", "请问你是刚才那个人吗", "那你截个图发给我，我看看能不能找到", "我刚上线就看到你在线", "我上线了"):
         assert not evaluate_speak_perception(
             plain_text=text, aliases=(), is_to_me=False, bot_id=9, group_id=47,
             rng=ZeroRandom(), record_ambient=False,
