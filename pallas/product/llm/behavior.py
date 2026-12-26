@@ -449,6 +449,15 @@ def infer_behavior_feedback(
 ) -> tuple[BehaviorOutcome | None, dict[str, Any]]:
     if run.final_outcome is not None or int(run.created_at) <= 0:
         return None, {}
+    # 秒级时间戳无法区分触发消息与同一用户的即时反馈。
+    for source in (turns, ambient_turns or ()):
+        if any(
+            str(getattr(item, "role", "")).strip() == "user"
+            and getattr(item, "user_id", run.user_id) == run.user_id
+            and int(getattr(item, "created_at", 0) or 0) == int(run.created_at)
+            for item in source
+        ):
+            return None, {}
     later_user_turns = [
         item
         for item in turns
