@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -173,56 +174,69 @@ def settle_behavior_run_outcome(
     final_outcome: BehaviorOutcome | str,
     auto_feedback_payload: dict[str, Any] | None = None,
 ) -> BehaviorRun | None:
-    outcome = final_outcome if isinstance(final_outcome, BehaviorOutcome) else BehaviorOutcome(str(final_outcome))
-    feedback = auto_feedback_payload or {}
-    insufficient = feedback.get("shadow_feedback") or feedback.get("source") == "ambient"
-    score_delta = 0 if insufficient else map_behavior_outcome_score(outcome)
+    outcome = BehaviorOutcome(final_outcome)
+    return settle_behavior_batch({request_id: (outcome, auto_feedback_payload or {})}).get(request_id)
+
+
+def apply_pattern_scores(updates: dict[str, BehaviorRun]) -> set[str]:
+    patterns = list_behavior_patterns()
+    changed = set()
+    for item in updates.values():
+        if not item.score_delta or not item.selected_pattern_ids:
+            continue
+        for pattern in patterns:
+            if pattern.pattern_id not in item.selected_pattern_ids or item.request_id in pattern.applied_outcome_ids:
+                continue
+            pattern.success_score += item.score_delta
+            pattern.applied_outcome_ids.append(item.request_id)
+            changed.add(item.request_id)
+    if changed:
+        save_behavior_patterns(patterns)
+    return changed
+
+
+def settle_behavior_batch(pending: dict[str, tuple[BehaviorOutcome, dict[str, Any]]]) -> dict[str, BehaviorRun]:
     from pallas.core.foundation.fs_lock import atomic_write_text, interprocess_file_lock
 
+    if not pending:
+        return {}
     path = _runs_path()
+    updates = {}
+    changed = set()
     with interprocess_file_lock(path.with_suffix(path.suffix + ".lock")):
         rows = list_behavior_runs(limit=10_000)
-        updated: BehaviorRun | None = None
-        for idx, item in enumerate(rows):
-            if item.request_id != request_id:
+        counts = Counter(item.request_id for item in rows)
+        for item in rows:
+            key = item.request_id
+            if key not in pending or counts[key] != 1 or item.effects_applied or item.disabled or item.manual_labels:
                 continue
             if item.final_outcome is None:
+                outcome, feedback = pending[key]
                 item.final_outcome = outcome
-                item.score_delta = score_delta
-                merged_payload = dict(item.auto_feedback_payload or {})
-                merged_payload.update(dict(auto_feedback_payload or {}))
-                item.auto_feedback_payload = merged_payload
-            if item.effects_applied:
-                return None
-            rows[idx] = item
-            updated = item
-            break
-        if updated is None:
-            return None
-        body = "".join(json.dumps(item.model_dump(mode="json"), ensure_ascii=False) + "\n" for item in rows)
-        atomic_write_text(path, body)
-        changed = False
-        if updated.selected_pattern_ids and updated.score_delta:
-            patterns = list_behavior_patterns()
-            for idx, item in enumerate(patterns):
-                if item.pattern_id not in updated.selected_pattern_ids:
-                    continue
-                if updated.request_id in item.applied_outcome_ids:
-                    continue
-                item.success_score = int(item.success_score) + updated.score_delta
-                item.applied_outcome_ids.append(updated.request_id)
-                patterns[idx] = item
-                changed = True
-            if changed:
-                save_behavior_patterns(patterns)
-        updated.effects_applied = True
-        rows = list_behavior_runs(limit=10_000)
-        for index, item in enumerate(rows):
-            if item.request_id == updated.request_id:
-                rows[index] = updated
-                break
-        body = "".join(json.dumps(item.model_dump(mode="json"), ensure_ascii=False) + "\n" for item in rows)
-        atomic_write_text(path, body)
+                item.auto_feedback_payload.update(feedback)
+                insufficient = feedback.get("shadow_feedback") or feedback.get("source") == "ambient"
+                item.score_delta = 0 if insufficient else map_behavior_outcome_score(outcome)
+            updates[key] = item
+        if not updates:
+            return {}
+
+        def persist() -> None:
+            atomic_write_text(path, "".join(row.model_dump_json() + "\n" for row in rows))
+
+        if any(item.selected_pattern_ids and item.score_delta for item in updates.values()):
+            persist()
+            changed = apply_pattern_scores(updates)
+        for item in updates.values():
+            item.effects_applied = True
+        persist()
+    for key, item in updates.items():
+        record_behavior_feedback(item, key in changed)
+    return updates
+
+
+def record_behavior_feedback(updated: BehaviorRun, changed: bool) -> None:
+    feedback = updated.auto_feedback_payload
+    insufficient = feedback.get("shadow_feedback") or feedback.get("source") == "ambient"
     if updated.turn_id and updated.final_outcome:
         from pallas.product.llm.turn_telemetry import record_turn_event
 
@@ -237,7 +251,6 @@ def settle_behavior_run_outcome(
             ),
             scope={"bot": updated.bot_id, "group": updated.group_id, "user": updated.user_id},
         )
-    return updated
 
 
 def behavior_run_public_dict(run: BehaviorRun) -> dict[str, Any]:

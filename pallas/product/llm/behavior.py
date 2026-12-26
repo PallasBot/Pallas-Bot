@@ -449,15 +449,6 @@ def infer_behavior_feedback(
 ) -> tuple[BehaviorOutcome | None, dict[str, Any]]:
     if run.final_outcome is not None or int(run.created_at) <= 0:
         return None, {}
-    # 秒级时间戳无法区分触发消息与同一用户的即时反馈。
-    for source in (turns, ambient_turns or ()):
-        if any(
-            str(getattr(item, "role", "")).strip() == "user"
-            and getattr(item, "user_id", run.user_id) == run.user_id
-            and int(getattr(item, "created_at", 0) or 0) == int(run.created_at)
-            for item in source
-        ):
-            return None, {}
     later_user_turns = [
         item
         for item in turns
@@ -486,7 +477,20 @@ def infer_behavior_feedback(
         end = run.created_at + window_limit
         times = _activity.get((run.bot_id, run.group_id, run.user_id), ())
         observed = sum(run.created_at < ts <= end and now - 600 <= ts <= now for ts in times)
-        if observed:
+        # 触发原文在投递后才写入。其他同秒消息无法判断先后，不计分。
+        ambiguous = any(
+            getattr(item, "role", "") == "user"
+            and getattr(item, "user_id", run.user_id) == run.user_id
+            and int(getattr(item, "created_at", 0) or 0) == run.created_at
+            and (not run.user_text or getattr(item, "content", "") != run.user_text)
+            for source in (turns, ambient_turns or ())
+            for item in source
+        )
+        if ambiguous:
+            if now < end:
+                return None, {}
+            source, signal = "session", "ambiguous_same_second"
+        elif observed:
             if now < end:
                 return None, {}
             source, signal = "ambient", "same_user_activity"

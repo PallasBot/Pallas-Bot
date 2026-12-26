@@ -323,7 +323,13 @@ def test_same_second_feedback_preserves_user_scope():
     same = SimpleNamespace(role="user", user_id=22, created_at=100, content="收到")
     other = SimpleNamespace(role="user", user_id=33, created_at=100, content="路过")
     for turns, ambient in (([same], []), ([], [same])):
-        assert infer_behavior_feedback(run=run, turns=turns, ambient_turns=ambient, now=400) == (None, {})
+        assert infer_behavior_feedback(run=run, turns=turns, ambient_turns=ambient, now=120) == (None, {})
+        outcome, payload = infer_behavior_feedback(run=run, turns=turns, ambient_turns=ambient, now=400)
+        assert outcome == BehaviorOutcome.NEUTRAL and payload["shadow_feedback"]
+    run.user_text = "收到"
+    assert infer_behavior_feedback(run=run, turns=[same], now=400)[0] == BehaviorOutcome.IGNORED
+    correction = SimpleNamespace(role="user", user_id=22, created_at=110, content="别转话题")
+    assert infer_behavior_feedback(run=run, turns=[same, correction], now=400)[0] == BehaviorOutcome.DERAILED
     assert infer_behavior_feedback(run=run, turns=[other], ambient_turns=[other], now=400)[0] == BehaviorOutcome.IGNORED
 
 
@@ -596,6 +602,16 @@ def test_settle_behavior_run_outcome_updates_pattern_score(tmp_path, monkeypatch
     assert settle_behavior_run_outcome("req-1", final_outcome=BehaviorOutcome.ENGAGED) is None
     assert len(events) == 1 and events[0]["turn_id"] == "a" * 32
     assert events[0]["reason"] == "engaged" and "pattern_scored" in events[0]["signals"]
+    from pallas.product.llm.behavior_store import settle_behavior_batch
+
+    for key in ("req-2", "req-3"):
+        append_behavior_run(updated.model_copy(update={
+            "request_id": key, "turn_id": "", "final_outcome": None, "effects_applied": False,
+        }))
+    batch = {key: (BehaviorOutcome.ENGAGED, {}) for key in ("req-1", "req-2", "req-3")}
+    assert set(settle_behavior_batch(batch)) == {"req-2", "req-3"}
+    assert not settle_behavior_batch(batch)
+    assert list_behavior_patterns()[0].success_score == 6
 
 
 def test_behavior_run_annotation_update(tmp_path, monkeypatch) -> None:

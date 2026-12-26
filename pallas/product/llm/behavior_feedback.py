@@ -23,7 +23,7 @@ from pallas.product.llm.behavior import (
     expresses_interest,
     infer_behavior_feedback,
 )
-from pallas.product.llm.behavior_store import list_behavior_runs, settle_behavior_run_outcome
+from pallas.product.llm.behavior_store import list_behavior_runs, settle_behavior_batch
 from pallas.product.llm.session_store import (
     is_llm_session_store_available,
     list_group_ambient_messages,
@@ -353,11 +353,15 @@ async def settle_pending_behavior_runs(*, now: int | None = None) -> int:
     now = int(now or time.time())
     global _interests, _account_choices, _pause_until
     runs = await asyncio.to_thread(list_behavior_runs, limit=_SETTLE_RUN_LIMIT)
-    settled = 0
-    for index, run in enumerate(runs):
-        if settled >= _SETTLE_MAX_PER_PASS:
+    pending = {}
+    for run in runs:
+        if len(pending) >= _SETTLE_MAX_PER_PASS:
             break
-        if run.final_outcome is not None or int(run.created_at) <= 0:
+        if run.final_outcome is not None:
+            if not run.effects_applied and not run.manual_labels and not run.disabled:
+                pending[run.request_id] = run.final_outcome, run.auto_feedback_payload
+            continue
+        if run.disabled or run.manual_labels or int(run.created_at) <= 0:
             continue
         if now - int(run.created_at) < _SETTLE_WINDOW_SEC:
             continue
@@ -374,15 +378,9 @@ async def settle_pending_behavior_runs(*, now: int | None = None) -> int:
         outcome, payload = infer_behavior_feedback(run=run, turns=turns, ambient_turns=ambient, now=now)
         if outcome is None:
             continue
-        updated = await asyncio.to_thread(
-            settle_behavior_run_outcome,
-            run.request_id,
-            final_outcome=outcome,
-            auto_feedback_payload=payload,
-        )
-        if updated is not None:
-            runs[index] = updated
-            settled += 1
+        pending[run.request_id] = outcome, payload
+    updated = await asyncio.to_thread(settle_behavior_batch, pending)
+    runs = [updated.get(run.request_id, run) for run in runs]
     from pallas.product.llm.config import get_llm_config
     from pallas.product.llm.memory.followup_guard import refresh_plan_index
 
@@ -394,7 +392,7 @@ async def settle_pending_behavior_runs(*, now: int | None = None) -> int:
     else:
         _account_choices = {}
     await refresh_plan_index(now)
-    return settled
+    return len(updated)
 
 
 async def _settle_loop() -> None:
