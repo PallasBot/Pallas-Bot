@@ -211,6 +211,10 @@ WebUI 已指定主提供方的任务仅使用当前编排的主备，清空备�
 - 在线链路不再存在 Repeater 的 select、polish 或 fallback LLM 任务。
 - 群语义风格当前是**单群**；跨群另开任务，不要默认同库检索。
 
+## 历史与反馈
+
+历史会话摘要按各会话最新消息的 `(created_at, id)` 倒序截取。
+
 ## 后续阅读
 
 - [LLM 输出护栏与离线评测](llm-output-guardrails.md)

@@ -46,6 +46,20 @@ async def sqlite_file(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_history_limit_breaks_ties_by_latest_turn(sqlite_file, monkeypatch):
+    from pallas.product.llm.session_store_pg import LlmChatMessageRow, SqlAlchemyLlmSessionMessageBackend
+
+    backend = SqlAlchemyLlmSessionMessageBackend()
+    monkeypatch.setattr(backend, "_get_session", lambda **kw: get_sqlite_session())
+    async with get_sqlite_session() as session:
+        for user, ts, body in [(1, 10, "a"), (2, 10, "b"), (2, 10, "c"), (1, 9, "old")]:
+            session.add(LlmChatMessageRow(bot_id=1, group_id=2, user_id=user, role="user", content=body, created_at=ts))
+        await session.commit()
+    rows = await backend.list_history_sessions(bot_id=1, group_id=2, user_id=None, limit=1)
+    assert [(r.user_id, r.last_content, r.turn_count) for r in rows] == [(2, "c", 2)]
+
+
+@pytest.mark.asyncio
 async def test_sqlite_ids_held_by_external_callers_are_non_reusable(sqlite_file) -> None:
     from pallas.core.foundation.db.repository_pg.schema import Base
 
