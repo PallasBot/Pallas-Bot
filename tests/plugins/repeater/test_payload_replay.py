@@ -53,8 +53,10 @@ async def check_persistence_receipt(monkeypatch, saved, bot, payload):
     await recorder.stop()
     assert learn_queue.enqueue_message_persist_job(payload, failed)
     assert learn_queue.enqueue_message_persist_job(dict(payload, bot_id=11), saved)
+    assert learn_queue.enqueue_message_persist_job(dict(payload, time=payload["time"] + 1), saved)
+    assert learn_queue.enqueue_message_persist_job(dict(payload, user_id=payload["user_id"] + 1), saved)
     assert learn_queue.enqueue_message_persist_job(payload, saved)
-    assert queue.qsize() == 3
+    assert queue.qsize() == 5
 
 
 @pytest.mark.asyncio

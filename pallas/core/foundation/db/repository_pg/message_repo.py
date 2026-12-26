@@ -11,7 +11,7 @@ from sqlalchemy.orm import aliased
 
 from pallas.core.foundation.db import repository_pg as _repo
 from pallas.core.foundation.db.repository_pg.lifecycle import _s
-from pallas.core.foundation.db.repository_pg.schema import MessageRow
+from pallas.core.foundation.db.repository_pg.schema import MESSAGE_EVENT_KEY, MessageRow
 
 if TYPE_CHECKING:
     from pallas.core.foundation.db.modules import Message
@@ -33,6 +33,12 @@ def row_to_message(row: MessageRow) -> Message:
         reply_to_message_id=int(row.reply_to_message_id) if row.reply_to_message_id is not None else None,
         time=int(row.time),
     )
+
+
+def latest_message_copies(rows: list[MessageRow]) -> list[Message]:
+    """按消息号引用时仅返回最近一次发送的各账号副本，避免从旧消息取图。"""
+    latest = {row.message_id: (row.time, row.user_id) for row in sorted(rows, key=lambda r: (r.time, r.id))}
+    return [row_to_message(row) for row in rows if (row.time, row.user_id) == latest[row.message_id]]
 
 
 DAY_SECONDS = 86400
@@ -136,7 +142,10 @@ class PgMessageRepository:
             MessageRow,
             func
             .row_number()
-            .over(partition_by=partition_key, order_by=(MessageRow.time.desc(), MessageRow.id.desc()))
+            .over(
+                partition_by=(MessageRow.message_id, partition_key, MessageRow.time, MessageRow.user_id),
+                order_by=MessageRow.id.desc(),
+            )
             .label("_message_rank"),
         ).where(MessageRow.group_id == int(group_id))
         if before_time is not None:
@@ -182,7 +191,7 @@ class PgMessageRepository:
         async with _repo.get_session(read_only=True) as session:
             result = await session.execute(stmt)
             rows = list(result.scalars().all())
-        return [row_to_message(r) for r in rows]
+        return latest_message_copies(rows)
 
     async def recent_groups_for_bots(self, bot_ids: set[int], *, since_time: int, limit: int) -> set[int]:
         days = max(1, min(7, (int(time.time()) - since_time) // DAY_SECONDS))
@@ -253,9 +262,7 @@ class PgMessageRepository:
                     }
                     for m in batch
                 ]
-                # 幂等落库：同 (group_id, bot_id, message_id) 已存在则跳过。
-                # message_id 为 NULL 的行不参与冲突判定（PG 中 NULL <> NULL）。
-                stmt = pg_insert(MessageRow).on_conflict_do_nothing(index_elements=["group_id", "bot_id", "message_id"])
+                stmt = pg_insert(MessageRow).on_conflict_do_nothing(index_elements=MESSAGE_EVENT_KEY)
                 # 走 Core executemany，避免 ORM 构造开销
                 await session.execute(stmt, values)
             await session.commit()

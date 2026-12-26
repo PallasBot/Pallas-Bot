@@ -16,7 +16,9 @@
 
 表情跟随在申请通道前检查表情码、账号和消息 ID。同账号同消息从创建发送任务起去重，失败或取消后可重试。复读回放将 `face.large` 恢复为布尔值并去掉空的 `resultId`。接话、联动与主动发言按账号隔离下载返回 HTTP 400 或 410 的素材组合一小时，临时网络故障不触发隔离。
 
-入口记录器批写成功后，在当前事件上确认 `(group_id, bot_id, message_id)`。复读只在三者匹配且消息 ID 有效时省去持久化任务，计入 `message_persist_reused`。不等待写入，尚未确认或写入失败仍入原队列。近期消息窗口和语料学习独立执行。
+入口记录器批写成功后，在当前事件上确认 `(group_id, bot_id, message_id, time, user_id)`。复读只在五项匹配且消息 ID 有效时省去持久化任务，计入 `message_persist_reused`。不等待写入，尚未确认或写入失败仍入原队列。近期消息窗口和语料学习独立执行。
+
+PostgreSQL 和 SQLite v5 用相同五项去重，时间取协议事件秒数。跨账号历史按消息号、时间、发送人合并，只有消息号的引用查询仅返回最新一次发送的副本。升级先建 `uq_message_event` 再移除旧三列索引。大表可在升级前执行 `CREATE UNIQUE INDEX CONCURRENTLY uq_message_event ON message (group_id, bot_id, message_id, time, user_id)` 缩短停机时间。切换时需停止全部旧写入进程；一旦出现同号多行，旧版三列索引无法直接恢复。
 
 PG 短关键词首轮满窗且未筛出候选时，池占用低于 25%、无数据库冷却且剩余预算至少 200 ms 才补查一次。补查最多使用剩余预算的一半且不超过 150 ms，答案数最多翻倍并受配置总上限约束。用新快照重新检查禁用、互通、近期回复、样本及来源，沿用本轮次数门槛。扩展快照不覆盖首轮缓存；同步合并远端语料时不单查本地。`bundle_expand`、`bundle_expand_found`、`bundle_expand_timeout` 分别统计补查尝试、形成候选及超时。
 

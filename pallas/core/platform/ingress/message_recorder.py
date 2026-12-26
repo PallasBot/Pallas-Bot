@@ -6,7 +6,7 @@ worker 停机等场景都会漏记）。
 
 本模块在事件入口最早处捕获 (GroupMessageEvent)，走独立的有界队列 + 后台 writer 批量落库，
 不阻塞消息处理主循环，也不参与任何 discard 决策。message 表已对
-(group_id, bot_id, message_id) 建唯一约束并幂等写入，重复捕获不会产生重复行。
+(group_id, bot_id, message_id, time, user_id) 幂等写入，重复捕获不会产生重复行。
 """
 
 from __future__ import annotations
@@ -59,7 +59,7 @@ def build_message(event: GroupMessageEvent, bot: Bot) -> Message:
 
 @dataclass(slots=True)
 class MessageReceipt:
-    key: tuple[int, int, int] | None = None
+    key: tuple[int, int, int, int, int] | None = None
 
 
 def message_persisted(event: Event, payload: dict[str, object]) -> bool:
@@ -68,6 +68,8 @@ def message_persisted(event: Event, payload: dict[str, object]) -> bool:
         payload.get("group_id"),
         payload.get("bot_id"),
         payload.get("message_id"),
+        payload.get("time"),
+        payload.get("user_id"),
     )
 
 
@@ -144,7 +146,13 @@ class MessageRecorder:
             else:
                 for message, receipt in batch:
                     if message.message_id:
-                        receipt.key = (message.group_id, message.bot_id, message.message_id)
+                        receipt.key = (
+                            message.group_id,
+                            message.bot_id,
+                            message.message_id,
+                            message.time,
+                            message.user_id,
+                        )
             finally:
                 for _ in batch:
                     self._queue.task_done()
