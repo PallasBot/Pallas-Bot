@@ -238,24 +238,30 @@ async def test_llm_delivery_keeps_text_when_no_repeater_image_is_available(monke
 
 @pytest.mark.asyncio
 async def test_repeater_image_sender_allows_cross_group_cached_candidate(monkeypatch: pytest.MonkeyPatch) -> None:
-    from packages.repeater.model import Chat
+    import threading
+
+    from packages.repeater import model
     from pallas.core.shared.utils import media_cache
 
     bot = MagicMock()
     bot.call_api = AsyncMock(return_value={"message_id": 1})
-    monkeypatch.setattr(
-        Chat,
-        "find_reply_bundle",
-        AsyncMock(
-            return_value=SimpleNamespace(
-                reply_source="cross_group",
-                answer_list=["[CQ:image,file=example.jpg]"],
-            )
-        ),
-    )
+    loop_thread = threading.get_ident()
+    calls = []
+
+    def tags(text, top_k):
+        calls.append(threading.get_ident())
+        return ("好笑",)
+
+    async def lookup(chat):
+        assert chat.chat_data.keywords == "好笑"
+        return SimpleNamespace(reply_source="cross_group", answer_list=["[CQ:image,file=example.jpg]"])
+
+    monkeypatch.setattr(model, "extract_keyword_tags", tags)
+    monkeypatch.setattr(model.Chat, "find_reply_bundle", lookup)
     monkeypatch.setattr(media_cache, "get_image", AsyncMock(return_value=b"cached-image"))
 
     assert await delivery.send_repeater_emotion_image(bot, 222, 111, 333, "太好笑了")
+    assert len(calls) == 1 and calls[0] != loop_thread
     bot.call_api.assert_awaited_once()
 
 
