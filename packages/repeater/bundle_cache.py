@@ -40,8 +40,11 @@ def repeater_bundle_negative_cache_ttl_sec() -> float:
         return _DEFAULT_NEGATIVE_TTL_SEC
 
 
-def clear_repeater_bundle_cache_for_tests() -> None:
+def clear_repeater_bundle_cache() -> None:
     _CACHE.clear()
+
+
+clear_repeater_bundle_cache_for_tests = clear_repeater_bundle_cache
 
 
 def reply_bundle_cache_key(

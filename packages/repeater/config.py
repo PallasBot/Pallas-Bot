@@ -1,6 +1,6 @@
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from pallas.console.webui import install_hot_reload_config
 from pallas.console.webui.field_help import field_help
@@ -17,7 +17,60 @@ def _ui(group: str, order: int, **extra: object) -> dict[str, object]:
     return {"ui_group": group, "ui_order": order, **extra}
 
 
+GROUP_SWITCHES = {
+    "repeater_answer_enabled",
+    "repeater_repeat_enabled",
+    "repeater_learn_enabled",
+    "repeater_speak_enabled",
+}
+GROUP_FREQUENCY = {"answer_threshold", "answer_threshold_weights"}
+
+
 class Config(BaseModel, extra="ignore"):
+    repeater_group_overrides: dict[str, dict[str, bool | int | list[int]]] = Field(
+        default_factory=dict,
+        description=field_help(
+            "为同一群的所有 Bot 单独设置复读行为", "未单独设置的项目随全局变化；群内已有的禁用和权限限制仍生效"
+        ),
+        json_schema_extra=_ui("按群设置", 1, ui_widget="repeater_groups"),
+    )
+
+    @field_validator("repeater_group_overrides", mode="before")
+    @classmethod
+    def validate_groups(cls, groups):
+        from pallas.console.webui.repeater_settings import validate_repeater_changes
+
+        if not isinstance(groups, dict):
+            raise ValueError("按群设置须为群号到配置的映射")
+        for gid, patch in groups.items():
+            if (
+                not isinstance(gid, str)
+                or not gid.isascii()
+                or not gid.isdigit()
+                or gid.startswith("0")
+                or len(gid) > 20
+            ):
+                raise ValueError("群号须为正整数")
+            if not isinstance(patch, dict) or not patch.keys() <= GROUP_SWITCHES | GROUP_FREQUENCY | {
+                "speak_threshold",
+                "repeat_threshold",
+            }:
+                raise ValueError("群配置包含不支持的项目")
+            if patch.keys() & GROUP_FREQUENCY and not GROUP_FREQUENCY <= patch.keys():
+                raise ValueError("群接话门槛和权重须一起设置")
+            for key, value in patch.items():
+                if key == "answer_threshold_weights":
+                    if not isinstance(value, list) or any(type(v) is not int for v in value):
+                        raise ValueError("群接话权重须为整数列表")
+                elif type(value) is not (bool if key in GROUP_SWITCHES else int):
+                    raise ValueError("群配置值类型错误")
+            validate_repeater_changes(patch, set(patch))
+        return groups
+
+    def for_group(self, group_id: int) -> "Config":
+        patch = self.repeater_group_overrides.get(str(group_id))
+        return self.model_copy(update=patch) if patch else self
+
     repeater_answer_enabled: bool = Field(
         default=True,
         description=field_help("按语料接话", "关闭后仍可连续复读和主动发言"),
@@ -294,8 +347,10 @@ def sync_repeater_runtime_constants(cfg: Config) -> None:
 
 def on_repeater_config_reload(cfg: Config) -> None:
     sync_repeater_runtime_constants(cfg)
+    from .bundle_cache import clear_repeater_bundle_cache
     from .learn_runtime_config import clear_repeater_learn_runtime_config_cache
 
+    clear_repeater_bundle_cache()
     clear_repeater_learn_runtime_config_cache()
 
 

@@ -6,6 +6,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
+from pallas.console.webui.inheritance import attach_inheritance, resolve_inheritance
 from pallas.console.webui.registry import PluginWebuiConfigHooks, register_plugin_webui_config
 
 # 各段字段归属（用于 PATCH 路由）
@@ -154,10 +155,22 @@ def pb_core_webui_payload(*, current_values: dict[str, Any] | None = None) -> di
         part = _section_payload(section_id, current_values=part_current) if part_current else preview
         part_fields = list(part.get("fields") or [])
         for row in part_fields:
+            if row["name"] == "command_start":
+                from pallas.core.foundation.command_start_config import DEFAULT_COMMAND_START
+
+                row["default"] = list(DEFAULT_COMMAND_START)
+                row["impact"] = "修改后需重启 Bot"
+            if row["name"] in {
+                "corpus_backfill_interval_sec",
+                "corpus_backfill_batch_size",
+                "corpus_backfill_max_per_minute",
+            }:
+                row["ui_depends_on"] = {"corpus_backfill_enabled": "true"}
             if row["name"] in {"command_start", "scrub_review_providers", "inbound_filter_substrings"}:
                 row["ui_tier"] = "common"
             if row.get("env_key"):
                 row.setdefault("value_source", sources.get(row["env_key"], "default"))
+        attach_inheritance(part_fields)
         fields.extend(part_fields)
         groups = part.get("field_groups")
         if groups:
@@ -201,7 +214,11 @@ def _split_patch(patch: dict[str, Any]) -> dict[str, dict[str, Any]]:
 def apply_pb_core_patch(patch: dict[str, Any]) -> dict[str, Any]:
     if not patch:
         raise ValueError("patch 为空")
+    inherit = frozenset()
+    if "__inherit__" in patch:
+        patch, inherit = resolve_inheritance(patch, pb_core_webui_payload()["fields"])
     buckets = _split_patch(patch)
+    options = {"inherit": inherit} if inherit else {}
     if len(buckets) > 1:
         from pallas.console.webui.env_sections import preflight_core_patch
 
@@ -216,15 +233,15 @@ def apply_pb_core_patch(patch: dict[str, Any]) -> dict[str, Any]:
             if section_id == "control_plane":
                 from pallas.console.webui.control_plane_section import apply_control_plane_patch
 
-                last_payload = apply_control_plane_patch(subpatch)
+                last_payload = apply_control_plane_patch(subpatch, **options)
             elif section_id == "corpus_federation":
                 from pallas.console.webui.corpus_federation_section import apply_corpus_federation_patch
 
-                last_payload = apply_corpus_federation_patch(subpatch)
+                last_payload = apply_corpus_federation_patch(subpatch, **options)
             else:
                 from pallas.console.webui.env_sections import apply_webui_env_section_patch
 
-                last_payload = apply_webui_env_section_patch(section_id, subpatch)
+                last_payload = apply_webui_env_section_patch(section_id, subpatch, **options)
             section_returned = True
             completed_sections.append(section_id)
             runtime_statuses.append(

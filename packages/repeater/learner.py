@@ -33,7 +33,10 @@ class Learner:
         学习这句话
         """
 
-        if not get_repeater_config().repeater_learn_enabled or not chat_data.raw_message.strip():
+        if (
+            not get_repeater_config().for_group(chat_data.group_id).repeater_learn_enabled
+            or not chat_data.raw_message.strip()
+        ):
             return False
 
         from .responder import Responder

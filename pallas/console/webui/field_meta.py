@@ -103,6 +103,8 @@ def field_meta_for_model_field(
     ann = field.annotation
     choices = literal_choices(ann)
     default = None if default_value is PydanticUndefined else default_value
+    if default is None and field.default_factory in (list, dict, set):
+        default = field.default_factory()
     label = webui_field_label(key)
     kind = field_kind_from_annotation(ann)
     extra = _extra_dict(field)

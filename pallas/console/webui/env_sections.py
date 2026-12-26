@@ -773,7 +773,9 @@ def preflight_core_patch(section_id: str, patch: dict[str, Any]) -> None:
         validate_env_patch(section, section.read_current().model_dump(mode="python"), patch)
 
 
-def apply_webui_env_section_patch(section_id: str, patch: dict[str, Any]) -> dict[str, Any]:
+def apply_webui_env_section_patch(
+    section_id: str, patch: dict[str, Any], *, inherit: frozenset[str] = frozenset()
+) -> dict[str, Any]:
     from .control_plane_section import CONTROL_PLANE_SECTION_ID, apply_control_plane_patch
     from .corpus_federation_section import CORPUS_FEDERATION_SECTION_ID, apply_corpus_federation_patch
     from .service_gateways_section import (
@@ -793,7 +795,10 @@ def apply_webui_env_section_patch(section_id: str, patch: dict[str, Any]) -> dic
     current = s.read_current().model_dump(mode="python")
     validated = validate_env_patch(s, current, patch)
     items = {s.field_to_env[k]: env_value_to_str(validated[k]) for k in patch}
-    upsert_repo_settings_items(items)
+    if inherit:
+        upsert_repo_settings_items(items, inherit=inherit.intersection(items))
+    else:
+        upsert_repo_settings_items(items)
     runtime_status = "unknown"
     if section_id == "llm":
         from pallas.core.foundation.config.repo_settings import purge_misplaced_ai_env_keys_from_webui

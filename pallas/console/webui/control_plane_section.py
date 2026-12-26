@@ -307,9 +307,12 @@ def prepare_control_plane_patch(patch: dict[str, Any]) -> tuple[dict[str, str], 
     return items, validated
 
 
-def apply_control_plane_patch(patch: dict[str, Any]) -> dict[str, Any]:
+def apply_control_plane_patch(patch: dict[str, Any], *, inherit: frozenset[str] = frozenset()) -> dict[str, Any]:
     items, validated = prepare_control_plane_patch(patch)
-    upsert_repo_settings_items(items)
+    if inherit:
+        upsert_repo_settings_items(items, inherit=inherit.intersection(items))
+    else:
+        upsert_repo_settings_items(items)
     if "coord_redis_url" in patch and not str(validated.get("coord_redis_url") or "").strip():
         remove_repo_settings_keys(["PALLAS_FEDERATE_COORD_REDIS_URL"])
     repair_misplaced_federate_redis_env()

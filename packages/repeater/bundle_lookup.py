@@ -59,7 +59,7 @@ async def find_reply_bundle_bounded(chat: Chat) -> Any | None:
 
     from .responder import corpus_scope, plugin_config
 
-    if not plugin_config.repeater_answer_enabled:
+    if not plugin_config.for_group(group_id).repeater_answer_enabled:
         return None
     scope = corpus_scope(group_id)
     key = (group_id, bot_id, raw_message, keywords)
@@ -75,7 +75,7 @@ async def find_reply_bundle_bounded(chat: Chat) -> Any | None:
         return None if negative else cached
 
     timeout = repeater_bundle_timeout_sec()
-    lookup_key = reply_bundle_cache_key(*key, scope=scope)
+    lookup_key = f"{id(plugin_config)}:{reply_bundle_cache_key(*key, scope=scope)}"
     task = _inflight_bundle_lookups.get(lookup_key)
     shared = task is not None
     if task is None:
@@ -130,7 +130,9 @@ async def find_reply_bundle_bounded(chat: Chat) -> Any | None:
 
     if shared:
         mark(data, "shared")
-    if scope != corpus_scope(group_id):
+    from . import responder
+
+    if plugin_config is not responder.plugin_config or scope != corpus_scope(group_id):
         mark(data, "lookup", "scope_changed")
         record_reply_decision("reply_skip_scope")
         record_bundle_lookup(duration_ms=(time.perf_counter() - started) * 1000.0, cache_hit=False, found=False)

@@ -17,6 +17,7 @@ from pallas.core.foundation.config.repo_settings import (
 from pallas.core.platform.plugin_runtime.plugin_identity import canonical_plugin_id
 from pallas.core.platform.plugin_runtime.resolve import import_plugin_submodule
 
+from .inheritance import attach_inheritance, resolve_inheritance
 from .registry import read_plugin_config, reload_plugin_config
 
 _REPEATER_FIELD_TO_ENV = {
@@ -381,6 +382,7 @@ def plugin_config_payload(
         "unexpected_keys": plugin_unexpected_env_keys(plugin_name, cfg_cls),
         "hot_reload": True,
     }
+    attach_inheritance(fields)
     groups = plugin_config_field_groups(plugin_name, fields)
     if groups:
         payload["field_groups"] = groups
@@ -464,6 +466,9 @@ def apply_plugin_config_patch(
         from packages.pb_core.config import apply_pb_core_patch
 
         return apply_pb_core_patch(patch)
+    inherit = frozenset()
+    if "__inherit__" in patch:
+        patch, inherit = resolve_inheritance(patch, plugin_config_payload(plugin_name)["fields"])
     _, module_name, cfg_cls = plugin_config_model_by_name(plugin_name)
     current = read_current_plugin_config(module_name, cfg_cls).model_dump(mode="python")
     leaves = plugin_nested_field_leaves(cfg_cls)
@@ -496,7 +501,10 @@ def apply_plugin_config_patch(
 
         validate_repeater_changes(validated, set(normalized))
     env_items = {plugin_field_env_key(plugin_name, k): env_value_to_str(_nested_get(validated, k)) for k in normalized}
-    upsert_repo_settings_items(env_items)
+    if inherit:
+        upsert_repo_settings_items(env_items, inherit=inherit)
+    else:
+        upsert_repo_settings_items(env_items)
     runtime_status = "unknown"
     try:
         reload_plugin_config(module_name)

@@ -331,7 +331,7 @@ async def deliver_repeater_answers(bot_id: int, group_id: int, answers, *, fanou
             continue
 
         if isinstance(answers, PreparedReplies):
-            cfg = get_repeater_config()
+            cfg = get_repeater_config().for_group(group_id)
             if not (cfg.repeater_repeat_enabled if answers.continuous_repeat else cfg.repeater_answer_enabled):
                 return
         if isinstance(answers, PreparedReplies) and answers.corpus_token is not None:
