@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Pallas-Bot 控制台 API",
-    "version": "607c386-dirty",
+    "version": "v4.7.1-23-gf4769cb2-dirty",
     "description": "仅包含控制台 API 前缀下的接口。"
   },
   "paths": {
@@ -25757,6 +25757,97 @@
         }
       }
     },
+    "/pallas/api/llm/tools/search/probe": {
+      "post": {
+        "tags": [
+          "Pallas-Bot 控制台"
+        ],
+        "summary": "Search Probe",
+        "operationId": "search_probe_pallas_api_llm_tools_search_probe_post",
+        "parameters": [
+          {
+            "name": "token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Token"
+            }
+          },
+          {
+            "name": "X-Pallas-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Pallas-Token"
+            }
+          },
+          {
+            "name": "X-Pallas-Api-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Pallas-Api-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SearchProbeRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ApiOkResponse_SearchProbeResult_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/pallas/api/llm/tools/mcp/probe": {
       "post": {
         "tags": [
@@ -45122,6 +45213,53 @@
         ],
         "title": "RepeaterTriggerPreview"
       },
+      "SearchProbeRequest": {
+        "properties": {
+          "provider": {
+            "type": "string",
+            "enum": [
+              "keenable",
+              "deepseek",
+              "tavily",
+              "tinyfish",
+              "anysearch",
+              "firecrawl",
+              "exa",
+              "bocha"
+            ],
+            "title": "Provider"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "provider"
+        ],
+        "title": "SearchProbeRequest"
+      },
+      "SearchProbeResult": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "count": {
+            "type": "integer",
+            "title": "Count"
+          },
+          "elapsed_ms": {
+            "type": "integer",
+            "title": "Elapsed Ms"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status",
+          "count",
+          "elapsed_ms"
+        ],
+        "title": "SearchProbeResult"
+      },
       "SemanticExamplesSummary": {
         "properties": {
           "profile_ref": {
@@ -47255,6 +47393,28 @@
           "data"
         ],
         "title": "_ApiOkResponse[RepeaterTraceData]"
+      },
+      "_ApiOkResponse_SearchProbeResult_": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": true,
+            "title": "Ok",
+            "default": true
+          },
+          "data": {
+            "$ref": "#/components/schemas/SearchProbeResult"
+          },
+          "error": {
+            "type": "null",
+            "title": "Error"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "title": "_ApiOkResponse[SearchProbeResult]"
       },
       "_ApiOkResponse_ShardObservabilityData_": {
         "properties": {

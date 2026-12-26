@@ -10,17 +10,28 @@ from pydantic import BaseModel, ConfigDict, Field
 from pallas.console.webui.field_help import field_help
 from pallas.console.webui.provider_gateway import ui_provider_gateway
 from pallas.product.llm.config import LlmMcpServerConfig, get_llm_config
+from pallas.product.llm.search_providers import DEFAULT_FALLBACK, PROVIDERS, WebSearchProvider, anonymous_enabled
 
 VectorRetrieveMode = Literal["keyword", "embedding", "hybrid", "vector"]
 EmbeddingProviderChoice = Literal["", "stub", "openai", "local"]
-WebSearchProvider = Literal["keenable", "deepseek", "tavily", "tinyfish"]
-WebSearchStrategy = Literal["error_switch", "primary_only"]
-WEB_SEARCH_PROVIDERS: tuple[str, ...] = ("keenable", "deepseek", "tavily", "tinyfish")
-WEB_SEARCH_STRATEGIES: tuple[str, ...] = ("error_switch", "primary_only")
+WebSearchStrategy = Literal["error_switch", "primary_only", "empty_switch"]
+WEB_SEARCH_PROVIDERS = tuple(PROVIDERS)
+WEB_SEARCH_STRATEGIES = ("error_switch", "primary_only", "empty_switch")
 
 
 def default_web_search_fallback_order() -> list[str]:
-    return ["deepseek", "tavily", "tinyfish"]
+    return list(DEFAULT_FALLBACK)
+
+
+def search_key_field(name: str):
+    return Field(
+        default="",
+        description=field_help(
+            f"{name} 搜索密钥；搜索词会发送给该服务，避免包含个人或敏感信息",
+            "选择为主用或加入备用顺序后参与搜索；密钥优先于匿名访问",
+        ),
+        json_schema_extra={"secret": True},
+    )
 
 
 def _repo_choice(key: str, allowed: tuple[str, ...], default: str) -> str:
@@ -603,7 +614,7 @@ class LlmWebuiConfig(BaseModel):
         default="keenable",
         description=field_help(
             "联网搜索优先使用哪个服务",
-            "默认 Keenable；也可改为 DeepSeek 搜索、Tavily / 兼容接口或 TinyFish。未配置密钥的服务会被跳过",
+            "默认 Keenable；未配置的服务会被跳过",
             "多源搜索会先尝试主用服务，再按备用顺序切换；与下方各服务密钥配合生效",
         ),
     )
@@ -612,7 +623,7 @@ class LlmWebuiConfig(BaseModel):
         description=field_help(
             "主用搜索失败时怎么处理",
             "失败时回退=依次尝试备用服务（默认，推荐）；仅使用主用=主用失败就直接报错，不切换备用",
-            "使用回退时还可单独调整下方备用顺序；空结果仍视为成功，不会继续回退",
+            "默认空结果视为成功；选择失败或无结果时切换，会将同一搜索词发给后续服务，可能额外计费",
         ),
     )
     web_search_fallback_order: list[str] = Field(
@@ -620,8 +631,20 @@ class LlmWebuiConfig(BaseModel):
         description=field_help(
             "主用失败时依次尝试哪些备用搜索服务",
             "按列表顺序回退，默认 DeepSeek → Tavily / 兼容接口 → TinyFish；不包含当前主用服务",
-            "只有填入密钥（Tavily 还需接口地址）的服务才会实际参与搜索",
+            "需要密钥或显式开启匿名访问；Tavily 还需接口地址",
         ),
+    )
+    anysearch_api_key: str = search_key_field("AnySearch")
+    firecrawl_api_key: str = search_key_field("Firecrawl")
+    exa_api_key: str = search_key_field("Exa")
+    bocha_api_key: str = search_key_field("博查")
+    anysearch_anonymous: bool = Field(
+        default=False,
+        description=field_help("未填写密钥时允许向 AnySearch 发送搜索词", "按 IP 限额，密钥失效不会自动改用匿名访问"),
+    )
+    firecrawl_anonymous: bool = Field(
+        default=False,
+        description=field_help("未填写密钥时允许向 Firecrawl 发送搜索词", "按 IP 限额，密钥失效不会自动改用匿名访问"),
     )
     keenable_api_key: str = Field(
         default="",
@@ -1493,11 +1516,14 @@ def get_llm_webui_config() -> LlmWebuiConfig:
         web_search_provider=_repo_choice("WEB_SEARCH_PROVIDER", WEB_SEARCH_PROVIDERS, "keenable"),
         web_search_strategy=_repo_choice("WEB_SEARCH_STRATEGY", WEB_SEARCH_STRATEGIES, "error_switch"),
         web_search_fallback_order=_repo_str_list("WEB_SEARCH_FALLBACK_ORDER", default_web_search_fallback_order()),
-        keenable_api_key=str(repo_env_raw_value("KEENABLE_API_KEY") or "").strip(),
-        deepseek_search_api_key=str(repo_env_raw_value("DEEPSEEK_SEARCH_API_KEY") or "").strip(),
-        web_search_api_url=str(repo_env_raw_value("WEB_SEARCH_API_URL") or "").strip(),
-        tavily_api_key=str(repo_env_raw_value("TAVILY_API_KEY") or "").strip(),
-        tinyfish_api_key=str(repo_env_raw_value("TINYFISH_API_KEY") or "").strip(),
+        **{
+            name: str(repo_env_raw_value(name.upper()) or "").strip()
+            for service in PROVIDERS.values()
+            for name in service.fields
+            if name != service.anonymous_field
+        },
+        anysearch_anonymous=anonymous_enabled(repo_env_raw_value("ANYSEARCH_ANONYMOUS")),
+        firecrawl_anonymous=anonymous_enabled(repo_env_raw_value("FIRECRAWL_ANONYMOUS")),
         llm_chat_max_concurrency=cfg.llm_chat_max_concurrency,
         conversation_feature_level=cfg.conversation_feature_level or "",  # type: ignore[arg-type]
         llm_reply_gate_enabled=cfg.llm_reply_gate_enabled,

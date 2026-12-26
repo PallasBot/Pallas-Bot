@@ -102,13 +102,19 @@
 - **失败时切换备用**：主用请求失败或超时后，按「备用搜索顺序」依次尝试其它已配置服务（默认 Keenable → DeepSeek Search API → 兼容接口 → TinyFish）；
 - **仅使用主用**：只请求主用服务，失败直接返回 `web_search_failed`。
 
-下方「服务配置」用页签切换各服务填写密钥，未配置的服务会被跳过。成功响应（包括空结果）会直接返回，不会继续回退。
+下方「服务配置」可分别配置和测试服务。测试仅向指定服务发送固定搜索词 `Python`，使用已保存的配置，可能消耗额度。默认空结果视为成功；选「失败或无结果时切换」后会将相同搜索词继续发送给备用服务，可能额外计费。若后续服务都失败，仍返回已有的空结果。
+
+AnySearch、Firecrawl、Exa、博查需手动选为主用或加入备用顺序。AnySearch 和 Firecrawl 可分别开启匿名访问（默认关闭，按 IP 限额）；填入密钥后优先使用密钥，认证失败不会转为匿名请求。未配置的服务会被跳过。
 
 | 字段 | 示例 |
 | --- | --- |
 | Keenable 搜索密钥（可选） | 在 Keenable 控制台复制 |
 | DeepSeek Search API 密钥（可选） | DeepSeek API Key；固定请求官方独立 Search API |
 | TinyFish 搜索密钥（可选） | 在 [TinyFish 控制台](https://agent.tinyfish.ai/api-keys) 创建 |
+| AnySearch | `ANYSEARCH_API_KEY` 或开启 `ANYSEARCH_ANONYMOUS` |
+| Firecrawl | `FIRECRAWL_API_KEY` 或开启 `FIRECRAWL_ANONYMOUS` |
+| Exa | `EXA_API_KEY` |
+| 博查 | `BOCHA_API_KEY` |
 
 也可使用 [Tavily](https://app.tavily.com) 或其它兼容接口（`POST` + JSON `{"query":"…"}` + `Authorization: Bearer …`），填写接口地址与密钥：
 

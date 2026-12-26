@@ -24,6 +24,7 @@ from pallas.product.llm.ops_api import (
     set_affinity,
     set_relationship_note_content,
 )
+from pallas.product.llm.search_providers import WebSearchProvider  # noqa: TC001
 
 from .console_openapi_models import LlmToolsCatalogData, McpProbeResultData, _ApiOkResponse
 from .extended_common import check_pallas_write_token
@@ -36,6 +37,17 @@ def _semantic_style():
     from pallas.product.llm import repeater_semantic_style
 
     return repeater_semantic_style
+
+
+class SearchProbeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    provider: WebSearchProvider
+
+
+class SearchProbeResult(BaseModel):
+    status: str
+    count: int
+    elapsed_ms: int
 
 
 class McpProbeRequest(BaseModel):
@@ -520,6 +532,17 @@ def register_llm_product_router(
         except Exception as e:  # noqa: BLE001
             raise HTTPException(status_code=500, detail=str(e)) from e
         return JSONResponse({"ok": True, "data": data})
+
+    @router.post(f"{x}/llm/tools/search/probe", response_model=_ApiOkResponse[SearchProbeResult])
+    async def search_probe(
+        body: SearchProbeRequest,
+        token: str | None = Query(default=None),
+        x_pallas_token: str | None = Header(default=None, alias="X-Pallas-Token"),
+    ) -> JSONResponse:
+        check_pallas_write_token(plugin_config, x_pallas_token=x_pallas_token, token=token)
+        from pallas.product.llm.tools.web import probe_web_search
+
+        return JSONResponse({"ok": True, "data": await probe_web_search(body.provider)})
 
     @router.post(f"{x}/llm/tools/mcp/probe", include_in_schema=True, response_model=_ApiOkResponse[McpProbeResultData])
     async def _llm_mcp_probe(

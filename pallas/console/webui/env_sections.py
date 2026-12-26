@@ -271,6 +271,7 @@ def _log_level_section() -> WebuiEnvSection:
 
 def _llm_section() -> WebuiEnvSection:
     # LLM 段字段与读写逻辑归 `pallas.product.llm.webui_config` 所有。
+    from pallas.product.llm.search_providers import PROVIDERS
     from pallas.product.llm.webui_config import LlmWebuiConfig, get_llm_webui_config
 
     return WebuiEnvSection(
@@ -339,11 +340,7 @@ def _llm_section() -> WebuiEnvSection:
             "web_search_provider": "WEB_SEARCH_PROVIDER",
             "web_search_strategy": "WEB_SEARCH_STRATEGY",
             "web_search_fallback_order": "WEB_SEARCH_FALLBACK_ORDER",
-            "keenable_api_key": "KEENABLE_API_KEY",
-            "deepseek_search_api_key": "DEEPSEEK_SEARCH_API_KEY",
-            "web_search_api_url": "WEB_SEARCH_API_URL",
-            "tavily_api_key": "TAVILY_API_KEY",
-            "tinyfish_api_key": "TINYFISH_API_KEY",
+            **{name: name.upper() for service in PROVIDERS.values() for name in service.fields},
             "llm_chat_max_concurrency": "LLM_CHAT_MAX_CONCURRENCY",
             "llm_chat_queue_enabled": "LLM_CHAT_QUEUE_ENABLED",
             "llm_chat_queue_max": "LLM_CHAT_QUEUE_MAX",
