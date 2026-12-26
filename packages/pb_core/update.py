@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -262,7 +263,7 @@ async def format_update_check_text() -> str:
         logger.warning("插件更新快照读取失败，原因 [{}]", format_exception_for_log(exc))
         lines.append("【插件】快照读取失败，请稍后重试")
 
-    auto = auto_update_status_payload(cfg)
+    auto = await asyncio.to_thread(auto_update_status_payload, cfg)
     lines.append("【自动更新】")
     lines.extend([
         _fmt_auto_target("WebUI", auto.get("webui") or {}),
@@ -414,7 +415,7 @@ async def apply_update_action(action: UpdateAction, *, user_id: int, bot_id: int
     job.push("running", "正在执行私聊更新")
     rows: list[tuple[str, dict[str, Any]]] = []
     try:
-        if action in {"all", "both", "bot"} and bot_tree_dirty():
+        if action in {"all", "both", "bot"} and await asyncio.to_thread(bot_tree_dirty):
             job.push("failed", error="本地有未提交修改")
             return "本地有未提交修改，已取消更新。"
         if action in {"all", "both", "webui"}:

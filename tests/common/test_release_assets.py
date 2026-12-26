@@ -305,12 +305,13 @@ async def test_update_page_shows_stale_summary_without_waiting_and_fresh_check_p
     monkeypatch,
 ):
     import asyncio
+    import threading
     from types import SimpleNamespace
 
     import httpx
     from fastapi import APIRouter, FastAPI
 
-    from packages.pb_webui import console_read_cache, update_api
+    from packages.pb_webui import console_read_cache, manager, update_api
 
     console_read_cache.clear_extended_read_cache()
     entered = asyncio.Event()
@@ -331,6 +332,13 @@ async def test_update_page_shows_stale_summary_without_waiting_and_fresh_check_p
         await release.wait()
         return {"error": "GitHub unavailable", "checked_at": now}
 
+    owner = threading.get_ident()
+
+    def inspect():
+        assert threading.get_ident() != owner
+        return {"deployment_mode": "docker"}
+
+    monkeypatch.setattr(manager, "inspect_bot_deployment", inspect)
     monkeypatch.setattr(update_api, "_load_webui_update_check_payload", webui)
     monkeypatch.setattr(update_api, "_load_bot_update_check_payload", bot)
     app = FastAPI()
@@ -339,6 +347,7 @@ async def test_update_page_shows_stale_summary_without_waiting_and_fresh_check_p
     app.include_router(router)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
         url = "/pallas/api/update/check-all"
+        assert (await client.get("/pallas/api/update/auto/status")).json()["ok"]
         try:
             initial = (await client.get(url)).json()["data"]
             # The button checks remotely even during the usual fresh window.

@@ -71,11 +71,7 @@ def load_persisted_federate_id() -> str:
 
 def resolved_federate_id(cfg: FederateConfig | None = None) -> str:
     cfg = cfg or get_federate_config()
-    for candidate in (cfg.federate_id, load_persisted_federate_id()):
-        fid = (candidate or "").strip()
-        if fid:
-            return fid
-    return ""
+    return cfg.federate_id.strip() or load_persisted_federate_id()
 
 
 def federate_redis_prefix(cfg: FederateConfig | None = None) -> str:
@@ -135,8 +131,10 @@ def federate_prefer_local_owner() -> bool:
 
 
 def federate_ingress_active() -> bool:
-    if not federate_ingress_enabled():
+    cfg = get_federate_config()
+    if not federate_ingress_enabled(cfg):
         return False
-    if not resolved_federate_id():
+    # auto 已在 enabled 中验证过池编号，显式开启时仍须检查。
+    if cfg.ingress_enabled is True and not resolved_federate_id(cfg):
         return False
     return federate_redis_available()

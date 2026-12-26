@@ -221,9 +221,9 @@ async def _load_bot_update_check_payload(plugin_config: Config, *, fresh: bool =
     github_token = str(getattr(plugin_config, "pallas_protocol_github_token", "") or "").strip()
     update_track = normalize_bot_update_track(getattr(plugin_config, "pallas_bot_update_track", "release"))
     preferred_branch = normalize_bot_git_track_branch(getattr(plugin_config, "pallas_bot_update_branch", "") or "")
-    current = get_bot_current_version()
+    current = await asyncio.to_thread(get_bot_current_version)
     bot_repo = "PallasBot/Pallas-Bot"
-    deploy = inspect_bot_deployment()
+    deploy = await asyncio.to_thread(inspect_bot_deployment)
     current_tag = current.get("tag", "")
     current_commit = current.get("commit", "")
     if deploy.get("deployment_mode") == "docker":
@@ -304,7 +304,7 @@ async def _load_bot_update_check_payload(plugin_config: Config, *, fresh: bool =
                 "release_notes": release_notes,
                 "error": "当前不是 git 工作副本，无法使用分支轨道",
             }
-        probe = bot_branch_update_probe(preferred_branch=preferred_branch)
+        probe = await asyncio.to_thread(bot_branch_update_probe, preferred_branch=preferred_branch)
         # fetch 失败但本地仍有远端 refs 时，仍可给出 has_update；否则透传错误
         has_branch_update = bool(probe.get("has_update")) if not probe.get("error") else False
         return {
@@ -330,12 +330,14 @@ async def _load_bot_update_check_payload(plugin_config: Config, *, fresh: bool =
             "release_notes": "",
             "error": github_err,
         }
-    has_update = bot_has_release_update(
+    has_update = await asyncio.to_thread(
+        bot_has_release_update,
         latest_tag=latest_tag,
         current_tag=str(current_tag or ""),
         current_commit=str(current_commit or ""),
     )
-    development_build = bot_is_development_build(
+    development_build = await asyncio.to_thread(
+        bot_is_development_build,
         latest_tag=latest_tag,
         current_tag=str(current_tag or ""),
         current_commit=str(current_commit or ""),
@@ -610,7 +612,7 @@ def register_update_router(
                 j.push("running", message, progress_percent=pct)
 
             try:
-                deployment = inspect_bot_deployment()
+                deployment = await asyncio.to_thread(inspect_bot_deployment)
                 if validate_docker_bot_update(deployment, mode=apply_mode, strategy=apply_strategy):
                     result = await apply_docker_bot_release(
                         github_token=github_token,
@@ -771,7 +773,7 @@ def register_update_router(
     async def _update_auto_status() -> JSONResponse:
         from .webui_auto_update import auto_update_status_payload
 
-        return JSONResponse({"ok": True, "data": auto_update_status_payload(plugin_config)})
+        return JSONResponse({"ok": True, "data": await asyncio.to_thread(auto_update_status_payload, plugin_config)})
 
     @router.post(f"{x}/update/auto/ack", include_in_schema=True)
     async def _update_auto_ack(
@@ -782,7 +784,7 @@ def register_update_router(
         from .webui_auto_update import ack_pending_notice, auto_update_status_payload
 
         ack_pending_notice()
-        return JSONResponse({"ok": True, "data": auto_update_status_payload(plugin_config)})
+        return JSONResponse({"ok": True, "data": await asyncio.to_thread(auto_update_status_payload, plugin_config)})
 
     @router.post(f"{x}/update/auto/run-once", include_in_schema=True)
     async def _update_auto_run_once(
@@ -815,7 +817,7 @@ def register_update_router(
                     progress_job_id=j.job_id,
                     on_progress=on_progress,
                 )
-                status = auto_update_status_payload(plugin_config)
+                status = await asyncio.to_thread(auto_update_status_payload, plugin_config)
                 status["tick"] = tick
                 j.result = status
                 overall = str((tick or {}).get("result") or "")

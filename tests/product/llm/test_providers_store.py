@@ -18,6 +18,25 @@ from pallas.product.llm.providers_store import (
 )
 from pallas.product.llm.submit_gate import assess_llm_kernel_submit_gate
 
+def test_provider_revision_reads_single_file_snapshot(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    from pallas.product.llm import providers_store as store
+
+    path = tmp_path / "providers.json"
+    measured = Mock(wraps=path)
+    monkeypatch.setattr(store, "providers_store_path", lambda: measured)
+    assert store.providers_store_disk_revision() is None
+    path.mkdir()
+    assert store.providers_store_disk_revision() is None
+    path.rmdir()
+    path.write_text("{}")
+    info = path.stat()
+    measured.reset_mock()
+    assert store.providers_store_disk_revision() == (info.st_mtime_ns, 2)
+    assert len(measured.mock_calls) == 1
+
+
 def test_embedding_batch_and_reconfigured_provider(monkeypatch):
     from pallas.product.llm.knowledge import embedding_provider as providers
     from pallas.product.llm.knowledge.embedding_client import parse_embeddings_response

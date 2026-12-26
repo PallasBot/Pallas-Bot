@@ -234,13 +234,13 @@ async def _enqueue_sticker_label_for_hash(content_hash: str) -> bool:
         STICKER_LABEL_JOB_KIND,
         STICKER_LABEL_PROMPT_VERSION,
         StickerLabelSource,
-        lazy_sticker_labels_paused,
-        sticker_label_circuit_open,
+        sticker_label_gates,
         sticker_label_realtime_budget_ok,
     )
     from pallas.product.llm.task_metrics import record_bot_llm_task
 
-    if lazy_sticker_labels_paused() or sticker_label_circuit_open() or not sticker_label_realtime_budget_ok():
+    paused, circuit_open = await sticker_label_gates()
+    if paused or circuit_open or not await asyncio.to_thread(sticker_label_realtime_budget_ok):
         return False
     from pallas.product.llm.availability import llm_calls_enabled
 

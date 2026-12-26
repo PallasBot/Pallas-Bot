@@ -4,6 +4,24 @@ from pallas.product.llm.config import LlmConfig
 from pallas.product.llm.sticker_vision import build_sticker_vision_stats, parse_sticker_vision_choice
 
 
+@pytest.mark.asyncio
+async def test_sticker_habit_checks_circuit_off_loop(monkeypatch):
+    import threading
+    from pallas.product.llm import sticker_habit, sticker_label_runtime_state as state
+
+    owner = threading.get_ident()
+    reads = []
+
+    def read(key):
+        assert threading.get_ident() != owner
+        reads.append(key)
+        return {"circuit_until": 1e12}
+
+    monkeypatch.setattr(state, "read_json_sync", read)
+    assert not await sticker_habit._enqueue_sticker_label_for_hash("sample")
+    assert len(reads) == len(set(reads)) == 2
+
+
 def test_prepare_sticker_vision_candidates_downscales_images() -> None:
     from io import BytesIO
 

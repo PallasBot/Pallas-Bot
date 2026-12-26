@@ -311,9 +311,9 @@ async def build_bot_git_status_payload(
 ) -> dict[str, Any]:
     track = normalize_bot_update_track(update_track)
     preferred_branch = normalize_bot_git_track_branch(update_branch)
-    deploy = inspect_bot_deployment()
+    deploy = await asyncio.to_thread(inspect_bot_deployment)
     git_available = bool(deploy.get("git_available"))
-    head = get_bot_head_info() if git_available else None
+    head = await asyncio.to_thread(get_bot_head_info) if git_available else None
     branches = list_bot_track_branches()
 
     upstream_ref = ""
@@ -331,7 +331,7 @@ async def build_bot_git_status_payload(
                     "[WebUI] Bot git status fetch raised an exception: [{}]",
                     format_exception_for_log(e),
                 )
-        probe = bot_branch_update_probe(preferred_branch=preferred_branch)
+        probe = await asyncio.to_thread(bot_branch_update_probe, preferred_branch=preferred_branch)
         upstream_ref = str(probe.get("upstream_ref") or "")
         latest_commit = str(probe.get("latest_commit") or "")
         commits_behind = int(probe.get("commits_behind") or 0)
@@ -361,9 +361,9 @@ async def load_bot_git_history_payload(
 ) -> dict[str, Any]:
     history_mode = normalize_git_history_mode(mode)
     preferred_branch = normalize_bot_git_track_branch(branch) if history_mode == "commit" else ""
-    deploy = inspect_bot_deployment()
+    deploy = await asyncio.to_thread(inspect_bot_deployment)
     git_available = bool(deploy.get("git_available"))
-    head = get_bot_head_info() if git_available else None
+    head = await asyncio.to_thread(get_bot_head_info) if git_available else None
     head_sha = str((head or {}).get("sha") or "")
     head_tag = str((head or {}).get("tag") or "")
 
@@ -414,9 +414,9 @@ async def load_bot_git_history_payload(
         }
 
     if history_mode == "release":
-        raw_items = load_release_history(limit=limit)
+        raw_items = await asyncio.to_thread(load_release_history, limit=limit)
     else:
-        raw_items = load_commit_history(branch=preferred_branch, limit=limit)
+        raw_items = await asyncio.to_thread(load_commit_history, branch=preferred_branch, limit=limit)
 
     items = mark_history_items(raw_items, head_sha=head_sha, head_tag=head_tag)
     return {
@@ -580,7 +580,7 @@ async def apply_bot_git_target(
             )
         logger.info("[WebUI] Bot 已 force reset 至 {}", hard_ref[:12])
         report(92, "整理版本信息…")
-        after = get_bot_current_version()
+        after = await asyncio.to_thread(get_bot_current_version)
         display = str(after.get("tag") or after.get("commit") or hard_ref[:12]).strip()
         report(98, f"仓库已更新至 {display}")
         return {
@@ -596,8 +596,8 @@ async def apply_bot_git_target(
         if rc_verify != 0:
             raise BotGitUpdateError(f"远端不存在分支 {upstream_ref}", status_code=400)
 
-        current = get_bot_current_version()
-        current_commit_full = git_rev_parse_text("HEAD") or ""
+        current = await asyncio.to_thread(get_bot_current_version)
+        current_commit_full = await asyncio.to_thread(git_rev_parse_text, "HEAD") or ""
         if target_sha and current_commit_full == target_sha:
             display = str(current.get("tag") or current.get("commit") or target_sha[:12]).strip()
             report(100, f"已处于目标提交 {display}")
@@ -649,9 +649,9 @@ async def apply_bot_git_target(
                     status_code=400,
                 )
         else:
-            probe = bot_branch_update_probe(preferred_branch=branch_pref)
+            probe = await asyncio.to_thread(bot_branch_update_probe, preferred_branch=branch_pref)
             if not probe.get("has_update") and not probe.get("error"):
-                after = get_bot_current_version()
+                after = await asyncio.to_thread(get_bot_current_version)
                 display = str(after.get("tag") or after.get("commit") or branch_name).strip()
                 report(100, f"已与 {upstream_ref} 同步")
                 if stashed:
@@ -681,7 +681,7 @@ async def apply_bot_git_target(
                 stash_note = " 已自动恢复先前暂存的本地改动。"
 
         report(92, "整理版本信息…")
-        after = get_bot_current_version()
+        after = await asyncio.to_thread(get_bot_current_version)
         display = str(after.get("tag") or after.get("commit") or branch_name).strip()
         report(98, f"仓库已更新至 {display}")
         return {
@@ -700,7 +700,7 @@ async def apply_bot_git_target(
         )
     detach_ref = tag_peel if rc_peel == 0 else f"refs/tags/{release_tag}"
 
-    current = get_bot_current_version()
+    current = await asyncio.to_thread(get_bot_current_version)
     current_tag = str(current.get("tag", "") or "").strip()
     if current_tag and current_tag == release_tag:
         commit = str(current.get("commit", "") or "").strip()
@@ -778,7 +778,7 @@ async def apply_bot_git_target(
                 )
 
     report(92, "整理版本信息…")
-    after = get_bot_current_version()
+    after = await asyncio.to_thread(get_bot_current_version)
     display = str(after.get("tag") or after.get("commit") or release_tag).strip()
     report(98, f"仓库已更新至 {display}")
     return {
