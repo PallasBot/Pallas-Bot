@@ -82,6 +82,8 @@ Repeater 接话（bundle_lookup → Responder）
 
 ## 回填 / 预热 / 热词链路
 
+心跳附带热词快照时，仅在中心确认后记录成功时间（兼容旧中心未返回 `snapshot_accepted`）。网络失败在进程内保留一份快照，限同部署、同端点、同采样周期内重试；贡献关闭、配置重载或中心拒收时丢弃。控制台热词接口回退到过期缓存时附带 `stale: true`。
+
 | 链路 | 触发 | 行为 | 门禁 |
 | --- | --- | --- | --- |
 | local_hot 热词（`local_hot.py`） | WebUI `GET /api/local-corpus-hot`（`stats_dashboard_api.py:181-198`，60s 缓存）/ community_stats heartbeat 附带 `corpus_hot_snapshot`（每 900s） | PG 一次 CTE SQL（top_ctx 按 `SUM(answer.count)` + 每词 top N），Mongo 两段聚合管道 | `aggregate_local_hot_keywords(limit≤80, answers≤8)` |

@@ -40,9 +40,8 @@ async def fetch_federation_onboarding() -> dict[str, Any]:
     urls = federation_onboarding_urls_for_config()
     if not urls:
         raise ValueError("no federation onboarding URL configured")
-    scrub_http_log_noise()
     last_err: Exception | None = None
-    async with httpx.AsyncClient(timeout=_HTTP_TIMEOUT_SEC) as client:
+    async with scrub_http_log_noise(), httpx.AsyncClient(timeout=_HTTP_TIMEOUT_SEC) as client:
         for url in urls:
             try:
                 resp = await client.get(url)

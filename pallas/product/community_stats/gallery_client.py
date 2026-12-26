@@ -46,9 +46,8 @@ async def _list_remote(limit: int, mine: bool) -> dict[str, Any] | None:
     params: dict[str, Any] = {"limit": limit}
     if mine:
         params["deployment_id"] = load_or_create_deployment_id()
-    scrub_http_log_noise()
     last_err: Exception | None = None
-    async with httpx.AsyncClient(timeout=_TIMEOUT_SEC) as client:
+    async with scrub_http_log_noise(), httpx.AsyncClient(timeout=_TIMEOUT_SEC) as client:
         for url in urls:
             try:
                 resp = await client.get(url, params=params)
@@ -106,10 +105,9 @@ async def create_gallery_post(
                 image_content_type or "application/octet-stream",
             )
         }
-    scrub_http_log_noise()
     last_err: Exception | None = None
     remote_payload: dict[str, Any] | None = None
-    async with httpx.AsyncClient(timeout=_TIMEOUT_SEC) as client:
+    async with scrub_http_log_noise(), httpx.AsyncClient(timeout=_TIMEOUT_SEC) as client:
         for url in urls:
             try:
                 resp = await client.post(url, data=data, files=files, headers=_auth_headers())
@@ -146,9 +144,8 @@ async def delete_gallery_post(post_id: str) -> dict[str, Any]:
     if not urls:
         return {"ok": True, "id": post_id}
     headers = _auth_headers()
-    scrub_http_log_noise()
     last_err: Exception | None = None
-    async with httpx.AsyncClient(timeout=_TIMEOUT_SEC) as client:
+    async with scrub_http_log_noise(), httpx.AsyncClient(timeout=_TIMEOUT_SEC) as client:
         for base in urls:
             url = f"{base.rstrip('/')}/{post_id.strip()}"
             try:

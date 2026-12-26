@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 
 from packages.pb_webui.console_openapi_models import _ApiOkResponse
 
-from .console_read_cache import cached_read
+from .console_read_cache import cached_read, peek_read_cache
 from .extended_common import (
     check_pallas_write_token,
 )
@@ -129,6 +129,9 @@ def register_stats_dashboard_router(
 
         cache_key = f"community-corpus-hot:{mode_norm}:{period_norm}:{limit}"
         data = await cached_read(key=cache_key, loader=_load, ttl_sec=120.0, stale_sec=300.0)
+        hit = peek_read_cache(cache_key, max_age_sec=300.0)
+        if hit and hit[1]:
+            data = {**data, "stale": True}
         return JSONResponse({"ok": True, "data": data})
 
     @router.get(f"{x}/community-gallery", include_in_schema=True)
@@ -217,6 +220,9 @@ def register_stats_dashboard_router(
 
         cache_key = f"local-corpus-hot:{scope_norm}:{gid}:{limit}"
         data = await cached_read(key=cache_key, loader=_load, ttl_sec=60.0, stale_sec=180.0)
+        hit = peek_read_cache(cache_key, max_age_sec=180.0)
+        if hit and hit[1]:
+            data = {**data, "stale": True}
         return JSONResponse({"ok": True, "data": data})
 
     @router.get(f"{x}/corpus-status", include_in_schema=True)

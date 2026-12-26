@@ -106,8 +106,7 @@ async def probe_community_connectivity() -> dict[str, Any]:
     cfg = get_community_stats_config()
     urls = connectivity_probe_urls()
     probes: list[dict[str, Any]] = []
-    scrub_http_log_noise()
-    async with httpx.AsyncClient(timeout=_PROBE_TIMEOUT_SEC) as client:
+    async with scrub_http_log_noise(), httpx.AsyncClient(timeout=_PROBE_TIMEOUT_SEC) as client:
         for url in urls:
             result = await _probe_one(client, url)
             probes.append(result)

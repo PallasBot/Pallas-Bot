@@ -133,4 +133,4 @@ addopts = ["--import-mode=importlib"]
 # 测试总量预算（CI 由 tools/check_test_budget.py 检查）；超限需在同一 PR 调整并说明原因。
 [tool.test_budget]
 max_files = 145  # 增加数据库存储占用回归
-max_collected = 2558  # 数据库存储占用（5 项）与 Bot 资源采样（4 项）回归
+max_collected = 2559  # 社区快照失败重试与接收确认回归（1 项）
