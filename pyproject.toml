@@ -133,4 +133,4 @@ addopts = ["--import-mode=importlib"]
 # 测试总量预算（CI 由 tools/check_test_budget.py 检查）；超限需在同一 PR 调整并说明原因。
 [tool.test_budget]
 max_files = 145  # 增加数据库存储占用回归
-max_collected = 2560  # TinyFish 搜索后端请求形态增加一项回归
+max_collected = 2561  # TinyFish 搜索后端与发布说明致谢回归

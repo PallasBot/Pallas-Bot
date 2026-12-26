@@ -139,6 +139,7 @@ WebUI 与 AI 的兼容提示由工作流读取 `release-manifest.json` 自动生
 4. 准备本版提交：需要 Auto Tag Release 时，提交 `chore(release): vX.Y.Z`（版本文件 + CHANGELOG 同 commit）并放在 `dev` tip；否则可把这些改动并入普通提交，不必单独拆 chore。
 5. 按 Model B 将 `main` 从 `dev` 快进：`git checkout main && git merge --ff-only dev && git push origin main`。
 6. 发布并核对：
+   - Release 工作流会从版本区间内提取外部贡献者 PR（排除维护者与 Bot 账号），在发行页自动追加 `## 致谢`；手写 `release-notes/vX.Y.Z.md` 仍只写更新公告。
    - 若 `main` HEAD 是 `chore(release): vX.Y.Z`，Auto Tag Release 自动打 tag 并触发 `Release` 与 `publish-pypi-core`。
    - 否则在 `main` 手动打并推送 tag（`git tag -a vX.Y.Z -m "chore(release): vX.Y.Z" && git push origin vX.Y.Z`），由 tag 触发 `Release` 与 `publish-pypi-core`；必要时对工作流 `workflow_dispatch`（PyPI 需另触发 `publish-pypi-core`）。
    - Release 会按当前 Bot commit 选择兼容的最新 WebUI tag，手动传入 `webui_tag` 时也必须通过 manifest 校验；没有兼容 WebUI 时直接失败，不回退到 `main`。确认出现 `vX.Y.Z` tag、Release 资产与 PyPI 发布后再收尾；ff 后 `main == dev`，无需同步分支。

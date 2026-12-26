@@ -136,6 +136,7 @@ jobs:
     permissions:
       contents: write
       packages: write
+      pull-requests: read
 
     steps:
       - name: Checkout code
@@ -157,6 +158,7 @@ jobs:
         env:
           VERSION: ${{ steps.get_version.outputs.version }}
           REPOSITORY: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           chmod +x tools/generate_release_changelog.sh
@@ -168,6 +170,7 @@ jobs:
             PREVIOUS=$(git tag -l 'v*' --sort=-version:refname | grep -Fxv "${VERSION}" | head -n1 || true)
           fi
           GIT_LOG=$(./tools/generate_release_changelog.sh "${PREVIOUS}" "${VERSION}" "${REPOSITORY}")
+          THANKS=$(python3 tools/generate_release_contributors.py "${PREVIOUS}" "${VERSION}" "${REPOSITORY}")
           NOTES="release-notes/${VERSION}.md"
           if [ ! -f "$NOTES" ] || ! grep -q '[^[:space:]]' "$NOTES"; then
             echo "::error::Missing or empty release notes: $NOTES"
@@ -180,6 +183,9 @@ jobs:
             echo EOF
             echo 'commits<<EOF'
             printf '%s\n' "${GIT_LOG}"
+            echo EOF
+            echo 'thanks<<EOF'
+            printf '%s\n' "${THANKS}"
             echo EOF
           } >> "$GITHUB_OUTPUT"
 
@@ -244,7 +250,7 @@ jobs:
 
             完整变更与修复细节见[本版 CHANGELOG](https://github.com/${{ github.repository }}/blob/${{ steps.get_version.outputs.version }}/CHANGELOG.md)。
 
-            ## 下载与部署
+            ${{ steps.changelog.outputs.thanks }}## 下载与部署
 
             Docker 镜像和部署包均已包含控制台，无需另行下载 `dist.zip`。
 

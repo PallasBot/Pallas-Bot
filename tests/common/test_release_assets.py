@@ -6,6 +6,11 @@ from zipfile import ZipFile
 
 import pytest
 
+from tools.generate_release_contributors import (
+    extract_pr_numbers,
+    format_thanks,
+    is_external_contributor,
+)
 from tools.refresh_release_notes import replace_announcement
 from tools.repack_webui import repack
 
@@ -30,10 +35,34 @@ def test_webui_release_repack(tmp_path, monkeypatch):
         repack("v1.0.0", "a" * 40)
 
 
+def test_release_contributors_thank_only_external_pr_authors():
+    subjects = [
+        "feat(llm): 支持 TinyFish 联网搜索后端 (#420)",
+        "fix(llm): 调整群聊主动接话的选题与反馈归因 (#424)",
+        "Merge pull request #421 from external/feature",
+        "chore: direct maintainer commit",
+    ]
+    assert extract_pr_numbers(subjects) == [420, 424, 421]
+    assert is_external_contributor({
+        "user": {"login": "KeithZhai", "type": "User"},
+        "author_association": "FIRST_TIME_CONTRIBUTOR",
+    })
+    assert not is_external_contributor({
+        "user": {"login": "TogetsuDo", "type": "User"},
+        "author_association": "MEMBER",
+    })
+    assert not is_external_contributor({
+        "user": {"login": "dependabot[bot]", "type": "Bot"},
+        "author_association": "NONE",
+    })
+    assert format_thanks(["bob", "alice", "bob", ""]) == "## 致谢\n\n感谢 @alice、@bob 的贡献！\n\n"
+    assert format_thanks([]) == ""
+
+
 def test_release_announcement_validation_and_refresh(tmp_path):
     log = "## [Unreleased]\n### 更新公告\nnext\n## [1.0.0]\n### 更新公告\nnew\n### Fixed\nfix"
     footer = "完整变更与修复细节见[本版 CHANGELOG](/blob/v1.0.0/CHANGELOG.md)"
-    body = f"> [!IMPORTANT]\n> v4\n\n## 更新内容\n\nold\n\n{footer}"
+    body = f"> [!IMPORTANT]\n> v4\n\n## 更新内容\n\nold\n\n{footer}\n\n## 致谢\n\n感谢 @contributor 的贡献！"
     assert replace_announcement(body, log, "v1.0.0") == body.replace("old", "new")
     with pytest.raises(ValueError, match="停止自动覆盖"):
         replace_announcement("custom body", log, "v1.0.0")
