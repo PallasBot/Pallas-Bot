@@ -125,7 +125,7 @@ async def _produce_semantic_profile(payload: dict[str, Any]) -> None:
             logger,
             "info",
             "group_insight.semantic_budget_exhausted",
-            "今日语义标注已达上限，跳过本群 [{}]",
+            "Semantic labeling skipped group [{}] because the budget or provider quota is unavailable",
             group_id,
         )
         return
@@ -179,7 +179,13 @@ async def _produce_semantic_profile(payload: dict[str, Any]) -> None:
         "Group insight semantic preparation completed in [{}] ms",
         int((time.monotonic() - preparation_started) * 1000),
     )
-    results = await label_semantic_style_batch_with_llm(unique)
+    from pallas.product.llm.repeater_semantic_style import insight_labeling
+
+    token = insight_labeling.set(True)
+    try:
+        results = await label_semantic_style_batch_with_llm(unique)
+    finally:
+        insight_labeling.reset(token)
     if not results or len(results) > len(unique):
         return
     labels = dict(zip(unique, results, strict=False))
@@ -775,7 +781,7 @@ async def _sweep_semantic_groups() -> None:
             logger,
             "info",
             "group_insight.sweep_budget_exhausted",
-            "今日语义标注已达上限，本轮群洞察扫描跳过入队",
+            "Semantic sweep skipped because the budget or provider quota is unavailable",
         )
         return
     from pallas.product.llm.availability import is_llm_plugin_globally_disabled
@@ -809,7 +815,7 @@ async def _sweep_semantic_groups() -> None:
         return
 
     global _sweep_cursor
-    selected, _sweep_cursor = rotate_groups(pending, _sweep_cursor)
+    selected, _sweep_cursor = rotate_groups(pending, _sweep_cursor, slot=day)
 
     jobs = []
     from pallas.product.llm.availability import llm_plugin_disabled_for_scope
@@ -884,18 +890,18 @@ def _sweep_slot(ts: int) -> int:
 
 
 def _sweep_wake_delay(now_ts: int) -> int:
-    """距下一个 6h slot 边界的秒数。
-
-    UTC 日边界是 slot 边界（86400 % 21600 == 0），因此按 slot 对齐醒来即覆盖
-    预算窗口翻转（本地 08:00），避免「旧窗口跑满预算后新窗口要等一整轮 6h」的空转。
-    """
+    """距下一个扫描边界的秒数，北京时间 02、08、14、20 点。"""
     return _SWEEP_INTERVAL_SEC - (now_ts % _SWEEP_INTERVAL_SEC)
 
 
-def rotate_groups[T](groups: list[T], cursor: int) -> tuple[list[T], int]:
+def rotate_groups[T](groups: list[T], cursor: int, *, slot: int) -> tuple[list[T], int]:
     if not groups:
         return [], 0
     start = cursor % len(groups)
+    if len(groups) <= _SWEEP_BATCH_SIZE:
+        # 整轮覆盖时旧游标总是回到零。按时段换头，同一时段重启保持顺序。
+        day, quarter = divmod(slot + 1, 4)
+        start = (day + quarter * len(groups) // 4) % len(groups)
     selected = (groups[start:] + groups[:start])[:_SWEEP_BATCH_SIZE]
     return selected, (start + len(selected)) % len(groups)
 
@@ -928,7 +934,7 @@ async def _sweep_jargon_groups() -> None:
             continue
         seen_groups.update(group_ids)
     jobs = []
-    selected, _jargon_cursor = rotate_groups(sorted(seen_groups), _jargon_cursor)
+    selected, _jargon_cursor = rotate_groups(sorted(seen_groups), _jargon_cursor, slot=day)
     for group_id in selected:
         semantic_bot = await _resolve_semantic_bot(group_id)
         if semantic_bot <= 0:
