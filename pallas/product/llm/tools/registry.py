@@ -520,6 +520,8 @@ def tool_catalog_for_chat(
             **missing_required,
         }
         soft_fields["ask_before_call"] = True
+    if any(spec.name == "task.cancel" for spec in specs_list):
+        forced_specs.extend(spec for spec in iter_eligible_tool_specs() if spec.name == "task.list")
     existing_names = {spec.name for spec in specs_list}
     for spec in forced_specs:
         if spec.name not in existing_names:
@@ -767,6 +769,7 @@ def tool_metadata_for_chat(
     group_id: int | None = None,
     user_id: int | None = None,
     wake_tool: str | None = None,
+    offer_followup: bool = False,
 ) -> dict[str, Any]:
     """写入 Bot 工具 metadata：tool_catalog + 兼容字段 tools_enabled / tool_schemas。"""
     from pallas.product.llm.task_metrics import record_bot_llm_task
@@ -815,7 +818,7 @@ def tool_metadata_for_chat(
             task=task,
             user_text=user_text,
             activated_names=activated_names | pending_names,
-            force_tool_names=recall_names | pending_names,
+            force_tool_names=recall_names | pending_names | ({"task.followup"} if offer_followup else set()),
         )
     if catalog is None or catalog.selection.selection_source == "discovery":
         # selective 开启且非 no-tool task：空目录 = 口语未命中硬域与软召回

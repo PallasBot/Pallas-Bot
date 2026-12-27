@@ -222,7 +222,9 @@ LLM 工具、控制台人工入口与后台结果共用 `task_store` 任务存�
 
 `packages/llm_chat/startup.py` 与 `packages/help/startup.py` 共用的工具启动钩子每 15 秒在线程池清理旧任务类型/过期记录并调用 `run_due_wakes()`。不再支持的历史 `once`/`research` 等 pending 任务会被标记为 `task_unsupported`；不活跃的旧无主任务不能通过会话工具读取或取消。轮询在文件锁内缓存文件身份与最早待处理时间：文件未变化且未到期时跳过 JSON 解析；文件变化或到期时重新读取。缓存不持有任务正文，进程重启后重新建立；跨进程正确性要求写入方使用同一把文件锁。
 
-`task.status`/`task.list` 通过提示词参与工具选择。查询成功后，工具结果保留提醒正文供当前会话使用；工具日志和 `agent_trace` 的 `result_preview` 只记任务状态。
+群聊明确指向 Bot 且发送者、群号与原事件匹配时，`wake_consent` 解析「半小时后提醒我喝水」「明早八点叫我起床」「今晚九点喊我开会」等单次请求。相对时间从建单时算，指定时刻按北京时间解析；不把已过时刻顺延到次日。`wake` 选型只开放匹配的单个工具，工具循环直接使用授权参数，沿用准入、预算、退出检查和去重，按实际写入结果回执，不依赖模型换算时间。时间或事项不明确时走普通对话补参和确认。直接提及近期考试、面试、答辩时可提示模型询问是否跟进，不授予执行权限。
+
+`task.status`/`task.list` 通过提示词参与工具选择。选中 `task.cancel` 时同时提供可用的 `task.list`，按当前会话与用户查询真实任务再确认取消。工具结果保留提醒正文供当前会话使用；工具日志和 `agent_trace` 的 `result_preview` 只记任务状态或条数。`llm_chat` 的 `wake_selected` / `wake_disabled` 记录明确请求的选型，建单沿用工具调用统计，`wake_delivered` / `wake_failed` 记录提醒和主动跟进的投递结果。
 
 表情包习惯是独立于 LLM 归纳的确定性沉淀管线：bot 进程每 30 分钟增量扫描 `message` 表（按 `(time, message_id)` 复合游标），把消息里的 CQ:image 码（与采集同源截断）join `image_cache` 取 `content_hash`，累加进 `user_sticker_stat`（按 `(group_id, user_id, content_hash)` 唯一，不带 bot 维度）；跨过 `llm_sticker_habit_min_count` 的最爱图经 `sticker_label` 的 caption 投影为人物事实，归属每群解析出的语义采集 bot，未标注的图主动借用 realtime 标注预算补标。`send_count` 是「可归因发送次数下界」（图片采集限流、下载失败、缓存周期清理均造成漏计）；QQ 商城表情（mface）暂不计入。
 

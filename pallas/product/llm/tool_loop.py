@@ -532,6 +532,11 @@ async def complete_with_tool_loop(
     social_tool_required = prefer_required and any(name.startswith(("social.", "social__")) for name in schema_names)
     ask_before_call = bool(meta.get("ask_before_call"))
     selection_source = str(meta.get("selection_source") or "").strip().lower()
+    direct_wake = None
+    if selection_source == "wake" and task == "llm_chat" and not meta.get("offline_replay"):
+        from pallas.product.llm.tools.wake_consent import direct_wake_message
+
+        direct_wake = direct_wake_message(meta.get("wake_consent"), schema_names)
     # 命令类工具：动作与开口拆分
     if schema_names and working and str(working[0].get("role") or "") == "system":
         from pallas.product.llm.assembler import ChatPromptAssembler, ToolPromptContext
@@ -702,21 +707,24 @@ async def complete_with_tool_loop(
         # provider 请求前冻结独立快照：等待期间外部改写 metadata schema 不影响本次请求与开放集合
         round_tool_schemas = copy.deepcopy(tool_schemas)
         round_offered_names = offered_tool_names(round_tool_schemas)
-        record_provider_prompt_hit(working)
-        try:
-            last_message = await complete_active_chat_message(
-                working,
-                model=model,
-                options=round_options,
-                tools=round_tool_schemas,
-                cfg=c,
-                task=task,
-                prepare_candidate_messages=prepare_candidate,
-                **telemetry_kwargs,
-            )
-        except LlmTurnBudgetExceeded as exc:
-            budget_stop_reason = exc.reason
-            return finish_without_llm(reason=budget_stop_reason)
+        if direct_wake:
+            last_message = direct_wake
+        else:
+            record_provider_prompt_hit(working)
+            try:
+                last_message = await complete_active_chat_message(
+                    working,
+                    model=model,
+                    options=round_options,
+                    tools=round_tool_schemas,
+                    cfg=c,
+                    task=task,
+                    prepare_candidate_messages=prepare_candidate,
+                    **telemetry_kwargs,
+                )
+            except LlmTurnBudgetExceeded as exc:
+                budget_stop_reason = exc.reason
+                return finish_without_llm(reason=budget_stop_reason)
         provider_trace = last_message.get("_provider_trace")
         if isinstance(provider_trace, dict):
             agent_trace["provider_calls"].append(provider_trace)
@@ -1140,6 +1148,16 @@ async def complete_with_tool_loop(
                                 source_text=user_text,
                                 last_error=summary["error"] or "tool_call_failed",
                             )
+            if direct_wake:
+                from pallas.product.llm.tools.wake_consent import wake_receipt
+
+                content = wake_receipt(result_dict)
+                agent_trace["rounds"].append(round_trace)
+                agent_trace.update(reply_source="wake_receipt", final_stage="final_answer")
+                if not summary["ok"]:
+                    agent_trace["status"] = "required_tool_failed"
+                record_bot_llm_task(task, "tool_session_called")
+                return content, {"role": "assistant", "content": content, "_agent_trace": agent_trace}
             context_result: Any = result_dict
             stored_record = None
             if context is not None:

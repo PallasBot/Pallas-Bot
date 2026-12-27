@@ -33,6 +33,7 @@ __plugin_meta__ = PluginMetadata(
     description="群里 @牛牛 就能连续聊天；醉酒时也可以「牛牛 + 文本」搭话，并可清空本轮记忆。",
     usage=join_usage(
         usage_line("群内 @牛牛 + 消息", "和牛牛多轮聊天"),
+        usage_line("@牛牛 半小时后提醒我喝水", "在原群设置一次提醒，也可以说明早八点叫我起床"),
         usage_line("醉酒时 @牛牛 / 牛牛 + 文本", "酒后搭话"),
         usage_line("@牛牛 clear", "清空本轮聊天记忆"),
         usage_line("@牛牛 重置表达", "清空本牛在本群的表达风格记录"),
@@ -46,7 +47,7 @@ __plugin_meta__ = PluginMetadata(
         "menu_template": PLUGIN_MENU_TEMPLATE,
         "reload_policy": "metadata",
         "ingress_route": {"lane": "remote", "passive": True},
-        "help_aliases": ["牛牛聊天", "智能闲聊", "随时闲聊", "酒后聊天", "醉酒聊天"],
+        "help_aliases": ["牛牛聊天", "智能闲聊", "随时闲聊", "酒后聊天", "醉酒聊天", "定时提醒", "AI提醒"],
         "command_permissions": command_perm_list(
             command_perm_row("llm_chat.chat", "智能对话", "everyone"),
             command_perm_row("llm_chat.clear", "清空会话", "everyone"),
@@ -145,7 +146,8 @@ __plugin_meta__ = PluginMetadata(
                 "brief_des": "@牛牛 即可多轮聊天，接续上下文",
                 "detail_des": (
                     "例如 @牛牛 聊聊天，下一条可继续 @ 它接着问；"
-                    "会结合本轮上下文回答。开启的工具、聊天能力随实际配置而异。"
+                    "也可以说「明早八点叫我起床」「我有哪些提醒」「取消刚才那个提醒」。"
+                    "提醒按北京时间设置，限未来七天，到时在原群发送。开启的工具、聊天能力随实际配置而异。"
                 ),
             },
             {

@@ -584,6 +584,85 @@ async def test_reminder_selection_records_missing_time_without_tool_call(
 
 
 @pytest.mark.asyncio
+async def test_direct_reminder_runs_once_without_model_and_reports_store_failure(monkeypatch, tmp_path):
+    from pallas.product.llm.assembler.tools import assemble_turn_tools
+    from pallas.product.llm.orchestration import scheduler, task_store
+    from pallas.product.llm.tools.tasks import register_task_tools
+
+    register_task_tools()
+    path = tmp_path / "tasks.json"
+    monkeypatch.setattr(task_store, "_path", lambda: path)
+    text = "牛牛，半小时后提醒我喝水"
+    event = SimpleNamespace(group_id=2, user_id=3, get_plaintext=lambda: text)
+    for scope, directed in [((1, 2, 4), True), ((1, 2, 3), False)]:
+        meta, _ = assemble_turn_tools(scope, text, source=event, is_to_me=directed)
+        assert "wake_consent" not in meta
+    meta, _ = assemble_turn_tools((1, 2, 3), text, source=event, is_to_me=True)
+    reply = await run_tool_turn(monkeypatch, meta, make_responses(), prompt_text=text)
+    assert "喝水" in reply and "北京时间" in reply
+    (task,) = task_store.list_tasks()
+    assert task.payload == {"text": "喝水"} and task.run_at - task.created_at in (1799, 1800)
+    sent = []
+
+    async def deliver(row):
+        sent.append(row.task_id)
+
+    monkeypatch.setattr(scheduler, "deliver_wake", deliver)
+    await scheduler.run_due_wakes(now=task.run_at - 1)
+    assert not sent
+    await scheduler.run_due_wakes(now=task.run_at)
+    await scheduler.run_due_wakes(now=task.run_at + 15)
+    assert sent == [task.task_id] and task_store.list_tasks()[0].status == "done"
+    path.write_text("broken")
+    reply = await run_tool_turn(monkeypatch, meta, make_responses(), prompt_text=text)
+    assert "未能" in reply and path.read_text() == "broken"
+
+
+def test_reminder_management_and_followup_are_offered_without_consent():
+    from pallas.product.llm.assembler.tools import assemble_turn_tools
+    from pallas.product.llm.tool_loop import offered_tool_names
+    from pallas.product.llm.tools.tasks import register_task_tools
+
+    register_task_tools()
+    for text, expected in [
+        ("取消刚才那个提醒", {"task.cancel", "task.list"}),
+        ("我有哪些提醒", {"task.list"}),
+        ("我明天要考试", {"task.followup"}),
+    ]:
+        event = SimpleNamespace(group_id=2, user_id=3, get_plaintext=lambda: text)
+        meta, _ = assemble_turn_tools((1, 2, 3), text, source=event, is_to_me=True)
+        assert expected <= offered_tool_names(meta.get("tool_schemas", []))
+        assert "wake_consent" not in meta and "approval_consent" not in meta
+
+
+def test_wake_times_use_beijing_and_require_clear_intent():
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from pallas.product.llm.tools.wake_consent import parse_wake_request
+
+    now = datetime(2026, 12, 31, 16, tzinfo=ZoneInfo("Asia/Shanghai"))
+    for text, due in [
+        ("明早八点半叫我起床", "2027-01-01 08:30"),
+        ("今晚九点喊我起床", "2026-12-31 21:00"),
+        ("明天 08:05 提醒我起床", "2027-01-01 08:05"),
+    ]:
+        stamp = int(datetime.fromisoformat(due).replace(tzinfo=now.tzinfo).timestamp())
+        assert parse_wake_request(text, now=now) == ("task.schedule", {"run_at": stamp, "text": "起床"})
+    assert parse_wake_request("请十分钟后提醒我喝水") == ("task.wait", {"seconds": 600, "text": "喝水"})
+    for text in (
+        "明天提醒我喝水",
+        "今天上午八点提醒我开会",
+        "今晚九点六十分提醒我开会",
+        "不要半小时后提醒我喝水",
+        "等会儿提醒我开会",
+        "八天后提醒我开会",
+        "2分钟后提醒我吗？",
+    ):
+        assert parse_wake_request(text, now=now) is None
+
+
+@pytest.mark.asyncio
 async def test_approved_reminder_deduplicates_equivalent_expanded_arguments(monkeypatch, tmp_path) -> None:
     import json
     import time

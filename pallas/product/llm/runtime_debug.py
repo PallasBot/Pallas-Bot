@@ -46,7 +46,7 @@ _TRACE_FINAL_STAGES = frozenset({
     "budget_truncated",
     "max_rounds_fallback",
 })
-_TRACE_REPLY_SOURCES = _TRACE_FINAL_STAGES - {"budget_exhausted", "final_answer"}
+_TRACE_REPLY_SOURCES = (_TRACE_FINAL_STAGES - {"budget_exhausted", "final_answer"}) | {"wake_receipt"}
 _TRACE_SKIP_REASONS = frozenset({"global_disabled_after_submit", "scope_disabled_after_submit"})
 _TRACE_BUDGET_REASONS = frozenset({"deadline_exceeded", "http_attempts_exhausted"})
 _TRACE_ERROR_CLASSES = frozenset({

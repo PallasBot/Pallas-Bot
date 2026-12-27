@@ -57,7 +57,8 @@ def residual_after_cues(user_text: str, cues: frozenset[str] | set[str]) -> str:
 def missing_required_params_for_text(spec: LlmToolSpec, user_text: str) -> tuple[str, ...]:
     """启发式：去掉 hints 后几乎无残留，则视为缺少 required。"""
     required = required_param_names(spec)
-    if not required:
+    if not required or spec.name == "task.cancel":
+        # 取消目标由 task.list 解析，不能要求用户提供内部 ID。
         return ()
     from pallas.product.llm.tools.overrides import effective_tool_hints
 

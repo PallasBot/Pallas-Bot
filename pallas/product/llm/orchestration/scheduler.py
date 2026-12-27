@@ -267,6 +267,10 @@ async def run_due_wakes(*, now: int | None = None) -> None:
                     if candidate < task.expires_at:
                         next_run_at = candidate
             await asyncio.to_thread(finish_wake, task, error, next_run_at=next_run_at)
+            if task.name != "background_result":
+                from pallas.product.llm.task_metrics import record_bot_llm_task
+
+                record_bot_llm_task("llm_chat", "wake_failed" if error else "wake_delivered")
             if error is None and task.name == "background_result":
                 try:
                     task_id = str((task.payload or {}).get("source_task_id") or "")

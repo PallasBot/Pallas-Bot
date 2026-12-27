@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from pallas.product.llm.kernel import plan_direct_chat_stages
@@ -23,14 +24,26 @@ def assemble_turn_tools(
     clear_pending_tool_draft_for_text(*scope, text)
     pending = pending_tool_draft(*scope)
     wake = wake_request(source, group_id, user_id) if is_to_me else None
+    offer_followup = bool(
+        is_to_me
+        and group_id
+        and not wake
+        and not pending
+        and re.fullmatch(r"我(?:明天|后天|明早|明晚)(?:要|有|有个|有一场)?(?:考试|面试|答辩)[了啦。！!]*", text.strip())
+    )
     metadata = assemble_tool_bundle(
         task="llm_chat",
         user_text=text,
         wake_tool=wake[0] if wake else None,
+        offer_followup=offer_followup,
         bot_id=bot_id,
         group_id=group_id,
         user_id=user_id,
     )
+    if wake:
+        from pallas.product.llm.task_metrics import record_bot_llm_task
+
+        record_bot_llm_task("llm_chat", "wake_selected" if metadata.get("tools_enabled") else "wake_disabled")
     if metadata.get("tools_enabled"):
         if wake:
             metadata["wake_consent"] = {wake[0]: wake[1]}
@@ -48,6 +61,7 @@ def assemble_tool_bundle(
     group_id: int | None = None,
     user_id: int | None = None,
     wake_tool: str | None = None,
+    offer_followup: bool = False,
 ) -> dict[str, Any]:
     metadata = (
         dict(tool_metadata)
@@ -59,6 +73,7 @@ def assemble_tool_bundle(
             group_id=group_id,
             user_id=user_id,
             wake_tool=wake_tool,
+            offer_followup=offer_followup,
         )
     )
     if task == "llm_chat":

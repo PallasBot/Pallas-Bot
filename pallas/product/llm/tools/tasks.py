@@ -79,7 +79,7 @@ def register_task_tools() -> None:
     register_tool(
         LlmToolSpec(
             name="task.create",
-            description="创建一条到期后主动提醒的一次性提醒（执行前会请用户明确确认）。",
+            description="创建未来七天内的一次性提醒。时间或事项不清先追问，不猜时间；执行前请用户明确确认。",
             parameters={
                 "type": "object",
                 "properties": {
@@ -92,7 +92,17 @@ def register_task_tools() -> None:
             domains=frozenset({"task", "chat"}),
             handler=handle_task_create,
             capabilities=frozenset({ToolCapability.SIDE_EFFECTING.value, ToolCapability.BACKGROUND_TASK.value}),
-            hints=frozenset({"提醒我", "提醒一下", "提醒下", "定个提醒", "设个提醒", "帮我提醒"}),
+            hints=frozenset({
+                "提醒我",
+                "提醒一下",
+                "提醒下",
+                "定个提醒",
+                "设个提醒",
+                "帮我提醒",
+                "叫我起床",
+                "喊我起床",
+                "定个闹钟",
+            }),
             approval_required=True,
         )
     )
@@ -102,6 +112,7 @@ def register_task_tools() -> None:
             description=(
                 "安排一次经当前用户明确确认后生效的主动跟进，在指定时间回到原群结合上下文询问进展。"
                 "仅限群聊，限未来七天；repeat_sec 可选，按间隔重复直到过期。"
+                "用户只提到考试、面试等计划时，可以先问是否需要跟进，不调用工具；同意后问清具体时间。"
             ),
             parameters={
                 "type": "object",
@@ -127,12 +138,22 @@ def register_task_tools() -> None:
     register_tool(
         LlmToolSpec(
             name="task.cancel",
-            description="取消一个当前用户创建的未完成提醒、主动跟进或会话任务。需要先查询真实 task_id。",
+            description="先用 task.list 按创建时间定位提醒。有歧义先询问，用真实 task_id 经确认后取消。",
             parameters={"type": "object", "properties": {"task_id": {"type": "string"}}, "required": ["task_id"]},
             domains=frozenset({"task", "chat"}),
             handler=handle_task_cancel,
             capabilities=frozenset({ToolCapability.SIDE_EFFECTING.value, ToolCapability.BACKGROUND_TASK.value}),
-            hints=frozenset({"取消提醒", "取消任务", "取消唤醒", "取消跟进", "删掉提醒", "task.cancel"}),
+            hints=frozenset({
+                "取消提醒",
+                "取消任务",
+                "取消唤醒",
+                "取消跟进",
+                "删掉提醒",
+                "取消刚才那个提醒",
+                "取消上一个提醒",
+                "取消刚才的提醒",
+                "task.cancel",
+            }),
             approval_required=True,
         )
     )
@@ -144,7 +165,16 @@ def register_task_tools() -> None:
             domains=frozenset({"task", "chat"}),
             handler=handle_task_list,
             capabilities=frozenset({ToolCapability.READ_ONLY.value}),
-            hints=frozenset({"我的提醒", "提醒列表", "任务列表", "列出提醒", "有哪些提醒", "查提醒", "我的跟进"}),
+            hints=frozenset({
+                "我的提醒",
+                "提醒列表",
+                "任务列表",
+                "列出提醒",
+                "有哪些提醒",
+                "有什么提醒",
+                "查提醒",
+                "我的跟进",
+            }),
         )
     )
     register_tool(
@@ -261,4 +291,7 @@ async def handle_task_list(arguments: dict[str, Any], context: ToolInvokeContext
         tasks = await asyncio.to_thread(list_owner_tasks, owner, limit=20)
     except TaskStoreError:
         return {"ok": False, "error": "task_store_error", "result": None}
-    return {"ok": True, "result": {"tasks": [task_result(task) for task in tasks]}}
+    return {
+        "ok": True,
+        "result": {"tasks": [task_result(task) for task in tasks], "result_preview": f"count:{len(tasks)}"},
+    }
