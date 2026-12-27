@@ -18,6 +18,24 @@ from pallas.product.message_scrub import (
 )
 
 
+@pytest.mark.asyncio
+async def test_console_bot_terms_patch(webui_modules, scrub_env, monkeypatch):
+    from packages.pb_webui.instances_configs_api import _BotConfigPatch, _apply_bot_config_patch
+    from pallas.core.foundation.db.pallas_console_data import bot_config_to_public
+
+    row = SimpleNamespace(account=100, admins=[], taken_name={}, drunk={}, disabled_plugins=[])
+    repo = AsyncMock()
+    repo.get.return_value = row
+    repo.upsert_fields.side_effect = lambda account, fields: setattr(row, "message_scrub_extra", fields["message_scrub_extra"])
+    monkeypatch.setattr("pallas.core.foundation.db.make_bot_config_repository", lambda: repo)
+    for terms, expected in [([" Foo ", "foo"], ["Foo"]), ([], [])]:
+        result = await _apply_bot_config_patch(100, _BotConfigPatch(message_scrub_extra=terms))
+        assert result["message_scrub_extra"] == expected
+        assert bot_config_to_public(row, include_scrub=True)["message_scrub_extra"] == expected
+        assert "message_scrub_extra" not in bot_config_to_public(row)
+        assert bot_scrub_extra_hits(bot_id=100, plain_text="foo", raw_message="") == bool(expected)
+
+
 @pytest.fixture
 def scrub_env(monkeypatch: pytest.MonkeyPatch):
     keys = [

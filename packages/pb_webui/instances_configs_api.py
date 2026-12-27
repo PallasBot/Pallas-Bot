@@ -96,6 +96,10 @@ async def _apply_bot_config_patch(account: int, body: _BotConfigPatch) -> dict[s
             operator="webui",
         )
     await repo.upsert_fields(account, fields)
+    if "message_scrub_extra" in fields:
+        from pallas.product.message_scrub import apply_bot_scrub_extra_local
+
+        apply_bot_scrub_extra_local(account, fields["message_scrub_extra"])
     if "disabled_plugins" in fields:
         from packages.help.plugin_manager import apply_disabled_plugin_config_change
 
@@ -113,7 +117,7 @@ async def _apply_bot_config_patch(account: int, body: _BotConfigPatch) -> dict[s
     doc = await repo.get(account, ignore_cache=True)
     if doc is None:
         raise HTTPException(status_code=500, detail="config upsert 后回读失败")
-    return bot_config_to_public(doc)
+    return bot_config_to_public(doc, include_scrub="message_scrub_extra" in fields)
 
 
 async def _apply_group_config_patch(group_id: int, body: _GroupConfigPatch) -> dict[str, Any]:
@@ -238,6 +242,22 @@ class _BotPersonaPatch(BaseModel):
     disposition: dict[str, Any] | None = None
 
 
+def normalize_scrub_extra_before(value: Any) -> Any:
+    if value is None:
+        return None
+    from pallas.product.message_scrub.group_extra import normalize_group_scrub_extra
+
+    return normalize_group_scrub_extra(value)
+
+
+# 发布 maxItems 200 / item maxLength 64 到 OpenAPI；None 表示 no-op（省略字段不清空）。
+_ScrubExtra = Annotated[
+    list[Annotated[str, Field(max_length=64)]] | None,
+    Field(default=None, max_length=200),
+    BeforeValidator(normalize_scrub_extra_before),
+]
+
+
 class _BotConfigPatch(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -249,22 +269,7 @@ class _BotConfigPatch(BaseModel):
     community_roster_show_qq: bool | None = None
     persona: _BotPersonaPatch | None = None
     group_style_enabled: bool | None = None
-
-
-def _normalize_group_scrub_extra_before(value: Any) -> Any:
-    if value is None:
-        return None
-    from pallas.product.message_scrub.group_extra import normalize_group_scrub_extra
-
-    return normalize_group_scrub_extra(value)
-
-
-# 发布 maxItems 200 / item maxLength 64 到 OpenAPI；None 表示 no-op（省略字段不清空）。
-_GroupScrubExtra = Annotated[
-    list[Annotated[str, Field(max_length=64)]] | None,
-    Field(default=None, max_length=200),
-    BeforeValidator(_normalize_group_scrub_extra_before),
-]
+    message_scrub_extra: _ScrubExtra = None
 
 
 class _GroupConfigPatch(BaseModel):
@@ -274,7 +279,7 @@ class _GroupConfigPatch(BaseModel):
     roulette_mode: int | None = Field(default=None, ge=0, le=1)
     banned: bool | None = None
     blocked_user_ids: list[int] | None = None
-    message_scrub_extra: _GroupScrubExtra = None
+    message_scrub_extra: _ScrubExtra = None
     audit_reason: str | None = Field(default=None, max_length=200)
 
 
@@ -342,7 +347,7 @@ def register_instances_configs_router(
         doc = await repo.get(account, ignore_cache=True)
         if doc is None:
             raise HTTPException(status_code=404, detail="未找到该账号的 Bot 配置")
-        return JSONResponse({"ok": True, "data": bot_config_to_public(doc, include_audit=True)})
+        return JSONResponse({"ok": True, "data": bot_config_to_public(doc, include_audit=True, include_scrub=True)})
 
     @router.put(f"{x}/bot-configs/{{account}}", include_in_schema=True)
     async def _bot_config_put(

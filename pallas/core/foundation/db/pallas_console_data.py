@@ -25,7 +25,9 @@ def _jsonable_sing_progress(obj: Any) -> Any:
     return str(obj)
 
 
-def bot_config_to_public(doc_or_row: Any, *, include_audit: bool = False) -> dict[str, Any]:
+def bot_config_to_public(
+    doc_or_row: Any, *, include_audit: bool = False, include_scrub: bool = False
+) -> dict[str, Any]:
     """统一 Mongo Document 与 PG Row 的 JSON 形态。"""
     raw_persona = dict(doc_or_row.persona) if getattr(doc_or_row, "persona", None) else None
     data = {
@@ -42,6 +44,8 @@ def bot_config_to_public(doc_or_row: Any, *, include_audit: bool = False) -> dic
         "account_profile_effective": _effective_account_profile(int(doc_or_row.account), raw_persona),
         "group_style_enabled": bool(getattr(doc_or_row, "group_style_enabled", True)),
     }
+    if include_scrub:
+        data["message_scrub_extra"] = list(getattr(doc_or_row, "message_scrub_extra", None) or [])
     if include_audit:
         data["disabled_plugins_audit"] = list(getattr(doc_or_row, "disabled_plugins_audit", None) or [])
     return data
