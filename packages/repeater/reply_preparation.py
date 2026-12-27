@@ -11,7 +11,7 @@ from pallas.core.platform.ingress.reply_coordination import trace_repeater
 
 from .bundle_lookup import find_reply_bundle_bounded
 from .fanout_reply import FanoutGate, repeater_can_attempt_reply, resolve_fanout_gate
-from .reply_gate import should_prepare_repeater_reply
+from .reply_gate import repeater_reply_skip_reason
 
 if TYPE_CHECKING:
     from nonebot.adapters.onebot.v11 import GroupMessageEvent
@@ -33,9 +33,9 @@ async def prepare_repeater_reply(
 ) -> PreparedRepeaterReply:
     bot_id = int(event.self_id)
     group_id = int(event.group_id)
-    if not should_prepare_repeater_reply(plain_body):
+    if reason := repeater_reply_skip_reason(plain_body):
         record_reply_decision("reply_skip_text")
-        trace_repeater(event, "candidate", "text")
+        trace_repeater(event, "candidate", reason)
         return PreparedRepeaterReply(bundle=None)
     if not await repeater_can_attempt_reply(bot_id, group_id):
         record_reply_decision("reply_skip_unavailable")

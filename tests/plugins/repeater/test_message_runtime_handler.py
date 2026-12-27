@@ -290,11 +290,23 @@ async def test_repeater_native_handler_labels_nonreply_fallbacks(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("plain", "enabled"), [("嗯", True), ("", True), ("嗯", False)])
-async def test_repeater_native_handler_handles_no_reply_bundle_after_capture_and_learn(monkeypatch, plain, enabled) -> None:
+@pytest.mark.parametrize(
+    ("plain", "enabled", "reason"),
+    [
+        ("嗯", True, "short_text"),
+        ("", True, "no_text"),
+        ("嗯", False, "short_text"),
+        ("  ", True, "no_text"),
+        ("测试命令", True, "plugin_command"),
+    ],
+)
+async def test_repeater_native_handler_handles_no_reply_bundle_after_capture_and_learn(
+    monkeypatch, plain, enabled, reason
+) -> None:
     from collections import OrderedDict
     from unittest.mock import AsyncMock
 
+    from nonebot.adapters.onebot.v11 import GroupMessageEvent
     from packages.repeater.message_runtime_handler import RepeaterDirectHandler
     from pallas.core.platform.ingress import repeater_timeline
 
@@ -303,25 +315,31 @@ async def test_repeater_native_handler_handles_no_reply_bundle_after_capture_and
     monkeypatch.setattr(repeater_timeline, "_preview_enabled", enabled)
     monkeypatch.setattr(repeater_timeline.repeater_archive, "_epoch", None)
     monkeypatch.setattr("pallas.product.llm.secret_guard.collect_secret_values", lambda: [])
-    monkeypatch.setattr("packages.repeater.reply_gate.is_plugin_command_plaintext", lambda _text: False)
+    monkeypatch.setattr("packages.repeater.reply_gate.is_plugin_command_plaintext", lambda text: text == "测试命令")
 
     calls: list[str] = []
     chat = object()
-    event = type(
-        "Event",
-        (),
-        {
-            "self_id": 10,
-            "group_id": 2,
-            "message_id": 3,
-            "message": [type("Segment", (), {"type": "image"})()],
-            "is_tome": lambda self: False,
-        },
-    )()
+    event = GroupMessageEvent.model_validate({
+        "time": 1,
+        "self_id": 10,
+        "post_type": "message",
+        "message_type": "group",
+        "sub_type": "normal",
+        "user_id": 20,
+        "group_id": 2,
+        "message_id": 3,
+        "message": [
+            {"type": "text", "data": {"text": plain}},
+            {"type": "image", "data": {"file": "private-payload"}},
+        ],
+        "raw_message": plain + "[CQ:image,file=private-payload]",
+        "font": 0,
+        "sender": {"user_id": 20, "nickname": "sender"},
+    })
 
     async def build_context(_bot_id, _event):
         repeater_timeline.begin(_event)
-        return type("Context", (), {"plain_body": plain, "norm_raw": "[CQ:image,file=private-payload]"})()
+        return type("Context", (), {"plain_body": _event.get_plaintext(), "norm_raw": _event.raw_message})()
 
     async def insert_image(*_args, **_kwargs):
         calls.append("image")
@@ -352,9 +370,11 @@ async def test_repeater_native_handler_handles_no_reply_bundle_after_capture_and
     assert [action.name for action in outcome.deferred_actions] == ["repeater_capture_learn_10_2_3"]
     assert calls == []
     key = repeater_timeline.event_key(event)
-    assert repeater_timeline.snapshot(key)["steps"][-1]["reason"] == "text"
+    assert repeater_timeline.snapshot(key)["steps"][-1]["reason"] == reason
+    detail = repeater_timeline.snapshot_message_preview(key)
+    assert (detail["source"] if detail else None) == (plain.strip() if enabled and plain.strip() else None)
     previews = repeater_timeline.snapshot_trigger_previews([key])
-    if plain and enabled:
+    if plain.strip() and enabled:
         assert previews[key]["text"] == plain
         assert "reply_text" not in previews[key]
     else:
