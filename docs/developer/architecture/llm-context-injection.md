@@ -188,18 +188,18 @@ Provider 已显式声明 `image` 时，`vision_messages` 在请求前下载这�
 
 ### 短社交话的上下文
 
-发出前先做一轮「本轮决策」（`current_turn_decision.py`）：
+后台观察复用选题结果，直接交流在本地确定回复目标（`current_turn_decision.py`）：
 
 - 问候 / 昵称 / 调侃等社交动作（`social_action`），或 ≤24 字的疲惫感慨（「烦死了」「唉」等）不会关闭用户历史；各参考段按上文的装配条件选择。
 - 这类话若显式朝向 Bot，且 Bot 最近回过同一位用户，`should_skip_group_ambient_for_turn` 只关闭群环境摘录，保留该用户的有界会话窗口（`llm_session_user_window`）。
 
-### 低投入出口（PASS 分支）
+### 低投入出口
 
-本轮决策判 `PASS`（`CurrentTurnAction.PASS`，规则来源：短社交、非 to_me 的低价值话）时，传统上是纯静默。现可走**低投入出口**（`pallas/product/llm/low_engagement.py`）：
+仅当必要度复核跳过且允许简短回应时，才尝试低投入出口（`pallas/product/llm/low_engagement.py`）。主动观察和模型 PASS 都保持静默。
 
-- 门控：`trace.source == "rule"` 且非 to_me（不依赖回复决策模型配置，规则 PASS 免费产生）。
+- 门控：排除点名、主动观察、视觉消息和需要给对方空间的回合。
 - 掷概率（按最近 Bot 回复数：0→0.35、1–2→0.20、3–4→0.10、≥5→0.05），未命中仍静默。
-- 命中则从本地极短句池取 ≤12 字 soft 短句（群表达 active + 内置池 + emoji 兜底，`_last_used_cache` 防连续重复），`send` 一条后记录 `current_turn_low_engagement`，**不调用 LLM**。
+- 命中则从本地极短句池取 ≤12 字 soft 短句（群表达 active + 内置池 + emoji 兜底，`_last_used_cache` 防连续重复），发送后记录 `reply_necessity_low_engagement`，**不调用 LLM**。
 
 **分场景取句**：入口把触发文本（`focus_text`）传给 `dispatch_low_engagement`。触发文本带情绪词（难绷/破防/麻了/emo/烦/累/哭/气死等，`_EMOTION_TRIGGER_KEYWORDS`）时，从「梗型跳脱池」（`_EMOTION_TANGENT_POOL`，如「阴完了」「没绷住」「休息会」，真实语料提炼的干净单句冷转移）取句；否则仍走通用乖巧 soft 池。脏样本（攻击性/脏话）不进池。
 

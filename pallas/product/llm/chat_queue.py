@@ -32,7 +32,6 @@ class PendingChat:
     followup_token: str = ""
     event: Any = None
     turn_id: str = ""
-    ambient_score: int = 0
     bot_id: int | None = None
     group_id: int | None = None
 
@@ -123,7 +122,6 @@ def stash_pending_chat(
     followup_token: str = "",
     event: Any = None,
     turn_id: str = "",
-    ambient_score: int = 0,
 ) -> None:
     value = str(text or "").strip()
     if not value:
@@ -140,7 +138,6 @@ def stash_pending_chat(
             followup_token=str(followup_token or "").strip(),
             event=event,
             turn_id=turn_id,
-            ambient_score=ambient_score,
             bot_id=bot_id,
             group_id=group_id,
         )

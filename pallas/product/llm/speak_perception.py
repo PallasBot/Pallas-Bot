@@ -11,11 +11,10 @@ from threading import Lock
 from typing import TYPE_CHECKING
 
 from pallas.product.llm.reply_necessity import (
-    ambient_topic_block,
+    ambient_boundary,
     is_bystander_plain_text,
     is_noise_fragment,
     looks_like_spam_or_promo,
-    score_reply_necessity,
 )
 
 if TYPE_CHECKING:
@@ -28,24 +27,11 @@ _LEADING_PLAIN_AT_RE = re.compile(r"^\s*@([^\s@，,。！!？?：:;；]{1,24})")
 _REPLY_MARK_RE = re.compile(r"\[回复[^\]]*\]")
 _COMMAND_START_RE = re.compile(r"^[/!！#＃.]")
 _GENERIC_ALIAS_PREFIX_CUES = ("叫", "喊", "问", "找", "戳", "cue", "艾特")
-_REPLY_CUE_TOKENS = (
-    "?",
-    "？",
-    "!",
-    "！",
-    "吗",
-    "呢",
-    "吧",
-    "真的假的",
-    "真假的",
-    "笑死",
-    "离谱",
-    "怎么个事",
-)
 
 _ambient_lock = Lock()
 _last_ambient_at: dict[int, float] = {}
 _ambient_budget_at: dict[tuple[int, int], deque[float]] = {}
+_observation_at: dict[tuple[int, int], deque[float]] = {}
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,6 +45,7 @@ def clear_speak_perception_state() -> None:
     with _ambient_lock:
         _last_ambient_at.clear()
         _ambient_budget_at.clear()
+        _observation_at.clear()
 
 
 def message_addresses_other(
@@ -187,20 +174,6 @@ def looks_like_bot_command(text: str) -> bool:
     return False
 
 
-def looks_like_reply_cue(plain_text: str) -> bool:
-    """轻量接话线索（本地副本，避免加载路径依赖 packages.repeater）。"""
-    plain = str(plain_text or "").strip()
-    if not plain:
-        return False
-    if any(token in plain for token in _REPLY_CUE_TOKENS):
-        return True
-    if 2 <= len(plain) <= 6 and plain.endswith(("确实", "离谱", "笑死")):
-        return True
-    if len(plain) <= 10 and plain.startswith(("这也", "这就", "怎么", "咋", "什么")):
-        return True
-    return False
-
-
 def _ambient_cooldown_ok(group_id: int | None, *, cooldown_sec: int, now: float) -> bool:
     if group_id is None or int(cooldown_sec) <= 0:
         return True
@@ -293,14 +266,11 @@ def evaluate_speak_perception(
     bot_id: int | None = None,
     mention_enabled: bool = True,
     ambient_enabled: bool = True,
-    topic_interest: bool = False,
     give_space: bool = False,
     ambient_rate: float = 0.08,
-    ambient_min_score: int = 35,
     ambient_cooldown_sec: int = 120,
     ambient_budget_limit: int = 2,
     ambient_budget_window_sec: int = 900,
-    persona_speak_bias: float = 1.0,
     min_alias_len: int = 2,
     group_id: int | None = None,
     bot_recently_replied: bool = False,
@@ -369,33 +339,15 @@ def evaluate_speak_perception(
     if bot_unanswered:
         return SpeakDecision(False, "bot_unanswered", 0)
 
-    block = ambient_topic_block(
-        plain, topic_interest=topic_interest, has_recent_back_and_forth=has_recent_back_and_forth, give_space=give_space
-    )
+    if bot_recently_replied:
+        return SpeakDecision(False, "ambient_recent_reply")
+    block = ambient_boundary(plain, has_recent_back_and_forth=has_recent_back_and_forth, give_space=give_space)
     if block:
         return SpeakDecision(False, block, 0)
 
-    necessity = score_reply_necessity(
-        text=plain,
-        topic_interest=topic_interest,
-        is_to_me=False,
-        bot_id=bot_id,
-        bot_recently_replied=bot_recently_replied,
-        has_recent_back_and_forth=has_recent_back_and_forth,
-        has_candidate_pool=False,
-    )
-    score = int(necessity.score)
-    if looks_like_reply_cue(plain):
-        score += 15
-    bias = min(1.2, max(0.8, float(persona_speak_bias or 1.0)))
-    effective_min_score = int(round(int(ambient_min_score) / bias))
-    if score < effective_min_score:
-        return SpeakDecision(False, "ambient_low_score", score)
-
     if defer_sample:
-        return SpeakDecision(False, "ambient_candidate", score)
+        return SpeakDecision(False, "ambient_candidate")
     return sample_ambient(
-        score,
         bot_id,
         group_id,
         ambient_rate,
@@ -409,7 +361,6 @@ def evaluate_speak_perception(
 
 
 def sample_ambient(
-    score: int,
     bot_id: int | None,
     group_id: int | None,
     ambient_rate: float,
@@ -420,6 +371,7 @@ def sample_ambient(
     rng: random.Random | None = None,
     now: float | None = None,
     record_ambient: bool = True,
+    observe: bool = False,
 ) -> SpeakDecision:
     ts = time.time() if now is None else now
     if not _ambient_cooldown_ok(group_id, cooldown_sec=ambient_cooldown_sec, now=ts):
@@ -428,10 +380,18 @@ def sample_ambient(
         bot_id, group_id, limit=ambient_budget_limit, window_sec=ambient_budget_window_sec, now=ts
     ):
         return SpeakDecision(False, "ambient_budget", 0)
-    roll = (rng or random).random()
-    if roll >= max(0.0, min(1.0, float(ambient_rate))):
-        return SpeakDecision(False, "ambient_miss", score)
+    rate = max(0.0, min(1.0, float(ambient_rate)))
+    if rate < 1 and (rng or random).random() >= rate**2:
+        return SpeakDecision(False, "ambient_miss")
 
+    if observe and bot_id and group_id and ambient_budget_limit > 0:
+        with _ambient_lock:
+            views = _observation_at.setdefault((bot_id, group_id), deque())
+            while views and views[0] <= ts - ambient_budget_window_sec:
+                views.popleft()
+            if len(views) >= 2 * ambient_budget_limit:
+                return SpeakDecision(False, "ambient_observation_budget")
+            views.append(ts)
     if record_ambient:
         note_ambient_spoke(
             group_id,
@@ -440,4 +400,4 @@ def sample_ambient(
             budget_window_sec=ambient_budget_window_sec,
             now=ts,
         )
-    return SpeakDecision(True, "ambient", score)
+    return SpeakDecision(True, "ambient")

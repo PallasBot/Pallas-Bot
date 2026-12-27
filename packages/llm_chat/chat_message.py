@@ -63,7 +63,7 @@ from pallas.product.llm.current_turn_decision import (
     CurrentTurnDecisionInput,
     CurrentTurnDeliveryStyle,
     current_turn_model_configured,
-    decide_current_turn_with_model,
+    decide_current_turn_by_rule,
     should_skip_group_ambient_for_turn,
 )
 from pallas.product.llm.event_observation import current_event_observation, record_event_stage
@@ -110,12 +110,7 @@ from pallas.product.llm.persona_context import (
     llm_chat_prompt_override,
 )
 from pallas.product.llm.reply_gate import evaluate_llm_reply_gate_result, reply_gate_skip_metric
-from pallas.product.llm.reply_necessity import (
-    SINGULAR_ADDRESS,
-    evaluate_reply_necessity_gate,
-    is_noise_fragment,
-    looks_like_spam_or_promo,
-)
+from pallas.product.llm.reply_necessity import evaluate_reply_necessity_gate
 from pallas.product.llm.reply_shape import resolve_reply_shape
 from pallas.product.llm.reply_target_candidates import (
     list_reply_target_candidates,
@@ -131,7 +126,6 @@ from pallas.product.llm.session_summary import schedule_session_summary
 from pallas.product.llm.speak_perception import (
     SpeakDecision,
     evaluate_speak_perception,
-    looks_like_bot_command,
     message_addresses_other,
     sample_ambient,
     speak_perception_metrics,
@@ -458,7 +452,6 @@ async def handle_llm_chat(
             message_id=message_id,
             is_to_me=is_to_me,
             speak_trigger=trigger,
-            ambient_score=decision.score if trigger == "ambient" else 0,
             preselected=preselected,
             followup_token=followup_token,
             turn_id=turn_id,
@@ -624,62 +617,27 @@ async def handle_llm_chat(
         forced = followup_active or mention_force or has_vision_content
         if group_id and forced:
             cancel_window((bot_id, group_id))
-        persona_speak_bias = 1.0
-        try:
-            from pallas.product.persona.loader import resolve_persona
-
-            persona_speak_bias = float((await resolve_persona(bot_id, group_id)).speak_bias)
-        except Exception:
-            logger.debug("resolve persona speak bias skipped for bot [{}] in group [{}]", bot_id, group_id)
-        window = None
-        if group_id and not forced and llm_cfg.llm_speak_ambient_enabled and llm_cfg.llm_ambient_turn_window:
-            window = window_for((bot_id, group_id), llm_cfg.llm_ambient_turn_idle_sec)
-            mergeable = (
-                plain == msg
-                and not reply
-                and not replied_message_id
-                and not _plain_hit
-                and not looks_like_bot_command(plain)
-                and not SINGULAR_ADDRESS.match(plain)
-                and not is_noise_fragment(plain)
-                and not looks_like_spam_or_promo(plain)
-            )
-            body = window.add_text(user_id, plain if mergeable else "")
-            if body:
-                plain = body
-        participation = (
-            participation_for_turn((bot_id, group_id, user_id), plain or msg, llm_cfg, ambient=True, unquoted=unquoted)
-            if not forced and llm_cfg.llm_speak_ambient_enabled
-            else None
-        )
-        sampling = {
-            "ambient_rate": llm_cfg.llm_speak_ambient_rate,
-            "ambient_cooldown_sec": llm_cfg.llm_speak_ambient_cooldown_sec,
-            "ambient_budget_limit": llm_cfg.llm_speak_ambient_budget_limit,
-            "ambient_budget_window_sec": llm_cfg.llm_speak_ambient_budget_window_sec,
-        }
         decision = evaluate_speak_perception(
             plain_text=plain or msg,
-            topic_interest=bool(participation and participation.scores(plain or msg)),
-            give_space=bool(participation and participation.give_space),
             aliases=speak_aliases,
             is_to_me=False,
             bot_id=bot_id,
             mention_enabled=llm_cfg.llm_speak_mention_enabled,
-            ambient_enabled=llm_cfg.llm_speak_ambient_enabled,
-            ambient_min_score=llm_cfg.llm_speak_ambient_min_score,
-            persona_speak_bias=persona_speak_bias,
+            ambient_enabled=llm_cfg.llm_speak_ambient_enabled and llm_cfg.llm_speak_ambient_rate > 0,
             min_alias_len=llm_cfg.llm_speak_min_alias_len,
             group_id=group_id,
             bot_recently_replied=activity.bot_recently_replied,
-            has_recent_back_and_forth=activity.has_recent_back_and_forth,
+            has_recent_back_and_forth=bool(
+                group_id
+                and activity.has_recent_back_and_forth
+                and has_interleaved_speakers(group_id, message_id, user_id, bot_id)
+            ),
             followup_active=followup_active,
             addressed_elsewhere=addressed_elsewhere and not mention_force,
             stop_requested=stop_requested,
             bot_unanswered=activity.bot_unanswered,
             has_vision_content=has_vision_content,
-            defer_sample=window is not None,
-            **sampling,
+            defer_sample=True,
         )
 
         def record_speak(result: SpeakDecision) -> None:
@@ -703,42 +661,73 @@ async def handle_llm_chat(
             if can_match_plan and not result.should_speak and result.reason != "ambient_coalesced":
                 stop_matching_plan((bot_id, group_id, user_id), plain or msg, skipped=True)
 
-        if window and participation and decision.reason == "ambient_candidate":
-            if participation.explore and (not mergeable or not message_id or not user_id):
-                record_speak(SpeakDecision(False, "ambient_no_topic", 0))
+        if decision.reason == "ambient_candidate":
+            if not (
+                group_id
+                and user_id
+                and message_id
+                and unquoted
+                and plain == msg
+                and not _plain_hit
+                and len(plain) <= 160
+            ):
+                record_speak(SpeakDecision(False, "ambient_unavailable"))
                 return
+            participation = participation_for_turn(
+                (bot_id, group_id, user_id), plain, llm_cfg, ambient=True, unquoted=True
+            )
+            if participation.give_space:
+                record_speak(SpeakDecision(False, "ambient_give_space"))
+                return
+            model_enabled = current_turn_model_configured()
+            idle = llm_cfg.llm_ambient_turn_idle_sec if llm_cfg.llm_ambient_turn_window else 0
+            window = window_for((bot_id, group_id), idle)
+
+            def sample(*, commit: bool = False) -> SpeakDecision:
+                if get_llm_config() is not llm_cfg or current_turn_model_configured() != model_enabled:
+                    return SpeakDecision(False, "ambient_coalesced")
+                return sample_ambient(
+                    bot_id,
+                    group_id,
+                    ambient_rate=1.0 if commit else llm_cfg.llm_speak_ambient_rate,
+                    ambient_cooldown_sec=llm_cfg.llm_speak_ambient_cooldown_sec,
+                    ambient_budget_limit=llm_cfg.llm_speak_ambient_budget_limit,
+                    ambient_budget_window_sec=llm_cfg.llm_speak_ambient_budget_window_sec,
+                    record_ambient=commit,
+                    observe=not commit,
+                )
 
             def submit_selected(result: SpeakDecision, chosen: CurrentTurnDecision | None) -> None:
-                if result.should_speak and get_llm_config() is not llm_cfg:
-                    record_speak(SpeakDecision(False, "ambient_coalesced", decision.score))
-                    return
                 if result.should_speak and should_abandon_ordinary_reply(
                     group_id, source_message_id=message_id, trigger="ambient"
                 ):
-                    record_speak(SpeakDecision(False, "ambient_coalesced", decision.score))
+                    record_speak(SpeakDecision(False, "ambient_coalesced"))
                     return
+                if result.should_speak:
+                    result = sample(commit=True)
                 record_speak(result)
                 if result.should_speak:
                     enqueue("ambient", chosen)
 
             window.offer(
                 AmbientCandidate(
-                    rank=participation.candidate_rank(decision.score),
-                    explore=participation.explore,
+                    config=llm_cfg,
+                    familiar=bool(participation.topic),
+                    plan=bool(participation.plan or participation.new_plan),
+                    mutual=bool(participation.topic and participation.topic.voluntary),
+                    engaged=bool(participation.topic and participation.topic.last_engaged),
                     interest=participation.interest,
                     reception=participation.reception,
                     sender=user_id,
                     message_id=message_id,
-                    text=plain if mergeable and len(plain) <= 160 else "",
-                    sample=lambda: (
-                        sample_ambient(decision.score, bot_id, group_id, **sampling)
-                        if get_llm_config() is llm_cfg
-                        else SpeakDecision(False, "ambient_coalesced", decision.score)
-                    ),
+                    text=plain,
+                    sample=sample,
                     resolve=submit_selected,
                 ),
-                model_enabled=current_turn_model_configured(),
+                model_enabled=model_enabled,
             )
+            if not idle:
+                window.finish()
             return
         record_speak(decision)
         if not decision.should_speak:
@@ -845,7 +834,6 @@ def enqueue_chat(
     llm_cfg: LlmConfig,
     cfg: Config,
     preselected: CurrentTurnDecision | None = None,
-    ambient_score: int = 0,
 ) -> None:
     def defer_current() -> None:
         record_turn_event(
@@ -868,7 +856,6 @@ def enqueue_chat(
             followup_token=followup_token,
             event=event,
             turn_id=turn_id,
-            ambient_score=ambient_score,
         )
 
     if preselected and has_pending_chat(int(bot.self_id), group_id, user_id):
@@ -915,7 +902,6 @@ def enqueue_chat(
             followup_token = pending.followup_token
             force_quote_message_id = pending.message_id or None
             turn_id = pending.turn_id
-            ambient_score = pending.ambient_score
             source_event = pending.event
             event = pending.event or event
 
@@ -935,7 +921,6 @@ def enqueue_chat(
             llm_cfg=llm_cfg,
             chat_cfg=cfg,
             source_event=source_event,
-            ambient_score=ambient_score,
             preselected=preselected,
             force_quote_message_id=force_quote_message_id,
         ),
@@ -967,7 +952,6 @@ async def run_pending_chat_turn(
         speak_trigger=pending.speak_trigger,
         followup_token=pending.followup_token,
         turn_id=pending.turn_id,
-        ambient_score=pending.ambient_score,
         llm_cfg=llm_cfg,
         chat_cfg=chat_cfg,
         source_event=pending.event,
@@ -1049,7 +1033,6 @@ async def prepare_and_submit_llm_chat_turn(
     llm_cfg: LlmConfig,
     chat_cfg: Config,
     source_event: Event | None | object = _EVENT_CONTEXT_UNSET,
-    ambient_score: int = 0,
     preselected: CurrentTurnDecision | None = None,
     force_quote_message_id: int | None = None,
 ) -> None:
@@ -1140,7 +1123,7 @@ async def prepare_and_submit_llm_chat_turn(
             )
             record_event_stage("reply_gate", "skipped", reason=str(gate_result.reason))
             return
-        if should_wait_for_more(
+        if not preselected and should_wait_for_more(
             plain or msg,
             is_to_me=is_to_me,
             is_followup=speak_trigger == "followup",
@@ -1176,7 +1159,6 @@ async def prepare_and_submit_llm_chat_turn(
                 followup_token=followup_token,
                 event=source,
                 turn_id=turn_id,
-                ambient_score=ambient_score,
             )
             pending_retry_delay = max(1.0, float(llm_cfg.llm_chat_cooldown_sec or 1))
             record_bot_llm_task(LLM_CHAT_TASK_TYPE, "reply_gate_defer")
@@ -1314,15 +1296,8 @@ async def prepare_and_submit_llm_chat_turn(
             ambient=speak_trigger == "ambient",
             unquoted=not replied_message_id and protocol_reply is None,
         )
-        topic_interest = (
-            speak_trigger == "ambient"
-            and (not participation.explore or preselected is not None)
-            and participation.scores(focus_text)
-        )
         plan = participation.plan
-        signals = participation.signals(
-            affinity=relationship_affinity, topic_interest=topic_interest, multi_party=has_multi_party
-        )
+        signals = participation.signals(affinity=relationship_affinity, multi_party=has_multi_party)
         trace("cognition", "proceed", behavior_scene.value, signals=signals)
         if (plan or participation.new_plan) and has_multi_party:
             trace("necessity", "skip", "plan_ambiguous")
@@ -1331,14 +1306,12 @@ async def prepare_and_submit_llm_chat_turn(
         necessity = evaluate_reply_necessity_gate(
             text=focus_text,
             give_space=participation.give_space,
-            topic_interest=topic_interest,
             is_to_me=is_to_me,
             bot_id=int(bot.self_id),
             has_recent_back_and_forth=has_multi_party if speak_trigger == "ambient" else bool(recent_turns),
             is_mentioned=speak_trigger == "mention",
             is_followup=speak_trigger == "followup",
             ambient_selected=speak_trigger == "ambient",
-            ambient_score=ambient_score,
             recent_bot_reply_count=recent_bot_reply_count,
             user_affinity=affinity_value,
             affinity_silence_threshold=float(getattr(llm_cfg, "llm_relationship_affinity_silence_threshold", -0.45)),
@@ -1361,7 +1334,7 @@ async def prepare_and_submit_llm_chat_turn(
             item.strip() for item in str(getattr(necessity, "detail", "") or "").split(",") if item.strip()
         ]
 
-        async def try_short_reply(*, necessity_skip: bool) -> bool:
+        async def try_short_reply() -> bool:
             from pallas.product.llm.low_engagement import (
                 can_bubble_low_engagement_on_necessity_skip,
                 dispatch_low_engagement,
@@ -1369,7 +1342,7 @@ async def prepare_and_submit_llm_chat_turn(
 
             if is_to_me or participation.give_space or group_id is None or speak_trigger in {"ambient", "vision"}:
                 return False
-            if necessity_skip and not can_bubble_low_engagement_on_necessity_skip(
+            if not can_bubble_low_engagement_on_necessity_skip(
                 text=focus_text,
                 bot_id=int(bot.self_id),
                 recent_bot_reply_count=recent_bot_reply_count,
@@ -1388,8 +1361,8 @@ async def prepare_and_submit_llm_chat_turn(
                 logger.debug("Low engagement dispatch failed: {}", exc)
                 return False
 
-        if necessity.decision == "skip" and not required_tool_intent and not is_to_me:
-            emitted_low_engagement = await try_short_reply(necessity_skip=True)
+        if necessity.decision == "skip" and (speak_trigger == "ambient" or not required_tool_intent and not is_to_me):
+            emitted_low_engagement = await try_short_reply()
             if emitted_low_engagement:
                 record_bot_llm_task(LLM_CHAT_TASK_TYPE, "reply_necessity_low_engagement")
             trace(
@@ -1453,11 +1426,9 @@ async def prepare_and_submit_llm_chat_turn(
                 trace("decision", "skip", "ambient_target_unavailable")
                 record_event_stage("reply_gate", "skipped", reason="ambient_target_unavailable")
                 return
-        model_enabled = current_turn_model_configured()
-        current_turn_decision = preselected or await decide_current_turn_with_model(
+        current_turn_decision = preselected or decide_current_turn_by_rule(
             CurrentTurnDecisionInput(
                 text=focus_text,
-                topic_interest=topic_interest,
                 is_to_me=is_to_me,
                 is_explicitly_addressed=speak_trigger in {"alias", "mention", "followup"},
                 group_id=group_id,
@@ -1468,7 +1439,6 @@ async def prepare_and_submit_llm_chat_turn(
                 reply_candidates=reply_candidates,
                 reply_to_message_id=replied_message_id,
             ),
-            enabled=model_enabled,
         )
         pre_submit_context_durations_ms["turn_decision"] = int((time.perf_counter() - turn_decision_started) * 1000)
         trace(
@@ -1492,10 +1462,6 @@ async def prepare_and_submit_llm_chat_turn(
                 **current_turn_decision.trace.model_dump(mode="json"),
             })
         if current_turn_decision.action is CurrentTurnAction.PASS:
-            if current_turn_decision.trace.source == "rule" and await try_short_reply(necessity_skip=False):
-                trace("decision", "low_engagement", "current_turn_low_engagement")
-                record_bot_llm_task(LLM_CHAT_TASK_TYPE, "current_turn_low_engagement")
-                return
             logger.debug(
                 "llm chat route skipped: reason=current_turn_pass message_id={} group={} user={}",
                 getattr(event, "message_id", None),
@@ -1507,8 +1473,7 @@ async def prepare_and_submit_llm_chat_turn(
             current_turn_decision,
             conversation_scene,
             tools_enabled=tools_available,
-            model_enabled=model_enabled,
-            preselected=preselected is not None,
+            preselected=speak_trigger == "ambient",
             give_space=participation.give_space,
         )
         if not turn_policy.allow_tools:
