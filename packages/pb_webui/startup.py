@@ -15,6 +15,7 @@ from pallas.core.foundation.startup_report import (
     register_startup_warning,
 )
 from pallas.core.shared.utils.format_exception import format_exception_for_log
+from pallas.core.shared.utils.update_network import update_github_token
 
 from .api import register_api
 from .config import plugin_config
@@ -152,7 +153,7 @@ async def pb_webui_startup() -> None:
         if check_webui_exists(public):
             return
         logger.info("[WebUI] 首次部署，正在初始化静态资源")
-        tok = str(getattr(plugin_config, "pallas_protocol_github_token", "") or "").strip()
+        tok = update_github_token()
         if await extract_bundled_webui_dist(
             public,
             require_compatible_manifest=True,
@@ -220,7 +221,7 @@ async def pb_webui_startup() -> None:
         set_console_meta({"static_root": str(public), "http_base": base, "version": webui_ver})
 
     async def background_release_checks() -> None:
-        tok = str(getattr(plugin_config, "pallas_protocol_github_token", "") or "").strip()
+        tok = update_github_token()
         try:
             repo = str(getattr(plugin_config, "pallas_webui_dist_zip_repo", "") or DEFAULT_WEBUI_DIST_ZIP_REPO)
             asset_chk = str(getattr(plugin_config, "pallas_webui_dist_zip_asset", "") or "dist.zip")

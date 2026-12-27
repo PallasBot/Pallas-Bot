@@ -40,6 +40,7 @@ from packages.pb_webui.console_openapi_models import (
 from packages.pb_webui.console_openapi_models import plugin_config_response as _plugin_config_response
 from pallas.console.webui import PluginConfigApplyError, plugin_config_payload
 from pallas.core.foundation.config.repo_settings import SettingsConflictError, settings_version
+from pallas.core.shared.utils.update_network import update_github_token
 
 from .config import Config
 from .console_read_cache import cached_read, drop_read_cache
@@ -1500,7 +1501,7 @@ def register_plugins_console_router(
     register_git_mirror_router(
         router,
         x=x,
-        read_github_token=lambda: str(getattr(plugin_config, "pallas_protocol_github_token", "") or "").strip(),
+        read_github_token=update_github_token,
         check_write_token=lambda *, x_pallas_token=None, token=None: check_pallas_write_token(
             plugin_config,
             x_pallas_token=x_pallas_token,

@@ -12,6 +12,7 @@ from nonebot import logger
 from pydantic import BaseModel, ConfigDict, Field
 
 from pallas.console.webui.update_apply_progress import has_active_update_apply_job
+from pallas.core.shared.utils.update_network import update_github_token
 
 from .console_read_cache import cached_read, drop_read_cache, peek_read_cache
 from .extended_common import check_pallas_write_token
@@ -58,7 +59,7 @@ async def _load_webui_update_check_payload(plugin_config: Config) -> dict[str, A
     )
     asset = str(getattr(plugin_config, "pallas_webui_dist_zip_asset", "") or DEFAULT_WEBUI_DIST_ZIP_ASSET)
     requested_tag = str(getattr(plugin_config, "pallas_webui_dist_zip_tag", "") or "").strip()
-    github_token = str(getattr(plugin_config, "pallas_protocol_github_token", "") or "").strip()
+    github_token = update_github_token()
     installed = get_installed_webui_version()
     current_tag = str(installed.get("tag", "") or "").strip()
     try:
@@ -138,13 +139,13 @@ def _webui_update_cache_key(plugin_config: Config) -> str:
     )
     asset = str(getattr(plugin_config, "pallas_webui_dist_zip_asset", "") or DEFAULT_WEBUI_DIST_ZIP_ASSET)
     tag = str(getattr(plugin_config, "pallas_webui_dist_zip_tag", "") or "").strip()
-    token = bool(str(getattr(plugin_config, "pallas_protocol_github_token", "") or "").strip())
+    token = bool(update_github_token())
     commit = get_bot_current_commit() or "unknown"
     return f"update_check_webui:{repo}:{asset}:{tag}:{commit}:{token}"
 
 
 def _bot_update_cache_key(plugin_config: Config) -> str:
-    token = bool(str(getattr(plugin_config, "pallas_protocol_github_token", "") or "").strip())
+    token = bool(update_github_token())
     track = str(getattr(plugin_config, "pallas_bot_update_track", "") or "").strip()
     branch = str(getattr(plugin_config, "pallas_bot_update_branch", "") or "").strip()
     return f"update_check_bot:{track}:{branch}:{token}"
@@ -152,6 +153,7 @@ def _bot_update_cache_key(plugin_config: Config) -> str:
 
 _UPDATE_FRESH_SEC = 120.0
 _UPDATE_STALE_SEC = 900.0
+_UPDATE_WAIT_SEC = 12.0
 UpdateCheckMode = Literal["normal", "cached", "fresh"]
 
 
@@ -202,7 +204,11 @@ def _bot_restart_available() -> bool:
 
 
 async def _load_bot_update_check_payload(plugin_config: Config, *, fresh: bool = False) -> dict[str, Any]:
-    from pallas.core.shared.utils.github_release import fetch_release_notes_range, format_github_source_error
+    from pallas.core.shared.utils.github_release import (
+        fetch_release_notes_range,
+        format_github_source_error,
+        release_tags_equivalent,
+    )
 
     from .bot_git_manage import normalize_bot_git_track_branch
     from .manager import (
@@ -217,7 +223,7 @@ async def _load_bot_update_check_payload(plugin_config: Config, *, fresh: bool =
         normalize_bot_update_track,
     )
 
-    github_token = str(getattr(plugin_config, "pallas_protocol_github_token", "") or "").strip()
+    github_token = update_github_token()
     update_track = normalize_bot_update_track(getattr(plugin_config, "pallas_bot_update_track", "release"))
     preferred_branch = normalize_bot_git_track_branch(getattr(plugin_config, "pallas_bot_update_branch", "") or "")
     current = await asyncio.to_thread(get_bot_current_version)
@@ -249,14 +255,15 @@ async def _load_bot_update_check_payload(plugin_config: Config, *, fresh: bool =
             latest = await fetch_latest_bot_release(bot_repo, token=github_token)
             latest_tag = str(latest.get("tag", "") or "").strip()
             release_url = str(latest.get("html_url", "") or "").strip()
-            release_notes = await fetch_release_notes_range(
-                bot_repo,
-                current_tag=str(current_tag or ""),
-                latest_tag=latest_tag,
-                token=github_token,
-                user_agent="Pallas-Bot/1.0",
-                changelog_url="",
-            )
+            if current_tag and not release_tags_equivalent(str(current_tag), latest_tag):
+                release_notes = await fetch_release_notes_range(
+                    bot_repo,
+                    current_tag=str(current_tag),
+                    latest_tag=latest_tag,
+                    token=github_token,
+                    user_agent="Pallas-Bot/1.0",
+                    changelog_url="",
+                )
             if not release_notes:
                 notes_raw = str(latest.get("body", "") or "").strip()
                 notes_max = 12000
@@ -418,6 +425,8 @@ def register_update_router(
         """一次返回 WebUI 与 Bot 更新检查结果（GS 控制台同款聚合接口）。"""
         webui_key = _webui_update_cache_key(plugin_config)
         bot_key = _bot_update_cache_key(plugin_config)
+        if mode == "fresh":
+            drop_read_cache(("update_check_webui:versions:",))
 
         async def load_webui() -> dict[str, Any]:
             return await _load_webui_update_check_payload(plugin_config)
@@ -425,9 +434,19 @@ def register_update_router(
         async def load_bot() -> dict[str, Any]:
             return await _load_bot_update_check_payload(plugin_config, fresh=mode == "fresh")
 
+        async def summary(key: str, loader: Callable[[], Awaitable[dict[str, Any]]]) -> tuple[dict[str, Any], bool]:
+            try:
+                # cached_read shields the shared refresh so it can populate the next request.
+                async with asyncio.timeout(_UPDATE_WAIT_SEC):
+                    return await read_update_check(key, loader, mode)
+            except TimeoutError:
+                previous = peek_read_cache(key, max_age_sec=_UPDATE_STALE_SEC)
+                data = {**previous[0], "using_cached_result": True} if previous else {"checked_at": 0}
+                return {**data, "error": "版本检查仍在后台进行，请稍后刷新"}, True
+
         (webui_data, webui_pending), (bot_data, bot_pending) = await asyncio.gather(
-            read_update_check(webui_key, load_webui, mode),
-            read_update_check(bot_key, load_bot, mode),
+            summary(webui_key, load_webui),
+            summary(bot_key, load_bot),
         )
         checked_at = max(float(webui_data.get("checked_at") or 0), float(bot_data.get("checked_at") or 0))
         return JSONResponse(
@@ -460,20 +479,31 @@ def register_update_router(
             str(getattr(plugin_config, "pallas_webui_dist_zip_repo", "") or DEFAULT_WEBUI_DIST_ZIP_REPO),
         )
         asset = str(getattr(plugin_config, "pallas_webui_dist_zip_asset", "") or DEFAULT_WEBUI_DIST_ZIP_ASSET)
-        github_token = str(getattr(plugin_config, "pallas_protocol_github_token", "") or "").strip()
+        github_token = update_github_token()
+        installed = get_installed_webui_version()
+        current_tag = str(installed.get("tag") or "").strip() or None
+        key = f"update_check_webui:versions:{channel}:{limit}:{current_tag}:{_webui_update_cache_key(plugin_config)}"
+
+        async def catalog() -> list[dict[str, Any]]:
+            return await list_webui_release_versions(repo, asset, token=github_token, limit=limit, channel=channel)
+
         try:
-            versions = await list_webui_release_versions(repo, asset, token=github_token, limit=limit, channel=channel)
+            versions = await cached_read(
+                key=key,
+                loader=catalog,
+                ttl_sec=60,
+                cache_if=lambda rows: bool(rows) and all(row.get("min_bot_commit") for row in rows),
+            )
         except Exception as e:  # noqa: BLE001
             from pallas.core.shared.utils.github_release import format_github_source_error
 
             raise HTTPException(status_code=502, detail=format_github_source_error(e)) from e
-        installed = get_installed_webui_version()
         return JSONResponse({
             "ok": True,
             "data": {
                 "repo": repo,
                 "channel": channel,
-                "current_tag": str(installed.get("tag") or "").strip() or None,
+                "current_tag": current_tag,
                 "versions": versions,
             },
         })
@@ -558,7 +588,7 @@ def register_update_router(
     ) -> JSONResponse:
         from .bot_git_manage import load_bot_git_history_payload
 
-        github_token = str(getattr(plugin_config, "pallas_protocol_github_token", "") or "").strip()
+        github_token = update_github_token()
         data = await load_bot_git_history_payload(
             mode=mode,
             branch=branch,
@@ -587,7 +617,7 @@ def register_update_router(
         from .bot_git_manage import apply_bot_git_target, normalize_git_apply_mode, normalize_git_apply_strategy
         from .manager import inspect_bot_deployment
 
-        github_token = str(getattr(plugin_config, "pallas_protocol_github_token", "") or "").strip()
+        github_token = update_github_token()
         apply_mode = normalize_git_apply_mode(body.mode)
         apply_strategy = normalize_git_apply_strategy(body.strategy)
         branch = (body.branch or "").strip()
@@ -684,7 +714,7 @@ def register_update_router(
         )
         from pallas.core.shared.utils.format_exception import format_exception_for_log
 
-        github_token = str(getattr(plugin_config, "pallas_protocol_github_token", "") or "").strip()
+        github_token = update_github_token()
         if has_active_update_apply_job():
             raise HTTPException(status_code=409, detail="update_busy")
         job = await create_update_apply_job("bot", restart=restart)
@@ -737,7 +767,7 @@ def register_update_router(
         tag = (tag or "").strip()
         if not tag and channel == "stable":
             tag = str(getattr(plugin_config, "pallas_webui_dist_zip_tag", "") or "")
-        github_token = str(getattr(plugin_config, "pallas_protocol_github_token", "") or "").strip()
+        github_token = update_github_token()
         if has_active_update_apply_job():
             raise HTTPException(status_code=409, detail="update_busy")
         job = await create_update_apply_job("webui")

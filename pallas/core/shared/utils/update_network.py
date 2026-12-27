@@ -19,6 +19,14 @@ from pallas.core.foundation.config.repo_settings import (
 )
 
 
+def update_github_token(settings: dict[str, str] | None = None) -> str:
+    if settings is None:
+        from pallas.core.foundation.config.repo_settings import merged_repo_settings_upper
+
+        settings = merged_repo_settings_upper()
+    return (settings.get("PALLAS_PROTOCOL_GITHUB_TOKEN") or "").strip()
+
+
 def normalize_update_network(mode: str, proxy_url: str = "") -> dict[str, str]:
     if mode not in {"environment", "direct", "custom"}:
         raise ValueError("未知的更新代理模式")

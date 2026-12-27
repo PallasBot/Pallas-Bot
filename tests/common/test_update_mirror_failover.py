@@ -19,6 +19,42 @@ AUTH = "test-not-a-real-pat"
 
 
 @pytest.mark.asyncio
+async def test_webui_paginates_only_until_compatible_release_or_catalog_limit(monkeypatch):
+    from pallas.console.webui import update_manager
+
+    seen = []
+    client = httpx.AsyncClient
+
+    def respond(request):
+        page = int(request.url.params.get("page", 1))
+        seen.append(page)
+        if page > 2:
+            return httpx.Response(403)
+        tag = f"v1.0.{3 - page}"
+        assets = [
+            {"name": name, "browser_download_url": f"https://github.com/{REPO}/releases/download/{tag}/{name}"}
+            for name in ("dist.zip", "release-manifest.json")
+        ]
+        return httpx.Response(
+            200,
+            headers={"Link": f'<https://api.github.com/repos/{REPO}/releases?page={page + 1}>; rel="next"'},
+            json=[{"tag_name": tag, "assets": assets}],
+        )
+
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: client(transport=httpx.MockTransport(respond), **kw))
+    monkeypatch.setattr(github_release, "iter_mirrors_for_failover", lambda _: iter([GITHUB]))
+    monkeypatch.setattr(update_manager, "get_bot_current_commit", lambda: "a" * 40)
+    manifest = {"schema_version": 1, "requires": {"bot": {"min_commit": "a" * 40}}}
+    monkeypatch.setattr(update_manager, "_fetch_webui_release_manifest", AsyncMock(return_value=manifest))
+    monkeypatch.setattr(update_manager, "is_bot_commit_compatible", AsyncMock(side_effect=[False, True, True]))
+    selected = await update_manager.resolve_compatible_webui_release(REPO, include_release_history=True)
+    assert selected["tag"] == "v1.0.1" and seen == [1, 2]
+    seen.clear()
+    versions = await update_manager.list_webui_release_versions(REPO, limit=1)
+    assert versions[0]["tag"] == "v1.0.2" and seen == [1]
+
+
+@pytest.mark.asyncio
 async def test_release_list_skips_html_success_and_keeps_pat_off_mirror(monkeypatch):
     monkeypatch.setattr(github_release, "iter_mirrors_for_failover", lambda _: iter([MIRROR, GITHUB]))
     seen = []
@@ -220,7 +256,10 @@ async def test_unreachable_newer_webui_manifest_is_not_reported_as_incompatible(
             raise httpx.ReadTimeout("unavailable")
         return {"schema_version": 1, "requires": {"bot": {"min_commit": "a" * 40}}}
 
-    monkeypatch.setattr(update_manager, "_fetch_webui_release_list", AsyncMock(return_value=versions))
+    async def pages(*args, **kwargs):
+        yield versions
+
+    monkeypatch.setattr(update_manager, "github_release_pages", pages)
     monkeypatch.setattr(update_manager, "_fetch_webui_release_manifest", manifest)
     monkeypatch.setattr(update_manager, "is_bot_commit_compatible", AsyncMock(return_value=True))
     with pytest.raises(update_manager.WebuiReleaseCompatibilityError, match="无法获取有效的 WebUI 发布清单"):

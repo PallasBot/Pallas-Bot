@@ -92,14 +92,14 @@ def test_webui_update_cli_runs_without_initializing_nonebot(tmp_path):
 import runpy
 import sys
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
 from pallas.console.webui import update_manager
 
 with (
     patch.object(update_manager, "get_bot_current_commit", return_value="a" * 40),
     patch.object(update_manager, "pb_webui_data_dir", return_value=Path(sys.argv[1])),
-    patch.object(update_manager, "_fetch_webui_release_list", new_callable=AsyncMock, return_value=[]) as releases,
+    patch.object(update_manager, "github_release_pages") as releases,
 ):
     sys.argv = ["pallas", "update", "webui", "--channel", "dev"]
     try:
@@ -108,7 +108,7 @@ with (
         assert error.code == 1
     else:
         raise AssertionError("empty release catalogue must fail gracefully")
-    releases.assert_awaited_once()
+    releases.assert_called_once()
     assert "packages.pb_webui" not in sys.modules
 """
     result = subprocess.run(
@@ -147,9 +147,9 @@ def webui_release_feed(webui_modules, tmp_path, monkeypatch):
             "assets": [{"name": name, "url": f"{link}/{name}"} for name in names],
         }
 
-    async def releases(value, *, token=""):
+    async def releases(value, **kwargs):
         assert value == repo
-        return [
+        yield [
             release(incomplete, "2026-12-21T04:00:00Z", archive=False),
             release("dev-latest", "2026-12-21T04:00:00Z"),
             release("dev-" + "d" * 40, "2026-12-21T04:00:00Z", draft=True),
@@ -184,7 +184,7 @@ def webui_release_feed(webui_modules, tmp_path, monkeypatch):
                 }),
             )
 
-    monkeypatch.setattr(manager, "_fetch_webui_release_list", releases)
+    monkeypatch.setattr(manager, "github_release_pages", releases)
     monkeypatch.setattr(manager, "_fetch_webui_release_manifest", manifest)
     monkeypatch.setattr(manager, "is_bot_commit_compatible", compare)
     monkeypatch.setattr(manager, "get_bot_current_commit", lambda: current_bot)
@@ -223,7 +223,7 @@ def test_webui_cli_installs_latest_compatible_dev_then_returns_to_stable(webui_r
 async def test_webui_api_lists_and_installs_only_the_requested_channel(webui_release_feed, monkeypatch):
     import asyncio
     from types import SimpleNamespace
-    from unittest.mock import AsyncMock
+    from unittest.mock import Mock
 
     import httpx
     from fastapi import APIRouter, FastAPI
@@ -231,9 +231,11 @@ async def test_webui_api_lists_and_installs_only_the_requested_channel(webui_rel
     from packages.pb_webui import extended_common, manager, update_api, webui_auto_update
     from pallas.console.cli import update_ops
     from pallas.console.webui import update_apply_progress
+    from pallas.core.foundation.config import repo_settings
     from pallas.core.shared.utils import github_release
 
     _, stable, dev, newer = webui_release_feed
+    monkeypatch.setattr(repo_settings, "merged_repo_settings_upper", lambda: {"PALLAS_PROTOCOL_GITHUB_TOKEN": "test-pat"})
     monkeypatch.setattr(extended_common, "current_http_request", lambda: SimpleNamespace(cookies={}, client=None))
     monkeypatch.setattr(extended_common, "is_console_auth_configured", lambda: True)
     monkeypatch.setattr(
@@ -256,8 +258,8 @@ async def test_webui_api_lists_and_installs_only_the_requested_channel(webui_rel
     async def no_release_notes(*args, **kwargs):
         pytest.fail("WebUI 检查不应再次请求发行列表")
 
-    release_feed = AsyncMock(wraps=manager._fetch_webui_release_list)
-    monkeypatch.setattr(manager, "_fetch_webui_release_list", release_feed)
+    release_feed = Mock(wraps=manager.github_release_pages)
+    monkeypatch.setattr(manager, "github_release_pages", release_feed)
 
     monkeypatch.setattr(github_release, "fetch_release_notes_range", no_release_notes)
     monkeypatch.setattr(webui_auto_update, "_patch_target", lambda *args, **kwargs: None)
@@ -274,12 +276,15 @@ async def test_webui_api_lists_and_installs_only_the_requested_channel(webui_rel
         assert status["latest_tag"] == stable
         assert f"发行说明：{stable}" in status["release_notes"]
         assert "release_history" not in status
-        release_feed.assert_awaited_once()
+        release_feed.assert_called_once()
+        assert release_feed.call_args.kwargs["token"] == "test-pat"
 
         url = "/pallas/api/update/webui/versions"
         default = (await client.get(url)).json()["data"]
         assert default["channel"] == "stable"
         assert [item["tag"] for item in default["versions"]] == [stable]
+        assert (await client.get(url)).json()["data"] == default
+        assert release_feed.call_count == 2
         result = (await client.get(url, params={"channel": "dev"})).json()["data"]
         assert result["channel"] == "dev"
         assert [(item["tag"], item["compatible"]) for item in result["versions"]] == [(newer, False), (dev, True)]
@@ -377,6 +382,14 @@ async def test_update_page_shows_stale_summary_without_waiting_and_fresh_check_p
             assert cached["refresh_pending"]
             assert cached["bot"] == data["bot"]
             assert cached["bot"]["using_cached_result"]
+            release.clear()
+            monkeypatch.setattr(update_api, "_UPDATE_WAIT_SEC", 0.05)
+            partial = (await asyncio.wait_for(client.get(url, params={"mode": "fresh"}), 1)).json()["data"]
+            assert partial["webui"]["latest_tag"] == "v1.0.3"
+            assert partial["bot"]["using_cached_result"] and partial["refresh_pending"]
+            release.set()
+            settled = (await client.get(url)).json()["data"]
+            assert not settled["refresh_pending"] and settled["webui"] == partial["webui"]
         finally:
             release.set()
             console_read_cache.clear_extended_read_cache()

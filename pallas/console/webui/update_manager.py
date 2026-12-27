@@ -11,7 +11,8 @@ import sys
 import tempfile
 import time
 import zipfile
-from collections.abc import Callable  # noqa: TC003
+from collections.abc import AsyncIterator, Callable  # noqa: TC003
+from contextlib import asynccontextmanager
 from operator import itemgetter
 from pathlib import Path
 from typing import Any, Literal
@@ -37,7 +38,6 @@ from pallas.core.shared.utils.git_mirror import (
     rewrite_github_url,
 )
 from pallas.core.shared.utils.github_release import (
-    fetch_github_releases,
     fetch_latest_release,
     fetch_latest_release_tag_via_github_web,
     format_github_source_error,
@@ -45,6 +45,7 @@ from pallas.core.shared.utils.github_release import (
     github_release_api_url,
     github_release_asset_url,
     github_release_asset_url_candidates,
+    github_release_pages,
     github_request_ssl_env,
     parse_github_release,
     release_tags_equivalent,
@@ -147,7 +148,8 @@ def parse_webui_release_manifest(payload: object) -> dict[str, int | str]:
     return {"schema_version": 1, "min_bot_commit": minimum}
 
 
-async def _fetch_webui_release_list(repo: str, *, token: str = "") -> list[dict[str, Any]]:
+@asynccontextmanager
+async def webui_release_pages(repo: str, token: str) -> AsyncIterator[AsyncIterator[list[dict[str, Any]]]]:
     with github_request_ssl_env():
         async with httpx.AsyncClient(
             **update_httpx_options(),
@@ -155,14 +157,7 @@ async def _fetch_webui_release_list(repo: str, *, token: str = "") -> list[dict[
             timeout=httpx.Timeout(30.0, connect=10.0),
             headers={"User-Agent": "Pallas-Bot-PallasWebUI/1.0"},
         ) as client:
-            return await fetch_github_releases(
-                repo,
-                client=client,
-                limit=None,
-                token=token,
-                mirror_scope="webui",
-                raise_on_error=True,
-            )
+            yield github_release_pages(repo, client=client, token=token, mirror_scope="webui")
 
 
 async def _fetch_webui_release_manifest(url: str, *, token: str = "") -> object:
@@ -1152,12 +1147,29 @@ async def resolve_compatible_webui_release(
     if re.fullmatch(r"[0-9a-f]{40}", bot_commit) is None:
         raise WebuiReleaseCompatibilityError("当前 Bot 没有可用于兼容性检查的完整 commit")
 
-    releases = await _fetch_webui_release_list(repo_name, token=token)
-    candidates = webui_release_candidates(releases, channel, pinned_tag=pinned_tag, asset_name=asset_name)
-    if pinned_tag and not candidates:
+    history = []
+    async with webui_release_pages(repo_name, token) as pages:
+        async for page in pages:
+            if include_release_history:
+                history.extend(page)
+            candidates = webui_release_candidates(page, channel, pinned_tag=pinned_tag, asset_name=asset_name)
+            selected = await compatible_release_on_page(candidates, asset_name, bot_commit, token)
+            if selected:
+                if include_release_history:
+                    selected["release_history"] = history
+                return selected
+            if pinned_tag and candidates:
+                raise WebuiReleaseCompatibilityError(f"指定 WebUI Release {pinned_tag} 与当前 Bot 不兼容")
+    if pinned_tag:
         channel_label = "开发版" if channel == "dev" else "正式版本"
         raise WebuiReleaseCompatibilityError(f"指定 WebUI Release {pinned_tag} 不存在或不是可下载的{channel_label}")
+    channel_label = "开发版" if channel == "dev" else "Release"
+    raise WebuiReleaseCompatibilityError(f"没有找到与当前 Bot 兼容的 WebUI {channel_label}")
 
+
+async def compatible_release_on_page(
+    candidates: list[tuple[dict[str, Any], str]], asset_name: str, bot_commit: str, token: str
+) -> dict[str, Any] | None:
     for release, release_tag in candidates:
         asset_url = _webui_release_asset_url(release, asset_name)
         manifest_url = _webui_release_asset_url(release, "release-manifest.json")
@@ -1193,13 +1205,8 @@ async def resolve_compatible_webui_release(
             "manifest": manifest,
             "min_bot_commit": minimum,
             "bot_commit": bot_commit,
-            **({"release_history": releases} if include_release_history else {}),
         }
-
-    if pinned_tag:
-        raise WebuiReleaseCompatibilityError(f"指定 WebUI Release {pinned_tag} 与当前 Bot 不兼容")
-    channel_label = "开发版" if channel == "dev" else "Release"
-    raise WebuiReleaseCompatibilityError(f"没有找到与当前 Bot 兼容的 WebUI {channel_label}")
+    return None
 
 
 async def list_webui_release_versions(
@@ -1214,8 +1221,12 @@ async def list_webui_release_versions(
     asset_name = ((preferred_asset or "").strip() if channel == "stable" else "") or DEFAULT_WEBUI_DIST_ZIP_ASSET
     bot_commit = get_bot_current_commit().strip()
     current_tag = str(get_installed_webui_version().get("tag") or "").strip()
-    releases = await _fetch_webui_release_list(repo_name, token=token)
-    candidates = webui_release_candidates(releases, channel, asset_name=asset_name)
+    candidates = []
+    async with webui_release_pages(repo_name, token) as pages:
+        async for page in pages:
+            candidates.extend(webui_release_candidates(page, channel, asset_name=asset_name))
+            if len(candidates) >= limit:
+                break
     semaphore = asyncio.Semaphore(4)
 
     async def inspect(item: tuple[dict[str, Any], str]) -> dict[str, Any]:

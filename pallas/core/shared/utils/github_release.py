@@ -26,7 +26,7 @@ from pallas.core.shared.utils.git_mirror import iter_mirrors_for_failover, reque
 from pallas.core.shared.utils.update_network import update_httpx_options
 
 if TYPE_CHECKING:
-    from collections.abc import Generator
+    from collections.abc import AsyncIterator, Generator
 
 _RELEASE_TYPE_FOOTER_RE = re.compile(r"^>\s*\*\*类型\*\*[：:].*$", re.MULTILINE)
 _DEFAULT_NOTES_MAX = 12000
@@ -130,6 +130,12 @@ def parse_github_release(response: httpx.Response) -> dict[str, Any]:
 def format_github_source_error(exc: BaseException) -> str:
     """No upstream body or URL: mirror responses can reflect sensitive data."""
     if isinstance(exc, httpx.HTTPStatusError):
+        status = exc.response.status_code
+        headers = exc.response.headers
+        if status == 429 or (
+            status == 403 and (headers.get("x-ratelimit-remaining") == "0" or "retry-after" in headers)
+        ):
+            return f"GitHub API 限流（HTTP {status}），请稍后重试或检查 GitHub 令牌"
         return f"GitHub HTTP {exc.response.status_code}"
     if isinstance(exc, (httpx.TimeoutException, TimeoutError)):
         return "GitHub 请求超时"
@@ -394,10 +400,33 @@ async def fetch_github_releases(
 
     返回 ``[{tag, body, html_url, assets: [{name, url}], ...}]``。
     """
+    releases = []
+    async for page in github_release_pages(
+        repo,
+        client=client,
+        token=token,
+        mirror_scope=mirror_scope,
+        raise_on_error=raise_on_error,
+        page_size=100 if limit is None else max(1, min(int(limit), 100)),
+    ):
+        releases.extend(page)
+        if limit is not None:
+            return releases[: int(limit)]
+    return releases
+
+
+async def github_release_pages(
+    repo: str,
+    *,
+    client: httpx.AsyncClient,
+    token: str,
+    mirror_scope: str | None,
+    raise_on_error: bool = True,
+    page_size: int = 100,
+) -> AsyncIterator[list[dict[str, Any]]]:
     owner, _, name = (repo or "").strip().partition("/")
     if not owner or not name:
-        return []
-    page_size = 100 if limit is None else max(1, min(int(limit), 100))
+        return
     api_url = f"https://api.github.com/repos/{owner}/{name}/releases?per_page={page_size}"
     mirrors = list(iter_mirrors_for_failover(mirror_scope))
 
@@ -422,7 +451,6 @@ async def fetch_github_releases(
                 raise ValueError("GitHub 发布列表分页地址异常")
         return data, next_page
 
-    pages: list[dict[str, Any]] = []
     next_url: str | None = api_url
     seen_urls: set[str] = set()
     while next_url and next_url not in seen_urls:
@@ -434,16 +462,14 @@ async def fetch_github_releases(
         except Exception:  # noqa: BLE001
             if raise_on_error:
                 raise
-            return pages
-        pages.extend(data)
-        if limit is not None:
-            break
+            return
+        yield normalize_release_page(data)
         next_url = next_page
 
-    if limit is not None:
-        pages = pages[: int(limit)]
+
+def normalize_release_page(page: list[dict[str, Any]]) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
-    for rel in pages:
+    for rel in page:
         tag = str(rel.get("tag_name", "")).strip()
         if not tag:
             continue
