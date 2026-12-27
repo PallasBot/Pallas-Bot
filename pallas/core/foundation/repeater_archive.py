@@ -72,6 +72,8 @@ def _transaction(*, create: bool = False, write: bool = False) -> Generator[sqli
             db.execute("CREATE INDEX IF NOT EXISTS archive_expiry ON entries (expires_at)")
             db.execute("CREATE INDEX IF NOT EXISTS archive_at ON entries (at DESC)")
             db.execute("CREATE INDEX IF NOT EXISTS archive_message ON entries (message_id, at DESC)")
+            # 容量汇总只扫描窄索引，避免读取每条记录的诊断正文。
+            db.execute("CREATE INDEX IF NOT EXISTS archive_payload_bytes ON entries (payload_bytes)")
         yield db
 
 
@@ -125,16 +127,14 @@ def archive_epoch() -> int | None:
 
 
 def _trim(db: sqlite3.Connection) -> None:
-    count, total = db.execute("SELECT COUNT(*), COALESCE(SUM(payload_bytes),0) FROM entries").fetchone()
+    count = db.execute("SELECT COUNT(*) FROM entries").fetchone()[0]
     if count > MAX_RECORDS:
         db.execute(
             "DELETE FROM entries WHERE rowid IN (SELECT rowid FROM entries ORDER BY at LIMIT ?)",
             (count - MAX_RECORDS,),
         )
-        total = db.execute("SELECT COALESCE(SUM(payload_bytes),0) FROM entries").fetchone()[0]
-    while total > MAX_BYTES:
+    while db.execute("SELECT COALESCE(SUM(payload_bytes),0) FROM entries").fetchone()[0] > MAX_BYTES:
         db.execute("DELETE FROM entries WHERE rowid IN (SELECT rowid FROM entries ORDER BY at LIMIT 256)")
-        total = db.execute("SELECT COALESCE(SUM(payload_bytes),0) FROM entries").fetchone()[0]
 
 
 def _write_batch(epoch: int, batch: list[Entry]) -> None:
