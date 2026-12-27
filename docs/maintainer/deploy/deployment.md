@@ -60,6 +60,8 @@ sudo systemctl enable --now pallas-bot
 sudo journalctl -u pallas-bot -f
 ```
 
+交给 systemd 托管后，重启统一使用 `sudo systemctl restart pallas-bot`。不要再从终端执行 `pallas restart -d`：这样拉起的新进程归属终端所在的 cgroup，而不是 `pallas-bot.service`，服务管理器的停止和重启将无法覆盖它。
+
 ## 4. 备份与安全
 
 - 定期备份 `config/pallas.toml`、`data/pallas_config/webui.json`、`data/pallas_console/` 与整个 `data/`。
