@@ -5,6 +5,8 @@ from dataclasses import dataclass
 
 from nonebot.adapters.onebot.v11 import Message
 
+from .reply_text import distinct_replies
+
 
 @dataclass(frozen=True)
 class ReplyBundle:
@@ -62,11 +64,7 @@ class ReplyPlanner:
         peer_bot_ids 缺省时退回 bot_id 哈希分化（兼容旧调用）。
         """
         # 保序去重，避免池里重复句把多人分到同一句
-        pool: list[str] = []
-        for raw in bundle.message_pool:
-            text = str(raw or "").strip()
-            if text and text not in pool:
-                pool.append(text)
+        pool = distinct_replies(str(raw or "") for raw in bundle.message_pool)
         if len(pool) <= 1:
             return bundle.answer_list, bundle.answer_keywords
 

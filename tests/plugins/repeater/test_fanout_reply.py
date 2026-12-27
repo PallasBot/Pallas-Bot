@@ -51,7 +51,7 @@ def test_pick_fanout_plan_assigns_distinct_candidates_before_reuse(monkeypatch):
     bundle = ReplyBundle(
         answer_list=["fallback"],
         answer_keywords="key",
-        message_pool=["one", "two", "three"],
+        message_pool=["one", "one。", "two", "three"],
     )
     monkeypatch.setattr(fanout_reply.random.Random, "shuffle", lambda _self, _items: None)
 
@@ -59,6 +59,10 @@ def test_pick_fanout_plan_assigns_distinct_candidates_before_reuse(monkeypatch):
     replies = [Responder.pick_fanout_plan(bundle, bot_id, peer_bot_ids=peers)[0][0] for bot_id in peers]
 
     assert replies == ["one", "two", "three", "one"]
+    bundle.message_pool[:] = ["好  呀。", "好 呀", "好 呀？", "[CQ:face,id=1]", "[CQ:face,id=2]"]
+    assert [Responder.pick_fanout_plan(bundle, bot, peer_bot_ids=peers)[0][0] for bot in peers] == [
+        "好  呀。", "好 呀？", "[CQ:face,id=1]", "[CQ:face,id=2]",
+    ]
 
 
 @pytest.mark.asyncio
