@@ -68,8 +68,8 @@ class WriteCooldown:
     def ok(self, key: tuple[int, ...], cooldown_sec: int) -> bool:
         if cooldown_sec <= 0:
             return True
-        last = self._last_at.get(key, 0.0)
-        return (time.monotonic() - last) >= float(cooldown_sec)
+        last = self._last_at.get(key)
+        return last is None or time.monotonic() - last >= cooldown_sec
 
     def mark(self, key: tuple[int, ...]) -> None:
         self._last_at[key] = time.monotonic()
