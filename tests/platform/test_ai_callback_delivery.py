@@ -62,43 +62,6 @@ def test_delivery_tracks_llm_chat_task_only() -> None:
     assert llm_delivery._TRACKED_LLM_TASKS == frozenset({"llm_chat"})
 
 
-@pytest.mark.parametrize(
-    ("segments", "message_id", "delivered", "expected"),
-    [
-        (["没救了"], 123, True, True),
-        (["没救啦"], 123, True, False),
-        (["没", "救了"], 123, True, False),
-        (["没救了"], None, True, False),
-        (["没救了"], 123, False, False),
-    ],
-)
-def test_semantic_source_binding_uses_final_delivery_segments(segments, message_id, delivered, expected) -> None:
-    task = {
-        "semantic_style_direct_candidate": "没救了",
-        "semantic_style_source_example_id": "direct",
-        "semantic_source_ids": ["prompt"],
-        "behavior_pattern_ids": ["unused"],
-        "injection_snapshot": {"semantic_examples": [{"example_id": "prompt"}]},
-    }
-    assert not llm_delivery.semantic_source_matches_delivery(
-        task, reply_segments=segments, bot_message_id=message_id, text_delivered=delivered
-    )
-    task["delivery_source"] = "semantic_direct"
-    assert (
-        llm_delivery.semantic_source_matches_delivery(
-            task,
-            reply_segments=segments,
-            bot_message_id=message_id,
-            text_delivered=delivered,
-        )
-        is expected
-    )
-    feedback = llm_delivery.delivery_feedback_task(task, semantic_source_bound=expected)
-    assert feedback["semantic_source_ids"] == (["direct"] if expected else [])
-    assert not feedback.get("behavior_pattern_ids") and not feedback.get("injection_snapshot")
-    assert task["semantic_source_ids"] == ["prompt"]
-
-
 def test_build_group_text_message_keeps_plain_text_plain() -> None:
     message = build_group_text_message("收到")
 
@@ -175,52 +138,6 @@ async def test_llm_callback_delivers_json_reply_segments_in_order_with_first_dec
     ]
     assert delays
     assert all(0.5 <= d <= 3.5 for d in delays)
-
-
-@pytest.mark.asyncio
-async def test_llm_callback_records_semantic_exposure_off_event_loop(monkeypatch) -> None:
-    from pallas.product.llm import semantic_style_experiment as experiment
-
-    loop_thread = threading.get_ident()
-    record_threads: list[int] = []
-
-    async def fake_send_with_receipt(_bot, _group_id, _text, **_kwargs):
-        return SimpleNamespace(message_id=1, delivered=True)
-
-    monkeypatch.setattr(
-        "pallas.core.platform.ai_callback.delivery.send_group_message_with_receipt",
-        fake_send_with_receipt,
-    )
-    monkeypatch.setattr(
-        experiment,
-        "record_semantic_exposure",
-        lambda **_kwargs: record_threads.append(threading.get_ident()),
-    )
-    monkeypatch.setattr(llm_delivery, "should_append_llm_session", lambda _task: False)
-    monkeypatch.setattr(llm_delivery, "get_llm_config", lambda: LlmConfig(llm_reply_postprocess_enabled=False))
-
-    await llm_delivery.deliver_llm_callback_success(
-        "task-semantic-exposure",
-        {
-            "task_type": "llm_chat",
-            "bot_id": 99,
-            "group_id": 42,
-            "user_id": 7,
-            "semantic_bucket": 1,
-        },
-        bot=SimpleNamespace(self_id="99"),
-        group_id=42,
-        bot_id=99,
-        bot_id_str="99",
-        text="收到",
-        parsed_agent_trace=None,
-        history_summary=None,
-        history_keep_messages=None,
-        sleeper=lambda _delay: None,
-    )
-
-    assert record_threads
-    assert record_threads[0] != loop_thread
 
 
 @pytest.mark.asyncio
@@ -331,49 +248,6 @@ async def test_non_chat_callback_keeps_json_text_literal(monkeypatch) -> None:
     assert reply_text == raw
     assert delivered is True
     assert sent == [raw]
-
-
-@pytest.mark.asyncio
-async def test_direct_candidate_bypasses_structured_parser(monkeypatch) -> None:
-    sent: list[str] = []
-
-    async def fake_send_with_receipt(_bot, _group_id, text, **_kwargs):
-        sent.append(text)
-        return SimpleNamespace(message_id=1, delivered=True)
-
-    def parser_must_not_run(_raw: str):
-        raise AssertionError("direct candidate must bypass structured parser")
-
-    monkeypatch.setattr(
-        "pallas.core.platform.ai_callback.delivery.send_group_message_with_receipt",
-        fake_send_with_receipt,
-    )
-    monkeypatch.setattr("pallas.product.llm.structured_reply.parse_structured_reply", parser_must_not_run)
-    monkeypatch.setattr(llm_delivery, "should_append_llm_session", lambda _task: False)
-    monkeypatch.setattr(llm_delivery, "get_llm_config", lambda: LlmConfig(llm_reply_postprocess_enabled=False))
-
-    reply_text, delivered, _ = await llm_delivery.deliver_llm_callback_success(
-        "task-direct",
-        {
-            "task_type": "llm_chat",
-            "bot_id": 99,
-            "group_id": 42,
-            "user_id": 7,
-            "semantic_style_direct_candidate": "第一句。\n第二句。",
-        },
-        bot=SimpleNamespace(self_id="99"),
-        group_id=42,
-        bot_id=99,
-        bot_id_str="99",
-        text="第一句。\n第二句。",
-        parsed_agent_trace=None,
-        history_summary=None,
-        history_keep_messages=None,
-    )
-
-    assert reply_text == "第一句。\n第二句。"
-    assert delivered is True
-    assert sent == ["第一句。\n第二句。"]
 
 
 def test_llm_quote_delivery_requires_valid_candidate_and_anchor() -> None:

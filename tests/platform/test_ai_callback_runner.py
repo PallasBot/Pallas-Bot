@@ -164,8 +164,8 @@ async def test_run_ai_callback_uses_redis_claim_authority(monkeypatch: pytest.Mo
     monkeypatch.setattr(ai_callback_runner.TaskManager, "claim_task", AsyncMock(return_value=claimed))
     dispatch = AsyncMock(return_value={"message": "ok"})
     monkeypatch.setattr(ai_callback_runner, "_run_claimed_callback", dispatch)
-    await deliver_llm_chat_result("direct", status="success", text="收到", delivery_source="semantic_direct")
-    assert dispatch.await_args.kwargs["task"]["delivery_source"] == "semantic_direct"
+    await deliver_llm_chat_result("direct", status="success", text="收到", delivery_source="protocol_direct")
+    assert dispatch.await_args.kwargs["task"]["delivery_source"] == "protocol_direct"
 
 
 @pytest.mark.asyncio

@@ -25,7 +25,6 @@ LOW_TIER_TASKS = frozenset({
     "memory_session_summary",
     "memory_tool_summary",
     "llm.relationship.affinity",
-    "repeater.semantic_style",
     "group_jargon",
 })
 

@@ -240,7 +240,6 @@ async def enqueue_repeater_learn(chat: Chat, event: GroupMessageEvent) -> bool:
 
     if not await claim_group_message_event(_LEARN_PLUGIN, event, int(event.self_id)):
         return skip("claim")
-    observe_quoted_semantic_style_feedback(event)
 
     from .learner import Learner
 
@@ -306,26 +305,6 @@ def enqueue_message_persist_job(message_dict: dict[str, object], event: GroupMes
 
     record_message_persist_buffered()
     return True
-
-
-def observe_quoted_semantic_style_feedback(event: GroupMessageEvent) -> object | None:
-    replied_message_id = 0
-    for segment in getattr(event, "message", ()):
-        if segment.type == "reply" and str(segment.data.get("id") or "").isdigit():
-            replied_message_id = int(segment.data["id"])
-            break
-    if replied_message_id <= 0:
-        return
-    from pallas.product.llm.reply_snapshot import record_quoted_semantic_style_feedback
-
-    return record_quoted_semantic_style_feedback(
-        bot_id=int(event.self_id),
-        group_id=int(event.group_id),
-        replied_bot_message_id=replied_message_id,
-        following_created_at=int(event.time),
-        following_user_id=int(event.user_id),
-        following_text=str(event.get_plaintext() or "").strip(),
-    )
 
 
 def _learn_workers_running() -> bool:

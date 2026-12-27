@@ -104,7 +104,6 @@ _TRACE_COUNTERS = frozenset({
 })
 _TRACE_FLAGS = frozenset({
     "semantic_protocol_direct",
-    "semantic_style_direct",
     "tool_loop_enabled",
     "budget_exhausted",
     "side_effect_started",

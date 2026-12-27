@@ -606,7 +606,6 @@ def record_llm_reply_snapshot(
     reply_text: str,
     *,
     bot_message_id: int | None = None,
-    semantic_source_bound: bool = False,
 ) -> None:
     from pallas.product.llm.reply_snapshot import append_reply_snapshot, build_reply_snapshot
 
@@ -616,10 +615,6 @@ def record_llm_reply_snapshot(
     message_id = int(bot_message_id or 0)
     if task_type != LLM_CHAT_TASK_TYPE or group_id <= 0 or message_id <= 0 or not text:
         return
-    direct_candidate = str(task.get("semantic_style_direct_candidate") or "").strip()
-    semantic_source_example_id = ""
-    if semantic_source_bound and direct_candidate and text == direct_candidate:
-        semantic_source_example_id = str(task.get("semantic_style_source_example_id") or "").strip()
     try:
         append_reply_snapshot(
             build_reply_snapshot(
@@ -630,8 +625,6 @@ def record_llm_reply_snapshot(
                 user_id=int(task.get("user_id") or 0),
                 reply_text=text,
                 bot_message_id=message_id,
-                semantic_source_example_id=semantic_source_example_id,
-                semantic_scene="group_chat" if semantic_source_example_id else "",
                 injection_snapshot=task.get("injection_snapshot"),
             )
         )
@@ -639,33 +632,12 @@ def record_llm_reply_snapshot(
         logger.warning("AI callback record llm reply snapshot failed for task [{}], error [{}]", task_id, e)
 
 
-def semantic_source_matches_delivery(
-    task: dict,
-    *,
-    reply_segments: list[str],
-    bot_message_id: int | None,
-    text_delivered: bool,
-) -> bool:
-    candidate = str(task.get("semantic_style_direct_candidate") or "").strip()
-    return bool(
-        task.get("delivery_source") == "semantic_direct"
-        and candidate
-        and len(reply_segments) == 1
-        and bot_message_id
-        and text_delivered
-        and str(reply_segments[0]).strip() == candidate
-    )
-
-
-def delivery_feedback_task(task: dict, *, semantic_source_bound: bool) -> dict:
+def delivery_feedback_task(task: dict) -> dict:
     """直出绕过模型，不能把准备好的提示词算作本次反馈来源。"""
-    if task.get("delivery_source") not in {"protocol_direct", "semantic_direct"}:
+    if task.get("delivery_source") != "protocol_direct":
         return task
-    source = task.get("semantic_style_source_example_id") if semantic_source_bound else None
     return {
         **task,
-        "semantic_source_ids": [source] if source else [],
-        "semantic_injection_types": [],
         "injection_snapshot": None,
         "behavior_pattern_ids": [],
         "behavior_actions": [],
@@ -768,16 +740,15 @@ async def deliver_llm_callback_success(
         reply_text, marker_intent = extract_sticker_marker(reply_text)
 
     had_reply_before_filter = bool(reply_text)
-    direct_candidate = str(task.get("semantic_style_direct_candidate") or "").strip()
     structured_reply = StructuredChatReply.single(reply_text)
-    if not (direct_candidate and reply_text == direct_candidate) and profile_for_task_type(task_type) is not None:
+    if profile_for_task_type(task_type) is not None:
         structured_reply = parse_structured_reply(reply_text)
     structured_reply = resolve_output_filtered_chat_reply(task, structured_reply)
     from pallas.product.llm.tools.social import extract_mention_tokens
 
     reply_segments, mention_keys = extract_mention_tokens(list(structured_reply.reply_segments))
     band = str(task.get("reply_total_length_band") or "").strip()
-    if len(reply_segments) == 1 and not (direct_candidate and reply_text == direct_candidate):
+    if len(reply_segments) == 1:
         from pallas.product.llm.reply_postprocess import (
             has_cjk_space_separator,
             split_short_reply_segments,
@@ -1127,13 +1098,7 @@ async def deliver_llm_callback_success(
                 task_id,
                 type(exc).__name__,
             )
-    semantic_source_bound = semantic_source_matches_delivery(
-        task,
-        reply_segments=delivery_segments,
-        bot_message_id=bot_message_id,
-        text_delivered=text_delivered,
-    )
-    task = delivery_feedback_task(task, semantic_source_bound=semantic_source_bound)
+    task = delivery_feedback_task(task)
     if learned_reply_text and text_delivered:
         if task_type == LLM_CHAT_TASK_TYPE and group_id and task.get("progress_target"):
             from pallas.product.llm.memory.store import append_personal_progress
@@ -1171,7 +1136,6 @@ async def deliver_llm_callback_success(
             task,
             learned_reply_text,
             bot_message_id=bot_message_id,
-            semantic_source_bound=semantic_source_bound,
         )
     if pending_sticker and group_id and bot is not None and not ordinary_cancel_reason:
         pending_hash = str(pending_sticker.get("content_hash") or "").strip()
@@ -1256,7 +1220,6 @@ async def deliver_llm_callback_success(
                 task.get("speak_trigger") == "ambient"
                 and not task.get("is_to_me")
                 and not task.get("has_multi_party_overlap")
-                and not task.get("semantic_style_direct_candidate")
                 and isinstance(trace, dict)
                 and not trace.get("tool_call_count")
             )
@@ -1305,34 +1268,6 @@ async def deliver_llm_callback_success(
                 f"Bot [{bot_id}] delivered a reply in group [{group_id}], length [{len(reply_text)}]",
             )
         )
-    if task_type == LLM_CHAT_TASK_TYPE and text_delivered and bot_message_id:
-        try:
-            from pallas.product.llm.semantic_style_experiment import (
-                record_semantic_exposure,
-                semantic_style_bucket,
-            )
-
-            await asyncio.to_thread(
-                record_semantic_exposure,
-                request_id=str(task.get("request_id") or task_id),
-                bot_id=int(bot_id) if bot_id is not None else 0,
-                group_id=int(group_id) if group_id is not None else 0,
-                user_id=int(task.get("user_id") or 0) or 0,
-                bucket=int(task.get("semantic_bucket") or 0)
-                if int(task.get("semantic_bucket") or 0) >= 0
-                else semantic_style_bucket(
-                    int(bot_id) if bot_id is not None else 0,
-                    int(group_id) if group_id is not None else 0,
-                ),
-                injection_types=[
-                    str(item) for item in list(task.get("semantic_injection_types") or []) if str(item).strip()
-                ],
-                source_ids=[str(item) for item in list(task.get("semantic_source_ids") or []) if str(item).strip()],
-                delivery_source=str(task.get("delivery_source") or "provider"),
-                bot_message_id=bot_message_id,
-            )
-        except Exception:
-            logger.debug("semantic exposure record skipped for task [{}]", task_id)
     return DeliveryOutcome(
         reply_text=reply_text,
         text_delivered=text_delivered,

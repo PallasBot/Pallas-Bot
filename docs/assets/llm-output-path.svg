@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1600" height="960" viewBox="0 0 1600 960" role="img" aria-labelledby="title desc">
   <title id="title">LLM 输出管线与表达数据粒度</title>
-  <desc id="desc">LLM 输出从 Provider 到群消息经过的过滤、拆分与投递步骤，以及表达风格锚点与回复画像两套数据的存储粒度。</desc>
+  <desc id="desc">LLM 输出从 Provider 到群消息经过的过滤、拆分与投递步骤，以及行为反馈与回复画像两套数据的存储粒度。</desc>
   <defs>
     <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto">
       <path d="M0 0L10 5L0 10Z" fill="#64748b"/>
@@ -28,8 +28,8 @@
 
   <g>
     <rect x="80" y="176" width="600" height="62" rx="8" fill="#ecfdf5" stroke="#16836a" stroke-width="2"/>
-    <text class="node-title" x="380" y="204" text-anchor="middle" fill="#126b58">表达语料直投</text>
-    <text class="node-copy" x="380" y="226" text-anchor="middle">命中去重与配额则直接投递真实语料，跳过 Provider</text>
+    <text class="node-title" x="380" y="204" text-anchor="middle" fill="#126b58">低风险协议响应</text>
+    <text class="node-copy" x="380" y="226" text-anchor="middle">符合命令、定向和冷却条件时直接回复协议命令</text>
   </g>
   <path class="line" d="M380 238V256"/>
 
@@ -85,19 +85,19 @@
   <g>
     <rect x="80" y="816" width="600" height="62" rx="8" fill="#fff7ed" stroke="#c97828" stroke-width="2"/>
     <text class="node-title" x="380" y="844" text-anchor="middle" fill="#a35c1d">学习回写</text>
-    <text class="node-copy" x="380" y="866" text-anchor="middle">会话 · 行为 · 表达学习 · 引用反馈 · 记忆</text>
+    <text class="node-copy" x="380" y="866" text-anchor="middle">会话 · 行为 · 引用反馈 · 记忆</text>
   </g>
 
   <text class="sec-title" x="740" y="158">表达数据粒度</text>
 
   <g>
     <rect x="740" y="176" width="800" height="250" rx="8" fill="#eff6ff" stroke="#376ca8" stroke-width="2"/>
-    <text class="node-title" x="770" y="216" fill="#285d98">表达风格锚点 / 例句</text>
-    <text class="code" x="770" y="244">repeater_semantic_style.py · profiles.json</text>
-    <text class="node-copy" x="770" y="290">粒度：每 bot × 每群 独立</text>
-    <text class="node-copy" x="770" y="318">key = bot_id : group_id : scene</text>
-    <text class="node-copy" x="770" y="352">注入【群表达指导】block</text>
-    <text class="callout" x="770" y="400" fill="#285d98">@牛牛 重置表达 只清本 bot 本群，之后重新学习</text>
+    <text class="node-title" x="770" y="216" fill="#285d98">回合策略与行为反馈</text>
+    <text class="code" x="770" y="244">behavior.py · behavior_feedback.py</text>
+    <text class="node-copy" x="770" y="290">按当前场景选择行为</text>
+    <text class="node-copy" x="770" y="318">结合对话关系和本轮策略</text>
+    <text class="node-copy" x="770" y="352">记录实际回复的互动结果</text>
+    <text class="callout" x="770" y="400" fill="#285d98">协议直出不计入模型提示词曝光</text>
   </g>
 
   <g>
@@ -113,8 +113,8 @@
   <g>
     <rect x="740" y="716" width="800" height="160" rx="8" fill="#ffffff" stroke="#64748b" stroke-width="3"/>
     <text class="node-title" x="770" y="758">粒度小结</text>
-    <text class="node-copy" x="770" y="798">同群不同 bot 的表达风格互不共享；</text>
+    <text class="node-copy" x="770" y="798">反馈按账号和群隔离；</text>
     <text class="node-copy" x="770" y="826">回复画像是群统计，同群所有 bot 共用。</text>
-    <text class="code" x="770" y="860">管理入口：packages/pb_webui/llm_product_api.py</text>
+    <text class="code" x="770" y="860">管理入口：packages/pb_webui/llm_ops_api.py</text>
   </g>
 </svg>

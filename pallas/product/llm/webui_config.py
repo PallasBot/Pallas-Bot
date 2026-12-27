@@ -1028,17 +1028,6 @@ class LlmWebuiConfig(BaseModel):
             "默认 60。视觉模型识别单张表情的等待上限；PNG 大图耗时较长，超时会被记为失败",
         ),
     )
-    llm_semantic_style_realtime_daily_limit: int = Field(
-        default=600,
-        ge=0,
-        le=50000,
-        description=field_help(
-            "语义风格标注每日预算（次数）",
-            "默认 600 次，0 表示不限制。实时标注和群洞察共享当天额度",
-            "北京时间零点可用 25%，08、14、20 点累计可用 50%、75%、100%，未用额度当日结转",
-        ),
-        json_schema_extra={"ui_impact": "达到本时段上限后暂停语义标注，下一时段有额度时恢复。"},
-    )
     llm_sticker_habit_enabled: bool = Field(
         default=True,
         description=field_help(
@@ -1596,7 +1585,6 @@ def get_llm_webui_config() -> LlmWebuiConfig:
         llm_sticker_label_backfill_daily_limit=cfg.llm_sticker_label_backfill_daily_limit,
         llm_sticker_label_realtime_daily_limit=cfg.llm_sticker_label_realtime_daily_limit,
         llm_sticker_label_timeout_sec=cfg.llm_sticker_label_timeout_sec,
-        llm_semantic_style_realtime_daily_limit=cfg.llm_semantic_style_realtime_daily_limit,
         llm_sticker_habit_enabled=cfg.llm_sticker_habit_enabled,
         llm_sticker_habit_min_count=cfg.llm_sticker_habit_min_count,
         llm_sticker_habit_top_k=cfg.llm_sticker_habit_top_k,

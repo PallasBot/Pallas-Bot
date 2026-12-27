@@ -80,10 +80,6 @@ async def test_kernel_passes_turn_linkage_into_tool_loop_without_rewriting_metad
         seen.update(kwargs["metadata"])
         return "收到", {"role": "assistant", "content": "收到"}
 
-    monkeypatch.setattr(
-        "pallas.product.llm.repeater_semantic_style.should_deliver_semantic_style_direct_candidate",
-        lambda **_kwargs: False,
-    )
     monkeypatch.setattr("pallas.product.llm.kernel_runner.complete_with_tool_loop", fake_complete_with_tool_loop)
     monkeypatch.setattr(
         "pallas.product.llm.persona_output_firewall.persona_output_firewall_policy_from_data",

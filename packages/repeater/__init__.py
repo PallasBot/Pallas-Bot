@@ -79,7 +79,7 @@ __plugin_meta__ = PluginMetadata(
             {
                 "key": "semantic_style_bot_id",
                 "scope": "group",
-                "label": "群语义学习账号（可选）",
+                "label": "群洞察账号（黑话与表情习惯，可选）",
             },
         ],
     },

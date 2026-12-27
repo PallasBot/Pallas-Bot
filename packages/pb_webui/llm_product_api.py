@@ -33,12 +33,6 @@ if TYPE_CHECKING:
     from .config import Config
 
 
-def _semantic_style():
-    from pallas.product.llm import repeater_semantic_style
-
-    return repeater_semantic_style
-
-
 class SearchServiceHealth(BaseModel):
     requests: int
     successes: int
@@ -67,21 +61,14 @@ class McpProbeRequest(BaseModel):
     confirm_stdio: bool = Field(default=False, strict=True)
 
 
-class _SemanticStyleDirectEnabledPatch(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    direct_enabled: bool | None = None
-
-
 class InjectionGovernanceManageRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    action: Literal["undo_outcome", "restore_semantic"]
+    action: Literal["undo_outcome"]
     bot_id: str
     group_id: str
     outcome_id: str | None = None
     entry_id: str | None = None
-    source_example_id: str | None = None
 
 
 def _injection_governance_scope(*, bot_id: str, group_id: str) -> tuple[int, int]:
@@ -95,109 +82,6 @@ def _injection_governance_scope(*, bot_id: str, group_id: str) -> tuple[int, int
     return parsed_bot_id, parsed_group_id
 
 
-class _SemanticStyleManageBody(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    action: Literal[
-        "status",
-        "direct_enabled",
-        "clear",
-        "rebuild",
-        "quality",
-        "recover",
-        "disable",
-        "enable",
-        "set_governance",
-        "rollback_v2",
-    ]
-    bot_id: int | None = None
-    group_id: int | None = None
-    scene: str = "group_chat"
-    direct_enabled: bool | None = None
-    collection_enabled: bool | None = None
-    injection_enabled: bool | None = None
-    continue_learning: bool | None = None
-
-
-class _SemanticStyleProfileSummaryData(BaseModel):
-    profile_ref: str
-    scene: str
-    sample_count: int = 0
-    direct_example_count: int = 0
-    direct_pair_count: int = 0
-    rewrite_seed_count: int = 0
-    intensity_counts: dict[str, int] = Field(default_factory=dict)
-    form_counts: dict[str, int] = Field(default_factory=dict)
-    bubble_count_p50: int = 0
-    bubble_count_p90: int = 0
-    segment_char_length_p50: int = 0
-    segment_char_length_p90: int = 0
-    rhythm_distribution: dict[str, float] = Field(default_factory=dict)
-    updated_at: int = 0
-
-
-class _SemanticStyleStatusData(BaseModel):
-    enabled: bool = True
-    collection_enabled: bool = True
-    injection_enabled: bool = True
-    direct_enabled: bool | None = None
-    active_pipeline: str = "v3"
-    example_count: int = 0
-    profile_count: int = 0
-    schema_version: int = 3
-    injectable_behavior_patterns: int = 0
-    injectable_continuation_patterns: int = 0
-    v2_backup: str | None = None
-    experiment_governance: dict[str, Any] = Field(default_factory=dict)
-    backfill_cursor: dict[str, Any] = Field(default_factory=dict)
-    profile_summary: _SemanticStyleProfileSummaryData | None = None
-
-
-class _SemanticStyleQualityData(BaseModel):
-    status: _SemanticStyleStatusData
-    label_version: int
-    positive_bot_style_count: int = 0
-
-
-def semantic_style_response_data(
-    data: dict[str, Any],
-    *,
-    bot_id: int | None,
-    group_id: int | None,
-    scene: str,
-) -> dict[str, Any]:
-    payload = dict(data)
-    if bot_id is not None and group_id is not None:
-        semantic_style = _semantic_style()
-        semantic_style.refresh_semantic_style_cache()
-        profile = semantic_style.cached_semantic_style_profile(bot_id, group_id, scene)
-        payload["profile_summary"] = semantic_style.semantic_style_profile_summary(profile)
-    return _SemanticStyleStatusData.model_validate(payload).model_dump(
-        mode="json",
-        exclude_none=True,
-        exclude_unset=True,
-    )
-
-
-def semantic_style_quality_response_data(
-    data: dict[str, Any],
-    *,
-    bot_id: int | None,
-    group_id: int | None,
-    scene: str,
-) -> dict[str, Any]:
-    return _SemanticStyleQualityData(
-        status=semantic_style_response_data(
-            data,
-            bot_id=bot_id,
-            group_id=group_id,
-            scene=scene,
-        ),
-        label_version=int(data.get("label_version") or 0),
-        positive_bot_style_count=int(data.get("positive_bot_style_count") or 0),
-    ).model_dump(mode="json", exclude_none=True, exclude_unset=True)
-
-
 def register_llm_product_router(
     router: APIRouter,
     *,
@@ -206,169 +90,6 @@ def register_llm_product_router(
     router_pub: APIRouter | None = None,
 ) -> None:
     """Register console routes."""
-
-    @router.get(
-        f"{x}/llm/repeater-semantic-style",
-        include_in_schema=True,
-        response_model=_ApiOkResponse[_SemanticStyleStatusData],
-    )
-    async def _repeater_semantic_style_get(
-        bot_id: int | None = Query(default=None, ge=1),
-        group_id: int | None = Query(default=None, ge=1),
-        scene: str = Query(default="group_chat", min_length=1, max_length=64),
-    ) -> JSONResponse:
-        if (bot_id is None) != (group_id is None):
-            raise HTTPException(status_code=422, detail="bot_id 和 group_id 必须同时提供")
-        try:
-            semantic_style = _semantic_style()
-            data = (
-                await asyncio.to_thread(semantic_style.semantic_style_status, bot_id=bot_id, group_id=group_id)
-                if bot_id
-                else await asyncio.to_thread(semantic_style.semantic_style_status)
-            )
-        except Exception as e:  # noqa: BLE001
-            raise HTTPException(status_code=500, detail=str(e)) from e
-        return JSONResponse({
-            "ok": True,
-            "data": await asyncio.to_thread(
-                semantic_style_response_data,
-                data,
-                bot_id=bot_id,
-                group_id=group_id,
-                scene=scene,
-            ),
-        })
-
-    @router.post(
-        f"{x}/llm/repeater-semantic-style/manage",
-        include_in_schema=True,
-        response_model=_ApiOkResponse[_SemanticStyleStatusData | _SemanticStyleQualityData],
-    )
-    async def _repeater_semantic_style_manage(
-        body: _SemanticStyleManageBody,
-        token: str | None = Query(default=None),
-        x_pallas_token: str | None = Header(default=None, alias="X-Pallas-Token"),
-    ) -> JSONResponse:
-        check_pallas_write_token(plugin_config, x_pallas_token=x_pallas_token, token=token)
-        action = body.action
-        bot_id = body.bot_id
-        group_id = body.group_id
-        if (bot_id is None) != (group_id is None):
-            raise HTTPException(status_code=422, detail="bot_id 和 group_id 必须同时提供")
-        try:
-            scope = {"bot_id": int(bot_id), "group_id": int(group_id)} if bot_id is not None else {}
-        except (TypeError, ValueError) as e:
-            raise HTTPException(status_code=422, detail="bot_id 和 group_id 必须为整数") from e
-        if scope and (scope["bot_id"] <= 0 or scope["group_id"] <= 0):
-            raise HTTPException(status_code=422, detail="bot_id 和 group_id 必须为正整数")
-        try:
-            semantic_style = _semantic_style()
-            if action == "status":
-                data = (
-                    await asyncio.to_thread(semantic_style.semantic_style_status, **scope)
-                    if scope
-                    else await asyncio.to_thread(semantic_style.semantic_style_status)
-                )
-            elif action == "direct_enabled":
-                if body.direct_enabled is None:
-                    raise HTTPException(status_code=400, detail="direct_enabled 必须为布尔值")
-                data = (
-                    await asyncio.to_thread(
-                        semantic_style.set_semantic_style_direct_enabled,
-                        body.direct_enabled,
-                        **scope,
-                    )
-                    if scope
-                    else await asyncio.to_thread(semantic_style.set_semantic_style_direct_enabled, body.direct_enabled)
-                )
-            elif action == "clear":
-                clear_kwargs: dict[str, object] = {}
-                if body.continue_learning is not None:
-                    clear_kwargs["continue_learning"] = body.continue_learning
-                data = (
-                    await asyncio.to_thread(semantic_style.clear_semantic_style_data, **clear_kwargs, **scope)
-                    if scope
-                    else await asyncio.to_thread(semantic_style.clear_semantic_style_data, **clear_kwargs)
-                )
-            elif action == "rebuild":
-                data = (
-                    await asyncio.to_thread(semantic_style.rebuild_semantic_style_profiles, **scope)
-                    if scope
-                    else await asyncio.to_thread(semantic_style.rebuild_semantic_style_profiles)
-                )
-            elif action == "quality":
-                data = (
-                    await asyncio.to_thread(semantic_style.semantic_style_quality, **scope)
-                    if scope
-                    else await asyncio.to_thread(semantic_style.semantic_style_quality)
-                )
-            elif action == "recover":
-                data = (
-                    await asyncio.to_thread(semantic_style.recover_semantic_style_data, **scope)
-                    if scope
-                    else await asyncio.to_thread(semantic_style.recover_semantic_style_data)
-                )
-            elif action == "set_governance":
-                if body.collection_enabled is None or body.injection_enabled is None:
-                    raise HTTPException(
-                        status_code=422,
-                        detail="collection_enabled 和 injection_enabled 必须同时提供",
-                    )
-                governance_kwargs = {
-                    "collection_enabled": body.collection_enabled,
-                    "injection_enabled": body.injection_enabled,
-                }
-                data = (
-                    await asyncio.to_thread(
-                        semantic_style.set_semantic_style_governance,
-                        **governance_kwargs,
-                        **scope,
-                    )
-                    if scope
-                    else await asyncio.to_thread(
-                        semantic_style.set_semantic_style_governance,
-                        **governance_kwargs,
-                    )
-                )
-            elif action == "enable":
-                data = (
-                    await asyncio.to_thread(semantic_style.set_semantic_style_enabled, True, **scope)
-                    if scope
-                    else await asyncio.to_thread(semantic_style.set_semantic_style_enabled, True)
-                )
-            elif action == "rollback_v2":
-                data = await asyncio.to_thread(semantic_style.set_semantic_style_active_pipeline, "v2")
-            else:
-                data = (
-                    await asyncio.to_thread(semantic_style.set_semantic_style_enabled, False, **scope)
-                    if scope
-                    else await asyncio.to_thread(semantic_style.set_semantic_style_enabled, False)
-                )
-        except HTTPException:
-            raise
-        except Exception as e:  # noqa: BLE001
-            raise HTTPException(status_code=500, detail=str(e)) from e
-        response_data = (
-            await asyncio.to_thread(
-                semantic_style_quality_response_data,
-                data,
-                bot_id=scope.get("bot_id"),
-                group_id=scope.get("group_id"),
-                scene=body.scene,
-            )
-            if action == "quality"
-            else await asyncio.to_thread(
-                semantic_style_response_data,
-                data,
-                bot_id=scope.get("bot_id"),
-                group_id=scope.get("group_id"),
-                scene=body.scene,
-            )
-        )
-        return JSONResponse({
-            "ok": True,
-            "data": response_data,
-        })
 
     @router.get(f"{x}/llm/repeater-feedback/governance", include_in_schema=True)
     async def _llm_repeater_feedback_governance_get(
@@ -399,32 +120,9 @@ def register_llm_product_router(
     ) -> JSONResponse:
         check_pallas_write_token(plugin_config, x_pallas_token=x_pallas_token, token=token)
         bot_id, group_id = _injection_governance_scope(bot_id=body.bot_id, group_id=body.group_id)
-        action = body.action
         outcome_id = str(body.outcome_id or "").strip()
         if not outcome_id:
             raise HTTPException(status_code=400, detail="outcome_id 必填")
-        source_example_id = str(body.source_example_id or "").strip()
-        if action == "restore_semantic" and source_example_id:
-            try:
-                status, governance = await asyncio.to_thread(
-                    list_injection_governance_status,
-                    bot_id=bot_id,
-                    group_id=group_id,
-                )
-            except Exception as e:  # noqa: BLE001
-                raise HTTPException(status_code=500, detail=str(e)) from e
-            if status == "storage_error":
-                raise HTTPException(status_code=500, detail="治理账本读取失败")
-            outcome = next(
-                (row for row in governance.get("outcomes", []) if str(row.get("outcome_id") or "") == outcome_id),
-                None,
-            )
-            if outcome is None or not any(
-                str(decision.get("source_id") or "") == source_example_id
-                for decision in outcome.get("decisions", [])
-                if isinstance(decision, dict)
-            ):
-                raise HTTPException(status_code=404, detail="未找到该语义样本对应的治理结果")
         try:
             undo_status = await asyncio.to_thread(
                 undo_negative_outcome_status,
@@ -439,8 +137,6 @@ def register_llm_product_router(
         if undo_status != "undone":
             raise HTTPException(status_code=404, detail="未找到该群治理结果")
         data: dict[str, bool | str] = {"undone": True, "outcome_id": outcome_id}
-        if action == "restore_semantic":
-            data["semantic_restored"] = True
         return JSONResponse({"ok": True, "data": data})
 
     @router.get(f"{x}/llm/conversation-kernel/status", include_in_schema=True)

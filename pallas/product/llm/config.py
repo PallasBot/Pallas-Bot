@@ -295,7 +295,6 @@ class LlmConfig(BaseModel):
     llm_sticker_label_backfill_daily_limit: int = Field(default=200, ge=0, le=2000)
     llm_sticker_label_realtime_daily_limit: int = Field(default=300, ge=0, le=2000)
     llm_sticker_label_timeout_sec: float = Field(default=60.0, ge=1.0, le=120.0)
-    llm_semantic_style_realtime_daily_limit: int = Field(default=600, ge=0, le=50000)
     llm_sticker_habit_enabled: bool = Field(default=True)
     llm_sticker_habit_min_count: int = Field(default=5, ge=1, le=1000)
     llm_sticker_habit_top_k: int = Field(default=1, ge=1, le=3)
@@ -552,7 +551,6 @@ def get_llm_config() -> LlmConfig:
             llm_sticker_label_backfill_daily_limit=_env_int("LLM_STICKER_LABEL_BACKFILL_DAILY_LIMIT", 200),
             llm_sticker_label_realtime_daily_limit=_env_int("LLM_STICKER_LABEL_REALTIME_DAILY_LIMIT", 300),
             llm_sticker_label_timeout_sec=_env_float("LLM_STICKER_LABEL_TIMEOUT_SEC", 60.0),
-            llm_semantic_style_realtime_daily_limit=_env_int("LLM_SEMANTIC_STYLE_REALTIME_DAILY_LIMIT", 600),
             llm_reply_effect_eval_enabled=_env_bool("LLM_REPLY_EFFECT_EVAL_ENABLED", False),
             llm_corpus_learn_guard_enabled=_env_bool("LLM_CORPUS_LEARN_GUARD_ENABLED", True),
             llm_corpus_cleanup_scheduled_enabled=_env_bool("LLM_CORPUS_CLEANUP_SCHEDULED", True),

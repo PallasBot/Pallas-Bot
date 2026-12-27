@@ -17,7 +17,6 @@ TaskBudgetKey = Literal[
     "affect_refine",
     "memory_extract",
     "turn_decision",
-    "repeater.semantic_style",
     "group_jargon",
     "sticker_vision",
     "vision_messages",
@@ -35,7 +34,6 @@ _TASK_TOKEN_BUDGETS: dict[TaskBudgetKey, int] = {
     "affect_refine": 512,
     "memory_extract": 160,
     "turn_decision": 512,
-    "repeater.semantic_style": 2048,
     "group_jargon": 1024,
     "sticker_vision": 2048,
     "vision_messages": 2048,
@@ -86,8 +84,6 @@ def task_token_budget(
     base = _TASK_TOKEN_BUDGETS[key]
     if tools_enabled and normalized in {"llm_chat", "chat"}:
         return _CHAT_TOOLS_TOKEN_BUDGET
-    if normalized == "repeater.semantic_style" and str(operation).strip().lower() == "vision":
-        return 100
     return base
 
 

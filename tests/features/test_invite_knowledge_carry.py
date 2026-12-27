@@ -372,7 +372,6 @@ async def test_real_knowledge_reaches_chat_prompt_through_history(
         self_identity="",
         turn_policy=TurnPolicy("fact", "serious", "ANSWER", False, False, False, True),
         context=context,
-        group_expression=None,
         reply_shape=ReplyShapePolicy(1, 2, 1, 40, "complete", "single", 128),
     )
 

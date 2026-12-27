@@ -366,12 +366,11 @@ BUDGET_GROUPS: list[dict[str, Any]] = [
         "budget",
         "essential",
         (
-            "llm_semantic_style_realtime_daily_limit",
             "llm_relationship_affinity_llm_daily_limit",
             "llm_sticker_label_realtime_daily_limit",
             "llm_sticker_label_backfill_daily_limit",
         ),
-        description="表达学习、关系判定与表情标注的每日次数上限；填 0 不限。",
+        description="关系判定与表情标注的每日次数上限，填 0 的含义见各项说明。",
     ),
     _group(
         "followup",
@@ -387,7 +386,6 @@ BUDGET_FIELD_NAMES: tuple[str, ...] = (
     "llm_chat_daily_calls_limit",
     "llm_chat_daily_tokens_limit",
     "llm_chat_char_budget",
-    "llm_semantic_style_realtime_daily_limit",
     "llm_relationship_affinity_llm_daily_limit",
     "llm_sticker_label_realtime_daily_limit",
     "llm_sticker_label_backfill_daily_limit",

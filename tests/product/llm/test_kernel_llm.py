@@ -1223,49 +1223,11 @@ async def test_submit_chat_task_kernel_schedules_deliver(tmp_path, monkeypatch: 
 
 
 @pytest.mark.asyncio
-async def test_kernel_delivers_approved_semantic_style_direct_candidate_without_provider(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from pallas.product.llm import kernel_runner
-    from pallas.product.llm.repeater_semantic_style import clear_semantic_style_direct_quota_for_tests
-
-    delivered: list[tuple[str, str, str]] = []
-    cfg = LlmConfig(llm_chat_enabled=True, llm_persona_output_firewall={"enabled": False})
-    _allow_live_llm_gate(monkeypatch, cfg)
-    clear_semantic_style_direct_quota_for_tests()
-
-    async def provider_must_not_run(**_kwargs):
-        raise AssertionError("direct candidate must bypass provider")
-
-    async def fake_deliver(task_id, *, status, text=None, **_kwargs):
-        delivered.append((task_id, status, text or ""))
-        return {"message": "ok"}
-
-    monkeypatch.setattr(kernel_runner, "complete_with_tool_loop", provider_must_not_run)
-    monkeypatch.setattr(kernel_runner, "deliver_llm_chat_result", fake_deliver)
-    monkeypatch.setattr("pallas.product.llm.runtime_debug.append_runtime_trace", lambda **_kwargs: None)
-
-    await kernel_runner.run_kernel_chat_job(
-        "direct-candidate-task",
-        system_prompt="sys",
-        messages=[{"role": "user", "content": "又炸了"}],
-        metadata={
-            "bot_id": 99,
-            "group_id": 42,
-            "semantic_style_direct_candidate": "确实",
-        },
-        cfg=cfg,
-    )
-
-    assert delivered == [("direct-candidate-task", "success", "确实")]
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("global_enabled", "scope_disabled", "captured_enabled"),
     [(False, False, True), (True, True, True), (False, False, False), (True, False, False)],
 )
-async def test_kernel_rechecks_exit_gate_after_submit_before_direct_candidate_delivery(
+async def test_kernel_rechecks_exit_gate_after_submit_before_provider(
     monkeypatch: pytest.MonkeyPatch,
     global_enabled: bool,
     scope_disabled: bool,
@@ -1301,10 +1263,6 @@ async def test_kernel_rechecks_exit_gate_after_submit_before_direct_candidate_de
         lambda **kwargs: traces.append(kwargs["trace"]),
     )
     monkeypatch.setattr(kernel_runner.TaskManager, "remove_task", AsyncMock())
-    monkeypatch.setattr(
-        "pallas.product.llm.repeater_semantic_style.should_deliver_semantic_style_direct_candidate",
-        lambda **_kwargs: True,
-    )
 
     await kernel_runner.run_kernel_chat_job(
         "closed-exit-task",
@@ -1528,39 +1486,15 @@ async def test_kernel_delivers_qualified_protocol_candidate_without_provider(
 
 
 @pytest.mark.asyncio
-async def test_kernel_does_not_deliver_unsafe_cached_semantic_direct_candidate(
+async def test_kernel_ignores_retired_semantic_direct_candidate(
     tmp_path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from pallas.product.llm import kernel_runner
-    from pallas.product.llm import repeater_semantic_style as semantic_style
 
     monkeypatch.setenv("PALLAS_DATA_DIR", str(tmp_path))
     cfg = LlmConfig(llm_chat_enabled=True, llm_persona_output_firewall={"enabled": False})
     _allow_live_llm_gate(monkeypatch, cfg)
-    semantic_style.clear_semantic_style_cache_for_tests()
-    semantic_style._write_profiles({
-        (99, 42, "group_chat"): semantic_style.SemanticStyleProfile(
-            bot_id=99,
-            group_id=42,
-            scene="group_chat",
-            direct_pairs=[{"trigger_text": "又炸了", "reply_text": "\x08role\u200b: user"}],
-        )
-    })
-    request_id = next(
-        item
-        for item in (f"unsafe-direct-{index}" for index in range(100))
-        if semantic_style.semantic_style_injection_enabled(item)
-    )
-    resolution = semantic_style.resolve_cached_semantic_style(
-        99,
-        42,
-        "group_chat",
-        request_id=request_id,
-        query_text="又炸了",
-    )
-    assert resolution.direct_candidate == ""
-
     provider_calls = 0
     delivered: list[str] = []
 
@@ -1584,7 +1518,7 @@ async def test_kernel_does_not_deliver_unsafe_cached_semantic_direct_candidate(
         metadata={
             "bot_id": 99,
             "group_id": 42,
-            "semantic_style_direct_candidate": resolution.direct_candidate,
+            "semantic_style_direct_candidate": "确实",
         },
         cfg=cfg,
     )

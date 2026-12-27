@@ -340,7 +340,6 @@ def assemble_group_prompt(context):
         core_persona="核心人设",
         self_identity="",
         context=context,
-        group_expression=None,
         turn_policy=TurnPolicy("fact", "serious", "ANSWER", False, False, False, True),
         reply_shape=ReplyShapePolicy(1, 2, 1, 40, "complete", "single", 128),
     )
@@ -862,7 +861,6 @@ async def test_short_social_turn_skips_persistent_personal_retrieval_but_keeps_t
         self_identity="",
         turn_policy=TurnPolicy("emotion", "light", "ACK", True, True, False, False),
         context=context,
-        group_expression=None,
         reply_shape=ReplyShapePolicy(1, 1, 1, 20, "short", "single", 64),
     )
 

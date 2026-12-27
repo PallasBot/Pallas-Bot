@@ -1,4 +1,4 @@
-"""Group-owned expression statistics and semantic-example references."""
+"""Group-owned expression statistics."""
 
 from __future__ import annotations
 
@@ -37,22 +37,6 @@ class GroupExpressionAggregate(BaseModel):
     contamination_skipped_answers: int = 0
 
 
-class SemanticExamplesSummary(BaseModel):
-    """Stable snapshot metadata; mutable admission and delivery quotas stay in their owner."""
-
-    model_config = ConfigDict(extra="ignore")
-
-    profile_ref: str = ""
-    scene: str = ""
-    sample_count: int = 0
-    direct_example_count: int = 0
-    direct_pair_count: int = 0
-    rewrite_seed_count: int = 0
-    intensity_counts: dict[str, int] = Field(default_factory=dict)
-    form_counts: dict[str, int] = Field(default_factory=dict)
-    updated_at: datetime | None = None
-
-
 class GroupReplyShapeHint(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
@@ -68,7 +52,6 @@ class GroupExpressionProfile(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     aggregate: GroupExpressionAggregate = Field(default_factory=GroupExpressionAggregate)
-    examples_summary: SemanticExamplesSummary = Field(default_factory=SemanticExamplesSummary)
     reply_shape: GroupReplyShapeHint = Field(default_factory=GroupReplyShapeHint)
     updated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
@@ -113,33 +96,6 @@ class GroupExpressionProfile(BaseModel):
             updated_at=updated_at,
         )
 
-    def with_semantic_profile(self, semantic_profile: dict[str, Any] | BaseModel) -> GroupExpressionProfile:
-        data = (
-            semantic_profile.model_dump(mode="python")
-            if isinstance(semantic_profile, BaseModel)
-            else dict(semantic_profile)
-        )
-        semantic_updated_at = data.get("updated_at")
-        if isinstance(semantic_updated_at, (int, float)):
-            semantic_updated_at = datetime.fromtimestamp(semantic_updated_at, tz=UTC)
-        elif not isinstance(semantic_updated_at, datetime):
-            semantic_updated_at = None
-        summary = SemanticExamplesSummary(
-            profile_ref=f"{int(data.get('bot_id') or 0)}:{int(data.get('group_id') or 0)}:{data.get('scene') or ''}",
-            scene=str(data.get("scene") or ""),
-            sample_count=int(data.get("sample_count") or 0),
-            direct_example_count=len(data.get("direct_examples") or []),
-            direct_pair_count=len(data.get("direct_pairs") or []),
-            rewrite_seed_count=len(data.get("rewrite_seeds") or []),
-            intensity_counts={str(key): int(value) for key, value in dict(data.get("intensity_counts") or {}).items()},
-            form_counts={str(key): int(value) for key, value in dict(data.get("form_counts") or {}).items()},
-            updated_at=semantic_updated_at,
-        )
-        # reply_shape 只由群消息（group_profiler）计算，不再被语义 profile 覆写；
-        # 语义层仅贡献 examples_summary 这类信息展示字段。
-        updated_at = max(self.updated_at, semantic_updated_at) if semantic_updated_at else self.updated_at
-        return self.model_copy(update={"examples_summary": summary, "updated_at": updated_at})
-
 
 def group_expression_profile_ready(profile: GroupExpressionProfile) -> bool:
     return (
@@ -150,7 +106,5 @@ def group_expression_profile_ready(profile: GroupExpressionProfile) -> bool:
 
 def resolve_group_expression_profile(
     style_profile: dict[str, Any] | None,
-    semantic_profile: dict[str, Any] | BaseModel | None = None,
 ) -> GroupExpressionProfile:
-    profile = GroupExpressionProfile.from_style_profile(style_profile)
-    return profile.with_semantic_profile(semantic_profile) if semantic_profile is not None else profile
+    return GroupExpressionProfile.from_style_profile(style_profile)

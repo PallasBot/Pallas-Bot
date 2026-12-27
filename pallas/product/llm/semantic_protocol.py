@@ -312,6 +312,37 @@ def resolve_protocol_candidate(
     return ""
 
 
+def protocol_collection_enabled(bot_id: int, group_id: int) -> bool:
+    from pallas.product.persona.style_governance import group_style_collection_enabled
+
+    if not group_style_collection_enabled(group_id=group_id):
+        return False
+    # 保留旧版按账号和群设置的采集禁用范围。
+    base = protocol_base_dir()
+    for path in (base / "settings" / str(bot_id) / f"{group_id}.json", base / "settings.json"):
+        try:
+            settings = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError):
+            return False
+        return isinstance(settings, dict) and settings.get("collection_enabled", settings.get("enabled", True)) is True
+    return True
+
+
+def protocol_disabled() -> bool:
+    # 保留历史协议通道熔断，升级不能重新放行已禁用的直出。
+    try:
+        state = json.loads((protocol_base_dir() / "experiment_state.json").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError):
+        return True
+    circuits = state.get("channel_circuits", {}) if isinstance(state, dict) else None
+    channel = circuits.get("protocol_direct", {}) if isinstance(circuits, dict) else None
+    return not isinstance(channel, dict) or bool(channel.get("disabled"))
+
+
 def claim_protocol_candidate(
     *,
     bot_id: int,
@@ -323,9 +354,7 @@ def claim_protocol_candidate(
     now: int | None = None,
 ) -> str:
     """原子检查并占用协议冷却，避免多个 worker 同时直投。"""
-    from pallas.product.llm.semantic_style_experiment import semantic_channel_circuit_disabled
-
-    if semantic_channel_circuit_disabled("protocol_direct"):
+    if protocol_disabled():
         return ""
     current = int(time.time()) if now is None else int(now)
     with interprocess_file_lock(protocol_cooldowns_path().with_suffix(".lock")):

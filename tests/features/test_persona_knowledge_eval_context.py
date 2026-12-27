@@ -108,7 +108,6 @@ async def test_real_persona_and_invite_knowledge_land_in_distinct_sections(monke
         self_identity=bundle.sections.self_identity,
         turn_policy=TurnPolicy("fact", "serious", "ANSWER", False, False, False, True),
         context=context,
-        group_expression=None,
         reply_shape=ReplyShapePolicy(1, 2, 1, 40, "complete", "single", 128),
     )
 

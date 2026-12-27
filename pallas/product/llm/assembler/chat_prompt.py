@@ -13,90 +13,8 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
 
     from pallas.product.llm.assembler.context import ChatContextBundle
-    from pallas.product.llm.repeater_semantic_style import (
-        BehaviorStrategy,
-        ControlledBehaviorPattern,
-        SemanticStyleResolution,
-    )
     from pallas.product.llm.reply_shape import ReplyShapePolicy
     from pallas.product.llm.turn_policy import TurnPolicy
-
-
-@dataclass(frozen=True)
-class ResolvedGroupExpression:
-    matched_examples: list[tuple[str, str]] = field(default_factory=list)
-    baseline_note: str = ""
-    behavior_strategies: list[BehaviorStrategy] = field(default_factory=list)
-    behavior_patterns: list[ControlledBehaviorPattern] = field(default_factory=list)
-    continuation_patterns: list[object] = field(default_factory=list)
-    prompt_block: str = ""
-    example_ids: list[str] = field(default_factory=list)
-
-    @classmethod
-    def from_style(
-        cls, style: SemanticStyleResolution, overrides: Mapping[str, Mapping[str, Any]], *, group_chat: bool
-    ) -> ResolvedGroupExpression:
-        from pallas.product.llm.repeater_semantic_style import SemanticStyleDirectPair, semantic_style_source_example_id
-
-        def enabled(section: str) -> bool:
-            return overrides.get(section, {}).get("mode") not in {"disable", "replace"}
-
-        examples, ids = [], []
-        if enabled("group_expression"):
-            for index, (trigger, reply) in enumerate(style.matched_examples[:2]):
-                if not sanitize_prompt_block(reply, max_len=120):
-                    continue
-                sources = style.matched_example_sources
-                pair = (
-                    sources[index]
-                    if index < len(sources)
-                    else SemanticStyleDirectPair(trigger_text=trigger, reply_text=reply)
-                )
-                examples.append((trigger, reply))
-                ids.append(semantic_style_source_example_id(pair))
-        behavior = enabled("behavior_reference")
-        patterns = style.behavior_patterns[:1] if behavior else []
-        strategies = (
-            [
-                item
-                for item in style.behavior_strategies[:2]
-                if sanitize_prompt_block(item.scene, max_len=80) and sanitize_prompt_block(item.action, max_len=120)
-            ]
-            if behavior and not patterns
-            else []
-        )
-        rhythm = group_chat and enabled("turn_policy") and style.active_pipeline == "v3"
-        return cls(
-            matched_examples=examples,
-            example_ids=ids,
-            baseline_note=style.baseline_note if rhythm else "",
-            prompt_block=style.prompt_block if enabled("group_expression") and style.active_pipeline == "v2" else "",
-            behavior_patterns=patterns,
-            behavior_strategies=strategies,
-            continuation_patterns=style.continuation_patterns[:1] if behavior and not patterns else [],
-        )
-
-    def snapshot(self) -> list[dict[str, str]]:
-        rows = [{"example_id": pattern.feedback_id} for pattern in self.behavior_patterns]
-        rows.extend(
-            {"example_id": source, "trigger": trigger, "reply": reply}
-            for (trigger, reply), source in zip(self.matched_examples, self.example_ids, strict=True)
-        )
-        return rows
-
-    def injection_types(self) -> list[str]:
-        return [
-            name
-            for name, value in (
-                ("direct_example", self.matched_examples),
-                ("behavior_pattern", self.behavior_patterns),
-                ("behavior_strategy", self.behavior_strategies),
-                ("continuation_pattern", self.continuation_patterns),
-                ("rhythm", self.baseline_note),
-                ("v2_style", sanitize_prompt_block(self.prompt_block, max_len=240)),
-            )
-            if value
-        ]
 
 
 @dataclass(frozen=True)
@@ -125,8 +43,6 @@ class ChatPromptAssembler:
         "injection_guard",
         "persona",
         "identity",
-        "group_expression",
-        "behavior_reference",
         "memory",
         "knowledge",
         "relationship",
@@ -148,7 +64,6 @@ class ChatPromptAssembler:
         self_identity: str,
         turn_policy: TurnPolicy,
         context: ChatContextBundle,
-        group_expression: ResolvedGroupExpression | None,
         reply_shape: ReplyShapePolicy,
         group_chat: bool = False,
         current_time: str = "",
@@ -162,7 +77,6 @@ class ChatPromptAssembler:
                 self_identity=self_identity,
                 turn_policy=turn_policy,
                 context=context,
-                group_expression=group_expression,
                 reply_shape=reply_shape,
                 group_chat=group_chat,
                 current_time=current_time,
@@ -179,7 +93,6 @@ class ChatPromptAssembler:
         self_identity: str,
         turn_policy: TurnPolicy,
         context: ChatContextBundle,
-        group_expression: ResolvedGroupExpression | None,
         reply_shape: ReplyShapePolicy,
         group_chat: bool = False,
         current_time: str = "",
@@ -190,13 +103,9 @@ class ChatPromptAssembler:
             PROMPT_INJECTION_GUARD,
             core_persona,
             self_identity,
-            self._group_expression_block(group_expression),
-            self._group_behavior_reference_block(group_expression),
             *context.blocks(),
             self.reply_shape_block(reply_shape, ambient=ambient),
-            self._turn_policy_block(
-                turn_policy, group_chat=group_chat, rhythm=group_expression.baseline_note if group_expression else ""
-            ),
+            self._turn_policy_block(turn_policy, group_chat=group_chat),
             self.current_time_block(current_time),
             self._tool_context_block(tool_context),
         ]
@@ -221,7 +130,7 @@ class ChatPromptAssembler:
         return "\n\n".join(out)
 
     @staticmethod
-    def _turn_policy_block(policy: TurnPolicy, *, group_chat: bool = False, rhythm: str = "") -> str:
+    def _turn_policy_block(policy: TurnPolicy, *, group_chat: bool = False) -> str:
         if policy.reply_target == "silent":
             return "【本轮策略】\n这轮不接话，只输出 PASS。"
         if policy.needs_tool:
@@ -234,7 +143,7 @@ class ChatPromptAssembler:
         if group_chat:
             return (
                 "【群聊现场】分清谁的事，只认对方说过的事实。别从结果倒推过程，也别把担心、打算或你的猜测当成经历。"
-                + (rhythm or "像平时水群一样，话短，口语，常省主语。")
+                + "像平时水群一样，话短，口语，常省主语。"
                 + "说你想凑的热闹、想吐的槽或自己的选择。对方只是说担心或分享近况时，"
                 "聊自己的反应，等人问办法再支招。别复述、例行夸奖、劝慰或追问。"
             )
@@ -259,54 +168,6 @@ class ChatPromptAssembler:
             intent += "缺少依据的地方直说不确定。"
         scope = "只接当前发言人的话。别把他人的经历算到对方身上，换题后不追问旧事。没说结果别猜，有了结果也别倒推过程。"
         return f"【本轮策略】\n{intent}\n{scope}"
-
-    @staticmethod
-    def _group_expression_block(expression: ResolvedGroupExpression | None) -> str:
-        if expression is None:
-            return ""
-        lines = ["【群表达指导】", "- 以下是本群真人接话参考，只借鉴接法，不照抄原句。"]
-        for trigger, reply in expression.matched_examples[:4]:
-            safe_trigger = sanitize_prompt_block(trigger, max_len=80)
-            safe_reply = sanitize_prompt_block(reply, max_len=120)
-            if safe_reply:
-                prefix = f"触发「{safe_trigger}」时" if safe_trigger else "可借鉴"
-                lines.append(f"- {prefix}：{safe_reply}")
-        prompt_block = sanitize_prompt_block(expression.prompt_block, max_len=240)
-        if prompt_block:
-            lines.append(prompt_block)
-        return "\n".join(lines) if len(lines) > 2 else ""
-
-    @staticmethod
-    def _group_behavior_reference_block(expression: ResolvedGroupExpression | None) -> str:
-        if expression is None:
-            return ""
-        lines: list[str] = []
-        if expression.behavior_patterns:
-            from pallas.product.llm.repeater_semantic_style import behavior_pattern_prompt_line
-
-            return "【真人接话模式】\n" + behavior_pattern_prompt_line(expression.behavior_patterns[0])
-        elif expression.behavior_strategies:
-            observed = [
-                strategy
-                for strategy in expression.behavior_strategies[:3]
-                if str(strategy.scene or "").strip() and str(strategy.action or "").strip()
-            ]
-            if observed:
-                lines.extend([
-                    "【真人接话参考】",
-                    "- 以下来自旧版群表达画像，只借鉴接话结构，不要复刻原话或语气。",
-                ])
-                for strategy in observed:
-                    scene = sanitize_prompt_block(strategy.scene, max_len=80)
-                    action = sanitize_prompt_block(strategy.action, max_len=120)
-                    if scene and action:
-                        lines.append(f"- 类似「{scene}」时，真人会{action}。")
-        if expression.continuation_patterns:
-            lines.extend([
-                "【本群续句习惯】",
-                "- 补充或转折内容常另起一条短句；不要把这种续句误当成两个人对话。",
-            ])
-        return "\n".join(lines)
 
     @staticmethod
     def reply_shape_block(policy: ReplyShapePolicy, *, ambient: bool = False) -> str:

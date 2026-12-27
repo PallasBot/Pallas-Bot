@@ -40,8 +40,6 @@ REWRITE_FIELDS = frozenset({
     "pre_submit_duration_ms",
     "pre_submit_stage_durations_ms",
     "pre_submit_context_durations_ms",
-    "semantic_style_direct_candidate",
-    "semantic_style_source_example_id",
     "user_text",
     "recent_group_bot_speaker",
     "protocol_explicit_target",

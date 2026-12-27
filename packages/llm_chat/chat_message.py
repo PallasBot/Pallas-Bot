@@ -28,7 +28,6 @@ from pallas.product.llm.ambient_turn_window import (
 )
 from pallas.product.llm.assembler import (
     ChatPromptAssembler,
-    ResolvedGroupExpression,
     ToolPromptContext,
 )
 from pallas.product.llm.assembler.context import assemble_direct_chat_context, progress_history
@@ -239,22 +238,18 @@ def actual_context_injection_counts(
 def build_injection_snapshot(
     *,
     ambient_turns: list[dict[str, object]],
-    semantic_examples: list[dict[str, str]],
     hybrid_retrieval_trace: dict[str, object],
     knowledge_retrieval_trace: dict[str, object],
     learned_self_aliases: list[str],
-    group_style_profile: dict[str, object] | None,
 ) -> dict[str, object]:
     memory = hybrid_retrieval_trace.get("memory") if isinstance(hybrid_retrieval_trace, dict) else {}
     memory_entries = memory.get("entries", []) if isinstance(memory, dict) else []
     chunks = knowledge_retrieval_trace.get("chunks", []) if isinstance(knowledge_retrieval_trace, dict) else []
     return {
         "ambient_turns": [dict(item) for item in ambient_turns if isinstance(item, dict)],
-        "semantic_examples": semantic_examples,
         "memory_entries": [dict(item) for item in memory_entries if isinstance(item, dict)],
         "knowledge_chunks": [dict(item) for item in chunks if isinstance(item, dict)],
         "self_aliases": [{"alias": alias, "origin": "persona_self_alias"} for alias in learned_self_aliases],
-        "style_profile": dict(group_style_profile or {}),
     }
 
 
@@ -1491,9 +1486,6 @@ async def prepare_and_submit_llm_chat_turn(
                 str(getattr(turn, "role", "")).strip() == "assistant" for turn in recent_turns
             ),
         )
-        from pallas.product.llm.semantic_style_experiment import semantic_style_bucket
-
-        semantic_bucket = semantic_style_bucket(int(bot.self_id), int(group_id)) if group_id else -1
         direct_context_started = time.perf_counter()
         isolated_progress = selected_history is not None
         section_overrides = load_chat_prompt_overrides(int(bot.self_id), group_id) or {}
@@ -1594,7 +1586,6 @@ async def prepare_and_submit_llm_chat_turn(
             segment_char_length_p50=int(getattr(reply_shape_hint, "segment_char_length_p50", 0) or 0),
             target_chars_max=reply_shape.target_chars_max if turn_policy.needs_tool else 0,
         )
-        from pallas.product.llm.repeater_semantic_style import SemanticStyleResolution, resolve_cached_semantic_style
 
         referenced_message = _referenced_vision_metadata(source) if source is not None else None
         casual_group = (
@@ -1619,20 +1610,6 @@ async def prepare_and_submit_llm_chat_turn(
             exchange_tone = recent_exchange_tone(
                 focus_text, recent_turns, user_id=user_id, event_time=source_event_time
             )
-        if exchange_tone or turn_policy.needs_tool or turn_policy.needs_grounding or not turn_policy.allow_teasing:
-            semantic_style = SemanticStyleResolution()
-        else:
-            semantic_style = resolve_cached_semantic_style(
-                int(bot.self_id),
-                group_id,
-                "group_chat",
-                request_id=request_id,
-                query_text=focus_text,
-                recent_assistant_replies=recent_reply_texts[:6],
-            )
-        group_expression = ResolvedGroupExpression.from_style(
-            semantic_style, section_overrides, group_chat=casual_group
-        )
         sections = getattr(persona_bundle, "sections", None)
         core_persona = str(getattr(sections, "base", "") or system_prompt).strip()
         self_identity = str(getattr(sections, "self_identity", "") or "")
@@ -1657,7 +1634,6 @@ async def prepare_and_submit_llm_chat_turn(
             self_identity=self_identity,
             turn_policy=turn_policy,
             context=chat_context,
-            group_expression=group_expression,
             reply_shape=reply_shape,
             current_time=current_time_text(),
             tool_context=ToolPromptContext(
@@ -1713,14 +1689,13 @@ async def prepare_and_submit_llm_chat_turn(
         scene_tone_hint = exchange_tone or build_scene_tone_hint(llm_user_text)
         if scene_tone_hint:
             hints["exchange_tone" if exchange_tone else "scene_tone"] = scene_tone_hint
-        direct_candidate = None if speak_trigger == "ambient" else semantic_style.direct_candidate or None
         behavior_patterns = []
         behavior_hint = ""
         if (
             group_id
             and not turn_policy.give_space
             and section_overrides.get("behavior_reference", {}).get("mode") not in {"disable", "replace"}
-            and not (scene_tone_hint or direct_candidate or turn_policy.needs_grounding or turn_policy.needs_tool)
+            and not (scene_tone_hint or turn_policy.needs_grounding or turn_policy.needs_tool)
         ):
             behavior_hint = build_retaliation_hint(
                 pressure=detect_attack_pressure(user_text=focus_text, recent_turns=recent_turns, is_to_me=is_to_me),
@@ -1729,8 +1704,6 @@ async def prepare_and_submit_llm_chat_turn(
             if (
                 casual_group
                 and not behavior_hint
-                and not group_expression.behavior_patterns
-                and not group_expression.behavior_strategies
                 and not participation.checkin
                 and turn_policy.allow_teasing
                 and can_read_behavioral_learning(llm_cfg)
@@ -1790,16 +1763,11 @@ async def prepare_and_submit_llm_chat_turn(
             ),
             **context_injection_counts,
         )
-        examples = group_expression.snapshot()
-        source_ids = [item["example_id"] for item in examples]
-        direct_source = semantic_style.source_example_id if direct_candidate else None
         injection_snapshot = build_injection_snapshot(
             ambient_turns=ambient_turns,
-            semantic_examples=examples,
             hybrid_retrieval_trace=hybrid_retrieval_trace,
             knowledge_retrieval_trace=knowledge_retrieval_trace,
             learned_self_aliases=learned_self_aliases,
-            group_style_profile=semantic_style.style_profile,
         )
         from pallas.product.llm.tools.command_invoke import serialize_event_source_segments
 
@@ -1859,11 +1827,6 @@ async def prepare_and_submit_llm_chat_turn(
                 "behavior_pattern_ids": [item.pattern_id for item in behavior_patterns],
                 "behavior_actions": [str(item.action) for item in behavior_patterns],
                 "behavior_hint": behavior_hint,
-                "semantic_style_source_example_id": direct_source,
-                "semantic_style_direct_candidate": direct_candidate,
-                "semantic_injection_types": group_expression.injection_types(),
-                "semantic_source_ids": source_ids,
-                "semantic_bucket": semantic_bucket,
                 "recent_group_bot_speaker": recent_group_bot_speaker(group_id=group_id) if group_id else None,
                 "reply_max_length": int(reply_max_length or 0),
                 "reply_max_bubbles": int(reply_shape.max_bubbles or 1),
@@ -1924,8 +1887,6 @@ async def prepare_and_submit_llm_chat_turn(
                     "pre_submit_duration_ms": int((time.perf_counter() - route_started) * 1000),
                     "pre_submit_stage_durations_ms": pre_submit_stage_durations_ms,
                     "pre_submit_context_durations_ms": pre_submit_context_durations_ms,
-                    "semantic_style_direct_candidate": direct_candidate,
-                    "semantic_style_source_example_id": direct_source,
                     "user_text": llm_user_text,
                     "recent_group_bot_speaker": recent_group_bot_speaker(group_id=group_id) if group_id else None,
                     "protocol_explicit_target": protocol_explicit_target,

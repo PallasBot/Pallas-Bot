@@ -330,7 +330,6 @@ FIELD_LABELS: dict[str, str] = {
     "llm_sticker_label_backfill_daily_limit": "标签回填每日预算（张）",
     "llm_sticker_label_realtime_daily_limit": "标签实时标注每日预算",
     "llm_sticker_label_timeout_sec": "标签视觉标注超时（秒）",
-    "llm_semantic_style_realtime_daily_limit": "语义风格标注每日预算",
     "llm_sticker_habit_enabled": "表情包习惯沉淀",
     "llm_sticker_habit_min_count": "表情包习惯最少发送次数",
     "llm_sticker_habit_top_k": "表情包习惯事实条数",

@@ -72,7 +72,7 @@ async def test_native_llm_handler_falls_back_for_command_traffic(monkeypatch) ->
     monkeypatch.setattr(module, "handle_llm_chat", legacy_handler)
 
     outcome = await module.LlmChatDirectHandler().handle(
-        _context(plain_text="重置表达", command_traffic=True, route_modules=frozenset({"llm_chat"})),
+        _context(plain_text="clear", command_traffic=True, route_modules=frozenset({"llm_chat"})),
         bot="bot",
         event="event",
     )

@@ -230,7 +230,7 @@ LLM 工具、控制台人工入口与后台结果共用 `task_store` 任务存�
 
 `task.status`/`task.list` 通过提示词参与工具选择。选中 `task.cancel` 时同时提供可用的 `task.list`，按当前会话与用户查询真实任务再确认取消。工具结果保留提醒正文供当前会话使用；工具日志和 `agent_trace` 的 `result_preview` 只记任务状态或条数。`llm_chat` 的 `wake_selected` / `wake_disabled` 记录明确请求的选型，建单沿用工具调用统计，`wake_delivered` / `wake_failed` 记录提醒和主动跟进的投递结果。
 
-表情包习惯是独立于 LLM 归纳的确定性沉淀管线：bot 进程每 30 分钟增量扫描 `message` 表（按 `(time, message_id)` 复合游标），把消息里的 CQ:image 码（与采集同源截断）join `image_cache` 取 `content_hash`，累加进 `user_sticker_stat`（按 `(group_id, user_id, content_hash)` 唯一，不带 bot 维度）；跨过 `llm_sticker_habit_min_count` 的最爱图经 `sticker_label` 的 caption 投影为人物事实，归属每群解析出的语义采集 bot，未标注的图主动借用 realtime 标注预算补标。`send_count` 是「可归因发送次数下界」（图片采集限流、下载失败、缓存周期清理均造成漏计）；QQ 商城表情（mface）暂不计入。
+表情包习惯是独立于 LLM 归纳的确定性沉淀管线：bot 进程每 30 分钟增量扫描 `message` 表（按 `(time, message_id)` 复合游标），把消息里的 CQ:image 码（与采集同源截断）join `image_cache` 取 `content_hash`，累加进 `user_sticker_stat`（按 `(group_id, user_id, content_hash)` 唯一，不带 bot 维度）；跨过 `llm_sticker_habit_min_count` 的最爱图经 `sticker_label` 的 caption 投影为人物事实，归属每群解析出的群洞察账号，未标注的图主动借用 realtime 标注预算补标。`send_count` 是「可归因发送次数下界」（图片采集限流、下载失败、缓存周期清理均造成漏计）；QQ 商城表情（mface）暂不计入。
 
 `person_facts.json` 是进程间安全的同步存储：读改写全程使用 `fs_lock` 跨进程锁，并以原子替换落盘；写侧只把确实不存在的文件当空库，损坏 JSON、错误结构、无效条目或读取异常均拒绝写入并保留原文件。读侧允许跳过无效条目或返回空集合，并限频告警且不记录事实内容。公开同步 API 保持兼容，异步聊天、工具与控制台调用在线程池执行文件读写。表情扫描将消息批解析与人物事实投影移出事件循环，先完成各群异步查询，再把成功群的事实操作合并为整轮一次跨群事务；事务从最新文件快照开始，不覆盖并发写入。即使本轮没有新消息，也会按已有统计候选重新投影当前候选事实；这不等于全面清理历史孤儿或旧事实。
 
@@ -248,7 +248,7 @@ Agent 主动跟进出口 `emit_group_proactive` 按群独立计数，`LLM_AGENT_
 
 ## 聊天回合观测
 
-群表达样本、接话模式及其来源由 `ResolvedGroupExpression.from_style` 按提示段覆盖和数量限制统一筛选。模型回复的注入快照和反馈使用同一批来源。协议或语义直出不计入提示词曝光；仅当语义直出的单段投递回执与候选一致时，才关联直出样本。
+模型回复的注入快照保留群聊时间线、记忆、知识和称呼来源，行为学习沿用本轮选中的动作与投递结果。协议直出不计入提示词曝光。
 
 同一回合的关系判断与上下文装配复用同一份关系档案，按 Bot、群和发言人校验范围，未命中也只查一次。记忆读取受限时不读取关系；短回合仍遵守上下文注入限制。工具补参和唤醒授权由 `assemble_turn_tools` 按相同范围准备，最终许可由 `turn_policy` 决定。
 

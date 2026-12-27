@@ -38,8 +38,6 @@ class LlmReplySnapshot(BaseModel):
     request_id: str
     reply_text: str
     bot_message_id: int = 0
-    semantic_source_example_id: str = ""
-    semantic_scene: str = ""
     injection_snapshot: InjectionSnapshot = Field(default_factory=InjectionSnapshot)
 
 
@@ -96,8 +94,6 @@ def build_reply_snapshot(**kwargs: Any) -> LlmReplySnapshot:
         request_id=str(kwargs["request_id"]).strip(),
         reply_text=str(kwargs.get("reply_text") or "").strip()[:_MAX_REPLY_LEN].rstrip(),
         bot_message_id=int(kwargs.get("bot_message_id") or 0),
-        semantic_source_example_id=str(kwargs.get("semantic_source_example_id") or "").strip(),
-        semantic_scene=str(kwargs.get("semantic_scene") or "").strip(),
         injection_snapshot=InjectionSnapshot.model_validate(kwargs.get("injection_snapshot") or {}),
     )
 
@@ -349,44 +345,6 @@ async def apply_negative_feedback_source_decisions(
                         kind="self_alias",
                         lease_id=claimed,
                     )
-
-
-def record_quoted_semantic_style_feedback(
-    *,
-    bot_id: int,
-    group_id: int,
-    replied_bot_message_id: int,
-    following_created_at: int,
-    following_user_id: int,
-    following_text: str,
-) -> object | None:
-    entry = find_reply_snapshot_by_bot_message_id(
-        bot_id=bot_id,
-        group_id=group_id,
-        bot_message_id=replied_bot_message_id,
-    )
-    if entry is None or not entry.semantic_source_example_id or not entry.semantic_scene:
-        return None
-    from pallas.product.llm.repeater_semantic_style import (
-        find_semantic_style_example,
-        record_bot_style_outcome,
-    )
-
-    example = find_semantic_style_example(
-        example_id=entry.semantic_source_example_id,
-        bot_id=entry.bot_id,
-        group_id=entry.group_id,
-        scene=entry.semantic_scene,
-    )
-    if example is None:
-        return None
-    return record_bot_style_outcome(
-        example,
-        bot_reply_created_at=entry.created_at,
-        following_created_at=following_created_at,
-        following_is_bot=int(following_user_id) == int(bot_id),
-        following_text=following_text,
-    )
 
 
 def compact_reply_snapshots(*, retention_days: int = 7) -> dict[str, int]:

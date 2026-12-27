@@ -137,38 +137,6 @@ async def run_kernel_chat_job(
             )
             return
 
-        from pallas.product.llm.repeater_semantic_style import should_deliver_semantic_style_direct_candidate
-
-        direct_candidate = "" if give_space else str(metadata.get("semantic_style_direct_candidate") or "").strip()
-        if direct_candidate:
-            from pallas.product.llm.repeater_semantic_style import SAFE_DIRECT_ACTION_TEXT
-            from pallas.product.llm.semantic_style_experiment import trip_semantic_channel_circuit
-
-            if direct_candidate not in SAFE_DIRECT_ACTION_TEXT.values():
-                trip_semantic_channel_circuit("semantic_direct", "candidate_not_in_safe_map")
-                direct_candidate = ""
-        if should_deliver_semantic_style_direct_candidate(
-            bot_id=metadata.get("bot_id"),
-            group_id=metadata.get("group_id"),
-            candidate=direct_candidate,
-        ):
-            from pallas.product.llm.runtime_debug import append_runtime_trace
-
-            append_runtime_trace(
-                request_id=request_id,
-                trace={"status": "success", "semantic_style_direct": True, "agent_trace": None},
-            )
-            if gate_reason := await exit_gate_reason():
-                await record_exit_gate_skip(gate_reason)
-                return
-            await deliver_llm_chat_result(
-                request_id,
-                status="success",
-                text=direct_candidate,
-                delivery_source="semantic_direct",
-                record_runtime_trace=False,
-            )
-            return
         from pallas.product.llm.provider_client.client import task_quota_paused
 
         if metadata.get("speak_trigger") == "ambient" and task_quota_paused(task, cfg):

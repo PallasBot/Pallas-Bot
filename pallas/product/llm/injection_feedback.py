@@ -24,10 +24,8 @@ _MAX_BLACKLIST_PHRASES_PER_OUTCOME = 32
 
 _SOURCE_SCORES = {
     "ambient": -1.0,
-    "semantic": -2.0,
     "memory": -1.0,
     "knowledge": 0.0,
-    "style_profile": 0.0,
 }
 
 _EXPLICIT_RISK_WORDS = frozenset({
@@ -119,11 +117,9 @@ class InjectionSnapshot(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True, extra="ignore")
 
     ambient_turns: list[dict[str, Any]] = Field(default_factory=list)
-    semantic_examples: list[dict[str, Any]] = Field(default_factory=list)
     memory_entries: list[dict[str, Any]] = Field(default_factory=list)
     knowledge_chunks: list[dict[str, Any]] = Field(default_factory=list)
     self_aliases: list[dict[str, Any]] = Field(default_factory=list)
-    style_profile: dict[str, Any] = Field(default_factory=dict)
 
 
 class SourceDecision(BaseModel):
@@ -260,12 +256,6 @@ def _snapshot_candidates(snapshot: InjectionSnapshot) -> list[tuple[str, str, st
         text = _preview(str(turn.get("text_preview") or ""))
         if source_id and text:
             candidates.append(("ambient", source_id, text, [text]))
-    for example in snapshot.semantic_examples[:_MAX_SNAPSHOT_ENTRIES_PER_TYPE]:
-        source_id = str(example.get("example_id") or "")
-        trigger = _preview(str(example.get("trigger") or ""))
-        reply = _preview(str(example.get("reply") or ""))
-        if source_id:
-            candidates.append(("semantic", source_id, reply, [reply, trigger]))
     for entry in snapshot.memory_entries[:_MAX_SNAPSHOT_ENTRIES_PER_TYPE]:
         source_id = str(entry.get("entry_id") or "")
         text = _preview(str(entry.get("text_preview") or ""))
@@ -306,8 +296,6 @@ def _build_source_decisions(reply_text: str, snapshot: InjectionSnapshot) -> lis
         )
         for chunk in snapshot.knowledge_chunks[:_MAX_SNAPSHOT_ENTRIES_PER_TYPE]
     )
-    if snapshot.style_profile:
-        decisions.append(SourceDecision(kind="style_profile", source_id="", score=0.0, audit_only=True))
     for alias_entry in snapshot.self_aliases[:_MAX_SNAPSHOT_ENTRIES_PER_TYPE]:
         alias = _preview(str(alias_entry.get("alias") or ""))
         if not alias:

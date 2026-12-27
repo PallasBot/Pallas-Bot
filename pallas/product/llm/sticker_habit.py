@@ -216,13 +216,13 @@ async def _record_send_events(
 
 
 async def _resolve_group_bot(group_id: int, cache: dict[int, int]) -> int:
-    """解析群的画像归属账号（复用语义采集 bot 的解析约定），结果进程内缓存。"""
+    """复用群洞察的账号选择，结果进程内缓存。"""
     if group_id in cache:
         return cache[group_id]
-    from pallas.product.llm.group_insight_processor import _resolve_semantic_bot
+    from pallas.product.llm.group_insight_processor import resolve_insight_bot
 
     try:
-        bot_id = int(await _resolve_semantic_bot(group_id) or 0)
+        bot_id = int(await resolve_insight_bot(group_id) or 0)
     except Exception as exc:
         logger.warning("表情包习惯投影无法解析群 [{}] 的归属账号：{}", group_id, exc)
         bot_id = 0
