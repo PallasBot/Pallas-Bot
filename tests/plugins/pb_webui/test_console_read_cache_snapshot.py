@@ -596,7 +596,11 @@ async def test_plugin_auto_update_policy_skips_notify_and_locked(tmp_path, monke
     monkeypatch.setattr(
         "pallas.console.cli.bot_process.schedule_bot_restart", lambda **kw: events.append("restart") or True
     )
-    tick = await au.run_auto_update_tick(config=cfg, targets=["plugins", "bot"])
+    from pallas.console.webui import update_apply_progress as jobs
+
+    job = await jobs.create_update_apply_job("auto")
+    tick = await au.run_auto_update_tick(config=cfg, targets=["plugins", "bot"], progress_job_id=job.job_id)
+    assert job.activation == "waiting" and job.result["tag"] == "v4.7.2"
     assert events == ["bot", "restart"]
     result = tick["targets"]["plugins"]
     assert result["result"] == "applied"
@@ -638,6 +642,46 @@ async def test_auto_update_skips_dirty_branch_and_blocks_restart_after_bot_failu
     tick = await au.run_auto_update_tick(config=cfg, targets=["plugins", "bot"])
     assert tick["result"] == "partial"
     restart.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_update_history_recovers_terminal_and_interrupted_tasks(tmp_path, monkeypatch):
+    from pallas.console.webui import update_apply_progress as jobs
+
+    monkeypatch.setattr(jobs, "history_path", lambda: tmp_path / "jobs.json")
+    monkeypatch.setattr(jobs, "_JOBS", {})
+    done = await jobs.create_update_apply_job("bot", restart=True)
+    done.push("done", result={"tag": "v5", "restart_scheduled": True}, progress_percent=100)
+    pending = await jobs.create_update_apply_job("webui")
+    pending.push("running", "解压", progress_percent=82)
+    jobs.clear_update_apply_jobs_for_tests()
+    assert jobs.get_update_apply_job(done.job_id).result["tag"] == "v5"
+    assert jobs.get_update_apply_job(pending.job_id).phase == "failed"
+    assert not jobs.has_active_update_apply_job()
+    assert jobs.update_history()[0]["job_id"] == pending.job_id
+    monkeypatch.setattr(jobs, "_runtime_version", "v4")
+    monkeypatch.setattr(jobs, "boot_id", lambda: "new-boot")
+    assert jobs.get_update_apply_job(done.job_id).activation == "mismatch"
+    matching = await jobs.create_update_apply_job("bot", restart=True)
+    matching.push("done", result={"tag": "dev", "target_commit": "b" * 40, "restart_scheduled": True})
+    monkeypatch.setattr(jobs, "_runtime_commit", "b" * 40)
+    assert jobs.get_update_apply_job(matching.job_id).activation == "waiting"
+    monkeypatch.setattr(jobs, "boot_id", lambda: "next-boot")
+    assert jobs.get_update_apply_job(matching.job_id).activation == "online"
+
+
+def test_restart_spawn_failure_clears_health_flag(monkeypatch):
+    from unittest.mock import Mock
+
+    from packages.pb_webui import restart_state
+    from pallas.console.cli import bot_process
+
+    monkeypatch.setattr(bot_process, "spawn_detached", Mock(side_effect=OSError))
+    try:
+        assert not bot_process.schedule_bot_restart()
+        assert not restart_state.restart_runtime_fields()["restarting"]
+    finally:
+        restart_state.clear_restart_requested()
 
 
 def test_bot_resource_process_uses_uss_not_rss(monkeypatch) -> None:

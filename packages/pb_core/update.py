@@ -297,6 +297,7 @@ async def _apply_bot() -> dict[str, Any]:
                     "tag": str(data.get("tag") or "").strip(),
                     "message": str(data.get("message") or "").strip(),
                     "restart_scheduled": bool(data.get("restart_scheduled")),
+                    "target_commit": data.get("target_commit", ""),
                 }
             except BotGitUpdateError as exc:
                 return {"result": "failed", "error": exc.detail}
@@ -444,6 +445,8 @@ async def apply_locked_action(action: UpdateAction, user_id: int, bot_id: int) -
             _summarize_target(label, row) + (_plugins_extra(row) if label == "插件" else "") for label, row in rows
         ]
         result = "\n".join(lines) + note
+        keys = {"Bot": "bot", "插件": "plugins", "WebUI": "webui"}
+        job.result = {"targets": {keys[label]: row for label, row in rows}}
         if any(row.get("result") in {"failed", "partial"} for _, row in rows):
             job.push("failed", error=result)
         else:

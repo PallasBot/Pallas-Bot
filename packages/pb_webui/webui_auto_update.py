@@ -505,6 +505,9 @@ async def _run_bot_target(*, config: Any | None = None, force: bool = False) -> 
         "from_tag": current_tag,
         "message": str(data.get("message") or "更新成功"),
         "restart_scheduled": bool(data.get("restart_scheduled")),
+        "target_commit": data.get("target_commit", ""),
+        "previous_commit": data.get("previous_commit", ""),
+        "recovery_ref": data.get("recovery_ref", ""),
         "pending_notice": notice_item,
     }
 
@@ -881,6 +884,19 @@ async def run_locked_tick(
     else:
         overall = "skipped" if states == {"skipped"} else "up_to_date"
     push(100, "本轮自动更新结束")
+    tick = {"result": overall, "targets": results}
+    if progress_job_id and any(row.get("restart_scheduled") for row in results.values()):
+        from pallas.console.webui.update_apply_progress import get_update_apply_job
+
+        if job := get_update_apply_job(progress_job_id):
+            failed = overall in {"failed", "partial"}
+            job.push(
+                "failed" if failed else "done",
+                "更新已应用，等待重启",
+                error="部分更新失败，请查看各项结果" if failed else "",
+                result={"tick": tick},
+                progress_percent=100,
+            )
     if applied:
         notice_items = [
             {"kind": kind, **row}
@@ -891,7 +907,7 @@ async def run_locked_tick(
             await notify_superusers_auto_update(notice_items, config=cfg)
         except Exception:  # noqa: BLE001
             logger.exception("[WebUI] 自动更新私聊超管汇报失败")
-    return {"result": overall, "targets": results}
+    return tick
 
 
 def _community_plugin_version(plugin_id: str) -> str:
@@ -1054,6 +1070,8 @@ def reschedule_webui_auto_update_job(config: Any | None = None) -> None:
         job = await create_update_apply_job("auto")
         try:
             result = await run_auto_update_tick(progress_job_id=job.job_id)
+            if job.phase in {"failed", "done"}:
+                return
             if result["result"] in {"failed", "partial"}:
                 job.push("failed", error="定时更新有项目失败，请查看各项结果", result=result)
             else:

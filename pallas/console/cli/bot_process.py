@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+import threading
 import time
 from collections.abc import Sequence  # noqa: TC003
 
@@ -31,6 +32,19 @@ def restart_after_delay(delay_s: float) -> None:
     raise SystemExit(run_bot_lifecycle("restart"))
 
 
+def watch_restart_process(pid: int) -> None:
+    from packages.pb_webui.restart_state import clear_restart_requested, restart_runtime_fields
+    from pallas.console.cli.process_util import pid_alive
+
+    for _ in range(180):
+        time.sleep(1)
+        if not restart_runtime_fields()["restarting"]:
+            return
+        if not pid_alive(pid):
+            clear_restart_requested(failed=True)
+            return
+
+
 def schedule_bot_restart(
     *,
     delay_s: float = 2.0,
@@ -45,10 +59,14 @@ def schedule_bot_restart(
         pass
     py = f"from pallas.console.cli.bot_process import restart_after_delay; restart_after_delay({delay_s!r})"
     try:
-        spawn_detached(
+        pid = spawn_detached(
             [sys.executable, "-c", py],
             cwd=PROJECT_ROOT,
         )
     except OSError:
+        from packages.pb_webui.restart_state import clear_restart_requested
+
+        clear_restart_requested(failed=True)
         return False
+    threading.Thread(target=watch_restart_process, args=(pid,), daemon=True).start()
     return True

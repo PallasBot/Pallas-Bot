@@ -33,6 +33,10 @@ CLI、控制台、私聊、定时更新及首次部署通过 `data/pb_webui/upda
 
 `update_preflight` 检查目标卷和临时卷空间（估算写入量另留 64 MiB）、发布资产提供的 SHA-256 和 Python 直接依赖。Git 切换前保存 `refs/pallas/updates/<id>`，切换后在子进程检查入口和关键模块导入。Docker 从目标锁文件导出依赖到独立目录 `.pallas-deps`，通过 Python site 目录的 `pallas_runtime_overlay.pth` 加载；程序、合并文件和依赖保留备份到启动检查与版本标记写入成功。异常按反序恢复，回滚失败保留备份路径。
 
+`update_apply_progress` 把最近 32 个控制台、定时及私聊任务的摘要原子写到 `data/pb_webui/update-jobs.json`。只保留必要的结果字段，省略原始事件、下载地址等，按阶段和 5% 进度保存。新进程读取后将未完成安装标为中断，不自动重放写入。`GET /update/jobs/history` 按时间倒序返回记录，单任务查询和 SSE 可继续读取原 ID。
+
+任务 `phase` 描述应用结果，`activation` 单独描述重启状态。`/health` 返回启动时固定的 `pallas_commit`、`pallas_bot` 和进程 `boot_id`。重启安排成功后 WebUI 等待最多 180 秒，要求服务就绪、启动标识变化、Git 提交或 Docker 版本与目标一致；仅更新插件时核对新进程就绪。调度失败、重启子进程提前退出、超时和版本不符单独显示。历史记录在健康探测或任务查询时核对。
+
 WebUI 在静态目录同卷解压，检查入口、本地依赖和包内声明的版本。以 React 为例，切换前将旧版本信息写入 `.public-react.install.json`，旧目录改名为 `.public-react.previous`，新版就位后原子替换 `version.json`，删除事务标记后清理旧目录。切换异常、下次启动或再次安装时若标记仍在，持锁恢复旧目录及版本。目录切换分两次改名，期间可能出现短暂的资源请求失败。
 
 ## 合并顺序

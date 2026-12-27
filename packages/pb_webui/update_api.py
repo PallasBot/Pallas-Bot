@@ -689,7 +689,7 @@ def register_update_router(
 
         if has_active_update_apply_job():
             raise HTTPException(status_code=409, detail="update_busy")
-        job = await create_update_apply_job("bot", restart=restart)
+        job = await create_update_apply_job("bot", restart=restart, target=target_ref or branch or "latest")
         logger.info(
             "[WebUI] Bot git update job [{}] queued with mode [{}], strategy [{}], reference [{}], restart [{}]",
             job.job_id,
@@ -833,7 +833,7 @@ def register_update_router(
         github_token = update_github_token()
         if has_active_update_apply_job():
             raise HTTPException(status_code=409, detail="update_busy")
-        job = await create_update_apply_job("webui")
+        job = await create_update_apply_job("webui", target=tag or channel)
 
         async def _runner(j: Any) -> None:
             def on_progress(pct: int, message: str) -> None:
@@ -909,6 +909,8 @@ def register_update_router(
                     progress_job_id=j.job_id,
                     on_progress=on_progress,
                 )
+                if j.result and j.result.get("restart_scheduled"):
+                    return
                 status = await asyncio.to_thread(auto_update_status_payload, plugin_config)
                 status["tick"] = tick
                 j.result = status
@@ -933,6 +935,12 @@ def register_update_router(
 
         asyncio.create_task(run_update_apply_job(job, _runner))
         return JSONResponse({"ok": True, "data": {"job_id": job.job_id, "kind": "auto"}})
+
+    @router.get(f"{x}/update/jobs/history", include_in_schema=True)
+    async def _update_apply_history() -> JSONResponse:
+        from pallas.console.webui.update_apply_progress import update_history
+
+        return JSONResponse({"ok": True, "data": update_history()})
 
     @router.get(f"{x}/update/jobs/active", include_in_schema=True)
     async def _update_apply_job_active() -> JSONResponse:

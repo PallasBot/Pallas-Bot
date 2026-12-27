@@ -75,7 +75,9 @@ async def read_current_health_payload() -> dict[str, Any]:
             static_root=static_root,
             pallas_ver=pallas_ver,
         )
-    return {**snap, **restart_runtime_fields()}
+    from pallas.console.webui.update_apply_progress import runtime_commit
+
+    return {**snap, "pallas_commit": runtime_commit(), **restart_runtime_fields()}
 
 
 def register_api(
@@ -98,6 +100,10 @@ def register_api(
 
     global _health_register_ctx
     pallas_ver = get_pallas_bot_version_for_health()
+    from pallas.console.webui.update_apply_progress import register_update_runtime
+    from pallas.console.webui.update_manager import get_bot_current_commit
+
+    register_update_runtime(pallas_ver, get_bot_current_commit())
     _health_register_ctx = (console_meta, static_root, pallas_ver)
     driver = get_driver()
 
@@ -141,6 +147,9 @@ def register_api(
     @router.get(f"{x}/health", include_in_schema=True)
     async def _health() -> JSONResponse:  # pragma: no cover - 路由注册
         payload = await read_current_health_payload()
+        from pallas.console.webui.update_apply_progress import reconcile_history
+
+        reconcile_history()
         return JSONResponse(payload, status_code=status.HTTP_200_OK)
 
     app.include_router(router)

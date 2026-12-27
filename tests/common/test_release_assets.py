@@ -470,6 +470,13 @@ async def test_webui_api_lists_and_installs_only_the_requested_channel(webui_rel
         applied = await asyncio.wait_for(completed.get(), 3)
         assert applied.phase == "done"
         assert applied.result["tag"] == dev
+        update_apply_progress.clear_update_apply_jobs_for_tests()
+        history = (await client.get("/pallas/api/update/jobs/history")).json()["data"]
+        assert history[0]["job_id"] == applied.job_id
+        assert history[0]["result"]["tag"] == dev
+        assert history[1]["phase"] == "failed"
+        sse = await client.get(f"/pallas/api/update/jobs/{applied.job_id}/stream")
+        assert '"type": "complete"' in sse.text and dev in sse.text
         assert (await webui_auto_update._run_webui_target(config=config))["result"] == "up_to_date"
         assert manager.get_installed_webui_version()["tag"] == dev
 
