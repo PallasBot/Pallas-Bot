@@ -306,7 +306,7 @@ def register_stats_dashboard_router(
             stale_sec=stale,
             copy_on_read=False,
         )
-        return JSONResponse({"ok": True, "data": data})
+        return await asyncio.to_thread(JSONResponse, {"ok": True, "data": data})
 
     @router.get(f"{x}/log-errors", include_in_schema=True)
     async def _log_errors(
