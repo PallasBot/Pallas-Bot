@@ -8,13 +8,14 @@ import json
 import os
 import time
 from dataclasses import dataclass, field
+from functools import lru_cache
 from itertools import islice
 from operator import itemgetter
 from typing import Any
 
 from nonebot import logger
 
-from pallas.core.foundation.command_prefix import matches_command_prefix
+from pallas.core.foundation.command_prefix import strip_leading_command_marks
 from pallas.core.platform.federate.config import (
     federate_ingress_active,
     federate_ingress_enabled,
@@ -421,6 +422,16 @@ def _capability_is_call_name(token: str) -> bool:
     return token in GREETING_CALL_NAMES
 
 
+@lru_cache(maxsize=128)
+def capability_index(capabilities: frozenset[str]) -> tuple[set[str], dict[int, set[str]]]:
+    tokens = {str(cap).strip() for cap in capabilities}
+    prefixes: dict[int, set[str]] = {}
+    for token in tokens:
+        if token and not _capability_is_call_name(token):
+            prefixes.setdefault(len(token), set()).add(token.casefold())
+    return tokens, prefixes
+
+
 def command_capability_covers_plaintext(capabilities: frozenset[str] | None, plain: str) -> bool:
     """显式能力集是否覆盖明文。
 
@@ -432,15 +443,11 @@ def command_capability_covers_plaintext(capabilities: frozenset[str] | None, pla
         return False
     if capabilities is None:
         return True
-    for cap in capabilities:
-        token = str(cap).strip()
-        if not token:
-            continue
-        if text == token:
-            return True
-        if matches_command_prefix(text, token) and not _capability_is_call_name(token):
-            return True
-    return False
+    tokens, prefixes = capability_index(frozenset(capabilities))
+    if text in tokens:
+        return True
+    body = strip_leading_command_marks(text)
+    return any(len(body) >= size and body[:size].casefold() in words for size, words in prefixes.items())
 
 
 def federate_peer_declared_command_plaintext(plain: str) -> bool:
