@@ -103,26 +103,38 @@ def update_git_options(env: dict[str, str]) -> tuple[list[str], dict[str, str]]:
     return ["-c", f"http.proxy={proxy}", "-c", f"remote.origin.proxy={proxy}"], scoped_env
 
 
-async def probe_update_network(config: dict[str, str]) -> dict[str, Any]:
+async def probe_update_network(config: dict[str, str], *, token: str = "") -> dict[str, Any]:
+    from pallas.core.shared.utils.github_release import github_auth_headers
+
     start = time.monotonic()
     try:
         async with httpx.AsyncClient(
             **update_httpx_options(config),
             timeout=httpx.Timeout(15.0, connect=8.0),
-            headers={"User-Agent": "Pallas-Bot"},
+            headers={"User-Agent": "Pallas-Bot", **github_auth_headers(token)},
         ) as client:
             response = await client.get("https://api.github.com/repos/PallasBot/Pallas-Bot-WebUI/releases/latest")
             response.raise_for_status()
     except httpx.HTTPStatusError as exc:
+        status = exc.response.status_code
+        limited = status == 429 or (
+            status == 403
+            and (exc.response.headers.get("x-ratelimit-remaining") == "0" or "retry-after" in exc.response.headers)
+        )
         return {
             "ok": False,
             "elapsed_ms": round((time.monotonic() - start) * 1000),
-            "error": f"GitHub 返回 HTTP {exc.response.status_code}",
+            "failure_kind": "rate_limited" if limited else "http_error",
+            "http_status": status,
+            "error": f"GitHub API 限流（HTTP {status}）"
+            if limited
+            else f"收到 HTTP {status} 响应，GitHub API 请求未通过",
         }
     except (httpx.HTTPError, OSError, ImportError) as exc:
         return {
             "ok": False,
             "elapsed_ms": round((time.monotonic() - start) * 1000),
-            "error": f"GitHub 连接失败（{type(exc).__name__}）",
+            "failure_kind": "network_error",
+            "error": f"GitHub 请求连接异常（{type(exc).__name__}）",
         }
     return {"ok": True, "elapsed_ms": round((time.monotonic() - start) * 1000)}

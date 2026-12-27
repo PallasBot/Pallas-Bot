@@ -1500,6 +1500,7 @@ def register_plugins_console_router(
     register_git_mirror_router(
         router,
         x=x,
+        read_github_token=lambda: str(getattr(plugin_config, "pallas_protocol_github_token", "") or "").strip(),
         check_write_token=lambda *, x_pallas_token=None, token=None: check_pallas_write_token(
             plugin_config,
             x_pallas_token=x_pallas_token,

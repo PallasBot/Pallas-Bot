@@ -458,4 +458,37 @@ async def test_probe_routes_through_explicit_proxy_despite_environment(monkeypat
     async with server:
         result = await probe_update_network({"mode": "custom", "proxy_url": f"http://127.0.0.1:{port}"})
     assert not result["ok"]
+    assert result["failure_kind"] == "network_error"
     assert seen == [b"CONNECT api.github.com:443 HTTP/1.1\r\n"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "headers", "expected"),
+    [
+        (200, {}, None),
+        (403, {}, "http_error"),
+        (403, {"x-ratelimit-remaining": "0"}, "rate_limited"),
+        (429, {}, "rate_limited"),
+        (503, {}, "http_error"),
+    ],
+)
+async def test_update_probe_distinguishes_http_rejection_and_rate_limit(monkeypatch, status, headers, expected):
+    import httpx
+
+    from pallas.core.shared.utils import update_network
+
+    client_cls = httpx.AsyncClient
+    def respond(req):
+        assert req.url.host == "api.github.com"
+        assert req.headers["Authorization"] == "Bearer test-token"
+        return httpx.Response(status, headers=headers)
+
+    transport = httpx.MockTransport(respond)
+    monkeypatch.setattr(update_network.httpx, "AsyncClient", lambda **kwargs: client_cls(transport=transport, **kwargs))
+    result = await update_network.probe_update_network({"mode": "direct", "proxy_url": ""}, token="test-token")
+    assert result["ok"] == (status == 200)
+    assert result.get("failure_kind") == expected
+    assert "test-token" not in str(result)
+    if expected:
+        assert result["http_status"] == status

@@ -187,6 +187,7 @@ def register_git_mirror_router(
     *,
     x: str,
     check_write_token: Callable[..., None],
+    read_github_token: Callable[[], str],
 ) -> None:
     @router.get(f"{x}/git-mirror/info", include_in_schema=True)
     async def _git_mirror_info() -> JSONResponse:
@@ -213,7 +214,10 @@ def register_git_mirror_router(
         x_pallas_token: str | None = Header(default=None, alias="X-Pallas-Token"),
     ) -> JSONResponse:
         check_write_token(x_pallas_token=x_pallas_token, token=token)
-        return JSONResponse({"ok": True, "data": await probe_update_network(validate_update_network(body))})
+        return JSONResponse({
+            "ok": True,
+            "data": await probe_update_network(validate_update_network(body), token=read_github_token()),
+        })
 
     @router.put(f"{x}/git-mirror/preferred", include_in_schema=True)
     async def _git_mirror_preferred(
