@@ -549,9 +549,31 @@ class TurnTelemetryWriter:
 
     def record(self, **fields: object) -> None:
         try:
-            self.emit(build_turn_event(hash_key=self.hash_key, **fields))
+            event = build_turn_event(hash_key=self.hash_key, **fields)
+            if self._is_scope_ingress(event):
+                self.emit_with_ingress_scope(event, fields.get("scope"))
+            else:
+                self.emit(event)
         except Exception:
             self._log_failure()
+
+    @staticmethod
+    def _is_scope_ingress(event: dict[str, object]) -> bool:
+        return (
+            event.get("stage") == "ingress"
+            and event.get("decision") == "accepted"
+            and event.get("reason") == "handler_entered"
+            and bool(event.get("scope_hashes"))
+        )
+
+    def emit_with_ingress_scope(self, event: dict[str, object], scope: object) -> None:
+        # Only the authoritative handler-entered ingress captures local IDs. All other
+        # stages, raw event files and telemetry reports remain scope-hash-only.
+        self.emit(event)
+        if self._is_scope_ingress(event):
+            from pallas.core.foundation.task_body_observation import record_turn_scope
+
+            record_turn_scope(str(event.get("turn_id", "")), scope)
 
     def emit(self, event: dict[str, object]) -> None:
         try:
@@ -766,7 +788,10 @@ def record_turn_event(**fields: object) -> None:
             return
         try:
             event = build_turn_event(hash_key=writer.hash_key, **fields)
-            future = _WRITES.submit(writer.emit, event)
+            if writer._is_scope_ingress(event):
+                future = _WRITES.submit(writer.emit_with_ingress_scope, event, fields.get("scope"))
+            else:
+                future = _WRITES.submit(writer.emit, event)
         except Exception:
             slots.release()
             raise

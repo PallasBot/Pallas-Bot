@@ -759,6 +759,7 @@ class RepeaterTriggerPreview(BaseModel):
 class RepeaterTimeline(BaseModel):
     group_id: int
     bot_id: int
+    user_id: int | None = None
     message_id: int
     at: float
     total_ms: float

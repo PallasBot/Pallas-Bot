@@ -790,3 +790,99 @@ def test_latency_report_cli_skips_bad_jsonl_and_never_emits_body(tmp_path, monke
     assert "missing" in report["metrics"]["send_queue_wait_ms"]["basis"]
     assert "private body" not in output
     assert "private second body" not in output
+
+@pytest.mark.asyncio
+async def test_console_scoped_ids_are_local_authenticated_and_expire(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+
+    from packages.pb_webui import extended_common
+    from packages.pb_webui.config import Config
+    from packages.pb_webui.extended_api import register_extended_api
+    from pallas.core.foundation import task_body_observation as body
+    from pallas.product.llm.turn_history import query_turns
+
+    monkeypatch.setenv("PALLAS_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(turn_telemetry, "plugin_data_dir", lambda *a, **kw: tmp_path)
+    writer = TurnTelemetryWriter()
+    monkeypatch.setattr(turn_telemetry, "_DEFAULT_WRITER", writer)
+    now = [1000.0]
+    monkeypatch.setattr(body, "time", SimpleNamespace(time=lambda: now[0]))
+    ids = {"bot": 938655001, "group": 938655002, "user": 938655003}
+
+    def ingress(turn, scope):
+        turn_telemetry.record_turn_event(
+            turn_id=turn,
+            stage="ingress",
+            decision="accepted",
+            reason="handler_entered",
+            scope=scope,
+            text="private content",
+        )
+
+    turn, old, conflict, direct = ("a" * 32, "b" * 32, "c" * 32, "d" * 32)
+    ingress(turn, ids)
+    # Older telemetry without ingress scope metadata must not be reconstructed.
+    writer.emit(
+        build_turn_event(
+            turn_id=old,
+            stage="ingress",
+            decision="accepted",
+            reason="handler_entered",
+            scope=ids,
+            hash_key=writer.hash_key,
+        )
+    )
+    ingress(conflict, ids)
+    turn_telemetry.record_turn_event(turn_id=conflict, stage="delivery", decision="sent", scope={**ids, "group": 12})
+    ingress(direct, {**ids, "group": None})
+    await asyncio.wrap_future(turn_telemetry._WRITES.submit(lambda: None))
+    assert not body.task_body_enabled()
+    assert body.read_task_body("turn", turn) is None
+    assert body.read_turn_scopes([turn])[turn] == {f"{k}_id": v for k, v in ids.items()}
+    assert "bot_id" not in query_turns(turn_id=turn)["items"][0]
+    output = "".join(p.read_text() for p in (writer.root / "v2").glob("*.jsonl"))
+    assert all(str(value) not in output for value in ids.values())
+    assert "private content" not in output
+
+    monkeypatch.setattr(extended_common, "current_http_request", lambda: SimpleNamespace(cookies={}, client=None))
+    monkeypatch.setattr(extended_common, "is_console_auth_configured", lambda: True)
+    monkeypatch.setattr(
+        extended_common, "extract_session_from_request", lambda **kwargs: kwargs["header_token"] == "valid"
+    )
+    app = FastAPI()
+    register_extended_api(
+        app, api_base="/pallas/api", plugin_config=Config(pallas_webui_dev_mode=False), enable_runtime_hooks=False
+    )
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        url = "/pallas/api/llm/chat-turns"
+        auth = {"X-Pallas-Token": "valid"}
+        assert (await client.get(url)).status_code == 401
+        assert (await client.get(f"{url}/{turn}")).status_code == 401
+        listed = (await client.get(url, headers=auth)).json()["data"]["items"]
+        rows = {row["turn_id"]: row for row in listed}
+        assert rows[turn]["bot_id"] == ids["bot"]
+        assert rows[turn]["group_id"] == ids["group"]
+        assert rows[turn]["user_id"] == ids["user"]
+        assert rows[old]["bot_id"] is None
+        assert rows[conflict]["group_id"] is None
+        assert rows[direct]["group_id"] is None
+        assert rows[direct]["user_id"] == ids["user"]
+        assert (await client.get(f"{url}/{turn}", headers=auth, params={"group_id": 12})).status_code == 404
+        detail = await client.get(f"{url}/{turn}", headers=auth, params={"bot_id": ids["bot"]})
+        assert detail.json()["data"]["user_id"] == ids["user"]
+        assert detail.headers["Cache-Control"] == "private, no-store"
+        body.set_task_body_enabled(True)
+        body.set_task_body_enabled(False)
+        assert (await client.get(f"{url}/{turn}", headers=auth)).json()["data"]["user_id"] == ids["user"]
+        now[0] += 24 * 3600
+        body.cleanup_task_bodies()
+        assert (await client.get(f"{url}/{turn}", headers=auth)).json()["data"]["user_id"] is None
+        assert body.read_turn_scopes([turn]) == {}
+        monkeypatch.setattr(body, "MAX_SCOPE_RECORDS", 1)
+        body.record_turn_scope(turn, ids)
+        now[0] += 1
+        body.record_turn_scope(direct, {**ids, "group": None})
+        assert list(body.read_turn_scopes([turn, direct])) == [direct]

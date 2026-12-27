@@ -44,6 +44,9 @@ class ChatTurnTriggerPreview(BaseModel):
 
 class ChatTurnSummary(BaseModel):
     turn_id: str
+    bot_id: int | None = None
+    group_id: int | None = None
+    user_id: int | None = None
     state: TurnState
     started_at: str
     updated_at: str
@@ -77,7 +80,7 @@ async def load_turns(**filters: object) -> dict:
     from pallas.product.llm.turn_history import query_turns
 
     try:
-        return await asyncio.to_thread(query_turns, **filters)
+        return await asyncio.to_thread(query_turns, **filters, include_scope_metadata=True)
     except OSError as exc:
         raise HTTPException(status_code=503, detail="回合事件暂不可用") from exc
 

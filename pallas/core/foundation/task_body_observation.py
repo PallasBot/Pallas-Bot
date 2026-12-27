@@ -17,6 +17,8 @@ if TYPE_CHECKING:
 
 RETENTION_HOURS = 24
 MAX_RECORDS = 10_000
+MAX_SCOPE_RECORDS = 10_000
+_TURN_ID = re.compile(r"[0-9a-f]{32}")
 TEXT_LIMIT = 4_096
 PREVIEW_LIMIT = 120
 MAX_PREVIEW_IDS = 200
@@ -62,6 +64,10 @@ def transaction(*, create: bool = False, timeout: float = 2) -> Generator[sqlite
                 kind TEXT NOT NULL, task_id TEXT NOT NULL, expires_at REAL NOT NULL,
                 input_text TEXT, output_text TEXT, PRIMARY KEY (kind, task_id))""")
             connection.execute("CREATE INDEX IF NOT EXISTS body_expiry ON bodies (expires_at)")
+            connection.execute("""CREATE TABLE IF NOT EXISTS turn_scopes (
+                turn_id TEXT PRIMARY KEY, expires_at REAL NOT NULL,
+                bot_id INTEGER NOT NULL, group_id INTEGER, user_id INTEGER NOT NULL)""")
+            connection.execute("CREATE INDEX IF NOT EXISTS turn_scope_expiry ON turn_scopes (expires_at)")
             yield connection
 
 
@@ -71,6 +77,7 @@ def enabled_in_transaction(connection: sqlite3.Connection) -> bool:
 
 def purge_expired(connection: sqlite3.Connection, now: float) -> None:
     connection.execute("DELETE FROM bodies WHERE expires_at <= ?", (now,))
+    connection.execute("DELETE FROM turn_scopes WHERE expires_at <= ?", (now,))
 
 
 def get_task_body_setting() -> bool:
@@ -206,6 +213,63 @@ def read_task_body_previews(
                     if reply:
                         previews[task_id]["reply_text"] = reply
             return previews
+    except (OSError, sqlite3.Error):
+        return {}
+
+
+def positive_scope_id(value: object) -> int | None:
+    """Valid actual account IDs only; preserve exact integer representation in the console."""
+    return value if type(value) is int and 0 < value < 2**53 else None
+
+
+def record_turn_scope(turn_id: str, scope: object) -> None:
+    """Capture scope at new ingress only, independent from the message-body switch."""
+    if not _TURN_ID.fullmatch(turn_id) or not isinstance(scope, dict):
+        return
+    bot_id, group_id, user_id = (positive_scope_id(scope.get(key)) for key in ("bot", "group", "user"))
+    if bot_id is None or user_id is None or (scope.get("group") is not None and group_id is None):
+        return
+    try:
+        now = time.time()
+        with transaction(create=True, timeout=0.05) as connection:
+            if connection is None:
+                return
+            purge_expired(connection, now)
+            connection.execute(
+                "INSERT OR IGNORE INTO turn_scopes VALUES (?, ?, ?, ?, ?)",
+                (turn_id, now + RETENTION_HOURS * 3600, bot_id, group_id, user_id),
+            )
+            count = connection.execute("SELECT COUNT(*) FROM turn_scopes").fetchone()[0]
+            if count > MAX_SCOPE_RECORDS:
+                connection.execute(
+                    "DELETE FROM turn_scopes WHERE turn_id IN "
+                    "(SELECT turn_id FROM turn_scopes ORDER BY expires_at LIMIT ?)",
+                    (count - MAX_SCOPE_RECORDS,),
+                )
+    except (OSError, sqlite3.Error):
+        return
+
+
+def read_turn_scopes(turn_ids: list[str]) -> dict[str, dict[str, int | None]]:
+    """Read the requested page only; caller must validate against the telemetry scope hashes."""
+    ids = list(dict.fromkeys(task_id for task_id in turn_ids if _TURN_ID.fullmatch(task_id)))[:MAX_PREVIEW_IDS]
+    if not ids:
+        return {}
+    try:
+        with transaction() as connection:
+            if connection is None:
+                return {}
+            now = time.time()
+            purge_expired(connection, now)
+            placeholders = ",".join("?" for _ in ids)
+            rows = connection.execute(
+                f"SELECT turn_id,bot_id,group_id,user_id FROM turn_scopes WHERE turn_id IN ({placeholders})",
+                ids,
+            )
+            return {
+                turn_id: {"bot_id": bot_id, "group_id": group_id, "user_id": user_id}
+                for turn_id, bot_id, group_id, user_id in rows
+            }
     except (OSError, sqlite3.Error):
         return {}
 

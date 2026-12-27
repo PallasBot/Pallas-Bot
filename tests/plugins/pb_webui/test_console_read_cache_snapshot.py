@@ -392,7 +392,7 @@ async def test_runtime_endpoint_samples_first_request_and_shares_system_snapshot
             monkeypatch.setattr(timeline, "samples", deque(maxlen=512))
             clock = [100.0]
             monkeypatch.setattr(timeline, "monotonic", lambda: clock[0])
-            event = SimpleNamespace(self_id=101, group_id=103, message_id=-89, _repeat_received=99.0)
+            event = SimpleNamespace(self_id=101, group_id=103, user_id=105, message_id=-89, _repeat_received=99.0)
             monkeypatch.setattr(timeline, "_preview_enabled", False)
             monkeypatch.setattr(timeline, "_previews", {})
             timeline.begin(event)
@@ -400,6 +400,9 @@ async def test_runtime_endpoint_samples_first_request_and_shares_system_snapshot
             disabled = await client.get(path, params=params | {"include_content": True})
             assert disabled.json()["data"]["preview_enabled"] is False
             assert disabled.json()["data"]["message_preview"] is None
+            assert disabled.json()["data"]["timeline"]["user_id"] == 105
+            timeline.branch((103, -89, 101), 102)
+            assert timeline.snapshot((103, -89, 102))["user_id"] == 105
             timeline.configure_message_preview(True)
             monkeypatch.setattr("pallas.product.llm.secret_guard.collect_secret_values", lambda: ["synthetic-secret"])
             timeline.capture_source(event, "测试触发 synthetic-secret")
@@ -417,6 +420,7 @@ async def test_runtime_endpoint_samples_first_request_and_shares_system_snapshot
             assert metrics["latency"]["total"]["p99"] == 3000
             assert len(metrics["recent"]) == 1
             assert metrics["recent"][0]["learn"] == "enqueued"
+            assert metrics["recent"][0]["user_id"] == 105
             assert metrics["recent"][0]["total_ms"] == 3000
             assert (
                 not (await client.get("/pallas/api/repeater-metrics/trace", params=params | {"bot_id": 102}))
@@ -484,7 +488,7 @@ async def test_runtime_endpoint_samples_first_request_and_shares_system_snapshot
             repeater_archive.configure_archive(True)
             timeline.configure_message_preview(True)
             try:
-                fresh = SimpleNamespace(self_id=101, group_id=103, message_id=-90)
+                fresh = SimpleNamespace(self_id=101, group_id=103, user_id=106, message_id=-90)
                 timeline.begin(fresh)
                 timeline.capture_source(fresh, "归档关键词 synthetic-secret")
                 trace_decision(103, -90, 101, "gate", "accepted")
@@ -500,9 +504,11 @@ async def test_runtime_endpoint_samples_first_request_and_shares_system_snapshot
                 assert search.headers["cache-control"] == "no-store"
                 archived_rows = search.json()["data"]["recent"]
                 assert [row["message_id"] for row in archived_rows] == [-90]
+                assert archived_rows[0]["user_id"] == 106
                 assert "synthetic-secret" not in search.text
                 result = await client.get(path, params=params | {"message_id": -90, "include_content": True})
                 assert result.json()["data"]["archived"]
+                assert result.json()["data"]["timeline"]["user_id"] == 106
                 assert result.json()["data"]["stages"]["agent"] == "skip:ambient_no_topic"
                 assert result.json()["data"]["message_preview"]["source"] == "归档关键词 [已屏蔽]"
             finally:

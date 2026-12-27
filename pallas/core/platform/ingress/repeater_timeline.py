@@ -155,6 +155,7 @@ class Timeline:
     selected: list[int] | None = None
     duplicate: bool = False
     delivery: str | None = None
+    user_id: int | None = None
 
     def append(self, stage: str, end: float, reason: str = "") -> None:
         end = max(self.last, end)
@@ -198,12 +199,15 @@ def begin(event: Any) -> None:
         return
     origin = getattr(event, "_repeat_received", None)
     start = origin if origin is not None else now
+    from pallas.core.foundation.task_body_observation import positive_scope_id
+
     row = Timeline(
         start,
         start,
         time() - (now - start),
         complete_origin=origin is not None,
         archive_epoch=repeater_archive.archive_epoch(),
+        user_id=positive_scope_id(getattr(event, "user_id", None)),
     )
     if origin is not None:
         if queued := getattr(event, "_repeat_queued", None):
@@ -225,6 +229,7 @@ def branch(source: Key, bot_id: int) -> None:
             row.steps.copy(),
             complete_origin=row.complete_origin,
             archive_epoch=row.archive_epoch,
+            user_id=row.user_id,
         )
         store(key, branch_row)
         _enqueue_archive(key, branch_row)
@@ -294,6 +299,7 @@ def snapshot(key: Key) -> dict[str, Any] | None:
         "group_id": key[0],
         "message_id": key[1],
         "bot_id": key[2],
+        "user_id": row.user_id,
         "at": row.at,
         "outcome": row.outcome,
         "replay": row.replay,

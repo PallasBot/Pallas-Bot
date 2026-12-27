@@ -159,6 +159,7 @@ def query_turns(
     reason: str | None = None,
     offset: int = 0,
     limit: int = 50,
+    include_scope_metadata: bool = False,
 ) -> dict[str, Any]:
     writer = TurnTelemetryWriter()
     groups, truncated = recent_events(writer.root)
@@ -197,6 +198,27 @@ def query_turns(
         items.append((rows[-1]["time"], item))
     items.sort(key=operator.itemgetter(0), reverse=True)
     page = [item for _, item in items[offset : offset + limit]]
+    if include_scope_metadata and page:
+        from pallas.core.foundation.task_body_observation import read_turn_scopes
+
+        try:
+            key, cut = read_tail(writer.root / "hmac.key", 32)
+        except OSError:
+            key, cut = b"", True
+        if not cut and len(key) == 32:
+            metadata = read_turn_scopes([item["turn_id"] for item in page])
+            for item in page:
+                uid = item["turn_id"]
+                if not (ids := metadata.get(uid)):
+                    continue
+                hashes = [row["scope_hashes"] for row in groups[uid] if isinstance(row.get("scope_hashes"), dict)]
+                # Validate all three identities (including the absence of a group for private chat).
+                if all(
+                    {h[field.removesuffix("_id")] for h in hashes if isinstance(h.get(field.removesuffix("_id")), str)}
+                    == {hash_value(value, key=key)}
+                    for field, value in ids.items()
+                ):
+                    item.update(ids)
     return {
         "items": page,
         "counts": dict(counts),
