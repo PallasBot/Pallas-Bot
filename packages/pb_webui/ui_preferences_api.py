@@ -24,6 +24,7 @@ from pallas.core.foundation.fs_lock import interprocess_file_lock
 from pallas.core.foundation.logging.throttle import log_rate_limited
 
 from .data_dir import pb_webui_data_dir
+from .misans import FontInstall, FontInstallState
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -42,6 +43,10 @@ _upload_limiter = anyio.CapacityLimiter(2)
 
 class _StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
+
+
+class FontConsent(_StrictModel):
+    accepted: Literal[True]
 
 
 class UiPrefs(_StrictModel):
@@ -323,6 +328,20 @@ def _response(state: UiState) -> JSONResponse:
 
 def register_ui_preferences_router(router: APIRouter, *, x: str, check_write_token: Callable[..., None]) -> None:
     base = f"{x}/preferences"
+    install = FontInstall()
+
+    @router.get(f"{base}/misans")
+    async def misans_status() -> FontInstallState:
+        return install.snapshot(pb_webui_data_dir(create=False))
+
+    @router.post(f"{base}/misans")
+    async def misans_install(
+        body: FontConsent,
+        token: str | None = Query(default=None),
+        x_pallas_token: str | None = Header(default=None, alias="X-Pallas-Token"),
+    ) -> FontInstallState:
+        check_write_token(x_pallas_token=x_pallas_token, token=token)
+        return install.start(pb_webui_data_dir(create=True))
 
     @router.get(f"{base}/ui", response_model=UiStateEnvelope)
     async def ui_preferences_get() -> JSONResponse:

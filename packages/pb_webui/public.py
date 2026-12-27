@@ -18,6 +18,7 @@ from starlette import status
 
 from packages.pb_webui.asset_thumbnails import AssetThumbnailCache, requested_thumbnail_size
 from packages.pb_webui.data_dir import pb_webui_data_dir
+from packages.pb_webui.misans import FONT_NAME, available
 from packages.pb_webui.static_encoding import dist_file_response, is_sidecar
 from pallas.console.webui.console_login import (
     SESSION_COOKIE_NAME,
@@ -184,6 +185,27 @@ def register_routes(
     thumbnails = AssetThumbnailCache(data_dir / "asset-thumbnails")
     plugin_store_assets_dir.mkdir(parents=True, exist_ok=True)
     use_priest_avatar = shared_pallas_ui_dir.is_dir()
+
+    font = data_dir / "fonts/misans" / FONT_NAME
+
+    @router.get(f"{base}/fonts/misans/font.css", include_in_schema=False)
+    def misans_styles() -> Response:
+        css = (
+            '@font-face{font-family:"Pallas MiSans";'
+            f'src:url("./{FONT_NAME}") format("truetype");'
+            "font-weight:150 700;font-style:normal;font-display:swap}"
+        )
+        return Response(
+            css if available(data_dir) else "", media_type="text/css", headers={"Cache-Control": "no-cache"}
+        )
+
+    @router.get(f"{base}/fonts/misans/{FONT_NAME}", include_in_schema=False)
+    def misans_font() -> FileResponse:
+        if not available(data_dir):
+            raise HTTPException(status_code=404, headers={"Cache-Control": "no-store"})
+        return FileResponse(
+            font, media_type="font/ttf", headers={"Cache-Control": "public, max-age=31536000, immutable"}
+        )
 
     def _spa_file_response(request: Request, path: Path) -> Response:
         return dist_file_response(

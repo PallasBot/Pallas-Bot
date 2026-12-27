@@ -39,6 +39,8 @@ CLI、控制台、私聊、定时更新及首次部署通过 `data/pb_webui/upda
 
 WebUI 在静态目录同卷解压，检查入口、本地依赖和包内声明的版本。以 React 为例，切换前将旧版本信息写入 `.public-react.install.json`，旧目录改名为 `.public-react.previous`，新版就位后原子替换 `version.json`，删除事务标记后清理旧目录。切换异常、下次启动或再次安装时若标记仍在，持锁恢复旧目录及版本。目录切换分两次改名，期间可能出现短暂的资源请求失败。
 
+在「偏好设置 → 外观 → 界面字体」同意[小米许可](https://hyperos.mi.com/font/zh/download/)后，控制台通过 `POST /preferences/misans` 启动一次后台安装，`GET` 同路径读取进度。并发请求复用当前任务，刷新页面后可继续查看；Bot 重启不自动重放。下载复用更新代理、磁盘预检和流式下载，从小米官网获取许可及约 228 MB 的字体包，校验许可和原版可变字体的 SHA-256 后保留在 `data/pb_webui/fonts/misans/`，独立于前端更新。浏览器优先使用本机 MiSans，缺失时按需通过控制台基址下的 `fonts/misans/font.css` 加载带版本的字体并缓存一年。未安装时返回空样式，使用后备字体。
+
 ## 合并顺序
 
 ```text

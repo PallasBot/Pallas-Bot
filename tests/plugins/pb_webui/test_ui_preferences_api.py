@@ -34,6 +34,37 @@ def client(tmp_path, monkeypatch):
     return TestClient(app)
 
 
+def test_font_install_requires_consent_and_shares_active_download(client, monkeypatch):
+    from threading import Event
+
+    from packages.pb_webui import misans
+
+    url = f"{BASE}/misans"
+    release = Event()
+    started = Event()
+    calls = []
+
+    def install(directory, on_progress):
+        calls.append(directory)
+        on_progress({"event": "percent", "milestone_percent": 50, "received": 10, "total": 20})
+        started.set()
+        release.wait(5)
+
+    monkeypatch.setattr(misans, "ensure_misans", install)
+    consent = {"accepted": True}
+    with client:
+        assert client.post(url, json=consent).status_code == 401
+        assert client.post(url, headers=HEADERS, json={"accepted": False}).status_code == 422
+        assert client.get(url, headers=HEADERS).json()["status"] == "idle"
+        try:
+            assert client.post(url, headers=HEADERS, json=consent).json()["status"] == "running"
+            assert started.wait(2)
+            assert client.post(url, headers=HEADERS, json=consent).json()["percent"] == 50
+            assert len(calls) == 1
+        finally:
+            release.set()
+
+
 def image_data(fmt="PNG", size=(12, 20)):
     buf = BytesIO()
     Image.new("RGB", size, "blue").save(buf, format=fmt)

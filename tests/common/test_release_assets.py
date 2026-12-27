@@ -4,7 +4,10 @@ import sys
 from pathlib import Path
 from zipfile import ZipFile
 
+import httpx
 import pytest
+
+from pallas.core.shared.utils.stream_download import sync_stream_download_to_file
 
 from tools.generate_release_contributors import (
     extract_pr_numbers,
@@ -13,6 +16,18 @@ from tools.generate_release_contributors import (
 )
 from tools.refresh_release_notes import replace_announcement
 from tools.repack_webui import repack
+
+
+def test_stream_download_size_limit_preserves_destination(tmp_path, monkeypatch):
+    target = tmp_path / "asset"
+    target.write_bytes(b"old")
+    client = httpx.Client
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, stream=httpx.ByteStream(b"too large")))
+    monkeypatch.setattr(httpx, "Client", lambda **kwargs: client(transport=transport, **kwargs))
+    with pytest.raises(ValueError, match="大小限制"):
+        sync_stream_download_to_file("https://example.org/asset", target, max_bytes=4, chunk_size=3)
+    assert target.read_bytes() == b"old"
+    assert not target.with_suffix(".download").exists()
 
 
 def test_webui_release_repack(tmp_path, monkeypatch):

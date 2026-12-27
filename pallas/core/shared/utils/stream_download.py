@@ -67,6 +67,7 @@ def sync_stream_download_to_file(
     progress_bytes_step: int = DEFAULT_PROGRESS_BYTES_STEP,
     on_progress: Callable[[StreamDownloadProgress], None] | None = None,
     update_network: bool = False,
+    max_bytes: int | None = None,
 ) -> int:
     """同步流式 GET 写入 ``dest``；返回写入字节数。
 
@@ -95,6 +96,8 @@ def sync_stream_download_to_file(
                 resp.raise_for_status()
                 raw_len = resp.headers.get("content-length")
                 total: int | None = int(raw_len) if raw_len and raw_len.isdigit() else None
+                if max_bytes is not None and total and total > max_bytes:
+                    raise ValueError("下载文件超过大小限制")
                 if update_network:
                     from pallas.core.shared.utils.update_preflight import require_space
 
@@ -104,6 +107,8 @@ def sync_stream_download_to_file(
                     for chunk in resp.iter_bytes(chunk_size=chunk_size):
                         if not chunk:
                             continue
+                        if max_bytes is not None and received + len(chunk) > max_bytes:
+                            raise ValueError("下载文件超过大小限制")
                         out.write(chunk)
                         received += len(chunk)
                         if on_progress is None:
