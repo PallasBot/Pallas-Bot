@@ -278,20 +278,6 @@ def decide_current_turn_by_rule(turn: CurrentTurnDecisionInput) -> CurrentTurnDe
             source="rule",
             reason="rule_short_vent_ack",
         )
-    if turn.reply_to_message_id is not None:
-        from pallas.product.llm.reply_target_candidates import note_quote_emitted, should_emit_quote
-
-        candidate_ids = {item.message_id for item in turn.reply_candidates}
-        if turn.reply_to_message_id in candidate_ids and should_emit_quote(turn.group_id):
-            note_quote_emitted(turn.group_id)
-            return _decision(
-                CurrentTurnAction.REPLY,
-                social_action=CurrentTurnSocialAction.ANSWER,
-                delivery_style=CurrentTurnDeliveryStyle.QUOTE,
-                reply_message_id=turn.reply_to_message_id,
-                source="rule",
-                reason="rule_reply_quote",
-            )
     if _VAGUE_ERROR_REQUEST.search(text):
         return _decision(CurrentTurnAction.FOLLOW_UP, source="rule", reason="rule_missing_error_detail")
     if text.startswith(("你怎么看", "你选哪个", "你更喜欢", "换你选")) or (
@@ -349,7 +335,9 @@ def decide_current_turn(
             reason="mention_without_multi_party_overlap",
         )
     reply_message_id = _resolve_reply_message_id(parsed.reply_message_id, turn.reply_candidates)
-    delivery_style = CurrentTurnDeliveryStyle.QUOTE if reply_message_id is not None else parsed.delivery_style
+    delivery_style = parsed.delivery_style
+    if reply_message_id is not None and not turn.select_topic:
+        delivery_style = CurrentTurnDeliveryStyle.QUOTE
     return _decision(
         parsed.action,
         social_action=parsed.social_action,

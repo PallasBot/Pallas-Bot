@@ -216,6 +216,8 @@ HTTP 契约见 [Agent Platform API](/common/webui/api/09-agent-platform)。主�
 
 **一次性提醒与到点回投**
 
+群聊投递将任务类型和原始归属传给首泡发送逻辑。`task.wait`、`task.schedule`、`reminder` 共用定时提醒开关，`background_result` 和 `followup` 分别使用后台结果、约定跟进开关。默认只在首个有效气泡用原生 @ 通知任务发起人，正文无法改收件人。三类通知都不检查或消耗普通聊天的 @ 间隔，仍需通过出口门禁和各自的主动发言预算。关闭通知或没有合法归属时只发正文，私聊保持原投递方式。
+
 LLM 工具、控制台人工入口与后台结果共用 `task_store` 任务存储，支持 `task.wait`、`task.schedule`、`task.create`（统一落到 `reminder`）和 `background_result` 四类可投递任务。任务必须归属 `(bot_id, group_id, user_id)`，私聊的 `group_id` 统一为 `0`；提醒文本去除首尾空白后限 1–200 字，计划时间须在未来 7 天内。`task.create`、`task.cancel`、`person.profile.correct` 等需要审批的工具首次调用会进入待确认草稿，当前用户明确确认后按精确参数执行；群里直接说「2分钟后提醒我喝水」或「定时提醒 <Unix 秒时间戳> 开会」时，消息入口仍可按当前发送者的原始消息直接授予 `task.wait`/`task.schedule` 单次权限。
 
 到期后，调度器在文件锁内领取任务（每类任务只有一个赢家），按原 Bot、群或私聊用户读取会话并生成/整理简短提醒，经过输出检查与投递链路发送；群聊走群消息投递，私聊走 `send_private_msg`。轮询间隔为 15 秒，不保证精准到秒。仅收到投递成功回执才标记完成并写入 `Artifact(kind="reminder")`；超时、离线或投递失败记为失败；领取后进程中断的任务在 5 分钟后标记失败，不自动补发，以免重复打扰。到期后 24 小时仍未处理的提醒会标记为失败。`task.status` 可按 `task_id` 查询，`task.list` 列出当前用户未完成任务，`task.cancel` 在用户确认后取消；查询和取消均按完整三元组隔离。

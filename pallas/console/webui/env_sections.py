@@ -370,7 +370,14 @@ def _llm_section() -> WebuiEnvSection:
             "llm_bubble_delay_base_sec": "LLM_BUBBLE_DELAY_BASE_SEC",
             "llm_bubble_delay_per_char": "LLM_BUBBLE_DELAY_PER_CHAR",
             "llm_bubble_delay_jitter": "LLM_BUBBLE_DELAY_JITTER",
+            "llm_reply_quote_frequency": "LLM_REPLY_QUOTE_FREQUENCY",
+            "llm_reply_quote_cooldown_sec": "LLM_REPLY_QUOTE_COOLDOWN_SEC",
+            "llm_reply_quote_overlap_enabled": "LLM_REPLY_QUOTE_OVERLAP_ENABLED",
+            "llm_reply_mention_enabled": "LLM_REPLY_MENTION_ENABLED",
             "llm_reply_mention_cooldown_sec": "LLM_REPLY_MENTION_COOLDOWN_SEC",
+            "llm_reminder_mention_enabled": "LLM_REMINDER_MENTION_ENABLED",
+            "llm_background_mention_enabled": "LLM_BACKGROUND_MENTION_ENABLED",
+            "llm_followup_mention_enabled": "LLM_FOLLOWUP_MENTION_ENABLED",
             "llm_sticker_fit_enabled": "LLM_STICKER_FIT_ENABLED",
             "llm_chat_sticker_enabled": "LLM_CHAT_STICKER_ENABLED",
             "llm_chat_sticker_cooldown_sec": "LLM_CHAT_STICKER_COOLDOWN_SEC",
@@ -904,11 +911,12 @@ def activate_section(s: WebuiEnvSection, patch: dict, current: dict, validated: 
         try:
             from pallas.core.foundation.config.repo_settings import repo_env_raw_value
             from pallas.product.llm.config import clear_llm_config_cache
-            from pallas.product.llm.webui_ui import SEARCH_FIELD_NAMES
+            from pallas.product.llm.webui_ui import REPLY_TARGET_FIELD_NAMES, SEARCH_FIELD_NAMES
 
             clear_llm_config_cache()
             live_fields = {
                 *SEARCH_FIELD_NAMES,
+                *REPLY_TARGET_FIELD_NAMES,
                 "llm_ambient_turn_window",
                 "llm_ambient_turn_idle_sec",
                 "llm_account_choices_enabled",

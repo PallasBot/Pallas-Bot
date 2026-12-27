@@ -182,6 +182,13 @@ async def deliver_wake(task: TaskRecord) -> str | None:
     if get_bot(bot_id) is not bot:
         return "bot_changed"
     if is_group:
+        delivery_task = {
+            "task_type": "llm_chat",
+            "bot_id": task.bot_id,
+            "group_id": task.group_id,
+            "user_id": task.user_id,
+            "notification_kind": task.name,
+        }
         if task.name == "followup":
             from pallas.product.llm.proactive_emitter import followup_block_reason, run_group_proactive
 
@@ -191,12 +198,7 @@ async def deliver_wake(task: TaskRecord) -> str | None:
                 nonlocal outcome_status
                 outcome = await deliver_llm_callback_success(
                     task.task_id,
-                    {
-                        "task_type": "llm_chat",
-                        "bot_id": task.bot_id,
-                        "group_id": task.group_id,
-                        "user_id": task.user_id,
-                    },
+                    delivery_task,
                     bot=bot,
                     bot_id=task.bot_id,
                     bot_id_str=bot_id,
@@ -214,7 +216,7 @@ async def deliver_wake(task: TaskRecord) -> str | None:
             return None
         outcome = await deliver_llm_callback_success(
             task.task_id,
-            {"task_type": "llm_chat", "bot_id": task.bot_id, "group_id": task.group_id, "user_id": task.user_id},
+            delivery_task,
             bot=bot,
             bot_id=task.bot_id,
             bot_id_str=bot_id,

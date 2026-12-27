@@ -149,6 +149,12 @@ def resolve_conversation_feature_level_raw() -> str:
 
 
 VectorRetrieveMode = Literal["keyword", "embedding", "hybrid", "vector"]
+QuoteFrequency = Literal["never", "occasionally", "often"]
+
+
+def resolve_quote_frequency() -> QuoteFrequency:
+    value = _env_str("LLM_REPLY_QUOTE_FREQUENCY").strip().lower()
+    return value if value in ("never", "often") else "occasionally"
 
 
 def resolve_llm_base_url() -> str:
@@ -269,7 +275,14 @@ class LlmConfig(BaseModel):
     llm_reply_typo_rate: float = Field(default=0.01, ge=0.0, le=1.0)
     llm_reply_trim_terminal_period_enabled: bool = Field(default=True)
     llm_reply_trim_terminal_period_rate: float = Field(default=0.9, ge=0.0, le=1.0)
+    llm_reply_quote_frequency: QuoteFrequency = "occasionally"
+    llm_reply_quote_cooldown_sec: int = Field(default=30, ge=0, le=86400)
+    llm_reply_quote_overlap_enabled: bool = True
+    llm_reply_mention_enabled: bool = True
     llm_reply_mention_cooldown_sec: int = Field(default=900, ge=0, le=86400)
+    llm_reminder_mention_enabled: bool = True
+    llm_background_mention_enabled: bool = True
+    llm_followup_mention_enabled: bool = True
     llm_sticker_fit_enabled: bool = Field(default=False)
     llm_chat_sticker_enabled: bool = Field(default=True)
     llm_chat_sticker_cooldown_sec: int = Field(default=90, ge=0, le=86400)
@@ -519,7 +532,14 @@ def get_llm_config() -> LlmConfig:
             llm_reply_typo_rate=_env_float("LLM_REPLY_TYPO_RATE", 0.01),
             llm_reply_trim_terminal_period_enabled=_env_bool("LLM_REPLY_TRIM_TERMINAL_PERIOD_ENABLED", True),
             llm_reply_trim_terminal_period_rate=_env_float("LLM_REPLY_TRIM_TERMINAL_PERIOD_RATE", 0.9),
+            llm_reply_quote_frequency=resolve_quote_frequency(),
+            llm_reply_quote_cooldown_sec=_env_int("LLM_REPLY_QUOTE_COOLDOWN_SEC", 30),
+            llm_reply_quote_overlap_enabled=_env_bool("LLM_REPLY_QUOTE_OVERLAP_ENABLED", True),
+            llm_reply_mention_enabled=_env_bool("LLM_REPLY_MENTION_ENABLED", True),
             llm_reply_mention_cooldown_sec=_env_int("LLM_REPLY_MENTION_COOLDOWN_SEC", 900),
+            llm_reminder_mention_enabled=_env_bool("LLM_REMINDER_MENTION_ENABLED", True),
+            llm_background_mention_enabled=_env_bool("LLM_BACKGROUND_MENTION_ENABLED", True),
+            llm_followup_mention_enabled=_env_bool("LLM_FOLLOWUP_MENTION_ENABLED", True),
             llm_sticker_fit_enabled=_env_bool("LLM_STICKER_FIT_ENABLED", False),
             llm_chat_sticker_enabled=_env_bool("LLM_CHAT_STICKER_ENABLED", True),
             llm_chat_sticker_cooldown_sec=_env_int("LLM_CHAT_STICKER_COOLDOWN_SEC", 90),

@@ -862,6 +862,8 @@ def test_llm_section_payload_exposes_ui_metadata(isolated_webui_settings) -> Non
     patch = {
         "llm_ambient_turn_window": False, "llm_ambient_turn_idle_sec": 2.25,
         "llm_account_choices_enabled": True, "llm_plan_checkin_enabled": True,
+        "llm_reply_quote_frequency": "often", "llm_reply_quote_cooldown_sec": 0,
+        "llm_reply_mention_enabled": False, "llm_background_mention_enabled": False,
     }
     saved = apply_webui_env_section_patch("llm", patch)
     stored = json.loads(isolated_webui_settings.read_text(encoding="utf-8"))["env"]
@@ -898,6 +900,8 @@ def test_llm_section_payload_exposes_ui_metadata(isolated_webui_settings) -> Non
     assert by_name["llm_memory_decay_half_life_days"]["ui_surface"] == "advanced"
     assert by_name["web_search_provider"]["kind"] == "enum"
     assert by_name["web_search_strategy"]["kind"] == "enum"
+    assert by_name["llm_reply_quote_frequency"]["kind"] == "enum"
+    assert by_name["llm_reply_mention_cooldown_sec"]["ui_depends_on"] == {"llm_reply_mention_enabled": "true"}
     assert by_name["web_search_fallback_order"]["kind"] == "json"
     assert by_name["web_search_provider"]["ui_surface"] == "search"
     assert by_name["llm_reply_typo_rate"]["ui_depends_on"] == {

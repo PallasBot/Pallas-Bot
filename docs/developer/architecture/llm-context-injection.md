@@ -205,18 +205,15 @@ Provider 已显式声明 `image` 时，`vision_messages` 在请求前下载这�
 
 - 目的：给「不值得完整回复但不该静默」的消息一个低成本带角色回应，缓解 bot 在低价值消息上的持续沉默。
 
-### 引用的原生引用（QUOTE 决策）
+### 群聊原生引用
 
-用户引用某条最近消息时（OneBot 引用段，`extract_reply_id_from_raw_message` 从 `raw_message` 解析正数或负数 ID），rule 路径可能判 `QUOTE` 而非普通回复：
+选话题只确定回复对象。发送首个有效气泡前，根据当时的群消息距离和交谈情况决定是否引用，不增加模型调用或发言次数。
 
-- 仅当非零引用目标在**本群最近候选**（`reply_target_candidates`，deque maxlen 6）内时，rule 才可能判 `QUOTE`——正数、负数均按原值精确匹配；未知、过期、跨群或 0/非法目标退化为普通 `PLAIN` 回复。
+- 默认目标为当前消息。`validated_quote_id` 要求 ID 同时命中本群任务候选（`reply_target_candidates`，最多 6 条近期消息）和本轮允许的锚点（当前消息、协议引用或排队指定目标）。非零正负 ID 精确匹配，布尔值和非法 ID 不参与引用。
 - 候选按本进程登记顺序维护，不代表 QQ 真实时序；构造某条消息的候选时只返回本群 deque 中该 ID 及此前登记项。延迟任务按被处理消息在登记序列中的位置截断，不按 ID 大小排序；当前 ID 未找到、已淘汰或无效时返回空，后续登记的候选不混入；未指定当前 ID 的枚举 API 仍保留全量枚举行为。
-- 群级节流：每群冷却 `_QUOTE_COOLDOWN_SEC`（默认 120s）+ 命中概率 `_QUOTE_EMIT_PROBABILITY`（默认 0.25），避免连珠炮式的引用（「一次对话不会每条都 quote」）。
-- 决策在 `CurrentTurnDecisionInput.reply_to_message_id` 传入、`decide_current_turn_by_rule` 产出 `QUOTE + reply_message_id`（`source="rule"`，reason `rule_reply_quote`），零 LLM。
-- 模型决策的 ID 支持非零整数及既有 Pydantic 数字字符串转换；0、布尔值、非法值与候选之外的伪造 ID 不会生成有效 QUOTE。发送侧 `delivery.py:_resolve_quote_reply_target` 再校验所引用 ID 必须精确存在于任务的 `reply_candidate_ids`，否则降级为纯文本；引用装饰只加在首个发送段。
+- 「引用与提及」默认偶尔引用。按优先顺序：排队或隔至少 4 条真人消息 80%，多人交错 70%，他人插话 40%，旁听或有后续消息 20%，连续对话 5%，其他 12%。可关闭多人交错和插话加权；经常档概率翻倍、最高 95%，从不档禁用引用。
+- 同群引用默认间隔 30 秒，首泡成功才计时。发送期间保留占位，失败或取消后释放。
 - 原始 reply ID 为 0 时，解析器仍返回 0，`event_has_reply_target` 的既有 matcher 路由语义不变；当前轮决策仍拒绝 0（延续旧 schema 对 0 的拒绝行为），准备任务捕获该验证失败并跳过提交；0 不会登记为候选，也不能通过 QUOTE 校验。共享 extractor 也用于复读禁言：raw-only 负引用可在命令文本中触发 matcher，但仍需 @ 到本 Bot，且继续经过原有 `repeater.ban` 命令权限 / ACL；direct handler 仅为该负 ID 路径增加回退，正数 raw-only 行为不变。
-
-来源：审计发现 `delivery_style=QUOTE` 实际从未决出—— rule 路径原本不产 QUOTE、且未配置回复决策模型时不会产生模型判定。本机制不新建配置、不增加 LLM 调用。
 
 ### 长会话压缩
 

@@ -1,7 +1,7 @@
 """群内社交工具：查询主人/群成员，生成受控提及令牌。
 
 隐私规则：只有主人与 bot 同群时才返回主人身份；不在群时不透露任何身份信息。
-LLM 回复中写 ``[[@key]]`` 占位符，发送前由 delivery 校验授权后替换为 CQ at。
+LLM 回复中写 ``[[@key]]`` 占位符，发送前由 delivery 校验授权并构造原生提及。
 """
 
 from __future__ import annotations
@@ -31,13 +31,15 @@ except Exception:  # pragma: no cover - 测试环境无 nonebot 时兜底
 _MENTION_GRANT_TTL_SEC = 300.0
 _MEMBER_CACHE_TTL_SEC = 30.0
 # 提及占位符：LLM 可能输出单/双括号或裸 @key；带括号的未授权项会被删除
-_MENTION_PLACEHOLDER_RE = re.compile(r"(?:\[{1,2}|【|（|\(|「)?\s*@([^\s\]】）)」]+)\s*(?:\]{1,2}|】|）|\)|」)?")
+_MENTION_PLACEHOLDER_RE = re.compile(
+    r"(?:\[{1,2}|【|（|\(|「)\s*@([^\s\]】）)」]+)\s*(?:\]{1,2}|】|）|\)|」)"
+    r"|(?<![a-zA-Z0-9._+-])@((?:master|member)_\d+)(?![a-zA-Z0-9_])"
+)
 _CQ_SEGMENT_RE = re.compile(r"\[CQ:[^\]]*\]", re.IGNORECASE)
 _DISPLAY_CONTROL_RE = re.compile(r"[\[\]【】（）()@]")
 
 _grants_lock = threading.Lock()
 _grants: dict[tuple[int, int, str], dict[str, tuple[int, float]]] = {}
-_social_requests: dict[tuple[int, int, str], float] = {}
 _member_cache_lock = threading.Lock()
 _member_cache: dict[tuple[int, int], tuple[float, tuple[dict[str, Any], ...]]] = {}
 
@@ -45,7 +47,6 @@ _member_cache: dict[tuple[int, int], tuple[float, tuple[dict[str, Any], ...]]] =
 def clear_social_mention_state() -> None:
     with _grants_lock:
         _grants.clear()
-        _social_requests.clear()
     with _member_cache_lock:
         _member_cache.clear()
 
@@ -74,16 +75,6 @@ def grant_mention(
     return key
 
 
-def mark_social_request(bot_id: int, group_id: int, request_id: str) -> None:
-    request = str(request_id or "").strip()
-    if not request:
-        return
-    with _grants_lock:
-        now = time.time()
-        _prune_grants_locked(now)
-        _social_requests[(int(bot_id), int(group_id), request)] = now + _MENTION_GRANT_TTL_SEC
-
-
 def resolve_mention_qq(bot_id: int, group_id: int, request_id: str, key: str) -> int | None:
     request = str(request_id or "").strip()
     k = str(key or "").strip()
@@ -102,17 +93,16 @@ def resolve_mention_qq(bot_id: int, group_id: int, request_id: str, key: str) ->
         return entry[0]
 
 
-def replace_mention_tokens(text: str, *, bot_id: int, group_id: int, request_id: str) -> str:
-    """把已授权的提及占位符替换为 CQ at；带括号的未授权项删除，裸 @ 保留。"""
+def extract_mention_tokens(segments: list[str]) -> tuple[list[str], list[str]]:
+    """正文与授权键分离，未授权的占位符也不进入会话。"""
+    keys: list[str] = []
 
     def repl(match: re.Match[str]) -> str:
-        qq = resolve_mention_qq(bot_id, group_id, request_id, match.group(1))
-        if qq is not None:
-            return f"[CQ:at,qq={qq}]"
-        raw = match.group(0)
-        return raw if raw.startswith("@") else ""
+        keys.append(match.group(1) or match.group(2))
+        return ""
 
-    return _MENTION_PLACEHOLDER_RE.sub(repl, str(text or ""))
+    cleaned = [text for segment in segments if (text := _MENTION_PLACEHOLDER_RE.sub(repl, segment).strip())]
+    return cleaned, list(dict.fromkeys(keys))
 
 
 def _prune_grants_locked(now: float) -> None:
@@ -122,18 +112,6 @@ def _prune_grants_locked(now: float) -> None:
             bucket.pop(key, None)
         if not bucket:
             _grants.pop(scope, None)
-    for scope, expires_at in tuple(_social_requests.items()):
-        if expires_at <= now:
-            _social_requests.pop(scope, None)
-
-
-def is_social_request(bot_id: int, group_id: int, request_id: str) -> bool:
-    request = str(request_id or "").strip()
-    if not request:
-        return False
-    with _grants_lock:
-        _prune_grants_locked(time.time())
-        return (int(bot_id), int(group_id), request) in _social_requests
 
 
 def parse_superuser_ids() -> list[int]:
@@ -268,7 +246,7 @@ def register_social_tools() -> None:
             handler=handle_member_find,
             capabilities=frozenset({ToolCapability.READ_ONLY.value}) | base,
             visibility="deferred",
-            hints=frozenset({"群里有没有", "有没有人叫", "找一下", "喊一下", "@一下", "叫一下", "是谁在群里"}),
+            hints=frozenset({"群里有没有", "有没有人叫", "找一下", "喊一下", "@一下", "艾特", "叫一下", "是谁在群里"}),
             estimated_duration_ms=600,
             display_mode="detail",
         )
@@ -281,7 +259,6 @@ async def handle_master_info(arguments: dict[str, Any], context: ToolInvokeConte
         return {"ok": False, "error": "group_context_required"}
     if not context.request_id:
         return {"ok": False, "error": "request_context_required"}
-    mark_social_request(context.bot_id, context.group_id, context.request_id)
     bot = await _bot_for(context.bot_id)
     if bot is None:
         return {"ok": False, "error": "bot_unavailable"}
@@ -331,7 +308,6 @@ async def handle_member_find(arguments: dict[str, Any], context: ToolInvokeConte
         return {"ok": False, "error": "group_context_required"}
     if not context.request_id:
         return {"ok": False, "error": "request_context_required"}
-    mark_social_request(context.bot_id, context.group_id, context.request_id)
     query = str((arguments or {}).get("query") or "").strip()
     if not query:
         return {"ok": False, "error": "query_required"}
@@ -344,7 +320,7 @@ async def handle_member_find(arguments: dict[str, Any], context: ToolInvokeConte
     folded_query = query.casefold()
     for row in members:
         qq = row.get("user_id")
-        if qq is None or int(qq) in seen:
+        if qq is None or int(qq) in seen or int(qq) == context.bot_id:
             continue
         qq_int = int(qq)
         name = social_display_name_from_row(row)
@@ -361,8 +337,7 @@ async def handle_member_find(arguments: dict[str, Any], context: ToolInvokeConte
         name = await _member_display_name(bot, context.group_id, qq)
         if name is None or social_member_match_score(name, folded_query) is None:
             continue
-        key = grant_mention(context.bot_id, context.group_id, context.request_id, "member", qq)
-        matches.append({"key": key, "name": name})
+        matches.append({"name": name, "user_id": qq})
     if not matches:
         log_rate_limited(logger, "info", "llm.social.member_find", "social member lookup completed with no match")
         return {
@@ -372,6 +347,20 @@ async def handle_member_find(arguments: dict[str, Any], context: ToolInvokeConte
                 "matches": [],
             },
         }
+    exact = [item for item in matches if item["name"].casefold() == folded_query]
+    candidates = exact or matches
+    if len(candidates) != 1 or (len(scored) > 1 and (not exact or scored[1][0] == 0)):
+        return {
+            "ok": True,
+            "result": {
+                "summary": "有多位匹配的群成员，请追问更具体的群名片，不要猜测或 @。",
+                "member_names": [item["name"] for item in candidates],
+                "matches": [],
+            },
+        }
+    member = candidates[0]
+    key = grant_mention(context.bot_id, context.group_id, context.request_id, "member", member["user_id"])
+    matches = [{"key": key, "name": member["name"]}]
     log_rate_limited(
         logger,
         "info",
@@ -385,6 +374,6 @@ async def handle_member_find(arguments: dict[str, Any], context: ToolInvokeConte
             "summary": f"找到 {len(matches)} 位匹配的群成员",
             "matches": matches,
             "member_names": [item["name"] for item in matches],
-            "hint": "想 @ 某成员时在回复中写对应的 [[@key]]（如 [[@member_0]]），不想 @ 就只提名字。",
+            "hint": f"需要 @ 时在正文前写 [[@{key}]]，否则只提名字。",
         },
     }

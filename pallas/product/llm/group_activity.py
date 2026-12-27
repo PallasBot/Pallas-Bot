@@ -124,6 +124,16 @@ def has_interleaved_speakers(group_id: int, message_id: int, user_id: int, bot_i
     return False
 
 
+def reply_distance(group_id: int, message_id: int, user_id: int) -> tuple[int, bool]:
+    """发送前计算目标之后的真人消息数，以及是否有其他人插话。"""
+    state = _ACTIVITY.get(group_id)
+    if not state or message_id not in state.message_seq:
+        return 0, False
+    anchor = state.message_seq[message_id]
+    newer = [uid for _, uid, seq in state.humans if seq > anchor]
+    return len(newer), any(uid != user_id for uid in newer)
+
+
 def note_bot_delivery(
     group_id: int | None,
     *,

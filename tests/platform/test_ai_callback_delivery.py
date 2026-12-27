@@ -106,6 +106,7 @@ def test_build_group_text_message_keeps_plain_text_plain() -> None:
 
 
 def test_build_group_text_message_can_quote_or_mention_a_member() -> None:
+    assert [segment.type for segment in build_group_text_message("[CQ:at,qq=all]")] == ["text"]
     quoted = build_group_text_message("收到", reply_to_message_id=123)
     mentioned = build_group_text_message("收到", at_user_id=456)
 
@@ -122,6 +123,10 @@ async def test_llm_callback_delivers_json_reply_segments_in_order_with_first_dec
     monkeypatch,
     reply_message_id: int,
 ) -> None:
+    from pallas.product.llm import reply_target_candidates
+
+    monkeypatch.setattr(reply_target_candidates, "_LAST_QUOTE_AT", {})
+    monkeypatch.setattr(reply_target_candidates.random, "random", lambda: 0.0)
     sent: list[tuple[str, dict]] = []
     delays: list[float] = []
 
@@ -371,107 +376,227 @@ async def test_direct_candidate_bypasses_structured_parser(monkeypatch) -> None:
     assert sent == ["第一句。\n第二句。"]
 
 
-def test_llm_quote_delivery_uses_validated_candidate_id() -> None:
-    task = {
-        "task_type": "llm_chat",
-        "reply_delivery_style": "QUOTE",
-        "reply_to_message_id": 88,
-        "reply_candidate_ids": [87, 88],
-    }
-
-    assert llm_delivery.resolve_llm_reply_delivery(
-        task,
-        group_id=123,
-        mention_cooldown_sec=900,
-    ) == (88, None)
-    assert llm_delivery.resolve_llm_reply_delivery(
-        {**task, "reply_to_message_id": 999},
-        group_id=123,
-        mention_cooldown_sec=900,
-    ) == (None, None)
-    assert llm_delivery.resolve_llm_reply_delivery(
-        {**task, "reply_candidate_ids": [87]},
-        group_id=123,
-        mention_cooldown_sec=900,
-    ) == (None, None)
-    assert llm_delivery.resolve_llm_reply_delivery(
-        {**task, "reply_anchor_ids": [87]}, group_id=123, mention_cooldown_sec=900
-    ) == (None, None)
+def test_llm_quote_delivery_requires_valid_candidate_and_anchor() -> None:
+    task = {"reply_candidate_ids": [87, 88, -88]}
+    for target in (88, -88):
+        assert llm_delivery.validated_quote_id(task, target) == target
+        assert llm_delivery.validated_quote_id(task | {"reply_anchor_ids": [87]}, target) is None
+    for target in (999, -999, 0, True, "9" * 5000):
+        assert llm_delivery.validated_quote_id(task, target) is None
+    for target in (0, True, "9" * 5000):
+        assert llm_delivery.validated_quote_id({"reply_candidate_ids": [target]}, target) is None
 
 
-def test_llm_quote_delivery_accepts_negative_candidate_id_but_not_zero_or_boolean() -> None:
-    task = {
-        "task_type": "llm_chat",
-        "reply_delivery_style": "QUOTE",
-        "reply_to_message_id": -88,
-        "reply_candidate_ids": [-87, -88],
-    }
-
-    assert llm_delivery.resolve_llm_reply_delivery(
-        task,
-        group_id=123,
-        mention_cooldown_sec=900,
-    ) == (-88, None)
-    assert llm_delivery.resolve_llm_reply_delivery(
-        {**task, "reply_to_message_id": -999},
-        group_id=123,
-        mention_cooldown_sec=900,
-    ) == (None, None)
-    assert llm_delivery.resolve_llm_reply_delivery(
-        {**task, "reply_to_message_id": 0, "reply_candidate_ids": [0]},
-        group_id=123,
-        mention_cooldown_sec=900,
-    ) == (None, None)
-    assert llm_delivery.resolve_llm_reply_delivery(
-        {**task, "reply_to_message_id": True, "reply_candidate_ids": [True]},
-        group_id=123,
-        mention_cooldown_sec=900,
-    ) == (None, None)
+@pytest.mark.asyncio
+async def test_overlap_prefers_quote_and_limits_fallback_at(outbound):
+    _, cfg, send = outbound
+    task = dict(is_to_me=True, message_id=88, reply_candidate_ids=[88], has_multi_party_overlap=True)
+    (first,) = await send("好呀", **task)
+    assert [seg.type for seg in first] == ["reply", "text"]
+    task["reply_candidate_ids"] = []
+    (fallback,) = await send("好呀", **task)
+    assert fallback[0].type == "at" and fallback[0].data["qq"] == "7"
+    assert await send("好呀", **task) == ["好呀"]
+    cfg.llm_reply_mention_cooldown_sec = 0
+    assert await send("好呀", **(task | {"has_multi_party_overlap": False, "reply_delivery_style": "MENTION"})) == [
+        "好呀"
+    ]
 
 
-def test_llm_quote_delivery_degrades_oversized_message_id_strings() -> None:
-    oversized_id = "9" * 5000
+@pytest.fixture
+def outbound(monkeypatch):
+    from pallas.product.llm import reply_target_candidates
 
-    assert llm_delivery.resolve_llm_reply_delivery(
-        {
-            "task_type": "llm_chat",
-            "reply_delivery_style": "QUOTE",
-            "reply_to_message_id": oversized_id,
-            "reply_candidate_ids": [oversized_id],
-        },
-        group_id=123,
-        mention_cooldown_sec=900,
-    ) == (None, None)
-
-
-def test_llm_mention_delivery_requires_multi_party_and_respects_group_cooldown(monkeypatch) -> None:
     monkeypatch.setattr(llm_delivery, "_MENTION_LAST_SENT_AT", {})
-    task = {
-        "task_type": "llm_chat",
-        "reply_delivery_style": "MENTION",
-        "has_multi_party_overlap": True,
-        "user_id": 456,
-    }
+    monkeypatch.setattr(reply_target_candidates, "_LAST_QUOTE_AT", {})
+    monkeypatch.setattr(reply_target_candidates.random, "random", lambda: 0.0)
+    monkeypatch.setattr(llm_delivery, "should_append_llm_session", lambda _: False)
+    monkeypatch.setattr(llm_delivery, "bubble_delay_seconds", lambda _: 0)
+    cfg = LlmConfig(llm_reply_postprocess_enabled=False)
+    monkeypatch.setattr(llm_delivery, "get_llm_config", lambda: cfg)
+    bot = SimpleNamespace(self_id="99", call_api=AsyncMock(return_value={"message_id": 11}))
 
-    assert llm_delivery.resolve_llm_reply_delivery(
-        task,
-        group_id=123,
-        mention_cooldown_sec=900,
-        now=1000,
-    ) == (None, 456)
-    llm_delivery.note_llm_reply_mention_sent(123, now=1000)
-    assert llm_delivery.resolve_llm_reply_delivery(
-        task,
-        group_id=123,
-        mention_cooldown_sec=900,
-        now=1001,
-    ) == (None, None)
-    assert llm_delivery.resolve_llm_reply_delivery(
-        {**task, "has_multi_party_overlap": False},
-        group_id=123,
-        mention_cooldown_sec=900,
-        now=2000,
-    ) == (None, None)
+    async def send(text, **fields):
+        task = dict(task_type="llm_chat", bot_id=99, group_id=42, user_id=7) | fields
+        bot.call_api.reset_mock()
+        await llm_delivery.deliver_llm_callback_success(
+            "turn",
+            task,
+            bot=bot,
+            group_id=42,
+            bot_id=99,
+            bot_id_str="99",
+            text=text,
+            parsed_agent_trace=None,
+            history_summary=None,
+            history_keep_messages=None,
+        )
+        return [call.kwargs["message"] for call in bot.call_api.await_args_list]
+
+    return bot, cfg, send
+
+
+@pytest.mark.asyncio
+async def test_scheduled_notifications_mention_owner_once_per_task(monkeypatch, outbound):
+    from pallas.product.llm.orchestration import scheduler
+
+    bot, cfg, _ = outbound
+    monkeypatch.setattr(scheduler, "get_bot", lambda _: bot)
+    monkeypatch.setattr(
+        scheduler, "generate_wake_reply", AsyncMock(return_value='{"reply_segments":["该喝水了","别忘了"]}')
+    )
+    llm_delivery.note_llm_reply_mention_sent(42)
+    for uid, name in enumerate(("task.wait", "task.schedule", "reminder", "background_result", "followup"), 7):
+        task = SimpleNamespace(name=name, bot_id=99, group_id=42, user_id=uid, task_id=name)
+        assert await scheduler.deliver_wake(task) is None
+        first, second = [call.kwargs["message"] for call in bot.call_api.await_args_list]
+        assert isinstance(first, Message) and first[0].type == "at" and first[0].data["qq"] == str(uid)
+        assert second == "别忘了"
+        bot.call_api.reset_mock()
+    cfg.llm_reminder_mention_enabled = False
+    task.name = "reminder"
+    assert await scheduler.deliver_wake(task) is None
+    assert bot.call_api.await_args_list[0].kwargs["message"] == "该喝水了"
+    bot.call_api.reset_mock()
+    task.group_id = 0
+    cfg.llm_reminder_mention_enabled = True
+    scheduler.generate_wake_reply.return_value = "该喝水了"
+    monkeypatch.setattr(llm_delivery, "append_llm_message", AsyncMock())
+    assert await scheduler.deliver_wake(task) is None
+    bot.call_api.assert_awaited_once_with("send_private_msg", user_id=task.user_id, message="该喝水了")
+
+
+@pytest.mark.asyncio
+async def test_chat_quotes_current_message_after_interruption_and_only_cools_on_success(monkeypatch, outbound):
+    from pallas.product.llm import group_activity, reply_target_candidates
+
+    bot, cfg, send = outbound
+    group_activity.clear_group_activity_for_tests()
+    group_activity.observe_human_message(42, 7, message_id=-22)
+    monkeypatch.setattr(reply_target_candidates.random, "random", lambda: 0.28)
+    task = dict(message_id=-22, reply_candidate_ids=[-22], reply_anchor_ids=[-22], is_to_me=True)
+    assert await send("好的", **task) == ["好的"]
+    group_activity.observe_human_message(42, 8, message_id=24)
+    from pallas.core.platform.ai_callback.delivery import NetworkError
+
+    bot.call_api.side_effect = NetworkError("failed")
+    await send("好的", **task)
+    bot.call_api.side_effect = None
+    (first,) = await send("好的", **task)
+    assert isinstance(first, Message) and first[0].type == "reply" and first[0].data["id"] == "-22"
+    assert await send("好的", **task) == ["好的"]
+    cfg.llm_reply_quote_frequency = "never"
+    cfg.llm_reply_quote_cooldown_sec = 0
+    assert await send("好的", **task) == ["好的"]
+    group_activity.clear_group_activity_for_tests()
+
+
+@pytest.mark.asyncio
+async def test_social_mentions_are_native_scoped_and_deduplicated(outbound):
+    from pallas.product.llm.tools import social
+
+    _, cfg, send = outbound
+    social.clear_social_mention_state()
+    key = social.grant_mention(99, 42, "turn", "member", 8)
+    token = f"[[@{key}]]"
+    first, second = await send(
+        f'{{"reply_segments":["{token}你好","{token}再见"]}}',
+        reply_delivery_style="QUOTE",
+        reply_to_message_id=22,
+        reply_candidate_ids=[22],
+    )
+    assert [seg.type for seg in first] == ["reply", "at", "text"]
+    assert first[1].data["qq"] == "8" and second == "再见"
+    assert await send(token + "你好") == ["你好"]
+    social.clear_social_mention_state()
+    assert await send(token + "你好") == ["你好"]
+    cfg.llm_reply_mention_cooldown_sec = 0
+    (mine,) = await send("收到", is_to_me=True, user_text="艾特我一下")
+    assert mine[0].type == "at" and mine[0].data["qq"] == "7"
+    quoted = dict(
+        is_to_me=True,
+        user_text="帮我艾特一下被引用的人",
+        quoted_message_id=-21,
+        quoted_sender_id=12,
+        reply_candidate_ids=[-21],
+        reply_anchor_ids=[-21],
+    )
+    (other,) = await send("收到", **quoted)
+    assert other[0].type == "at" and other[0].data["qq"] == "12"
+    assert await send("收到", **(quoted | {"reply_anchor_ids": [23]})) == ["收到"]
+    cfg.llm_reply_mention_enabled = False
+    assert await send("收到", is_to_me=True, user_text="艾特我一下") == ["收到"]
+
+
+@pytest.mark.asyncio
+async def test_mention_boundaries_and_delivery_signals(outbound, monkeypatch):
+    from pallas.product.llm.tools import social
+
+    _, cfg, send = outbound
+    events = []
+    monkeypatch.setattr(llm_delivery, "record_turn_event", lambda **event: events.append(event))
+    social.clear_social_mention_state()
+    key = social.grant_mention(99, 43, "turn", "member", 8)
+    token = f"[[@{key}]]"
+    assert await send(token + "你好") == ["你好"]
+    assert "mention_invalid" in events[-1]["signals"]
+    social.grant_mention(99, 42, "turn", "member", 8, ttl_sec=1)
+    assert await send(token + "你好", request_id="other") == ["你好"]
+    with monkeypatch.context() as clock:
+        later = social.time.time() + 2
+        clock.setattr(social.time, "time", lambda: later)
+        assert await send(token + "你好") == ["你好"]
+    for owner in (0, -7, True, "all", 99):
+        assert await send(token + "你好", notification_kind="reminder", user_id=owner) == ["你好"]
+    assert await send("收到", is_to_me=True, user_text="别艾特我") == ["收到"]
+    cfg.llm_reply_mention_enabled = False
+    (first,) = await send(token + "你好", notification_kind="reminder")
+    assert first[0].data["qq"] == "7"
+    assert events[-1]["signals"] == ("mention_reminder", "at", "first_sent")
+    assert events[-1]["text"] == "你好"
+
+
+@pytest.mark.asyncio
+async def test_ambiguous_member_lookup_does_not_grant_mentions(monkeypatch):
+    from pallas.product.llm.tools import social
+
+    social.clear_social_mention_state()
+    rows = [{"user_id": uid, "card": "小明"} for uid in (7, 8)]
+    monkeypatch.setattr(social, "_bot_for", AsyncMock(return_value=object()))
+    monkeypatch.setattr(social, "cached_group_member_rows", AsyncMock(return_value=rows))
+    monkeypatch.setattr(social, "_member_display_name", AsyncMock(return_value="小明"))
+    context = SimpleNamespace(bot_id=99, group_id=42, request_id="lookup")
+    result = await social.handle_member_find({"query": "小明"}, context)
+    assert result["result"]["matches"] == []
+    assert social.resolve_mention_qq(99, 42, "lookup", "member_0") is None
+
+
+@pytest.mark.asyncio
+async def test_overlapping_replies_reserve_quote_and_mention_until_receipt(outbound):
+    import asyncio
+
+    bot, _, send = outbound
+    entered, release = asyncio.Event(), asyncio.Event()
+    sent = []
+
+    async def capture(method, **kwargs):
+        sent.append(kwargs["message"])
+        if len(sent) == 1:
+            entered.set()
+            await release.wait()
+        return {"message_id": 11}
+
+    bot.call_api.side_effect = capture
+    task = dict(message_id=22, reply_candidate_ids=[22], is_to_me=True, user_text="艾特我一下")
+    first = asyncio.create_task(send("好的", **task))
+    await asyncio.wait_for(entered.wait(), timeout=2)
+    try:
+        await send("收到", **task)
+    finally:
+        release.set()
+        await first
+    assert [seg.type for seg in sent[0]] == ["reply", "at", "text"]
+    assert sent[1] == "收到"
 
 
 def test_extract_sticker_marker_and_intent_mapping() -> None:

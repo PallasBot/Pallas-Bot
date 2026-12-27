@@ -14,7 +14,6 @@ _RECENT_REPLY_TARGETS: dict[int, deque[ReplyTargetCandidate]] = defaultdict(
     lambda: deque(maxlen=_MAX_CANDIDATES_PER_GROUP)
 )
 
-_QUOTE_COOLDOWN_SEC = 120
 _QUOTE_LOCK = threading.Lock()
 _LAST_QUOTE_AT: dict[int, float] = {}
 
@@ -79,25 +78,34 @@ def clear_reply_target_candidates() -> None:
     _RECENT_REPLY_TARGETS.clear()
 
 
-_QUOTE_EMIT_PROBABILITY = 0.25
+def quote_probability(task: dict, group_id: int, message_id: int, *, enhance_overlap: bool) -> float:
+    from pallas.product.llm.group_activity import reply_distance
+
+    distance, interrupted = reply_distance(group_id, message_id, task.get("user_id"))
+    if distance >= 4 or task.get("queued_reply"):
+        return 0.8
+    if enhance_overlap and task.get("has_multi_party_overlap"):
+        return 0.7
+    if enhance_overlap and interrupted:
+        return 0.4
+    if task.get("speak_trigger") == "ambient" or distance:
+        return 0.2
+    if task.get("speak_trigger") == "followup" or task.get("recent_dialogue"):
+        return 0.05
+    return 0.12
 
 
-def should_emit_quote(
-    group_id: int | None,
-    *,
-    rng: random.Random | None = None,
-    now: float | None = None,
-) -> bool:
-    """Whether a reply-to-candidate may be delivered as a native quote."""
-    rng = rng or random.Random()
-    if group_id is None or int(group_id) <= 0:
-        return False
-    ts = now if now is not None else time.time()
+def quote_decision(task: dict, group_id: int, message_id: int, cfg) -> str:
+    if cfg.llm_reply_quote_frequency == "never":
+        return "quote_disabled"
     with _QUOTE_LOCK:
-        last = _LAST_QUOTE_AT.get(int(group_id))
-        if last is not None and (ts - last) < _QUOTE_COOLDOWN_SEC:
-            return False
-    return rng.random() < _QUOTE_EMIT_PROBABILITY
+        last = _LAST_QUOTE_AT.get(group_id)
+        if last is not None and time.monotonic() - last < cfg.llm_reply_quote_cooldown_sec:
+            return "quote_cooldown"
+    chance = quote_probability(task, group_id, message_id, enhance_overlap=cfg.llm_reply_quote_overlap_enabled)
+    if cfg.llm_reply_quote_frequency == "often":
+        chance = min(0.95, chance * 2)
+    return "quote_selected" if random.random() < chance else "quote_skipped"
 
 
 def note_quote_emitted(group_id: int | None, *, now: float | None = None) -> None:
@@ -105,4 +113,4 @@ def note_quote_emitted(group_id: int | None, *, now: float | None = None) -> Non
     if group_id is None or int(group_id) <= 0:
         return
     with _QUOTE_LOCK:
-        _LAST_QUOTE_AT[int(group_id)] = now if now is not None else time.time()
+        _LAST_QUOTE_AT[int(group_id)] = now if now is not None else time.monotonic()

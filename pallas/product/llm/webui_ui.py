@@ -39,6 +39,17 @@ STRATEGY_AREAS: list[dict[str, str]] = [
     {"id": "advanced", "label": "进阶设置"},
 ]
 
+REPLY_TARGET_FIELD_NAMES = (
+    "llm_reply_quote_frequency",
+    "llm_reply_quote_cooldown_sec",
+    "llm_reply_quote_overlap_enabled",
+    "llm_reply_mention_enabled",
+    "llm_reply_mention_cooldown_sec",
+    "llm_reminder_mention_enabled",
+    "llm_background_mention_enabled",
+    "llm_followup_mention_enabled",
+)
+
 STRATEGY_GROUPS: list[dict[str, Any]] = [
     _group(
         "speak-perception",
@@ -148,16 +159,23 @@ STRATEGY_GROUPS: list[dict[str, Any]] = [
     ),
     _group(
         "bubble-mention",
-        "气泡与提及",
+        "多气泡节奏",
         "advanced",
         "advanced",
         (
             "llm_bubble_delay_base_sec",
             "llm_bubble_delay_per_char",
             "llm_bubble_delay_jitter",
-            "llm_reply_mention_cooldown_sec",
         ),
-        description="多气泡之间的停顿节奏，以及模型在回复里主动 @ 群成员的最短间隔。",
+        description="调整一条回复拆成多条消息时的停顿。",
+    ),
+    _group(
+        "reply-target",
+        "引用与提及",
+        "advanced",
+        "advanced",
+        REPLY_TARGET_FIELD_NAMES,
+        description="引用标明回复的是哪条消息。群内任务通知单独控制，不占用聊天的 @ 间隔。",
     ),
 ]
 
@@ -940,6 +958,11 @@ FIELD_DEPENDENCIES: list[dict[str, Any]] = [
     {
         "field": "llm_speak_followup_window_sec",
         "depends_on": {"llm_speak_followup_enabled": "true"},
+        "effect": "disable",
+    },
+    {
+        "field": "llm_reply_mention_cooldown_sec",
+        "depends_on": {"llm_reply_mention_enabled": "true"},
         "effect": "disable",
     },
     {

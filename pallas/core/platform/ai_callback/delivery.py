@@ -98,11 +98,15 @@ def build_group_text_message(
     reply_to_message_id: int | None = None,
     at_user_id: int | None = None,
 ) -> str | Message:
+    if not reply_to_message_id and not at_user_id and "[cq:" not in text.lower():
+        return text
+    message = Message()
     if reply_to_message_id:
-        return MessageSegment.reply(reply_to_message_id) + text
+        message += MessageSegment.reply(reply_to_message_id)
     if at_user_id:
-        return MessageSegment.at(at_user_id) + text
-    return text
+        message += MessageSegment.at(at_user_id)
+    message += MessageSegment.text(text)
+    return message
 
 
 async def send_group_message(

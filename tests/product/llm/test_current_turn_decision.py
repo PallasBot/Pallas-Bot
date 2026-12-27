@@ -316,56 +316,18 @@ def test_model_current_turn_drops_unknown_reply_target() -> None:
     assert result.delivery_style is CurrentTurnDeliveryStyle.PLAIN
 
 
-def test_rule_current_turn_quotes_a_candidate_reply_to(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from pallas.product.llm import reply_target_candidates
-
-    monkeypatch.setattr(reply_target_candidates, "should_emit_quote", lambda *a, **k: True)
+def test_selected_topic_does_not_force_a_quote() -> None:
     result = decide_current_turn(
         CurrentTurnDecisionInput(
-            text="哈哈哈哈",
-            group_id=778901,
-            is_to_me=False,
-            reply_candidates=[
-                ReplyTargetCandidate(message_id=1001, sender_id=5, text="这个怎么弄？", is_current=False),
-            ],
-            reply_to_message_id=1001,
+            text="",
+            select_topic=True,
+            reply_candidates=[ReplyTargetCandidate(message_id=-1001, sender_id=5, text="这条怎么办？")],
         ),
-        model_enabled=False,
+        model_enabled=True,
+        model_response='{"action":"REPLY","reply_message_id":-1001}',
     )
-
-    assert result.action is CurrentTurnAction.REPLY
-    assert result.delivery_style is CurrentTurnDeliveryStyle.QUOTE
-    assert result.reply_message_id == 1001
-    assert result.trace.source == "rule"
-    assert result.trace.reason == "rule_reply_quote"
-
-
-def test_rule_current_turn_quotes_negative_candidate_and_zero_is_rejected(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from pallas.product.llm import reply_target_candidates
-
-    monkeypatch.setattr(reply_target_candidates, "should_emit_quote", lambda *a, **k: True)
-    negative = decide_current_turn(
-        CurrentTurnDecisionInput(
-            text="哈哈哈哈",
-            group_id=778904,
-            reply_candidates=[ReplyTargetCandidate(message_id=-1001, sender_id=5, text="被引用消息")],
-            reply_to_message_id=-1001,
-        ),
-        model_enabled=False,
-    )
-    assert negative.reply_message_id == -1001
-    assert negative.delivery_style is CurrentTurnDeliveryStyle.QUOTE
-    with pytest.raises(ValidationError):
-        CurrentTurnDecisionInput(
-            text="哈哈哈哈",
-            group_id=778904,
-            reply_candidates=[ReplyTargetCandidate(message_id=-1001, sender_id=5, text="被引用消息")],
-            reply_to_message_id=0,
-        )
+    assert result.reply_message_id == -1001
+    assert result.delivery_style is CurrentTurnDeliveryStyle.PLAIN
 
 
 @pytest.mark.parametrize("unknown_id", [9999, -9999])
@@ -407,44 +369,6 @@ def test_current_turn_reply_id_rejects_boolean_zero_and_invalid_values() -> None
         CurrentTurnDecisionInput(text="reply", reply_to_message_id=0)
     with pytest.raises(ValidationError):
         CurrentTurnDecisionInput(text="reply", reply_to_message_id="not-an-id")
-
-
-def test_rule_current_turn_respects_quote_cooldown_within_group(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from pallas.product.llm import reply_target_candidates
-
-    calls = 0
-
-    def first_emit(*_args, **_kwargs):
-        nonlocal calls
-        calls += 1
-        return calls == 1
-
-    monkeypatch.setattr(reply_target_candidates, "should_emit_quote", first_emit)
-    first = decide_current_turn(
-        CurrentTurnDecisionInput(
-            text="哈哈哈哈",
-            group_id=778903,
-            is_to_me=False,
-            reply_candidates=[ReplyTargetCandidate(message_id=1001, sender_id=5, text="这条", is_current=False)],
-            reply_to_message_id=1001,
-        ),
-        model_enabled=False,
-    )
-    second = decide_current_turn(
-        CurrentTurnDecisionInput(
-            text="哈哈哈哈",
-            group_id=778903,
-            is_to_me=False,
-            reply_candidates=[ReplyTargetCandidate(message_id=1001, sender_id=5, text="这条", is_current=False)],
-            reply_to_message_id=1001,
-        ),
-        model_enabled=False,
-    )
-
-    assert first.delivery_style is CurrentTurnDeliveryStyle.QUOTE
-    assert second.delivery_style is CurrentTurnDeliveryStyle.PLAIN
 
 
 def test_model_current_turn_downgrades_mention_without_multi_party_overlap() -> None:

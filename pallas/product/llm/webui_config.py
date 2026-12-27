@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from pallas.console.webui.field_help import field_help
 from pallas.console.webui.provider_gateway import ui_provider_gateway
-from pallas.product.llm.config import LlmMcpServerConfig, get_llm_config
+from pallas.product.llm.config import LlmMcpServerConfig, QuoteFrequency, get_llm_config
 from pallas.product.llm.search_providers import DEFAULT_FALLBACK, PROVIDERS, WebSearchProvider, anonymous_enabled
 
 VectorRetrieveMode = Literal["keyword", "embedding", "hybrid", "vector"]
@@ -874,11 +874,57 @@ class LlmWebuiConfig(BaseModel):
             "设 0=完全固定；建议不超过 0.9",
         ),
     )
+    llm_reply_quote_frequency: QuoteFrequency = Field(
+        default="occasionally",
+        description=field_help(
+            "群聊回复是否引用原消息",
+            "never 从不，occasionally 偶尔（默认），often 经常",
+            "仅影响回复形式，不增加发言次数",
+        ),
+    )
+    llm_reply_quote_cooldown_sec: int = Field(
+        default=30,
+        ge=0,
+        le=86400,
+        description=field_help("同群两次引用的最短间隔", "默认 30 秒，从首条消息发送成功时计算", "设为 0 取消间隔"),
+    )
+    llm_reply_quote_overlap_enabled: bool = Field(
+        default=True,
+        description=field_help(
+            "多人交错发言时提高引用概率", "默认开启，方便群友看出在回复谁", "仍遵守引用间隔和频率开关"
+        ),
+    )
+    llm_reply_mention_enabled: bool = Field(
+        default=True,
+        description=field_help(
+            "允许聊天回复使用原生 @", "默认开启，适用于点名请求和有歧义的多人对话", "关闭后仍可单独开启下方任务通知"
+        ),
+    )
+    llm_reminder_mention_enabled: bool = Field(
+        default=True,
+        description=field_help(
+            "群内一次性提醒到期时 @ 创建者", "默认开启，每条任务只在首条消息中 @ 一次", "关闭后仍发送提醒正文"
+        ),
+    )
+    llm_background_mention_enabled: bool = Field(
+        default=True,
+        description=field_help(
+            "后台工具向原群返回结果时 @ 请求者", "默认开启，不受聊天间隔限制", "关闭后仍发送结果正文"
+        ),
+    )
+    llm_followup_mention_enabled: bool = Field(
+        default=True,
+        description=field_help(
+            "约定的主动跟进到期时 @ 发起人", "默认开启，每次跟进仍受群内额度限制", "不影响普通连续对话"
+        ),
+    )
     llm_reply_mention_cooldown_sec: int = Field(
         default=900,
+        ge=0,
+        le=86400,
         description=field_help(
             "群内 @ 某位成员的最短间隔（秒）",
-            "默认 900 秒。只限制模型主动选择的 @，引用和普通回复不受影响",
+            "默认 900 秒，同群聊天共享。定时提醒、后台工具结果和约定跟进不受影响",
             "设为 0 取消间隔；建议保持较长，避免把群聊变成提醒机器人",
         ),
     )
@@ -1528,7 +1574,14 @@ def get_llm_webui_config() -> LlmWebuiConfig:
         llm_bubble_delay_base_sec=cfg.llm_bubble_delay_base_sec,
         llm_bubble_delay_per_char=cfg.llm_bubble_delay_per_char,
         llm_bubble_delay_jitter=cfg.llm_bubble_delay_jitter,
+        llm_reply_quote_frequency=cfg.llm_reply_quote_frequency,
+        llm_reply_quote_cooldown_sec=cfg.llm_reply_quote_cooldown_sec,
+        llm_reply_quote_overlap_enabled=cfg.llm_reply_quote_overlap_enabled,
+        llm_reply_mention_enabled=cfg.llm_reply_mention_enabled,
         llm_reply_mention_cooldown_sec=cfg.llm_reply_mention_cooldown_sec,
+        llm_reminder_mention_enabled=cfg.llm_reminder_mention_enabled,
+        llm_background_mention_enabled=cfg.llm_background_mention_enabled,
+        llm_followup_mention_enabled=cfg.llm_followup_mention_enabled,
         llm_reply_typo_enabled=cfg.llm_reply_typo_enabled,
         llm_reply_typo_rate=cfg.llm_reply_typo_rate,
         llm_sticker_fit_enabled=cfg.llm_sticker_fit_enabled,
