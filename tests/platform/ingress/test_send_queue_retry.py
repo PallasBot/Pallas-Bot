@@ -20,6 +20,37 @@ def reset_send_queue() -> None:
     send_queue.uninstall_send_queue()
 
 
+@pytest.mark.asyncio
+async def test_waiting_media_expires_without_interrupting_inflight(monkeypatch):
+    started, release = asyncio.Event(), asyncio.Event()
+    calls = []
+
+    async def send(adapter, bot, api, **data):
+        calls.append(api)
+        started.set()
+        await release.wait()
+        return 1
+
+    monkeypatch.setattr(send_queue, "_ORIGINAL_CALL_API", send)
+    monkeypatch.setattr(send_queue, "send_queue_worker_count", lambda: 2)
+    await send_queue.start_send_queue_workers()
+    bot = MagicMock(self_id="123")
+    try:
+        with send_queue.send_deadline(time.monotonic() + 0.15):
+            first = asyncio.create_task(send_queue.enqueue_call_api(None, bot, "send_group_forward_msg"))
+            await asyncio.wait_for(started.wait(), 1)
+            with pytest.raises(send_queue.SendExpiredError):
+                await asyncio.wait_for(send_queue.enqueue_call_api(None, bot, "send_group_forward_msg"), 1)
+        assert send_queue.send_queue_status()["depth"] == 1
+        assert not send_queue._QUEUE.waiting_media
+        release.set()
+        assert await first == 1
+        assert calls == ["send_group_forward_msg"]
+    finally:
+        release.set()
+        await send_queue.stop_send_queue_workers()
+
+
 def test_is_retryable_classifies_network_and_media_errors() -> None:
     from nonebot.adapters.onebot.v11 import ActionFailed, NetworkError
 

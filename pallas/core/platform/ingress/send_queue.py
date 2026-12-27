@@ -99,6 +99,7 @@ class SendQueueItem:
     repeater_key: tuple[int, int | None, int] | None = None
     single_send_before: SingleSendBefore | None = None
     expires_at: float | None = None
+    expiry_timer: asyncio.TimerHandle | None = None
 
 
 def send_queue_enabled() -> bool:
@@ -527,6 +528,7 @@ def _finish_queue_item(item: SendQueueItem, *, result: Any = None, error: BaseEx
     if item.completed:
         return
     item.completed = True
+    cancel_expiry(item)
     if item not in _ACTIVE_ITEMS:
         return
     _ACTIVE_ITEMS.remove(item)
@@ -553,18 +555,42 @@ async def _requeue_item_with_delay(item: SendQueueItem, delay: float) -> None:
     if queue is None or _STOPPING or item.generation != _GENERATION:
         _finish_queue_item(item, error=RuntimeError("send_queue stopped during retry"))
         return
-    if item.future.cancelled():
+    if item.completed or item.future.cancelled():
         _finish_queue_item(item)
         return
     queue.schedule(item)
 
 
 def expire_before_send(item: SendQueueItem, delay: float = 0.0) -> bool:
+    if item.completed:
+        return True
     if item.expires_at is None or time.monotonic() + delay < item.expires_at:
         return False
     _STATS["expired"] += 1
     _finish_queue_item(item, error=SendExpiredError())
     return True
+
+
+def cancel_expiry(item: SendQueueItem) -> None:
+    if item.expiry_timer is not None:
+        item.expiry_timer.cancel()
+        item.expiry_timer = None
+
+
+def arm_expiry(item: SendQueueItem) -> None:
+    if item.expires_at is None or item.completed:
+        return
+    remaining = item.expires_at - time.monotonic()
+    if remaining > 0:
+        item.expiry_timer = asyncio.get_running_loop().call_later(remaining, arm_expiry, item)
+        return
+    queue = _QUEUE
+    if queue is not None and item in queue.waiting_media:
+        queue.waiting_media.remove(item)
+        queue.task_done()
+    if item.retry_task is not None:
+        item.retry_task.cancel()
+    expire_before_send(item)
 
 
 def _schedule_queue_retry(item: SendQueueItem, delay: float) -> None:
@@ -626,6 +652,8 @@ async def _execute_queue_item(item: SendQueueItem) -> None:
                 _STATS["removed_group_skips"] += 1
                 _finish_queue_item(item, error=ActionFailed(retcode=110, message="Bot removed from the group"))
                 return
+        # 单次投递的持久化声明和协议调用构成不可中断的发送段。
+        cancel_expiry(item)
         if item.single_send_before is not None:
             await item.single_send_before()
             if item.future.cancelled() or item.completed:
@@ -668,6 +696,7 @@ async def _execute_queue_item(item: SendQueueItem) -> None:
             if expire_before_send(item, delay):
                 return
             _STATS["retries"] += 1
+            arm_expiry(item)
             log_rate_limited(
                 logger,
                 "warning",
@@ -715,6 +744,9 @@ async def _send_queue_worker(_worker_id: int) -> None:
         item = await queue.next_item()
         media = is_media_send(item)
         if media and not queue.media_slots:
+            if item.completed:
+                queue.task_done()
+                continue
             # 保留原任务计数，媒体槽释放后再入队，不占用文本发送 worker。
             queue.waiting_media.append(item)
             continue
@@ -812,6 +844,7 @@ async def enqueue_call_api(adapter: Any, bot: Any, api: str, **data: Any) -> Any
     _STATS["enqueued"] += 1
     _STATS["depth"] += 1
     queue.schedule(item)
+    arm_expiry(item)
 
     from pallas.core.platform.ingress.message_load import record_send_queue_pressure
 
