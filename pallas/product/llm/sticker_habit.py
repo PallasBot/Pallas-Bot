@@ -150,7 +150,7 @@ async def _scan_group_messages(
         )
         if not batch:
             break
-        last_key, batch_events, batch_scanned = await asyncio.to_thread(_scan_message_batch, batch, last_key)
+        last_key, batch_events, batch_scanned = await asyncio.to_thread(_scan_message_batch, batch, last_key, group_id)
         events.extend(batch_events)
         scanned += batch_scanned
         if len(batch) < batch_limit:
@@ -159,8 +159,12 @@ async def _scan_group_messages(
 
 
 def _scan_message_batch(
-    batch: list[object], last_key: tuple[int, int]
+    batch: list[object], last_key: tuple[int, int], group_id: int
 ) -> tuple[tuple[int, int], list[tuple[int, str, int]], int]:
+    from pallas.product.message_scrub.history import history_messages
+
+    images = (row for row in batch if "[CQ:image" in str(getattr(row, "raw_message", "")))
+    visible = {id(row) for row in history_messages(images, group_id=group_id, bot_id=None, use="summary")}
     events: list[tuple[int, str, int]] = []
     scanned = 0
     for item in batch:
@@ -172,7 +176,7 @@ def _scan_message_batch(
         last_key = key
         scanned += 1
         raw = str(getattr(item, "raw_message", "") or "")
-        if "[CQ:image" not in raw:
+        if id(item) not in visible:
             continue
         user_id = int(getattr(item, "user_id", 0) or 0)
         if user_id <= 0 or sender_kind(user_id, self_bot_id=0) != "human":

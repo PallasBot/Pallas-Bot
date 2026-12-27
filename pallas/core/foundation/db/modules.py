@@ -118,6 +118,7 @@ class Message(Document):
     message_id: int | None = Field(default=None)
     reply_to_message_id: int | None = Field(default=None)
     suppressed_by_rage: bool = False
+    scrub_blocked: bool | None = None
     time: int = Field(default_factory=lambda: int(time.time()))
 
     class Settings:

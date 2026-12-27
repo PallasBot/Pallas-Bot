@@ -383,6 +383,8 @@ def _ensure_pg_message_timeline_metadata(connection) -> None:
         connection.execute(text("ALTER TABLE message ADD COLUMN reply_to_message_id BIGINT"))
     if "suppressed_by_rage" not in names:
         connection.execute(text("ALTER TABLE message ADD COLUMN suppressed_by_rage BOOLEAN NOT NULL DEFAULT FALSE"))
+    if "scrub_blocked" not in names:
+        connection.execute(text("ALTER TABLE message ADD COLUMN scrub_blocked BOOLEAN"))
 
 
 # 固定 advisory lock key（ASCII "msg_uniq"）：串行化 message 唯一锚点的跨进程一次性删除

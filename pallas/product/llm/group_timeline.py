@@ -281,6 +281,9 @@ async def build_recent_group_timeline_context(
     except Exception:
         return GroupTimelineContext()
 
+    from pallas.product.message_scrub.history import history_messages
+
+    messages = history_messages(messages, group_id=group_id, bot_id=self_bot_id)
     visible: list[Message] = []
     seen_message_ids: set[int] = set()
     for message in reversed(messages[-32:]):

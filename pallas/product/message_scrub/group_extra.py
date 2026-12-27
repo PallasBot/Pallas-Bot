@@ -181,6 +181,15 @@ async def _load_bot_rows() -> list[Any]:
     return await getattr(repo, "list_scrub_extras", repo.list_all)()
 
 
+async def load_work_scrub_snapshots() -> None:
+    """work 无本地配置写入；任一查询失败则让任务重试，不使用半份快照。"""
+    global _snapshot, _bot_snapshot
+    groups = _build_snapshot(await _load_rows())
+    bots = _build_bot_snapshot(await _load_bot_rows())
+    with _lock:
+        _snapshot, _bot_snapshot = groups, bots
+
+
 async def init_group_scrub_snapshot() -> None:
     """启动首载：与周期刷新同路径，失败保留旧（启动时为空白）快照，不阻断启动。"""
     await refresh_group_scrub_snapshot_once()

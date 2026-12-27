@@ -806,8 +806,13 @@ async def collect_semantic_style_backfill_candidates(
                 ordered = list(messages)
                 if not ordered:
                     break
+                from pallas.product.message_scrub.history import history_messages
+
+                visible = {id(row) for row in history_messages(ordered, group_id=gid, bot_id=bot_id, use="summary")}
                 for index, reply_message in enumerate(ordered[1:], start=1):
                     predecessor = ordered[index - 1]
+                    if id(reply_message) not in visible or id(predecessor) not in visible:
+                        continue
                     created_at = int(getattr(reply_message, "time", 0) or 0)
                     if created_at < cutoff:
                         continue

@@ -16,8 +16,8 @@ from pallas.core.foundation.fs_lock import interprocess_file_lock, try_interproc
 from pallas.core.foundation.paths import PROJECT_ROOT
 
 _APPLICATION_ID = 0x50414C4C
-_SCHEMA_VERSION = 5
-_SQLITE_MIGRATIONS = frozenset({2, 3, 4})
+_SCHEMA_VERSION = 6
+_SQLITE_MIGRATIONS = frozenset({2, 3, 4, 5})
 _SQLITE_RUNTIME_ROLES = ("bot", "work")
 _engine: AsyncEngine | None = None
 _session_factory: async_sessionmaker[AsyncSession] | None = None
@@ -136,6 +136,8 @@ def _migrate_sqlite_schema(connection) -> None:
 
     if version == 2:
         StickerLibraryRow.__table__.create(connection, checkfirst=True)
+    if "scrub_blocked" not in {col["name"] for col in inspect(connection).get_columns("message")}:
+        connection.exec_driver_sql("ALTER TABLE message ADD COLUMN scrub_blocked BOOLEAN")
     if "subject_user_id" not in {col["name"] for col in inspect(connection).get_columns("llm_memory_entry")}:
         connection.exec_driver_sql("ALTER TABLE llm_memory_entry ADD COLUMN subject_user_id BIGINT")
     connection.exec_driver_sql(

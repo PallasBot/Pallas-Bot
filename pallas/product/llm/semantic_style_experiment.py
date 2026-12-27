@@ -357,7 +357,9 @@ async def settle_pending_semantic_exposures(*, now: int | None = None) -> int:
         from pallas.product.llm.sender_identity import is_peer_bot
 
         window_end = delivered_at + _OUTCOME_WINDOW_SEC
-        for message in followups:
+        from pallas.product.message_scrub.history import history_messages
+
+        for message in history_messages(followups, group_id=group_id, bot_id=bot_id, use="summary"):
             message_time = int(getattr(message, "time", 0) or 0)
             if message_time > window_end:
                 break

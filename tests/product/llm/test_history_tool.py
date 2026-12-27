@@ -14,6 +14,8 @@ async def test_history_tool_reads_full_group_messages(monkeypatch: pytest.Monkey
         SimpleNamespace(user_id=11, sender_name="阿灿", plain_text="周五八点开黑吗", time=1),
         SimpleNamespace(user_id=22, sender_name="小明", plain_text="我带新图", time=2),
         SimpleNamespace(user_id=99, sender_name="牛牛", plain_text="我也来", time=3),
+        SimpleNamespace(user_id=22, plain_text="已拦截", scrub_blocked=True, time=4),
+        SimpleNamespace(user_id=23, bot_id=88, plain_text="旧消息", raw_message="hidden", time=5),
     ]
 
     class Repo:
@@ -23,6 +25,9 @@ async def test_history_tool_reads_full_group_messages(monkeypatch: pytest.Monkey
             return messages
 
     monkeypatch.setattr("pallas.core.foundation.db.make_message_repository", lambda: Repo())
+    from pallas.product.message_scrub import group_extra
+
+    monkeypatch.setattr(group_extra, "_bot_snapshot", {99: ("hidden",)})
 
     result = await handle_chat_history(
         {},

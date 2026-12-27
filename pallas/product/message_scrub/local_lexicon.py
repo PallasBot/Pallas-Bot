@@ -90,7 +90,7 @@ def _current_cache_sig() -> tuple[float | None, str, str]:
     return (mtime, cfg.inbound_filter_substrings, cfg.scrub_lexicon_extra)
 
 
-def _get_automaton() -> AhoCorasick | None:
+def local_automaton() -> AhoCorasick | None:
     global _ac, _cached_sig
     sig = _current_cache_sig()
     with _lock:
@@ -104,9 +104,9 @@ def _get_automaton() -> AhoCorasick | None:
 
 def local_lexicon_hits(*, plain_text: str, raw_message: str) -> bool:
     """仅本地词库：明文或 raw任一命中即 True。"""
-    ac = _get_automaton()
+    ac = local_automaton()
     if ac is None:
         return False
     hay_plain = (plain_text or "").lower()
     hay_raw = (raw_message or "").lower()
-    return ac.contains(hay_plain) or ac.contains(hay_raw)
+    return ac.contains(hay_plain) or (hay_raw != hay_plain and ac.contains(hay_raw))

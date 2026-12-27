@@ -87,6 +87,7 @@ async def _resolve_referenced_vision_payload(
     *,
     referenced_message: dict[str, Any] | None = None,
     bot: Any | None = None,
+    bot_id: int | None = None,
 ) -> VisionMessagePayload | None:
     """按用户在群内引用(reply)的消息 id，解析出被引用消息里的图片与纯文字。
 
@@ -94,6 +95,8 @@ async def _resolve_referenced_vision_payload(
     不依赖消息库回查或 get_msg）；未提供时查本地消息库，库中未命中再走 OneBot get_msg 兜底。
     找不到图片时返回 None。
     """
+    from pallas.product.message_scrub.history import history_messages
+
     # 第一优先：调用方已从 event.reply.message 预提取的引用图信息。
     pre_plain = ""
     pre_urls = (
@@ -103,7 +106,8 @@ async def _resolve_referenced_vision_payload(
     )
     if pre_urls:
         pre_plain = str((referenced_message or {}).get("plain_text") or "").strip()
-        return VisionMessagePayload(has_image=True, image_urls=tuple(pre_urls), plain_text=pre_plain)
+        payload = VisionMessagePayload(has_image=True, image_urls=tuple(pre_urls), plain_text=pre_plain)
+        return payload if history_messages([payload], group_id=group_id, bot_id=bot_id) else None
 
     from pallas.core.foundation.db import make_message_repository
 
@@ -112,6 +116,8 @@ async def _resolve_referenced_vision_payload(
         referenced = await repo.find_by_message_ids(int(group_id), [int(reply_to_id)])
     except Exception:
         referenced = []
+    if len(history_messages(referenced, group_id=group_id, bot_id=bot_id)) != len(referenced):
+        return None
     for message in referenced:
         payload = extract_vision_message_payload(str(getattr(message, "raw_message", "") or ""))
         if payload is not None and payload.has_image:
@@ -127,7 +133,7 @@ async def _resolve_referenced_vision_payload(
         inner = data.get("data") if isinstance(data.get("data"), dict) else data
         message_segments = inner.get("message") if isinstance(inner, dict) else None
         payload = vision_payload_from_segments(message_segments)
-        if not payload.image_urls:
+        if not payload.image_urls or not history_messages([payload], group_id=group_id, bot_id=bot_id):
             return None
         return payload
     return None
@@ -230,6 +236,7 @@ async def submit_chat_task(
             int(reply_to_id or 0),
             referenced_message=referenced_message,
             bot=bot,
+            bot_id=request.bot_id,
         )
         if referenced is not None:
             existing = list(metadata.get("vision_image_urls") or [])

@@ -180,6 +180,7 @@ class SqliteMessageRepository:
                         "message_id": message.message_id,
                         "reply_to_message_id": message.reply_to_message_id,
                         "suppressed_by_rage": bool(getattr(message, "suppressed_by_rage", False)),
+                        "scrub_blocked": getattr(message, "scrub_blocked", None),
                         "time": message.time,
                     }
                     for message in messages[start : start + self._BULK_BATCH_SIZE]

@@ -131,6 +131,7 @@ async def test_sqlite_file_stores_messages_config_and_jobs_across_restart(sqlite
         reply_to_message_id=None,
         suppressed_by_rage=False,
         time=1_800_000_000,
+        scrub_blocked=True,
     )
     await messages.bulk_insert([message, message])
     async with get_sqlite_session() as session:
@@ -141,6 +142,7 @@ async def test_sqlite_file_stores_messages_config_and_jobs_across_restart(sqlite
     await messages.bulk_insert([message, newer, newer, newer.model_copy(update={"bot_id": 88})])
     recent = await messages.find_recent_distinct_in_group(message.group_id)
     assert [row.user_id for row in recent] == [message.user_id, 77]
+    assert recent[0].scrub_blocked
     matches = await messages.find_by_message_ids(message.group_id, [message.message_id])
     assert len(matches) == 2 and all(row.user_id == 77 for row in matches)
 
@@ -650,7 +652,7 @@ async def test_sqlite_interrupted_bootstrap_rolls_back_and_can_retry(tmp_path, m
     await init_sqlite_storage(path)
     try:
         with sqlite3.connect(path) as connection:
-            assert connection.execute("PRAGMA user_version").fetchone()[0] == 5
+            assert connection.execute("PRAGMA user_version").fetchone()[0] == 6
     finally:
         await dispose_sqlite_storage()
 
@@ -662,6 +664,7 @@ async def test_sqlite_migrates_v2_database_to_sticker_library_schema(tmp_path) -
     await dispose_sqlite_storage()
     with sqlite3.connect(path) as connection:
         connection.execute("DROP TABLE sticker_library")
+        connection.execute("ALTER TABLE message DROP COLUMN scrub_blocked")
         connection.execute("DROP INDEX uq_message_event")
         connection.execute("CREATE UNIQUE INDEX uq_message_group_bot_message_id ON message(group_id, bot_id, message_id)")
         connection.execute("ALTER TABLE llm_memory_entry DROP COLUMN subject_user_id")
@@ -670,9 +673,10 @@ async def test_sqlite_migrates_v2_database_to_sticker_library_schema(tmp_path) -
     await init_sqlite_storage(path)
     try:
         with sqlite3.connect(path) as connection:
-            assert connection.execute("PRAGMA user_version").fetchone()[0] == 5
+            assert connection.execute("PRAGMA user_version").fetchone()[0] == 6
             assert not any(row[1] == "uq_message_group_bot_message_id" for row in connection.execute("PRAGMA index_list(message)"))
             connection.execute("SELECT subject_user_id FROM llm_memory_entry")
+            connection.execute("SELECT scrub_blocked FROM message")
             assert (
                 connection.execute(
                     "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sticker_library'"
@@ -690,13 +694,13 @@ async def test_sqlite_rejects_schema_version_without_migration(tmp_path) -> None
     await dispose_sqlite_storage()
 
     with sqlite3.connect(path) as connection:
-        connection.execute("PRAGMA user_version = 6")
+        connection.execute("PRAGMA user_version = 7")
 
     with pytest.raises(RuntimeError, match="newer than supported"):
         await init_sqlite_storage(path)
 
     with sqlite3.connect(path) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 6
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 7
         assert (
             connection.execute(
                 "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' LIMIT 1"
@@ -1186,7 +1190,7 @@ asyncio.run(main())
     assert second.returncode != 0, second_output
     assert "active [bot] runtime" in second_output[1]
     with sqlite3.connect(database) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 5
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 6
 
 
 def test_sqlite_bot_and_work_runtimes_coexist_across_processes(tmp_path) -> None:

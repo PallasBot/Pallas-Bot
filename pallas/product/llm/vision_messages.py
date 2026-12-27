@@ -375,9 +375,11 @@ async def build_vision_context_text(
     except Exception as exc:
         logger.debug("build_vision_context_text failed for group [{}]: {}", group_id, type(exc).__name__)
         return ""
+    from pallas.product.message_scrub.history import history_messages
+
     lines: list[str] = []
     consumed = 0
-    for row in rows:
+    for row in history_messages(rows, group_id=group_id, bot_id=bot_id):
         text = str(getattr(row, "plain_text", "") or "").strip()
         if not text:
             continue

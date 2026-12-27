@@ -70,6 +70,11 @@ def _message_scrub_section() -> WebuiEnvSection:
     msg_cfg_cls, get_msg_cfg = _message_scrub_models()
     field_to_env = {
         "inbound_filter_substrings": "PALLAS_INBOUND_FILTER_SUBSTRINGS",
+        "scrub_history_retain": "PALLAS_SCRUB_HISTORY_RETAIN",
+        "scrub_history_mark": "PALLAS_SCRUB_HISTORY_MARK",
+        "scrub_history_ai": "PALLAS_SCRUB_HISTORY_AI",
+        "scrub_history_memory": "PALLAS_SCRUB_HISTORY_MEMORY",
+        "scrub_history_summary": "PALLAS_SCRUB_HISTORY_SUMMARY",
         "scrub_lexicon_path": "PALLAS_SCRUB_LEXICON_PATH",
         "scrub_lexicon_extra": "PALLAS_SCRUB_LEXICON_EXTRA",
         "scrub_review_providers": "PALLAS_SCRUB_REVIEW_PROVIDERS",
@@ -703,6 +708,18 @@ def _message_scrub_payload_extras() -> dict[str, Any]:
                 "title": "关键词与本地词表",
                 "description": "入站文本先按本地关键词与词表过滤。",
                 "field_names": ["inbound_filter_substrings", "scrub_lexicon_path", "scrub_lexicon_extra"],
+            },
+            {
+                "id": "history",
+                "title": "历史与使用策略",
+                "description": "本地词表命中后默认保留记录，限制 AI 使用；在线审查结果不参与历史标记",
+                "field_names": [
+                    "scrub_history_retain",
+                    "scrub_history_mark",
+                    "scrub_history_ai",
+                    "scrub_history_memory",
+                    "scrub_history_summary",
+                ],
             },
             {
                 "id": "review",

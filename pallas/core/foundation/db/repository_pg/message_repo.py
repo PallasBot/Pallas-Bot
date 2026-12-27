@@ -27,6 +27,7 @@ def row_to_message(row: MessageRow) -> Message:
         raw_message=str(row.raw_message),
         is_plain_text=bool(row.is_plain_text),
         plain_text=str(row.plain_text),
+        scrub_blocked=getattr(row, "scrub_blocked", None),
         keywords=str(row.keywords),
         sender_name=str(row.sender_name or ""),
         message_id=int(row.message_id) if row.message_id is not None else None,
@@ -68,7 +69,6 @@ def recent_groups_query(bot_ids: set[int], *, since_time: int, limit: int, days:
 
 
 class PgMessageRepository:
-    # MessageRow 有 8 列，asyncpg 单语句参数上限 32767，保守取 4000 行/批
     _BULK_BATCH_SIZE = 4000
 
     async def find_recent_in_group(
@@ -260,6 +260,7 @@ class PgMessageRepository:
                         "message_id": m.message_id,
                         "reply_to_message_id": m.reply_to_message_id,
                         "suppressed_by_rage": bool(getattr(m, "suppressed_by_rage", False)),
+                        "scrub_blocked": getattr(m, "scrub_blocked", None),
                         "time": m.time,
                     }
                     for m in batch

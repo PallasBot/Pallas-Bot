@@ -300,6 +300,9 @@ async def maybe_auto_save_group_episode(*, bot_id: int, group_id: int | None, cf
         except Exception as exc:
             logger.warning("Group episode message read failed for bot [{}] and group [{}]: [{}]", bid, gid, exc)
             return False
+        from pallas.product.message_scrub.history import history_messages
+
+        messages = history_messages(messages, group_id=gid, bot_id=bid, use="memory")
         transcript = _group_episode_transcript(messages, bot_id=bid)
         if not transcript:
             record_bot_llm_task(_TASK, "extract_prefilter")

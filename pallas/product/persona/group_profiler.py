@@ -219,9 +219,11 @@ async def build_group_style_profile_from_recent_repos(
     else:
         answers = []
 
+    from pallas.product.message_scrub.history import history_messages
+
     return build_group_style_profile(
         group_id=int(group_id),
-        messages=list(messages),
+        messages=history_messages(messages, group_id=group_id, bot_id=None, use="summary"),
         answers=list(answers),
         now_ts=now,
         window_hours=window_hours,

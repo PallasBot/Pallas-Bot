@@ -112,6 +112,37 @@ def is_message_scrub_enabled() -> bool:
 class MessageScrubConfig(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True, extra="ignore")
 
+    scrub_history_retain: bool = Field(
+        default=True,
+        description=field_help(
+            "保留本地词表命中的群消息",
+            "关闭后该账号不再记录新命中的群消息，已有记录不删除",
+            "仅影响本地历史，不改变协议端记录",
+        ),
+    )
+    scrub_history_mark: bool = Field(
+        default=True,
+        description=field_help(
+            "记录入站时的本地词表命中状态", "移除屏蔽词后，历史命中标记仍参与过滤", "关闭后新记录仅按读取时的规则判断"
+        ),
+    )
+    scrub_history_ai: bool = Field(
+        default=False,
+        description=field_help(
+            "允许 AI 读取命中的群消息", "影响群时间线、历史工具和图片上下文", "开启可能将被拦截的内容发送给模型"
+        ),
+    )
+    scrub_history_memory: bool = Field(
+        default=False,
+        description=field_help("允许从命中的群消息提取记忆", "影响自动群事件记忆", "不会清除已有记忆"),
+    )
+    scrub_history_summary: bool = Field(
+        default=False,
+        description=field_help(
+            "允许群聊总结和画像使用命中的群消息", "影响群聊总结、群画像和群洞察", "不会改变复读学习的入站拦截"
+        ),
+    )
+
     inbound_filter_substrings: str = Field(
         default="",
         description=field_help(
@@ -249,6 +280,11 @@ class MessageScrubConfig(BaseModel):
             timeout_sec = 2.0
         timeout_sec = max(0.1, min(120.0, timeout_sec))
         return cls(
+            **{
+                name: _scrub_env_str(f"PALLAS_{name.upper()}", merged_dotenv=merged_dotenv, default=str(field.default))
+                for name, field in cls.model_fields.items()
+                if name.startswith("scrub_history_")
+            },
             inbound_filter_substrings=_scrub_env_str("PALLAS_INBOUND_FILTER_SUBSTRINGS", merged_dotenv=merged_dotenv),
             scrub_lexicon_path=_scrub_env_str("PALLAS_SCRUB_LEXICON_PATH", merged_dotenv=merged_dotenv),
             scrub_lexicon_extra=_scrub_env_str("PALLAS_SCRUB_LEXICON_EXTRA", merged_dotenv=merged_dotenv),

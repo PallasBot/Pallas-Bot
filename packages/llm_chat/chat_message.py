@@ -286,6 +286,9 @@ async def load_recent_bot_plain_replies(bot_id: int, group_id: int, *, limit: in
     except Exception:
         return []
 
+    from pallas.product.message_scrub.history import history_messages
+
+    messages = history_messages(messages, group_id=group_id, bot_id=self_id)
     max_count = max(1, int(limit))
     out: list[tuple[int, str]] = []
     seen_message_ids: set[int] = set()

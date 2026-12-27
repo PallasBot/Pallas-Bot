@@ -118,6 +118,7 @@ class MessageRow(Base):
     message_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     reply_to_message_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     suppressed_by_rage: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    scrub_blocked: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     time: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
 
 

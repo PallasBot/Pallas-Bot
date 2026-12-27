@@ -114,13 +114,17 @@ async def handle_chat_history(arguments: dict[str, Any], context: ToolInvokeCont
 
 
 async def recent_group_message_rows(
-    context: ToolInvokeContext, *, limit: int, minutes: int = 1440
+    context: ToolInvokeContext, *, limit: int, minutes: int = 1440, summary: bool = False
 ) -> list[dict[str, Any]]:
     from pallas.core.foundation.db import make_message_repository
     from pallas.product.llm.sender_identity import sender_kind
+    from pallas.product.message_scrub.history import history_messages
 
     messages = await make_message_repository().find_recent_distinct_in_group(
         int(context.group_id or 0), since_time=int(time.time()) - minutes * 60, limit=limit * 2
+    )
+    messages = history_messages(
+        messages, group_id=int(context.group_id or 0), bot_id=context.bot_id, use="summary" if summary else "ai"
     )
     rows: list[dict[str, Any]] = []
     total_chars = 0
@@ -154,7 +158,7 @@ async def handle_recent_summary(arguments: dict[str, Any], context: ToolInvokeCo
     minutes = arguments.get("minutes", 1440)
     if type(minutes) is not int or not 1 <= minutes <= 1440:
         return {"ok": False, "error": "invalid_minutes"}
-    rows = await recent_group_message_rows(context, limit=48, minutes=minutes)
+    rows = await recent_group_message_rows(context, limit=48, minutes=minutes, summary=True)
     if len(rows) < 6:
         return {
             "ok": True,

@@ -296,7 +296,13 @@ def test_message_scrub_patch_roundtrip(tmp_path, monkeypatch):
     clear_webui_env_sections_cache()
     webui_file = tmp_path / "webui.json"
     monkeypatch.setattr(rs, "repo_webui_settings_path", lambda: webui_file)
-    apply_webui_env_section_patch("message_scrub", {"inbound_filter_substrings": "a,b"})
+    from pallas.product.message_scrub import get_message_scrub_config, reload_message_scrub_caches
+
+    monkeypatch.setenv("PALLAS_SCRUB_HISTORY_MEMORY", "false")
+    monkeypatch.setenv("PALLAS_INBOUND_FILTER_SUBSTRINGS", "")
+    apply_webui_env_section_patch("message_scrub", {"inbound_filter_substrings": "a,b", "scrub_history_memory": True})
+    assert get_message_scrub_config().scrub_history_memory is True
+    reload_message_scrub_caches()
     data = json.loads(webui_file.read_text(encoding="utf-8"))
     assert data["env"]["PALLAS_INBOUND_FILTER_SUBSTRINGS"] == "a,b"
     clear_webui_env_sections_cache()

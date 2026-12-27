@@ -2,10 +2,33 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from .learner import Learner
 from .work_payload import RepeaterLearnPayload
+
+
+def group_insight_handler():
+    from pallas.product.llm.group_insight_processor import handle_group_insight
+    from pallas.product.message_scrub.group_extra import GROUP_SCRUB_REFRESH_INTERVAL_SEC, load_work_scrub_snapshots
+    from pallas.product.message_scrub.history import refresh_work_history_config
+
+    lock = asyncio.Lock()
+    expires = 0.0
+    keys: set[str] = set()
+
+    async def run(payload: dict[str, Any]) -> None:
+        nonlocal expires, keys
+        loop = asyncio.get_running_loop()
+        async with lock:
+            if loop.time() >= expires:
+                await load_work_scrub_snapshots()
+                keys = refresh_work_history_config(keys)
+                expires = loop.time() + GROUP_SCRUB_REFRESH_INTERVAL_SEC
+        await handle_group_insight(payload)
+
+    return run
 
 
 async def handle_repeater_learn(payload: dict[str, Any]) -> None:
@@ -39,14 +62,13 @@ async def handle_repeater_message(payload: dict[str, Any]) -> None:
 
 def repeater_work_handlers():
     from pallas.core.shared.utils.media_cache import handle_image_cache_capture
-    from pallas.product.llm.group_insight_processor import handle_group_insight
     from pallas.product.llm.sticker_label_jobs import handle_sticker_label_visual
     from pallas.product.llm.sticker_vision import handle_sticker_vision_select
 
     return {
         "repeater.learn": handle_repeater_learn,
         "repeater.message": handle_repeater_message,
-        "group.insight": handle_group_insight,
+        "group.insight": group_insight_handler(),
         "image_cache.capture": handle_image_cache_capture,
         "sticker_vision.select": handle_sticker_vision_select,
         "sticker.label.visual": handle_sticker_label_visual,

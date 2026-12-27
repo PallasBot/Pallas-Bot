@@ -288,7 +288,7 @@ async def _collect_protocol_observations(*, bot_id: int, group_id: int) -> Seman
 
     cursor = await asyncio.to_thread(get_semantic_style_group_cursor, bot_id=bot_id, group_id=group_id)
     known_bots = await _known_bots_in_group(group_id)
-    unique_map = await load_message_window(group_id, cursor)
+    unique_map = await load_message_window(group_id, cursor, bot_id=bot_id)
 
     # 窗口内 Bot 提示：Bot 发送且含显式命令候选的消息，按 (time, message_id) 升序，
     # 供非 quoted 的「最近提示 → 真人命令」配对（命令一致/风险词校验在 record 端）。
@@ -414,7 +414,9 @@ async def _known_bots_in_group(group_id: int) -> set[int]:
     return {int(b) for b in bot_ids if int(b) > 0} | {int(b) for b in catalog_bot_ids if int(b) > 0}
 
 
-async def load_message_window(group_id: int, after_key: tuple[int, int] | None) -> dict[int, object]:
+async def load_message_window(group_id: int, after_key: tuple[int, int] | None, *, bot_id: int) -> dict[int, object]:
+    from pallas.product.message_scrub.history import history_messages
+
     repo = make_message_repository()
     before_time = int(time.time()) + 1
     before_message_id: int | None = None
@@ -435,7 +437,10 @@ async def load_message_window(group_id: int, after_key: tuple[int, int] | None) 
         if earliest_key is None or (after_key is not None and earliest_key <= after_key):
             break
         before_time, before_message_id = earliest_key
-    return messages
+    visible = await asyncio.to_thread(
+        history_messages, messages.values(), group_id=group_id, bot_id=bot_id, use="summary"
+    )
+    return {int(item.message_id): item for item in visible}
 
 
 async def _rebuild_pairs_from_messages(
@@ -474,7 +479,7 @@ async def _rebuild_pairs_from_messages(
         after_key = (int(after_time), _CURSOR_MID_SENTINEL if after_message_id is None else int(after_message_id))
     else:
         after_key = None
-    unique_map = messages if messages is not None else await load_message_window(group_id, after_key)
+    unique_map = messages if messages is not None else await load_message_window(group_id, after_key, bot_id=bot_id)
 
     ordered = sorted(
         unique_map.values(),
@@ -693,7 +698,9 @@ async def _produce_jargon_profile(payload: dict[str, Any]) -> None:
         logger.warning("群洞察黑话扫描读取消息失败，群 [{}]：{}", group_id, exc)
         return
     messages: list[dict[str, Any]] = []
-    for row in list(rows):
+    from pallas.product.message_scrub.history import history_messages
+
+    for row in history_messages(rows, group_id=group_id, bot_id=bot_id, use="summary"):
         user_id = int(getattr(row, "user_id", 0) or 0)
         if _is_bot_sender(user_id=user_id, self_bot_id=bot_id, known_bots=known_bots):
             continue

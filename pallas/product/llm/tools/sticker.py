@@ -303,9 +303,12 @@ async def _message_image_refs(context: ToolInvokeContext, message_ref: str) -> l
         rows = await make_message_repository().find_by_message_ids(group_id, [int(message_id)])
     except Exception:
         return []
-    if not rows:
+    from pallas.product.message_scrub.history import history_messages
+
+    visible = history_messages(rows, group_id=group_id, bot_id=context.bot_id)
+    if not visible or len(visible) != len(rows):
         return []
-    return _extract_message_image_refs(str(getattr(rows[0], "raw_message", "") or ""))
+    return _extract_message_image_refs(str(getattr(visible[0], "raw_message", "") or ""))
 
 
 def _source_segment_image_refs(context: ToolInvokeContext | None) -> list[tuple[str, str]]:

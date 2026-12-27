@@ -75,6 +75,28 @@ def _install_fake_bot_repo(monkeypatch: pytest.MonkeyPatch, rows=None) -> None:
 # ---------------------------------------------------------------------------
 
 
+def test_history_policies_recheck_current_terms_without_changing_stored_messages(scrub_env, monkeypatch):
+    from pallas.product.message_scrub.history import history_messages
+
+    for suffix in ("AI", "SUMMARY", "MEMORY"):
+        monkeypatch.setenv(f"PALLAS_SCRUB_HISTORY_{suffix}", "false")
+    monkeypatch.setenv("PALLAS_MESSAGE_SCRUB_ENABLED", "true")
+    reload_message_scrub_caches()
+    old = SimpleNamespace(plain_text="old", scrub_blocked=True)
+    recent = SimpleNamespace(plain_text="recent", scrub_blocked=False)
+    rows = [old, recent]
+    assert history_messages(rows, group_id=42, bot_id=10) == [recent]
+    group_extra.apply_group_scrub_extra_local(42, ["RECENT"])
+    assert history_messages(rows, group_id=42, bot_id=10) == []
+    assert history_messages(rows, group_id=43, bot_id=10) == [recent]
+    monkeypatch.setenv("PALLAS_SCRUB_HISTORY_SUMMARY", "true")
+    reload_message_scrub_caches()
+    assert history_messages(rows, group_id=42, bot_id=10, use="summary") == rows
+    assert history_messages(rows, group_id=42, bot_id=10, use="memory") == []
+    assert history_messages(rows, group_id=42, bot_id=10) == []
+    assert recent.scrub_blocked is False
+
+
 def test_bot_words_apply_to_all_groups_and_private(scrub_env: None) -> None:
     group_extra.apply_bot_scrub_extra_local(100, ["BotWord"])
 

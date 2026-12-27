@@ -1,4 +1,4 @@
-"""群消息旁路记录器：无条件把每条群消息落库到 message 表。
+"""群消息旁路记录器：按本地审查留存策略批量写入 message 表。
 
 初衷是让 chat.history / chat.recent_summary 这类「最近聊了什么」工具拿到完整的群消息，
 而不是只依赖 repeater 抢占链路（claim 失败、被 scrub、self 消息、fleet 消息、队列满、
@@ -37,10 +37,15 @@ def build_message(event: GroupMessageEvent, bot: Bot) -> Message:
     sender_name = getattr(sender, "card", "") or getattr(sender, "nickname", "") or ""
     raw_message = event_message_to_cq(event)
     plain_text = str(event.get_plaintext() or "")
-    from pallas.product.llm.secret_guard import redact_secrets
+    from pallas.product.llm.secret_guard import collect_secret_values, redact_secrets
 
-    raw_message, _raw_hit = redact_secrets(raw_message)
-    plain_text, _plain_hit = redact_secrets(plain_text)
+    secrets = collect_secret_values()
+    same_text = raw_message == plain_text
+    raw_message, _raw_hit = redact_secrets(raw_message, secrets=secrets)
+    if same_text:
+        plain_text = raw_message
+    else:
+        plain_text, _plain_hit = redact_secrets(plain_text, secrets=secrets)
     return Message.model_construct(
         group_id=int(getattr(event, "group_id", 0) or 0),
         user_id=int(getattr(event, "user_id", 0) or 0),
@@ -96,7 +101,22 @@ class MessageRecorder:
         if match_scrub_command(bot, event) is not None:
             return
         try:
+            from pallas.product.message_scrub import get_message_scrub_config, is_message_scrub_blocked_sync
+
+            policy = get_message_scrub_config()
+            blocked = None
+            if policy.scrub_history_mark or not policy.scrub_history_retain:
+                blocked = is_message_scrub_blocked_sync(
+                    plain_text=event.get_plaintext().strip(),
+                    raw_message=event.raw_message,
+                    group_id=event.group_id,
+                    bot_id=int(bot.self_id),
+                )
+                if blocked and not policy.scrub_history_retain:
+                    return
             message = build_message(event, bot)
+            if policy.scrub_history_mark:
+                message.scrub_blocked = blocked
         except Exception:
             logger.exception("message_recorder build message failed")
             return

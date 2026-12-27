@@ -35,6 +35,42 @@ def _event() -> GroupMessageEvent:
     })
 
 
+@pytest.mark.asyncio
+async def test_history_retention_marks_local_hits_before_batch_write(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from pallas.core.platform.ingress.message_recorder import MessageRecorder
+    from pallas.product.message_scrub import group_extra, reload_message_scrub_caches
+
+    monkeypatch.setenv("PALLAS_MESSAGE_SCRUB_ENABLED", "true")
+    monkeypatch.setenv("PALLAS_SCRUB_HISTORY_MARK", "true")
+    monkeypatch.setattr(group_extra, "_bot_snapshot", {10: ("markdown",)})
+    from pallas.product.llm import secret_guard
+
+    monkeypatch.setattr(secret_guard, "collect_secret_values", lambda: ["hello", "original"])
+    recorder = MessageRecorder()
+    recorder._repo = SimpleNamespace(bulk_insert=AsyncMock())
+    try:
+        monkeypatch.setenv("PALLAS_SCRUB_HISTORY_RETAIN", "true")
+        reload_message_scrub_caches()
+        recorder.capture(_event(), SimpleNamespace(self_id=10))
+        monkeypatch.setenv("PALLAS_SCRUB_HISTORY_RETAIN", "false")
+        reload_message_scrub_caches()
+        recorder.capture(_event(), SimpleNamespace(self_id=10))
+        recorder.capture(_event(), SimpleNamespace(self_id=11))
+        monkeypatch.setenv("PALLAS_SCRUB_HISTORY_MARK", "false")
+        reload_message_scrub_caches()
+        recorder.capture(_event(), SimpleNamespace(self_id=10))
+        recorder.capture(_event(), SimpleNamespace(self_id=11))
+        await recorder.start()
+        await recorder.stop()
+        rows = recorder._repo.bulk_insert.await_args.args[0]
+        assert [(row.bot_id, row.scrub_blocked) for row in rows] == [(10, True), (11, False), (11, None)]
+        assert all("hello" not in row.plain_text and "original" not in row.raw_message for row in rows)
+    finally:
+        reload_message_scrub_caches()
+
+
 async def check_persistence_receipt(monkeypatch, saved, bot, payload):
     from unittest.mock import AsyncMock
 

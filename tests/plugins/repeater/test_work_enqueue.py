@@ -378,6 +378,26 @@ async def test_repeater_work_handler_processes_serialized_payload(monkeypatch: p
     process.assert_awaited_once()
 
 
+@pytest.mark.asyncio
+async def test_group_insights_share_scrub_snapshot_and_retry_failed_load(monkeypatch):
+    from packages.repeater.work_handler import group_insight_handler
+    from pallas.product.llm import group_insight_processor
+    from pallas.product.message_scrub import group_extra, history
+
+    load = AsyncMock(side_effect=[RuntimeError("offline"), None])
+    handle = AsyncMock()
+    monkeypatch.setattr(group_extra, "load_work_scrub_snapshots", load)
+    monkeypatch.setattr(history, "refresh_work_history_config", lambda keys: keys)
+    monkeypatch.setattr(group_insight_processor, "handle_group_insight", handle)
+    run = group_insight_handler()
+    with pytest.raises(RuntimeError, match="offline"):
+        await run({"group_id": 1})
+    handle.assert_not_awaited()
+    await asyncio.gather(run({"group_id": 1}), run({"group_id": 2}))
+    assert load.await_count == 2
+    assert handle.await_count == 2
+
+
 def test_repeater_work_handlers_include_image_cache_capture() -> None:
     from packages.repeater.work_handler import repeater_work_handlers
 
