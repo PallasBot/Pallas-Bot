@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 from contextlib import asynccontextmanager
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -325,3 +326,39 @@ async def test_corrupt_utf8_snapshot_does_not_break_store_and_is_rebuilt(monkeyp
     assert releases.load_cached_latest_releases()["demo"]["version"] == "1.2.3"
     store = await registry.build_community_plugin_store()
     assert store["plugins"][0]["version"] == "1.2.3"
+
+
+@pytest.mark.asyncio
+async def test_community_registry_rechecks_local_head_against_cached_remote(monkeypatch):
+    from pallas.console.webui import community_plugin_registry as registry
+    from pallas.console.webui import plugin_update_snapshot as snapshot
+
+    entry = {"plugin_id": "demo", "repository_url": "https://github.com/acme/demo"}
+    monkeypatch.setattr(registry, "load_community_plugin_index_safe", AsyncMock(return_value={"plugins": [entry]}))
+    monkeypatch.setattr(registry, "is_official_community_index", lambda _index: False)
+    monkeypatch.setattr(snapshot, "load_snapshot", dict)
+    monkeypatch.setattr(
+        registry,
+        "build_community_plugin_row",
+        lambda *_a, **_kw: {
+            "plugin_id": "demo",
+            "local_installed": True,
+            "installed_ref": "a" * 12,
+            "latest_ref": "b" * 12,
+            "has_update": True,
+        },
+    )
+    monkeypatch.setattr(
+        "pallas.console.webui.plugin_store_assets.apply_asset_snapshot_to_rows", lambda _kind, rows: rows
+    )
+    head = "a" * 40
+
+    async def local_head(_pid):
+        return head
+
+    monkeypatch.setattr(snapshot, "community_local_head", local_head)
+    assert (await registry.build_community_plugin_store())["plugins"][0]["has_update"] is True
+    head = "b" * 40
+    row = (await registry.build_community_plugin_store())["plugins"][0]
+    assert row["installed_ref"] == "b" * 12
+    assert row["has_update"] is False

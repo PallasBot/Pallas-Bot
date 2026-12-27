@@ -97,6 +97,7 @@ def test_official_plugin_compatibility(monkeypatch, tmp_path):
         asyncio.run(ext.update_official_extension(pkg))
     uv.assert_awaited_once()
     info["keywords"] = None
+    monkeypatch.setattr("pallas.console.webui.plugin_update_snapshot.installed_package_version", lambda _: "4.0.31")
     assert "未声明" in asyncio.run(ext.update_official_extension(pkg))["message"]
 
 
@@ -233,3 +234,39 @@ def test_build_official_extension_rows_includes_reload_policy_from_loaded_metada
     rows = build_official_extension_rows()
     draw = next(r for r in rows if r["package"] == "pallas-plugin-draw")
     assert draw["reload_policy"] == "metadata"
+
+
+def test_official_registry_rechecks_installed_distribution_against_cached_remote(monkeypatch):
+    from pallas.console.webui import plugin_update_snapshot as snapshot
+
+    pkg = "pallas-plugin-duel"
+    monkeypatch.setattr("pallas.console.webui.plugin_registry.pip_package_installed", lambda name: name == pkg)
+    monkeypatch.setattr(
+        snapshot,
+        "load_snapshot",
+        lambda: {
+            "official": {pkg: {"installed_ref": "4.0.34", "latest_ref": "4.0.35", "has_update": True}},
+        },
+    )
+    installed = "4.0.34"
+    monkeypatch.setattr(snapshot, "installed_package_version", lambda _name: installed)
+
+    def row():
+        return next(item for item in build_official_extension_rows() if item["package"] == pkg)
+
+    assert row()["has_update"] is True
+    installed = "4.0.35"
+    assert row()["installed_ref"] == "4.0.35"
+    assert row()["has_update"] is False
+
+
+@pytest.mark.asyncio
+async def test_update_official_extension_rejects_unverified_installed_version(monkeypatch):
+    pkg = "pallas-plugin-duel"
+    monkeypatch.setattr(ext, "pip_package_installed", lambda _pkg: True)
+    monkeypatch.setattr(ext, "get_version_lock", lambda *_: None)
+    monkeypatch.setattr(ext, "checked_requirement", AsyncMock(return_value=(f"{pkg}==4.0.35", "", "4.0.35")))
+    monkeypatch.setattr(ext, "run_uv_command", AsyncMock(return_value=(0, "", "")))
+    monkeypatch.setattr("pallas.console.webui.plugin_update_snapshot.installed_package_version", lambda _pkg: "4.0.34")
+    with pytest.raises(ext.ExtensionInstallError, match="未确认安装 4.0.35"):
+        await ext.update_official_extension(pkg)

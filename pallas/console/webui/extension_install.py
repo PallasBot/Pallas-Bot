@@ -8,6 +8,7 @@ import shutil
 from typing import TYPE_CHECKING
 
 from nonebot import logger
+from packaging.version import InvalidVersion, Version
 
 from pallas.console.webui.plugin_version_control import (
     PluginVersionError,
@@ -272,6 +273,18 @@ async def update_official_extension(
             "uv pip install 已完成但未检测到扩展模块，请查看日志或手动执行安装命令。",
             status_code=502,
         )
+    from pallas.console.webui.plugin_update_snapshot import installed_package_version
+
+    installed_version = installed_package_version(pkg)
+    try:
+        verified = installed_version is not None and Version(installed_version) == Version(target_version)
+    except InvalidVersion:
+        verified = installed_version == target_version
+    if not verified:
+        raise ExtensionInstallError(
+            f"更新命令已完成，但当前环境未确认安装 {target_version}（检测到 {installed_version or '未知'}）",
+            status_code=502,
+        )
     _report(on_progress, 95, "更新完成")
     if explicit_version is not None:
         set_version_lock("official", pkg, target_version, lock=lock_version)
@@ -280,7 +293,7 @@ async def update_official_extension(
         "package": pkg,
         "pip_installed": True,
         "needs_restart": True,
-        "version": target_version,
+        "version": installed_version,
         "message": "更新完成。" + warning,
         "stdout_tail": tail_output(out),
     }

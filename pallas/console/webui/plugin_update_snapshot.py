@@ -1,7 +1,7 @@
 """插件「有无新版本」快照：社区插件比对 git commit，官方插件比对 PyPI 版本。
 
-商店行（plugin_registry / community_plugin_registry）读取本快照得到精确的
-``has_update`` 语义，而不是「能否执行更新动作」。快照由用户手动触发或每天 4 点
+商店行读取本快照的远端版本，再与当前本地安装状态比对，避免更新后沿用旧安装版本。
+快照由用户手动触发或每天 4 点
 定时任务刷新，落盘到 pb_webui 数据目录，重启后仍可用。
 """
 
@@ -120,7 +120,7 @@ async def _community_remote_head(repository_url: str, ref: str) -> str | None:
     return None
 
 
-async def _community_local_head(plugin_id: str) -> str | None:
+async def community_local_head(plugin_id: str) -> str | None:
     from pallas.console.webui.community_plugin_install import (
         local_plugin_installed,
         plugin_install_path,
@@ -165,7 +165,7 @@ async def _check_community(entry: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     if installed_version:
         result["installed_version"] = installed_version
     result["latest_version"] = str(entry.get("version") or "").strip() or None
-    local_head = await _community_local_head(plugin_id)
+    local_head = await community_local_head(plugin_id)
     if local_head is None:
         result["error"] = "本地非 git 仓库或未安装"
         return plugin_id, result
@@ -197,7 +197,7 @@ async def _check_community(entry: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     return plugin_id, result
 
 
-def _installed_package_version(package: str) -> str | None:
+def installed_package_version(package: str) -> str | None:
     import importlib.metadata
 
     try:
@@ -208,7 +208,7 @@ def _installed_package_version(package: str) -> str | None:
         return None
 
 
-def _version_is_newer(latest: str, installed: str) -> bool:
+def version_is_newer(latest: str, installed: str) -> bool:
     latest = (latest or "").strip()
     installed = (installed or "").strip()
     if not latest or not installed:
@@ -258,7 +258,7 @@ async def _check_official(package: str) -> tuple[str, dict[str, Any]]:
         "locked": False,
         "error": None,
     }
-    installed = _installed_package_version(package)
+    installed = installed_package_version(package)
     if not installed:
         result["error"] = "未通过 pip 安装"
         return package, result
@@ -279,7 +279,7 @@ async def _check_official(package: str) -> tuple[str, dict[str, Any]]:
     result["latest_version"] = latest
     result["min_pallas_version"] = entry.get("min_pallas_version")
     result["compatibility"] = entry.get("compatibility")
-    result["has_update"] = _version_is_newer(latest, installed)
+    result["has_update"] = version_is_newer(latest, installed)
     return package, result
 
 

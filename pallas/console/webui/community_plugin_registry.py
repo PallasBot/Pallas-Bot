@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 from typing import Any
 
@@ -120,6 +121,7 @@ def build_community_plugin_row(
         "tags": list(entry.get("tags") or []),
         "min_pallas_version": entry.get("min_pallas_version"),
         "index_version": entry.get("version"),
+        "latest_version": snap_entry.get("latest_version") if isinstance(snap_entry, dict) else None,
         "installed_version": installed_version,
         "local_only": bool(entry.get("local_only")),
         "local_installed": local,
@@ -142,7 +144,11 @@ def build_community_plugin_row(
 
 async def build_community_plugin_store(*, force_refresh: bool = False) -> dict[str, Any]:
     from pallas.console.webui.plugin_store_assets import apply_asset_snapshot_to_rows
-    from pallas.console.webui.plugin_update_snapshot import load_snapshot, snapshot_checked_at
+    from pallas.console.webui.plugin_update_snapshot import (
+        community_local_head,
+        load_snapshot,
+        snapshot_checked_at,
+    )
     from pallas.console.webui.plugin_version_control import list_version_locks
 
     if force_refresh:
@@ -156,6 +162,18 @@ async def build_community_plugin_store(*, force_refresh: bool = False) -> dict[s
         schedule_latest_releases_refresh(force=force_refresh)
         plugins = apply_latest_release_versions(plugins, latest_releases)
     rows = [build_community_plugin_row(entry, update_snapshot=update_snapshot) for entry in plugins]
+    # 本地 git HEAD 会在更新成功后立即变化，不能使用日更快照中的旧 installed_ref。
+    installed_rows = [row for row in rows if row.get("local_installed")]
+    semaphore = asyncio.Semaphore(6)
+
+    async def reconcile(row: dict[str, Any]) -> None:
+        async with semaphore:
+            head = await community_local_head(str(row["plugin_id"]))
+        row["installed_ref"] = head[:12] if head else None
+        latest = row.get("latest_ref")
+        row["has_update"] = bool(row["installed_ref"] != latest) if head and latest else None
+
+    await asyncio.gather(*(reconcile(row) for row in installed_rows))
     locks = list_version_locks()
     for row in rows:
         lock = locks.get(f"community:{row.get('plugin_id')}")

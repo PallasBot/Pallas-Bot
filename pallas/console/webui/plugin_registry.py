@@ -70,7 +70,7 @@ def loaded_extra_reload_policies(plugin_ids: list[str]) -> dict[str, str]:
 
 def build_official_extension_rows() -> list[dict[str, Any]]:
     """按 pip 包聚合 extra 插件。"""
-    from pallas.console.webui.plugin_update_snapshot import load_snapshot
+    from pallas.console.webui.plugin_update_snapshot import installed_package_version, load_snapshot, version_is_newer
     from pallas.console.webui.plugin_version_control import get_version_lock
 
     update_snapshot = load_snapshot()
@@ -109,9 +109,10 @@ def build_official_extension_rows() -> list[dict[str, Any]]:
             bundled_load_mode == "auto" and bool(bundled) and not pip_installed
         )
         snap_entry = official_updates.get(package) if pip_installed else None
-        has_update = snap_entry.get("has_update") if isinstance(snap_entry, dict) else None
-        installed_ref = snap_entry.get("installed_ref") if isinstance(snap_entry, dict) else None
+        installed_ref = installed_package_version(package) if pip_installed else None
         latest_ref = snap_entry.get("latest_ref") if isinstance(snap_entry, dict) else None
+        # 已安装 distribution 可能刚更新；快照仅作为最近一次远端兼容版本检查的依据。
+        has_update = version_is_newer(latest_ref, installed_ref) if installed_ref and latest_ref else None
         lock = get_version_lock("official", package)
         rows.append({
             "package": package,
