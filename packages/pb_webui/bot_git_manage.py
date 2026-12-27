@@ -279,6 +279,34 @@ def load_commit_history(*, branch: str, limit: int = 30) -> list[dict[str, str]]
     return items
 
 
+def mark_commit_relations(items: list[dict[str, Any]], *, head_sha: str) -> None:
+    """Annotate exact ancestry relative to the sampled local HEAD, never log order."""
+    if not head_sha or not items:
+        return
+    tip_sha = items[0]["ref"]
+    # The history endpoint already bounds visible rows. Two graph walks avoid
+    # one Git process per row, and use immutable SHAs instead of moving refs.
+    ancestor_rc, ancestor_out, _ = git_run_sync("rev-list", head_sha, timeout_s=8.0)
+    descendant_rc, descendant_out, _ = git_run_sync(
+        "rev-list",
+        "--ancestry-path",
+        f"{head_sha}..{tip_sha}",
+        timeout_s=8.0,
+    )
+    ancestors = set(ancestor_out.splitlines()) if ancestor_rc == 0 else set()
+    descendants = set(descendant_out.splitlines()) if descendant_rc == 0 else set()
+    for item in items:
+        ref = item["ref"]
+        if item["is_head"]:
+            item["relation"] = "current"
+        elif ref in ancestors:
+            item["relation"] = "ancestor"
+        elif ref in descendants:
+            item["relation"] = "descendant"
+        else:
+            item["relation"] = "unknown"
+
+
 def load_release_history(*, limit: int = 30) -> list[dict[str, str]]:
     rc, out, _ = git_run_sync(
         "for-each-ref",
@@ -416,6 +444,8 @@ async def load_bot_git_history_payload(
         raw_items = await asyncio.to_thread(load_commit_history, branch=preferred_branch, limit=limit)
 
     items = mark_history_items(raw_items, head_sha=head_sha, head_tag=head_tag)
+    if history_mode == "commit":
+        await asyncio.to_thread(mark_commit_relations, items, head_sha=head_sha)
     return {
         "mode": history_mode,
         "branch": preferred_branch,
@@ -598,9 +628,14 @@ async def apply_bot_git_target(
         if rc_verify != 0:
             raise BotGitUpdateError(f"远端不存在分支 {upstream_ref}", status_code=400)
 
+        if ref_input:
+            rc_target, _, _ = await git("merge-base", "--is-ancestor", target_sha, upstream_ref)
+            if rc_target != 0:
+                raise BotGitUpdateError(f"无法确认目标提交属于 {upstream_ref}，请重新检查历史。", status_code=400)
+
         current = await asyncio.to_thread(get_bot_current_version)
         current_commit_full = await asyncio.to_thread(git_rev_parse_text, "HEAD") or ""
-        if target_sha and current_commit_full == target_sha:
+        if ref_input and target_sha and current_commit_full == target_sha:
             display = str(current.get("tag") or current.get("commit") or target_sha[:12]).strip()
             report(100, f"已处于目标提交 {display}")
             return {
@@ -609,7 +644,25 @@ async def apply_bot_git_target(
             }
 
         rc_br, cur_branch, _ = await git("rev-parse", "--abbrev-ref", "HEAD")
+        if rc_br != 0 or not current_commit_full:
+            raise BotGitUpdateError("无法确认当前提交，请重新检查后再操作。", status_code=400)
+        if cur_branch == "HEAD" and current_commit_full != target_sha:
+            rc_refs, refs, _ = await git(
+                "for-each-ref",
+                "--format=%(refname)",
+                "--contains",
+                current_commit_full,
+                "refs/heads",
+                "refs/remotes",
+                "refs/tags",
+            )
+            if rc_refs != 0 or not refs:
+                raise BotGitUpdateError(
+                    "当前独立提交尚未归属任何分支，请先在命令行保留该提交后再切换。", status_code=409
+                )
         rc_dirty, porcelain, _ = await git("status", "--porcelain")
+        if rc_dirty != 0:
+            raise BotGitUpdateError("无法确认工作区状态，请重新检查后再操作。", status_code=400)
         dirty = bool(porcelain.strip())
         stashed = False
         if dirty:
@@ -629,48 +682,51 @@ async def apply_bot_git_target(
                 )
             stashed = True
 
-        report(45, f"切换到分支 {branch_name}…")
-        if rc_br != 0 or cur_branch != branch_name:
-            rc_co, _, err_co = await git("checkout", "-B", branch_name, upstream_ref)
-            if rc_co != 0:
-                if stashed:
-                    await git("stash", "pop")
-                raise BotGitUpdateError(
-                    f"切换到分支 {branch_name} 失败：{err_co or '(无 stderr)'}",
-                    status_code=400,
-                )
+        async def fail_checkout(message: str) -> None:
+            if stashed:
+                rc_sp, _, _ = await git("stash", "pop")
+                if rc_sp != 0:
+                    message += " 本地改动仍在暂存中，请手动 git stash pop。"
+            raise BotGitUpdateError(message, status_code=400)
 
-        if ref_input:
+        # Never reset an existing branch just to inspect an older/diverged
+        # commit. Exact selections use fast-forward or detached HEAD, and
+        # returning to the selected branch restores it only when safe.
+        rc_ancestor, _, _ = await git("merge-base", "--is-ancestor", current_commit_full, target_sha)
+        can_fast_forward = rc_br == 0 and cur_branch == branch_name and rc_ancestor == 0
+        using_detached = False
+        if not ref_input and not can_fast_forward:
+            rc_local, local_sha, _ = await git("rev-parse", "-q", "--verify", f"refs/heads/{branch_name}")
+            if rc_local != 0:
+                report(45, f"建立跟踪分支 {branch_name}…")
+                rc_co, _, err_co = await git("checkout", "-b", branch_name, "--track", upstream_ref)
+                if rc_co != 0:
+                    await fail_checkout(f"建立分支 {branch_name} 失败：{err_co or '(无 stderr)'}")
+                can_fast_forward = True
+            else:
+                rc_branch_ancestor, _, _ = await git("merge-base", "--is-ancestor", local_sha, target_sha)
+                if rc_branch_ancestor == 0:
+                    report(45, f"切换到分支 {branch_name}…")
+                    rc_co, _, err_co = await git("checkout", branch_name)
+                    if rc_co != 0:
+                        await fail_checkout(f"切换到分支 {branch_name} 失败：{err_co or '(无 stderr)'}")
+                    can_fast_forward = True
+
+        if can_fast_forward:
             report(58, f"快进合并至 {target_sha[:12]}…")
             rc_m, _, err_m = await git("merge", "--ff-only", target_sha)
             if rc_m != 0:
-                if stashed:
-                    await git("stash", "pop")
-                raise BotGitUpdateError(
-                    f"git merge --ff-only {target_sha[:12]} 失败：{err_m or '(无 stderr)'}",
-                    status_code=400,
-                )
+                await fail_checkout(f"git merge --ff-only {target_sha[:12]} 失败：{err_m or '(无 stderr)'}")
         else:
-            probe = await asyncio.to_thread(bot_branch_update_probe, preferred_branch=branch_pref)
-            if not probe.get("has_update") and not probe.get("error"):
-                after = await asyncio.to_thread(get_bot_current_version)
-                display = str(after.get("tag") or after.get("commit") or branch_name).strip()
-                report(100, f"已与 {upstream_ref} 同步")
-                if stashed:
-                    await git("stash", "pop")
-                return {
-                    "tag": display,
-                    "message": f"已与 {upstream_ref} 同步（{display}），无需更新。",
-                }
-            report(58, f"拉取 {upstream_ref}…")
-            rc_p, _, err_p = await git_remote("pull", "--ff-only", "--autostash", "origin", branch_name)
-            if rc_p != 0:
-                if stashed:
-                    await git("stash", "pop")
-                raise BotGitUpdateError(
-                    f"git pull --ff-only origin {branch_name} 失败：{err_p or '(无 stderr)'}",
-                    status_code=400,
-                )
+            report(58, f"切换到独立提交 {target_sha[:12]}…")
+            rc_co, _, err_co = await git("checkout", "--detach", target_sha)
+            if rc_co != 0:
+                await fail_checkout(f"切换到提交 {target_sha[:12]} 失败：{err_co or '(无 stderr)'}")
+            using_detached = True
+
+        rc_head, applied_sha, _ = await git("rev-parse", "HEAD")
+        if rc_head != 0 or applied_sha != target_sha:
+            await fail_checkout(f"当前提交与目标 {target_sha[:12]} 不一致，未完成定向更新。")
 
         stash_note = ""
         if stashed:
@@ -688,7 +744,12 @@ async def apply_bot_git_target(
         report(98, f"仓库已更新至 {display}")
         return {
             "tag": display,
-            "message": f"仓库已更新至 {upstream_ref}（{display}）。请重启 Bot 进程后加载新代码。{stash_note}",
+            "message": (
+                f"仓库已切换至独立提交 {target_sha[:12]}（{display}），原有分支保持不变。"
+                f"请重启 Bot 进程后加载新代码。{stash_note}"
+                if using_detached
+                else f"仓库已更新至 {upstream_ref}（{display}）。请重启 Bot 进程后加载新代码。{stash_note}"
+            ),
         }
 
     # release + safe
