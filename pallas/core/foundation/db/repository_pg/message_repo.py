@@ -114,11 +114,13 @@ class PgMessageRepository:
         if after_message_id is None:
             stmt = stmt.where(MessageRow.time > int(after_time))
         else:
+            # 显式下界让通用计划从 (group_id, time) 索引的游标位置开始扫描。
             stmt = stmt.where(
+                MessageRow.time >= int(after_time),
                 or_(
                     MessageRow.time > int(after_time),
                     and_(MessageRow.time == int(after_time), MessageRow.message_id > int(after_message_id)),
-                )
+                ),
             )
         stmt = stmt.order_by(MessageRow.time.asc(), MessageRow.message_id.asc()).limit(cap)
         async with _repo.get_session(read_only=True) as session:
