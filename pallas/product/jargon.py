@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
@@ -550,7 +551,8 @@ async def learn_jargon_from_messages(
         return stats
     stats["extracted"] = len(candidates)
     for item in candidates:
-        entry = save_jargon_observation(
+        entry = await asyncio.to_thread(
+            save_jargon_observation,
             group_id=int(group_id),
             term=str(item.get("term") or ""),
             meaning=str(item.get("meaning") or ""),

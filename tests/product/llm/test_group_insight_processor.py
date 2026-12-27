@@ -521,6 +521,25 @@ async def test_resolve_semantic_bot_returns_zero_without_catalog_bot(monkeypatch
 
 
 @pytest.mark.asyncio
+async def test_insight_scan_yields_between_groups_and_stops_at_slot_boundary(monkeypatch):
+    from pallas.product.llm import group_insight_processor as mod
+
+    now = 0
+    seen = []
+
+    async def pause(seconds):
+        nonlocal now
+        assert seconds > 0 and 0 < len(seen) < 40
+        now = mod._SWEEP_INTERVAL_SEC
+
+    monkeypatch.setattr(mod, "time", SimpleNamespace(time=lambda: now))
+    monkeypatch.setattr(mod.asyncio, "sleep", pause)
+    async for group in mod.paced_scan(list(range(40)), slot=0):
+        seen.append(group)
+    assert seen == list(range(16))
+
+
+@pytest.mark.asyncio
 async def test_insight_batches_resume_after_pressure_and_stop_at_slot_boundary(monkeypatch, tmp_path):
     from pallas.product.llm import group_insight_processor as mod
 
@@ -534,6 +553,8 @@ async def test_insight_batches_resume_after_pressure_and_stop_at_slot_boundary(m
 
     class Store:
         async def stats(self):
+            if not waits:
+                return {"pending": 3, "queue_by_kind": {"repeater.learn": {"oldest_pending_age_sec": 15}}}
             return {"pending": 1000 if len(waits) == 1 else 0}
 
         async def enqueue_many(self, batch):
@@ -543,15 +564,15 @@ async def test_insight_batches_resume_after_pressure_and_stop_at_slot_boundary(m
         nonlocal now
         assert seconds > 0
         waits.append(seconds)
-        if len(waits) == 3:
+        if len(waits) == 4:
             now += mod._SWEEP_INTERVAL_SEC
 
     monkeypatch.setattr(mod.asyncio, "sleep", pause)
     assert await mod.enqueue_insights(Store(), jobs, task="semantic", slot=slot) == 32
-    assert batches == [(0, 16), (2, 16)]
+    assert batches == [(2, 16), (3, 16)]
     now -= mod._SWEEP_INTERVAL_SEC
     assert await mod.enqueue_insights(Store(), jobs, task="semantic", slot=slot) == 1
-    assert batches[-1] == (3, 1)
+    assert batches[-1] == (4, 1)
 
 
 @pytest.mark.asyncio
@@ -747,6 +768,9 @@ def test_text_replaces_cq_media_with_placeholder() -> None:
 
 @pytest.mark.asyncio
 async def test_produce_semantic_profile_partial_failure_persists_without_advancing(monkeypatch) -> None:
+    import threading
+
+    loop_thread = threading.get_ident()
     from pallas.product.llm import group_insight_processor as mod
     from pallas.product.llm import repeater_semantic_style as sem
 
@@ -791,7 +815,12 @@ async def test_produce_semantic_profile_partial_failure_persists_without_advanci
 
     monkeypatch.setattr(sem, "label_semantic_style_batch_with_llm", fake_batch)
     monkeypatch.setattr(sem, "is_human_semantic_style_pair", lambda **kwargs: True)
-    monkeypatch.setattr(sem, "persist_semantic_style_examples", persisted.extend)
+
+    def persist(examples):
+        assert threading.get_ident() != loop_thread
+        persisted.extend(examples)
+
+    monkeypatch.setattr(sem, "persist_semantic_style_examples", persist)
 
     def fake_mark(*, bot_id, group_id, processed_at, processed_message_id=0):
         marked.append((bot_id, group_id, processed_at, processed_message_id))
@@ -1009,6 +1038,14 @@ async def test_produce_semantic_profile_backfills_past_labeled_head_window(monke
     # reply26 的 trigger 是 msg25（其接话端已被标注），只按 reply_id 过滤，不误排
     reply26 = next(item for item in received if item[1] == text(26))
     assert reply26[0] == text(25)
+
+    def fail_write(examples):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(sem, "persist_semantic_style_examples", fail_write)
+    monkeypatch.setattr(sem, "mark_semantic_style_group_processed", lambda **kw: pytest.fail("写入失败仍推进游标"))
+    with pytest.raises(OSError, match="disk full"):
+        await mod._produce_semantic_profile({"bot_id": 1, "group_id": 7})
 
 
 @pytest.mark.asyncio

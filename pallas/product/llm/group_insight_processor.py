@@ -26,6 +26,8 @@ from pallas.core.platform.work_jobs.runtime import build_work_job_store
 from pallas.product.llm.active_groups import recent_groups
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
+
     from pallas.core.platform.work_jobs.store import WorkJobStore
 
 GROUP_INSIGHT_KIND = "group.insight"
@@ -165,7 +167,8 @@ async def _produce_semantic_profile(payload: dict[str, Any]) -> None:
     if not pairs:
         if rejected_keys:
             processed_at, processed_message_id = max(rejected_keys)
-            mark_semantic_style_group_processed(
+            await asyncio.to_thread(
+                mark_semantic_style_group_processed,
                 bot_id=bot_id,
                 group_id=group_id,
                 processed_at=processed_at,
@@ -252,7 +255,7 @@ async def _produce_semantic_profile(payload: dict[str, Any]) -> None:
             )
         )
     if accepted:
-        persist_semantic_style_examples(accepted)
+        await asyncio.to_thread(persist_semantic_style_examples, accepted)
         logger.debug(
             "群洞察已产出 [{}] 条语义样本，群 [{}]、账号 [{}]",
             len(accepted),
@@ -262,7 +265,8 @@ async def _produce_semantic_profile(payload: dict[str, Any]) -> None:
     if not complete:
         return
     final_processed_key = max([max_processed_key, *(key for key in rejected_keys if key <= max_processed_key)])
-    mark_semantic_style_group_processed(
+    await asyncio.to_thread(
+        mark_semantic_style_group_processed,
         bot_id=bot_id,
         group_id=group_id,
         processed_at=final_processed_key[0],
@@ -746,6 +750,15 @@ def save_submitted_keys(task: str, keys: set[str]) -> None:
         logger.warning("Could not save insight sweep checkpoint for [{}]: {}", task, exc)
 
 
+async def paced_scan[T](groups: list[T], *, slot: int) -> AsyncIterator[T]:
+    for index, group in enumerate(groups):
+        if index and index % _SUBMIT_BATCH == 0:
+            await asyncio.sleep(0.5)
+        if _sweep_slot(int(time.time())) != slot:
+            return
+        yield group
+
+
 async def wait_for_insight_capacity(store: WorkJobStore, slot: int, *, first: bool) -> bool:
     delay = 0 if first else _SUBMIT_INTERVAL_SEC
     while _sweep_slot(now := int(time.time())) == slot:
@@ -753,7 +766,13 @@ async def wait_for_insight_capacity(store: WorkJobStore, slot: int, *, first: bo
             await asyncio.sleep(min(delay, _sweep_wake_delay(now)))
             delay = 0
             continue
-        if (await store.stats())["pending"] < _PENDING_LIMIT:
+        stats = await store.stats()
+        queues = stats.get("queue_by_kind", {})
+        waiting = any(
+            (queues.get(kind, {}).get("oldest_pending_age_sec") or 0) >= 5
+            for kind in ("repeater.learn", "repeater.message")
+        )
+        if stats["pending"] < _PENDING_LIMIT and not waiting:
             return _sweep_slot(int(time.time())) == slot
         delay = 30
     return False
@@ -822,7 +841,7 @@ async def _sweep_semantic_groups() -> None:
         return
 
     pending: list[tuple[int, int, int]] = []
-    for group_id in sorted(seen_groups):
+    async for group_id in paced_scan(sorted(seen_groups), slot=day):
         semantic_bot = await _resolve_semantic_bot(group_id)
         if semantic_bot <= 0:
             continue
@@ -840,7 +859,7 @@ async def _sweep_semantic_groups() -> None:
     jobs = []
     from pallas.product.llm.availability import llm_plugin_disabled_for_scope
 
-    for _sample_count, semantic_bot, group_id in selected:
+    async for _sample_count, semantic_bot, group_id in paced_scan(selected, slot=day):
         try:
             if await llm_plugin_disabled_for_scope(semantic_bot, group_id):
                 continue
@@ -888,9 +907,7 @@ async def _group_needs_semantic(*, bot_id: int, group_id: int) -> bool:
         semantic_style_collection_enabled,
     )
 
-    if not semantic_style_collection_enabled(bot_id=bot_id, group_id=group_id):
-        return False
-    return True
+    return await asyncio.to_thread(semantic_style_collection_enabled, bot_id=bot_id, group_id=group_id)
 
 
 async def _local_bot_ids() -> set[int]:
@@ -948,7 +965,7 @@ async def _sweep_jargon_groups() -> None:
     seen_groups = await recent_groups(repo, await _local_bot_ids(), cutoff)
     jobs = []
     selected, _jargon_cursor = rotate_groups(sorted(seen_groups), _jargon_cursor, slot=day)
-    for group_id in selected:
+    async for group_id in paced_scan(selected, slot=day):
         semantic_bot = await _resolve_semantic_bot(group_id)
         if semantic_bot <= 0:
             continue

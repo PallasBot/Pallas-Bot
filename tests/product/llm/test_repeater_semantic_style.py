@@ -412,18 +412,13 @@ def test_parse_label_accepts_only_annotation_axes() -> None:
     }
 
 
-@pytest.mark.parametrize("clock", [0.0, 1.0, 5.0, 5.001, 1_700_000_000.0])
-def test_labeled_semantic_style_reply_ids_refresh_immediately_after_write(tmp_path, monkeypatch, clock) -> None:
+def test_labeled_semantic_style_reply_ids_refresh_immediately_after_write(tmp_path, monkeypatch) -> None:
+    import os
+
     from pallas.product.llm import repeater_semantic_style as mod
 
     monkeypatch.setenv("PALLAS_DATA_DIR", str(tmp_path))
-    # 冻结模块时钟：写盘失效 sentinel 必须在 now 极小（0/1/5）时也立即重建，而非等 5 秒
-    monkeypatch.setattr(mod.time, "time", lambda: clock)
     mod.clear_semantic_style_cache_for_tests()
-    # 隔离参数化之间的模块级 ID 索引状态（测试专用重置）
-    mod._labeled_ids_index.clear()
-    mod._labeled_ids_index_built_at = 0.0
-    # 先 warm 空索引：写盘成功后必须同一时钟立即可见，不依赖 5s TTL、不 sleep。
     assert mod.labeled_semantic_style_reply_ids(100, 42) == set()
 
     def example(*, example_id, bot_id, group_id, created_at, annotation_source="llm_v2"):
@@ -456,7 +451,9 @@ def test_labeled_semantic_style_reply_ids_refresh_immediately_after_write(tmp_pa
         ),
     ])
 
-    assert mod.labeled_semantic_style_reply_ids(100, 42) == {101, -5}
+    with monkeypatch.context() as patch:
+        patch.setattr(mod, "_load_semantic_style_examples", lambda path: pytest.fail("重复解析刚写入的样本"))
+        assert mod.labeled_semantic_style_reply_ids(100, 42) == {101, -5}
     assert mod.labeled_semantic_style_reply_ids(100, 43) == {101}
     assert mod.labeled_semantic_style_reply_ids(200, 42) == {101}
     assert mod.labeled_semantic_style_reply_ids(100, 99) == set()
@@ -465,6 +462,13 @@ def test_labeled_semantic_style_reply_ids_refresh_immediately_after_write(tmp_pa
     leaked = mod.labeled_semantic_style_reply_ids(100, 42)
     leaked.add(424242)
     assert mod.labeled_semantic_style_reply_ids(100, 42) == {101, -5}
+
+    path = mod.semantic_style_examples_path()
+    replacement = path.with_suffix(".other")
+    replacement.write_bytes(path.read_bytes().replace(b"42:101:100", b"42:102:100"))
+    os.utime(replacement, ns=(path.stat().st_atime_ns, path.stat().st_mtime_ns))
+    replacement.replace(path)
+    assert mod.labeled_semantic_style_reply_ids(100, 42) == {102, -5}
 
 
 def test_labeled_ids_index_drops_ids_after_clear_and_prune(tmp_path, monkeypatch) -> None:
