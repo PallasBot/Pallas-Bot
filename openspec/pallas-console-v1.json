@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Pallas-Bot 控制台 API",
-    "version": "v4.7.1-50-gc752399b-dirty",
+    "version": "v4.7.1-69-g4ff7fca9-dirty",
     "description": "仅包含控制台 API 前缀下的接口。"
   },
   "paths": {
@@ -37348,6 +37348,16 @@
         "operationId": "_update_check_pallas_api_update_check_get",
         "parameters": [
           {
+            "name": "fresh",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Fresh"
+            }
+          },
+          {
             "name": "token",
             "in": "query",
             "required": false,
@@ -37426,6 +37436,16 @@
         "summary": " Bot Update Check",
         "operationId": "_bot_update_check_pallas_api_update_bot_check_get",
         "parameters": [
+          {
+            "name": "fresh",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Fresh"
+            }
+          },
           {
             "name": "token",
             "in": "query",

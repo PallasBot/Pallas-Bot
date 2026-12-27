@@ -203,37 +203,19 @@ def _bot_restart_available() -> bool:
     return bot_lifecycle_available()
 
 
-async def _load_bot_update_check_payload(plugin_config: Config, *, fresh: bool = False) -> dict[str, Any]:
-    from pallas.core.shared.utils.github_release import (
-        fetch_release_notes_range,
-        format_github_source_error,
-        release_tags_equivalent,
-    )
-
+async def local_bot_version(plugin_config: Config) -> dict[str, Any]:
     from .bot_git_manage import normalize_bot_git_track_branch
-    from .manager import (
-        BotGitUpdateError,
-        bot_branch_update_probe,
-        bot_has_release_update,
-        bot_is_development_build,
-        fetch_bot_origin_refs,
-        fetch_latest_bot_release,
-        get_bot_current_version,
-        inspect_bot_deployment,
-        normalize_bot_update_track,
-    )
+    from .manager import get_bot_current_version, inspect_bot_deployment, normalize_bot_update_track
 
-    github_token = update_github_token()
     update_track = normalize_bot_update_track(getattr(plugin_config, "pallas_bot_update_track", "release"))
     preferred_branch = normalize_bot_git_track_branch(getattr(plugin_config, "pallas_bot_update_branch", "") or "")
     current = await asyncio.to_thread(get_bot_current_version)
-    bot_repo = "PallasBot/Pallas-Bot"
     deploy = await asyncio.to_thread(inspect_bot_deployment)
     current_tag = current.get("tag", "")
     current_commit = current.get("commit", "")
     if deploy.get("deployment_mode") == "docker":
         current_tag = str(deploy.get("runtime_version") or deploy.get("image_version") or current_tag)
-    base = {
+    return {
         "current_tag": current_tag,
         "current_commit": current_commit,
         "update_track": update_track,
@@ -241,10 +223,35 @@ async def _load_bot_update_check_payload(plugin_config: Config, *, fresh: bool =
         "upstream_ref": "",
         "latest_commit": "",
         "commits_behind": 0,
-        "checked_at": time.time(),
+        "checked_at": 0,
         **deploy,
         "restart_available": _bot_restart_available(),
     }
+
+
+async def _load_bot_update_check_payload(plugin_config: Config, *, fresh: bool = False) -> dict[str, Any]:
+    from pallas.core.shared.utils.github_release import (
+        fetch_release_notes_range,
+        format_github_source_error,
+        release_tags_equivalent,
+    )
+
+    from .manager import (
+        BotGitUpdateError,
+        bot_branch_update_probe,
+        bot_has_release_update,
+        bot_is_development_build,
+        fetch_bot_origin_refs,
+        fetch_latest_bot_release,
+    )
+
+    github_token = update_github_token()
+    bot_repo = "PallasBot/Pallas-Bot"
+    base = await local_bot_version(plugin_config)
+    update_track = base["update_track"]
+    preferred_branch = base["update_branch"]
+    current_tag = base["current_tag"]
+    current_commit = base["current_commit"]
 
     async def release_info() -> tuple[str, str, str, str | None]:
         latest_tag = ""
@@ -290,7 +297,7 @@ async def _load_bot_update_check_payload(plugin_config: Config, *, fresh: bool =
             return err
         return None
 
-    if update_track == "branch" and deploy.get("git_available"):
+    if update_track == "branch" and base["git_available"]:
         (latest_tag, release_url, release_notes, github_err), fetch_err = await asyncio.gather(
             release_info(), fetch_branch()
         )
@@ -300,7 +307,7 @@ async def _load_bot_update_check_payload(plugin_config: Config, *, fresh: bool =
     base["checked_at"] = time.time()
 
     if update_track == "branch":
-        if not deploy.get("git_available"):
+        if not base["git_available"]:
             return {
                 **base,
                 "latest_tag": latest_tag or None,
@@ -401,23 +408,25 @@ def register_update_router(
     """Register update routes and wire warm cache impl."""
 
     @router.get(f"{x}/update/check", include_in_schema=True)
-    async def _update_check() -> JSONResponse:
+    async def _update_check(fresh: bool = False) -> JSONResponse:
         cache_key = _webui_update_cache_key(plugin_config)
+        if fresh:
+            drop_read_cache(("update_check_webui:versions:",))
 
         async def _load() -> dict[str, Any]:
             return await _load_webui_update_check_payload(plugin_config)
 
-        data, _ = await read_update_check(cache_key, _load)
+        data, _ = await read_update_check(cache_key, _load, "fresh" if fresh else "normal")
         return JSONResponse({"ok": True, "data": data})
 
     @router.get(f"{x}/update/bot/check", include_in_schema=True)
-    async def _bot_update_check() -> JSONResponse:
+    async def _bot_update_check(fresh: bool = False) -> JSONResponse:
         cache_key = _bot_update_cache_key(plugin_config)
 
         async def _load() -> dict[str, Any]:
-            return await _load_bot_update_check_payload(plugin_config)
+            return await _load_bot_update_check_payload(plugin_config, fresh=fresh)
 
-        data, _ = await read_update_check(cache_key, _load)
+        data, _ = await read_update_check(cache_key, _load, "fresh" if fresh else "normal")
         return JSONResponse({"ok": True, "data": data})
 
     @router.get(f"{x}/update/check-all", include_in_schema=True)
@@ -448,6 +457,16 @@ def register_update_router(
             summary(webui_key, load_webui),
             summary(bot_key, load_bot),
         )
+        if mode == "cached":
+            from .manager import get_installed_webui_version
+
+            if webui_pending and not webui_data.get("checked_at"):
+                installed = await asyncio.to_thread(get_installed_webui_version)
+                webui_data = {**webui_data, "current_tag": installed.get("tag") or ""}
+            if bot_pending and not bot_data.get("checked_at"):
+                bot_data = await local_bot_version(plugin_config)
+            webui_data = {**webui_data, "refresh_pending": webui_pending}
+            bot_data = {**bot_data, "refresh_pending": bot_pending}
         checked_at = max(float(webui_data.get("checked_at") or 0), float(bot_data.get("checked_at") or 0))
         return JSONResponse(
             {

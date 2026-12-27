@@ -344,6 +344,8 @@ async def test_update_page_shows_stale_summary_without_waiting_and_fresh_check_p
         return {"deployment_mode": "docker"}
 
     monkeypatch.setattr(manager, "inspect_bot_deployment", inspect)
+    monkeypatch.setattr(manager, "get_installed_webui_version", lambda: {"tag": "v1.2.3"})
+    monkeypatch.setattr(manager, "get_bot_current_version", lambda: {"tag": "v4.0.0", "commit": "abc1234"})
     monkeypatch.setattr(update_api, "_load_webui_update_check_payload", webui)
     monkeypatch.setattr(update_api, "_load_bot_update_check_payload", bot)
     app = FastAPI()
@@ -356,6 +358,8 @@ async def test_update_page_shows_stale_summary_without_waiting_and_fresh_check_p
         try:
             cold = (await client.get(url, params={"mode": "cached"})).json()["data"]
             assert cold["refresh_pending"] and cold["checked_at"] == 0
+            assert cold["webui"]["current_tag"] == "v1.2.3" and cold["webui"]["refresh_pending"]
+            assert cold["bot"]["current_commit"] == "abc1234" and cold["bot"]["refresh_pending"]
             assert calls == 0
             initial = (await client.get(url)).json()["data"]
             # The button checks remotely even during the usual fresh window.
@@ -380,7 +384,7 @@ async def test_update_page_shows_stale_summary_without_waiting_and_fresh_check_p
             now = 1171.0
             cached = (await client.get(url, params={"mode": "cached"})).json()["data"]
             assert cached["refresh_pending"]
-            assert cached["bot"] == data["bot"]
+            assert cached["bot"] == {**data["bot"], "refresh_pending": True}
             assert cached["bot"]["using_cached_result"]
             release.clear()
             monkeypatch.setattr(update_api, "_UPDATE_WAIT_SEC", 0.05)
@@ -390,6 +394,7 @@ async def test_update_page_shows_stale_summary_without_waiting_and_fresh_check_p
             release.set()
             settled = (await client.get(url)).json()["data"]
             assert not settled["refresh_pending"] and settled["webui"] == partial["webui"]
+            assert (await client.get("/pallas/api/update/check?fresh=true")).json()["data"]["latest_tag"] == "v1.0.4"
         finally:
             release.set()
             console_read_cache.clear_extended_read_cache()
