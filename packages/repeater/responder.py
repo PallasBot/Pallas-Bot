@@ -28,6 +28,7 @@ from .opportunity_trace import append_repeater_opportunity_trace
 from .ranking import RankingContext
 from .repeat_teach import is_forced_repeat_teaching
 from .reply_plan import PreparedReplies, ReplyBundle
+from .reply_text import reply_key
 from .topic_utils import filtered_recent_topics
 
 if TYPE_CHECKING:
@@ -87,14 +88,13 @@ def scope_token(scope: tuple[int, ...] | None) -> str:
     return hashlib.blake2b(repr(scope).encode(), digest_size=16).hexdigest()
 
 
-def eligible_samples(
-    answer: Answer, chat_data: "ChatData", recent_message: list[str], recent_sent: list[str]
-) -> list[str]:
+def eligible_samples(answer: Answer, chat_data: "ChatData", live_keys: set[str], sent_keys: set[str]) -> list[str]:
     foreign = answer.group_id != chat_data.group_id
     allowed = []
     for sample in answer.messages:
         text = sample.removeprefix("牛牛").strip()
-        if not text or text in recent_sent or "\n" in sample or "[CQ:xml" in sample:
+        key = reply_key(text)
+        if not text or key in sent_keys or "\n" in sample or "[CQ:xml" in sample:
             continue
         if foreign and "[CQ:at," in sample:
             continue
@@ -102,7 +102,7 @@ def eligible_samples(
             continue
         if sample.startswith("牛牛") and (not chat_data.to_me or len(sample) <= 6):
             continue
-        if answer.count < 3 and text in recent_message:
+        if answer.count < 3 and key in live_keys:
             continue
         if "[CQ:" in text and parse_replayable_message(text) is None:
             continue
@@ -308,8 +308,8 @@ class Responder(ReplyDecision):
 
         async with reply_lock:
             if bundle.pick_path != "continuous_repeat":
-                recent = {row["reply"].strip() for row in Responder.recent_reply_history(group_bot_replies)}
-                if any(item.strip() in recent for item, _ in replayable_answers):
+                recent = {reply_key(row["reply"]) for row in Responder.recent_reply_history(group_bot_replies)}
+                if any(reply_key(item) in recent for item, _ in replayable_answers):
                     record_reply_decision("reply_skip_recent")
                     return None
 
@@ -569,6 +569,8 @@ class Responder(ReplyDecision):
         window = Responder.DUPLICATE_REPLY
         recent_message = [m.raw_message for m in group_msgs[-window:]] if window > 0 else []
         recent_sent = [str(r["reply"]).strip() for r in history]
+        sent_keys = {reply_key(text) for text in recent_sent}
+        live_keys = {reply_key(text) for text in recent_message}
         feedback_ms = 0.0
 
         t_select = time.perf_counter()
@@ -588,7 +590,7 @@ class Responder(ReplyDecision):
                 snapshot.answers,
                 policy,
                 recent_topics.get(group_id, ()),
-                lambda row: eligible_samples(row, chat_data, recent_message, recent_sent),
+                lambda row: eligible_samples(row, chat_data, live_keys, sent_keys),
             )
 
         candidates = screen(context, ban_keywords)
@@ -650,8 +652,8 @@ class Responder(ReplyDecision):
         message_pool = selected.pool
         answer_keywords = final_answer.keywords
         reply_source = "same_group" if int(final_answer.group_id) == int(group_id) else "cross_group"
-        recent_hit = answer_str in recent_message
-        repeat_hit = answer_str in recent_sent
+        recent_hit = reply_key(answer_str) in live_keys
+        repeat_hit = reply_key(answer_str) in sent_keys
         if not is_drunk:
             from pallas.core.platform.ingress.repeater_groups import record_selection
 

@@ -6,6 +6,7 @@ from pallas.core.foundation.db import Answer
 from pallas.product.persona.model import ResolvedPersona
 
 from .repeat_teach import recent_human_messages
+from .reply_text import distinct_replies, reply_key
 
 
 @dataclass(frozen=True)
@@ -141,15 +142,11 @@ class ReplyRanking:
         mode: str,
         recent_message: list[str],
     ) -> list[str]:
-        base_pool: list[str] = []
-        for sample in answer.messages:
-            text = sample.removeprefix("牛牛").strip()
-            if text and text not in base_pool:
-                base_pool.append(text)
+        base_pool = distinct_replies(sample.removeprefix("牛牛") for sample in answer.messages)
         if mode == "god":
             # 神不跟读群里此刻在刷的原话；优先挑短而干净、未在刷屏的语料。
-            live = {str(text or "").strip() for text in recent_message if str(text or "").strip()}
-            fresh = [text for text in base_pool if text not in live]
+            live = {reply_key(text) for text in recent_message if text}
+            fresh = [text for text in base_pool if reply_key(text) not in live]
             return fresh or base_pool
         if mode == "ghost":
             return sorted(base_pool, key=cls._ghost_candidate_rank, reverse=True)
@@ -179,7 +176,7 @@ class ReplyRanking:
         elif answer.count >= 4:
             base *= max(0.75, 1.0 - min(answer.count, 10) * 0.04)
         mults = []
-        for sample in answer.messages:
+        for sample in dict.fromkeys(answer.messages):
             text = sample.removeprefix("牛牛")
             sample_weight = (
                 message_weight_multiplier(
@@ -225,7 +222,8 @@ class ReplyRanking:
         if not pool:
             return "", "default"
         # 硬约束：最近 DUPLICATE_REPLY 条说过的一律排除，宁可不接也不复读自己。
-        fresh = [text for text in pool if text not in recent_sent]
+        sent = {reply_key(text) for text in recent_sent}
+        fresh = [text for text in pool if reply_key(text) not in sent]
         if not fresh:
             return "", "default"
         if mode == "god":
