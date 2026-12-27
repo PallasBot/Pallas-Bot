@@ -186,12 +186,16 @@ async def _upsert_db_table_row(table: str, row_id: int, data: dict[str, Any]) ->
         old_disabled = list(current.disabled_plugins) if current is not None else []
         existing_audit = getattr(current, "disabled_plugins_audit", None) if current is not None else None
         for k, v in payload.items():
-            await repo.upsert_field(int(row_id), k, v)
-        await repo.invalidate_cache()
-        if "message_scrub_extra" in payload:
-            from pallas.product.message_scrub.group_extra import apply_group_scrub_extra_local
+            if k == "message_scrub_extra":
+                from pallas.product.message_scrub.group_extra import apply_group_scrub_extra_local
+                from pallas.product.message_scrub.terms import group_scrub_lock
 
-            apply_group_scrub_extra_local(int(row_id), payload["message_scrub_extra"])
+                async with group_scrub_lock(int(row_id)):
+                    await repo.upsert_field(int(row_id), k, v)
+                    apply_group_scrub_extra_local(int(row_id), v)
+            else:
+                await repo.upsert_field(int(row_id), k, v)
+        await repo.invalidate_cache()
         if "banned" in payload and bool(payload["banned"]) != previous_banned:
             await record_blacklist_audit(
                 target_type="group",

@@ -33538,6 +33538,97 @@
         }
       }
     },
+    "/pallas/api/inbound-filter/terms/append": {
+      "post": {
+        "tags": [
+          "Pallas-Bot 控制台"
+        ],
+        "summary": " Append Scrub Term",
+        "operationId": "_append_scrub_term_pallas_api_inbound_filter_terms_append_post",
+        "parameters": [
+          {
+            "name": "token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Token"
+            }
+          },
+          {
+            "name": "X-Pallas-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Pallas-Token"
+            }
+          },
+          {
+            "name": "X-Pallas-Api-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Pallas-Api-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScrubTermAppendRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ApiOkResponse_ScrubTermAppendData_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/pallas/api/bot-configs": {
       "get": {
         "tags": [
@@ -46787,6 +46878,55 @@
         ],
         "title": "RepeaterTriggerPreview"
       },
+      "ScrubTermAppendData": {
+        "properties": {
+          "added": {
+            "type": "boolean",
+            "title": "Added"
+          },
+          "count": {
+            "type": "integer",
+            "title": "Count"
+          }
+        },
+        "type": "object",
+        "required": [
+          "added",
+          "count"
+        ],
+        "title": "ScrubTermAppendData"
+      },
+      "ScrubTermAppendRequest": {
+        "properties": {
+          "scope": {
+            "type": "string",
+            "enum": [
+              "bot",
+              "group"
+            ],
+            "title": "Scope"
+          },
+          "id": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Id"
+          },
+          "word": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Word"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "scope",
+          "id",
+          "word"
+        ],
+        "title": "ScrubTermAppendRequest"
+      },
       "SearchProbeRequest": {
         "properties": {
           "provider": {
@@ -49102,6 +49242,28 @@
           "data"
         ],
         "title": "_ApiOkResponse[RepeaterTraceData]"
+      },
+      "_ApiOkResponse_ScrubTermAppendData_": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": true,
+            "title": "Ok",
+            "default": true
+          },
+          "data": {
+            "$ref": "#/components/schemas/ScrubTermAppendData"
+          },
+          "error": {
+            "type": "null",
+            "title": "Error"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "title": "_ApiOkResponse[ScrubTermAppendData]"
       },
       "_ApiOkResponse_SearchProbeResult_": {
         "properties": {

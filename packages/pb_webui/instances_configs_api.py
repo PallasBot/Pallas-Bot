@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import time
-from typing import TYPE_CHECKING, Annotated, Any
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from fastapi import APIRouter, Header, HTTPException, Query
 from fastapi.responses import JSONResponse
 from nonebot import logger
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints
 
 from pallas.product.persona.account_profile import AccountPersonaProfile  # noqa: TC001
 
@@ -95,11 +95,15 @@ async def _apply_bot_config_patch(account: int, body: _BotConfigPatch) -> dict[s
             new_disabled=fields["disabled_plugins"],
             operator="webui",
         )
-    await repo.upsert_fields(account, fields)
     if "message_scrub_extra" in fields:
-        from pallas.product.message_scrub import apply_bot_scrub_extra_local
+        from pallas.product.message_scrub.group_extra import apply_bot_scrub_extra_local
+        from pallas.product.message_scrub.terms import bot_scrub_lock
 
-        apply_bot_scrub_extra_local(account, fields["message_scrub_extra"])
+        async with bot_scrub_lock(account):
+            await repo.upsert_fields(account, fields)
+            apply_bot_scrub_extra_local(account, fields["message_scrub_extra"])
+    else:
+        await repo.upsert_fields(account, fields)
     if "disabled_plugins" in fields:
         from packages.help.plugin_manager import apply_disabled_plugin_config_change
 
@@ -153,11 +157,15 @@ async def _apply_group_config_patch(group_id: int, body: _GroupConfigPatch) -> d
             new_disabled=fields["disabled_plugins"],
             operator="webui",
         )
-    await repo.upsert_fields(group_id, fields)
     if "message_scrub_extra" in fields:
         from pallas.product.message_scrub.group_extra import apply_group_scrub_extra_local
+        from pallas.product.message_scrub.terms import group_scrub_lock
 
-        apply_group_scrub_extra_local(group_id, fields["message_scrub_extra"])
+        async with group_scrub_lock(group_id):
+            await repo.upsert_fields(group_id, fields)
+            apply_group_scrub_extra_local(group_id, fields["message_scrub_extra"])
+    else:
+        await repo.upsert_fields(group_id, fields)
     if "banned" in fields and bool(fields["banned"]) != previous_banned:
         await record_blacklist_audit(
             target_type="group",
@@ -283,6 +291,19 @@ class _GroupConfigPatch(BaseModel):
     audit_reason: str | None = Field(default=None, max_length=200)
 
 
+class ScrubTermAppendRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    scope: Literal["bot", "group"]
+    id: int = Field(gt=0, strict=True)
+    word: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64, strict=True)]
+
+
+class ScrubTermAppendData(BaseModel):
+    added: bool
+    count: int
+
+
 class _UserConfigPatch(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -320,6 +341,34 @@ def register_instances_configs_router(
             logger.exception("[WebUI] 加载实例视图失败")
             raise HTTPException(status_code=500, detail=str(e)) from e
         return JSONResponse({"ok": True, "data": payload})
+
+    @router.post(
+        f"{x}/inbound-filter/terms/append",
+        include_in_schema=True,
+        response_model=_ApiOkResponse[ScrubTermAppendData],
+    )
+    async def _append_scrub_term(
+        body: ScrubTermAppendRequest,
+        token: str | None = Query(default=None),
+        x_pallas_token: str | None = Header(default=None, alias="X-Pallas-Token"),
+    ) -> JSONResponse:
+        check_pallas_write_token(plugin_config, x_pallas_token=x_pallas_token, token=token)
+        from pallas.product.message_scrub.terms import add_bot_scrub_word, add_group_scrub_word
+
+        append_word = add_bot_scrub_word if body.scope == "bot" else add_group_scrub_word
+        try:
+            added, count = await append_word(body.id, body.word)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[WebUI] 追加屏蔽词失败，scope={} id={}：{}", body.scope, body.id, type(exc).__name__)
+            raise HTTPException(status_code=500, detail="追加屏蔽词失败") from exc
+        if added:
+            if body.scope == "bot":
+                drop_read_cache(("instances", "bot_configs_list", "db_overview", "home-overview"))
+            else:
+                drop_read_cache(("group_configs_list", "db_overview", "group_configs_bot:"))
+        return JSONResponse({"ok": True, "data": {"added": added, "count": count}})
 
     @router.get(f"{x}/bot-configs", include_in_schema=True)
     async def _bot_configs_list() -> JSONResponse:
