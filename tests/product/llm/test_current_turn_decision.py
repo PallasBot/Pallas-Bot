@@ -10,7 +10,6 @@ from pallas.product.llm.current_turn_decision import (
     CurrentTurnDeliveryStyle,
     CurrentTurnSocialAction,
     ReplyTargetCandidate,
-    build_current_turn_decision_prompt,
     build_reply_target_instruction,
     decide_current_turn,
     decide_current_turn_with_model,
@@ -123,28 +122,28 @@ def test_model_current_turn_keeps_a_social_action_separate_from_reply_routing() 
 
 
 @pytest.mark.parametrize("text", ["没绷住", "我又改输出了，唉", "就是骂你"])
-def test_model_current_turn_passes_low_value_acknowledgements(text: str) -> None:
+def test_addressed_acknowledgements_keep_model_choice(text: str) -> None:
     result = decide_current_turn(
         CurrentTurnDecisionInput(text=text, is_to_me=True),
         model_enabled=True,
         model_response='{"action":"REPLY","social_action":"ACK"}',
     )
 
-    assert result.action is CurrentTurnAction.PASS
+    assert result.action is CurrentTurnAction.REPLY
     assert result.social_action is CurrentTurnSocialAction.ACK
-    assert result.trace.reason == "low_value_ack_pass"
+    assert result.trace.source == "model"
 
 
-def test_model_current_turn_passes_low_value_joke_without_reply_obligation() -> None:
+def test_addressed_joke_keeps_model_choice() -> None:
     result = decide_current_turn(
         CurrentTurnDecisionInput(text="就是骂你", is_to_me=True),
         model_enabled=True,
         model_response='{"action":"REPLY","social_action":"JOKE"}',
     )
 
-    assert result.action is CurrentTurnAction.PASS
+    assert result.action is CurrentTurnAction.REPLY
     assert result.social_action is CurrentTurnSocialAction.JOKE
-    assert result.trace.reason == "low_value_joke_pass"
+    assert result.trace.source == "model"
 
 
 def test_model_current_turn_keeps_playful_question_replyable() -> None:
@@ -459,28 +458,6 @@ def test_model_current_turn_downgrades_mention_without_multi_party_overlap() -> 
     assert result.trace.reason == "mention_without_multi_party_overlap"
 
 
-def test_current_turn_prompt_distinguishes_short_vent_from_explicit_opinion() -> None:
-    prompt = build_current_turn_decision_prompt(CurrentTurnDecisionInput(text="我又改需求了，烦", is_to_me=True))
-
-    assert "ACK is for a short vent" in prompt
-    assert "STANCE is only for an explicit request for an opinion" in prompt
-    assert "QUOTE only when directly answering the current message" in prompt
-
-
-def test_current_turn_prompt_forbids_ack_when_replying_to_bot_candidate() -> None:
-    turn = CurrentTurnDecisionInput(
-        text="真的吗",
-        is_to_me=False,
-        reply_candidates=[
-            ReplyTargetCandidate(message_id=1803128195, sender_id=10001, text="这又是什么缩写"),
-        ],
-    )
-    prompt = build_current_turn_decision_prompt(turn)
-
-    assert "If the message replies to one of the reply candidates" in prompt
-    assert "must not be ACK" in prompt
-
-
 def test_direct_short_social_followup_skips_group_ambient() -> None:
     assert should_skip_group_ambient_for_turn(
         "继续讲",
@@ -638,38 +615,6 @@ async def test_disabled_current_turn_decision_does_not_request_a_model(monkeypat
 
 
 @pytest.mark.asyncio
-async def test_explicit_direct_chat_uses_current_turn_model(monkeypatch) -> None:
-    async def request_model(*args: object, **kwargs: object) -> dict[str, str]:
-        return {"content": '{"action":"REPLY"}'}
-
-    monkeypatch.setattr("pallas.product.llm.provider_client.complete_chat_message", request_model)
-
-    result = await decide_current_turn_with_model(
-        CurrentTurnDecisionInput(text="吃饭了吗", is_to_me=True),
-        enabled=True,
-    )
-
-    assert result.action is CurrentTurnAction.REPLY
-    assert result.trace.source == "model"
-
-
-@pytest.mark.asyncio
-async def test_explicit_direct_chat_uses_current_turn_model_for_quote_delivery(monkeypatch) -> None:
-    async def request_model(*args: object, **kwargs: object) -> dict[str, str]:
-        return {"content": '{"action":"REPLY","delivery_style":"QUOTE"}'}
-
-    monkeypatch.setattr("pallas.product.llm.provider_client.complete_chat_message", request_model)
-
-    result = await decide_current_turn_with_model(
-        CurrentTurnDecisionInput(text="群里聊啥呢", is_to_me=True),
-        enabled=True,
-    )
-
-    assert result.delivery_style is CurrentTurnDeliveryStyle.QUOTE
-    assert result.trace.source == "model"
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "turn",
     [
@@ -678,7 +623,7 @@ async def test_explicit_direct_chat_uses_current_turn_model_for_quote_delivery(m
         CurrentTurnDecisionInput(text="你觉得呢", is_to_me=True, has_multi_party_overlap=True),
     ],
 )
-async def test_complex_turns_keep_current_turn_model(monkeypatch, turn: CurrentTurnDecisionInput) -> None:
+async def test_addressed_turns_do_not_wait_for_observation_model(monkeypatch, turn: CurrentTurnDecisionInput) -> None:
     requested = False
 
     async def request_model(*args: object, **kwargs: object) -> dict[str, str]:
@@ -690,7 +635,7 @@ async def test_complex_turns_keep_current_turn_model(monkeypatch, turn: CurrentT
 
     await decide_current_turn_with_model(turn, enabled=True)
 
-    assert requested is True
+    assert requested is False
 
 
 @pytest.mark.asyncio
@@ -704,7 +649,7 @@ async def test_enabled_current_turn_decision_uses_task_routing_without_legacy_mo
     monkeypatch.setattr("pallas.product.llm.provider_client.complete_chat_message", request_model)
 
     result = await decide_current_turn_with_model(
-        CurrentTurnDecisionInput(text="不用回复", is_to_me=True, has_multi_party_overlap=True),
+        CurrentTurnDecisionInput(text="", select_topic=True),
         enabled=True,
     )
 
@@ -770,7 +715,7 @@ async def test_current_turn_decision_retries_configured_task_backup(
     monkeypatch.setattr("pallas.product.llm.provider_client._post_provider_chat", post_provider_chat)
 
     result = await decide_current_turn_with_model(
-        CurrentTurnDecisionInput(text="不用回复", is_to_me=True, has_multi_party_overlap=True),
+        CurrentTurnDecisionInput(text="", select_topic=True),
         enabled=True,
     )
 
@@ -813,7 +758,7 @@ async def test_decision_model_is_opt_in_by_task_model_and_can_be_cleared(monkeyp
         return {"content": '{"action":"PASS"}'}
 
     monkeypatch.setattr("pallas.product.llm.provider_client._post_provider_chat", request)
-    turn = CurrentTurnDecisionInput(text="不用回复", is_to_me=True)
+    turn = CurrentTurnDecisionInput(text="", select_topic=True)
     save_providers_document(doc)
     assert not current_turn_model_configured()
     assert (await resolve_task_route("turn_decision")).resolved_model is None

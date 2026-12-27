@@ -1,10 +1,11 @@
-"""群聊连续消息共用一次普通接话抽样。"""
+"""按群观察一批消息。一次查看只选择一个目标，未查看的消息短暂保留。"""
 
 from __future__ import annotations
 
 import asyncio
 from contextvars import copy_context
 from dataclasses import dataclass, field
+from functools import partial
 from typing import TYPE_CHECKING
 
 from pallas.product.llm.current_turn_decision import (
@@ -18,91 +19,130 @@ from pallas.product.llm.speak_perception import SpeakDecision
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from pallas.product.llm.config import LlmConfig
     from pallas.product.llm.current_turn_decision import CurrentTurnDecision
+
+MAX_MESSAGES = 6
+MAX_AGE = 15.0
+Scope = tuple[int, int]
 
 
 @dataclass
 class AmbientCandidate:
-    rank: tuple[int, int, bool, bool]
     sender: int
     message_id: int
     text: str
     sample: Callable[[], SpeakDecision]
     resolve: Callable[[SpeakDecision, CurrentTurnDecision | None], None]
-    explore: bool = False
+    mutual: bool = False
+    engaged: bool = False
+    familiar: bool = False
+    plan: bool = False
     interest: int = 0
     reception: int = 0
-
-    def priority(self) -> tuple:
-        return (not self.explore, self.interest, self.reception, self.rank)
+    received: float = 0
+    config: LlmConfig | None = None
 
     def skip(self, reason: str = "ambient_coalesced") -> None:
-        self.resolve(SpeakDecision(False, reason, self.rank[1]), None)
+        self.resolve(SpeakDecision(False, reason), None)
+
+    def option(self, relationship: str) -> ReplyTargetCandidate:
+        return ReplyTargetCandidate(
+            message_id=self.message_id,
+            sender_id=self.sender,
+            text=self.text,
+            relationship=relationship,
+            mutual=self.mutual,
+            engaged=self.engaged,
+            familiar=self.familiar,
+            plan=self.plan,
+            interest=self.interest,
+            reception=self.reception,
+        )
 
 
 @dataclass
 class AmbientWindow:
-    key: tuple[int, int]
+    key: Scope
+    idle: float
     timer: asyncio.TimerHandle | None = None
-    speaker: int = 0
-    fragments: tuple[str, ...] = ()
     candidates: list[AmbientCandidate] = field(default_factory=list)
+    model_enabled: bool = False
+    missed: bool = False
+    started: float = 0
 
-    def add_text(self, user_id: int, text: str) -> str:
-        if not text or user_id != self.speaker or len(text) > 48:
-            self.fragments = ()
-        self.speaker = user_id
-        if text and len(text) <= 48:
-            self.fragments = (*self.fragments[-2:], text)
-            return "\n".join(self.fragments)
-        return text
+    def schedule(self, delay: float, *, quiet: bool = False) -> None:
+        if self.timer:
+            self.timer.cancel()
+        self.timer = asyncio.get_running_loop().call_later(delay, partial(self.finish, quiet=quiet))
 
     def offer(self, candidate: AmbientCandidate, *, model_enabled: bool) -> None:
+        loop = asyncio.get_running_loop()
+        now = candidate.received = loop.time()
         context = copy_context()
         resolve = candidate.resolve
         candidate.resolve = lambda result, decision: context.run(resolve, result, decision)
-        self.candidates.insert(0, candidate)
-        self.candidates.sort(key=AmbientCandidate.priority, reverse=True)
-        kept = []
-        for item in self.candidates:
-            if len(kept) >= (3 if model_enabled else 1) or any(item.sender == other.sender for other in kept):
+        if self.candidates and (
+            self.candidates[-1].config is not candidate.config or self.model_enabled != model_enabled
+        ):
+            for item in self.candidates:
                 item.skip()
-            else:
-                kept.append(item)
-        self.candidates = kept
+            self.candidates.clear()
+        if not self.candidates or self.missed:
+            self.started = now
+        self.missed = False
+        self.model_enabled = model_enabled
+        while self.candidates and now - self.candidates[0].received >= MAX_AGE:
+            self.candidates.pop(0).skip("ambient_expired")
+        self.candidates.append(candidate)
+        if len(self.candidates) > MAX_MESSAGES:
+            self.candidates.pop(0).skip()
+        # 持续刷屏时也要封窗；首条起最多等三个防抖周期。
+        self.schedule(min(self.idle, self.started + 3 * self.idle - now, MAX_AGE / 2))
 
-    def finish(self, selected: bool = True) -> asyncio.Task[None] | None:
+    def wait_after_miss(self) -> None:
+        self.missed = True
+        first, last = self.candidates[0], self.candidates[-1]
+        interval = (last.received - first.received) / max(1, len(self.candidates) - 1)
+        # 样本不足时只保留到下条消息，不定时再抽。
+        if not interval:
+            self.timer = asyncio.get_running_loop().call_later(MAX_AGE, self.finish, False)
+        else:
+            self.schedule(max(self.idle, interval), quiet=True)
+
+    def finish(self, selected: bool = True, *, quiet: bool = False) -> asyncio.Task[None] | None:
         if _BUFFERS.get(self.key) is not self:
-            return
-        del _BUFFERS[self.key]
+            return None
         if self.timer:
             self.timer.cancel()
+        now = asyncio.get_running_loop().time()
+        while self.candidates and now - self.candidates[0].received >= MAX_AGE:
+            self.candidates.pop(0).skip("ambient_miss" if self.missed else "ambient_expired")
+        if not self.candidates:
+            del _BUFFERS[self.key]
+            return None
+        if selected and self.key in _SELECTING:
+            self.schedule(0.5, quiet=quiet)
+            return None
+        result = self.candidates[-1].sample() if selected else SpeakDecision(False, "ambient_coalesced")
+        if result.reason == "ambient_miss" and self.idle:
+            if quiet:
+                self.timer = asyncio.get_running_loop().call_later(
+                    MAX_AGE - (now - self.candidates[-1].received), self.finish, False
+                )
+            else:
+                self.wait_after_miss()
+            return None
+        del _BUFFERS[self.key]
         candidates, self.candidates = self.candidates, []
-        if not selected or not candidates or self.key in _SELECTING:
-            for item in candidates:
-                item.skip()
-            return None
-        first, *others = candidates
-        if first.explore and not (first.interest or first.reception):
-            for item in candidates:
-                item.skip("ambient_no_topic")
-            return None
-        result = first.sample()
-        if (
-            (others or first.explore)
-            and result.should_speak
-            and all(item.text and item.message_id and item.sender > 0 for item in candidates)
-        ):
-            task = asyncio.create_task(choose_topic(candidates))
+        if result.should_speak and self.model_enabled:
+            task = asyncio.create_task(choose_topic(self.key, candidates))
             _SELECTING[self.key] = task
             task.add_done_callback(self.selection_done)
             return task
-        for item in others:
+        for item in candidates[:-1]:
             item.skip()
-        if first.explore and result.should_speak:
-            first.skip("ambient_no_selection")
-        else:
-            first.resolve(result, None)
+        candidates[-1].resolve(result, None)
         return None
 
     def selection_done(self, task: asyncio.Task[None]) -> None:
@@ -110,44 +150,53 @@ class AmbientWindow:
             del _SELECTING[self.key]
 
 
-async def choose_topic(candidates: list[AmbientCandidate]) -> None:
-    """用已有轮次决策名额选人，个人记忆和工具权限在选定后单独检查。"""
-    options = [
-        ReplyTargetCandidate(
-            message_id=item.message_id,
-            sender_id=item.sender,
-            text=item.text,
-            mutual=item.rank[2],
-            engaged=item.rank[3],
-            interest=item.interest,
-            reception=item.reception,
-        )
-        for item in candidates
-    ]
-    turn = CurrentTurnDecisionInput(text="", reply_candidates=options, select_topic=True)
-    decision = await decide_current_turn_with_model(turn, enabled=True)
+async def request_topic(key: Scope, candidates: list[AmbientCandidate]) -> CurrentTurnDecision:
+    from pallas.product.llm.config import get_llm_config
+    from pallas.product.llm.memory.inject import affinity_level, read_turn_relationship
+
+    cfg = get_llm_config()
+    labels: dict[int, str] = {}
+    for sender in dict.fromkeys(item.sender for item in candidates):
+        relation = await read_turn_relationship(*key, sender, cfg)
+        labels[sender] = affinity_level(relation.affinity) if relation.affinity is not None else ""
+    turn = CurrentTurnDecisionInput(
+        text="", reply_candidates=[item.option(labels[item.sender]) for item in candidates], select_topic=True
+    )
+    return await decide_current_turn_with_model(turn, enabled=True)
+
+
+async def choose_topic(key: Scope, candidates: list[AmbientCandidate]) -> None:
+    remaining = MAX_AGE - (asyncio.get_running_loop().time() - candidates[-1].received)
+    try:
+        async with asyncio.timeout(remaining):
+            decision = await request_topic(key, candidates)
+    except TimeoutError:
+        for item in candidates:
+            item.skip("ambient_expired")
+        return
     matches = [item for item in candidates if item.message_id == decision.reply_message_id]
     valid = decision.action == CurrentTurnAction.REPLY and decision.trace.source == "model" and len(matches) == 1
     for item in candidates:
-        if valid and item is matches[0]:
-            item.resolve(SpeakDecision(True, "ambient", item.rank[1]), decision)
+        if asyncio.get_running_loop().time() - item.received >= MAX_AGE:
+            item.skip("ambient_expired")
+        elif valid and item is matches[0]:
+            item.resolve(SpeakDecision(True, "ambient"), decision)
         else:
             item.skip("ambient_coalesced" if valid else "ambient_no_selection")
 
 
-_BUFFERS: dict[tuple[int, int], AmbientWindow] = {}
-_SELECTING: dict[tuple[int, int], asyncio.Task[None]] = {}
+_BUFFERS: dict[Scope, AmbientWindow] = {}
+_SELECTING: dict[Scope, asyncio.Task[None]] = {}
 
 
-def cancel_window(key: tuple[int, int]) -> None:
+def cancel_window(key: Scope) -> None:
     if task := _SELECTING.pop(key, None):
         task.cancel()
     if buf := _BUFFERS.get(key):
         buf.finish(False)
 
 
-def window_for(key: tuple[int, int], idle_sec: float = 1.5) -> AmbientWindow:
+def window_for(key: Scope, idle_sec: float = 1.5) -> AmbientWindow:
     if key not in _BUFFERS:
-        buf = _BUFFERS[key] = AmbientWindow(key)
-        buf.timer = asyncio.get_running_loop().call_later(idle_sec, buf.finish)
+        _BUFFERS[key] = AmbientWindow(key, idle_sec)
     return _BUFFERS[key]

@@ -107,10 +107,9 @@ STRATEGY_GROUPS: list[dict[str, Any]] = [
         "advanced",
         "advanced",
         (
-            "llm_speak_ambient_rate",
+            "llm_observation_frequency",
             "llm_ambient_turn_window",
             "llm_ambient_turn_idle_sec",
-            "llm_speak_ambient_min_score",
             "llm_speak_ambient_cooldown_sec",
             "llm_speak_ambient_budget_limit",
             "llm_speak_ambient_budget_window_sec",
@@ -757,8 +756,7 @@ PRESETS: list[dict[str, Any]] = [
         "label": "安静",
         "description": "偶尔接话，尽量不打扰",
         "values": {
-            "llm_speak_ambient_rate": "0.02",
-            "llm_speak_ambient_min_score": "50",
+            "llm_observation_frequency": "0.02",
             "llm_speak_ambient_cooldown_sec": "300",
             "llm_speak_ambient_budget_limit": "1",
             "llm_speak_ambient_budget_window_sec": "1800",
@@ -771,8 +769,7 @@ PRESETS: list[dict[str, Any]] = [
         "label": "标准",
         "description": "默认节奏",
         "values": {
-            "llm_speak_ambient_rate": "0.08",
-            "llm_speak_ambient_min_score": "35",
+            "llm_observation_frequency": "0.08",
             "llm_speak_ambient_cooldown_sec": "120",
             "llm_speak_ambient_budget_limit": "2",
             "llm_speak_ambient_budget_window_sec": "900",
@@ -785,8 +782,7 @@ PRESETS: list[dict[str, Any]] = [
         "label": "活泼",
         "description": "更常主动接话，群聊存在感更强",
         "values": {
-            "llm_speak_ambient_rate": "0.18",
-            "llm_speak_ambient_min_score": "20",
+            "llm_observation_frequency": "0.18",
             "llm_speak_ambient_cooldown_sec": "45",
             "llm_speak_ambient_budget_limit": "5",
             "llm_speak_ambient_budget_window_sec": "900",
@@ -930,8 +926,7 @@ FIELD_DEPENDENCIES: list[dict[str, Any]] = [
         for name in (
             "llm_ambient_turn_window",
             "llm_plan_checkin_enabled",
-            "llm_speak_ambient_rate",
-            "llm_speak_ambient_min_score",
+            "llm_observation_frequency",
             "llm_speak_ambient_cooldown_sec",
             "llm_speak_ambient_budget_limit",
             "llm_speak_ambient_budget_window_sec",

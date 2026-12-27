@@ -58,10 +58,6 @@ SINGULAR_ADDRESS = re.compile(r"^(?:请问|那|所以|可是|但是)?[，, ]*你
 _OPEN_GROUP_RE = re.compile(
     r"^(?:大家|各位|有人|有没有人|谁|你们|群里|请问|求推荐).*(?:吗|么|呢|[?？]|推荐|知道|会|能|怎么|哪|什么|谁|几|多少|帮|建议|想法)"
 )
-_CONTEXT_ONLY_QUESTION = re.compile(
-    r"(?:你们|大家|各位)(?:知道吗|怎么了|怎么看|觉得呢)|"
-    r"[这那]个(?:到底|又|还)?(?:应该|要|能|该)?(?:怎么|咋|如何)(?:选|弄|用|办|搞|操作)[啊呀呢]?"
-)
 _ACHIEVEMENT_TIME = r"终于|第一次|刚刚?|今天"
 _ACHIEVEMENT_RESULT = r"成功|做完|写完|做好|完成|出窑|烧好|拿到|考过|通过|做出来"
 ACHIEVEMENT_MARKERS = re.compile(rf"(?:{_ACHIEVEMENT_TIME}|{_ACHIEVEMENT_RESULT}|搞定|拿到证|上线)了?")
@@ -98,11 +94,11 @@ def is_high_frequency_short_reaction(text: str) -> bool:
     return str(text or "").strip() in _SHORT_REACTIONS
 
 
-def is_low_value_social_turn(text: str, *, sustained: bool = False) -> bool:
+def is_low_value_social_turn(text: str) -> bool:
     plain = str(text or "").strip()
     return (
         bool(plain)
-        and len(plain) <= (48 if sustained else 24)
+        and len(plain) <= 24
         and not (
             has_reply_obligation(plain) or looks_like_open_group_question(plain) or looks_like_shared_achievement(plain)
         )
@@ -187,7 +183,6 @@ def is_bystander_plain_text(text: str, *, bot_id: int | None = None) -> bool:
 def score_reply_necessity(
     *,
     text: str,
-    topic_interest: bool = False,
     is_to_me: bool = False,
     bot_id: int | None = None,
     bot_recently_replied: bool = False,
@@ -245,12 +240,12 @@ def score_reply_necessity(
         score += 40
         parts.append("shared_achievement+40")
     if (
-        is_low_value_social_turn(plain, sustained=topic_interest)
+        is_low_value_social_turn(plain)
         and not (is_mentioned or is_followup or shared_achievement or open_group_question)
         and not replied_recent_message
     ):
-        score += 40 if topic_interest else -35
-        parts.append("topic_interest+40" if topic_interest else "low_social-35")
+        score -= 35
+        parts.append("low_social-35")
     if has_recent_back_and_forth:
         score += 15
         parts.append("back_forth+15")
@@ -307,23 +302,29 @@ def ambient_clarification_only(text: str, reply: str) -> bool:
     return clarification
 
 
-def ambient_topic_block(
-    text: str, *, topic_interest: bool, has_recent_back_and_forth: bool, give_space: bool = False
-) -> str:
-    """候选入窗和提交复核使用相同的话题边界。"""
+def ambient_boundary(text: str, *, has_recent_back_and_forth: bool, give_space: bool = False) -> str:
+    """只判断是否可以旁听和参与，不判断聊天价值。"""
+    from pallas.product.llm.followup_window import is_followup_stop_request
+    from pallas.product.llm.memory.followup_guard import allows_topic_followup
+    from pallas.product.llm.message_guard import contains_likely_prompt_injection
+
     if give_space:
         return "ambient_give_space"
     if SINGULAR_ADDRESS.match(text):
         return "bystander"
-    if not text or is_noise_fragment(text):
+    if not text or is_noise_fragment(text) or is_high_frequency_short_reaction(text):
         return "noise"
-    if not topic_interest and _CONTEXT_ONLY_QUESTION.fullmatch(text.rstrip("？?！!。~～ ")):
-        return "ambient_no_topic"
-    if looks_like_open_group_question(text) or looks_like_shared_achievement(text):
-        return ""
+    if is_followup_stop_request(text):
+        return "stop_request"
+    if (
+        not allows_topic_followup(text)
+        or re.search(r"验证码|\d{5}|[@\[\]]", text)
+        or contains_likely_prompt_injection(text)
+    ):
+        return "ambient_private"
     if has_recent_back_and_forth:
         return "back_and_forth"
-    return "" if topic_interest or is_ambient_question(text) else "ambient_no_topic"
+    return ""
 
 
 def evaluate_reply_necessity_gate(
@@ -337,9 +338,7 @@ def evaluate_reply_necessity_gate(
     is_mentioned: bool = False,
     is_followup: bool = False,
     ambient_selected: bool = False,
-    ambient_score: int = 0,
     give_space: bool = False,
-    topic_interest: bool = False,
     recent_bot_reply_count: int = 0,
     threshold: int = REPLY_NECESSITY_TRIGGER_SCORE,
     user_affinity: float | None = None,
@@ -349,9 +348,8 @@ def evaluate_reply_necessity_gate(
 ) -> ReplyNecessityGateResult:
     plain = str(text or "").strip()
     if ambient_selected:
-        block = ambient_topic_block(
+        block = ambient_boundary(
             plain,
-            topic_interest=topic_interest,
             has_recent_back_and_forth=has_recent_back_and_forth,
             give_space=give_space,
         )
@@ -363,7 +361,9 @@ def evaluate_reply_necessity_gate(
             block = "bystander"
         elif looks_like_spam_or_promo(plain):
             block = "spam"
-        return ReplyNecessityGateResult("skip" if block else "proceed", ambient_score, block or "ambient_review")
+        return ReplyNecessityGateResult("skip" if block else "proceed", 0, block or "ambient_review")
+    if (is_to_me or is_mentioned or is_followup) and not (is_noise_fragment(plain) or looks_like_spam_or_promo(plain)):
+        return ReplyNecessityGateResult("proceed", 0, "addressed")
     scored = score_reply_necessity(
         text=text,
         is_to_me=is_to_me,

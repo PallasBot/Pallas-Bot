@@ -116,11 +116,11 @@ def should_wait_for_more(
     if not text:
         return False
     if text.endswith(("?", "？")):
-        from pallas.product.llm.reply_necessity import is_ambient_question, looks_like_open_group_question
+        from pallas.product.llm.reply_necessity import looks_like_open_group_question
 
         if any(token in text for token in ("等等", "等下", "先别", "我补一句")):
             return True
-        return not (looks_like_open_group_question(text) or (ambient_selected and is_ambient_question(text)))
+        return not (ambient_selected or looks_like_open_group_question(text))
     if any(text.endswith(token) for token in _USER_WAIT_SUFFIXES):
         return True
     return any(token in text[-8:] for token in _USER_WAIT_TOKENS)

@@ -124,6 +124,63 @@ def test_reply_to_other_and_stop_request_override_followup_and_ambient() -> None
     assert stopped.reason == "stop_request"
 
 
+def test_observation_and_speaking_have_separate_limits():
+    from pallas.product.llm.speak_perception import sample_ambient
+
+    def view(now):
+        return sample_ambient(9, 11, 1, 120, 1, 900, observe=True, record_ambient=False, now=now)
+
+    assert view(100).should_speak and view(101).should_speak
+    assert view(102).reason == "ambient_observation_budget"
+    assert sample_ambient(9, 11, 1, 120, 1, 900, now=103).should_speak
+    assert view(105).reason == "ambient_cooldown"
+    assert view(300).reason == "ambient_budget"
+    assert view(1004).should_speak
+
+
+def test_observation_retains_missed_batch_and_rechecks_silence_once(monkeypatch):
+    import asyncio
+    import json
+    from unittest.mock import AsyncMock
+
+    from pallas.product.llm import provider_client
+    from pallas.product.llm.ambient_turn_window import AmbientCandidate, cancel_window, window_for
+    from pallas.product.llm.speak_perception import SpeakDecision
+
+    model = AsyncMock(return_value={"content": '{"action":"REPLY","social_action":"JOKE","reply_message_id":12}'})
+    monkeypatch.setattr(provider_client, "complete_chat_message", model)
+    decisions = []
+    rolls = iter([False, False, True])
+
+    def offer(mid, body):
+        window = window_for((9, 105))
+        window.offer(AmbientCandidate(
+            sender=8, message_id=mid, text=body,
+            sample=lambda: SpeakDecision(True, "ambient") if next(rolls) else SpeakDecision(False, "ambient_miss"),
+            resolve=lambda result, chosen: decisions.append((mid, result.reason)),
+        ), model_enabled=True)
+        return window
+
+    async def exercise():
+        window = offer(11, "昨天新买的烤箱")
+        assert not window.finish()
+        window = offer(12, "出来一块煤炭")
+        assert not window.finish()
+        assert not decisions and not model.await_count
+        await window.finish(quiet=True)
+        assert not window.finish(quiet=True)
+        assert model.await_count == 1
+        options = json.loads(model.await_args.args[0][-1]["content"])
+        assert [o["id"] for o in options] == [11, 12]
+        assert options[0]["speaker"] == options[1]["speaker"] != 8
+        assert sorted(decisions) == [(11, "ambient_coalesced"), (12, "ambient")]
+        window = offer(13, "先等我一下")
+        cancel_window((9, 105))
+        assert not window.finish() and model.await_count == 1
+
+    asyncio.run(exercise())
+
+
 def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open_turns(monkeypatch, tmp_path) -> None:
     class ZeroRandom:
         def random(self) -> float:
@@ -143,7 +200,6 @@ def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open
         bot_recently_replied=unanswered.bot_recently_replied,
         bot_unanswered=unanswered.bot_unanswered,
         ambient_rate=1.0,
-        ambient_min_score=0,
         rng=ZeroRandom(),
     )
     assert not blocked.should_speak
@@ -169,7 +225,6 @@ def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open
         group_id=43,
         has_recent_back_and_forth=True,
         ambient_rate=1.0,
-        ambient_min_score=0,
         rng=ZeroRandom(),
     )
     assert not quiet.should_speak
@@ -180,9 +235,7 @@ def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open
         is_to_me=False,
         bot_id=9,
         group_id=43,
-        has_recent_back_and_forth=True,
         ambient_rate=1.0,
-        ambient_min_score=35,
         rng=ZeroRandom(),
     )
     assert open_question.should_speak
@@ -194,7 +247,6 @@ def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open
         bot_id=10,
         group_id=43,
         ambient_rate=1.0,
-        ambient_min_score=35,
         rng=ZeroRandom(),
     )
     assert not other_account.should_speak
@@ -206,7 +258,6 @@ def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open
         bot_id=9,
         group_id=46,
         ambient_rate=1.0,
-        ambient_min_score=35,
         rng=ZeroRandom(),
     )
     assert shared.should_speak
@@ -215,7 +266,7 @@ def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open
     from pallas.product.llm.reply_necessity import evaluate_reply_necessity_gate
     from pallas.product.llm.reply_variation import should_wait_for_more
 
-    for text in ("你不是睡够了才上班的吗", "你这也不是挺爽的吗", "请问你是刚才那个人吗", "那你截个图发给我，我看看能不能找到", "我刚上线就看到你在线", "我上线了"):
+    for text in ("你不是睡够了才上班的吗", "你这也不是挺爽的吗", "请问你是刚才那个人吗", "那你截个图发给我，我看看能不能找到"):
         assert not evaluate_speak_perception(
             plain_text=text, aliases=(), is_to_me=False, bot_id=9, group_id=47,
             rng=ZeroRandom(), record_ambient=False,
@@ -233,10 +284,10 @@ def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open
         assert is_plan_share(text, 8, cfg)
         assert evaluate_speak_perception(
             plain_text=text, aliases=(), is_to_me=False, bot_id=9, group_id=47,
-            topic_interest=True, rng=ZeroRandom(), record_ambient=False,
+            rng=ZeroRandom(), record_ambient=False,
         ).should_speak
-        assert evaluate_reply_necessity_gate(text=text, ambient_selected=True, topic_interest=True).decision == "proceed"
-        assert decide_current_turn_by_rule(CurrentTurnDecisionInput(text=text, topic_interest=True)).action.value == "REPLY"
+        assert evaluate_reply_necessity_gate(text=text, ambient_selected=True).decision == "proceed"
+        assert decide_current_turn_by_rule(CurrentTurnDecisionInput(text=text)).action.value == "REPLY"
 
     for text in ("有人知道这个怎么修吗？", "我第一次做蛋糕成功了！", "我的项目终于上线了"):
         assert not should_wait_for_more(text)
@@ -250,15 +301,15 @@ def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open
         assert evaluate_reply_necessity_gate(text=question, ambient_selected=True, recent_bot_reply_count=1).decision == "skip"
         assert evaluate_reply_necessity_gate(text=question, ambient_selected=True, user_affinity=-1).decision == "skip"
         assert evaluate_reply_necessity_gate(text=question, ambient_selected=True, has_recent_back_and_forth=True).decision == "skip"
-    for fragment in ("什么鬼", "两三百吗", "你是人吗？？？？？？？", "这个到底应该怎么选啊", "你们知道吗", "你们怎么了"):
+    for fragment in ("什么鬼", "两三百吗", "这个到底应该怎么选啊", "你们知道吗", "你们怎么了", "面包烤成了板砖"):
         assert evaluate_speak_perception(
             plain_text=fragment, aliases=(), is_to_me=True, bot_id=9, group_id=47,
         ).should_speak
-        assert evaluate_reply_necessity_gate(text=fragment, ambient_selected=True).decision == "skip"
+        assert evaluate_reply_necessity_gate(text=fragment, ambient_selected=True).decision == "proceed"
         assert evaluate_speak_perception(
             plain_text=fragment, aliases=(), is_to_me=False, bot_id=9, group_id=47,
             defer_sample=True,
-        ).reason != "ambient_candidate"
+        ).reason == "ambient_candidate"
     assert should_wait_for_more("等等，我再补充一句可以吗？", ambient_selected=True)
     assert evaluate_reply_necessity_gate(text="哈哈", ambient_selected=True).decision == "skip"
     assert evaluate_reply_necessity_gate(
@@ -338,7 +389,6 @@ def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open
     assert not build_topic_interests([later, run], 90200 + 15 * 86400)
     text = "我换了新键盘"
     from pallas.product.llm import behavior_feedback
-    monkeypatch.setattr(behavior_feedback, "current_turn_model_configured", lambda: False)
 
     monkeypatch.setattr(behavior_feedback, "_interests", interests)
     assert behavior_feedback.matched_interest(9, 47, 7, text)
@@ -364,49 +414,34 @@ def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open
 
     engaged = later.model_copy(update={"final_outcome": BehaviorOutcome.ENGAGED})
     assert learn([engaged], 90200)[scope].scenes["smalltalk"] == 1
+    received = engaged.model_copy(update={"reply_text": "键盘用得还顺手吗"})
+    assert not learn([received], 90200)[scope].topics
     assert not learn([engaged, correction], 92000)[scope].scenes["smalltalk"]
     assert not learn([engaged.model_copy(update={"scene": "light_help"})], 90200)
     active = build_topic_interests([run, engaged], 90200)[9, 47, 7]["键盘"]
-    active_turn = behavior_feedback.Participation(topic=active)
-    familiar_turn = behavior_feedback.Participation(topic=interests[9, 47, 7]["键盘"])
-    assert active_turn.candidate_rank(40) > familiar_turn.candidate_rank(40)
-    assert active_turn.candidate_rank(40) < familiar_turn.candidate_rank(41)
+    assert active.last_engaged
     update = "我的键盘换了静音轴以后感觉手感有点软，打了一晚上字还在适应"
-    assert active_turn.scores(update) and not familiar_turn.scores(update)
-    assert not active_turn.scores("我的键盘")
-    assert active_turn.scores("我的键盘\n终于换轴了")
     assert behavior_feedback.participation_for_turn(
         (9, 47, 7), "别转话题，我说的是杯子上的裂纹", cfg, ambient=False, unquoted=True
     ).give_space
     assert not behavior_feedback.participation_for_turn(
         (9, 47, 7), "这张照片别转发", cfg, ambient=False, unquoted=True
     ).give_space
-    assert not active_turn.scores(update * 2)
-
-    def newcomer(text, *, unquoted=True):
-        return behavior_feedback.participation_for_turn((9, 99, 8), text, cfg, ambient=True, unquoted=unquoted)
-
-    for share in ("我换了新键盘", "我刚烤了一盘蔓越莓饼干", "我今天拍到了两只白鹭", "我最近在练指弹吉他"):
-        fresh = newcomer(share)
-        assert fresh.scores(share) and not fresh.topic
-        assert fresh.candidate_rank(45) < familiar_turn.candidate_rank(40)
-        assert fresh.candidate_rank(45) > behavior_feedback.Participation().candidate_rank(35)
-        assert not newcomer(share, unquoted=False).scores(share)
+    for share in ("我换了新键盘", "指弹吉他好难练", "新键盘已经归猫了", "我又把面包烤糊了，服了"):
         assert evaluate_speak_perception(
             plain_text=share, aliases=(), is_to_me=False, bot_id=9, group_id=99,
-            topic_interest=fresh.scores(share), defer_sample=True,
+            defer_sample=True,
         ).reason == "ambient_candidate"
-        assert evaluate_reply_necessity_gate(text=share, ambient_selected=True, topic_interest=True).decision == "proceed"
-        assert decide_current_turn_by_rule(CurrentTurnDecisionInput(text=share, topic_interest=True)).action.value == "REPLY"
-    for private in ("我的键盘", "我知道了啊哈哈", "我换了手机号", "我给你买了新键盘", "我去了医院检查", "我换了新键盘，别再问",
-                    "我最近在做一件事情", "我最近在读他的日记"):
-        assert not newcomer(private).scores(private)
+        assert evaluate_reply_necessity_gate(text=share, ambient_selected=True).decision == "proceed"
+        assert decide_current_turn_by_rule(CurrentTurnDecisionInput(text=share)).action.value == "REPLY"
+    for private in ("我换了手机号", "我去了医院检查", "我换了新键盘，别再问", "验证码是1234", "你昨天在做什么"):
+        assert evaluate_reply_necessity_gate(text=private, ambient_selected=True).decision == "skip"
     assert evaluate_speak_perception(
-        plain_text=update, aliases=(), is_to_me=False, topic_interest=active_turn.scores(update),
+        plain_text=update, aliases=(), is_to_me=False,
         bot_id=9, group_id=47, rng=ZeroRandom(), record_ambient=False,
     ).should_speak
     assert evaluate_reply_necessity_gate(
-        text=update, ambient_selected=True, topic_interest=True, has_recent_back_and_forth=True,
+        text=update, ambient_selected=True, has_recent_back_and_forth=True,
     ).decision == "skip"
     day_later = build_topic_interests([run, engaged], 90100 + 86400)[9, 47, 7]["键盘"]
     assert not day_later.last_engaged
@@ -418,7 +453,7 @@ def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open
     assert set(build_topic_interests([mixed, headphones, later], 90200)[9, 47, 7]) == {"键盘"}
     quiet = later.model_copy(update={"created_at": 90300})
     cooled = build_topic_interests([run, engaged, quiet], 90400)[9, 47, 7]["键盘"]
-    assert behavior_feedback.Participation(topic=cooled).candidate_rank(40) == familiar_turn.candidate_rank(40)
+    assert not cooled.last_engaged
     own = run.model_copy(update={"reply_text": "我更喜欢静音键盘。"})
     assert build_topic_interests([own, later], 90200)[9, 47, 7]["键盘"].choice == "我更喜欢静音键盘"
     changed = later.model_copy(update={"reply_text": "我选机械键盘。"})
@@ -478,7 +513,7 @@ def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open
     assert evaluate_speak_perception(
         plain_text="我的项目终于上线了", aliases=(), is_to_me=True, give_space=True,
     ).should_speak
-    assert evaluate_reply_necessity_gate(text=update, ambient_selected=True, topic_interest=True, give_space=True).decision == "skip"
+    assert evaluate_reply_necessity_gate(text=update, ambient_selected=True, give_space=True).decision == "skip"
     monkeypatch.setattr(behavior_feedback, "time", SimpleNamespace(time=lambda: 91900))
     assert not behavior_feedback.participation_for_turn(key, text, cfg, ambient=False, unquoted=True).give_space
     from pallas.product.llm.memory import followup_guard as guard
@@ -526,11 +561,11 @@ def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open
         matched = bool(guard.ambient_plan(key, progress, now=90200))
         decision = evaluate_speak_perception(
             plain_text=progress, aliases=(), is_to_me=False, bot_id=9, group_id=47,
-            topic_interest=matched, rng=ZeroRandom(), record_ambient=False,
+            rng=ZeroRandom(), record_ambient=False,
         )
         assert decision.should_speak
-        assert evaluate_reply_necessity_gate(text=progress, ambient_selected=True, topic_interest=matched).decision == "proceed"
-        assert decide_current_turn_by_rule(CurrentTurnDecisionInput(text=progress, topic_interest=matched)).action.value == "REPLY"
+        assert evaluate_reply_necessity_gate(text=progress, ambient_selected=True).decision == "proceed"
+        assert decide_current_turn_by_rule(CurrentTurnDecisionInput(text=progress)).action.value == "REPLY"
     assert not guard.ambient_plan(key, "过了！！！", now=90100 + 3 * 86400)
     assert not guard.ambient_plan(key, "科二又挂了", now=90100 + 8 * 86400)
     for unrelated in ("朋友科二又挂了", "科二取消了", "我明天去吃饭了", "我的科二还没开始", "我科二不是过了吗"):
@@ -550,16 +585,15 @@ def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open
         is_to_me=False,
         bot_id=9,
         group_id=47,
-        topic_interest=True,
         rng=ZeroRandom(),
         record_ambient=False,
     ).should_speak
-    assert evaluate_reply_necessity_gate(text=text, ambient_selected=True, topic_interest=True).decision == "proceed"
+    assert evaluate_reply_necessity_gate(text=text, ambient_selected=True).decision == "proceed"
     assert (
-        evaluate_reply_necessity_gate(text=text, ambient_selected=True, topic_interest=True, user_affinity=-1).decision
+        evaluate_reply_necessity_gate(text=text, ambient_selected=True, user_affinity=-1).decision
         == "skip"
     )
-    assert decide_current_turn_by_rule(CurrentTurnDecisionInput(text=text, topic_interest=True)).action.value == "REPLY"
+    assert decide_current_turn_by_rule(CurrentTurnDecisionInput(text=text)).action.value == "REPLY"
     import asyncio
     from types import SimpleNamespace
 
@@ -604,8 +638,8 @@ def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open
         window.finish()
         window.finish()
         assert len(selected) == 1
-        assert selected[0]["plain"] == "我的键盘\n终于组好了"
-        assert (selected[0]["user_id"], selected[0]["message_id"]) == (7, 22)
+        assert selected[0]["plain"] == "有人知道怎么修电脑吗？"
+        assert (selected[0]["user_id"], selected[0]["message_id"]) == (8, 23)
         await say(48, 7, 24, "有人知道怎么修电脑吗？")
         pending = window_for((9, 48))
         await say(48, 7, 25, "别说了")
@@ -616,7 +650,6 @@ def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open
         from unittest.mock import AsyncMock
 
         monkeypatch.setattr(chat_message, "current_turn_model_configured", lambda: True)
-        monkeypatch.setattr(behavior_feedback, "current_turn_model_configured", lambda: True)
         choose_topic = AsyncMock(return_value={"content": (
             '{"action":"REPLY","social_action":"ANSWER","delivery_style":"QUOTE","reply_message_id":-27}'
         )})
@@ -624,6 +657,7 @@ def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open
         interests[9, 49, 8] = {"陶杯": behavior_feedback.TopicInterest("陶杯", True, last_engaged=True)}
         await say(49, 7, 26, "大家有没有做面包的建议？")
         await say(49, 8, -27, "我第一次做陶杯成功了！")
+        await say(49, 7, 27, "准备下次试试全麦的")
         job = window_for((9, 49)).finish()
         assert job is not None
         await job
@@ -661,15 +695,15 @@ def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open
             await chat_message.prepare_and_submit_llm_chat_turn(bot=SimpleNamespace(self_id=9), event=event, **turn)
             assert [item["message_id"] for item in queued] == [-27]
             assert queued[0]["turn_id"] == turn["turn_id"]
-            assert queued[0]["ambient_score"] == turn["ambient_score"]
         await say(50, 7, 28, "大家有没有做面包的建议？")
         await say(50, 8, 29, "我第一次做陶杯成功了！")
         await window_for((9, 50)).finish()
         assert len(selected) == 2
-        # 陌生话题只能搭已有抽样；同人有过自主选择时可单独交给模型。
+        # 没有历史也能观察。PASS 不消耗发言冷却。
+        choose_topic.return_value = {"content": '{"action":"PASS"}'}
         await say(57, 7, 101, "面包烤成了板砖，笑死")
-        assert window_for((9, 57)).finish() is None
-        assert choose_topic.await_count == 2
+        await window_for((9, 57)).finish()
+        assert choose_topic.await_count == 3
         monkeypatch.setattr(behavior_feedback, "_social_history", {
             (9, 57, 7): behavior_feedback.SocialHistory(topics={"面包": 1}),
             (9, 59, 7): behavior_feedback.SocialHistory(scenes={"smalltalk": 1}),
@@ -700,20 +734,18 @@ def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open
         await asyncio.gather(inflight, return_exceptions=True)
         assert inflight.cancelled() and len(selected) == 2
         monkeypatch.setattr(chat_message, "current_turn_model_configured", lambda: False)
-        monkeypatch.setattr(behavior_feedback, "current_turn_model_configured", lambda: False)
         for sender, voluntary in ((7, True), (8, False)):
             interests[9, 53, sender] = {"键盘": behavior_feedback.TopicInterest("键盘", voluntary)}
         await say(53, 7, 34, "我换了新键盘")
         await say(53, 8, 35, "我买了新键盘")
         window_for((9, 53)).finish()
-        assert selected[-1]["message_id"] == 34
+        assert selected[-1]["message_id"] == 35
         for sender in (7, 8):
             interests[9, 54, sender] = {"键盘": behavior_feedback.TopicInterest("键盘", False)}
         await say(54, 7, 37, "我换了新键盘")
         await say(54, 8, 38, "我买了新键盘")
         window_for((9, 54)).finish()
         assert selected[-1]["message_id"] == 38
-        assert selected[-1]["ambient_score"] == selected[-2]["ambient_score"]
         cfg.llm_memory_rag_enabled = False
         await say(55, 7, 39, "我刚烤了一盘蔓越莓饼干")
         window_for((9, 55)).finish()
@@ -721,7 +753,7 @@ def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open
         await say(56, 8, 40, "大家有没有做面包的建议？")
         await say(56, 7, 41, "我今天拍到了两只白鹭")
         window_for((9, 56)).finish()
-        assert selected[-1]["message_id"] == 40
+        assert selected[-1]["message_id"] == 41
         await say(52, 7, 36, "大家有没有做面包的建议？")
         monkeypatch.setattr(chat_message, "get_llm_config", lambda: cfg.model_copy(update={"llm_ambient_turn_window": False}))
         window_for((9, 52)).finish()
