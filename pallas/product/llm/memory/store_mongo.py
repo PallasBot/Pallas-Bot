@@ -305,7 +305,8 @@ async def retrieve_memory_hits_mongo(
     )
     from pallas.product.llm.memory.store import apply_memory_lifecycle_overlay
 
-    scored = apply_memory_lifecycle_overlay(scored, cfg=c)
+    if scored:
+        scored = await asyncio.to_thread(apply_memory_lifecycle_overlay, scored, cfg=c)
     dirty = [item for item in scored if item.get("embedding_dirty") and item.get("id") and item.get("embedding")]
     if dirty:
         try:

@@ -12,6 +12,17 @@ from pallas.product.llm.memory import auto_person_facts as person
 from pallas.product.llm.memory import extraction, observation, ops
 
 
+def test_memory_ranking_uses_one_fresh_lifecycle_snapshot(monkeypatch):
+    from pallas.product.llm.memory import store
+
+    states = iter([{"1": {"frozen": True}, "2": {"weight": 2}}, {}])
+    monkeypatch.setattr(ops, "_lifecycle_state", lambda: next(states))
+    rows = [{"id": 1, "score": 5}, {"id": 2, "score": 3}]
+    cfg = SimpleNamespace(llm_memory_decay_half_life_days=0)
+    assert store.apply_memory_lifecycle_overlay(rows, cfg=cfg) == [{"id": 2, "score": 6}]
+    assert store.apply_memory_lifecycle_overlay(rows, cfg=cfg) == rows
+
+
 def turns(*texts, users=(7,)):
     return [
         SimpleNamespace(role="user", user_id=users[i % len(users)], content=text, created_at=i)

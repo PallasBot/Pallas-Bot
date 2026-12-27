@@ -70,7 +70,9 @@ def _lifecycle_state() -> dict[str, Any]:
 
 
 def _save_lifecycle_state(state: dict[str, Any]) -> None:
-    _write_json(_lifecycle_path(), state)
+    from pallas.core.foundation.fs_lock import atomic_write_text
+
+    atomic_write_text(_lifecycle_path(), json.dumps(state, ensure_ascii=False, indent=2) + "\n")
 
 
 def frozen_memory_ids() -> set[str]:
@@ -78,7 +80,11 @@ def frozen_memory_ids() -> set[str]:
 
 
 def memory_lifecycle_overlay(entry_id: int) -> dict[str, Any]:
-    item = _lifecycle_state().get(str(int(entry_id))) or {}
+    return lifecycle_overlay_from_state(_lifecycle_state(), entry_id)
+
+
+def lifecycle_overlay_from_state(state: dict[str, Any], entry_id: int) -> dict[str, Any]:
+    item = state.get(str(int(entry_id))) or {}
     if not isinstance(item, dict):
         return {"weight": 1.0, "frozen": False, "entity_tags": []}
     tags = item.get("entity_tags") or []
@@ -99,7 +105,7 @@ def apply_memory_lifecycle(
 ) -> dict[str, Any] | None:
     state = _lifecycle_state()
     key = str(int(entry_id))
-    current = memory_lifecycle_overlay(entry_id)
+    current = lifecycle_overlay_from_state(state, entry_id)
     weight = float(current["weight"])
     frozen = bool(current["frozen"])
     tags = list(current["entity_tags"])
@@ -418,6 +424,7 @@ async def preview_memory_retrieve(
         query_text=query,
         cfg=c,
     )
+    state = await asyncio.to_thread(_lifecycle_state) if hits else {}
     return {
         "query": query,
         "hits": [
@@ -428,7 +435,7 @@ async def preview_memory_retrieve(
                 "source": item.get("source"),
                 "score": item.get("score"),
                 "group_id": item.get("group_id"),
-                **(memory_lifecycle_overlay(int(item["id"])) if item.get("id") else {}),
+                **(lifecycle_overlay_from_state(state, item["id"]) if item.get("id") else {}),
             }
             for item in hits
         ],
@@ -537,10 +544,11 @@ async def list_memory_entity_summaries_async(
 ) -> list[dict[str, Any]]:
     """从 keywords / lifecycle tags 汇总轻量实体视图（非完整图谱）。"""
     entries = await list_memory_entries(bot_id, group_id, limit=200)
+    state = await asyncio.to_thread(_lifecycle_state) if entries else {}
     counters: dict[str, dict[str, Any]] = {}
     for entry in entries:
         tags = [t for t in str(entry.get("keywords") or "").replace("，", ",").split(",") if t.strip()]
-        overlay = memory_lifecycle_overlay(int(entry.get("id") or 0)) if entry.get("id") else {}
+        overlay = lifecycle_overlay_from_state(state, entry["id"]) if entry.get("id") else {}
         tags.extend(list(overlay.get("entity_tags") or []))
         for tag in tags:
             name = sanitize_prompt_literal(tag, max_len=32)

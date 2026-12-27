@@ -115,8 +115,12 @@ def apply_memory_lifecycle_overlay(
     cfg: LlmConfig | None = None,
 ) -> list[dict[str, Any]]:
     from pallas.product.llm.config import get_llm_config
+    from pallas.product.llm.memory.ops import _lifecycle_state, lifecycle_overlay_from_state
     from pallas.product.llm.memory.retrieve import memory_time_decay_factor
 
+    if not candidates:
+        return []
+    state = _lifecycle_state()
     active_cfg = cfg or get_llm_config()
     half_life = float(getattr(active_cfg, "llm_memory_decay_half_life_days", 0.0) or 0.0)
     min_importance = float(getattr(active_cfg, "llm_memory_decay_min_importance", 0.6) or 0.6)
@@ -124,7 +128,7 @@ def apply_memory_lifecycle_overlay(
     updated: list[dict[str, Any]] = []
     for item in candidates:
         entry_id = item.get("id")
-        overlay = memory_lifecycle_overlay(int(entry_id)) if entry_id is not None else {}
+        overlay = lifecycle_overlay_from_state(state, entry_id) if entry_id is not None else {}
         if overlay.get("frozen"):
             continue
         result = dict(item)
@@ -531,7 +535,8 @@ async def retrieve_memory_hits(
         embedding_model=resolved_embedding_model_name(c),
         suppress_auto_group_event_noise=suppress_auto_group_event_noise,
     )
-    scored = apply_memory_lifecycle_overlay(scored, cfg=c)
+    if scored:
+        scored = await asyncio.to_thread(apply_memory_lifecycle_overlay, scored, cfg=c)
     dirty = [item for item in scored if item.get("embedding_dirty") and item.get("id") and item.get("embedding")]
     if dirty:
         try:
