@@ -200,6 +200,11 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: Install uv for Docker release dependencies
+        uses: astral-sh/setup-uv@v8.1.0
+        with:
+          version: "0.13.4"
+
       - name: Build clean deployment bundle
         env:
           VERSION: ${{ steps.get_version.outputs.version }}
@@ -216,6 +221,13 @@ jobs:
           cp .github/release-runtime-sparse-checkout "${BUNDLE_NAME}/.git/info/sparse-checkout"
           git -C "${BUNDLE_NAME}" checkout --detach "${GITHUB_SHA}"
           git -C "${BUNDLE_NAME}" tag -f "${VERSION}" "${GITHUB_SHA}"
+
+          # 根目录 uv.lock 未跟踪；Docker 更新只使用部署包内的冻结依赖。
+          (
+            cd "${BUNDLE_NAME}"
+            uv lock
+            uv export --frozen --no-dev --no-emit-project > /dev/null
+          )
 
           mkdir -p "${BUNDLE_NAME}/data/pb_webui"
           unzip -q dist.zip -d "${BUNDLE_NAME}/data/pb_webui"
@@ -237,6 +249,7 @@ jobs:
           PYTHONPYCACHEPREFIX="${RUNNER_TEMP}/pallas-release-pyc" \
             python -m compileall -q "${BUNDLE_NAME}/pallas" "${BUNDLE_NAME}/packages"
           tar -czf "pallas-bot-${VERSION}.tar.gz" "${BUNDLE_NAME}"
+          tar -tzf "pallas-bot-${VERSION}.tar.gz" "${BUNDLE_NAME}/uv.lock" > /dev/null
 
       - name: Create Release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65  # v2
