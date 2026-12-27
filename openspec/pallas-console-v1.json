@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Pallas-Bot 控制台 API",
-    "version": "v4.7.1-92-g23274835-dirty",
+    "version": "eb78853-dirty",
     "description": "仅包含控制台 API 前缀下的接口。"
   },
   "paths": {
@@ -40409,6 +40409,11 @@
             "type": "integer",
             "title": "Received",
             "default": 0
+          },
+          "download_bytes_estimate": {
+            "type": "integer",
+            "title": "Download Bytes Estimate",
+            "default": 15000000
           }
         },
         "type": "object",

@@ -1,6 +1,9 @@
 from hashlib import sha256
+from io import BytesIO
+from os import urandom
 from zipfile import ZipFile
 
+import httpx
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -27,15 +30,16 @@ def test_misans_install_and_serve(tmp_path, monkeypatch):
 
     def download(url, path, **kwargs):
         calls.append(url)
-        if url.endswith(".pdf"):
-            path.write_bytes(license_pdf)
-        else:
-            with ZipFile(path, "w") as archive:
-                archive.writestr("MiSans/可变字体/MiSansVF.ttf", font if len(calls) > 2 else b"invalid")
-                archive.writestr("../unexpected", b"other")
+        assert url.endswith(".pdf")
+        path.write_bytes(license_pdf)
+
+    def download_face(path, on_progress):
+        calls.append("face")
+        path.write_bytes(font if len(calls) > 2 else b"invalid")
 
     monkeypatch.setattr(misans, "sync_stream_download_to_file", download)
-    with pytest.raises(ValueError):
+    monkeypatch.setattr(misans, "download_misans_face", download_face)
+    with pytest.raises(ValueError, match="SHA-256"):
         misans.ensure_misans(tmp_path)
     assert client.get(url).status_code == 404
     misans.ensure_misans(tmp_path)
@@ -48,3 +52,66 @@ def test_misans_install_and_serve(tmp_path, monkeypatch):
     assert response.content == font
     assert response.headers["content-type"] == "font/ttf"
     assert "immutable" in response.headers["cache-control"]
+
+
+def test_font_download_reads_only_official_zip_ranges(tmp_path, monkeypatch):
+    font = urandom(256 * 1024)
+    archive = BytesIO()
+    with ZipFile(archive, "w") as bundle:
+        bundle.writestr("unrelated.bin", urandom(2 * 1024 * 1024))
+        bundle.writestr(misans.FONT_MEMBER, font)
+        bundle.writestr("../unexpected", b"other")
+    source = archive.getvalue()
+    requests = []
+    transferred = 0
+
+    def respond(request):
+        nonlocal transferred
+        assert str(request.url) == f"{misans.OFFICIAL}/MiSans.zip"
+        assert request.headers["accept-encoding"] == "identity"
+        byte_range = request.headers["range"].removeprefix("bytes=")
+        if byte_range.startswith("-"):
+            start, end = max(0, len(source) - int(byte_range[1:])), len(source) - 1
+        else:
+            start, end = map(int, byte_range.split("-"))
+            assert request.headers["if-range"] == '"fixture-etag"'
+        payload = source[start : end + 1]
+        requests.append(byte_range)
+        transferred += len(payload)
+        return httpx.Response(
+            206,
+            headers={
+                "Content-Range": f"bytes {start}-{end}/{len(source)}",
+                "ETag": '"fixture-etag"',
+            },
+            content=payload,
+        )
+
+    client = httpx.Client
+    monkeypatch.setattr(misans.httpx, "Client", lambda **kwargs: client(transport=httpx.MockTransport(respond)))
+    path = tmp_path / "font.ttf"
+    progress = []
+    misans.download_misans_face(path, progress.append)
+    assert path.read_bytes() == font
+    assert len(requests) >= 2
+    assert transferred < len(source) // 2
+    assert progress[-1]["received"] == transferred
+    assert not list(tmp_path.rglob("unexpected"))
+
+
+@pytest.mark.parametrize(
+    ("status", "headers", "body"),
+    [
+        (200, {}, b"full archive"),
+        (206, {"Content-Range": "bytes 0-1/100"}, b"no"),
+        (206, {"Content-Range": "bytes 0-9/10"}, b"short"),
+    ],
+)
+def test_font_range_rejects_unsafe_or_incomplete_response(status, headers, body, tmp_path, monkeypatch):
+    client = httpx.Client
+    transport = httpx.MockTransport(lambda _: httpx.Response(status, headers=headers, content=body))
+    monkeypatch.setattr(misans.httpx, "Client", lambda **kwargs: client(transport=transport))
+    path = tmp_path / "font.ttf"
+    with pytest.raises(ValueError, match="分段"):
+        misans.download_misans_face(path, None)
+    assert not path.exists()
