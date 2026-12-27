@@ -19,6 +19,11 @@ Pallas-Bot 的可执行边界是：主仓承载运行时与产品语义；WebUI�
 
 ## 拓扑
 
+Linux 上使用 glibc 时，Bot 主进程在加载插件前通过 `mallopt` 将内存分配区上限设为 4，
+减少多线程任务结束后滞留的空闲内存。前台和后台共用该入口，不调整 embed、work 辅进程。
+如需覆盖，请在启动 Python 前设置 `MALLOC_ARENA_MAX` 或 `GLIBC_TUNABLES` 中的 `glibc.malloc.arena_max`；
+设为 `0` 可沿用 glibc 的自动选择。已创建的分配区不会被回收。
+
 ![Pallas-Bot 系统拓扑：协议端、Core、WebUI、LLM Provider、扩展与可选 AI Runtime 的协作边界](/assets/architecture-system-topology.svg)
 
 ## 层职责

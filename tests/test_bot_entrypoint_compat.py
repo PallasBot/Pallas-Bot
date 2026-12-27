@@ -17,6 +17,32 @@ def test_unified_root_entrypoint_remains() -> None:
     assert (ROOT / "bot.py").is_file()
 
 
+def test_bot_arena_limit_respects_deployment(monkeypatch) -> None:
+    import ctypes
+    import sys
+    from types import SimpleNamespace
+
+    from pallas.core.runtime.boot import limit_bot_malloc_arenas
+
+    calls = []
+    libc = SimpleNamespace(gnu_get_libc_version=object(), mallopt=lambda key, value: calls.append((key, value)) or 1)
+    monkeypatch.setattr(ctypes, "CDLL", lambda _: libc)
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.delenv("MALLOC_ARENA_MAX", raising=False)
+    monkeypatch.setenv("GLIBC_TUNABLES", "glibc.malloc.trim_threshold=65536")
+    limit_bot_malloc_arenas()
+    assert calls == [(-8, 4)]
+    monkeypatch.setenv("GLIBC_TUNABLES", "glibc.malloc.trim_threshold=65536:glibc.malloc.arena_max=2")
+    limit_bot_malloc_arenas()
+    monkeypatch.delenv("GLIBC_TUNABLES")
+    monkeypatch.setenv("MALLOC_ARENA_MAX", "0")
+    limit_bot_malloc_arenas()
+    monkeypatch.delenv("MALLOC_ARENA_MAX")
+    del libc.gnu_get_libc_version
+    limit_bot_malloc_arenas()
+    assert len(calls) == 1
+
+
 def test_root_bot_entrypoint_uses_runtime_boot() -> None:
     tree = ast.parse((ROOT / "bot.py").read_text(encoding="utf-8"))
 

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import sys
 import time
 
 import nonebot
@@ -35,9 +37,28 @@ def apply_repo_settings() -> None:
     apply_repo_settings_to_environ()
 
 
+def limit_bot_malloc_arenas() -> None:
+    """限制多线程临时分配后滞留的空闲页，保留部署环境显式指定的上限。"""
+    if sys.platform != "linux" or "MALLOC_ARENA_MAX" in os.environ:
+        return
+    tunables = os.environ.get("GLIBC_TUNABLES", "").split(":")
+    if any(item.startswith("glibc.malloc.arena_max=") for item in tunables):
+        return
+    try:
+        import ctypes
+
+        libc = ctypes.CDLL(None)
+        if hasattr(libc, "gnu_get_libc_version"):
+            # glibc malloc.h: M_ARENA_MAX = -8。前台运行时 Python 已启动，设置环境变量太晚。
+            libc.mallopt(-8, 4)
+    except (ImportError, AttributeError, OSError):
+        return
+
+
 def boot() -> nonebot.Driver:
     if guard_legacy_shard_processes():
         raise SystemExit(1)
+    limit_bot_malloc_arenas()
     from pallas.core.foundation.logging.log_error_archives import install_error_archive_sink
 
     install_error_archive_sink()
