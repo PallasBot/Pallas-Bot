@@ -527,7 +527,9 @@ async def complete_with_tool_loop(
     schema_names = tool_names_from_schemas(tool_schemas)
     prefer_required = str(meta.get("tool_choice_prefer") or "").strip().lower() == "required"
     required_media = (
-        prefer_required and len(schema_names) == 1 and from_provider_tool_name(schema_names[0]) in MEDIA_REQUESTS
+        prefer_required
+        and len(schema_names) == 1
+        and from_provider_tool_name(schema_names[0]) in (*MEDIA_REQUESTS, "sing.play")
     )
     social_tool_required = prefer_required and any(name.startswith(("social.", "social__")) for name in schema_names)
     ask_before_call = bool(meta.get("ask_before_call"))

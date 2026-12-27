@@ -518,6 +518,41 @@ async def test_singing_request_keeps_song_slot_for_next_turn(monkeypatch):
     assert pending_tool_draft(1, 2, 3) is None
 
 
+@pytest.mark.asyncio
+async def test_random_singing_routes_voice_request_without_song(monkeypatch):
+    register_media_tools()
+    text = "那你给我随便唱一首歌吧，发语音"
+    legacy = assemble_tool_bundle(task="llm_chat", user_text=text)
+    assert legacy.get("missing_required_params") == {"sing.sing": ["song"]}
+    register_tool(
+        LlmToolSpec(
+            name="sing.play",
+            description="随机播放",
+            parameters={"type": "object", "properties": {}},
+            domains=frozenset({"sing"}),
+            handler=lambda args: {"ok": True},
+            source=LlmToolSource.PLUGIN_COMMAND,
+            capabilities=frozenset({"side_effecting"}),
+            hints=frozenset({"随便唱", "随机唱"}),
+        )
+    )
+    meta = assemble_tool_bundle(task="llm_chat", user_text=text)
+    assert [s["function"]["name"] for s in meta["tool_schemas"]] == ["sing__play"]
+    assert meta["tool_choice_prefer"] == "required"
+    reply = await run_tool_turn(
+        monkeypatch, meta, make_responses({"role": "assistant", "content": "发不了语音"}), prompt_text=text
+    )
+    assert reply and "发不了语音" not in reply
+    for discussion in ("别随便唱一首", "你会随机唱歌吗", "牛牛唱得好听", "牛牛唱不了歌了"):
+        assert not assemble_tool_bundle(task="llm_chat", user_text=discussion).get("tool_choice_prefer")
+    for text in ("牛牛唱朋友的酒", "牛牛唱好运来"):
+        named = assemble_tool_bundle(task="llm_chat", user_text=text)
+        assert [s["function"]["name"] for s in named["tool_schemas"]] == ["sing__sing"]
+        assert named["tool_choice_prefer"] == "required"
+    bare = assemble_tool_bundle(task="llm_chat", user_text="唱听说我喜欢你")
+    assert "sing__sing" in {s["function"]["name"] for s in bare["tool_schemas"]}
+
+
 def test_media_choice_distinguishes_request_from_discussion(monkeypatch):
     register_media_tools()
     direct = assemble_tool_bundle(task="llm_chat", user_text="牛牛唱个体面")

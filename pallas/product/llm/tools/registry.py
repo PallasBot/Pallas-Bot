@@ -33,6 +33,7 @@ from pallas.product.llm.tools.overrides import (
 )
 from pallas.product.llm.tools.patterns import (
     MEDIA_REQUESTS,
+    RANDOM_SING,
     asks_about_weather,
     is_capability_question,
     is_direct_request,
@@ -339,6 +340,19 @@ def filter_specs_for_chat_visibility(
     return tuple(out)
 
 
+def narrow_singing_request(specs: list[LlmToolSpec], text: str) -> list[LlmToolSpec]:
+    names = {spec.name for spec in specs}
+    if RANDOM_SING.fullmatch(text):
+        target = "sing.play" if "sing.play" in names else "sing.sing"
+    elif media_request_argument("sing.sing", text) is not None:
+        target = "sing.sing"
+    else:
+        return specs
+    if target not in names:
+        return specs
+    return [spec for spec in specs if "sing" not in spec.domains or spec.name == target]
+
+
 def tool_catalog_for_chat(
     *,
     task: str | None = None,
@@ -437,6 +451,8 @@ def tool_catalog_for_chat(
             ),
             activated_specs,
         )
+    if domains and "sing" in domains and not inventory and not force_tool_names:
+        specs_list = narrow_singing_request(specs_list, user_text)
     if inventory and cfg.llm_tools_selective:
         specs_list = merge_inventory_overlay_specs(
             specs_list,
@@ -754,6 +770,8 @@ def prefer_required_tool(catalog: ToolCatalogSnapshot, text: str) -> bool:
     if not only_plugins or len(catalog.tools) != 1 or selection.selection_source.endswith("+semantic"):
         return False
     name = catalog.tools[0].name
+    if name == "sing.play":
+        return bool(RANDOM_SING.fullmatch(text))
     if name in MEDIA_REQUESTS:
         return bool(media_request_argument(name, text))
     return any(

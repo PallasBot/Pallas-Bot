@@ -17,6 +17,7 @@ from pallas.product.llm.tools.pending_args import clear_pending_tool_draft_for_t
 from pallas.product.llm.tools.plugin_bootstrap import build_command_tool_spec
 
 CASES = (
+    (("那你给我随便唱一首歌吧，发语音", "sing.play", ""),),
     (("你唱一个", "", ""), ("青花瓷", "sing.sing", "青花瓷"), ("不对，换成晴天", "sing.sing", "晴天")),
     (("帮我画一张红色的小猫", "draw.image", "猫"), ("换成蓝色的", "draw.image", "蓝|猫")),
     (("给我点歌青花瓷", "sing.request_song", "青花瓷"),),
@@ -53,7 +54,7 @@ async def replay(scope, messages, text, expected, terms):
             searches += 1
             return await execute(name, args, **kwargs)
         calls.append((name, args))
-        if name in {"sing.sing", "sing.request_song", "draw.image"}:
+        if name in {"sing.play", "sing.sing", "sing.request_song", "draw.image"}:
             return {"ok": True, "result": {"dispatched": True}}
         return {"ok": False, "error": "evaluation_blocked"}
 

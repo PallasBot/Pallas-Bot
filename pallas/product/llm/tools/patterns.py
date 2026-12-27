@@ -63,9 +63,15 @@ def draw_avatar_owner(text: str) -> str | None:
 
 
 _SING_VERB = r"唱\s*一?\s*[个首]"
-SING_REQUEST = re.compile(_ADDRESS + _SING_VERB)
+RANDOM_SING = re.compile(
+    r"^\s*(?:那)?(?:牛牛[，,\s]*)?你?(?:能不能|可以|请)?(?:给我|帮我)?"
+    r"(?:随机|随便)唱(?:一?[首个])?歌?(?:给我听|听听)?[吧呀啊呗]?"
+    r"(?:[，,\s]*(?:用|发)语音)?[。！!~～\s]*$"
+)
+_SING_TITLE = r"唱(?!歌|得|的|过|了|不|完|错|什么|哪|怎么|起来|出来|给|到|着|功|片|腔|法|戏|跳)(?=\S{2})"
+SING_REQUEST = re.compile(_ADDRESS + rf"(?:{_SING_VERB}|{_SING_TITLE})")
 MEDIA_REQUESTS = {
-    "sing.sing": re.compile(_ADDRESS + rf"(?:{_SING_VERB}|翻唱|唱歌)"),
+    "sing.sing": re.compile(_ADDRESS + rf"(?:{_SING_VERB}|翻唱|唱歌)|^牛牛{_SING_TITLE}"),
     "sing.request_song": re.compile(_ADDRESS + r"(?:点歌|放歌|放首|播放|点一首|播一首)"),
     "draw.image": re.compile(
         _ADDRESS + r"(?:给(?:你自己|我自己|你|牛牛|自己))?\s*(?:画一?[张个幅]|画图|画画|绘制|生图)"
@@ -76,6 +82,8 @@ _MEDIA_STOP = re.compile(_ADDRESS + r"(?:别|不要|不用|停止|取消)(?:再)
 
 def media_request_argument(name: str, text: str) -> str | None:
     """None 表示意图不明确，空串表示已提出请求但未给参数。"""
+    if name == "sing.sing" and RANDOM_SING.fullmatch(text):
+        return ""
     match = MEDIA_REQUESTS[name].match(text)
     if not match:
         return None
@@ -110,6 +118,7 @@ _STRUCTURE_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     # 点歌/放歌：放首铁花飞、来一首、播一下歌
     (re.compile(r"(放|来|播|唱|点|整)\s*一?\s*首"), "sing"),
     (SING_REQUEST, "sing"),
+    (RANDOM_SING, "sing"),
     (re.compile(r"(放|播|听)\s*一?\s*(下|个)?\s*.{0,16}?(歌|曲)"), "sing"),
     # 喝酒：来杯、干一杯（醒酒仍走关键词）
     (re.compile(r"(来|干|喝)\s*一?\s*(杯|口|瓶)"), "drink"),
