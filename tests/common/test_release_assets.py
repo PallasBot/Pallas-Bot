@@ -349,6 +349,9 @@ async def test_update_page_shows_stale_summary_without_waiting_and_fresh_check_p
         url = "/pallas/api/update/check-all"
         assert (await client.get("/pallas/api/update/auto/status")).json()["ok"]
         try:
+            cold = (await client.get(url, params={"mode": "cached"})).json()["data"]
+            assert cold["refresh_pending"] and cold["checked_at"] == 0
+            assert calls == 0
             initial = (await client.get(url)).json()["data"]
             # The button checks remotely even during the usual fresh window.
             now = 1050.0
@@ -367,13 +370,13 @@ async def test_update_page_shows_stale_summary_without_waiting_and_fresh_check_p
             assert data["bot"] == {**initial["bot"], "using_cached_result": True, "error": "GitHub unavailable"}
             assert second.json()["data"]["bot"]["checked_at"] == 1000.0
             assert not data["refresh_pending"]
-            assert (await client.get(url)).json()["data"]["bot"] == initial["bot"]
+            assert (await client.get(url)).json()["data"]["bot"] == data["bot"]
 
-            now = 1121.0
+            now = 1171.0
             cached = (await client.get(url, params={"mode": "cached"})).json()["data"]
             assert cached["refresh_pending"]
-            assert cached["bot"] == initial["bot"]
-            assert not cached["bot"].get("error")
+            assert cached["bot"] == data["bot"]
+            assert cached["bot"]["using_cached_result"]
         finally:
             release.set()
             console_read_cache.clear_extended_read_cache()

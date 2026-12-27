@@ -86,6 +86,60 @@ def github_auth_headers(token: str = "") -> dict[str, str]:
 _github_auth_headers = github_auth_headers
 
 
+async def github_public_get(client: httpx.AsyncClient, url: str, *, token: str = "") -> httpx.Response:
+    """Use a saved PAT only for the official HTTPS GitHub API, never a mirror.
+
+    Build the request explicitly to remove any inherited Authorization. HTTPX
+    strips it on cross-origin redirects; disabling client auth also prevents
+    accidental replacement by configured credentials.
+    """
+    request = client.build_request("GET", url)
+    request.headers.pop("Authorization", None)
+    if request.url.scheme == "https" and request.url.host == "api.github.com" and request.url.port is None:
+        request.headers.update(github_auth_headers(token))
+    response = await client.send(request, auth=None, follow_redirects=True)
+    if (
+        response.status_code == 401
+        and "Authorization" in request.headers
+        and request.url.path.lower().startswith(("/repos/pallasbot/pallas-bot/", "/repos/pallasbot/pallas-bot-webui/"))
+    ):
+        # These known public repositories can be read anonymously if a saved
+        # token expired or was revoked. Never repeat the rejected credential.
+        anonymous = client.build_request("GET", url)
+        anonymous.headers.pop("Authorization", None)
+        try:
+            fallback = await client.send(anonymous, auth=None, follow_redirects=True)
+        except httpx.RequestError:
+            pass
+        else:
+            if fallback.is_success:
+                return fallback
+    response.raise_for_status()
+    return response
+
+
+def parse_github_release(response: httpx.Response) -> dict[str, Any]:
+    data = response.json()
+    if not isinstance(data, dict) or not str(data.get("tag_name") or "").strip():
+        raise ValueError("GitHub 发布信息格式异常")
+    if "assets" in data and not isinstance(data["assets"], list):
+        raise ValueError("GitHub 发布资产格式异常")
+    return data
+
+
+def format_github_source_error(exc: BaseException) -> str:
+    """No upstream body or URL: mirror responses can reflect sensitive data."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        return f"GitHub HTTP {exc.response.status_code}"
+    if isinstance(exc, (httpx.TimeoutException, TimeoutError)):
+        return "GitHub 请求超时"
+    if isinstance(exc, httpx.RequestError):
+        return f"GitHub 网络异常（{type(exc).__name__}）"
+    if isinstance(exc, (ValueError, TypeError)):
+        return "GitHub 响应格式异常"
+    return f"GitHub 请求异常（{type(exc).__name__}）"
+
+
 def github_release_asset_url(repo: str, asset_name: str, tag: str = "") -> str:
     """GitHub Releases 网页直链。"""
     owner_part, _, name_part = (repo or "").strip().partition("/")
@@ -256,7 +310,6 @@ async def fetch_release_notes_range(
         return ""
     releases_url = f"https://github.com/{owner}/{name}/releases"
     headers: dict[str, str] = {"User-Agent": user_agent}
-    headers.update(github_auth_headers(token))
     with github_request_ssl_env():
         async with httpx.AsyncClient(
             **(update_httpx_options() if mirror_scope in {"bot", "webui"} else {}),
@@ -307,16 +360,14 @@ async def fetch_latest_release_tag_via_github_web(
     page_url = f"https://github.com/{owner_part}/{name_part}/releases/latest"
     eff_timeout = client_timeout or httpx.Timeout(15.0, connect=8.0)
     headers: dict[str, str] = {"User-Agent": user_agent}
-    headers.update(github_auth_headers(token))
     mirrors = list(iter_mirrors_for_failover(mirror_scope))
 
     async def getter(url: str) -> dict[str, str]:
-        resp = await client.get(url)
-        resp.raise_for_status()
+        resp = await github_public_get(client, url)
         final_url = str(resp.url)
         tag = release_tag_from_github_final_url(final_url)
         if not tag:
-            msg = f"无法从 GitHub 网页解析 release tag: {final_url!r}"
+            msg = "无法从 GitHub 网页解析 release tag"
             raise ValueError(msg)
         return {"tag": tag, "html_url": final_url}
 
@@ -327,7 +378,7 @@ async def fetch_latest_release_tag_via_github_web(
             timeout=eff_timeout,
             headers=headers,
         ) as client:
-            return await request_with_mirrors(page_url, mirrors, getter)
+            return await request_with_mirrors(page_url, mirrors, getter, fast_failover=mirror_scope in {"bot", "webui"})
 
 
 async def fetch_github_releases(
@@ -348,14 +399,28 @@ async def fetch_github_releases(
         return []
     page_size = 100 if limit is None else max(1, min(int(limit), 100))
     api_url = f"https://api.github.com/repos/{owner}/{name}/releases?per_page={page_size}"
-    auth_headers = github_auth_headers(token)
     mirrors = list(iter_mirrors_for_failover(mirror_scope))
 
-    async def getter(url: str) -> httpx.Response:
-        resp = await client.get(url, headers=auth_headers)
-        if resp.status_code != 200:
-            resp.raise_for_status()
-        return resp
+    async def getter(url: str) -> tuple[list[dict[str, Any]], str]:
+        resp = await github_public_get(client, url, token=token)
+        data = resp.json()
+        if not isinstance(data, list) or any(
+            not isinstance(item, dict) or not str(item.get("tag_name") or "").strip() for item in data
+        ):
+            raise ValueError("GitHub 发布列表格式异常")
+        next_link = resp.links.get("next")
+        next_page = str(next_link.get("url") or "").strip() if next_link else ""
+        # GitHub's Link may be rewritten by a mirror; recover its official API
+        # URL so the next page can use the same failover order.
+        if next_page:
+            for mirror in mirrors:
+                prefix = mirror.api_prefix.rstrip("/") + "/"
+                if next_page.startswith(prefix):
+                    next_page = "https://api.github.com/" + next_page[len(prefix) :]
+                    break
+            if not next_page.startswith("https://api.github.com/"):
+                raise ValueError("GitHub 发布列表分页地址异常")
+        return data, next_page
 
     pages: list[dict[str, Any]] = []
     next_url: str | None = api_url
@@ -363,19 +428,17 @@ async def fetch_github_releases(
     while next_url and next_url not in seen_urls:
         seen_urls.add(next_url)
         try:
-            resp = await request_with_mirrors(next_url, mirrors, getter)
+            data, next_page = await request_with_mirrors(
+                next_url, mirrors, getter, fast_failover=mirror_scope in {"bot", "webui"}
+            )
         except Exception:  # noqa: BLE001
             if raise_on_error:
                 raise
             return pages
-        data = resp.json()
-        if not isinstance(data, list):
-            return pages
-        pages.extend(item for item in data if isinstance(item, dict))
+        pages.extend(data)
         if limit is not None:
             break
-        next_link = resp.links.get("next")
-        next_url = str(next_link.get("url") or "").strip() if next_link else ""
+        next_url = next_page
 
     if limit is not None:
         pages = pages[: int(limit)]
@@ -422,13 +485,10 @@ async def fetch_latest_release(
     """
     api_url = github_release_api_url(repo)
     headers: dict[str, str] = {"User-Agent": user_agent}
-    headers.update(github_auth_headers(token))
     mirrors = list(iter_mirrors_for_failover(mirror_scope))
 
-    async def getter(url: str) -> httpx.Response:
-        resp = await client.get(url)
-        resp.raise_for_status()
-        return resp
+    async def getter(url: str) -> dict[str, Any]:
+        return parse_github_release(await github_public_get(client, url, token=token))
 
     with github_request_ssl_env():
         async with httpx.AsyncClient(
@@ -437,8 +497,7 @@ async def fetch_latest_release(
             timeout=httpx.Timeout(15.0, connect=8.0),
             headers=headers,
         ) as client:
-            resp = await request_with_mirrors(api_url, mirrors, getter)
-            data = resp.json()
+            data = await request_with_mirrors(api_url, mirrors, getter, fast_failover=mirror_scope in {"bot", "webui"})
     tag = str(data.get("tag_name") or "").strip()
     html_url = str(data.get("html_url") or "").strip()
     body = str(data.get("body") or "").strip()

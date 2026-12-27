@@ -41,12 +41,12 @@ async def warm_console_read_caches() -> None:
 
 
 async def _load_webui_update_check_payload(plugin_config: Config) -> dict[str, Any]:
-    from pallas.core.shared.utils.format_exception import format_exception_for_log
-    from pallas.core.shared.utils.github_release import aggregate_release_notes
+    from pallas.core.shared.utils.github_release import aggregate_release_notes, format_github_source_error
 
     from .manager import (
         DEFAULT_WEBUI_DIST_ZIP_ASSET,
         DEFAULT_WEBUI_DIST_ZIP_REPO,
+        WebuiReleaseCompatibilityError,
         get_installed_webui_version,
         normalize_webui_dist_zip_repo,
         resolve_compatible_webui_release,
@@ -73,7 +73,7 @@ async def _load_webui_update_check_payload(plugin_config: Config) -> dict[str, A
         release_url = str(selected.get("html_url", "") or "").strip()
         asset_url = str(selected.get("asset_url", "") or "").strip()
     except Exception as e:  # noqa: BLE001
-        err_msg = format_exception_for_log(e)
+        err_msg = str(e) if isinstance(e, WebuiReleaseCompatibilityError) else format_github_source_error(e)
         logger.warning("[WebUI] WebUI update check failed for repository [{}]: [{}]", repo, err_msg)
         return {
             "current_tag": current_tag,
@@ -161,19 +161,19 @@ async def read_update_check(
     mode: UpdateCheckMode = "normal",
 ) -> tuple[dict[str, Any], bool]:
     previous = peek_read_cache(key, max_age_sec=_UPDATE_STALE_SEC)
-    if mode == "cached" and previous is not None:
-        return previous
+    if mode == "cached":
+        return previous if previous is not None else ({"checked_at": 0}, True)
 
     async def load() -> dict[str, Any]:
         try:
             data = await loader()
         except Exception as exc:
-            from pallas.core.shared.utils.format_exception import format_exception_for_log
+            from pallas.core.shared.utils.github_release import format_github_source_error
 
             last_success = peek_read_cache(key, max_age_sec=_UPDATE_STALE_SEC)
+            err = format_github_source_error(exc)
             if last_success is None:
-                raise
-            err = format_exception_for_log(exc)
+                return {"error": err, "checked_at": 0, "has_update": False}
             logger.warning("[WebUI] Update check failed; keeping last result: [{}]", err)
             return {**last_success[0], "error": err, "using_cached_result": True}
 
@@ -190,7 +190,7 @@ async def read_update_check(
         ttl_sec=_UPDATE_FRESH_SEC,
         stale_sec=_UPDATE_STALE_SEC,
         force_refresh=mode == "fresh",
-        cache_if=lambda result: not result.get("error"),
+        cache_if=lambda result: not result.get("error") or bool(result.get("using_cached_result")),
     )
     return data, False
 
@@ -202,8 +202,7 @@ def _bot_restart_available() -> bool:
 
 
 async def _load_bot_update_check_payload(plugin_config: Config, *, fresh: bool = False) -> dict[str, Any]:
-    from pallas.core.shared.utils.format_exception import format_exception_for_log
-    from pallas.core.shared.utils.github_release import fetch_release_notes_range
+    from pallas.core.shared.utils.github_release import fetch_release_notes_range, format_github_source_error
 
     from .bot_git_manage import normalize_bot_git_track_branch
     from .manager import (
@@ -267,7 +266,7 @@ async def _load_bot_update_check_payload(plugin_config: Config, *, fresh: bool =
                     else f"{notes_raw[:notes_max].rstrip()}\n\n…（已截断，完整内容见 Release 页面）"
                 )
         except Exception as e:  # noqa: BLE001
-            github_err = format_exception_for_log(e)
+            github_err = format_github_source_error(e)
             logger.warning("[WebUI] Bot release update check failed: [{}]", github_err)
 
         return latest_tag, release_url, release_notes, github_err
@@ -279,7 +278,7 @@ async def _load_bot_update_check_payload(plugin_config: Config, *, fresh: bool =
             logger.warning("[WebUI] Bot branch update fetch failed: [{}]", e.detail)
             return e.detail
         except Exception as e:  # noqa: BLE001
-            err = format_exception_for_log(e)
+            err = format_github_source_error(e)
             logger.warning("[WebUI] Bot branch update fetch raised an exception: [{}]", err)
             return err
         return None
@@ -465,9 +464,9 @@ def register_update_router(
         try:
             versions = await list_webui_release_versions(repo, asset, token=github_token, limit=limit, channel=channel)
         except Exception as e:  # noqa: BLE001
-            from pallas.core.shared.utils.format_exception import format_exception_for_log
+            from pallas.core.shared.utils.github_release import format_github_source_error
 
-            raise HTTPException(status_code=502, detail=format_exception_for_log(e)) from e
+            raise HTTPException(status_code=502, detail=format_github_source_error(e)) from e
         installed = get_installed_webui_version()
         return JSONResponse({
             "ok": True,

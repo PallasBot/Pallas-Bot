@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import shutil
 import subprocess
@@ -317,18 +318,45 @@ async def request_with_mirrors[T](
     url: str,
     mirrors: Sequence[MirrorSpec] | Iterable[MirrorSpec],
     getter: Callable[[str], Awaitable[T]],
+    *,
+    fast_failover: bool = False,
 ) -> T:
+    attempts = list(dict.fromkeys(rewrite_github_url(url, mirror) for mirror in mirrors))
     first_exc: Exception | None = None
-    for mirror in mirrors:
-        rewritten = rewrite_github_url(url, mirror)
+
+    async def attempt(rewritten: str) -> T:
+        if fast_failover:
+            # Version checks must complete within the console's request window.
+            async with asyncio.timeout(8.0):
+                return await getter(rewritten)
+        return await getter(rewritten)
+
+    if attempts and fast_failover:
+        # Honor the explicitly selected source first; if it fails, race the
+        # remaining read-only sources instead of accumulating their timeouts.
         try:
-            return await getter(rewritten)
-        except Exception as e:  # noqa: BLE001
-            if first_exc is None:
-                first_exc = e
-            continue
+            return await attempt(attempts[0])
+        except Exception as exc:  # noqa: BLE001
+            first_exc = exc
+        tasks = [asyncio.create_task(attempt(rewritten)) for rewritten in attempts[1:]]
+        try:
+            for completed in asyncio.as_completed(tasks):
+                try:
+                    return await completed
+                except Exception:  # noqa: BLE001, PERF203
+                    continue
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+    elif attempts:
+        for rewritten in attempts:
+            try:
+                return await attempt(rewritten)
+            except Exception as exc:  # noqa: BLE001
+                if first_exc is None:
+                    first_exc = exc
     if first_exc is not None:
-        # 抛优先镜像的异常，避免末位失效代理把报错 URL 带偏
         raise first_exc
     raise RuntimeError("无可用镜像源")
 
@@ -385,6 +413,34 @@ def canonical_github_https_url(remote_url: str) -> str | None:
     if idx >= 0:
         return u[idx + 1 :].rstrip("/")
     return None
+
+
+def git_update_mirror_attempts(remote_url: str) -> list[tuple[str, list[str]]]:
+    """One-command URL rewrites for the public Bot repo; never change origin."""
+    remote = remote_url.strip()
+    canonical = canonical_github_https_url(remote)
+    if (
+        not remote.startswith(("https://", "http://"))
+        or canonical is None
+        or canonical.removesuffix(".git").casefold() != _BOT_CANONICAL.casefold()
+    ):
+        return [("origin", [])]
+
+    attempts: list[tuple[str, list[str]]] = []
+    seen: set[str] = set()
+
+    def add(mirror_id: str, url: str) -> None:
+        if url in seen:
+            return
+        seen.add(url)
+        args = [] if url == remote else ["-c", f"url.{url}.insteadOf={remote}"]
+        attempts.append((mirror_id, args))
+
+    if detect_mirror_id(remote) != "github":
+        add(detect_mirror_id(remote), remote)
+    for mirror in iter_mirrors_for_failover("bot"):
+        add(mirror.id, rewrite_github_url(canonical, mirror))
+    return attempts
 
 
 def mirror_option_dict(mirror: MirrorSpec) -> dict[str, str]:

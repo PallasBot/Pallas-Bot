@@ -30,6 +30,7 @@ from pallas.core.shared.utils.format_exception import format_exception_for_log
 from pallas.core.shared.utils.git_mirror import (
     MirrorSpec,
     git_instead_of_args,
+    git_update_mirror_attempts,
     iter_mirrors_for_failover,
     request_with_mirrors,
     resolve_mirror_for_scope,
@@ -39,11 +40,13 @@ from pallas.core.shared.utils.github_release import (
     fetch_github_releases,
     fetch_latest_release,
     fetch_latest_release_tag_via_github_web,
-    github_auth_headers,
+    format_github_source_error,
+    github_public_get,
     github_release_api_url,
     github_release_asset_url,
     github_release_asset_url_candidates,
     github_request_ssl_env,
+    parse_github_release,
     release_tags_equivalent,
 )
 from pallas.core.shared.utils.stream_download import (
@@ -78,26 +81,23 @@ async def resolve_github_release_asset_urls(
             timeout=httpx.Timeout(30.0, connect=10.0),
             headers={"User-Agent": "Pallas-Bot-PallasWebUI/1.0"},
         ) as client:
-            auth_headers = github_auth_headers(token)
+
+            async def getter(url: str) -> dict[str, Any]:
+                return parse_github_release(await github_public_get(client, url, token=token))
+
             for api in release_apis:
                 try:
-                    resp = await client.get(api, headers=auth_headers)
+                    data = await request_with_mirrors(
+                        api, list(iter_mirrors_for_failover("bot")), getter, fast_failover=True
+                    )
                 except Exception as e:
                     # API 失败仍会追加 releases/download 直链候选，默认不打 WARNING 以免刷屏
                     logger.debug(
                         "[WebUI] GitHub Release API 请求异常（将尝试直链）api={} err={}",
                         api,
-                        format_exception_for_log(e),
+                        format_github_source_error(e),
                     )
                     continue
-                if resp.status_code != 200:
-                    logger.debug(
-                        "[WebUI] GitHub Release API 非 200（将尝试直链）status={} api={}",
-                        resp.status_code,
-                        api,
-                    )
-                    continue
-                data = resp.json()
                 assets = data.get("assets")
                 if not isinstance(assets, list):
                     continue
@@ -169,8 +169,6 @@ async def _fetch_webui_release_manifest(url: str, *, token: str = "") -> object:
     manifest_url = (url or "").strip()
     if not manifest_url:
         raise ValueError("WebUI Release 缺少 release-manifest.json 资产")
-    headers = {"User-Agent": "Pallas-Bot-PallasWebUI/1.0"}
-    headers.update(github_auth_headers(token))
     with github_request_ssl_env():
         async with httpx.AsyncClient(
             **update_httpx_options(),
@@ -179,17 +177,18 @@ async def _fetch_webui_release_manifest(url: str, *, token: str = "") -> object:
             headers={"User-Agent": "Pallas-Bot-PallasWebUI/1.0"},
         ) as client:
 
-            async def getter(url: str) -> httpx.Response:
-                response = await client.get(url, headers=headers)
-                response.raise_for_status()
-                return response
+            async def getter(url: str) -> object:
+                response = await github_public_get(client, url)
+                data = response.json()
+                parse_webui_release_manifest(data)
+                return data
 
-            response = await request_with_mirrors(
+            return await request_with_mirrors(
                 manifest_url,
                 list(iter_mirrors_for_failover("webui")),
                 getter,
+                fast_failover=True,
             )
-            return response.json()
 
 
 DEFAULT_WEBUI_DIST_ZIP_REPO = "PallasBot/Pallas-Bot-WebUI"
@@ -473,6 +472,8 @@ def _sync_download_webui_zip(
                 on_progress=progress,
                 update_network=True,
             )
+            if not zipfile.is_zipfile(dest):
+                raise ValueError("镜像未返回有效 ZIP 压缩包")
             logger.info("[WebUI] WebUI dist download completed through mirror [{}]", mirror_id)
             return
         except Exception as e:  # noqa: BLE001
@@ -480,7 +481,7 @@ def _sync_download_webui_zip(
             logger.warning(
                 "[WebUI] WebUI dist download through mirror [{}] failed: [{}]",
                 mirror_id,
-                format_exception_for_log(e),
+                format_github_source_error(e),
             )
             continue
     if last_exc:
@@ -790,8 +791,6 @@ async def _fetch_bot_commit_compare_status(
     if re.fullmatch(r"[0-9a-f]{40}", ancestor) is None or re.fullmatch(r"[0-9a-f]{40}", descendant) is None:
         return ""
     compare_url = f"https://api.github.com/repos/PallasBot/Pallas-Bot/compare/{ancestor}...{descendant}"
-    headers = {"User-Agent": "Pallas-Bot-PallasWebUI/1.0"}
-    headers.update(github_auth_headers(token))
     with github_request_ssl_env():
         async with httpx.AsyncClient(
             **update_httpx_options(),
@@ -800,25 +799,27 @@ async def _fetch_bot_commit_compare_status(
             headers={"User-Agent": "Pallas-Bot-PallasWebUI/1.0"},
         ) as client:
 
-            async def getter(url: str) -> httpx.Response:
-                response = await client.get(url, headers=headers)
-                response.raise_for_status()
-                return response
+            async def getter(url: str) -> str:
+                response = await github_public_get(client, url, token=token)
+                data = response.json()
+                status = str(data.get("status") or "").strip().lower() if isinstance(data, dict) else ""
+                if status not in {"ahead", "identical", "behind", "diverged"}:
+                    raise ValueError("GitHub compare 响应格式异常")
+                return status
 
             try:
-                response = await request_with_mirrors(
+                return await request_with_mirrors(
                     compare_url,
                     list(iter_mirrors_for_failover("bot")),
                     getter,
+                    fast_failover=True,
                 )
-                data = response.json()
             except Exception as e:  # noqa: BLE001
                 logger.debug(
                     "[WebUI] Bot commit compare 请求失败：{}",
-                    format_exception_for_log(e),
+                    format_github_source_error(e),
                 )
                 raise WebuiReleaseCompatibilityError("无法连接 GitHub 检查 Bot 版本兼容性，请检查更新网络设置") from e
-    return str(data.get("status") or "").strip().lower() if isinstance(data, dict) else ""
 
 
 async def is_bot_commit_compatible(
@@ -969,10 +970,10 @@ async def _fetch_bot_origin_refs(*, on_progress: ProgressReporter | None = None)
     async def git(
         *args: str,
         cmd_timeout_s: float = 180.0,
-        mirror: MirrorSpec | None = None,
+        mirror_args: list[str] | None = None,
     ) -> tuple[int, str, str]:
-        prefix = git_instead_of_args(mirror) if mirror is not None else []
-        proxy_args, command_env = update_git_options(env) if mirror is not None else ([], env)
+        prefix = mirror_args or []
+        proxy_args, command_env = update_git_options(env) if mirror_args is not None else ([], env)
         proc = await asyncio.create_subprocess_exec(
             "git",
             *proxy_args,
@@ -1002,20 +1003,18 @@ async def _fetch_bot_origin_refs(*, on_progress: ProgressReporter | None = None)
         )
 
     report(40, "git fetch origin…")
-    last_err = ""
-    for i, mirror in enumerate(iter_mirrors_for_failover("bot"), start=1):
-        code, _out, err = await git("fetch", "origin", "--tags", cmd_timeout_s=300.0, mirror=mirror)
+    _, remote, _ = await git("config", "--get", "remote.origin.url")
+    for mirror_id, mirror_args in git_update_mirror_attempts(remote):
+        try:
+            code, _out, _err = await git("fetch", "origin", "--tags", cmd_timeout_s=20.0, mirror_args=mirror_args)
+        except BotGitUpdateError:
+            logger.debug("[WebUI] Bot git fetch through mirror [{}] timed out", mirror_id)
+            continue
         if code == 0:
             report(100, "fetch 完成")
             return
-        last_err = err or f"exit={code}"
-        logger.warning(
-            "[WebUI] Bot git fetch mirror={} 失败：{}",
-            mirror.id,
-            last_err[:300],
-        )
-        _ = i
-    raise BotGitUpdateError(f"git fetch 失败：{last_err or '(无 stderr)'}", status_code=502)
+        logger.debug("[WebUI] Bot git fetch through mirror [{}] failed (exit {})", mirror_id, code)
+    raise BotGitUpdateError("所有可用来源均未能检查 Bot 更新，请检查网络与镜像设置", status_code=502)
 
 
 def bot_has_release_update(
@@ -1159,7 +1158,6 @@ async def resolve_compatible_webui_release(
         channel_label = "开发版" if channel == "dev" else "正式版本"
         raise WebuiReleaseCompatibilityError(f"指定 WebUI Release {pinned_tag} 不存在或不是可下载的{channel_label}")
 
-    manifest_network_error = False
     for release, release_tag in candidates:
         asset_url = _webui_release_asset_url(release, asset_name)
         manifest_url = _webui_release_asset_url(release, "release-manifest.json")
@@ -1170,16 +1168,15 @@ async def resolve_compatible_webui_release(
             manifest = parse_webui_release_manifest(
                 await _fetch_webui_release_manifest(manifest_url, token=token),
             )
-        except httpx.HTTPError:
-            manifest_network_error = True
-            continue
-        except (ValueError, TypeError) as e:
+        except (httpx.HTTPError, TimeoutError, ValueError, TypeError) as e:
             logger.debug(
-                "[WebUI] Release [{}] manifest 无效，跳过：{}",
+                "[WebUI] Release [{}] manifest unavailable: [{}]",
                 release_tag,
-                format_exception_for_log(e),
+                format_github_source_error(e),
             )
-            continue
+            # An inaccessible newer manifest is not evidence of incompatibility.
+            # Never silently fall back to an older release and label it latest.
+            raise WebuiReleaseCompatibilityError("无法获取有效的 WebUI 发布清单，请检查更新网络设置") from e
         minimum = str(manifest["min_bot_commit"])
         if not await is_bot_commit_compatible(minimum, bot_commit, token=token):
             logger.debug(
@@ -1199,8 +1196,6 @@ async def resolve_compatible_webui_release(
             **({"release_history": releases} if include_release_history else {}),
         }
 
-    if manifest_network_error:
-        raise WebuiReleaseCompatibilityError("无法获取 WebUI 发布清单，请检查更新网络设置")
     if pinned_tag:
         raise WebuiReleaseCompatibilityError(f"指定 WebUI Release {pinned_tag} 与当前 Bot 不兼容")
     channel_label = "开发版" if channel == "dev" else "Release"
@@ -1244,7 +1239,7 @@ async def list_webui_release_versions(
         async with semaphore:
             try:
                 manifest = parse_webui_release_manifest(await _fetch_webui_release_manifest(manifest_url, token=token))
-            except httpx.HTTPError:
+            except (httpx.HTTPError, TimeoutError):
                 entry["reason"] = "无法获取发布清单，请检查更新网络设置"
                 return entry
             except Exception as exc:  # noqa: BLE001
@@ -1372,7 +1367,7 @@ async def fetch_latest_bot_release(repo: str = "PallasBot/Pallas-Bot", *, token:
             mirror_scope="bot",
         )
         return {"tag": data["tag"], "html_url": data["html_url"], "body": str(data.get("body", "") or "").strip()}
-    except (httpx.HTTPError, json.JSONDecodeError, TypeError, ValueError) as first_err:
+    except (httpx.HTTPError, TimeoutError, json.JSONDecodeError, TypeError, ValueError) as first_err:
         try:
             fb = await fetch_latest_release_tag_via_github_web(
                 repo,
@@ -1400,7 +1395,7 @@ async def fetch_latest_webui_release(repo: str, *, token: str = "", asset_name: 
             include_asset_url=True,
             mirror_scope="webui",
         )
-    except (httpx.HTTPError, json.JSONDecodeError, TypeError, ValueError) as first_err:
+    except (httpx.HTTPError, TimeoutError, json.JSONDecodeError, TypeError, ValueError) as first_err:
         try:
             fb = await fetch_latest_release_tag_via_github_web(
                 repo,

@@ -24,12 +24,8 @@ from packages.pb_webui.manager import (
 )
 from pallas.core.foundation.bot_version import pallas_bot_repo_root
 from pallas.core.shared.utils.format_exception import format_exception_for_log
-from pallas.core.shared.utils.git_mirror import (
-    MirrorSpec,
-    git_instead_of_args,
-    iter_mirrors_for_failover,
-)
-from pallas.core.shared.utils.github_release import fetch_github_releases
+from pallas.core.shared.utils.git_mirror import git_update_mirror_attempts
+from pallas.core.shared.utils.github_release import fetch_github_releases, format_github_source_error
 from pallas.core.shared.utils.update_network import update_git_options, update_httpx_options
 
 ProgressReporter = Callable[[int, str], None]
@@ -459,10 +455,10 @@ async def apply_bot_git_target(
     async def git(
         *args: str,
         cmd_timeout_s: float = 180.0,
-        mirror: MirrorSpec | None = None,
+        mirror_args: list[str] | None = None,
     ) -> tuple[int, str, str]:
-        prefix = git_instead_of_args(mirror) if mirror is not None else []
-        proxy_args, command_env = update_git_options(env) if mirror is not None else ([], env)
+        prefix = mirror_args or []
+        proxy_args, command_env = update_git_options(env) if mirror_args is not None else ([], env)
         proc = await asyncio.create_subprocess_exec(
             "git",
             *proxy_args,
@@ -486,27 +482,30 @@ async def apply_bot_git_target(
 
     async def git_remote(*args: str, cmd_timeout_s: float = 180.0) -> tuple[int, str, str]:
         last_code = 1
-        last_out = ""
-        last_err = ""
-        mirrors = list(iter_mirrors_for_failover("bot"))
-        for i, mirror in enumerate(mirrors, start=1):
+        _, remote, _ = await git("config", "--get", "remote.origin.url")
+        attempts = git_update_mirror_attempts(remote)
+        for i, (mirror_id, mirror_args) in enumerate(attempts, start=1):
             logger.info(
                 "[WebUI] Bot git [{}] attempt [{}/{}] through mirror [{}]",
-                " ".join(args[:3]),
+                args[0],
                 i,
-                len(mirrors),
-                mirror.id,
+                len(attempts),
+                mirror_id,
             )
-            code, out, err = await git(*args, cmd_timeout_s=cmd_timeout_s, mirror=mirror)
+            try:
+                code, out, _err = await git(*args, cmd_timeout_s=cmd_timeout_s, mirror_args=mirror_args)
+            except BotGitUpdateError:
+                if args[0] != "fetch":
+                    # A timed-out pull may already have changed the worktree;
+                    # retry only the fetch stage, not an ambiguous merge.
+                    raise
+                logger.warning("[WebUI] Bot git through mirror [{}] timed out", mirror_id)
+                continue
             if code == 0:
-                return code, out, err
-            last_code, last_out, last_err = code, out, err
-            logger.warning(
-                "[WebUI] Bot git through mirror [{}] failed: [{}]",
-                mirror.id,
-                (err or out or f"exit={code}")[:300],
-            )
-        return last_code, last_out, last_err
+                return code, out, ""
+            last_code = code
+            logger.warning("[WebUI] Bot git through mirror [{}] failed (exit {})", mirror_id, code)
+        return last_code, "", "所有可用来源均未能完成 git 操作，请检查网络与镜像设置或本地分支状态"
 
     async def resolve_commitish(ref: str) -> str:
         candidate = (ref or "").strip()
@@ -544,7 +543,7 @@ async def apply_bot_git_target(
                 latest = await fetch_latest_bot_release(repo, token=github_token)
             except Exception as e:  # noqa: BLE001
                 raise BotGitUpdateError(
-                    f"无法从 GitHub 获取最新发布信息：{format_exception_for_log(e)}",
+                    f"无法从 GitHub 获取最新发布信息：{format_github_source_error(e)}",
                     status_code=502,
                 ) from e
             release_tag = str(latest.get("tag", "") or "").strip()
