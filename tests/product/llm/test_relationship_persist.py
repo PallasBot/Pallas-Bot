@@ -1,3 +1,4 @@
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -10,6 +11,9 @@ from pallas.product.llm.provider_client import client
 
 @pytest.mark.asyncio
 async def test_affinity_skips_questions_and_keeps_rule_and_model_notes(monkeypatch, tmp_path):
+    from pallas.product.llm.memory import rate_limit
+
+    monkeypatch.setattr(rate_limit, "time", SimpleNamespace(monotonic=lambda: 0.0))
     monkeypatch.setattr(daily_budget, "plugin_data_dir", lambda *args, **kwargs: tmp_path)
     score = AsyncMock(return_value={"affinity_delta": 0, "confidence": 0.9, "stable_note": "希望被叫作小白"})
     save = AsyncMock(return_value=True)
