@@ -11,7 +11,7 @@ import sys
 import tempfile
 import time
 import zipfile
-from collections.abc import AsyncIterator, Callable  # noqa: TC003
+from collections.abc import AsyncGenerator, AsyncIterator, Callable  # noqa: TC003
 from contextlib import asynccontextmanager, contextmanager
 from functools import wraps
 from html.parser import HTMLParser
@@ -157,7 +157,7 @@ def parse_webui_release_manifest(payload: object) -> dict[str, int | str]:
 
 
 @asynccontextmanager
-async def webui_release_pages(repo: str, token: str) -> AsyncIterator[AsyncIterator[list[dict[str, Any]]]]:
+async def webui_release_pages(repo: str, token: str) -> AsyncGenerator[AsyncIterator[list[dict[str, Any]]], None]:
     with github_request_ssl_env():
         async with httpx.AsyncClient(
             **update_httpx_options(),
