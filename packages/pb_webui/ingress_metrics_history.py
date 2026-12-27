@@ -216,21 +216,33 @@ def _sample(snapshot: dict[str, Any], *, ts: int) -> dict[str, Any]:
     return row
 
 
-def _read_rows(path: Path) -> list[dict[str, Any]]:
-    if not path.is_file():
-        return []
-    try:
-        lines = path.read_text(encoding="utf-8").splitlines()
-    except OSError:
-        return []
+def history_segments(path: Path) -> list[tuple[int, Path]]:
+    parts = []
+    for file in path.parent.glob(f"{path.stem}.*.jsonl"):
+        hour = file.stem.removeprefix(path.stem + ".")
+        if hour.isdecimal():
+            parts.append((int(hour), file))
+    return sorted(parts)
+
+
+def _read_rows(path: Path, *, cutoff: int = 0, routes_only: bool = False) -> list[dict[str, Any]]:
+    # 旧单文件只读，过渡期与小时分段共同查询。
+    files = [path, *(file for hour, file in history_segments(path) if (hour + 1) * 3600 > cutoff)]
     rows: list[dict[str, Any]] = []
-    for line in lines:
+    for file in files:
         try:
-            row = json.loads(line)
-        except json.JSONDecodeError:
+            with file.open("rb") as stream:
+                for line in stream:
+                    if routes_only and b'"route_candidates"' not in line:
+                        continue
+                    try:
+                        row = json.loads(line)
+                    except (json.JSONDecodeError, UnicodeDecodeError):
+                        continue
+                    if isinstance(row, dict) and isinstance(row.get("ts"), int) and row["ts"] > cutoff:
+                        rows.append(row)
+        except OSError:
             continue
-        if isinstance(row, dict) and isinstance(row.get("ts"), int):
-            rows.append(row)
     return rows
 
 
@@ -384,8 +396,23 @@ def hydrate_route_candidate_history_cache(*, now: int | None = None) -> None:
     now_sec = int(now if now is not None else time.time())
     path = ingress_metrics_history_path()
     with _HISTORY_LOCK:
-        _ROUTE_HISTORY_CACHE = _history_cache_from_rows(_read_rows(path), now=now_sec)
+        _ROUTE_HISTORY_CACHE = _history_cache_from_rows(_read_rows(path, routes_only=True), now=now_sec)
         _ROUTE_HISTORY_CACHE_PATH = str(path)
+
+
+def legacy_history_expired(path: Path, cutoff: int) -> bool:
+    if not path.is_file() or path.stat().st_mtime > cutoff:
+        return False
+    # 备份恢复后 mtime 可能早于实际采样，删除前按记录再核实一次。
+    with path.open("rb") as stream:
+        for line in stream:
+            try:
+                row = json.loads(line)
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                continue
+            if isinstance(row, dict) and isinstance(row.get("ts"), int) and row["ts"] > cutoff:
+                return False
+    return True
 
 
 def prune_ingress_metrics_history(*, now: int | None = None) -> bool:
@@ -394,13 +421,11 @@ def prune_ingress_metrics_history(*, now: int | None = None) -> bool:
     with _HISTORY_LOCK:
         try:
             with _interprocess_history_lock(path):
-                rows = [row for row in _read_rows(path) if int(row["ts"]) > cutoff]
-                if not rows:
+                for hour, file in history_segments(path):
+                    if (hour + 1) * 3600 <= cutoff:
+                        file.unlink(missing_ok=True)
+                if legacy_history_expired(path, cutoff):
                     path.unlink(missing_ok=True)
-                    return True
-                path.parent.mkdir(parents=True, exist_ok=True)
-                body = "".join(json.dumps(row, separators=(",", ":")) + "\n" for row in rows)
-                path.write_text(body, encoding="utf-8")
                 return True
         except OSError:
             return False
@@ -414,7 +439,7 @@ def append_ingress_metrics_history(*, snapshot: dict[str, Any], ts: int | None =
     candidates = _sanitize_route_candidates(snapshot.get("route_candidates"))
     with _HISTORY_LOCK:
         if _ROUTE_HISTORY_CACHE_PATH != str(path):
-            _ROUTE_HISTORY_CACHE = _history_cache_from_rows(_read_rows(path), now=now)
+            _ROUTE_HISTORY_CACHE = _history_cache_from_rows(_read_rows(path, routes_only=True), now=now)
             _ROUTE_HISTORY_CACHE_PATH = str(path)
         day_key = str(snapshot.get("day_key") or "")
         sharded = bool(snapshot.get("sharded"))
@@ -429,7 +454,8 @@ def append_ingress_metrics_history(*, snapshot: dict[str, Any], ts: int | None =
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             with _interprocess_history_lock(path):
-                with path.open("a", encoding="utf-8") as file:
+                segment = path.with_name(f"{path.stem}.{now // 3600}.jsonl")
+                with segment.open("a", encoding="utf-8") as file:
                     file.write(json.dumps(row, separators=(",", ":")) + "\n")
         except OSError:
             _ROUTE_HISTORY_CACHE = {**_ROUTE_HISTORY_CACHE, "write_ok": False}
@@ -465,7 +491,7 @@ def append_ingress_metrics_history(*, snapshot: dict[str, Any], ts: int | None =
 
 def read_route_candidate_history(*, now: int | None = None) -> dict[str, Any]:
     now_sec = int(now if now is not None else time.time())
-    rows = _read_rows(ingress_metrics_history_path())
+    rows = _read_rows(ingress_metrics_history_path(), routes_only=True)
     result = _history_cache_from_rows(rows, now=now_sec)
     return {
         **{key: value for key, value in result.items() if not key.startswith("_")},
@@ -502,7 +528,10 @@ def read_ingress_metrics_history(*, window_sec: int, bucket_sec: int, now: int |
     window = max(60, min(INGRESS_HISTORY_RETENTION_SEC, int(window_sec)))
     bucket = max(15, min(3600, int(bucket_sec)))
     start = now_sec - window
-    rows = sorted(_read_rows(ingress_metrics_history_path()), key=lambda row: int(row["ts"]))
+    rows = sorted(
+        _read_rows(ingress_metrics_history_path(), cutoff=now_sec - INGRESS_HISTORY_RETENTION_SEC),
+        key=lambda row: int(row["ts"]),
+    )
     previous = next((row for row in reversed(rows) if int(row["ts"]) < start), None)
     points: dict[int, dict[str, Any]] = {}
     for row in rows:

@@ -784,3 +784,23 @@ def test_bot_resource_disk_skips_remote_roots_and_mounts(monkeypatch, tmp_path) 
     local_scan = metrics._scan_data_roots((root,), tmp_path)
     assert local_scan["bytes"] == result["bytes"]
     assert not local_scan["complete"]
+
+
+def test_ingress_history_preserves_legacy_and_prunes_whole_segments(tmp_path, monkeypatch):
+    from packages.pb_webui import ingress_metrics_history as h
+
+    path = tmp_path / "history.jsonl"
+    monkeypatch.setattr(h, "ingress_metrics_history_path", lambda: path)
+    for key in ("_last_prune_at", "_ROUTE_HISTORY_CACHE", "_ROUTE_HISTORY_CACHE_PATH"):
+        monkeypatch.setattr(h, key, getattr(h, key))
+    legacy = '{"ts":1000,"route_candidates":[]}\n'
+    path.write_text(legacy)
+    for ts in (4000, 8000):
+        assert h.append_ingress_metrics_history(snapshot={}, ts=ts)
+    assert path.read_text() == legacy
+    assert [row["ts"] for row in h._read_rows(path)] == [1000, 4000, 8000]
+    now = h.INGRESS_HISTORY_RETENTION_SEC + 7200
+    assert h.prune_ingress_metrics_history(now=now)
+    assert [row["ts"] for row in h._read_rows(path, cutoff=7200)] == [8000]
+    assert len(list(tmp_path.glob("history.*.jsonl"))) == 1
+    assert h.read_route_candidate_history(now=now)["changes"] == []
