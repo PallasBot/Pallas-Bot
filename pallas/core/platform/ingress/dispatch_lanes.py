@@ -62,7 +62,9 @@ class LaneController:
         self.base_limit = max(1, int(base_limit))
         self.configured_limit = self.base_limit
         self.in_use = 0
-        self._cond = asyncio.Condition()
+        lock = asyncio.Lock()
+        self._cond = asyncio.Condition(lock)
+        self._reaction_cond = asyncio.Condition(lock)
 
     def effective_limit(self) -> int:
         limit = self.base_limit
@@ -74,6 +76,7 @@ class LaneController:
         async with self._cond:
             self.base_limit = max(1, int(limit))
             self._cond.notify_all()
+            self._reaction_cond.notify_all()
 
     def sync_configured_limit(self, limit: int) -> None:
         """配置值变化时原地重设上限；无关刷新不打断自适应扩容。"""
@@ -106,24 +109,36 @@ class LaneController:
         try:
             async with self._cond:
                 self._cond.notify_all()
+                self._reaction_cond.notify_all()
         except RuntimeError:
             return
 
     def snapshot(self) -> dict[str, int]:
         return {"limit": self.effective_limit(), "in_use": self.in_use}
 
-    async def acquire(self, wait_budget_sec: float) -> tuple[bool, float]:
+    @staticmethod
+    def admission_limit(limit: int, reaction: bool) -> int:
+        return max(1, limit // 2) if reaction else limit
+
+    def wake_available(self) -> None:
+        # 唤醒后会复查实际容量，释放路径不再额外采样数据库池。
+        if self.in_use < self.base_limit:
+            self._cond.notify(1)
+        if self.in_use < self.admission_limit(self.base_limit, True):
+            self._reaction_cond.notify(1)
+
+    async def acquire(self, wait_budget_sec: float, *, reaction: bool = False) -> tuple[bool, float]:
         start = time.monotonic()
-        async with self._cond:
-            while self.in_use >= self.effective_limit():
+        condition = self._reaction_cond if reaction else self._cond
+        async with condition:
+            while self.in_use >= self.admission_limit(self.effective_limit(), reaction):
                 remaining = wait_budget_sec - (time.monotonic() - start)
                 if remaining <= 0:
                     return False, (time.monotonic() - start) * 1000.0
                 try:
-                    await asyncio.wait_for(self._cond.wait(), timeout=remaining)
+                    await asyncio.wait_for(condition.wait(), timeout=remaining)
                 except (asyncio.CancelledError, TimeoutError) as exc:
-                    if self.in_use < self.effective_limit():
-                        self._cond.notify(1)
+                    self.wake_available()
                     if isinstance(exc, asyncio.CancelledError):
                         raise
                     return False, (time.monotonic() - start) * 1000.0
@@ -133,7 +148,7 @@ class LaneController:
     async def release(self) -> None:
         async with self._cond:
             self.in_use = max(0, self.in_use - 1)
-            self._cond.notify(1)
+            self.wake_available()
 
 
 def normalize_lane(raw: str | None) -> str | None:
@@ -300,7 +315,9 @@ async def set_lane_limit(lane: str, limit: int) -> bool:
     return True
 
 
-async def acquire_lane(lane: str, *, wait_budget_sec: float | None = None) -> tuple[bool, float]:
+async def acquire_lane(
+    lane: str, *, wait_budget_sec: float | None = None, reaction: bool = False
+) -> tuple[bool, float]:
     normalized = normalize_lane(lane) or lane
     if not dispatch_lanes_runtime_enabled():
         return True, 0.0
@@ -312,7 +329,7 @@ async def acquire_lane(lane: str, *, wait_budget_sec: float | None = None) -> tu
     budget = config.lane_acquire_timeout_sec if wait_budget_sec is None else max(0.0, wait_budget_sec)
     if normalized == DispatchLane.STORAGE and pg_pool_under_pressure(threshold=0.80) and budget > 0:
         budget = min(budget, 0.05)
-    return await controller.acquire(budget)
+    return await controller.acquire(budget, reaction=reaction)
 
 
 async def release_lane(lane: str) -> None:
@@ -388,10 +405,15 @@ async def check_and_run_matcher_with_lane(
     else:
         lane = lane_for_matcher(matcher)
     plugin = matcher_module_key(matcher)
-    acquired, wait_ms = await acquire_lane(lane)
-    slow = record_lane_wait(wait_ms, busy=not acquired)
+    event_kind = lane_event_kind(event)
+    reaction = lane in (DispatchLane.CHAT, DispatchLane.STORAGE) and event_kind in (
+        "notice:reaction",
+        "notice:group_msg_emoji_like",
+    )
+    acquired, wait_ms = await acquire_lane(lane, reaction=reaction)
+    slow = record_lane_wait(wait_ms, busy=not acquired, signal=not reaction)
     stats = lane_activity(lane)
-    stats.record_wait(plugin, wait_ms, slow=slow, acquired=acquired, event_kind=lane_event_kind(event))
+    stats.record_wait(plugin, wait_ms, slow=slow, acquired=acquired, event_kind=event_kind)
     if not acquired:
         return MatcherLaneResult(acquired=False, lane_busy=command_traffic)
     started = time.monotonic_ns()

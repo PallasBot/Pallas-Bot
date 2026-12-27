@@ -417,6 +417,42 @@ async def test_record_lane_wait_signals_overload() -> None:
 
 
 @pytest.mark.asyncio
+async def test_reaction_burst_reserves_chat_capacity_and_keeps_wait_metrics(monkeypatch):
+    from pallas.core.platform.ingress import dispatch_metrics
+
+    dispatch_metrics.clear_dispatch_metrics_for_tests()
+    dispatch_lanes.install_dispatch_lanes()
+    controller = dispatch_lanes.lane_controller(DispatchLane.CHAT)
+    await controller.set_limit(2)
+    monkeypatch.setattr(dispatch_lanes, "plugin_lane_override", lambda _: None)
+    monkeypatch.setattr(message_load, "lane_wait_overload_threshold_ms", lambda: 0)
+    run = AsyncMock()
+    monkeypatch.setattr("nonebot.message.check_and_run_matcher", run)
+    event = SimpleNamespace(post_type="notice", notice_type="group_msg_emoji_like")
+
+    async def notify():
+        return await dispatch_lanes.check_and_run_matcher_with_lane(
+            _ChatMatcher, None, event, {}, None, {}, command_traffic=False,
+        )
+
+    await controller.acquire(0)
+    waiting = asyncio.create_task(notify())
+    await asyncio.sleep(0)
+    assert not waiting.done()
+    assert (await controller.acquire(0))[0]
+    await controller.release()
+    waiting.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiting
+    await controller.release()
+    assert (await notify()).acquired
+    run.assert_awaited_once()
+    assert not message_load.is_overloaded()
+    assert dispatch_metrics.dispatch_metrics_snapshot()["lane_activity"]["chat"]["slow"] == 1
+    assert controller.in_use == 0
+
+
+@pytest.mark.asyncio
 async def test_check_and_run_matcher_with_lane_skips_when_busy(monkeypatch: pytest.MonkeyPatch) -> None:
     from pallas.core.platform.ingress import dispatch_metrics
 
@@ -462,6 +498,7 @@ async def test_check_and_run_matcher_with_lane_skips_when_busy(monkeypatch: pyte
 @pytest.mark.asyncio
 async def test_check_and_run_matcher_with_lane_runs_hard_wake_when_remote_is_busy(
     monkeypatch: pytest.MonkeyPatch,
+    webui_modules,
 ) -> None:
     from packages.pb_webui.ingress_metrics_history import _sample
     from pallas.core.platform.ingress import dispatch_metrics

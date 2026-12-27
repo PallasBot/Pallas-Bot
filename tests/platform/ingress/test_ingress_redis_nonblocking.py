@@ -190,7 +190,7 @@ def test_gate_discard_metrics_keep_distinct_reasons() -> None:
 
 
 @pytest.mark.asyncio
-async def test_repeater_counts_self_sent_separately(monkeypatch, tmp_path) -> None:
+async def test_repeater_counts_self_sent_separately(monkeypatch, tmp_path, webui_modules) -> None:
     from packages.pb_webui import console_metrics_runtime, ingress_metrics_history, message_runtime_candidate_api
     from packages.repeater.event_gate import build_repeater_event_context
     from pallas.core.platform.shard import repeater_ingress_metrics as metrics
