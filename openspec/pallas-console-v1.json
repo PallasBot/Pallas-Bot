@@ -52111,6 +52111,11 @@
       },
       "_LlmProvidersConfigData": {
         "properties": {
+          "supports_model_pricing_currency": {
+            "type": "boolean",
+            "title": "Supports Model Pricing Currency",
+            "default": false
+          },
           "providers": {
             "items": {
               "$ref": "#/components/schemas/_LlmProviderConfigRowData"
@@ -52137,6 +52142,11 @@
       },
       "_LlmProvidersConfigSaveData": {
         "properties": {
+          "supports_model_pricing_currency": {
+            "type": "boolean",
+            "title": "Supports Model Pricing Currency",
+            "default": false
+          },
           "providers": {
             "items": {
               "$ref": "#/components/schemas/_LlmProviderConfigRowData"

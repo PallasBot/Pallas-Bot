@@ -50,6 +50,15 @@ def clear_providers_store_cache() -> None:
 
 def _save_provider_document(doc: dict[str, Any], message: str, *values: str) -> dict[str, Any]:
     global _DOC_CACHE, _DOC_CACHE_REV
+    from pallas.product.llm.token_cost import normalize_cost_currency
+
+    default_currency = normalize_cost_currency((doc.get("routing") or {}).get("cost_currency"))
+    for row in doc.get("providers") or []:
+        if float(row.get("daily_cost_cap") or 0) > 0 and any(
+            normalize_cost_currency(model.get("pricing_currency")) not in ("", default_currency)
+            for model in row.get("models") or []
+        ):
+            raise ValueError(f"服务商 {row['id']} 已设置全局币种费用上限，请先调整其预算或统一模型币种")
     path = providers_store_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -314,7 +323,12 @@ def _normalize_registered_models(
         else:
             previous = existing_by_name.get(name)
             none_on_disable = bool(previous and previous.get("reasoning_effort_none_on_disable") is True)
+        from pallas.product.llm.token_cost import normalize_cost_currency
+
+        previous = existing_by_name.get(name, {})
+        pricing_currency = normalize_cost_currency(source.get("pricing_currency", previous.get("pricing_currency")))
         out.append({
+            "pricing_currency": pricing_currency,
             "model_id": str(source.get("model_id") or f"model-{len(out) + 1}").strip(),
             "name": name,
             "is_default": bool(source.get("is_default")) or name == default_model,
@@ -422,8 +436,8 @@ def _normalize_provider_row(raw: dict[str, Any], existing: dict[str, Any] | None
         "model_effort": model_effort,
         "request_method": request_method,
         "model_pricing": model_pricing,
-        "daily_tokens_cap": int(raw.get("daily_tokens_cap") or 0),
-        "daily_cost_cap": float(raw.get("daily_cost_cap") or 0.0),
+        "daily_tokens_cap": int(raw.get("daily_tokens_cap", (existing or {}).get("daily_tokens_cap")) or 0),
+        "daily_cost_cap": float(raw.get("daily_cost_cap", (existing or {}).get("daily_cost_cap")) or 0.0),
     }
 
 
@@ -774,6 +788,7 @@ def export_providers_for_api(*, doc: dict[str, Any] | None = None) -> dict[str, 
     path = providers_store_path()
     routing = payload.get("routing") if isinstance(payload.get("routing"), dict) else {}
     return {
+        "supports_model_pricing_currency": True,
         "providers": providers,
         "routing": routing
         or {

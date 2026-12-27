@@ -946,3 +946,65 @@ def test_cleared_tier_backup_does_not_inherit_other_tier_primary(tmp_path: Path,
     })
     assert [e.provider_id for e in resolve_endpoint_candidates_for_task("llm_chat")] == ["a"]
     assert resolve_endpoint_candidates_for_task("turn_decision") == []
+
+
+def test_model_pricing_currency_preserved_and_usage_partitioned(tmp_path, monkeypatch):
+    from pallas.product.llm import daily_budget, token_metrics, usage_ledger
+    from pallas.product.llm.model_admin import _tokens_snapshot_from_ledger
+    from pallas.product.llm.providers_store import upsert_provider_row
+    from pallas.product.llm.token_cost import cost_for_usage, enrich_tokens_cost_fields
+
+    monkeypatch.setattr("pallas.product.llm.providers_store.providers_store_path", lambda: tmp_path / "providers.json")
+    monkeypatch.setattr("pallas.product.llm.providers_store._read_ai_providers_toml", lambda: None)
+    monkeypatch.setattr(daily_budget, "_budget_path", lambda name: tmp_path / f"{name}.json")
+    token_metrics.clear_llm_token_metrics_for_tests()
+    clear_providers_store_cache()
+    pricing = [{"id": "price", "kind": "per_request", "price_per_request": 1}]
+    try:
+        saved = save_providers_document({
+            "providers": [{
+                "id": "ds",
+                "base_url": "https://example.test/v1",
+                "default_model": "legacy",
+                "models": [
+                    {"name": "legacy", "pricing_rules": pricing},
+                    {"name": "explicit", "pricing_rules": pricing, "pricing_currency": "usd"},
+                ],
+            }],
+            "routing": {"cost_currency": "CNY"},
+        })
+        assert saved["providers"][0]["models"][1]["pricing_currency"] == "USD"
+        # Older clients omitting the field do not erase the explicit model currency.
+        provider = saved["providers"][0]
+        provider["models"][1].pop("pricing_currency")
+        saved = upsert_provider_row(provider)
+        assert saved["providers"][0]["models"][1]["pricing_currency"] == "USD"
+        for model, currency in (("legacy", "CNY"), ("explicit", "USD")):
+            assert cost_for_usage(provider_id="ds", model=model, prompt_tokens=7, completion_tokens=3) == (1.0, currency)
+            token_metrics.record_llm_token_usage(task="llm_chat", provider="ds", model=model, prompt_tokens=7, completion_tokens=3, group_id=42)
+        day = token_metrics.today_key()
+        live = token_metrics.llm_token_metrics_snapshot()
+        ledger = usage_ledger.aggregate_day_from_ledger(day)
+        assert ledger is not None
+        for tokens in (live, ledger, _tokens_snapshot_from_ledger(ledger)):
+            assert tokens["cost_total"] == 0
+            assert tokens["cost_mixed"] is True
+            assert tokens["total_tokens"] == 20
+            assert {key: part["cost_total"] for key, part in tokens["by_currency"].items()} == {"CNY": 1, "USD": 1}
+            assert tokens["by_group"]["42"]["by_currency"]["USD"]["total_tokens"] == 10
+            assert tokens["by_task"]["llm_chat"]["by_currency"]["CNY"]["cost_total"] == 1
+            assert enrich_tokens_cost_fields(tokens)["cost_total"] == 0
+        assert daily_budget.used_today("provider", key="ds")["cost_mixed"] == 1
+        # A new currency does not re-label existing ledger charges.
+        saved["routing"]["cost_currency"] = "EUR"
+        save_providers_document(saved)
+        assert cost_for_usage(provider_id="ds", model="legacy", prompt_tokens=7, completion_tokens=3) == (1.0, "EUR")
+        assert cost_for_usage(provider_id="ds", model="explicit", prompt_tokens=7, completion_tokens=3) == (1.0, "USD")
+        assert usage_ledger.aggregate_day_from_ledger(day)["by_currency"]["CNY"]["cost_total"] == 1
+        assert enrich_tokens_cost_fields({"cost_total": 2}) == {"cost_total": 2.0}
+        saved["providers"][0]["daily_cost_cap"] = 10
+        with pytest.raises(ValueError, match="费用上限"):
+            save_providers_document(saved)
+    finally:
+        token_metrics.clear_llm_token_metrics_for_tests()
+        clear_providers_store_cache()

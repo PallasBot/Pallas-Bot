@@ -10,6 +10,7 @@ from typing import Any
 from nonebot.log import logger
 
 from pallas.core.foundation.paths import plugin_data_dir
+from pallas.product.llm.currency_usage import add_currency_usage, currency_rows
 
 _STORE_VER = 1
 
@@ -22,6 +23,7 @@ _cache_read_tokens = 0
 _cache_write_tokens = 0
 _cost_total = 0.0
 _cost_currency = ""
+_costs: dict[str, Any] = {"by_currency": {}}
 _by_task: dict[str, dict[str, Any]] = {}
 _by_provider: dict[str, dict[str, Any]] = {}
 _by_model: dict[str, dict[str, Any]] = {}
@@ -56,7 +58,7 @@ def _as_cost(raw: object) -> float:
     return value
 
 
-def _copy_breakdown_from_persisted(dst: dict[str, dict[str, Any]], src: Any) -> None:
+def _copy_breakdown_from_persisted(dst: dict[str, dict[str, Any]], src: Any, currency: str) -> None:
     if not isinstance(src, dict):
         return
     for key, metrics in src.items():
@@ -71,10 +73,13 @@ def _copy_breakdown_from_persisted(dst: dict[str, dict[str, Any]], src: Any) -> 
             "cache_read_tokens": int(metrics.get("cache_read_tokens") or 0),
             "cache_write_tokens": int(metrics.get("cache_write_tokens") or 0),
             "cost_total": _as_cost(metrics.get("cost_total")),
+            "cost_currency": str(metrics.get("cost_currency", currency)),
+            "cost_mixed": bool(metrics.get("cost_mixed")),
+            "by_currency": currency_rows(metrics, currency),
         }
 
 
-def _copy_group_task_from_persisted(dst: dict[str, dict[str, dict[str, Any]]], src: Any) -> None:
+def _copy_group_task_from_persisted(dst: dict[str, dict[str, dict[str, Any]]], src: Any, currency: str) -> None:
     if not isinstance(src, dict):
         return
     for group_key, tasks in src.items():
@@ -84,7 +89,7 @@ def _copy_group_task_from_persisted(dst: dict[str, dict[str, dict[str, Any]]], s
         if not group:
             continue
         copied: dict[str, dict[str, Any]] = {}
-        _copy_breakdown_from_persisted(copied, tasks)
+        _copy_breakdown_from_persisted(copied, tasks, currency)
         if copied:
             dst[group] = copied
 
@@ -117,12 +122,14 @@ def _hydrate_from_disk_locked() -> None:
         _cache_write_tokens = int(raw.get("cache_write_tokens") or 0)
         _cost_total = _as_cost(raw.get("cost_total"))
         _cost_currency = str(raw.get("cost_currency") or "").strip().upper()
-        _copy_breakdown_from_persisted(_by_task, raw.get("by_task"))
-        _copy_breakdown_from_persisted(_by_provider, raw.get("by_provider"))
-        _copy_breakdown_from_persisted(_by_model, raw.get("by_model"))
-        _copy_breakdown_from_persisted(_by_hour, raw.get("by_hour"))
-        _copy_breakdown_from_persisted(_by_group, raw.get("by_group"))
-        _copy_group_task_from_persisted(_by_group_task, raw.get("by_group_task"))
+        _costs["by_currency"] = currency_rows(raw, _cost_currency)
+        _costs["cost_mixed"] = bool(raw.get("cost_mixed"))
+        _copy_breakdown_from_persisted(_by_task, raw.get("by_task"), _cost_currency)
+        _copy_breakdown_from_persisted(_by_provider, raw.get("by_provider"), _cost_currency)
+        _copy_breakdown_from_persisted(_by_model, raw.get("by_model"), _cost_currency)
+        _copy_breakdown_from_persisted(_by_hour, raw.get("by_hour"), _cost_currency)
+        _copy_breakdown_from_persisted(_by_group, raw.get("by_group"), _cost_currency)
+        _copy_group_task_from_persisted(_by_group_task, raw.get("by_group_task"), _cost_currency)
 
     raw = load_stats_file()
     if not isinstance(raw, dict) or not raw.get("day_key"):
@@ -163,6 +170,8 @@ def rollover_if_needed() -> None:
         _cache_write_tokens = 0
         _cost_total = 0.0
         _cost_currency = ""
+        _costs["by_currency"] = {}
+        _costs["cost_mixed"] = False
         _by_task.clear()
         _by_provider.clear()
         _by_model.clear()
@@ -185,13 +194,21 @@ def _bump_row(
     cache_read: int,
     cache_write: int,
     cost: float = 0.0,
+    currency: str = "",
 ) -> None:
     row["prompt_tokens"] = int(row.get("prompt_tokens") or 0) + prompt
     row["completion_tokens"] = int(row.get("completion_tokens") or 0) + completion
     row["cache_read_tokens"] = int(row.get("cache_read_tokens") or 0) + cache_read
     row["cache_write_tokens"] = int(row.get("cache_write_tokens") or 0) + cache_write
-    if cost:
-        row["cost_total"] = round(_as_cost(row.get("cost_total")) + cost, 6)
+    add_currency_usage(
+        row,
+        currency=currency,
+        prompt=prompt,
+        completion=completion,
+        cache_read=cache_read,
+        cache_write=cache_write,
+        cost=cost,
+    )
 
 
 def record_llm_token_usage(
@@ -240,10 +257,17 @@ def record_llm_token_usage(
             _completion_tokens += completion
             _cache_read_tokens += cache_read
             _cache_write_tokens += cache_write
-            if cost > 0:
-                _cost_total = round(_cost_total + cost, 6)
-            if currency and not _cost_currency:
-                _cost_currency = currency
+            add_currency_usage(
+                _costs,
+                currency=currency,
+                prompt=prompt,
+                completion=completion,
+                cache_read=cache_read,
+                cache_write=cache_write,
+                cost=cost,
+            )
+            _cost_total = _costs["cost_total"]
+            _cost_currency = _costs["cost_currency"]
             row = _by_task.setdefault(task_key, dict(_EMPTY_ROW))
             _bump_row(
                 row,
@@ -252,6 +276,7 @@ def record_llm_token_usage(
                 cache_read=cache_read,
                 cache_write=cache_write,
                 cost=cost,
+                currency=currency,
             )
             provider_key = str(provider or "").strip().lower()
             if provider_key:
@@ -263,6 +288,7 @@ def record_llm_token_usage(
                     cache_read=cache_read,
                     cache_write=cache_write,
                     cost=cost,
+                    currency=currency,
                 )
             model_key = str(model or "").strip()
             if model_key:
@@ -274,6 +300,7 @@ def record_llm_token_usage(
                     cache_read=cache_read,
                     cache_write=cache_write,
                     cost=cost,
+                    currency=currency,
                 )
             hour_key = time.strftime("%H", time.localtime())
             hrow = _by_hour.setdefault(hour_key, dict(_EMPTY_ROW))
@@ -284,6 +311,7 @@ def record_llm_token_usage(
                 cache_read=cache_read,
                 cache_write=cache_write,
                 cost=cost,
+                currency=currency,
             )
             group_key = "" if group_id is None else str(group_id).strip()[:32]
             if group_key:
@@ -295,6 +323,7 @@ def record_llm_token_usage(
                     cache_read=cache_read,
                     cache_write=cache_write,
                     cost=cost,
+                    currency=currency,
                 )
                 group_tasks = _by_group_task.setdefault(group_key, {})
                 gtrow = group_tasks.setdefault(task_key, dict(_EMPTY_ROW))
@@ -305,6 +334,7 @@ def record_llm_token_usage(
                     cache_read=cache_read,
                     cache_write=cache_write,
                     cost=cost,
+                    currency=currency,
                 )
             day_for_ledger = _day_key or today_key()
         from pallas.product.llm.usage_ledger import append_usage_record
@@ -333,6 +363,7 @@ def record_llm_token_usage(
                 calls=1,
                 tokens=prompt + completion,
                 cost=cost,
+                currency=currency,
             )
         if provider_key:
             from pallas.product.llm.daily_budget import bump_today
@@ -343,6 +374,7 @@ def record_llm_token_usage(
                 calls=1,
                 tokens=prompt + completion,
                 cost=cost,
+                currency=currency,
             )
     except Exception as e:
         logger.warning("token ledger append failed: {}", e)
@@ -358,6 +390,9 @@ def _row_with_total(values: dict[str, Any]) -> dict[str, Any]:
         "cache_write_tokens": int(values.get("cache_write_tokens") or 0),
         "total_tokens": prompt + completion,
         "cost_total": _as_cost(values.get("cost_total")),
+        "cost_currency": str(values.get("cost_currency") or ""),
+        "cost_mixed": bool(values.get("cost_mixed")),
+        "by_currency": currency_rows(values),
     }
 
 
@@ -373,6 +408,8 @@ def _snapshot_locked(*, day_override: str | None = None) -> dict[str, Any]:
         "total_tokens": _prompt_tokens + _completion_tokens,
         "cost_total": _cost_total,
         "cost_currency": _cost_currency,
+        "cost_mixed": bool(_costs.get("cost_mixed")),
+        "by_currency": currency_rows(_costs),
         "by_task": {task: _row_with_total(values) for task, values in _by_task.items()},
         "by_provider": {key: _row_with_total(values) for key, values in _by_provider.items()},
         "by_model": {key: _row_with_total(values) for key, values in _by_model.items()},
@@ -450,6 +487,8 @@ def clear_llm_token_metrics_for_tests() -> None:
         _cache_write_tokens = 0
         _cost_total = 0.0
         _cost_currency = ""
+        _costs["by_currency"] = {}
+        _costs["cost_mixed"] = False
         _by_task.clear()
         _by_provider.clear()
         _by_model.clear()

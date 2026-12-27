@@ -23,11 +23,27 @@ def provider_daily_budget_ok(provider_id: str) -> bool:
     cost_cap = float(row.get("daily_cost_cap") or 0.0)
     if tokens_cap <= 0 and cost_cap <= 0:
         return True
-    used = used_today("provider", key=str(provider_id or "").strip().lower())
+    default = ""
+    if cost_cap > 0:
+        from pallas.product.llm.providers_store import load_providers_document
+        from pallas.product.llm.token_cost import normalize_cost_currency
+
+        default = normalize_cost_currency((load_providers_document().get("routing") or {}).get("cost_currency"))
+    used = used_today(
+        "provider", key=str(provider_id or "").strip().lower(), currency=default if cost_cap > 0 else None
+    )
     if tokens_cap > 0 and used["tokens"] >= tokens_cap:
         return False
-    if cost_cap > 0 and used["cost"] >= cost_cap:
-        return False
+    if cost_cap > 0:
+        if used.get("cost_mixed") or used["cost"] >= cost_cap:
+            return False
+        # 现有封顶值以全局币种为单位；存在独立异币种时无法保证预算，拒绝新请求而不是混加。
+        if any(
+            normalize_cost_currency(model.get("pricing_currency")) not in ("", default)
+            for model in row.get("models") or []
+            if isinstance(model, dict)
+        ):
+            return False
     return True
 
 

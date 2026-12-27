@@ -642,7 +642,7 @@ def _build_report(turns: dict[str, list[dict[str, object]]], *, day_key: str) ->
     latency_total = 0
     latency_count = 0
     token_totals: Counter[str] = Counter()
-    cost_total = 0.0
+    cost_by_currency: dict[str, float] = {}
     delivery_counts: Counter[str] = Counter()
     output_counts: Counter[str] = Counter()
     incomplete = 0
@@ -673,8 +673,9 @@ def _build_report(turns: dict[str, list[dict[str, object]]], *, day_key: str) ->
                 for name in ("prompt_tokens", "completion_tokens", "cache_read_tokens", "cache_write_tokens"):
                     if isinstance(event.get(name), (int, float)):
                         token_totals[name] += int(event[name])
-                if isinstance(event.get("cost"), (int, float)):
-                    cost_total += float(event["cost"])
+                if isinstance(event.get("cost"), (int, float)) and float(event["cost"]) > 0:
+                    currency = str(event.get("currency") or "").strip().upper()
+                    cost_by_currency[currency] = cost_by_currency.get(currency, 0.0) + float(event["cost"])
             elif stage == "delivery":
                 delivery_counts[str(event.get("delivery_status") or decision)] += 1
             elif stage == "output":
@@ -728,7 +729,8 @@ def _build_report(turns: dict[str, list[dict[str, object]]], *, day_key: str) ->
             "latency_ms_total": latency_total,
             "latency_ms_count": latency_count,
             "tokens": dict(token_totals),
-            "cost": cost_total,
+            "cost": next(iter(cost_by_currency.values()), 0.0) if len(cost_by_currency) <= 1 else 0.0,
+            "cost_by_currency": cost_by_currency,
         },
         "output": dict(output_counts),
         "delivery": dict(delivery_counts),

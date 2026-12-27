@@ -101,16 +101,26 @@ def _bucket(state: dict[str, Any], day_key: str, key: str) -> dict[str, float]:
     return {}
 
 
-def used_today(name: str, *, key: str = "", day_key: str | None = None) -> dict[str, float]:
+def used_today(
+    name: str, *, key: str = "", day_key: str | None = None, currency: str | None = None
+) -> dict[str, float]:
     """今日某 key 的累计计数，返回 ``{"calls":..,"tokens":..,"cost":..}``。"""
     if day_key is None:
         day_key = natural_day_key()
     with _budget_lock(name):
         bucket = _bucket(_state(name), day_key, key)
+    amounts = {
+        key.removeprefix("cost:"): value for key, value in bucket.items() if key.startswith("cost:") and value > 0
+    }
+    legacy = float(bucket.get("cost") or 0.0)
+    if legacy:
+        amounts[""] = amounts.get("", 0.0) + legacy
+    mixed = len(amounts) > 1 or (currency is not None and any(code and code != currency for code in amounts))
     return {
         "calls": float(bucket.get("calls") or 0.0),
         "tokens": float(bucket.get("tokens") or 0.0),
-        "cost": float(bucket.get("cost") or 0.0),
+        "cost": next(iter(amounts.values()), 0.0) if not mixed else 0.0,
+        **({"cost_mixed": 1.0} if mixed else {}),
     }
 
 
@@ -121,6 +131,7 @@ def bump_today(
     calls: float = 0.0,
     tokens: float = 0.0,
     cost: float = 0.0,
+    currency: str | None = None,
 ) -> None:
     """累加今日某 key 的计数（calls/tokens/cost 可分别传）。"""
     if calls <= 0 and tokens <= 0 and cost <= 0:
@@ -135,7 +146,11 @@ def bump_today(
         bucket = _bucket(state, day_key, key)
         bucket["calls"] = float(bucket.get("calls") or 0.0) + max(0.0, calls)
         bucket["tokens"] = float(bucket.get("tokens") or 0.0) + max(0.0, tokens)
-        bucket["cost"] = float(bucket.get("cost") or 0.0) + max(0.0, cost)
+        if cost > 0:
+            from pallas.product.llm.token_cost import normalize_cost_currency
+
+            cost_key = "cost" if currency is None else f"cost:{normalize_cost_currency(currency)}"
+            bucket[cost_key] = float(bucket.get(cost_key) or 0.0) + cost
         day[key] = bucket
         _save(name, state)
 

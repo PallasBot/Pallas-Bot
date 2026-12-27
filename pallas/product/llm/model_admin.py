@@ -85,6 +85,8 @@ def _tokens_snapshot_from_ledger(ledger_tokens: dict[str, Any]) -> dict[str, Any
         "total_tokens": int(ledger_tokens.get("total_tokens") or 0),
         "cost_total": float(ledger_tokens.get("cost_total") or 0),
         "cost_currency": str(ledger_tokens.get("cost_currency") or ""),
+        "cost_mixed": bool(ledger_tokens.get("cost_mixed")),
+        **({"by_currency": ledger_tokens["by_currency"]} if isinstance(ledger_tokens.get("by_currency"), dict) else {}),
         "by_task": ledger_tokens.get("by_task") if isinstance(ledger_tokens.get("by_task"), dict) else {},
         "by_provider": ledger_tokens.get("by_provider") if isinstance(ledger_tokens.get("by_provider"), dict) else {},
         "by_model": ledger_tokens.get("by_model") if isinstance(ledger_tokens.get("by_model"), dict) else {},
@@ -450,6 +452,12 @@ def _normalize_ai_task_stats_snapshot(snapshot: dict[str, Any] | None) -> dict[s
             or (int(tokens_enriched.get("prompt_tokens") or 0) + int(tokens_enriched.get("completion_tokens") or 0)),
             "cost_total": float(tokens_enriched.get("cost_total") or 0),
             "cost_currency": str(tokens_enriched.get("cost_currency") or ""),
+            "cost_mixed": bool(tokens_enriched.get("cost_mixed")),
+            **(
+                {"by_currency": tokens_enriched["by_currency"]}
+                if isinstance(tokens_enriched.get("by_currency"), dict)
+                else {}
+            ),
             "by_task": tokens_enriched.get("by_task") if isinstance(tokens_enriched.get("by_task"), dict) else {},
             "by_provider": tokens_enriched.get("by_provider")
             if isinstance(tokens_enriched.get("by_provider"), dict)

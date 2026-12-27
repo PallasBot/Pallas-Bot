@@ -13,6 +13,8 @@ from datetime import date, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
+from pallas.product.llm.currency_usage import add_currency_usage
+
 if TYPE_CHECKING:
     from collections.abc import Iterator
     from pathlib import Path
@@ -152,6 +154,7 @@ def _empty_day_bucket() -> dict[str, Any]:
         "total_tokens": 0,
         "cost_total": 0.0,
         "cost_currency": "",
+        "by_currency": {},
         "request_count": 0,
         "by_task": {},
         "by_provider": {},
@@ -173,6 +176,7 @@ def _bump_breakdown(
     cache_read: int,
     cache_write: int,
     cost: float,
+    currency: str,
 ) -> None:
     name = str(key or "").strip()
     if not name:
@@ -192,7 +196,15 @@ def _bump_breakdown(
     row["completion_tokens"] = int(row.get("completion_tokens") or 0) + completion
     row["cache_read_tokens"] = int(row.get("cache_read_tokens") or 0) + cache_read
     row["cache_write_tokens"] = int(row.get("cache_write_tokens") or 0) + cache_write
-    row["cost_total"] = round(float(row.get("cost_total") or 0.0) + cost, 6)
+    add_currency_usage(
+        row,
+        currency=currency,
+        prompt=prompt,
+        completion=completion,
+        cache_read=cache_read,
+        cache_write=cache_write,
+        cost=cost,
+    )
     row["requests"] = int(row.get("requests") or 0) + 1
 
 
@@ -220,7 +232,7 @@ def _read_day_aggregate_cache(path: Path, sig: tuple[tuple[str, int, int], ...])
         raw = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    if not isinstance(raw, dict) or raw.get("v") != 1:
+    if not isinstance(raw, dict) or raw.get("v") != 2:
         return None
     stored_sig = raw.get("sig")
     if not isinstance(stored_sig, list):
@@ -243,7 +255,7 @@ def _write_day_aggregate_cache(path: Path, sig: tuple[tuple[str, int, int], ...]
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.parent / f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp"
-        body = json.dumps({"v": 1, "sig": [list(item) for item in sig], "bucket": bucket}, ensure_ascii=False)
+        body = json.dumps({"v": 2, "sig": [list(item) for item in sig], "bucket": bucket}, ensure_ascii=False)
         tmp.write_text(body, encoding="utf-8")
         tmp.replace(path)
     except OSError:
@@ -278,7 +290,6 @@ def aggregate_day_from_ledger(day: str) -> dict[str, Any] | None:
                 _AGG_MEMO[root_key] = (sig, cached)
             return copy.deepcopy(cached)
     bucket = _empty_day_bucket()
-    currency = ""
     for path in files:
         try:
             text = path.read_text(encoding="utf-8")
@@ -304,13 +315,20 @@ def aggregate_day_from_ledger(day: str) -> dict[str, Any] | None:
                 cost = 0.0
             if cost != cost or cost < 0:
                 cost = 0.0
-            if not currency:
-                currency = str(row.get("currency") or "").strip().upper()
+            currency = str(row.get("currency") or "").strip().upper()
             bucket["prompt_tokens"] += prompt
             bucket["completion_tokens"] += completion
             bucket["cache_read_tokens"] += cache_read
             bucket["cache_write_tokens"] += cache_write
-            bucket["cost_total"] = round(float(bucket["cost_total"]) + cost, 6)
+            add_currency_usage(
+                bucket,
+                currency=currency,
+                prompt=prompt,
+                completion=completion,
+                cache_read=cache_read,
+                cache_write=cache_write,
+                cost=cost,
+            )
             bucket["request_count"] += 1
             _bump_breakdown(
                 bucket["by_task"],
@@ -320,6 +338,7 @@ def aggregate_day_from_ledger(day: str) -> dict[str, Any] | None:
                 cache_read=cache_read,
                 cache_write=cache_write,
                 cost=cost,
+                currency=currency,
             )
             _bump_breakdown(
                 bucket["by_provider"],
@@ -329,6 +348,7 @@ def aggregate_day_from_ledger(day: str) -> dict[str, Any] | None:
                 cache_read=cache_read,
                 cache_write=cache_write,
                 cost=cost,
+                currency=currency,
             )
             _bump_breakdown(
                 bucket["by_model"],
@@ -338,6 +358,7 @@ def aggregate_day_from_ledger(day: str) -> dict[str, Any] | None:
                 cache_read=cache_read,
                 cache_write=cache_write,
                 cost=cost,
+                currency=currency,
             )
             try:
                 ts = float(row.get("ts") or 0)
@@ -353,6 +374,7 @@ def aggregate_day_from_ledger(day: str) -> dict[str, Any] | None:
                     cache_read=cache_read,
                     cache_write=cache_write,
                     cost=cost,
+                    currency=currency,
                 )
             _bump_breakdown(
                 bucket["by_trigger_source"],
@@ -362,6 +384,7 @@ def aggregate_day_from_ledger(day: str) -> dict[str, Any] | None:
                 cache_read=cache_read,
                 cache_write=cache_write,
                 cost=cost,
+                currency=currency,
             )
             group_key = str(row.get("group_id") or "").strip()
             if group_key:
@@ -373,6 +396,7 @@ def aggregate_day_from_ledger(day: str) -> dict[str, Any] | None:
                     cache_read=cache_read,
                     cache_write=cache_write,
                     cost=cost,
+                    currency=currency,
                 )
                 group_tasks = bucket["by_group_task"].setdefault(group_key, {})
                 _bump_breakdown(
@@ -383,11 +407,11 @@ def aggregate_day_from_ledger(day: str) -> dict[str, Any] | None:
                     cache_read=cache_read,
                     cache_write=cache_write,
                     cost=cost,
+                    currency=currency,
                 )
     if int(bucket["request_count"]) <= 0:
         return None
     bucket["total_tokens"] = int(bucket["prompt_tokens"]) + int(bucket["completion_tokens"])
-    bucket["cost_currency"] = currency
     bucket["day_key"] = day_key
     for label in ("by_task", "by_provider", "by_model", "by_hour", "by_trigger_source", "by_group"):
         for values in bucket[label].values():

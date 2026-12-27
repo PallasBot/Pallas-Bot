@@ -219,6 +219,14 @@ def compute_model_rule_cost(
     )
 
 
+def model_pricing_currency(provider: dict[str, Any], model: str, default: str) -> str:
+    """注册模型的显式币种优先；旧模型继承全局默认币种。"""
+    for registered in provider.get("models") or []:
+        if isinstance(registered, dict) and str(registered.get("name") or "").strip().lower() == model.lower():
+            return normalize_cost_currency(registered.get("pricing_currency")) or default
+    return default
+
+
 def lookup_model_price(
     *,
     provider_id: str | None,
@@ -250,7 +258,7 @@ def lookup_model_price(
                     price = value
                     break
         normalized = normalize_model_price_row(price)
-        return normalized, currency
+        return normalized, model_pricing_currency(row, model_key, currency)
     return None, currency
 
 
@@ -356,6 +364,15 @@ def estimate_tokens_cost_from_breakdown(
     routing = payload.get("routing") if isinstance(payload.get("routing"), dict) else {}
     currency = normalize_cost_currency(routing.get("cost_currency") if isinstance(routing, dict) else "")
 
+    if any(
+        normalize_cost_currency(model.get("pricing_currency"))
+        for provider in payload.get("providers") or []
+        if isinstance(provider, dict)
+        for model in provider.get("models") or []
+        if isinstance(model, dict)
+    ):
+        # 历史无币种拆分的用量不能按当前模型币种反推旧收费。
+        return 0.0, ""
     by_model = raw.get("by_model") if isinstance(raw.get("by_model"), dict) else {}
     by_provider = raw.get("by_provider") if isinstance(raw.get("by_provider"), dict) else {}
     provider_ids: list[str] = []
@@ -422,6 +439,8 @@ def enrich_tokens_cost_fields(
 ) -> dict[str, Any]:
     """保留已有 cost；若为 0 则按当前单价从 breakdown 回填。"""
     out = dict(tokens) if isinstance(tokens, dict) else {}
+    if isinstance(out.get("by_currency"), dict):
+        return out
     try:
         stored = float(out.get("cost_total") or 0)
     except (TypeError, ValueError):
@@ -433,10 +452,6 @@ def enrich_tokens_cost_fields(
         out["cost_total"] = stored
         if currency:
             out["cost_currency"] = currency
-        elif not out.get("cost_currency"):
-            _, cur = estimate_tokens_cost_from_breakdown(out, doc=doc)
-            if cur:
-                out["cost_currency"] = cur
         return out
     estimated, cur = estimate_tokens_cost_from_breakdown(out, doc=doc)
     out["cost_total"] = estimated if estimated > 0 else 0.0

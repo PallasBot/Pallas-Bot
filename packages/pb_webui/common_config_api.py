@@ -332,6 +332,7 @@ class _LlmProvidersRoutingData(BaseModel):
 
 
 class _LlmProvidersConfigData(BaseModel):
+    supports_model_pricing_currency: bool = False
     providers: list[_LlmProviderConfigRowData] = Field(default_factory=list)
     routing: _LlmProvidersRoutingData = Field(default_factory=_LlmProvidersRoutingData)
     providers_file: str = ""
