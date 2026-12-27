@@ -74,7 +74,7 @@ def write_bots_sync(bots: dict[str, Any], *, preserve_matcher_hist: bool = False
     p = live_stats_path()
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_name(f"{p.stem}.{os.getpid()}.tmp")
-    body = json.dumps(data, ensure_ascii=False, indent=2)
+    body = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
     with interprocess_stats_lock():
         try:
             tmp.write_text(body, encoding="utf-8")

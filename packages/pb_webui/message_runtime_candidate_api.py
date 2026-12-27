@@ -46,7 +46,7 @@ def dispatch_snapshot() -> dict[str, Any]:
 def plugin_stats_overview() -> dict[str, Any]:
     from .console_metrics_runtime import _plugin_run_stats_overview
 
-    return _plugin_run_stats_overview(self_id=None, include_log_errors=False)
+    return _plugin_run_stats_overview(self_id=None, include_log_errors=False, include_history=False)
 
 
 def route_history_snapshot() -> dict[str, Any]:

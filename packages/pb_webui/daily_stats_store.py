@@ -85,7 +85,7 @@ def _atomic_write(data: dict[str, Any]) -> None:
     p = stats_file_path()
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_name(f"{p.stem}.{os.getpid()}.{threading.get_ident()}.tmp")
-    payload = json.dumps(data, ensure_ascii=False, indent=2)
+    payload = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
     try:
         tmp.write_text(payload, encoding="utf-8")
         tmp.replace(p)
