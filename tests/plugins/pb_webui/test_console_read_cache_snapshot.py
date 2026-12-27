@@ -7,6 +7,30 @@ import pytest
 from packages.pb_webui.console_read_cache import cached_read, clear_extended_read_cache, drop_read_cache
 
 
+def test_matcher_snapshot_survives_updates_and_bucket_rotation(monkeypatch):
+    from packages.pb_webui import console_metrics_runtime as metrics
+
+    monkeypatch.setattr(metrics, "_PLUGIN_RUN_STATS", {})
+    monkeypatch.setattr(metrics, "_CONSOLE_CAL_DAY", {})
+    monkeypatch.setattr(metrics, "_API_HIST_MAX_BUCKETS", 2)
+    sid = "42"
+    at = metrics._hist_bucket_start_local(int(metrics.time.time()), metrics._API_HIST_BUCKET_SEC)
+    monkeypatch.setattr(metrics.time, "time", lambda: at)
+    metrics._matcher_hist_bump(sid, "help", False, duration_ms=3)
+    snapshot = metrics._serialize_bot_stats(sid, include_hist=True)["matcher_hist"]
+    metrics._matcher_hist_bump(sid, "help", True, duration_ms=5)
+    assert snapshot[0]["plugins"] == {"help": 1}
+    assert snapshot[0]["plugin_duration_ms"] == {"help": 3}
+    assert not snapshot[0].get("plugin_errors")
+    monkeypatch.setattr(metrics.time, "time", lambda: at + metrics._API_HIST_BUCKET_SEC)
+    metrics._matcher_hist_bump(sid, "help", False)
+    rotated = metrics._serialize_bot_stats(sid, include_hist=True)["matcher_hist"]
+    monkeypatch.setattr(metrics.time, "time", lambda: at + 3 * metrics._API_HIST_BUCKET_SEC)
+    metrics._matcher_hist_bump(sid, "help", False)
+    assert [row["at"] for row in rotated] == [at, at + metrics._API_HIST_BUCKET_SEC]
+    assert rotated[0]["plugin_errors"] == {"help": 1}
+
+
 @pytest.mark.asyncio
 async def test_swr_first_load_awaits_and_dedups_concurrent(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("PALLAS_DATA_DIR", str(tmp_path))

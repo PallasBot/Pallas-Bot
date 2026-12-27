@@ -556,7 +556,11 @@ def _serialize_bot_stats(sid: str, *, include_hist: bool = False) -> dict[str, A
     if include_hist and isinstance(pblock, dict):
         raw_hist = pblock.get("matcher_hist")
         if isinstance(raw_hist, list):
-            out["matcher_hist"] = copy.deepcopy(raw_hist)
+            # _matcher_hist_bump 只更新尾桶；已封存的桶仅会从列表移除。
+            history = raw_hist.copy()
+            if history:
+                history[-1] = copy.deepcopy(history[-1])
+            out["matcher_hist"] = history
     return out
 
 
@@ -628,6 +632,7 @@ async def flush_ingress_metrics_history_async() -> bool:
 
 
 def _apply_console_stats_boot_snapshot(bots: dict[str, dict[str, Any]]) -> bool:
+    """接管刚从磁盘解码的私有快照，调用方不再持有其内容。"""
     if not bots:
         return False
     today = time.strftime("%Y-%m-%d", time.localtime())
@@ -643,11 +648,11 @@ def _apply_console_stats_boot_snapshot(bots: dict[str, dict[str, Any]]) -> bool:
             {"day_key": str(rec.get("day_key") or today), "by_plugin": {}, "matcher_hist": []},
         )
         if isinstance(bp, dict):
-            bucket["by_plugin"] = copy.deepcopy(bp)
+            bucket["by_plugin"] = bp
         bucket["day_key"] = str(rec.get("day_key") or today)
         hist = rec.get("matcher_hist")
         if isinstance(hist, list):
-            bucket["matcher_hist"] = copy.deepcopy(hist)
+            bucket["matcher_hist"] = hist
         log = rec.get("matcher_duration_log")
         if isinstance(log, list):
             bucket["matcher_duration_log"] = [dict(x) for x in log[-_MATCHER_DURATION_LOG_CAP:] if isinstance(x, dict)]
@@ -713,25 +718,21 @@ def start_unified_console_stats_sync() -> None:
         return
     _UNIFIED_STATS_SYNC_STARTED = True
 
-    async def _fast_loop() -> None:
+    async def _flush_loop() -> None:
+        next_history = time.monotonic() + _STATS_HIST_FLUSH_SEC
         while True:
+            await asyncio.sleep(_CONSOLE_STATS_FAST_FLUSH_SEC)
             try:
-                await flush_unified_console_live_stats_async(include_hist=False)
+                now = time.monotonic()
+                include_hist = now >= next_history
+                await flush_unified_console_live_stats_async(include_hist=include_hist)
+                if include_hist:
+                    next_history = now + _STATS_HIST_FLUSH_SEC
                 await flush_today_console_daily_stats_disk_async()
             except Exception:  # noqa: BLE001
                 pass
-            await asyncio.sleep(_CONSOLE_STATS_FAST_FLUSH_SEC)
 
-    async def _hist_loop() -> None:
-        while True:
-            try:
-                await flush_unified_console_live_stats_async(include_hist=True)
-            except Exception:  # noqa: BLE001
-                pass
-            await asyncio.sleep(_STATS_HIST_FLUSH_SEC)
-
-    asyncio.create_task(_fast_loop())
-    asyncio.create_task(_hist_loop())
+    asyncio.create_task(_flush_loop())
 
 
 def start_repeater_metrics_history_sync() -> None:
