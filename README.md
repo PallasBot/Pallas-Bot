@@ -65,7 +65,8 @@
 想自己养牛牛，可以参考下面的部署教程。<br>
 不想折腾部署，也可以加入 [QQ 群](#qq-群) 领养一只牛牛。
 
-- **第一次养牛牛**：推荐 [Docker 部署](https://PallasBot.github.io/Pallas-Bot-Docs/maintainer/deploy/docker)，数据库也会一起启动。
+- **Windows 电脑**：试试 [牛牛桌面版（Beta）](https://github.com/PallasBot/Pallas-Bot-Desktop#readme)，下载 x64 安装版，首次启动会自动准备运行环境并打开控制台。
+- **用 Docker**：参考 [Docker 部署](https://PallasBot.github.io/Pallas-Bot-Docs/maintainer/deploy/docker)，数据库也会一起启动。
 - **不用 Docker**：下载 [Release 部署包](https://PallasBot.github.io/Pallas-Bot-Docs/maintainer/install/bot)，准备好 Python 3.12、`uv` 和 PostgreSQL。
 - **想折腾源码**：照[源码安装](docs/guide/install-source.md)配好环境。
 
