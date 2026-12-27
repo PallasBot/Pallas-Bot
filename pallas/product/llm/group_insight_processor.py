@@ -11,7 +11,7 @@ import asyncio
 import re
 import time
 from bisect import bisect_left
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from operator import itemgetter
 from typing import TYPE_CHECKING, Any
 
@@ -34,6 +34,9 @@ _SCENE = "group_chat"
 _MAX_PAIRS_PER_JOB = 24
 _SWEEP_INTERVAL_SEC = 6 * 60 * 60
 _SWEEP_BATCH_SIZE = 1024
+_SUBMIT_BATCH = 16
+_SUBMIT_INTERVAL_SEC = 120
+_PENDING_LIMIT = 64
 _PAIR_PAGE_LIMIT = 96
 _SWEEP_STARTUP_POLL_SEC = 30
 _JARGON_LOOKBACK_SEC = 24 * 60 * 60
@@ -736,13 +739,30 @@ def save_submitted_keys(task: str, keys: set[str]) -> None:
         logger.warning("Could not save insight sweep checkpoint for [{}]: {}", task, exc)
 
 
+async def wait_for_insight_capacity(store: WorkJobStore, slot: int, *, first: bool) -> bool:
+    delay = 0 if first else _SUBMIT_INTERVAL_SEC
+    while _sweep_slot(now := int(time.time())) == slot:
+        if delay:
+            await asyncio.sleep(min(delay, _sweep_wake_delay(now)))
+            delay = 0
+            continue
+        if (await store.stats())["pending"] < _PENDING_LIMIT:
+            return _sweep_slot(int(time.time())) == slot
+        delay = 30
+    return False
+
+
 async def enqueue_insights(store: WorkJobStore, jobs: list[WorkJob], *, task: str, slot: int) -> int:
     # 完成后队列表会删除任务；同一轮重启时仅补交尚未成功提交的键。
     keys = await asyncio.to_thread(submitted_keys, task, slot)
     jobs = [job for job in jobs if job.idempotency_key not in keys]
     previous = len(keys)
-    for start in range(0, len(jobs), 64):
-        batch = jobs[start : start + 64]
+    for start in range(0, len(jobs), _SUBMIT_BATCH):
+        if not await wait_for_insight_capacity(store, slot, first=start == 0):
+            break
+        # 队列按创建时间排序，等待投递的批次不能插到其他任务前面。
+        batch = [replace(job, created_at=time.time()) for job in jobs[start : start + _SUBMIT_BATCH]]
+        before = len(keys)
         try:
             await store.enqueue_many(batch)
             keys.update(job.idempotency_key for job in batch)
@@ -754,8 +774,8 @@ async def enqueue_insights(store: WorkJobStore, jobs: list[WorkJob], *, task: st
                     keys.add(job.idempotency_key)
                 except Exception as error:
                     logger.warning("Group insight submission failed for group [{}]: {}", job.payload["group_id"], error)
-    if len(keys) > previous:
-        await asyncio.to_thread(save_submitted_keys, task, keys)
+        if len(keys) > before:
+            await asyncio.to_thread(save_submitted_keys, task, keys)
     return len(keys) - previous
 
 
@@ -942,15 +962,14 @@ async def _sweep_loop() -> None:
             logger.info("群洞察扫描等待牛牛连接")
             await asyncio.sleep(_SWEEP_STARTUP_POLL_SEC)
             continue
-        try:
-            await _sweep_semantic_groups()
-        except Exception as exc:
-            logger.warning("群洞察语义扫描失败：{}", exc)
-        try:
-            await _sweep_jargon_groups()
-        except Exception as exc:
-            logger.warning("群洞察黑话扫描失败：{}", exc)
-        await asyncio.sleep(_sweep_wake_delay(int(time.time())))
+        slot = _sweep_slot(int(time.time()))
+        results = await asyncio.gather(_sweep_semantic_groups(), _sweep_jargon_groups(), return_exceptions=True)
+        for task, result in zip(("semantic", "jargon"), results, strict=True):
+            if isinstance(result, Exception):
+                logger.warning("Group insight sweep [{}] failed: {}", task, result)
+        now = int(time.time())
+        if _sweep_slot(now) == slot:
+            await asyncio.sleep(_sweep_wake_delay(now))
 
 
 def register_group_insight_startup_hook() -> None:

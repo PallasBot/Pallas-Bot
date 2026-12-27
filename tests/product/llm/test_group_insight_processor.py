@@ -521,6 +521,40 @@ async def test_resolve_semantic_bot_returns_zero_without_catalog_bot(monkeypatch
 
 
 @pytest.mark.asyncio
+async def test_insight_batches_resume_after_pressure_and_stop_at_slot_boundary(monkeypatch, tmp_path):
+    from pallas.product.llm import group_insight_processor as mod
+
+    monkeypatch.setattr("pallas.product.llm.repeater_semantic_style.semantic_style_base_dir", lambda: tmp_path)
+    slot = 5
+    now = slot * mod._SWEEP_INTERVAL_SEC
+    monkeypatch.setattr(mod, "time", SimpleNamespace(time=lambda: now))
+    jobs = [build_semantic_insight_job(bot_id=1, group_id=i, day=slot) for i in range(1, 34)]
+    batches = []
+    waits = []
+
+    class Store:
+        async def stats(self):
+            return {"pending": 1000 if len(waits) == 1 else 0}
+
+        async def enqueue_many(self, batch):
+            batches.append((len(waits), len(batch)))
+
+    async def pause(seconds):
+        nonlocal now
+        assert seconds > 0
+        waits.append(seconds)
+        if len(waits) == 3:
+            now += mod._SWEEP_INTERVAL_SEC
+
+    monkeypatch.setattr(mod.asyncio, "sleep", pause)
+    assert await mod.enqueue_insights(Store(), jobs, task="semantic", slot=slot) == 32
+    assert batches == [(0, 16), (2, 16)]
+    now -= mod._SWEEP_INTERVAL_SEC
+    assert await mod.enqueue_insights(Store(), jobs, task="semantic", slot=slot) == 1
+    assert batches[-1] == (3, 1)
+
+
+@pytest.mark.asyncio
 async def test_sweep_semantic_groups_dedups_groups_and_skips_needed_check(monkeypatch, tmp_path) -> None:
     from pallas.product.llm import group_insight_processor as mod
 
@@ -529,6 +563,9 @@ async def test_sweep_semantic_groups_dedups_groups_and_skips_needed_check(monkey
     enqueued = []
 
     class _FakeStore:
+        async def stats(self):
+            return {"pending": 0}
+
         async def enqueue_many(self, jobs):
             raise OSError("batch unavailable")
 
@@ -574,6 +611,9 @@ async def test_sweep_semantic_groups_prioritizes_low_sample_count(monkeypatch, t
     enqueued = []
 
     class _FakeStore:
+        async def stats(self):
+            return {"pending": 0}
+
         async def enqueue_many(self, jobs):
             enqueued.extend(jobs)
 
@@ -617,6 +657,9 @@ async def test_sweep_semantic_groups_rotates_cursor_across_rounds(monkeypatch, t
     enqueued = []
 
     class _FakeStore:
+        async def stats(self):
+            return {"pending": 0}
+
         async def enqueue_many(self, jobs):
             assert len(jobs) == 2
             enqueued.extend(jobs)
