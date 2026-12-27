@@ -1,6 +1,11 @@
 # Changelog
 
-## [Unreleased]
+## [4.8.1] - 2026-12-28
+
+### Changed
+
+- README 增加 Windows 桌面版（Beta）安装入口。
+- 部署包捆绑 WebUI v1.2.1。
 
 ### Fixed
 
