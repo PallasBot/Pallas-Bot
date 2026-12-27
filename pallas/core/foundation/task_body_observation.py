@@ -172,8 +172,16 @@ def read_task_body(kind: str, task_id: str) -> dict[str, str | float] | None:
         return None
 
 
-def read_task_body_previews(kind: str, task_ids: list[str]) -> dict[str, dict[str, str | float]]:
-    """Load only the visible page's trigger texts in one opted-in, expiry-checked transaction."""
+def body_preview_text(text: str | None) -> str | None:
+    if not text:
+        return None
+    return text if len(text) <= PREVIEW_LIMIT else text[: PREVIEW_LIMIT - 1] + "…"
+
+
+def read_task_body_previews(
+    kind: str, task_ids: list[str], *, reply_ids: set[str] | None = None
+) -> dict[str, dict[str, str | float]]:
+    """Load visible page previews in one opted-in, expiry-checked transaction."""
     ids = list(dict.fromkeys(task_id for task_id in task_ids if _ID.fullmatch(task_id)))[:MAX_PREVIEW_IDS]
     if kind not in _KINDS or not ids or not task_body_enabled():
         return {}
@@ -185,18 +193,19 @@ def read_task_body_previews(kind: str, task_ids: list[str]) -> dict[str, dict[st
             purge_expired(connection, now)
             placeholders = ",".join("?" for _ in ids)
             rows = connection.execute(
-                f"SELECT task_id, substr(input_text, 1, ?), expires_at FROM bodies "
-                f"WHERE kind=? AND task_id IN ({placeholders}) AND expires_at>? AND input_text IS NOT NULL",
-                (PREVIEW_LIMIT + 1, kind, *ids, now),
+                f"SELECT task_id, substr(input_text, 1, ?), substr(output_text, 1, ?), expires_at FROM bodies "
+                f"WHERE kind=? AND task_id IN ({placeholders}) AND expires_at>?",
+                (PREVIEW_LIMIT + 1, PREVIEW_LIMIT + 1, kind, *ids, now),
             )
-            return {
-                task_id: {
-                    "text": text if len(text) <= PREVIEW_LIMIT else text[: PREVIEW_LIMIT - 1] + "…",
-                    "expires_at": expiry,
-                }
-                for task_id, text, expiry in rows
-                if text
-            }
+            previews = {}
+            for task_id, source, output, expiry in rows:
+                text = body_preview_text(source) or ""
+                reply = body_preview_text(output) if reply_ids and task_id in reply_ids else None
+                if text or reply:
+                    previews[task_id] = {"text": text, "expires_at": expiry}
+                    if reply:
+                        previews[task_id]["reply_text"] = reply
+            return previews
     except (OSError, sqlite3.Error):
         return {}
 

@@ -81,18 +81,31 @@ def test_opt_in_restart_search_and_disable(configured):
     archive.configure_archive(True)
     epoch = archive.archive_epoch()
     assert epoch is not None
+    sent = entry(configured[0], -10, "牛牛 100% TEST-secret-value [CQ:image,file=private]")
+    sent.timeline["outcome"] = "sent"
+    sent.delivered = ("实际发送 TEST-secret-value", None, "a" * 200)
+    reply_only = entry(configured[0], 21, None)
+    reply_only.timeline["outcome"] = "sent"
+    reply_only.delivered = ("已回复",)
     archive._write_batch(
         epoch,
         [
-            entry(configured[0], -10, "牛牛 100% TEST-secret-value [CQ:image,file=private]"),
+            sent,
             entry(configured[0], -10, "牛牛 100%", bot=3),
             entry(configured[0], 20, "牛牛 1000"),
+            reply_only,
         ],
     )
     archive.configure_archive(True)
     assert archive.archive_epoch() == epoch
     result = archive.search_records(keyword="100%", bot_id=1)
     assert [row["message_id"] for row in result["recent"]] == [-10]
+    preview = result["recent"][0]["trigger_preview"]
+    assert preview["reply_text"].startswith("实际发送 [已屏蔽]\n") and len(preview["reply_text"]) == 120
+    assert preview["reply_text"].endswith("…")
+    assert archive.search_records(message_id=21)["recent"][0]["trigger_preview"]["reply_text"] == "已回复"
+    assert archive.search_records(message_id=21)["recent"][0]["trigger_preview"]["text"] == ""
+    assert "reply_text" not in archive.search_records(message_id=20)["recent"][0]["trigger_preview"]
     assert archive.search_records(message_id=-10, limit=1)["has_more"]
     assert archive.search_records(keyword="TEST-secret-value")["recent"] == []
     assert archive.search_records(keyword="private")["recent"] == []

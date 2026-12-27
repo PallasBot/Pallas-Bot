@@ -610,16 +610,20 @@ def test_chat_turn_timeline_scopes_and_preserves_delivery_after_feedback(tmp_pat
     assert "body" not in scoped_list.json()["data"]["items"][0]
     assert sample["input_text"] not in scoped_list.text
     assert scoped_list.headers["Cache-Control"] == "private, no-store"
-    # Listing reads only the filtered page; never return output or data without explicit permission.
+    # Listing reads only the filtered page; only delivered output is visible with explicit permission.
     monkeypatch.setenv("PALLAS_DATA_DIR", str(tmp_path))
     preview_params = {"group_id": 47, "include_content": True}
     assert client.get(base, params=preview_params).json()["data"]["items"][0]["trigger_preview"] is None
     task_body_observation.set_task_body_enabled(True)
     task_body_observation.record_task_body("turn", turn, input_text=sample["input_text"], output_text=sample["output_text"])
-    task_body_observation.record_task_body("turn", "b" * 32, input_text="另一个群的正文")
+    task_body_observation.record_task_body("turn", "b" * 32, input_text="另一个群的正文", output_text="不得作为未发送回合正文")
     visible = client.get(base, params=preview_params)
     assert visible.json()["data"]["items"][0]["trigger_preview"]["text"] == sample["input_text"]
-    assert sample["output_text"] not in visible.text and "另一个群的正文" not in visible.text
+    assert visible.json()["data"]["items"][0]["trigger_preview"]["reply_text"] == sample["output_text"]
+    assert "另一个群的正文" not in visible.text
+    skipped = client.get(base, params={"group_id": 48, "include_content": True})
+    assert skipped.json()["data"]["items"][0]["trigger_preview"]["reply_text"] is None
+    assert "不得作为未发送回合正文" not in skipped.text
     assert client.get(base, params={"group_id": 47}).json()["data"]["items"][0]["trigger_preview"] is None
     task_body_observation.set_task_body_enabled(False)
     assert client.get(base, params=preview_params).json()["data"]["items"][0]["trigger_preview"] is None

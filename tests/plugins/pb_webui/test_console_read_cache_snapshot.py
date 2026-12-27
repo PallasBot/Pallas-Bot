@@ -408,7 +408,7 @@ async def test_runtime_endpoint_samples_first_request_and_shares_system_snapshot
             timeline.step((103, -89, 101), "send")
             clock[0] += 1
             timeline.step((103, -89, 101), "repeater_delivery", "sent")
-            timeline.capture_delivered((103, -89, 101), "确认投递")
+            timeline.capture_delivered((103, -89, 101), "确认投递 synthetic-secret")
             timeline.capture_delivered((103, -89, 101), "")
             clock[0] += 1
             timeline.mark(event, "learn", "enqueued")
@@ -427,12 +427,12 @@ async def test_runtime_endpoint_samples_first_request_and_shares_system_snapshot
             assert result.json()["data"]["stages"] == {"learn": "enqueued"}
             assert result.headers["cache-control"] == "no-store"
             assert result.json()["data"]["message_preview"] is None
-            assert "测试触发" not in str(metrics)
+            assert "测试触发" not in str(metrics) and "确认投递" not in str(metrics)
             detail = await client.get(path, params=params | {"include_content": True})
             assert detail.headers["cache-control"] == "no-store"
             assert detail.json()["data"]["message_preview"] == {
                 "source": "测试触发 [已屏蔽]",
-                "delivered": ["确认投递", None],
+                "delivered": ["确认投递 [已屏蔽]", None],
                 "more": False,
                 "remaining_ms": 116000,
             }
@@ -445,8 +445,9 @@ async def test_runtime_endpoint_samples_first_request_and_shares_system_snapshot
             assert overview_preview.json()["data"]["recent"][0]["trigger_preview"] == {
                 "text": "测试触发 [已屏蔽]",
                 "remaining_ms": 116000,
+                "reply_text": "确认投递 [已屏蔽]",
             }
-            assert "确认投递" not in overview_preview.text
+            assert "synthetic-secret" not in overview_preview.text
             monkeypatch.setattr(group_online_cache, "recent_local_group_bot_ids", lambda group: [])
             assert (await client.get(preview_path, params=preview_params)).json()["data"]["recent"] == []
             monkeypatch.setattr(

@@ -39,6 +39,7 @@ class ChatTurnEvent(BaseModel):
 class ChatTurnTriggerPreview(BaseModel):
     text: str
     expires_at: float
+    reply_text: str | None = None
 
 
 class ChatTurnSummary(BaseModel):
@@ -102,7 +103,10 @@ def register_chat_turns_router(router: APIRouter, *, x: str) -> None:
             from pallas.core.foundation.task_body_observation import read_task_body_previews
 
             previews = await asyncio.to_thread(
-                read_task_body_previews, "turn", [item["turn_id"] for item in page["items"]]
+                read_task_body_previews,
+                "turn",
+                [item["turn_id"] for item in page["items"]],
+                reply_ids={item["turn_id"] for item in page["items"] if item["state"] in {"sent", "partial"}},
             )
             for item in page["items"]:
                 item["trigger_preview"] = previews.get(item["turn_id"])

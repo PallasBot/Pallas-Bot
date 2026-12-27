@@ -292,6 +292,8 @@ def search_records(
     offset: int = 0,
     limit: int = 50,
 ) -> dict[str, Any]:
+    from pallas.core.foundation.task_body_observation import body_preview_text
+
     empty = {"archive_enabled": False, "recent": [], "has_more": False}
     epoch = _epoch
     if epoch is None:
@@ -321,13 +323,20 @@ def search_records(
             for row in rows[:limit]:
                 timeline, body = _decode(row, now)
                 text = body["source"]
+                snippet = ""
                 if text:
                     match = text.lower().find(keyword.lower()) if keyword else 0
                     start = max(0, match - 30)
                     snippet = ("…" if start else "") + text[start : start + 120]
                     if len(text) > start + 120:
                         snippet += "…"
+                reply = None
+                if timeline["outcome"] == "sent":
+                    reply = body_preview_text("\n".join(value for value in body["delivered"] if value))
+                if snippet or reply:
                     timeline["trigger_preview"] = {"text": snippet, "remaining_ms": body["remaining_ms"]}
+                    if reply:
+                        timeline["trigger_preview"]["reply_text"] = reply
                 recent.append(timeline)
             return (
                 {"archive_enabled": True, "recent": recent, "has_more": len(rows) > limit} if _epoch == epoch else empty

@@ -290,10 +290,20 @@ async def test_repeater_native_handler_labels_nonreply_fallbacks(
 
 
 @pytest.mark.asyncio
-async def test_repeater_native_handler_handles_no_reply_bundle_after_capture_and_learn(monkeypatch) -> None:
+@pytest.mark.parametrize(("plain", "enabled"), [("嗯", True), ("", True), ("嗯", False)])
+async def test_repeater_native_handler_handles_no_reply_bundle_after_capture_and_learn(monkeypatch, plain, enabled) -> None:
+    from collections import OrderedDict
     from unittest.mock import AsyncMock
 
     from packages.repeater.message_runtime_handler import RepeaterDirectHandler
+    from pallas.core.platform.ingress import repeater_timeline
+
+    monkeypatch.setattr(repeater_timeline, "records", OrderedDict())
+    monkeypatch.setattr(repeater_timeline, "_previews", {})
+    monkeypatch.setattr(repeater_timeline, "_preview_enabled", enabled)
+    monkeypatch.setattr(repeater_timeline.repeater_archive, "_epoch", None)
+    monkeypatch.setattr("pallas.product.llm.secret_guard.collect_secret_values", lambda: [])
+    monkeypatch.setattr("packages.repeater.reply_gate.is_plugin_command_plaintext", lambda _text: False)
 
     calls: list[str] = []
     chat = object()
@@ -310,7 +320,8 @@ async def test_repeater_native_handler_handles_no_reply_bundle_after_capture_and
     )()
 
     async def build_context(_bot_id, _event):
-        return type("Context", (), {"plain_body": "闲聊", "norm_raw": "闲聊"})()
+        repeater_timeline.begin(_event)
+        return type("Context", (), {"plain_body": plain, "norm_raw": "[CQ:image,file=private-payload]"})()
 
     async def insert_image(*_args, **_kwargs):
         calls.append("image")
@@ -323,10 +334,6 @@ async def test_repeater_native_handler_handles_no_reply_bundle_after_capture_and
 
     monkeypatch.setattr("packages.repeater.event_gate.build_repeater_event_context", build_context)
     monkeypatch.setattr("pallas.product.message_scrub.is_message_scrub_blocked_async", AsyncMock(return_value=False))
-    monkeypatch.setattr(
-        "packages.repeater.reply_preparation.prepare_repeater_reply",
-        AsyncMock(return_value=type("Prepared", (), {"bundle": None, "fanout_gate": None})()),
-    )
     monkeypatch.setattr("packages.repeater.model.Chat", lambda _event: chat)
     monkeypatch.setattr("pallas.core.shared.utils.media_cache.insert_image", insert_image)
     monkeypatch.setattr("packages.repeater.learn_queue.enqueue_repeater_learn", enqueue_learn)
@@ -344,6 +351,16 @@ async def test_repeater_native_handler_handles_no_reply_bundle_after_capture_and
     assert outcome.matcher_exclude_modules == frozenset({"repeater"})
     assert [action.name for action in outcome.deferred_actions] == ["repeater_capture_learn_10_2_3"]
     assert calls == []
+    key = repeater_timeline.event_key(event)
+    assert repeater_timeline.snapshot(key)["steps"][-1]["reason"] == "text"
+    previews = repeater_timeline.snapshot_trigger_previews([key])
+    if plain and enabled:
+        assert previews[key]["text"] == plain
+        assert "reply_text" not in previews[key]
+    else:
+        assert previews == {}
+    repeater_timeline.configure_message_preview(False)
+    assert repeater_timeline.snapshot_trigger_previews([key]) == {}
 
     await outcome.deferred_actions[0].run()
     assert calls == ["image", "learn"]

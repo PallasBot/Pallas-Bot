@@ -753,6 +753,7 @@ class RepeaterStep(BaseModel):
 class RepeaterTriggerPreview(BaseModel):
     text: str
     remaining_ms: int
+    reply_text: str | None = None
 
 
 class RepeaterTimeline(BaseModel):
