@@ -31,6 +31,15 @@ from pallas.product.llm.behavior_store import (
 from pallas.product.persona.occasion import OccasionTag, normalize_occasion_tag
 
 
+def test_behavior_tail_skips_invalid_older_rows(tmp_path, monkeypatch):
+    from pallas.product.llm import behavior_store as store
+
+    monkeypatch.setenv("PALLAS_DATA_DIR", str(tmp_path))
+    store._runs_path().write_text("broken\n")
+    store.append_behavior_run(BehaviorRun(request_id="latest", created_at=100, scene=BehaviorScene.SMALLTALK))
+    assert [run.request_id for run in list_behavior_runs(limit=1)] == ["latest"]
+
+
 def test_attack_pressure_requires_repeated_directed_attacks() -> None:
     assert detect_attack_pressure(
         user_text="你这废物",
@@ -602,15 +611,16 @@ def test_settle_behavior_run_outcome_updates_pattern_score(tmp_path, monkeypatch
     assert settle_behavior_run_outcome("req-1", final_outcome=BehaviorOutcome.ENGAGED) is None
     assert len(events) == 1 and events[0]["turn_id"] == "a" * 32
     assert events[0]["reason"] == "engaged" and "pattern_scored" in events[0]["signals"]
-    from pallas.product.llm.behavior_store import settle_behavior_batch
+    from pallas.product.llm.behavior_store import settle_behavior_batch, settlement_snapshot
 
+    before_append = settlement_snapshot()
     for key in ("req-2", "req-3"):
         append_behavior_run(updated.model_copy(update={
             "request_id": key, "turn_id": "", "final_outcome": None, "effects_applied": False,
         }))
     batch = {key: (BehaviorOutcome.ENGAGED, {}) for key in ("req-1", "req-2", "req-3")}
-    assert set(settle_behavior_batch(batch)) == {"req-2", "req-3"}
-    assert not settle_behavior_batch(batch)
+    assert set(settle_behavior_batch(batch, before_append)) == {"req-2", "req-3"}
+    assert not settle_behavior_batch(batch, settlement_snapshot())
     assert list_behavior_patterns()[0].success_score == 6
 
 

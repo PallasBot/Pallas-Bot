@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections import Counter
+from collections import Counter, deque
 from pathlib import Path
 from typing import Any
 
@@ -108,13 +108,23 @@ def list_behavior_runs(*, limit: int = 50) -> list[BehaviorRun]:
     path = _runs_path()
     if not path.exists():
         return []
-    rows: list[BehaviorRun] = []
-    for line in path.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        rows.append(BehaviorRun.model_validate(json.loads(line)))
-    return rows[-max(1, int(limit)) :]
+    with path.open("rb") as stream:
+        lines = deque((line for line in stream if line.strip()), maxlen=max(1, int(limit)))
+    return [BehaviorRun.model_validate_json(line) for line in lines]
+
+
+def run_file_version() -> tuple | None:
+    path = _runs_path()
+    try:
+        stat = path.stat()
+    except FileNotFoundError:
+        return None
+    return path, stat.st_ino, stat.st_size, stat.st_mtime_ns
+
+
+def settlement_snapshot() -> tuple[tuple | None, list[BehaviorRun]]:
+    version = run_file_version()
+    return version, list_behavior_runs(limit=10_000)
 
 
 def list_behavior_runs_for_session(
@@ -195,7 +205,10 @@ def apply_pattern_scores(updates: dict[str, BehaviorRun]) -> set[str]:
     return changed
 
 
-def settle_behavior_batch(pending: dict[str, tuple[BehaviorOutcome, dict[str, Any]]]) -> dict[str, BehaviorRun]:
+def settle_behavior_batch(
+    pending: dict[str, tuple[BehaviorOutcome, dict[str, Any]]],
+    snapshot: tuple[tuple | None, list[BehaviorRun]] | None = None,
+) -> dict[str, BehaviorRun]:
     from pallas.core.foundation.fs_lock import atomic_write_text, interprocess_file_lock
 
     if not pending:
@@ -204,7 +217,10 @@ def settle_behavior_batch(pending: dict[str, tuple[BehaviorOutcome, dict[str, An
     updates = {}
     changed = set()
     with interprocess_file_lock(path.with_suffix(path.suffix + ".lock")):
-        rows = list_behavior_runs(limit=10_000)
+        if snapshot and snapshot[0] is not None and snapshot[0] == run_file_version():
+            rows = snapshot[1]
+        else:
+            rows = list_behavior_runs(limit=10_000)
         counts = Counter(item.request_id for item in rows)
         for item in rows:
             key = item.request_id

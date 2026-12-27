@@ -25,7 +25,7 @@ from pallas.product.llm.behavior import (
     expresses_interest,
     infer_behavior_feedback,
 )
-from pallas.product.llm.behavior_store import list_behavior_runs, settle_behavior_batch
+from pallas.product.llm.behavior_store import settle_behavior_batch, settlement_snapshot
 from pallas.product.llm.session_store import (
     is_llm_session_store_available,
     list_group_ambient_messages,
@@ -37,7 +37,6 @@ if TYPE_CHECKING:
 
 _SETTLE_INTERVAL_SEC = 300
 _SETTLE_WINDOW_SEC = 90
-_SETTLE_RUN_LIMIT = 10_000
 # 每轮最多结算条数：backlog 分多轮消化，避免一次性大批量结算
 # 阻塞事件循环。
 _SETTLE_MAX_PER_PASS = 300
@@ -393,7 +392,8 @@ async def settle_pending_behavior_runs(*, now: int | None = None) -> int:
         return 0
     now = int(now or time.time())
     global _interests, _account_choices, _pause_until, _social_history
-    runs = await asyncio.to_thread(list_behavior_runs, limit=_SETTLE_RUN_LIMIT)
+    snapshot = await asyncio.to_thread(settlement_snapshot)
+    runs = snapshot[1]
     pending = {}
     for run in runs:
         if len(pending) >= _SETTLE_MAX_PER_PASS:
@@ -420,7 +420,7 @@ async def settle_pending_behavior_runs(*, now: int | None = None) -> int:
         if outcome is None:
             continue
         pending[run.request_id] = outcome, payload
-    updated = await asyncio.to_thread(settle_behavior_batch, pending)
+    updated = await asyncio.to_thread(settle_behavior_batch, pending, snapshot)
     runs = [updated.get(run.request_id, run) for run in runs]
     from pallas.product.llm.config import get_llm_config
     from pallas.product.llm.memory.followup_guard import refresh_plan_index

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import threading
+from copy import deepcopy
 from datetime import date, timedelta
 from operator import itemgetter
 from typing import TYPE_CHECKING, Any
@@ -15,6 +16,12 @@ if TYPE_CHECKING:
 _STORE_VER = 1
 _MAX_RETAIN_DAYS = 500
 _LOCK = threading.RLock()
+_written: tuple[tuple, dict[str, Any]] | None = None
+
+
+def file_version(path: Path) -> tuple:
+    stat = path.stat()
+    return path, stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
 
 
 def stats_file_path() -> Path:
@@ -41,13 +48,16 @@ def _read_raw() -> dict[str, Any]:
 
 
 def _atomic_write(data: dict[str, Any]) -> None:
+    global _written
     p = stats_file_path()
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_name(f"{p.stem}.{os.getpid()}.{threading.get_ident()}.tmp")
     payload = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
     try:
         tmp.write_text(payload, encoding="utf-8")
+        version = file_version(tmp)
         tmp.replace(p)
+        _written = ((p, *version[1:]), data)
     finally:
         try:
             tmp.unlink(missing_ok=True)
@@ -360,21 +370,24 @@ def write_day_side(day: str, side: str, snapshot: dict[str, Any]) -> None:
         return
     if not isinstance(snapshot, dict):
         return
-    with _LOCK:
-        data = _read_raw()
-        days = data.setdefault("by_day", {})
-        if not isinstance(days, dict):
-            data["by_day"] = {}
-            days = data["by_day"]
-        row = days.setdefault(day_key, {})
-        if not isinstance(row, dict):
-            days[day_key] = {}
-            row = days[day_key]
+    from pallas.core.foundation.fs_lock import interprocess_file_lock
+
+    path = stats_file_path()
+    with _LOCK, interprocess_file_lock(path.with_suffix(".json.lock")):
+        if _written and path.exists() and file_version(path) == _written[0]:
+            data = _written[1].copy()
+            data["by_day"] = data["by_day"].copy()
+        else:
+            data = _read_raw()
+        days = data["by_day"]
+        current = days.get(day_key)
+        row = current.copy() if isinstance(current, dict) else {}
         prev = row.get(side_key) if isinstance(row.get(side_key), dict) else None
         merged = merge_side_snapshot(prev, snapshot)
         if prev == merged:
             return
-        row[side_key] = merged
+        row[side_key] = deepcopy(merged)
+        days[day_key] = row
         _trim_old_days(days)
         _atomic_write(data)
 
