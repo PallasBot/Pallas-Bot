@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Pallas-Bot 控制台 API",
-    "version": "v4.7.1-69-g4ff7fca9-dirty",
+    "version": "v4.7.1-73-gee81ddbd-dirty",
     "description": "仅包含控制台 API 前缀下的接口。"
   },
   "paths": {
@@ -37645,6 +37645,26 @@
               "default": "stable",
               "title": "Channel"
             }
+          },
+          {
+            "name": "batch_start",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "maximum": 49,
+                  "minimum": -1
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "-1 预览；非负数从该位置验证 4 条；省略时完整验证",
+              "title": "Batch Start"
+            },
+            "description": "-1 预览；非负数从该位置验证 4 条；省略时完整验证"
           },
           {
             "name": "token",

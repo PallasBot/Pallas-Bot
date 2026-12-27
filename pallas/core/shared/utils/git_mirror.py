@@ -4,6 +4,7 @@ import asyncio
 import json
 import shutil
 import subprocess
+from contextvars import ContextVar
 from dataclasses import dataclass
 from ipaddress import ip_address
 from typing import TYPE_CHECKING
@@ -20,6 +21,7 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable, Iterator, Sequence
 
 GIT_MIRROR_SCOPES = ("bot", "webui", "community")
+update_sources: ContextVar[list[str] | None] = ContextVar("update_sources", default=None)
 
 _DEFAULT_SCOPES = dict.fromkeys(GIT_MIRROR_SCOPES, "")
 _DEFAULT_GIT_MIRROR_CONFIG: dict[str, object] = {
@@ -321,28 +323,38 @@ async def request_with_mirrors[T](
     *,
     fast_failover: bool = False,
 ) -> T:
-    attempts = list(dict.fromkeys(rewrite_github_url(url, mirror) for mirror in mirrors))
+    sources = {}
+    for mirror in mirrors:
+        sources.setdefault(rewrite_github_url(url, mirror), mirror.id)
+    attempts = list(sources)
     first_exc: Exception | None = None
 
-    async def attempt(rewritten: str) -> T:
+    async def attempt(rewritten: str) -> tuple[str, T]:
         if fast_failover:
             # Version checks must complete within the console's request window.
             async with asyncio.timeout(8.0):
-                return await getter(rewritten)
-        return await getter(rewritten)
+                return rewritten, await getter(rewritten)
+        return rewritten, await getter(rewritten)
+
+    def accepted(result: tuple[str, T]) -> T:
+        rewritten, value = result
+        used = update_sources.get()
+        if used is not None and sources[rewritten] not in used:
+            used.append(sources[rewritten])
+        return value
 
     if attempts and fast_failover:
         # Honor the explicitly selected source first; if it fails, race the
         # remaining read-only sources instead of accumulating their timeouts.
         try:
-            return await attempt(attempts[0])
+            return accepted(await attempt(attempts[0]))
         except Exception as exc:  # noqa: BLE001
             first_exc = exc
         tasks = [asyncio.create_task(attempt(rewritten)) for rewritten in attempts[1:]]
         try:
             for completed in asyncio.as_completed(tasks):
                 try:
-                    return await completed
+                    return accepted(await completed)
                 except Exception:  # noqa: BLE001, PERF203
                     continue
         finally:
@@ -352,7 +364,7 @@ async def request_with_mirrors[T](
     elif attempts:
         for rewritten in attempts:
             try:
-                return await attempt(rewritten)
+                return accepted(await attempt(rewritten))
             except Exception as exc:  # noqa: BLE001
                 if first_exc is None:
                     first_exc = exc

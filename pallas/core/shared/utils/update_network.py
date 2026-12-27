@@ -111,6 +111,15 @@ def update_git_options(env: dict[str, str]) -> tuple[list[str], dict[str, str]]:
     return ["-c", f"http.proxy={proxy}", "-c", f"remote.origin.proxy={proxy}"], scoped_env
 
 
+def probe_details(response: httpx.Response, token: str) -> dict[str, Any]:
+    details: dict[str, Any] = {"auth_mode": "token" if token.strip() else "anonymous"}
+    for field, header in (("rate_limit", "limit"), ("remaining", "remaining"), ("reset_at", "reset")):
+        value = response.headers.get(f"x-ratelimit-{header}", "")
+        if value.isascii() and value.isdigit() and len(value) <= 12:
+            details[field] = int(value)
+    return details
+
+
 async def probe_update_network(config: dict[str, str], *, token: str = "") -> dict[str, Any]:
     from pallas.core.shared.utils.github_release import github_auth_headers
 
@@ -130,6 +139,7 @@ async def probe_update_network(config: dict[str, str], *, token: str = "") -> di
             and (exc.response.headers.get("x-ratelimit-remaining") == "0" or "retry-after" in exc.response.headers)
         )
         return {
+            **probe_details(exc.response, token),
             "ok": False,
             "elapsed_ms": round((time.monotonic() - start) * 1000),
             "failure_kind": "rate_limited" if limited else "http_error",
@@ -145,4 +155,4 @@ async def probe_update_network(config: dict[str, str], *, token: str = "") -> di
             "failure_kind": "network_error",
             "error": f"GitHub 请求连接异常（{type(exc).__name__}）",
         }
-    return {"ok": True, "elapsed_ms": round((time.monotonic() - start) * 1000)}
+    return {"ok": True, "elapsed_ms": round((time.monotonic() - start) * 1000), **probe_details(response, token)}

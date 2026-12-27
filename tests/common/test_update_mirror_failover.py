@@ -148,7 +148,13 @@ async def test_failed_official_then_good_mirror_is_not_a_failed_check(monkeypatc
         "AsyncClient",
         lambda **kwargs: client_cls(transport=httpx.MockTransport(respond), **kwargs),
     )
-    result = await github_release.fetch_latest_release("PallasBot/Pallas-Bot", token=AUTH, mirror_scope="bot")
+    used = []
+    trace = git_mirror.update_sources.set(used)
+    try:
+        result = await github_release.fetch_latest_release("PallasBot/Pallas-Bot", token=AUTH, mirror_scope="bot")
+    finally:
+        git_mirror.update_sources.reset(trace)
+    assert used == [MIRROR.id]
     assert result["tag"] == "v4.8.0"
     assert seen == [("api.github.com", f"Bearer {AUTH}"), (MIRROR.api_prefix.split("/")[2], None)]
 

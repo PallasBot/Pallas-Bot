@@ -25,6 +25,10 @@ CLI 和控制台更新通过 `update_github_token()` 从合并配置读取 `PALL
 
 更新页先读 `check-all?mode=cached`，冷启动时从本地补齐已安装版本，按各项 `refresh_pending` 并行调用 `check` 和 `bot/check`。手动检查传 `fresh=true`。旧客户端的聚合检查最多等待 12 秒，超时的检查继续在后台刷新缓存。版本选择列表按频道、数量、安装版本及 Bot 提交等条件缓存 60 秒，手动检查会清除此缓存，安装时重新验证兼容性。
 
+Bot 与 WebUI 各保留一份成功检查摘要，原子写入 `data/pb_webui/console_read_snapshots/`。仅恢复配置及版本标识匹配、24 小时内的结果，恢复后仍请求刷新。摘要保留版本、检查时间、发布源 ID 和耗时，排除令牌、下载地址及发布正文。网络测试单独读取 GitHub API 响应头中的额度与重置时间。
+
+`update/webui/versions` 的 `batch_start=-1` 返回候选版本及说明，`pending` 项不可安装。前端按 `next_batch` 每次验证最多 4 项，按标签核对后合并结果。省略参数沿用完整验证，兼容旧客户端。
+
 ## 合并顺序
 
 ```text

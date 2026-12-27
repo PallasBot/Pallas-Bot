@@ -85,9 +85,13 @@ def _snapshot_dir_path(*, create: bool) -> Path:
 
 
 def _snapshot_path(key: str) -> Path:
-    digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
+    digest = snapshot_id(key)
     safe = _FILE_SAFE.sub("_", key)[:80] or "x"
     return _snapshot_dir_path(create=False) / f"{digest}-{safe}.json"
+
+
+def snapshot_id(key: str) -> str:
+    return hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
 
 
 def _read_snapshot(key: str) -> Any | None:
@@ -111,6 +115,33 @@ def _write_snapshot(key: str, data: Any) -> None:
         atomic_write_text(snapshot, body)
     except (OSError, ValueError, TypeError) as exc:
         logger.warning("[WebUI] Failed to persist read snapshot for key [{}]: [{}]", key, exc)
+
+
+def save_update_snapshot(key: str, data: dict[str, Any]) -> None:
+    fields = (
+        "latest_tag",
+        "latest_commit",
+        "checked_at",
+        "has_update",
+        "development_build",
+        "commits_behind",
+        "upstream_ref",
+        "sources",
+        "elapsed_ms",
+    )
+    summary = {field: data[field] for field in fields if field in data}
+    _write_snapshot(key.partition(":")[0] + ":last", {"id": snapshot_id(key), "summary": summary})
+
+
+def load_update_snapshot(key: str, now: float) -> dict[str, Any] | None:
+    snapshot = _read_snapshot(key.partition(":")[0] + ":last")
+    if not isinstance(snapshot, dict) or snapshot.get("id") != snapshot_id(key):
+        return None
+    summary = snapshot.get("summary")
+    stamp = summary.get("checked_at") if isinstance(summary, dict) else None
+    if not isinstance(stamp, (float, int)) or not 0 <= now - stamp <= 86400:
+        return None
+    return {**summary, "using_cached_result": True}
 
 
 def peek_read_cache(key: str, *, max_age_sec: float) -> tuple[Any, bool] | None:

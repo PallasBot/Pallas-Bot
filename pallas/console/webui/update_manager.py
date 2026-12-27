@@ -1209,6 +1209,25 @@ async def compatible_release_on_page(
     return None
 
 
+async def webui_version_candidates(
+    repo: str,
+    preferred_asset: str = DEFAULT_WEBUI_DIST_ZIP_ASSET,
+    *,
+    token: str = "",
+    limit: int = 20,
+    channel: WebuiReleaseChannel = "stable",
+) -> list[tuple[dict[str, Any], str]]:
+    repo_name = normalize_webui_dist_zip_repo(repo)
+    asset_name = ((preferred_asset or "").strip() if channel == "stable" else "") or DEFAULT_WEBUI_DIST_ZIP_ASSET
+    candidates = []
+    async with webui_release_pages(repo_name, token) as pages:
+        async for page in pages:
+            candidates.extend(webui_release_candidates(page, channel, asset_name=asset_name))
+            if len(candidates) >= limit:
+                break
+    return candidates[:limit]
+
+
 async def list_webui_release_versions(
     repo: str,
     preferred_asset: str = DEFAULT_WEBUI_DIST_ZIP_ASSET,
@@ -1217,16 +1236,19 @@ async def list_webui_release_versions(
     limit: int = 20,
     channel: WebuiReleaseChannel = "stable",
 ) -> list[dict[str, Any]]:
-    repo_name = normalize_webui_dist_zip_repo(repo)
-    asset_name = ((preferred_asset or "").strip() if channel == "stable" else "") or DEFAULT_WEBUI_DIST_ZIP_ASSET
+    candidates = await webui_version_candidates(repo, preferred_asset, token=token, limit=limit, channel=channel)
+    return await inspect_webui_versions(candidates, preferred_asset if channel == "stable" else "dist.zip", token)
+
+
+async def inspect_webui_versions(
+    candidates: list[tuple[dict[str, Any], str]],
+    asset_name: str,
+    token: str,
+    *,
+    preview: bool = False,
+) -> list[dict[str, Any]]:
     bot_commit = get_bot_current_commit().strip()
     current_tag = str(get_installed_webui_version().get("tag") or "").strip()
-    candidates = []
-    async with webui_release_pages(repo_name, token) as pages:
-        async for page in pages:
-            candidates.extend(webui_release_candidates(page, channel, asset_name=asset_name))
-            if len(candidates) >= limit:
-                break
     semaphore = asyncio.Semaphore(4)
 
     async def inspect(item: tuple[dict[str, Any], str]) -> dict[str, Any]:
@@ -1246,6 +1268,9 @@ async def list_webui_release_versions(
         }
         if not asset_url or not manifest_url:
             entry["reason"] = "Release 缺少必需资产"
+            return entry
+        if preview:
+            entry["pending"] = True
             return entry
         async with semaphore:
             try:
@@ -1271,7 +1296,7 @@ async def list_webui_release_versions(
             entry["reason"] = "需要更新的 Bot 版本"
         return entry
 
-    return await asyncio.gather(*(inspect(item) for item in candidates[: max(1, limit)]))
+    return await asyncio.gather(*(inspect(item) for item in candidates))
 
 
 async def resolve_webui_release_asset_urls(

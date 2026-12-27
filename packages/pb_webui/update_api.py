@@ -12,9 +12,16 @@ from nonebot import logger
 from pydantic import BaseModel, ConfigDict, Field
 
 from pallas.console.webui.update_apply_progress import has_active_update_apply_job
+from pallas.core.shared.utils.git_mirror import update_sources
 from pallas.core.shared.utils.update_network import update_github_token
 
-from .console_read_cache import cached_read, drop_read_cache, peek_read_cache
+from .console_read_cache import (
+    cached_read,
+    drop_read_cache,
+    load_update_snapshot,
+    peek_read_cache,
+    save_update_snapshot,
+)
 from .extended_common import check_pallas_write_token
 from .manager import DEFAULT_WEBUI_DIST_ZIP_REPO, WebuiReleaseChannel
 
@@ -131,6 +138,7 @@ def _webui_update_cache_key(plugin_config: Config) -> str:
         DEFAULT_WEBUI_DIST_ZIP_ASSET,
         DEFAULT_WEBUI_DIST_ZIP_REPO,
         get_bot_current_commit,
+        get_installed_webui_version,
         normalize_webui_dist_zip_repo,
     )
 
@@ -141,14 +149,17 @@ def _webui_update_cache_key(plugin_config: Config) -> str:
     tag = str(getattr(plugin_config, "pallas_webui_dist_zip_tag", "") or "").strip()
     token = bool(update_github_token())
     commit = get_bot_current_commit() or "unknown"
-    return f"update_check_webui:{repo}:{asset}:{tag}:{commit}:{token}"
+    installed = get_installed_webui_version().get("tag") or ""
+    return f"update_check_webui:{repo}:{asset}:{tag}:{installed}:{commit}:{token}"
 
 
 def _bot_update_cache_key(plugin_config: Config) -> str:
+    from .manager import get_bot_current_commit
+
     token = bool(update_github_token())
     track = str(getattr(plugin_config, "pallas_bot_update_track", "") or "").strip()
     branch = str(getattr(plugin_config, "pallas_bot_update_branch", "") or "").strip()
-    return f"update_check_bot:{track}:{branch}:{token}"
+    return f"update_check_bot:{track}:{branch}:{get_bot_current_commit()}:{token}"
 
 
 _UPDATE_FRESH_SEC = 120.0
@@ -164,26 +175,39 @@ async def read_update_check(
 ) -> tuple[dict[str, Any], bool]:
     previous = peek_read_cache(key, max_age_sec=_UPDATE_STALE_SEC)
     if mode == "cached":
-        return previous if previous is not None else ({"checked_at": 0}, True)
+        if previous is not None:
+            return previous
+        snapshot = await asyncio.to_thread(load_update_snapshot, key, time.time())
+        return snapshot or {"checked_at": 0}, True
 
     async def load() -> dict[str, Any]:
+        sources: list[str] = []
+        trace = update_sources.set(sources)
+        started = asyncio.get_running_loop().time()
         try:
             data = await loader()
         except Exception as exc:
             from pallas.core.shared.utils.github_release import format_github_source_error
 
-            last_success = peek_read_cache(key, max_age_sec=_UPDATE_STALE_SEC)
-            err = format_github_source_error(exc)
-            if last_success is None:
-                return {"error": err, "checked_at": 0, "has_update": False}
-            logger.warning("[WebUI] Update check failed; keeping last result: [{}]", err)
-            return {**last_success[0], "error": err, "using_cached_result": True}
+            data = {"error": format_github_source_error(exc), "checked_at": 0, "has_update": False}
+        finally:
+            update_sources.reset(trace)
 
+        if sources:
+            data = {
+                **data,
+                "sources": sources,
+                "elapsed_ms": round((asyncio.get_running_loop().time() - started) * 1000),
+            }
         if not data.get("error"):
+            await asyncio.to_thread(save_update_snapshot, key, data)
             return data
         last_success = peek_read_cache(key, max_age_sec=_UPDATE_STALE_SEC)
         if last_success is not None:
             return {**last_success[0], "error": data["error"], "using_cached_result": True}
+        snapshot = await asyncio.to_thread(load_update_snapshot, key, time.time())
+        if snapshot:
+            return {**data, **snapshot, "error": data["error"]}
         return {**data, "checked_at": 0}
 
     data = await cached_read(
@@ -460,11 +484,11 @@ def register_update_router(
         if mode == "cached":
             from .manager import get_installed_webui_version
 
-            if webui_pending and not webui_data.get("checked_at"):
+            if webui_pending and "current_tag" not in webui_data:
                 installed = await asyncio.to_thread(get_installed_webui_version)
                 webui_data = {**webui_data, "current_tag": installed.get("tag") or ""}
-            if bot_pending and not bot_data.get("checked_at"):
-                bot_data = await local_bot_version(plugin_config)
+            if bot_pending and "current_commit" not in bot_data:
+                bot_data = {**await local_bot_version(plugin_config), **bot_data}
             webui_data = {**webui_data, "refresh_pending": webui_pending}
             bot_data = {**bot_data, "refresh_pending": bot_pending}
         checked_at = max(float(webui_data.get("checked_at") or 0), float(bot_data.get("checked_at") or 0))
@@ -485,13 +509,17 @@ def register_update_router(
     async def _webui_versions(
         limit: int = Query(default=20, ge=1, le=50),
         channel: WebuiReleaseChannel = "stable",
+        batch_start: int | None = Query(
+            default=None, ge=-1, le=49, description="-1 预览；非负数从该位置验证 4 条；省略时完整验证"
+        ),
     ) -> JSONResponse:
         from .manager import (
             DEFAULT_WEBUI_DIST_ZIP_ASSET,
             DEFAULT_WEBUI_DIST_ZIP_REPO,
             get_installed_webui_version,
-            list_webui_release_versions,
+            inspect_webui_versions,
             normalize_webui_dist_zip_repo,
+            webui_version_candidates,
         )
 
         repo = normalize_webui_dist_zip_repo(
@@ -501,14 +529,29 @@ def register_update_router(
         github_token = update_github_token()
         installed = get_installed_webui_version()
         current_tag = str(installed.get("tag") or "").strip() or None
-        key = f"update_check_webui:versions:{channel}:{limit}:{current_tag}:{_webui_update_cache_key(plugin_config)}"
+        key = f"update_check_webui:versions:{channel}:{limit}:{_webui_update_cache_key(plugin_config)}"
 
-        async def catalog() -> list[dict[str, Any]]:
-            return await list_webui_release_versions(repo, asset, token=github_token, limit=limit, channel=channel)
+        async def candidates():
+            return await webui_version_candidates(repo, asset, token=github_token, limit=limit, channel=channel)
 
         try:
+            items = await cached_read(key=key + ":candidates", loader=candidates, ttl_sec=60, cache_if=bool)
+            preview = batch_start == -1
+            next_batch = None
+            if preview and items:
+                next_batch = 0
+            elif batch_start is not None and not preview:
+                end = batch_start + 4
+                next_batch = end if end < len(items) else None
+                items = items[batch_start:end]
+
+            async def catalog() -> list[dict[str, Any]]:
+                return await inspect_webui_versions(
+                    items, asset if channel == "stable" else DEFAULT_WEBUI_DIST_ZIP_ASSET, github_token, preview=preview
+                )
+
             versions = await cached_read(
-                key=key,
+                key=f"{key}:{batch_start}:" + ",".join(tag for _, tag in items),
                 loader=catalog,
                 ttl_sec=60,
                 cache_if=lambda rows: bool(rows) and all(row.get("min_bot_commit") for row in rows),
@@ -524,6 +567,7 @@ def register_update_router(
                 "channel": channel,
                 "current_tag": current_tag,
                 "versions": versions,
+                "next_batch": next_batch,
             },
         })
 
@@ -1000,7 +1044,7 @@ def register_update_router(
             loader, ttl, stale = external_loader_spec[key]
             async with _EXTERNAL_SEM:
                 if key in (webui_key, bot_key):
-                    await warm(key, loader, ttl, stale, cache_if=lambda result: not result.get("error"))
+                    await read_update_check(key, loader)
                 else:
                     await warm(key, loader, ttl, stale)
 

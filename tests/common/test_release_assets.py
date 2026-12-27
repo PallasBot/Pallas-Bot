@@ -285,6 +285,13 @@ async def test_webui_api_lists_and_installs_only_the_requested_channel(webui_rel
         assert [item["tag"] for item in default["versions"]] == [stable]
         assert (await client.get(url)).json()["data"] == default
         assert release_feed.call_count == 2
+        preview = (await client.get(url, params={"channel": "dev", "batch_start": -1})).json()["data"]
+        assert preview["next_batch"] == 0
+        assert all(row["pending"] and not row["compatible"] for row in preview["versions"])
+        batch = (await client.get(url, params={"channel": "dev", "batch_start": 0})).json()["data"]
+        assert batch["next_batch"] is None
+        assert [(row["tag"], row["compatible"]) for row in batch["versions"]] == [(newer, False), (dev, True)]
+        assert release_feed.call_count == 3
         result = (await client.get(url, params={"channel": "dev"})).json()["data"]
         assert result["channel"] == "dev"
         assert [(item["tag"], item["compatible"]) for item in result["versions"]] == [(newer, False), (dev, True)]
@@ -308,6 +315,7 @@ async def test_webui_api_lists_and_installs_only_the_requested_channel(webui_rel
 async def test_update_page_shows_stale_summary_without_waiting_and_fresh_check_preserves_last_success(
     webui_modules,
     monkeypatch,
+    tmp_path,
 ):
     import asyncio
     import threading
@@ -319,11 +327,13 @@ async def test_update_page_shows_stale_summary_without_waiting_and_fresh_check_p
     from packages.pb_webui import console_read_cache, manager, update_api
 
     console_read_cache.clear_extended_read_cache()
+    monkeypatch.setenv("PALLAS_DATA_DIR", str(tmp_path))
     entered = asyncio.Event()
     release = asyncio.Event()
     calls = 0
     now = 1000.0
     monkeypatch.setattr(console_read_cache, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(update_api, "time", SimpleNamespace(time=lambda: now))
 
     async def webui(_):
         nonlocal calls
@@ -332,7 +342,7 @@ async def test_update_page_shows_stale_summary_without_waiting_and_fresh_check_p
 
     async def bot(_, *, fresh=False):
         if now == 1000.0:
-            return {"latest_tag": "v4.0.0", "checked_at": now}
+            return {"current_commit": "abc1234", "latest_tag": "v4.0.0", "checked_at": now}
         entered.set()
         await release.wait()
         return {"error": "GitHub unavailable", "checked_at": now}
@@ -395,6 +405,14 @@ async def test_update_page_shows_stale_summary_without_waiting_and_fresh_check_p
             settled = (await client.get(url)).json()["data"]
             assert not settled["refresh_pending"] and settled["webui"] == partial["webui"]
             assert (await client.get("/pallas/api/update/check?fresh=true")).json()["data"]["latest_tag"] == "v1.0.4"
+            console_read_cache.clear_extended_read_cache()
+            restored = (await client.get(url, params={"mode": "cached"})).json()["data"]
+            assert restored["webui"]["latest_tag"] == "v1.0.4"
+            assert restored["webui"]["refresh_pending"] and restored["webui"]["using_cached_result"]
+            assert restored["bot"]["latest_tag"] == "v4.0.0" and not restored["bot"].get("error")
+            now += 86401
+            expired = (await client.get(url, params={"mode": "cached"})).json()["data"]
+            assert not expired["webui"].get("latest_tag")
         finally:
             release.set()
             console_read_cache.clear_extended_read_cache()
@@ -487,7 +505,7 @@ async def test_probe_routes_through_explicit_proxy_despite_environment(monkeypat
 @pytest.mark.parametrize(
     ("status", "headers", "expected"),
     [
-        (200, {}, None),
+        (200, {"x-ratelimit-limit": "5000", "x-ratelimit-remaining": "4217"}, None),
         (403, {}, "http_error"),
         (403, {"x-ratelimit-remaining": "0"}, "rate_limited"),
         (429, {}, "rate_limited"),
@@ -511,5 +529,7 @@ async def test_update_probe_distinguishes_http_rejection_and_rate_limit(monkeypa
     assert result["ok"] == (status == 200)
     assert result.get("failure_kind") == expected
     assert "test-token" not in str(result)
+    if status == 200:
+        assert result["auth_mode"] == "token" and result["rate_limit"] == 5000 and result["remaining"] == 4217
     if expected:
         assert result["http_status"] == status
