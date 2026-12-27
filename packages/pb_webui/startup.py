@@ -23,6 +23,7 @@ from .console_meta_store import set_console_meta
 from .extended_api import register_extended_api, warm_console_read_caches
 from .manager import (
     DEFAULT_WEBUI_DIST_ZIP_REPO,
+    UpdateBusyError,
     bot_has_release_update,
     bot_is_development_build,
     check_webui_exists,
@@ -33,8 +34,9 @@ from .manager import (
     get_installed_webui_version,
     get_webui_dist_version,
     normalize_webui_dist_zip_repo,
+    recover_webui_install,
     resolve_compatible_webui_release,
-    save_installed_webui_version,
+    update_lock,
     webui_frontend_stack,
     webui_has_release_update,
     webui_public_path,
@@ -103,6 +105,11 @@ async def pb_webui_startup() -> None:
         return
     prime_shared_console_login()
     public = webui_public_path()
+    try:
+        with update_lock():
+            recover_webui_install(public)
+    except UpdateBusyError:
+        logger.info("[WebUI] 更新任务正在运行，跳过启动恢复")
     base = (plugin_config.pallas_webui_http_base or "/pallas").strip()
     if not base.startswith("/"):
         base = "/" + base
@@ -150,6 +157,10 @@ async def pb_webui_startup() -> None:
     register_startup_fact("console", f"{open_base}{base}/")
 
     async def bootstrap_webui_dist() -> None:
+        with update_lock():
+            await initialize_dist()
+
+    async def initialize_dist() -> None:
         if check_webui_exists(public):
             return
         logger.info("[WebUI] 首次部署，正在初始化静态资源")
@@ -198,6 +209,7 @@ async def pb_webui_startup() -> None:
                 await download_and_extract_dist_zip(
                     public,
                     candidate,
+                    installed_tag=selected_tag,
                     require_compatible_manifest=True,
                     github_token=tok,
                     current_commit=selected_commit,
@@ -212,10 +224,6 @@ async def pb_webui_startup() -> None:
             logger.error("[WebUI] dist 下载/解压失败: {}", " | ".join(errors))
             register_startup_warning("console", "dist-bootstrap-failed")
         elif succeeded_url:
-            try:
-                await asyncio.to_thread(save_installed_webui_version, selected_tag, succeeded_url)
-            except Exception:
-                pass
             logger.info("[WebUI] 静态资源就绪，请刷新页面")
         webui_ver = await asyncio.to_thread(current_version)
         set_console_meta({"static_root": str(public), "http_base": base, "version": webui_ver})

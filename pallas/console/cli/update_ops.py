@@ -11,6 +11,8 @@ from nonebot import logger
 from pallas.console.webui.update_manager import (
     DEFAULT_WEBUI_DIST_ZIP_ASSET,
     DEFAULT_WEBUI_DIST_ZIP_REPO,
+    BotGitUpdateError,
+    exclusive_update,
     normalize_webui_dist_zip_repo,
 )
 from pallas.core.foundation.bot_version import pallas_bot_repo_root, write_runtime_overlay_version
@@ -80,6 +82,7 @@ async def sync_docker_release_dependencies(
         raise BotGitUpdateError(f"Docker Release 依赖同步失败：{detail[-2000:]}", status_code=500)
 
 
+@exclusive_update(BotGitUpdateError)
 async def apply_docker_bot_release(
     *,
     github_token: str,
@@ -130,6 +133,7 @@ def webui_update_settings_from_repo() -> dict[str, str]:
     }
 
 
+@exclusive_update(WebuiUpdateError)
 async def apply_webui_dist_update(
     *,
     repo: str | None = None,
@@ -147,7 +151,6 @@ async def apply_webui_dist_update(
         map_webui_download_progress,
         normalize_webui_dist_zip_repo,
         resolve_compatible_webui_release,
-        save_installed_webui_version,
         webui_public_path,
     )
 
@@ -187,7 +190,6 @@ async def apply_webui_dist_update(
     url_candidates = [selected_url]
 
     errors: list[str] = []
-    succeeded_url = ""
     download_progress = map_webui_download_progress(report, base=8, span=72)
     for i, candidate in enumerate(url_candidates, start=1):
         short = candidate if len(candidate) <= 160 else candidate[:157] + "..."
@@ -197,13 +199,13 @@ async def apply_webui_dist_update(
             await download_and_extract_dist_zip(
                 public,
                 candidate,
+                installed_tag=selected_tag,
                 on_download_progress=download_progress,
                 on_stage=report,
                 require_compatible_manifest=True,
                 github_token=token,
                 current_commit=selected_commit,
             )
-            succeeded_url = candidate
             errors.clear()
             break
         except Exception as e:  # noqa: BLE001
@@ -213,10 +215,9 @@ async def apply_webui_dist_update(
     if errors:
         raise WebuiUpdateError("下载失败: " + " | ".join(errors))
 
-    report(94, "写入版本信息…")
+    report(94, "读取已安装版本…")
     new_tag = selected_tag
 
-    save_installed_webui_version(new_tag, succeeded_url)
     try:
         dist_ver = get_webui_dist_version()
     except Exception:  # noqa: BLE001
@@ -239,11 +240,13 @@ async def apply_webui_dist_update(
     }
 
 
+@exclusive_update(BotGitUpdateError)
 async def apply_bot_update(
     *,
     github_token: str | None = None,
     repo: str = "PallasBot/Pallas-Bot",
     restart: bool = False,
+    require_clean: bool = False,
     track: str | None = None,
     preferred_branch: str | None = None,
     on_progress: ProgressReporter | None = None,
@@ -281,6 +284,7 @@ async def apply_bot_update(
                 github_token=token,
                 repo=repo,
                 track=update_track,
+                require_clean=require_clean,
                 preferred_branch=branch,
                 on_progress=on_progress,
             )

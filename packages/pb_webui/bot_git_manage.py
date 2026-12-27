@@ -14,6 +14,7 @@ from nonebot import logger
 from packages.pb_webui.manager import (
     BotGitUpdateError,
     bot_branch_update_probe,
+    exclusive_update,
     fetch_bot_origin_refs,
     fetch_latest_bot_release,
     get_bot_current_version,
@@ -454,6 +455,11 @@ async def load_bot_git_history_payload(
     }
 
 
+class DirtyWorktreeError(BotGitUpdateError):
+    pass
+
+
+@exclusive_update(BotGitUpdateError)
 async def apply_bot_git_target(
     *,
     github_token: str = "",
@@ -462,6 +468,7 @@ async def apply_bot_git_target(
     preferred_branch: str = "",
     target_ref: str = "",
     strategy: str = "safe",
+    require_clean: bool = False,
     on_progress: ProgressReporter | None = None,
 ) -> dict[str, str]:
     """定向更新 Bot 仓库：release tag 或 commit/分支 tip。"""
@@ -470,13 +477,7 @@ async def apply_bot_git_target(
     apply_mode = normalize_git_apply_mode(mode)
     apply_strategy = normalize_git_apply_strategy(strategy)
     ref_input = (target_ref or "").strip()
-    branch_pref = ""
-    if apply_mode == "commit":
-        branch_pref = require_bot_git_track_branch(preferred_branch)
-    else:
-        branch_pref = str(preferred_branch or "").strip().removeprefix("origin/")
-        if branch_pref and branch_pref not in BOT_GIT_TRACK_BRANCHES:
-            branch_pref = ""
+    branch_name = require_bot_git_track_branch(preferred_branch) if apply_mode == "commit" else ""
 
     def report(pct: int, message: str) -> None:
         if on_progress is not None:
@@ -501,41 +502,36 @@ async def apply_bot_git_target(
         )
         try:
             out_b, err_b = await asyncio.wait_for(proc.communicate(), timeout=cmd_timeout_s)
-        except asyncio.TimeoutError:  # noqa: UP041
+        except (TimeoutError, asyncio.CancelledError) as exc:
             proc.kill()
             await proc.wait()
+            if isinstance(exc, asyncio.CancelledError):
+                raise
             msg = "git 操作超时，请检查网络或稍后在命令行重试"
             raise BotGitUpdateError(msg, status_code=504) from None
         out = out_b.decode(errors="replace").strip() if out_b else ""
         err = err_b.decode(errors="replace").strip() if err_b else ""
         return int(proc.returncode or 0), out, err
 
-    async def git_remote(*args: str, cmd_timeout_s: float = 180.0) -> tuple[int, str, str]:
-        last_code = 1
+    async def fetch_origin() -> None:
         _, remote, _ = await git("config", "--get", "remote.origin.url")
         attempts = git_update_mirror_attempts(remote)
         for i, (mirror_id, mirror_args) in enumerate(attempts, start=1):
             logger.info(
-                "[WebUI] Bot git [{}] attempt [{}/{}] through mirror [{}]",
-                args[0],
+                "[WebUI] Bot git fetch attempt [{}/{}] through mirror [{}]",
                 i,
                 len(attempts),
                 mirror_id,
             )
             try:
-                code, out, _err = await git(*args, cmd_timeout_s=cmd_timeout_s, mirror_args=mirror_args)
+                code, _, _ = await git("fetch", "origin", "--tags", cmd_timeout_s=300.0, mirror_args=mirror_args)
             except BotGitUpdateError:
-                if args[0] != "fetch":
-                    # A timed-out pull may already have changed the worktree;
-                    # retry only the fetch stage, not an ambiguous merge.
-                    raise
                 logger.warning("[WebUI] Bot git through mirror [{}] timed out", mirror_id)
                 continue
             if code == 0:
-                return code, out, ""
-            last_code = code
+                return
             logger.warning("[WebUI] Bot git through mirror [{}] failed (exit {})", mirror_id, code)
-        return last_code, "", "所有可用来源均未能完成 git 操作，请检查网络与镜像设置或本地分支状态"
+        raise BotGitUpdateError("git fetch 失败，请检查网络与镜像设置。", status_code=502)
 
     async def resolve_commitish(ref: str) -> str:
         candidate = (ref or "").strip()
@@ -557,9 +553,7 @@ async def apply_bot_git_target(
         )
 
     report(18, "git fetch origin…")
-    rc, _, fetch_err = await git_remote("fetch", "origin", "--tags", cmd_timeout_s=300.0)
-    if rc != 0:
-        raise BotGitUpdateError(f"git fetch 失败：{fetch_err or '(无 stderr)'}", status_code=502)
+    await fetch_origin()
 
     release_tag = ""
     if apply_mode == "release":
@@ -580,11 +574,8 @@ async def apply_bot_git_target(
             if not release_tag:
                 raise BotGitUpdateError("GitHub 未返回可用的发布标签。", status_code=502)
 
-    upstream = resolve_bot_upstream_ref(preferred_branch=branch_pref)
-    branch_name = branch_pref or (upstream.removeprefix("origin/") if upstream else "")
-
-    target_sha = ""
     if apply_mode == "commit":
+        upstream = resolve_bot_upstream_ref(preferred_branch=branch_name)
         if ref_input:
             target_sha = await resolve_commitish(ref_input)
         elif upstream:
@@ -598,11 +589,15 @@ async def apply_bot_git_target(
                 "无法解析跟踪分支。请指定 branch 或配置 pallas_bot_update_branch。",
                 status_code=400,
             )
-    elif apply_strategy == "force":
-        target_sha = await resolve_commitish(release_tag)
+    else:
+        if not is_bot_release_style_tag(release_tag) or (await git("check-ref-format", f"refs/tags/{release_tag}"))[0]:
+            raise BotGitUpdateError("无效的正式版标签")
+        rc, target_sha, _ = await git("rev-parse", "-q", "--verify", f"refs/tags/{release_tag}^{{commit}}")
+        if rc or not target_sha:
+            raise BotGitUpdateError(f"fetch 后仍无法解析标签 {release_tag}")
 
     if apply_strategy == "force":
-        hard_ref = target_sha or await resolve_commitish(release_tag)
+        hard_ref = target_sha
         report(60, f"强制重置至 {hard_ref[:12]}…")
         rc_reset, _, err_reset = await git("reset", "--hard", hard_ref)
         if rc_reset != 0:
@@ -610,10 +605,12 @@ async def apply_bot_git_target(
                 f"git reset --hard 失败：{err_reset or '(无 stderr)'}",
                 status_code=400,
             )
+        if (await git("rev-parse", "HEAD"))[1] != hard_ref:
+            raise BotGitUpdateError("强制重置后提交与目标不一致")
         logger.info("[WebUI] Bot 已 force reset 至 {}", hard_ref[:12])
         report(92, "整理版本信息…")
         after = await asyncio.to_thread(get_bot_current_version)
-        display = str(after.get("tag") or after.get("commit") or hard_ref[:12]).strip()
+        display = str(release_tag or after.get("tag") or after.get("commit") or hard_ref[:12]).strip()
         report(98, f"仓库已更新至 {display}")
         return {
             "tag": display,
@@ -633,62 +630,74 @@ async def apply_bot_git_target(
             if rc_target != 0:
                 raise BotGitUpdateError(f"无法确认目标提交属于 {upstream_ref}，请重新检查历史。", status_code=400)
 
-        current = await asyncio.to_thread(get_bot_current_version)
-        current_commit_full = await asyncio.to_thread(git_rev_parse_text, "HEAD") or ""
-        if ref_input and target_sha and current_commit_full == target_sha:
-            display = str(current.get("tag") or current.get("commit") or target_sha[:12]).strip()
-            report(100, f"已处于目标提交 {display}")
-            return {
-                "tag": display,
-                "message": f"已处于目标提交 {display}，无需更新。",
-            }
+    rc_dirty, porcelain, _ = await git("status", "--porcelain")
+    if rc_dirty != 0:
+        raise BotGitUpdateError("无法确认工作区状态，请重新检查后再操作。", status_code=400)
+    dirty = bool(porcelain.strip())
+    if dirty and require_clean:
+        raise DirtyWorktreeError("本地有未提交修改，已取消更新。", status_code=409)
+    if (await git("ls-files", "--unmerged"))[1]:
+        raise BotGitUpdateError("工作区存在未解决的冲突，请先检查 git status，解决前请勿重启。", status_code=409)
+    current = await asyncio.to_thread(get_bot_current_version)
+    current_commit_full = await asyncio.to_thread(git_rev_parse_text, "HEAD") or ""
+    if (ref_input or release_tag) and current_commit_full == target_sha:
+        display = str(release_tag or current.get("tag") or current.get("commit") or target_sha[:12]).strip()
+        report(100, f"已处于目标提交 {display}")
+        return {
+            "tag": display,
+            "message": f"已处于目标提交 {display}，无需更新。",
+        }
 
-        rc_br, cur_branch, _ = await git("rev-parse", "--abbrev-ref", "HEAD")
-        if rc_br != 0 or not current_commit_full:
-            raise BotGitUpdateError("无法确认当前提交，请重新检查后再操作。", status_code=400)
-        if cur_branch == "HEAD" and current_commit_full != target_sha:
-            rc_refs, refs, _ = await git(
-                "for-each-ref",
-                "--format=%(refname)",
-                "--contains",
-                current_commit_full,
-                "refs/heads",
-                "refs/remotes",
-                "refs/tags",
+    rc_br, cur_branch, _ = await git("rev-parse", "--abbrev-ref", "HEAD")
+    if rc_br != 0 or not current_commit_full:
+        raise BotGitUpdateError("无法确认当前提交，请重新检查后再操作。", status_code=400)
+    if cur_branch == "HEAD" and current_commit_full != target_sha:
+        rc_refs, refs, _ = await git(
+            "for-each-ref",
+            "--format=%(refname)",
+            "--contains",
+            current_commit_full,
+            "refs/heads",
+            "refs/remotes",
+            "refs/tags",
+        )
+        if rc_refs != 0 or not refs:
+            raise BotGitUpdateError("当前独立提交尚未归属任何分支，请先在命令行保留该提交后再切换。", status_code=409)
+    stash_sha = ""
+    if dirty:
+        report(36, "暂存本地改动…")
+        _, previous, _ = await git("rev-parse", "-q", "--verify", "refs/stash")
+        rc, _, err = await git("stash", "push", "-u", "-m", f"pallas-webui: before update to {target_sha[:12]}")
+        _, stash_sha, _ = await git("rev-parse", "-q", "--verify", "refs/stash")
+        if rc or not stash_sha or stash_sha == previous:
+            raise BotGitUpdateError(f"自动暂存本地改动失败，请检查 git stash list：{err}", status_code=409)
+
+    async def restore_changes() -> None:
+        if not stash_sha:
+            return
+        report(78, "恢复本地改动…")
+        try:
+            rc, _, _ = await git("stash", "apply", stash_sha)
+        except BotGitUpdateError as exc:
+            raise BotGitUpdateError(
+                f"恢复本地改动中断，已保留 stash {stash_sha}，请检查 git status。", status_code=409
+            ) from exc
+        if rc:
+            raise BotGitUpdateError(
+                f"恢复本地改动失败，已保留 stash {stash_sha}。请检查 git status 并手动解决冲突，解决前请勿重启。",
+                status_code=409,
             )
-            if rc_refs != 0 or not refs:
-                raise BotGitUpdateError(
-                    "当前独立提交尚未归属任何分支，请先在命令行保留该提交后再切换。", status_code=409
-                )
-        rc_dirty, porcelain, _ = await git("status", "--porcelain")
-        if rc_dirty != 0:
-            raise BotGitUpdateError("无法确认工作区状态，请重新检查后再操作。", status_code=400)
-        dirty = bool(porcelain.strip())
-        stashed = False
-        if dirty:
-            report(36, "暂存本地改动…")
-            stash_target = target_sha[:12] if target_sha else branch_name
-            rc_st, _, err_st = await git(
-                "stash",
-                "push",
-                "-u",
-                "-m",
-                f"pallas-webui: auto stash before bot commit update to {stash_target}",
-            )
-            if rc_st != 0:
-                raise BotGitUpdateError(
-                    f"自动暂存本地改动失败：{err_st or '(无 stderr)'}",
-                    status_code=409,
-                )
-            stashed = True
+        _, top, _ = await git("rev-parse", "-q", "--verify", "refs/stash")
+        if top == stash_sha:
+            await git("stash", "drop", "stash@{0}")
 
-        async def fail_checkout(message: str) -> None:
-            if stashed:
-                rc_sp, _, _ = await git("stash", "pop")
-                if rc_sp != 0:
-                    message += " 本地改动仍在暂存中，请手动 git stash pop。"
-            raise BotGitUpdateError(message, status_code=400)
-
+    async def switch_target() -> bool:
+        if release_tag:
+            report(55, f"切换到标签 {release_tag}…")
+            rc, _, err = await git("checkout", "--detach", target_sha)
+            if rc:
+                raise BotGitUpdateError(f"切换到标签 {release_tag} 失败：{err}")
+            return True
         # Never reset an existing branch just to inspect an older/diverged
         # commit. Exact selections use fast-forward or detached HEAD, and
         # returning to the selected branch restores it only when safe.
@@ -701,7 +710,7 @@ async def apply_bot_git_target(
                 report(45, f"建立跟踪分支 {branch_name}…")
                 rc_co, _, err_co = await git("checkout", "-b", branch_name, "--track", upstream_ref)
                 if rc_co != 0:
-                    await fail_checkout(f"建立分支 {branch_name} 失败：{err_co or '(无 stderr)'}")
+                    raise BotGitUpdateError(f"建立分支 {branch_name} 失败：{err_co or '(无 stderr)'}")
                 can_fast_forward = True
             else:
                 rc_branch_ancestor, _, _ = await git("merge-base", "--is-ancestor", local_sha, target_sha)
@@ -709,142 +718,54 @@ async def apply_bot_git_target(
                     report(45, f"切换到分支 {branch_name}…")
                     rc_co, _, err_co = await git("checkout", branch_name)
                     if rc_co != 0:
-                        await fail_checkout(f"切换到分支 {branch_name} 失败：{err_co or '(无 stderr)'}")
+                        raise BotGitUpdateError(f"切换到分支 {branch_name} 失败：{err_co or '(无 stderr)'}")
                     can_fast_forward = True
 
         if can_fast_forward:
             report(58, f"快进合并至 {target_sha[:12]}…")
             rc_m, _, err_m = await git("merge", "--ff-only", target_sha)
             if rc_m != 0:
-                await fail_checkout(f"git merge --ff-only {target_sha[:12]} 失败：{err_m or '(无 stderr)'}")
+                raise BotGitUpdateError(f"git merge --ff-only {target_sha[:12]} 失败：{err_m or '(无 stderr)'}")
         else:
             report(58, f"切换到独立提交 {target_sha[:12]}…")
             rc_co, _, err_co = await git("checkout", "--detach", target_sha)
             if rc_co != 0:
-                await fail_checkout(f"切换到提交 {target_sha[:12]} 失败：{err_co or '(无 stderr)'}")
+                raise BotGitUpdateError(f"切换到提交 {target_sha[:12]} 失败：{err_co or '(无 stderr)'}")
             using_detached = True
 
+        return using_detached
+
+    try:
+        using_detached = await switch_target()
         rc_head, applied_sha, _ = await git("rev-parse", "HEAD")
         if rc_head != 0 or applied_sha != target_sha:
-            await fail_checkout(f"当前提交与目标 {target_sha[:12]} 不一致，未完成定向更新。")
-
-        stash_note = ""
-        if stashed:
-            report(78, "恢复本地改动…")
-            rc_sp, _, err_sp = await git("stash", "pop")
-            if rc_sp != 0:
-                stash_note = " 本地改动已暂存但未自动恢复，请手动 git stash pop。"
-                logger.warning("[WebUI] stash pop failed after commit update: [{}]", err_sp)
-            else:
-                stash_note = " 已自动恢复先前暂存的本地改动。"
-
-        report(92, "整理版本信息…")
-        after = await asyncio.to_thread(get_bot_current_version)
-        display = str(after.get("tag") or after.get("commit") or branch_name).strip()
-        report(98, f"仓库已更新至 {display}")
-        return {
-            "tag": display,
-            "message": (
-                f"仓库已切换至独立提交 {target_sha[:12]}（{display}），原有分支保持不变。"
-                f"请重启 Bot 进程后加载新代码。{stash_note}"
-                if using_detached
-                else f"仓库已更新至 {upstream_ref}（{display}）。请重启 Bot 进程后加载新代码。{stash_note}"
-            ),
-        }
-
-    # release + safe
-    tag_peel = f"{release_tag}^{{}}"
-    rc_peel, _, _ = await git("rev-parse", "-q", "--verify", tag_peel)
-    rc_tag, _, _ = await git("rev-parse", "-q", "--verify", f"refs/tags/{release_tag}")
-    if rc_peel != 0 and rc_tag != 0:
-        raise BotGitUpdateError(
-            f"fetch 后仍无法解析标签 {release_tag}，请确认远端存在该发布。",
-            status_code=400,
-        )
-    detach_ref = tag_peel if rc_peel == 0 else f"refs/tags/{release_tag}"
-
-    current = await asyncio.to_thread(get_bot_current_version)
-    current_tag = str(current.get("tag", "") or "").strip()
-    if current_tag and current_tag == release_tag:
-        commit = str(current.get("commit", "") or "").strip()
-        report(100, f"已处于发布标签 {release_tag}")
-        return {
-            "tag": release_tag,
-            "message": f"已处于发布标签 {release_tag}（{commit or 'commit 未知'}），无需更新。",
-        }
-
-    rc, porcelain, _ = await git("status", "--porcelain")
-    dirty = bool(porcelain.strip())
-    stashed = False
-    stash_restore_note = ""
-
-    if current_tag or ref_input:
-        if dirty:
-            report(40, "暂存本地改动…")
-            rc_st, _, err_st = await git(
-                "stash",
-                "push",
-                "-u",
-                "-m",
-                f"pallas-webui: auto stash before bot update to {release_tag}",
-            )
-            if rc_st != 0:
+            raise BotGitUpdateError(f"当前提交与目标 {target_sha[:12]} 不一致，未完成定向更新。")
+    except BotGitUpdateError as exc:
+        _, head, _ = await git("rev-parse", "HEAD")
+        _, branch, _ = await git("rev-parse", "--abbrev-ref", "HEAD")
+        if (head, branch) != (current_commit_full, cur_branch):
+            original = ["--detach", current_commit_full] if cur_branch == "HEAD" else [cur_branch]
+            rc, _, _ = await git("checkout", *original)
+            if rc or (await git("rev-parse", "HEAD"))[1] != current_commit_full:
+                note = f" 已保留 stash {stash_sha}。" if stash_sha else ""
                 raise BotGitUpdateError(
-                    f"自动暂存本地改动失败：{err_st or '(无 stderr)'}",
-                    status_code=409,
-                )
-            stashed = True
-        report(55, f"切换到标签 {release_tag}…")
-        rc_co, _, err_co = await git("checkout", "--detach", detach_ref)
-        if rc_co != 0:
-            if stashed:
-                await git("stash", "pop")
-            raise BotGitUpdateError(
-                f"切换到标签 {release_tag} 失败：{err_co or '(无 stderr)'}",
-                status_code=400,
-            )
-        if stashed:
-            report(78, "恢复本地改动…")
-            rc_sp, _, err_sp = await git("stash", "pop")
-            if rc_sp != 0:
-                stash_restore_note = " 本地改动已暂存但未自动恢复，请手动 git stash pop。"
-                logger.warning("[WebUI] stash pop failed after release update: [{}]", err_sp)
-            else:
-                stash_restore_note = " 已自动恢复先前暂存的本地改动。"
-    else:
-        report(45, "拉取最新提交…")
-        rc_u, upstream_out, _ = await git("rev-parse", "--abbrev-ref", "@{u}")
-        if rc_u == 0 and upstream_out:
-            rc_p, _, err_p = await git_remote("pull", "--ff-only", "--autostash")
-            if rc_p != 0:
-                raise BotGitUpdateError(
-                    f"git pull --ff-only 失败（已配置上游 {upstream_out}）：{err_p or '(无 stderr)'}",
-                    status_code=400,
-                )
-        else:
-            def_branch = branch_name or "master"
-            if not branch_name:
-                rc_sym, sym_out, _ = await git("symbolic-ref", "-q", "refs/remotes/origin/HEAD")
-                if rc_sym == 0 and sym_out.startswith("refs/remotes/origin/"):
-                    def_branch = sym_out.rsplit("/", maxsplit=1)[-1]
-                else:
-                    for cand in ("master", "main"):
-                        rc_ob, _, _ = await git("rev-parse", "-q", "--verify", f"origin/{cand}")
-                        if rc_ob == 0:
-                            def_branch = cand
-                            break
-            rc_p, _, err_p = await git_remote("pull", "--ff-only", "--autostash", "origin", def_branch)
-            if rc_p != 0:
-                raise BotGitUpdateError(
-                    f"git pull --ff-only --autostash origin {def_branch} 失败：{err_p or '(无 stderr)'}",
-                    status_code=400,
-                )
+                    f"{exc.detail} 无法回到原提交 {current_commit_full}。{note}", status_code=409
+                ) from exc
+        await restore_changes()
+        raise
 
+    await restore_changes()
+    stash_note = " 已自动恢复先前暂存的本地改动。" if stash_sha else ""
     report(92, "整理版本信息…")
     after = await asyncio.to_thread(get_bot_current_version)
-    display = str(after.get("tag") or after.get("commit") or release_tag).strip()
+    display = str(release_tag or after.get("tag") or after.get("commit") or branch_name).strip()
     report(98, f"仓库已更新至 {display}")
     return {
         "tag": display,
-        "message": f"仓库已更新（{display}）。请重启 Bot 进程后加载新代码。{stash_restore_note}",
+        "message": (
+            f"仓库已切换至独立提交 {target_sha[:12]}（{display}），原有分支保持不变。"
+            f"请重启 Bot 进程后加载新代码。{stash_note}"
+            if using_detached
+            else f"仓库已更新至 {upstream_ref}（{display}）。请重启 Bot 进程后加载新代码。{stash_note}"
+        ),
     }

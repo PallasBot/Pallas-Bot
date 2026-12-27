@@ -12,6 +12,7 @@ from nonebot import logger
 
 from pallas.console.cli.update_ops import WebuiUpdateError, apply_bot_update, apply_webui_dist_update
 from pallas.console.webui.update_apply_progress import has_active_update_apply_job
+from pallas.console.webui.update_manager import UpdateBusyError, update_lock
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -185,6 +186,8 @@ def _any_auto_enabled(cfg: Any) -> bool:
 
 def bot_auto_update_eligibility(deploy: dict[str, Any], update_track: str) -> tuple[bool, str]:
     mode = str(deploy.get("deployment_mode") or "").strip()
+    if deploy.get("dirty") and mode != "docker":
+        return False, "dirty"
     if update_track == "branch":
         eligible = bool(deploy.get("git_available")) and mode != "docker"
     else:
@@ -374,6 +377,7 @@ async def _run_webui_target(*, config: Any | None = None, force: bool = False) -
 async def _run_bot_target(*, config: Any | None = None, force: bool = False) -> dict[str, Any]:
     from pallas.core.shared.utils.format_exception import format_exception_for_log
 
+    from .bot_git_manage import DirtyWorktreeError
     from .manager import BotGitUpdateError, inspect_bot_deployment, normalize_bot_update_track
 
     cfg = config if config is not None else get_pallas_webui_config()
@@ -452,7 +456,12 @@ async def _run_bot_target(*, config: Any | None = None, force: bool = False) -> 
         target_label or "(unknown)",
     )
     try:
-        data = await apply_bot_update(restart=True)
+        data = await apply_bot_update(restart=False, require_clean=True, track=update_track)
+    except DirtyWorktreeError:
+        _patch_target(
+            "bot", {"last_check_at": now, "last_check_result": "skipped", "last_error": None, "skip_reason": "dirty"}
+        )
+        return {"result": "skipped", "reason": "deploy:dirty"}
     except BotGitUpdateError as e:
         err = e.detail
         logger.warning("[WebUI] Bot automatic update failed: [{}]", err)
@@ -483,7 +492,6 @@ async def _run_bot_target(*, config: Any | None = None, force: bool = False) -> 
             "skip_reason": None,
         },
     )
-    _append_pending_item(notice_item)
     try:
         from .console_read_cache import drop_read_cache
 
@@ -740,22 +748,13 @@ async def _run_plugins_target(*, config: Any | None = None, force: bool = False)
                 "skip_reason": None,
             },
         )
-        restart_scheduled = False
-        try:
-            from pallas.console.cli.bot_process import bot_lifecycle_available, schedule_bot_restart
-
-            if bot_lifecycle_available():
-                restart_scheduled = bool(schedule_bot_restart(delay_s=3.0))
-        except Exception:  # noqa: BLE001
-            logger.warning("[WebUI] 插件自动更新后安排重启失败")
-        _append_pending_item({
+        notice_item = {
             "kind": "plugins",
             "tag": f"{len(updated)} 个插件",
             "updated": updated,
             "failed": failed,
-            "restart_scheduled": restart_scheduled,
             "applied_at": applied_at,
-        })
+        }
         try:
             from .console_read_cache import drop_read_cache
 
@@ -766,7 +765,7 @@ async def _run_plugins_target(*, config: Any | None = None, force: bool = False)
             "result": result,
             "updated": updated,
             "failed": failed,
-            "restart_scheduled": restart_scheduled,
+            "pending_notice": notice_item,
             "message": f"已更新 {len(updated)} 个插件",
         }
 
@@ -784,6 +783,27 @@ async def _run_plugins_target(*, config: Any | None = None, force: bool = False)
     return {"result": "failed", "updated": [], "failed": failed, "error": err}
 
 
+def finish_update_restart(bot: dict[str, Any], plugins: dict[str, Any]) -> dict[str, Any]:
+    from pallas.console.cli.bot_process import bot_lifecycle_available, schedule_bot_restart
+
+    changed = [row for row in (bot, plugins) if row.get("result") in {"applied", "partial"}]
+    blocked = bot.get("result") == "failed" or bot.get("reason") in {"busy", "deploy:dirty"}
+    scheduled = False
+    if changed and not blocked:
+        try:
+            scheduled = any(row.get("restart_scheduled") for row in changed) or (
+                bot_lifecycle_available() and bool(schedule_bot_restart(delay_s=3.0))
+            )
+        except Exception:  # noqa: BLE001
+            logger.exception("[WebUI] 更新后安排重启失败")
+    for row in changed:
+        row["restart_scheduled"] = scheduled
+        if notice := row.get("pending_notice"):
+            notice["restart_scheduled"] = scheduled
+            _append_pending_item(notice)
+    return changed[0] if changed and not blocked else {}
+
+
 async def run_auto_update_tick(
     *,
     config: Any | None = None,
@@ -792,8 +812,22 @@ async def run_auto_update_tick(
     progress_job_id: str | None = None,
     on_progress: Any | None = None,
 ) -> dict[str, Any]:
-    """统一调度一轮。force=True 时仍只跑已开启的目标（立即执行）。"""
-    cfg = config if config is not None else get_pallas_webui_config()
+    """统一调度一轮，并在全部目标完成后决定是否重启。"""
+    try:
+        with update_lock():
+            cfg = config if config is not None else get_pallas_webui_config()
+            return await run_locked_tick(cfg, force, targets, progress_job_id, on_progress)
+    except UpdateBusyError:
+        return {"result": "skipped", "reason": "busy", "targets": {}}
+
+
+async def run_locked_tick(
+    cfg: Any,
+    force: bool,
+    targets: list[TargetKind] | None,
+    progress_job_id: str | None,
+    on_progress: Any | None,
+) -> dict[str, Any]:
     now = time.time()
 
     def push(pct: int, message: str) -> None:
@@ -823,7 +857,6 @@ async def run_auto_update_tick(
         return {"result": "skipped", "reason": "disabled", "targets": {}}
 
     results: dict[str, Any] = {}
-    # WebUI → 插件 → Bot（Bot 可能重启）
     order: list[TargetKind] = [t for t in ("webui", "plugins", "bot") if t in wanted]
     labels = {"webui": "控制台 WebUI", "plugins": "插件", "bot": "Bot 本体"}
     push(2, "开始检查并应用…")
@@ -837,18 +870,22 @@ async def run_auto_update_tick(
         else:
             results["bot"] = await _run_bot_target(config=cfg, force=force)
 
+    finish_update_restart(results.get("bot", {}), results.get("plugins", {}))
     save_auto_update_state({"last_run_at": time.time()})
-    applied = any(str((results.get(k) or {}).get("result") or "") in ("applied", "partial") for k in results)
-    failed = any(str((results.get(k) or {}).get("result") or "") == "failed" for k in results)
-    overall = "applied" if applied else ("failed" if failed else "up_to_date")
-    if all(str((results.get(k) or {}).get("result") or "") == "skipped" for k in results):
-        overall = "skipped"
+    states = {row.get("result") for row in results.values()}
+    applied = bool(states & {"applied", "partial"})
+    if states & {"failed", "partial"}:
+        overall = "partial" if applied else "failed"
+    elif applied:
+        overall = "applied"
+    else:
+        overall = "skipped" if states == {"skipped"} else "up_to_date"
     push(100, "本轮自动更新结束")
     if applied:
         notice_items = [
-            {"kind": kind, **(row if isinstance(row, dict) else {})}
+            {"kind": kind, **row}
             for kind, row in results.items()
-            if str((row or {}).get("result") or "") in ("applied", "partial")
+            if row.get("result") in {"applied", "partial", "failed"}
         ]
         try:
             await notify_superusers_auto_update(notice_items, config=cfg)
@@ -889,11 +926,14 @@ def format_plugin_update_item(item: Any) -> str:
 
 
 def format_auto_update_notify_message(items: list[dict[str, Any]]) -> str:
-    lines = ["【自动更新完成】", "本轮已应用："]
+    lines = ["【自动更新结果】"]
     labels = {"webui": "WebUI", "bot": "Bot", "plugins": "插件"}
     for item in items:
         kind = str(item.get("kind") or "").strip()
         label = labels.get(kind, kind or "项")
+        if item.get("result") == "failed":
+            lines.append(f"· {label}：失败（{item.get('error') or '请查看日志'}）")
+            continue
         tag = str(item.get("tag") or item.get("last_applied_tag") or item.get("message") or "").strip()
         from_tag = str(item.get("from_tag") or "").strip()
         if kind in {"webui", "bot"} and from_tag and tag:
@@ -910,12 +950,14 @@ def format_auto_update_notify_message(items: list[dict[str, Any]]) -> str:
                         for entry in failed
                         if isinstance(entry, dict)
                     )
-                if item.get("restart_scheduled"):
-                    lines.append("· 已安排重启 Bot")
                 continue
             elif not tag:
                 tag = "已更新"
         lines.append(f"· {label}" + (f"：{tag}" if tag else ""))
+    if any(item.get("restart_scheduled") for item in items):
+        lines.append("· 已安排重启 Bot")
+    elif any("restart_scheduled" in item for item in items):
+        lines.append("· 未安排重启，请先检查更新结果。")
     return "\n".join(lines)
 
 
@@ -1012,7 +1054,10 @@ def reschedule_webui_auto_update_job(config: Any | None = None) -> None:
         job = await create_update_apply_job("auto")
         try:
             result = await run_auto_update_tick(progress_job_id=job.job_id)
-            job.push("done", "定时更新结束", progress_percent=100, result=result)
+            if result["result"] in {"failed", "partial"}:
+                job.push("failed", error="定时更新有项目失败，请查看各项结果", result=result)
+            else:
+                job.push("done", "定时更新结束", progress_percent=100, result=result)
         except Exception:  # noqa: BLE001
             logger.exception("[WebUI] 自动更新调度执行失败")
         finally:

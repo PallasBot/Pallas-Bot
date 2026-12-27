@@ -12,10 +12,13 @@ import tempfile
 import time
 import zipfile
 from collections.abc import AsyncIterator, Callable  # noqa: TC003
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
+from functools import wraps
+from html.parser import HTMLParser
 from operator import itemgetter
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import unquote, urlsplit
 
 import httpx
 from nonebot import logger
@@ -26,6 +29,7 @@ from pallas.core.foundation.bot_version import (
     pallas_bot_repo_root,
 )
 from pallas.core.foundation.config.repo_settings import repo_env_raw_value
+from pallas.core.foundation.fs_lock import atomic_write_text, try_interprocess_file_lock
 from pallas.core.foundation.paths import resource_dir
 from pallas.core.shared.utils.format_exception import format_exception_for_log
 from pallas.core.shared.utils.git_mirror import (
@@ -230,9 +234,7 @@ def _resolved_extract_root(archive_dir: Path) -> Path:
     subdirs = [d for d in archive_dir.iterdir() if d.is_dir()]
     if len(subdirs) == 1 and (subdirs[0] / "index.html").is_file():
         return subdirs[0]
-    if len(subdirs) == 1:
-        return subdirs[0]
-    return archive_dir
+    raise ValueError("WebUI 缺少 index.html")
 
 
 def _safe_extract_zip(zf: zipfile.ZipFile, extract_root: Path) -> None:
@@ -258,19 +260,155 @@ def _safe_extract_zip(zf: zipfile.ZipFile, extract_root: Path) -> None:
             shutil.copyfileobj(src, dst)
 
 
-def _sync_extract_dist_zip_file(zip_path: Path, public_dir: Path) -> None:
-    public_dir.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory() as tmp:
+class UpdateBusyError(Exception):
+    pass
+
+
+_update_owners: set[asyncio.Task] = set()
+
+
+@contextmanager
+def update_lock():
+    task = asyncio.current_task()
+    if task in _update_owners:
+        yield
+        return
+    with try_interprocess_file_lock(pb_webui_data_dir() / "update.lock") as acquired:
+        if not acquired:
+            raise UpdateBusyError("已有更新任务在进行，请稍后再试。")
+        _update_owners.add(task)
+        try:
+            yield
+        finally:
+            _update_owners.remove(task)
+
+
+def exclusive_update(error_type):
+    def decorate(fn):
+        @wraps(fn)
+        async def run(*args, **kwargs):
+            try:
+                with update_lock():
+                    return await fn(*args, **kwargs)
+            except UpdateBusyError as exc:
+                if error_type is BotGitUpdateError:
+                    raise BotGitUpdateError(str(exc), status_code=409) from exc
+                raise error_type(str(exc)) from exc
+
+        return run
+
+    return decorate
+
+
+class EntryAssets(HTMLParser):
+    def __init__(self, root: Path):
+        super().__init__()
+        self.root = root.resolve()
+
+    def handle_starttag(self, tag, attrs):
+        fields = dict(attrs)
+        if tag == "script":
+            ref = fields.get("src")
+        elif tag == "link" and set((fields.get("rel") or "").lower().split()) & {
+            "stylesheet",
+            "modulepreload",
+            "preload",
+        }:
+            ref = fields.get("href")
+        else:
+            return
+        url = urlsplit(ref or "")
+        if url.scheme or url.netloc or not url.path:
+            return
+        path = self.root / unquote(url.path).removeprefix("/pallas/").lstrip("/")
+        if not path.resolve().is_relative_to(self.root) or not path.is_file() or not path.stat().st_size:
+            raise ValueError(f"WebUI 入口引用的资源缺失或为空：{ref}")
+
+
+def validate_dist_tree(source: Path, tag: str) -> None:
+    entry = source / "index.html"
+    if not entry.is_file() or not (html := entry.read_text(encoding="utf-8-sig").strip()):
+        raise ValueError("WebUI 缺少有效的 index.html")
+    parser = EntryAssets(source)
+    parser.feed(html)
+    parser.close()
+    version = source / "console-version.json"
+    if tag and version.is_file():
+        meta = json.loads(version.read_text(encoding="utf-8"))
+        if not isinstance(meta, dict):
+            raise ValueError("WebUI 版本信息无效")
+        if tag.startswith("dev-"):
+            matches = meta.get("commit") == tag[4:]
+        else:
+            matches = str(meta.get("version") or meta.get("tag")).removeprefix("v") == tag.removeprefix("v")
+        if not matches:
+            raise ValueError(f"WebUI 安装包与所选版本 {tag} 不一致")
+
+
+def recover_webui_install(public: Path) -> None:
+    """持锁调用。事务标记删除前中断，恢复原目录和版本。"""
+    journal = public.with_name(f".{public.name}.install.json")
+    backup = public.with_name(f".{public.name}.previous")
+    if journal.exists():
+        state = json.loads(journal.read_text(encoding="utf-8"))
+        if backup.exists() or not state["had_public"]:
+            if public.exists():
+                shutil.rmtree(public)
+            if backup.exists():
+                backup.rename(public)
+        version = webui_version_path()
+        if state["version"] is None:
+            version.unlink(missing_ok=True)
+        elif not version.exists() or version.read_text(encoding="utf-8") != state["version"]:
+            atomic_write_text(version, state["version"])
+        journal.unlink()
+    if backup.exists():
+        shutil.rmtree(backup)
+
+
+def activate_dist(source: Path, public: Path, tag: str | None, url: str) -> None:
+    recover_webui_install(public)
+    journal = public.with_name(f".{public.name}.install.json")
+    backup = public.with_name(f".{public.name}.previous")
+    version = webui_version_path()
+    previous = version.read_text(encoding="utf-8") if version.exists() else None
+    atomic_write_text(journal, json.dumps({"had_public": public.exists(), "version": previous}))
+    try:
+        if public.exists():
+            public.rename(backup)
+        source.rename(public)
+        if tag is not None:
+            save_installed_webui_version(tag, url)
+        journal.unlink()
+    except BaseException:
+        recover_webui_install(public)
+        raise
+    if backup.exists():
+        shutil.rmtree(backup, ignore_errors=True)
+
+
+def _sync_extract_dist_zip_file(zip_path: Path, public_dir: Path, tag: str | None = None, url: str = "") -> None:
+    public_dir.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=public_dir.parent) as tmp:
         tpath = Path(tmp)
         extract_root = tpath / "extracted"
         extract_root.mkdir()
         with zipfile.ZipFile(zip_path) as zf:
             _safe_extract_zip(zf, extract_root)
         source = _resolved_extract_root(extract_root)
-        if public_dir.exists():
-            shutil.rmtree(public_dir)
-        public_dir.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(source, public_dir, dirs_exist_ok=True)
+        validate_dist_tree(source, tag or "")
+        activate_dist(source, public_dir, tag, url)
+
+
+async def install_dist_archive(zip_path: Path, public: Path, tag: str | None = None, url: str = "") -> None:
+    # 取消请求不会停止工作线程，等切换完成后再释放更新锁。
+    with update_lock():
+        task = asyncio.create_task(asyncio.to_thread(_sync_extract_dist_zip_file, zip_path, public, tag, url))
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            await task
+            raise
 
 
 def _read_webui_release_manifest_from_archive(archive_path: Path) -> dict[str, int | str]:
@@ -326,7 +464,7 @@ async def extract_bundled_webui_dist(
                 token=token,
                 current_commit=current_commit,
             )
-        await asyncio.to_thread(_sync_extract_dist_zip_file, archive_path, public_dir)
+        await install_dist_archive(archive_path, public_dir)
     except Exception as e:  # noqa: BLE001
         logger.warning("[WebUI] 内置 WebUI dist 解压失败：{}", format_exception_for_log(e))
         return False
@@ -489,6 +627,7 @@ async def download_and_extract_dist_zip(
     url: str,
     *,
     follow_redirects: bool = True,
+    installed_tag: str = "",
     on_download_progress: Callable[[StreamDownloadProgress], None] | None = None,
     on_stage: ProgressReporter | None = None,
     require_compatible_manifest: bool = False,
@@ -531,7 +670,7 @@ async def download_and_extract_dist_zip(
             )
             if on_stage is not None:
                 on_stage(85, "正在解压 WebUI dist…")
-        await asyncio.to_thread(_sync_extract_dist_zip_file, zip_path, public_dir)
+        await install_dist_archive(zip_path, public_dir, installed_tag, url)
         logger.info("[WebUI] 已解压 dist 到 {}", public_dir)
         if on_stage is not None:
             on_stage(92, "解压完成")
@@ -591,7 +730,7 @@ def save_installed_webui_version(tag: str, asset_url: str = "") -> None:
         "asset_url": (asset_url or "").strip(),
         "installed_at": time.time(),
     }
-    path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    atomic_write_text(path, json.dumps(data, ensure_ascii=False, indent=2))
 
 
 _BOT_ROOT = pallas_bot_repo_root()
@@ -1362,16 +1501,11 @@ async def apply_bot_repository_update(
     github_token: str = "",
     repo: str = "PallasBot/Pallas-Bot",
     track: str = "release",
+    require_clean: bool = False,
     preferred_branch: str = "",
     on_progress: ProgressReporter | None = None,
 ) -> dict[str, str]:
-    """在仓库根目录执行 git 更新。
-
-    ``track=release``：正式版切到最新 release tag；无 exact tag 的开发克隆走 ff-only pull。
-    ``track=branch``：始终 pull 跟踪分支 tip（不强制 checkout tag）。
-
-    不在此函数内重启进程。标签切换前自动 stash；分支拉取使用 --autostash。
-    """
+    """正式版定位到发布标签，分支模式定位到对应远端提交。"""
     from packages.pb_webui.bot_git_manage import apply_bot_git_target
 
     update_track = normalize_bot_update_track(track)
@@ -1389,6 +1523,7 @@ async def apply_bot_repository_update(
         preferred_branch=preferred_branch,
         target_ref="",
         strategy="safe",
+        require_clean=require_clean,
         on_progress=on_progress,
     )
 

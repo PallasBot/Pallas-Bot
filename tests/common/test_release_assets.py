@@ -35,6 +35,111 @@ def test_webui_release_repack(tmp_path, monkeypatch):
         repack("v1.0.0", "a" * 40)
 
 
+@pytest.mark.asyncio
+async def test_webui_install_keeps_live_tree_on_invalid_assets_or_metadata_failure(webui_release_feed, monkeypatch):
+    from packages.pb_webui import manager
+    from pallas.console.cli import update_ops
+
+    public = manager.webui_public_path()
+    public.mkdir(parents=True)
+    entry = public / "index.html"
+    entry.write_text("previous")
+    manager.save_installed_webui_version("v0.9.0")
+    previous = manager.webui_version_path().read_bytes()
+
+    def archive(url, path, **kwargs):
+        with ZipFile(path, "w") as bundle:
+            bundle.writestr(
+                "release-manifest.json",
+                json.dumps({
+                    "schema_version": 1,
+                    "requires": {"bot": {"min_commit": "1" * 40}},
+                }),
+            )
+            if html:
+                bundle.writestr("index.html", html)
+            bundle.writestr("console-version.json", json.dumps({"version": version}))
+
+    monkeypatch.setattr(manager, "_sync_download_webui_zip", archive)
+    version = "v1.0.0"
+    for html in ("", '<script src="/pallas/assets/missing.js"></script>', '<link rel="stylesheet" href="app.css">'):
+        with pytest.raises(update_ops.WebuiUpdateError):
+            await update_ops.apply_webui_dist_update()
+        assert entry.read_text() == "previous" and manager.webui_version_path().read_bytes() == previous
+
+    html = "<html>new</html>"
+    version = "v2.0.0"
+    with pytest.raises(update_ops.WebuiUpdateError, match="不一致"):
+        await update_ops.apply_webui_dist_update()
+    version = "v1.0.0"
+
+    def fail_save(*args, **kwargs):
+        raise OSError("metadata write failed")
+
+    monkeypatch.setattr(manager, "save_installed_webui_version", fail_save)
+    with pytest.raises(update_ops.WebuiUpdateError, match="metadata write failed"):
+        await update_ops.apply_webui_dist_update()
+    assert entry.read_text() == "previous" and manager.webui_version_path().read_bytes() == previous
+
+
+@pytest.mark.asyncio
+async def test_webui_update_refuses_busy_install_lock(webui_release_feed, tmp_path):
+    from pallas.console.cli import update_ops
+    from pallas.console.webui import update_manager as manager
+
+    script = """
+import sys
+from pathlib import Path
+from pallas.core.foundation.fs_lock import try_interprocess_file_lock
+with try_interprocess_file_lock(Path(sys.argv[1])) as acquired:
+    print(acquired, flush=True)
+    sys.stdin.read()
+"""
+    with subprocess.Popen(
+        [sys.executable, "-c", script, str(tmp_path / "update.lock")],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    ) as holder:
+        assert holder.stdout.readline().strip() == "True"
+        with pytest.raises(update_ops.WebuiUpdateError, match="更新任务"):
+            await update_ops.apply_webui_dist_update()
+        with pytest.raises(manager.BotGitUpdateError, match="更新任务"):
+            await update_ops.apply_docker_bot_release(github_token="", repo="invalid")
+    assert (await update_ops.apply_webui_dist_update())["tag"] == "v1.0.0"
+
+
+def test_webui_interrupted_switch_restores_both_files(webui_release_feed, tmp_path):
+    from packages.pb_webui import manager
+
+    public = manager.webui_public_path()
+    public.mkdir()
+    (public / "index.html").write_text("old")
+    manager.save_installed_webui_version("v0.9.0")
+    staged = tmp_path / "staged"
+    staged.mkdir()
+    (staged / "index.html").write_text("new")
+    script = """
+import os, sys
+from pathlib import Path
+from pallas.console.webui import update_manager as manager
+public = Path(sys.argv[1])
+manager.pb_webui_data_dir = lambda: public.parent
+save = manager.save_installed_webui_version
+def interrupt(*args):
+    save(*args)
+    os._exit(42)
+manager.save_installed_webui_version = interrupt
+manager.activate_dist(public.parent / "staged", public, "v1.0.0", "")
+"""
+    assert subprocess.run([sys.executable, "-c", script, str(public)], timeout=15).returncode == 42
+    assert (public / "index.html").read_text() == "new"
+    assert manager.get_installed_webui_version()["tag"] == "v1.0.0"
+    manager.recover_webui_install(public)
+    assert (public / "index.html").read_text() == "old"
+    assert manager.get_installed_webui_version()["tag"] == "v0.9.0"
+
+
 def test_release_contributors_thank_only_external_pr_authors():
     subjects = [
         "feat(llm): 支持 TinyFish 联网搜索后端 (#420)",

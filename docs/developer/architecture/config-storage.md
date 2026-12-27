@@ -29,6 +29,10 @@ Bot 与 WebUI 各保留一份成功检查摘要，原子写入 `data/pb_webui/co
 
 `update/webui/versions` 的 `batch_start=-1` 返回候选版本及说明，`pending` 项不可安装。前端按 `next_batch` 每次验证最多 4 项，按标签核对后合并结果。省略参数沿用完整验证，兼容旧客户端。
 
+CLI、控制台、私聊、定时更新及首次部署通过 `data/pb_webui/update.lock` 互斥。同一异步任务可以嵌套调用安装入口；多目标任务持锁到整轮结束，最后统一决定是否重启。自动更新在检查前和 Git 写入前检查工作区，手动安全更新按 stash 提交 ID 恢复改动，冲突时停止。
+
+WebUI 在静态目录同卷解压，检查入口、本地依赖和包内声明的版本。以 React 为例，切换前将旧版本信息写入 `.public-react.install.json`，旧目录改名为 `.public-react.previous`，新版就位后原子替换 `version.json`，删除事务标记后清理旧目录。切换异常、下次启动或再次安装时若标记仍在，持锁恢复旧目录及版本。目录切换分两次改名，期间可能出现短暂的资源请求失败。
+
 ## 合并顺序
 
 ```text

@@ -28,6 +28,9 @@ async def test_chat_update_blocks_dirty_tree_and_overlapping_requests(monkeypatc
     from unittest.mock import AsyncMock
 
     from packages.pb_core import restart_notify, update
+    from pallas.console.webui import update_manager
+
+    monkeypatch.setattr(update_manager, "pb_webui_data_dir", lambda: tmp_path)
 
     run = partial(update.apply_update_action, user_id=42, bot_id=1)
 
@@ -51,6 +54,16 @@ async def test_chat_update_blocks_dirty_tree_and_overlapping_requests(monkeypatc
     apply.assert_awaited_once()
     pending = restart_notify.load_restart_notify_pending()
     assert (pending.user_id, pending.bot_id, pending.mode) == (42, 1, "update")
+    events = []
+    monkeypatch.setattr(
+        "pallas.console.cli.bot_process.schedule_bot_restart", lambda **kw: events.append("restart") or True
+    )
+    monkeypatch.setattr(update, "_apply_plugins", AsyncMock(return_value={"result": "applied"}))
+    monkeypatch.setattr(update, "_apply_bot", AsyncMock(return_value={"result": "failed", "error": "stash conflict"}))
+    assert "stash conflict" in await run("all")
+    assert not events
+    await run("plugins")
+    assert events == ["restart"]
 
 
 def test_format_runtime_status_text_includes_version_line(monkeypatch):

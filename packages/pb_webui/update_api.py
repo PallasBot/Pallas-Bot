@@ -915,6 +915,9 @@ def register_update_router(
                 overall = str((tick or {}).get("result") or "")
                 if overall == "applied":
                     j.message = "已自动更新"
+                elif overall == "partial":
+                    j.message = "部分更新失败，请查看各项结果"
+                    j.push("failed", error=j.message, progress_percent=j.progress_percent, result=status)
                 elif overall == "up_to_date":
                     j.message = "各项均已是最新或无可应用更新"
                 elif overall == "skipped":

@@ -289,9 +289,9 @@ async def _apply_bot() -> dict[str, Any]:
     if isinstance(out, dict) and out.get("result") == "skipped":
         reason = str(out.get("reason") or "")
         # 自动更新只接受干净 release_tag；超管手动仍可走完整 apply
-        if reason.startswith("deploy:"):
+        if reason.startswith("deploy:") and reason != "deploy:dirty":
             try:
-                data = await apply_bot_update(restart=True)
+                data = await apply_bot_update(restart=False, require_clean=True)
                 return {
                     "result": "applied",
                     "tag": str(data.get("tag") or "").strip(),
@@ -336,8 +336,6 @@ def _plugins_extra(out: dict[str, Any]) -> str:
             else:
                 parts.append(str(item))
         bits.append("失败：" + "、".join(parts))
-    if out.get("restart_scheduled"):
-        bits.append("后续：已安排重启 Bot")
     return ("\n" + "\n".join(bits)) if bits else ""
 
 
@@ -387,7 +385,7 @@ def restart_note(out: dict[str, Any], user_id: int, bot_id: int) -> str:
     from .restart_notify import record_restart_notify
 
     if not out.get("restart_scheduled"):
-        return "\n未安排自动重启，请手动重启。" if out.get("result") == "applied" else ""
+        return "\n未安排自动重启，请检查更新结果后手动重启。" if out else ""
     try:
         record_restart_notify(user_id=user_id, bot_id=bot_id, mode="update")
         return "\n已安排重启，上线后会私聊通知。"
@@ -398,7 +396,7 @@ def restart_note(out: dict[str, Any], user_id: int, bot_id: int) -> str:
 
 async def apply_update_action(action: UpdateAction, *, user_id: int, bot_id: int) -> str:
     """应用或检查更新。"""
-    from pallas.console.webui.update_apply_progress import create_update_apply_job, has_active_update_apply_job
+    from pallas.console.webui.update_apply_progress import has_active_update_apply_job
 
     if action == "help":
         return update_usage_text()
@@ -411,6 +409,19 @@ async def apply_update_action(action: UpdateAction, *, user_id: int, bot_id: int
 
     if action not in {"all", "both", "bot", "webui", "plugins"}:
         return update_usage_text()
+    from pallas.console.webui.update_manager import UpdateBusyError, update_lock
+
+    try:
+        with update_lock():
+            return await apply_locked_action(action, user_id, bot_id)
+    except UpdateBusyError as exc:
+        return str(exc)
+
+
+async def apply_locked_action(action: UpdateAction, user_id: int, bot_id: int) -> str:
+    from packages.pb_webui.webui_auto_update import finish_update_restart
+    from pallas.console.webui.update_apply_progress import create_update_apply_job
+
     job = await create_update_apply_job("auto")
     job.push("running", "正在执行私聊更新")
     rows: list[tuple[str, dict[str, Any]]] = []
@@ -420,18 +431,20 @@ async def apply_update_action(action: UpdateAction, *, user_id: int, bot_id: int
             return "本地有未提交修改，已取消更新。"
         if action in {"all", "both", "webui"}:
             rows.append(("WebUI", await _apply_webui()))
+        plugins = {}
+        out = {}
         if action in {"all", "plugins"}:
-            rows.append(("插件", await _apply_plugins()))
-        note = ""
+            plugins = await _apply_plugins()
+            rows.append(("插件", plugins))
         if action in {"all", "both", "bot"}:
             out = await _apply_bot()
             rows.append(("Bot", out))
-            note = restart_note(out, user_id, bot_id)
+        note = restart_note(finish_update_restart(out, plugins), user_id, bot_id)
         lines = [
             _summarize_target(label, row) + (_plugins_extra(row) if label == "插件" else "") for label, row in rows
         ]
         result = "\n".join(lines) + note
-        if any(row.get("result") == "failed" for _, row in rows):
+        if any(row.get("result") in {"failed", "partial"} for _, row in rows):
             job.push("failed", error=result)
         else:
             job.push("done", result, progress_percent=100)

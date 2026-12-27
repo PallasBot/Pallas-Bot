@@ -23,6 +23,9 @@ def commit(repo: Path, name: str) -> str:
 @pytest.fixture
 def git_history(tmp_path, monkeypatch, webui_modules):
     from packages.pb_webui import bot_git_manage as manage
+    from packages.pb_webui import manager
+
+    monkeypatch.setattr(manager, "pb_webui_data_dir", lambda: tmp_path)
 
     origin = tmp_path / "origin"
     origin.mkdir()
@@ -54,6 +57,42 @@ async def test_history_compares_ancestry_not_log_order(git_history):
         divergent: "unknown",
         older: "ancestor",
     }
+
+
+@pytest.mark.asyncio
+async def test_conflicting_stash_stops_update_and_keeps_local_edit(git_history):
+    manage, local, older, *_ = git_history
+    (local / "middle").write_text("local edit")
+    with pytest.raises(manage.BotGitUpdateError, match="stash") as failure:
+        await manage.apply_bot_git_target(mode="commit", preferred_branch="dev", target_ref=older)
+    assert failure.value.status_code == 409
+    assert git(local, "rev-parse", "refs/stash") in failure.value.detail
+    assert git(local, "show", "refs/stash:middle") == "local edit"
+    assert git(local, "diff", "--name-only", "--diff-filter=U") == "middle"
+
+
+@pytest.mark.asyncio
+async def test_latest_release_from_branch_checks_out_exact_tag(git_history, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    manage, local, older, _, _, latest = git_history
+    git(local, "checkout", "dev")
+    git(local.parent / "origin", "tag", "--no-sign", "-a", "v1.2.3", "-m", "release", older)
+    git(local, "branch", "v1.2.3", latest)
+    monkeypatch.setattr(manage, "fetch_latest_bot_release", AsyncMock(return_value={"tag": "v1.2.3"}))
+    await manage.apply_bot_git_target(mode="release")
+    assert git(local, "rev-parse", "HEAD") == older
+    assert git(local, "rev-parse", "dev") == latest
+
+
+@pytest.mark.asyncio
+async def test_automatic_update_rechecks_dirty_tree_before_switch(git_history):
+    manage, local, older, middle, *_ = git_history
+    (local / "middle").write_text("edit during fetch")
+    with pytest.raises(manage.DirtyWorktreeError):
+        await manage.apply_bot_git_target(mode="commit", preferred_branch="dev", target_ref=older, require_clean=True)
+    assert git(local, "rev-parse", "HEAD") == middle
+    assert not git(local, "stash", "list")
 
 
 @pytest.mark.asyncio

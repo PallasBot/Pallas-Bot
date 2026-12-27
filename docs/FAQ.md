@@ -117,7 +117,7 @@ A: **不能。**它只缓解「有未提交改动时 checkout/merge 被挡住」
 
 ### 控制台「更新」里 Bot 一键更新失败，提示不是 git 工作副本？
 
-A: 典型于 **Docker 镜像内运行**：容器里没有完整 `.git` 目录，更新页会显示 **`deployment_mode: docker`**，请用 **镜像拉取** 更新 Bot。若在 clone 目录运行仍失败，请根据返回的 **HTTP 详情原文**（或日志）排查：`git fetch` 网络、`fetch` 后仍无对应标签、**stash pop 冲突**，或 **非快进**（开发路径使用 `pull --ff-only`）等。
+A: Docker 镜像内通常没有完整 `.git` 目录，建议拉取新镜像。Git 部署请根据错误详情检查网络、远端标签和工作区状态。若恢复本地改动时发生冲突，先用 `git status` 检查文件，保留提示中的 stash，解决冲突后再重启。见[升级与站点定制](/maintainer/deploy/upgrade)。
 
 ### 怎样减少以后 `git pull` 跟上游冲突？
 

@@ -523,6 +523,7 @@ async def test_plugin_auto_update_policy_skips_notify_and_locked(tmp_path, monke
 
     monkeypatch.setattr(vc, "preferences_path", lambda: tmp_path / "preferences.json")
     monkeypatch.setattr(au, "auto_update_state_path", lambda: tmp_path / "auto_update_state.json")
+    monkeypatch.setattr("pallas.console.webui.update_manager.pb_webui_data_dir", lambda: tmp_path)
     monkeypatch.setattr(
         "pallas.console.webui.community_plugin_install.local_plugin_installed",
         lambda plugin_id: plugin_id == "interact",
@@ -585,8 +586,19 @@ async def test_plugin_auto_update_policy_skips_notify_and_locked(tmp_path, monke
     )
     versions = iter(["0.1.10", "0.1.11"])
     monkeypatch.setattr(au, "_community_plugin_version", lambda _pid: next(versions))
-    monkeypatch.setattr("pallas.console.cli.bot_process.bot_lifecycle_available", lambda: False)
-    result = await au._run_plugins_target(config=cfg)
+    events = []
+
+    async def apply_bot(**kwargs):
+        events.append("bot")
+        return {"result": "applied", "tag": "v4.7.2"}
+
+    monkeypatch.setattr(au, "_run_bot_target", apply_bot)
+    monkeypatch.setattr(
+        "pallas.console.cli.bot_process.schedule_bot_restart", lambda **kw: events.append("restart") or True
+    )
+    tick = await au.run_auto_update_tick(config=cfg, targets=["plugins", "bot"])
+    assert events == ["bot", "restart"]
+    result = tick["targets"]["plugins"]
     assert result["result"] == "applied"
     update_mock.assert_awaited_once_with("pallas-plugin-duel", restart=False, version="4.0.31")
     community_mock.assert_awaited_once_with("interact", backup=True, version="0.1.11")
@@ -594,6 +606,38 @@ async def test_plugin_auto_update_policy_skips_notify_and_locked(tmp_path, monke
         "pallas-plugin-duel": "4.0.31",
         "interact": "0.1.11",
     }
+
+
+@pytest.mark.asyncio
+async def test_auto_update_skips_dirty_branch_and_blocks_restart_after_bot_failure(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+    from packages.pb_webui import manager, webui_auto_update as au
+
+    monkeypatch.setattr(au, "auto_update_state_path", lambda: tmp_path / "auto.json")
+    monkeypatch.setattr(manager, "pb_webui_data_dir", lambda: tmp_path)
+    monkeypatch.setattr(
+        manager,
+        "inspect_bot_deployment",
+        lambda: {
+            "dirty": True,
+            "deployment_mode": "dev_clone",
+            "git_available": True,
+        },
+    )
+    check = AsyncMock(return_value={"has_update": False})
+    monkeypatch.setattr(au, "_load_bot_check", check)
+    cfg = SimpleNamespace(pallas_bot_update_track="branch", pallas_bot_auto_update_enabled=True)
+    result = await au._run_bot_target(config=cfg)
+    assert result["result"] == "skipped"
+    check.assert_not_awaited()
+    restart = Mock()
+    monkeypatch.setattr("pallas.console.cli.bot_process.schedule_bot_restart", restart)
+    monkeypatch.setattr(au, "_run_plugins_target", AsyncMock(return_value={"result": "applied"}))
+    monkeypatch.setattr(au, "_run_bot_target", AsyncMock(return_value={"result": "failed"}))
+    tick = await au.run_auto_update_tick(config=cfg, targets=["plugins", "bot"])
+    assert tick["result"] == "partial"
+    restart.assert_not_called()
 
 
 def test_bot_resource_process_uses_uss_not_rss(monkeypatch) -> None:
