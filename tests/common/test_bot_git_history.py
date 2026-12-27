@@ -86,6 +86,22 @@ async def test_latest_release_from_branch_checks_out_exact_tag(git_history, monk
 
 
 @pytest.mark.asyncio
+async def test_unavailable_dependency_blocks_git_switch_and_keeps_recovery_ref(git_history):
+    manage, local, older, middle, *_ = git_history
+    git(local, "checkout", "-b", "test-build", older)
+    (local / "pyproject.toml").write_text('[project]\ndependencies=["pallas-unavailable-test>=5"]')
+    git(local, "add", "pyproject.toml")
+    target = commit(local, "bad")
+    git(local, "checkout", "--detach", middle)
+    with pytest.raises(manage.BotGitUpdateError, match="pallas-unavailable-test"):
+        await manage.apply_bot_git_target(mode="commit", preferred_branch="dev", target_ref=target, strategy="force")
+    assert git(local, "rev-parse", "HEAD") == middle
+    result = await manage.apply_bot_git_target(mode="commit", preferred_branch="dev", target_ref=older)
+    assert git(local, "rev-parse", result["recovery_ref"]) == middle
+    assert result["target_commit"] == older
+
+
+@pytest.mark.asyncio
 async def test_automatic_update_rechecks_dirty_tree_before_switch(git_history):
     manage, local, older, middle, *_ = git_history
     (local / "middle").write_text("edit during fetch")

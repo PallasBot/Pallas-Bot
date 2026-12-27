@@ -210,6 +210,7 @@ async def pb_webui_startup() -> None:
                     public,
                     candidate,
                     installed_tag=selected_tag,
+                    digest=str(selected.get("digest") or ""),
                     require_compatible_manifest=True,
                     github_token=tok,
                     current_commit=selected_commit,

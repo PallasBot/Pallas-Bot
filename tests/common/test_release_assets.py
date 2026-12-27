@@ -140,6 +140,64 @@ manager.activate_dist(public.parent / "staged", public, "v1.0.0", "")
     assert manager.get_installed_webui_version()["tag"] == "v0.9.0"
 
 
+def test_docker_rollback_restores_code_dependencies_and_merged_files(tmp_path, monkeypatch):
+    from packages.pb_webui import bot_release_bundle as bundle
+    from pallas.console.cli import update_ops
+
+    live, staged = tmp_path / "live", tmp_path / "staged"
+    for root, text in ((live, "old"), (staged, "new")):
+        for name in ("packages/a", "pallas/b", ".pallas-deps/lib", "config/example", "config/pallas.toml", ".env"):
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+    (staged / "newfile").write_text("added")
+    hook = tmp_path / "pallas_runtime_overlay.pth"
+    hook.write_text("previous")
+
+    def fail_import(root):
+        assert root == live
+        assert (live / ".pallas-deps/lib").read_text() == "new"
+        assert (live / "config/pallas.toml").read_text() == (live / ".env").read_text() == "old"
+        raise RuntimeError("import failed")
+
+    monkeypatch.setattr(update_ops, "check_runtime", fail_import)
+    with pytest.raises(RuntimeError, match="import failed"):
+        update_ops.activate_docker_release(bundle.ReleaseBundle("v1", staged), live, tmp_path)
+    assert hook.read_text() == "previous"
+    assert not (live / "newfile").exists()
+    assert all(file.read_text() == "old" for file in live.rglob("*") if file.is_file())
+
+
+@pytest.mark.asyncio
+async def test_webui_space_and_digest_prevent_switch(webui_release_feed, monkeypatch):
+    from packages.pb_webui import manager
+    from types import SimpleNamespace
+
+    public = manager.webui_public_path()
+    with pytest.raises(ValueError, match="SHA"):
+        await manager.download_and_extract_dist_zip(public, "https://example.org/v1/dist", digest="sha256:" + "0" * 64)
+    monkeypatch.setattr("shutil.disk_usage", lambda path: SimpleNamespace(free=1))
+    with pytest.raises(ValueError, match="空间"):
+        await manager.download_and_extract_dist_zip(public, "https://example.org/v1/dist")
+    assert not public.exists()
+
+
+@pytest.mark.asyncio
+async def test_invalid_zip_contents_retry_next_source(webui_modules, tmp_path, monkeypatch):
+    from packages.pb_webui import manager
+
+    def download(url, dest, **kwargs):
+        with ZipFile(dest, "w") as archive:
+            archive.writestr("index.html", "ok" if url == "second" else '<script src="missing.js"></script>')
+
+    monkeypatch.setattr(manager, "pb_webui_data_dir", lambda: tmp_path)
+    monkeypatch.setattr(manager, "sync_stream_download_to_file", download)
+    monkeypatch.setattr(manager, "iter_failover_download_attempts", lambda url: [("a", "first"), ("b", "second")])
+    public = manager.webui_public_path()
+    await manager.download_and_extract_dist_zip(public, "https://example.org/test")
+    assert (public / "index.html").read_text() == "ok"
+
+
 def test_release_contributors_thank_only_external_pr_authors():
     subjects = [
         "feat(llm): 支持 TinyFish 联网搜索后端 (#420)",

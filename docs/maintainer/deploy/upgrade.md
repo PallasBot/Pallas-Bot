@@ -116,6 +116,12 @@ extra_plugin_dirs = ["local/plugins"]
 
 Docker 控制台更新写入当前容器文件层，`restart` 后保留、容器重建后恢复为镜像版本。WebUI 与插件更新仍可使用。Docker 可挂载 `./pallas-bot/local/plugins:/app/local/plugins`；镜像更新只替换代码，挂载的插件与 `data/`、`config/` 保留。
 
+### 更新预检与恢复
+
+Git 更新会检查目标 Python 版本和直接依赖，不会自动改写站点虚拟环境。若缺依赖，请在独立副本切到目标提交，用 `uv sync --locked --inexact`（按需补齐原有 extras）验证后再部署。切换后的启动检查失败时不要重启；先用 `git status` 检查本地改动并备份，确认目录干净后再用错误中给出的 `git switch --detach refs/pallas/updates/<id>` 返回原提交。恢复点只保存提交，无法恢复强制重置丢弃的未提交文件。
+
+Docker 先在临时卷解包并安装隔离依赖；需要足够的临时空间和可写的程序、Python site 目录。更新失败时查看错误中的恢复提示。容器强制终止、磁盘损坏或回滚未完成时，保留数据卷并用原镜像重建；不要把半更新的容器固化为新镜像。安装检查不执行数据库迁移，不负责回滚外部数据。
+
 ### Docker 外挂插件卷
 
 [`docker-compose.yml`](https://github.com/PallasBot/Pallas-Bot/blob/main/docker-compose.yml) 可选挂载：

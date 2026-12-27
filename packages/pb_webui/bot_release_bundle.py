@@ -6,16 +6,17 @@ import asyncio
 import shutil
 import tarfile
 import tempfile
-import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
 from packages.pb_webui.manager import resolve_github_release_asset_urls
 from pallas.core.shared.utils.stream_download import sync_stream_download_to_file
+from pallas.core.shared.utils.update_preflight import require_space, verify_digest
 
 
 class ReleaseBundleError(Exception):
@@ -28,7 +29,7 @@ class ReleaseBundle:
     root: Path
 
 
-PROTECTED_TOP_LEVEL = {".git", "data", "local"}
+PROTECTED_TOP_LEVEL = {".git", "data", "local", ".venv", ".pallas-runtime-version.json"}
 MERGED_DIRECTORIES = {"config", "resource"}
 PROTECTED_MERGED_PATHS = {
     PurePosixPath("config/pallas.toml"),
@@ -65,6 +66,7 @@ def safe_extract_release_bundle(archive_path: Path, stage_dir: Path, *, expected
                     f"发布包版本或根目录不匹配：期望 {expected_root}，实际 {', '.join(sorted(roots)) or '(空)'}"
                 )
             stage_dir.mkdir(parents=True, exist_ok=True)
+            require_space(stage_dir, sum(item.size for item in members))
             archive.extractall(stage_dir, members=members, filter="data")
     except ReleaseBundleError:
         raise
@@ -73,8 +75,8 @@ def safe_extract_release_bundle(archive_path: Path, stage_dir: Path, *, expected
 
     root = stage_dir / expected_root
     required = (root / "pyproject.toml", root / "uv.lock", root / "pallas", root / "packages")
-    if not all(path.exists() for path in required):
-        raise ReleaseBundleError("发布包结构不完整：缺少 pyproject.toml、uv.lock、pallas 或 packages")
+    if not all(path.exists() for path in required) or not (root / "bot.py").is_file():
+        raise ReleaseBundleError("发布包结构不完整：缺少 bot.py、pyproject.toml、uv.lock、pallas 或 packages")
     return ReleaseBundle(tag=expected, root=root)
 
 
@@ -82,72 +84,84 @@ def is_protected_merged_path(relative: PurePosixPath) -> bool:
     return any(relative == protected or protected in relative.parents for protected in PROTECTED_MERGED_PATHS)
 
 
-def merge_directory(source: Path, target: Path, *, top_level: str) -> int:
-    applied = 0
-    for source_path in source.rglob("*"):
-        relative = PurePosixPath(top_level, *source_path.relative_to(source).parts)
-        if is_protected_merged_path(relative):
+def release_sources(root: Path):
+    for source in root.iterdir():
+        if source.name in PROTECTED_TOP_LEVEL or source.name.startswith(".env"):
             continue
-        target_path = target.joinpath(*source_path.relative_to(source).parts)
-        if source_path.is_dir():
-            target_path.mkdir(parents=True, exist_ok=True)
-            continue
-        target_path.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(source_path, target_path)
-        applied += 1
-    return applied
+        if source.name in MERGED_DIRECTORIES:
+            for path in source.rglob("*"):
+                if path.is_file() and not is_protected_merged_path(PurePosixPath(path.relative_to(root))):
+                    yield path
+        else:
+            yield source
 
 
-def replace_directory(source: Path, target: Path) -> int:
-    backup = target.with_name(f".{target.name}.pallas-update-backup-{uuid.uuid4().hex}")
-    if target.exists():
-        target.rename(backup)
+def tree_size(path: Path) -> int:
+    if path.is_dir():
+        return sum(item.stat().st_size for item in path.rglob("*") if not item.is_symlink() and item.is_file())
+    return path.stat().st_size if path.exists() else 0
+
+
+@contextmanager
+def release_transaction(bundle: ReleaseBundle, target_root: Path):
+    sources = list(release_sources(bundle.root))
+    targets = [target_root / source.relative_to(bundle.root) for source in sources]
+    for target in targets:
+        if target.resolve() != target_root.resolve() / target.relative_to(target_root):
+            raise ReleaseBundleError(f"拒绝覆盖链接路径：{target}")
+        if target.is_mount():
+            raise ReleaseBundleError(f"拒绝覆盖独立挂载点：{target}")
+    require_space(target_root, sum(map(tree_size, sources)) + sum(map(tree_size, targets)))
+    backup = Path(tempfile.mkdtemp(prefix=".pallas-backup-", dir=target_root))
+    changes: list[tuple[Path, Path | None]] = []
     try:
-        shutil.copytree(source, target)
-    except Exception:
-        shutil.rmtree(target, ignore_errors=True)
-        if backup.exists():
-            backup.rename(target)
-        raise
-    shutil.rmtree(backup, ignore_errors=True)
-    return sum(1 for path in source.rglob("*") if path.is_file())
-
-
-def replace_file(source: Path, target: Path) -> None:
-    target.parent.mkdir(parents=True, exist_ok=True)
-    staged = target.with_name(f".{target.name}.pallas-update-{uuid.uuid4().hex}")
-    shutil.copy2(source, staged)
-    staged.replace(target)
-
-
-def apply_release_bundle(bundle: ReleaseBundle, target_root: Path) -> dict[str, Any]:
-    target_root.mkdir(parents=True, exist_ok=True)
-    applied = 0
-    for source in bundle.root.iterdir():
-        if source.name in PROTECTED_TOP_LEVEL:
-            continue
-        target = target_root / source.name
-        if source.is_dir():
-            if source.name in MERGED_DIRECTORIES:
-                applied += merge_directory(source, target, top_level=source.name)
+        for source, target in zip(sources, targets, strict=True):
+            saved = backup / target.relative_to(target_root) if target.exists() else None
+            if saved:
+                saved.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(target, saved)
+            changes.append((target, saved))
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if source.is_dir():
+                shutil.copytree(source, target)
             else:
-                applied += replace_directory(source, target)
-            continue
-        replace_file(source, target)
-        applied += 1
-    return {"tag": bundle.tag, "applied_file_count": applied}
+                shutil.copy2(source, target)
+        yield {
+            "tag": bundle.tag,
+            "applied_file_count": sum(
+                1 for s in sources for p in ([s] if s.is_file() else s.rglob("*")) if p.is_file()
+            ),
+        }
+    except BaseException:
+        failures = []
+        for target, saved in reversed(changes):
+            try:
+                if target.is_dir():
+                    shutil.rmtree(target)
+                else:
+                    target.unlink(missing_ok=True)
+                if saved:
+                    shutil.move(saved, target)
+            except OSError:
+                failures.append(str(target))
+        if failures:
+            raise ReleaseBundleError(f"回滚未完成：{failures}。保留备份 {backup}，请勿重启，建议从原镜像重建") from None
+        shutil.rmtree(backup, ignore_errors=True)
+        raise
+    else:
+        shutil.rmtree(backup, ignore_errors=True)
 
 
-async def install_docker_release_bundle(
+async def prepare_docker_release_bundle(
     *,
-    target_root: Path,
+    temp_root: Path,
     repo: str,
     tag: str,
     github_token: str = "",
     on_progress: Callable[[int, str], None] | None = None,
-) -> dict[str, Any]:
+) -> ReleaseBundle:
     release_tag = (tag or "").strip()
-    if not release_tag:
+    if not release_tag or "/" in release_tag or "\\" in release_tag:
         raise ReleaseBundleError("缺少 Release 版本")
 
     def report(percent: int, message: str) -> None:
@@ -156,32 +170,23 @@ async def install_docker_release_bundle(
 
     asset = f"pallas-bot-{release_tag}.tar.gz"
     report(5, "解析 Release 下载地址…")
-    urls = await resolve_github_release_asset_urls(repo, asset, release_tag, token=github_token)
+    digests = {}
+    urls = await resolve_github_release_asset_urls(repo, asset, release_tag, token=github_token, digests=digests)
     if not urls:
         raise ReleaseBundleError(f"Release {release_tag} 缺少部署包 {asset}")
 
-    with tempfile.TemporaryDirectory(prefix="pallas-bot-release-") as tmp:
-        temp_root = Path(tmp)
-        archive_path = temp_root / asset
-        errors: list[str] = []
-        report(15, "下载 Release 部署包…")
-        for url in urls:
-            try:
-                await asyncio.to_thread(sync_stream_download_to_file, url, archive_path, update_network=True)
-                errors.clear()
-                break
-            except Exception as err:  # noqa: BLE001
-                errors.append(f"{url}: {err}")
-        if errors:
-            raise ReleaseBundleError("Release 部署包下载失败：" + " | ".join(errors))
-
-        report(60, "校验并解压 Release 部署包…")
-        bundle = await asyncio.to_thread(
-            safe_extract_release_bundle,
-            archive_path,
-            temp_root / "stage",
-            expected_tag=release_tag,
-        )
-        report(75, "应用 Release 程序文件…")
-        result = await asyncio.to_thread(apply_release_bundle, bundle, target_root)
-    return result
+    archive_path = temp_root / asset
+    require_space(temp_root)
+    errors: list[str] = []
+    for index, url in enumerate(urls):
+        try:
+            report(15, "下载 Release 部署包…")
+            await asyncio.to_thread(sync_stream_download_to_file, url, archive_path, update_network=True)
+            report(60, "校验并解压 Release 部署包…")
+            await asyncio.to_thread(verify_digest, archive_path, digests.get(asset, ""))
+            return await asyncio.to_thread(
+                safe_extract_release_bundle, archive_path, temp_root / f"stage-{index}", expected_tag=release_tag
+            )
+        except Exception as err:  # noqa: BLE001
+            errors.append(str(err))
+    raise ReleaseBundleError("Release 部署包下载或校验失败：" + " | ".join(errors))

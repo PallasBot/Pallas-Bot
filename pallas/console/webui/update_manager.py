@@ -60,6 +60,7 @@ from pallas.core.shared.utils.stream_download import (
     sync_stream_download_to_file,
 )
 from pallas.core.shared.utils.update_network import update_git_options, update_httpx_options
+from pallas.core.shared.utils.update_preflight import require_space, verify_digest
 
 ProgressReporter = Callable[[int, str], None]
 
@@ -70,6 +71,7 @@ async def resolve_github_release_asset_urls(
     tag: str = "",
     *,
     token: str = "",
+    digests: dict[str, str] | None = None,
 ) -> list[str]:
     """先查 release 资产列表再选下载 URL；失败时回退到直链候选。"""
     preferred = (preferred_asset or "").strip()
@@ -115,6 +117,8 @@ async def resolve_github_release_asset_urls(
                     if not name or not url:
                         continue
                     urls[name] = url
+                    if name == preferred and digests is not None and item.get("digest"):
+                        digests.setdefault(name, str(item["digest"]))
                 if preferred in urls:
                     candidates.append(urls[preferred])
                 elif urls:
@@ -394,6 +398,7 @@ def _sync_extract_dist_zip_file(zip_path: Path, public_dir: Path, tag: str | Non
         extract_root = tpath / "extracted"
         extract_root.mkdir()
         with zipfile.ZipFile(zip_path) as zf:
+            require_space(public_dir.parent, sum(item.file_size for item in zf.infolist()))
             _safe_extract_zip(zf, extract_root)
         source = _resolved_extract_root(extract_root)
         validate_dist_tree(source, tag or "")
@@ -583,43 +588,16 @@ def _sync_download_webui_zip(
     follow_redirects: bool,
     on_progress: Callable[[StreamDownloadProgress], None] | None = None,
 ) -> None:
-    last_exc: Exception | None = None
     progress = chain_webui_download_progress(_webui_download_progress_log, on_progress)
-    attempts = list(iter_failover_download_attempts(url))
-    for i, (mirror_id, attempt_url) in enumerate(attempts, start=1):
-        preview = attempt_url if len(attempt_url) <= 200 else attempt_url[:197] + "..."
-        logger.info(
-            "[WebUI] WebUI dist 尝试下载 {}/{} mirror={} {}",
-            i,
-            len(attempts),
-            mirror_id,
-            preview,
-        )
-        try:
-            sync_stream_download_to_file(
-                attempt_url,
-                dest,
-                follow_redirects=follow_redirects,
-                timeout=httpx.Timeout(300.0, connect=60.0),
-                progress_percent_step=5,
-                on_progress=progress,
-                update_network=True,
-            )
-            if not zipfile.is_zipfile(dest):
-                raise ValueError("镜像未返回有效 ZIP 压缩包")
-            logger.info("[WebUI] WebUI dist download completed through mirror [{}]", mirror_id)
-            return
-        except Exception as e:  # noqa: BLE001
-            last_exc = e
-            logger.warning(
-                "[WebUI] WebUI dist download through mirror [{}] failed: [{}]",
-                mirror_id,
-                format_github_source_error(e),
-            )
-            continue
-    if last_exc:
-        raise last_exc
-    raise RuntimeError("无可用镜像源")
+    sync_stream_download_to_file(
+        url,
+        dest,
+        follow_redirects=follow_redirects,
+        timeout=httpx.Timeout(300.0, connect=60.0),
+        progress_percent_step=5,
+        on_progress=progress,
+        update_network=True,
+    )
 
 
 async def download_and_extract_dist_zip(
@@ -628,6 +606,7 @@ async def download_and_extract_dist_zip(
     *,
     follow_redirects: bool = True,
     installed_tag: str = "",
+    digest: str = "",
     on_download_progress: Callable[[StreamDownloadProgress], None] | None = None,
     on_stage: ProgressReporter | None = None,
     require_compatible_manifest: bool = False,
@@ -647,30 +626,42 @@ async def download_and_extract_dist_zip(
     if on_stage is not None:
         on_stage(8, "开始下载 WebUI dist…")
 
+    require_space(public_dir.parent)
+    require_space(Path(tempfile.gettempdir()))
     tmp_zip = tempfile.NamedTemporaryFile(delete=False, suffix=".zip")
     zip_path = Path(tmp_zip.name)
     tmp_zip.close()
 
     try:
-        await asyncio.to_thread(
-            _sync_download_webui_zip,
-            url,
-            zip_path,
-            follow_redirects=follow_redirects,
-            on_progress=on_download_progress,
-        )
-        if on_stage is not None:
-            stage_message = "正在校验 WebUI 兼容性…" if require_compatible_manifest else "正在解压 WebUI dist…"
-            on_stage(82 if require_compatible_manifest else 85, stage_message)
-        if require_compatible_manifest:
-            await validate_webui_dist_archive(
-                zip_path,
-                token=github_token,
-                current_commit=current_commit,
-            )
-            if on_stage is not None:
-                on_stage(85, "正在解压 WebUI dist…")
-        await install_dist_archive(zip_path, public_dir, installed_tag, url)
+        attempts = list(iter_failover_download_attempts(url))
+        if not attempts:
+            raise ValueError("无可用镜像源")
+        for index, (mirror_id, attempt_url) in enumerate(attempts, 1):
+            logger.info("[WebUI] 正在尝试来源 [{}]（{}/{}）", mirror_id, index, len(attempts))
+            try:
+                await asyncio.to_thread(
+                    _sync_download_webui_zip,
+                    attempt_url,
+                    zip_path,
+                    follow_redirects=follow_redirects,
+                    on_progress=on_download_progress,
+                )
+            except Exception:
+                if index == len(attempts):
+                    raise
+                continue
+            try:
+                if on_stage:
+                    on_stage(82, "校验安装包和兼容性…")
+                await asyncio.to_thread(verify_digest, zip_path, digest)
+                if require_compatible_manifest:
+                    await validate_webui_dist_archive(zip_path, token=github_token, current_commit=current_commit)
+                await install_dist_archive(zip_path, public_dir, installed_tag, url)
+                break
+            except (ValueError, WebuiReleaseCompatibilityError, zipfile.BadZipFile):
+                if index == len(attempts):
+                    raise
+                logger.warning("[WebUI] 来源 [{}] 的安装包未通过校验，尝试下一来源", mirror_id)
         logger.info("[WebUI] 已解压 dist 到 {}", public_dir)
         if on_stage is not None:
             on_stage(92, "解压完成")
@@ -1340,6 +1331,9 @@ async def compatible_release_on_page(
             "tag": release_tag,
             "html_url": str(release.get("html_url") or "").strip(),
             "asset_url": asset_url,
+            "digest": next(
+                (item.get("digest") or "" for item in release.get("assets", []) if item.get("name") == asset_name), ""
+            ),
             "body": str(release.get("body") or "").strip(),
             "manifest": manifest,
             "min_bot_commit": minimum,

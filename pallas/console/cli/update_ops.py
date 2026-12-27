@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import sysconfig
+import tempfile
 from collections.abc import Callable  # noqa: TC003
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from nonebot import logger
@@ -17,12 +20,12 @@ from pallas.console.webui.update_manager import (
 )
 from pallas.core.foundation.bot_version import pallas_bot_repo_root, write_runtime_overlay_version
 from pallas.core.foundation.config.repo_settings import merged_repo_settings_upper
+from pallas.core.foundation.fs_lock import atomic_write_text
 from pallas.core.shared.utils.format_exception import format_exception_for_log
 from pallas.core.shared.utils.update_network import update_github_token
+from pallas.core.shared.utils.update_preflight import check_runtime, require_space
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
     from pallas.console.webui.update_manager import WebuiReleaseChannel
 
 ProgressReporter = Callable[[int, str], None]
@@ -56,30 +59,55 @@ async def sync_docker_release_dependencies(
     *,
     on_progress: ProgressReporter | None = None,
 ) -> None:
-    from pallas.console.webui.update_manager import BotGitUpdateError
-
     if on_progress is not None:
         on_progress(86, "同步 Docker Runtime 依赖…")
+    requirements = root.parent / "requirements.txt"
+    deps = root / ".pallas-deps"
+    if deps.exists():
+        raise BotGitUpdateError("部署包包含保留的依赖目录")
+    await run_dependency_step(root, "export", "--frozen", "--no-dev", "--no-emit-project", "-o", str(requirements))
+    await run_dependency_step(root, "pip", "install", "--target", str(deps), "-r", str(requirements), "--no-cache-dir")
+
+
+async def run_dependency_step(root: Path, *args: str) -> None:
     process = await asyncio.create_subprocess_exec(
         "uv",
-        "pip",
-        "install",
-        "--system",
-        ".",
-        "--no-cache-dir",
+        *args,
         cwd=str(root),
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
     try:
-        stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=900)
-    except TimeoutError as err:
+        await asyncio.wait_for(process.communicate(), timeout=900)
+    except (TimeoutError, asyncio.CancelledError) as err:
         process.kill()
         await process.wait()
+        if isinstance(err, asyncio.CancelledError):
+            raise
         raise BotGitUpdateError("Docker Release 依赖同步超时", status_code=504) from err
     if process.returncode != 0:
-        detail = (stderr or stdout or b"").decode("utf-8", errors="replace").strip()
-        raise BotGitUpdateError(f"Docker Release 依赖同步失败：{detail[-2000:]}", status_code=500)
+        raise BotGitUpdateError(
+            f"Docker Release 依赖准备失败（uv {args[0]}），原环境未改动，请检查包源或重建镜像", status_code=500
+        )
+
+
+def activate_docker_release(bundle, root: Path, site: Path) -> dict[str, Any]:
+    from packages.pb_webui.bot_release_bundle import release_transaction
+
+    hook = site / "pallas_runtime_overlay.pth"
+    previous = hook.read_text(encoding="utf-8") if hook.exists() else None
+    with release_transaction(bundle, root) as result:
+        try:
+            atomic_write_text(hook, f"import sys; sys.path.insert(0, {str(root / '.pallas-deps')!r})\n")
+            check_runtime(root)
+            write_runtime_overlay_version(bundle.tag)
+        except BaseException:
+            if previous is None:
+                hook.unlink(missing_ok=True)
+            else:
+                atomic_write_text(hook, previous)
+            raise
+    return result
 
 
 @exclusive_update(BotGitUpdateError)
@@ -90,9 +118,12 @@ async def apply_docker_bot_release(
     target_tag: str = "",
     on_progress: ProgressReporter | None = None,
 ) -> dict[str, Any]:
-    from packages.pb_webui.bot_release_bundle import ReleaseBundleError, install_docker_release_bundle
+    from packages.pb_webui.bot_release_bundle import ReleaseBundleError, prepare_docker_release_bundle
+    from pallas.console.cli.ai_supervisor import running_in_docker
     from pallas.console.webui.update_manager import BotGitUpdateError, fetch_latest_bot_release
 
+    if not running_in_docker():
+        raise BotGitUpdateError("无法确认当前为 Docker 容器，已拒绝覆盖程序和依赖，请检查部署方式")
     tag = (target_tag or "").strip()
     if not tag:
         release = await fetch_latest_bot_release(repo, token=github_token)
@@ -102,19 +133,31 @@ async def apply_docker_bot_release(
 
     root = pallas_bot_repo_root()
     try:
-        result = await install_docker_release_bundle(
-            target_root=root,
-            repo=repo,
-            tag=tag,
-            github_token=github_token,
-            on_progress=on_progress,
-        )
-    except ReleaseBundleError as err:
-        raise BotGitUpdateError(str(err), status_code=400) from err
-    await sync_docker_release_dependencies(root, on_progress=on_progress)
-    if on_progress is not None:
-        on_progress(94, "写入当前容器运行版本…")
-    write_runtime_overlay_version(tag)
+        site = Path(sysconfig.get_path("purelib"))
+        require_space(site)
+        require_space(root)
+        with tempfile.TemporaryDirectory(prefix="pallas-bot-release-", ignore_cleanup_errors=True) as tmp:
+            bundle = await prepare_docker_release_bundle(
+                temp_root=Path(tmp),
+                repo=repo,
+                tag=tag,
+                github_token=github_token,
+                on_progress=on_progress,
+            )
+            await sync_docker_release_dependencies(bundle.root, on_progress=on_progress)
+            await asyncio.to_thread(check_runtime, bundle.root)
+            if on_progress:
+                on_progress(91, "切换程序和依赖并验证启动条件…")
+            task = asyncio.create_task(asyncio.to_thread(activate_docker_release, bundle, root, site))
+            try:
+                result = await asyncio.shield(task)
+            except asyncio.CancelledError:
+                await task
+                raise
+    except (ReleaseBundleError, OSError, ValueError) as err:
+        raise BotGitUpdateError(
+            f"{err}。已停止更新，请检查磁盘和容器日志，必要时用原镜像重建", status_code=400
+        ) from err
     return {
         **result,
         "deployment_mode": "docker",
@@ -200,6 +243,7 @@ async def apply_webui_dist_update(
                 public,
                 candidate,
                 installed_tag=selected_tag,
+                digest=str(selected.get("digest") or ""),
                 on_download_progress=download_progress,
                 on_stage=report,
                 require_compatible_manifest=True,

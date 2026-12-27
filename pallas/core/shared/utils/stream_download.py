@@ -95,6 +95,10 @@ def sync_stream_download_to_file(
                 resp.raise_for_status()
                 raw_len = resp.headers.get("content-length")
                 total: int | None = int(raw_len) if raw_len and raw_len.isdigit() else None
+                if update_network:
+                    from pallas.core.shared.utils.update_preflight import require_space
+
+                    require_space(dest.parent, total or 0)
 
                 with part.open("wb") as out:
                     for chunk in resp.iter_bytes(chunk_size=chunk_size):

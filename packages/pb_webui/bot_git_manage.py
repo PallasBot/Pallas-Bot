@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 import subprocess
+import uuid
 from collections.abc import Callable
 from typing import Any
 
@@ -28,6 +29,7 @@ from pallas.core.shared.utils.format_exception import format_exception_for_log
 from pallas.core.shared.utils.git_mirror import git_update_mirror_attempts
 from pallas.core.shared.utils.github_release import fetch_github_releases, format_github_source_error
 from pallas.core.shared.utils.update_network import update_git_options, update_httpx_options
+from pallas.core.shared.utils.update_preflight import check_git_target, check_runtime, require_space
 
 ProgressReporter = Callable[[int, str], None]
 
@@ -553,6 +555,10 @@ async def apply_bot_git_target(
         )
 
     report(18, "git fetch origin…")
+    try:
+        require_space(root)
+    except ValueError as exc:
+        raise BotGitUpdateError(str(exc), status_code=507) from exc
     await fetch_origin()
 
     release_tag = ""
@@ -596,6 +602,35 @@ async def apply_bot_git_target(
         if rc or not target_sha:
             raise BotGitUpdateError(f"fetch 后仍无法解析标签 {release_tag}")
 
+    report(30, "检查目标版本依赖和磁盘空间…")
+    try:
+        changed = await asyncio.to_thread(check_git_target, root, target_sha)
+    except (ValueError, KeyError, OSError, subprocess.SubprocessError) as exc:
+        raise BotGitUpdateError(f"更新预检失败：{exc}", status_code=409) from exc
+    if changed:
+        report(33, "依赖声明或锁文件有变化，已检查当前环境…")
+    rc, original_sha, _ = await git("rev-parse", "--verify", "HEAD")
+    if rc or not original_sha:
+        raise BotGitUpdateError("无法确认更新前的提交")
+    recovery_ref = f"refs/pallas/updates/{uuid.uuid4().hex}"
+    if original_sha != target_sha and (await git("update-ref", recovery_ref, original_sha))[0]:
+        raise BotGitUpdateError("无法建立 Git 恢复点，已停止更新")
+    recovery = {"target_commit": target_sha, "previous_commit": original_sha}
+    if original_sha != target_sha:
+        recovery["recovery_ref"] = recovery_ref
+        logger.info("Bot 更新前的提交 [{}] 已保留在 [{}]", original_sha, recovery_ref)
+
+    async def verify_runtime() -> None:
+        report(89, "验证启动入口和关键模块…")
+        try:
+            await asyncio.to_thread(check_runtime, root)
+        except (ValueError, KeyError) as exc:
+            ref = recovery.get("recovery_ref", original_sha)
+            raise BotGitUpdateError(
+                f"{exc}。已停止重启，请先保存本地改动，检查 git status，原版本可用 git switch --detach {ref} 恢复。",
+                status_code=409,
+            ) from exc
+
     if apply_strategy == "force":
         hard_ref = target_sha
         report(60, f"强制重置至 {hard_ref[:12]}…")
@@ -607,12 +642,14 @@ async def apply_bot_git_target(
             )
         if (await git("rev-parse", "HEAD"))[1] != hard_ref:
             raise BotGitUpdateError("强制重置后提交与目标不一致")
+        await verify_runtime()
         logger.info("[WebUI] Bot 已 force reset 至 {}", hard_ref[:12])
         report(92, "整理版本信息…")
         after = await asyncio.to_thread(get_bot_current_version)
         display = str(release_tag or after.get("tag") or after.get("commit") or hard_ref[:12]).strip()
         report(98, f"仓库已更新至 {display}")
         return {
+            **recovery,
             "tag": display,
             "message": f"仓库已强制重置至 {display}。请重启 Bot 进程后加载新代码。",
         }
@@ -639,11 +676,13 @@ async def apply_bot_git_target(
     if (await git("ls-files", "--unmerged"))[1]:
         raise BotGitUpdateError("工作区存在未解决的冲突，请先检查 git status，解决前请勿重启。", status_code=409)
     current = await asyncio.to_thread(get_bot_current_version)
-    current_commit_full = await asyncio.to_thread(git_rev_parse_text, "HEAD") or ""
+    current_commit_full = original_sha
     if (ref_input or release_tag) and current_commit_full == target_sha:
+        await verify_runtime()
         display = str(release_tag or current.get("tag") or current.get("commit") or target_sha[:12]).strip()
         report(100, f"已处于目标提交 {display}")
         return {
+            **recovery,
             "tag": display,
             "message": f"已处于目标提交 {display}，无需更新。",
         }
@@ -755,12 +794,14 @@ async def apply_bot_git_target(
         raise
 
     await restore_changes()
+    await verify_runtime()
     stash_note = " 已自动恢复先前暂存的本地改动。" if stash_sha else ""
     report(92, "整理版本信息…")
     after = await asyncio.to_thread(get_bot_current_version)
     display = str(release_tag or after.get("tag") or after.get("commit") or branch_name).strip()
     report(98, f"仓库已更新至 {display}")
     return {
+        **recovery,
         "tag": display,
         "message": (
             f"仓库已切换至独立提交 {target_sha[:12]}（{display}），原有分支保持不变。"

@@ -31,6 +31,8 @@ Bot 与 WebUI 各保留一份成功检查摘要，原子写入 `data/pb_webui/co
 
 CLI、控制台、私聊、定时更新及首次部署通过 `data/pb_webui/update.lock` 互斥。同一异步任务可以嵌套调用安装入口；多目标任务持锁到整轮结束，最后统一决定是否重启。自动更新在检查前和 Git 写入前检查工作区，手动安全更新按 stash 提交 ID 恢复改动，冲突时停止。
 
+`update_preflight` 检查目标卷和临时卷空间（估算写入量另留 64 MiB）、发布资产提供的 SHA-256 和 Python 直接依赖。Git 切换前保存 `refs/pallas/updates/<id>`，切换后在子进程检查入口和关键模块导入。Docker 从目标锁文件导出依赖到独立目录 `.pallas-deps`，通过 Python site 目录的 `pallas_runtime_overlay.pth` 加载；程序、合并文件和依赖保留备份到启动检查与版本标记写入成功。异常按反序恢复，回滚失败保留备份路径。
+
 WebUI 在静态目录同卷解压，检查入口、本地依赖和包内声明的版本。以 React 为例，切换前将旧版本信息写入 `.public-react.install.json`，旧目录改名为 `.public-react.previous`，新版就位后原子替换 `version.json`，删除事务标记后清理旧目录。切换异常、下次启动或再次安装时若标记仍在，持锁恢复旧目录及版本。目录切换分两次改名，期间可能出现短暂的资源请求失败。
 
 ## 合并顺序

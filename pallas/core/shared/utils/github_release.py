@@ -474,7 +474,11 @@ def normalize_release_page(page: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if not tag:
             continue
         assets = [
-            {"name": str(a.get("name", "")), "url": str(a.get("browser_download_url", ""))}
+            {
+                "name": str(a.get("name", "")),
+                "url": str(a.get("browser_download_url", "")),
+                **({"digest": a["digest"]} if a.get("digest") else {}),
+            }
             for a in (rel.get("assets") or [])
             if isinstance(a, dict) and a.get("name") and a.get("browser_download_url")
         ]
