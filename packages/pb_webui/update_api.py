@@ -67,7 +67,7 @@ async def _load_webui_update_check_payload(plugin_config: Config) -> dict[str, A
     asset = str(getattr(plugin_config, "pallas_webui_dist_zip_asset", "") or DEFAULT_WEBUI_DIST_ZIP_ASSET)
     requested_tag = str(getattr(plugin_config, "pallas_webui_dist_zip_tag", "") or "").strip()
     github_token = update_github_token()
-    installed = get_installed_webui_version()
+    installed = await asyncio.to_thread(get_installed_webui_version)
     current_tag = str(installed.get("tag", "") or "").strip()
     try:
         selected = await resolve_compatible_webui_release(
@@ -133,7 +133,9 @@ async def _load_webui_update_check_payload(plugin_config: Config) -> dict[str, A
     }
 
 
-def _webui_update_cache_key(plugin_config: Config) -> str:
+def _webui_update_cache_key(
+    plugin_config: Config, *, commit: str | None = None, installed_tag: str | None = None
+) -> str:
     from .manager import (
         DEFAULT_WEBUI_DIST_ZIP_ASSET,
         DEFAULT_WEBUI_DIST_ZIP_REPO,
@@ -148,18 +150,44 @@ def _webui_update_cache_key(plugin_config: Config) -> str:
     asset = str(getattr(plugin_config, "pallas_webui_dist_zip_asset", "") or DEFAULT_WEBUI_DIST_ZIP_ASSET)
     tag = str(getattr(plugin_config, "pallas_webui_dist_zip_tag", "") or "").strip()
     token = bool(update_github_token())
-    commit = get_bot_current_commit() or "unknown"
-    installed = get_installed_webui_version().get("tag") or ""
-    return f"update_check_webui:{repo}:{asset}:{tag}:{installed}:{commit}:{token}"
+    resolved_commit = (commit if commit is not None else get_bot_current_commit()) or "unknown"
+    resolved_installed = (
+        installed_tag if installed_tag is not None else (get_installed_webui_version().get("tag") or "")
+    )
+    return f"update_check_webui:{repo}:{asset}:{tag}:{resolved_installed}:{resolved_commit}:{token}"
 
 
-def _bot_update_cache_key(plugin_config: Config) -> str:
+def _bot_update_cache_key(plugin_config: Config, *, commit: str | None = None) -> str:
     from .manager import get_bot_current_commit
 
     token = bool(update_github_token())
     track = str(getattr(plugin_config, "pallas_bot_update_track", "") or "").strip()
     branch = str(getattr(plugin_config, "pallas_bot_update_branch", "") or "").strip()
-    return f"update_check_bot:{track}:{branch}:{get_bot_current_commit()}:{token}"
+    resolved_commit = commit if commit is not None else get_bot_current_commit()
+    return f"update_check_bot:{track}:{branch}:{resolved_commit}:{token}"
+
+
+def _resolve_update_cache_keys_sync(plugin_config: Config) -> tuple[str, str]:
+    from .manager import get_bot_current_commit, get_installed_webui_version
+
+    commit = get_bot_current_commit()
+    installed_tag = str(get_installed_webui_version().get("tag") or "")
+    return (
+        _webui_update_cache_key(plugin_config, commit=commit or "unknown", installed_tag=installed_tag),
+        _bot_update_cache_key(plugin_config, commit=commit),
+    )
+
+
+async def _webui_update_cache_key_async(plugin_config: Config) -> str:
+    return await asyncio.to_thread(_webui_update_cache_key, plugin_config)
+
+
+async def _bot_update_cache_key_async(plugin_config: Config) -> str:
+    return await asyncio.to_thread(_bot_update_cache_key, plugin_config)
+
+
+async def _update_cache_keys_async(plugin_config: Config) -> tuple[str, str]:
+    return await asyncio.to_thread(_resolve_update_cache_keys_sync, plugin_config)
 
 
 _UPDATE_FRESH_SEC = 120.0
@@ -433,7 +461,7 @@ def register_update_router(
 
     @router.get(f"{x}/update/check", include_in_schema=True)
     async def _update_check(fresh: bool = False) -> JSONResponse:
-        cache_key = _webui_update_cache_key(plugin_config)
+        cache_key = await _webui_update_cache_key_async(plugin_config)
         if fresh:
             drop_read_cache(("update_check_webui:versions:",))
 
@@ -445,7 +473,7 @@ def register_update_router(
 
     @router.get(f"{x}/update/bot/check", include_in_schema=True)
     async def _bot_update_check(fresh: bool = False) -> JSONResponse:
-        cache_key = _bot_update_cache_key(plugin_config)
+        cache_key = await _bot_update_cache_key_async(plugin_config)
 
         async def _load() -> dict[str, Any]:
             return await _load_bot_update_check_payload(plugin_config, fresh=fresh)
@@ -456,8 +484,7 @@ def register_update_router(
     @router.get(f"{x}/update/check-all", include_in_schema=True)
     async def _update_check_all(mode: UpdateCheckMode = "normal") -> JSONResponse:
         """一次返回 WebUI 与 Bot 更新检查结果（GS 控制台同款聚合接口）。"""
-        webui_key = _webui_update_cache_key(plugin_config)
-        bot_key = _bot_update_cache_key(plugin_config)
+        webui_key, bot_key = await _update_cache_keys_async(plugin_config)
         if mode == "fresh":
             drop_read_cache(("update_check_webui:versions:",))
 
@@ -527,9 +554,10 @@ def register_update_router(
         )
         asset = str(getattr(plugin_config, "pallas_webui_dist_zip_asset", "") or DEFAULT_WEBUI_DIST_ZIP_ASSET)
         github_token = update_github_token()
-        installed = get_installed_webui_version()
+        installed = await asyncio.to_thread(get_installed_webui_version)
         current_tag = str(installed.get("tag") or "").strip() or None
-        key = f"update_check_webui:versions:{channel}:{limit}:{_webui_update_cache_key(plugin_config)}"
+        webui_key = await asyncio.to_thread(_webui_update_cache_key, plugin_config, installed_tag=current_tag or "")
+        key = f"update_check_webui:versions:{channel}:{limit}:{webui_key}"
 
         async def candidates():
             return await webui_version_candidates(repo, asset, token=github_token, limit=limit, channel=channel)
@@ -975,8 +1003,7 @@ def register_update_router(
     async def _warm_console_read_caches_impl() -> None:
         from pallas.product.community_stats.public_stats import fetch_community_public_stats
 
-        webui_key = _webui_update_cache_key(plugin_config)
-        bot_key = _bot_update_cache_key(plugin_config)
+        webui_key, bot_key = await _update_cache_keys_async(plugin_config)
 
         async def warm(key: str, loader, ttl: float, stale: float, **kwargs) -> None:
             try:
