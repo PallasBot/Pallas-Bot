@@ -7,7 +7,6 @@ import re
 import shutil
 import subprocess
 import time
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from pallas.console.cli.ai_ops import (
@@ -16,12 +15,14 @@ from pallas.console.cli.ai_ops import (
     default_bot_callback_port,
     managed_ai_root,
     resolve_ai_repo_root,
+    selected_ai_root,
     sibling_ai_root,
     supports_managed_bootstrap_config,
 )
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+    from pathlib import Path
 
     from pallas.console.cli.media_redis_runtime import MediaRedisConnection
 
@@ -32,10 +33,7 @@ AI_REPO_DIR_NAME = "Pallas-Bot-AI"
 
 def default_ai_clone_target() -> Path:
     """默认克隆目标：PALLAS_AI_ROOT 或 data/runtimes/pallas-bot-ai。"""
-    override = os.environ.get("PALLAS_AI_ROOT", "").strip()
-    if override:
-        return Path(override).expanduser().resolve()
-    return managed_ai_root()
+    return selected_ai_root() or managed_ai_root()
 
 
 def docker_compose_hint() -> str:
@@ -64,6 +62,7 @@ def forbid_ai_clone(*, runtime: dict[str, Any] | None = None, read_only: bool = 
 
 
 def ai_install_status() -> dict[str, Any]:
+    from pallas.console.cli.ai_management import management_options
     from pallas.console.cli.ai_supervisor import (
         ai_root_layout,
         ai_runtime_status,
@@ -97,8 +96,8 @@ def ai_install_status() -> dict[str, Any]:
     installed_ref: str | None = None
     latest_ref: str | None = None
     update_check_error: str | None = None
-    if can_update and resolved is not None:
-        probe = probe_ai_repo_update(resolved)
+    if resolved and git_ok and (resolved / ".git").exists() and not forbid_clone:
+        probe = probe_ai_repo_update(resolved) if can_update else read_ai_refs(resolved)
         has_update = probe.get("has_update")
         installed_ref = probe.get("installed_ref")
         latest_ref = probe.get("latest_ref")
@@ -113,6 +112,8 @@ def ai_install_status() -> dict[str, Any]:
         "detected": detected,
         "ai_root": str(resolved) if resolved else None,
         "clone_target": str(target),
+        "management_options": [] if forbid_clone else management_options(),
+        "can_select_root": not forbid_clone and not os.environ.get("PALLAS_AI_ROOT", "").strip(),
         "managed_root": str(managed_ai_root()),
         "sibling_root": str(sibling_ai_root()),
         "layout": layout,
@@ -186,6 +187,36 @@ def _git_run(
 
 
 _UPDATE_FETCH_TIMEOUT_SEC = 15.0
+
+
+def read_ai_refs(root: Path) -> dict[str, Any]:
+    """独立仓库只读查询跟踪分支，不改变本地引用。"""
+    result: dict[str, Any] = {}
+    try:
+        head = _git_run(root, "rev-parse", "HEAD", timeout_sec=5)
+        if head.returncode:
+            return {"error": "无法读取当前提交"}
+        sha = head.stdout.strip()
+        result["installed_ref"] = sha[:12]
+        branch = _git_run(root, "branch", "--show-current", timeout_sec=5).stdout.strip()
+        if not branch:
+            return {**result, "error": "当前未检出分支"}
+        upstream = _git_run(
+            root,
+            "for-each-ref",
+            "--format=%(upstream:remotename) %(upstream:remoteref)",
+            f"refs/heads/{branch}",
+            timeout_sec=5,
+        ).stdout.split()
+        if len(upstream) != 2:
+            return {**result, "error": "当前分支未设置上游"}
+        remote = _git_run(root, "ls-remote", "--exit-code", "--", *upstream, timeout_sec=_UPDATE_FETCH_TIMEOUT_SEC)
+        if remote.returncode or not remote.stdout.strip():
+            return {**result, "error": "无法读取上游提交"}
+        latest = remote.stdout.split()[0]
+        return {**result, "latest_ref": latest[:12], "has_update": sha != latest}
+    except subprocess.TimeoutExpired:
+        return {**result, "error": "读取版本超时"}
 
 
 def probe_ai_repo_update(
@@ -322,9 +353,7 @@ def update_ai_repo(*, ai_root: Path | None = None, expected_ref: str | None = No
     if forbid_ai_clone():
         raise RuntimeError("当前环境禁止在进程内更新 AI Runtime（Docker / 远端请在宿主机更新）")
     if not is_managed_ai_root(root):
-        raise PermissionError(
-            "仅允许更新控制台托管的 AI Runtime（data/runtimes/pallas-bot-ai）；同级手工克隆请自行 git pull"
-        )
+        raise PermissionError("仅允许更新托管的 AI Runtime，请先在媒体服务页面确认托管")
     if not (root / ".git").exists():
         raise RuntimeError(f"不是 git 仓库，无法更新: {root}")
     if not (root / _AI_BOOTSTRAP).is_file():

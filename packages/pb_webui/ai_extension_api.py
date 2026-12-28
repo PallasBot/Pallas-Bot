@@ -262,6 +262,16 @@ class _AiNcmVerifySmsBody(BaseModel):
     ctcode: int = Field(default=86, ge=1, le=999)
 
 
+class _AiDirectoryBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    action: Literal["browse", "register", "manage", "unmanage"]
+    path: str = Field(max_length=4096)
+    expected: str = ""
+    installed: bool | None = None
+    confirm: bool = False
+
+
 class _AiInstallBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -359,13 +369,17 @@ def _install_signature(body: _AiInstallBody) -> str:
 def _install_config_revision() -> tuple[Any, ...]:
     import os
 
-    from pallas.console.cli.ai_ops import resolve_ai_repo_root
+    from pallas.console.cli.ai_ops import management_path, resolve_ai_repo_root
     from pallas.console.cli.ai_supervisor import resolve_configured_ai_endpoint
     from pallas.console.webui.ai_install_writeback import ai_extension_config_path
     from pallas.core.foundation.config.repo_settings import repo_settings_disk_revision
 
     root = resolve_ai_repo_root()
-    paths = [ai_extension_config_path(read_only=True), *((root / ".env",) if root is not None else ())]
+    paths = [
+        management_path(),
+        ai_extension_config_path(read_only=True),
+        *((root / ".env",) if root is not None else ()),
+    ]
     stamps = []
     for path in paths:
         try:
@@ -896,6 +910,41 @@ def register_ai_extension_router(
             install_plans.clear()
             drop_read_cache(("ai_extension_readiness", "ai_extension_redis"))
         return {"ok": True, "data": data}
+
+    @router.post(f"{x}/ai-extension/directory")
+    async def _ai_directory(
+        body: _AiDirectoryBody,
+        x_pallas_token: str | None = Header(default=None, alias="X-Pallas-Token"),
+    ) -> dict[str, Any]:
+        check_pallas_write_token(plugin_config, x_pallas_token=x_pallas_token, token=None)
+        from pallas.console.cli.ai_install import forbid_ai_clone
+        from pallas.console.cli.ai_management import browse_roots, change_management, register_root
+
+        if forbid_ai_clone(read_only=True):
+            raise HTTPException(status_code=403, detail="仅本机源码部署支持选择目录")
+        try:
+            if body.action == "browse":
+                return {"ok": True, "data": await asyncio.to_thread(browse_roots, body.path)}
+            if not Path(body.path).is_absolute():
+                raise ValueError("请填写服务器绝对路径")
+            if body.action == "register":
+                return {"ok": True, "data": await asyncio.to_thread(register_root, Path(body.path))}
+            if not body.confirm or body.installed is None:
+                raise ValueError("请核对目录并确认变更")
+            if install_mutation_lock.locked() or readiness_probe_lock.locked() or redis_probe_lock.locked():
+                raise HTTPException(status_code=409, detail="媒体服务正在执行操作，请稍后重试")
+            async with install_mutation_lock, redis_probe_lock, readiness_probe_lock:
+                await ensure_no_pending_install_recovery()
+                await asyncio.to_thread(
+                    change_management, body.path, body.action == "manage", body.expected, installed=body.installed
+                )
+                install_plans.clear()
+                drop_read_cache(("ai_extension_readiness", "ai_extension_redis"))
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from None
+        except (OSError, MediaRedisError):
+            raise HTTPException(status_code=409, detail="目录无法访问或媒体服务正忙") from None
+        return {"ok": True, "data": {"path": body.path}}
 
     @router.get(f"{x}/ai-extension/install/status", include_in_schema=True)
     async def _ai_extension_install_status() -> JSONResponse:

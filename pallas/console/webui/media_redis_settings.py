@@ -161,7 +161,12 @@ def local_settings_root() -> tuple[Path | None, str]:
         return None, "redis_external_required"
     managed = DATA_ROOT / "runtimes" / "pallas-bot-ai"
     sibling = PROJECT_ROOT.parent / "Pallas-Bot-AI"
+    from pallas.console.cli.ai_ops import management_settings
+
+    settings = management_settings()
     trusted = next((p for p in (managed, sibling) if p == root), None)
+    if settings.get("managed") and settings.get("selected") == str(root):
+        trusted = root
     if trusted is None or root not in {managed_ai_root(), sibling_ai_root()}:
         return None, "redis_target_untrusted"
     try:

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import sys
 import tomllib
@@ -23,9 +24,41 @@ def ai_runtime_process_env() -> dict[str, str]:
     return env
 
 
-def managed_ai_root() -> Path:
-    """Bot 托管安装默认路径：data/runtimes/pallas-bot-ai。"""
+def management_path() -> Path:
+    return DATA_ROOT / "runtimes" / "ai-management.json"
+
+
+def management_settings() -> dict:
+    try:
+        return json.loads(management_path().read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+
+
+def selected_ai_root() -> Path | None:
+    override = os.environ.get("PALLAS_AI_ROOT", "").strip()
+    if override:
+        return Path(override).expanduser().resolve()
+    selected = management_settings().get("selected")
+    if not selected:
+        return None
+    root = Path(selected)
+    if root.resolve() != root:
+        raise ValueError("媒体目录已被链接替换，请在本机核对")
+    return root
+
+
+def default_ai_root() -> Path:
     return (DATA_ROOT / "runtimes" / AI_RUNTIME_DIR_NAME).resolve()
+
+
+def managed_ai_root() -> Path:
+    settings = management_settings()
+    if settings.get("managed") and settings.get("selected"):
+        root = selected_ai_root()
+        if root and str(root) == settings["selected"]:
+            return root
+    return default_ai_root()
 
 
 def sibling_ai_root() -> Path:
@@ -35,11 +68,10 @@ def sibling_ai_root() -> Path:
 def resolve_ai_repo_root() -> Path | None:
     """解析已安装的 AI Runtime 根目录。
 
-    优先级：PALLAS_AI_ROOT → data/runtimes/pallas-bot-ai → 同级 Pallas-Bot-AI。
+    优先级：PALLAS_AI_ROOT → 显式选择 → 默认目录 → 同级仓库。
     """
-    override = os.environ.get("PALLAS_AI_ROOT", "").strip()
-    if override:
-        root = Path(override).expanduser().resolve()
+    root = selected_ai_root()
+    if root:
         if (root / _AI_BOOTSTRAP).is_file():
             return root
         return None

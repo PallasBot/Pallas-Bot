@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse  # noqa: TC003
 import sys
+from pathlib import Path
 
 from pallas.console.cli.ai_ops import resolve_ai_repo_root, run_ai_bootstrap
 from pallas.core.foundation.paths import PROJECT_ROOT
@@ -41,13 +42,46 @@ def register(sub: argparse._SubParsersAction) -> None:
 
     path_parser = ai_sub.add_parser("path", help="打印检测到的 Pallas-Bot-AI 路径")
     path_parser.set_defaults(handler=run_path)
+    for name, help_text in (
+        ("register", "登记 AI 仓库或新安装路径"),
+        ("manage", "托管 AI 仓库或指定新安装路径"),
+        ("unmanage", "解除当前 AI 仓库托管"),
+    ):
+        command = ai_sub.add_parser(name, help=help_text)
+        if name != "unmanage":
+            command.add_argument("path", type=Path)
+        if name != "register":
+            command.add_argument(
+                "--yes", action="store_true", required=True, help="确认变更托管权限（含更新、依赖与配置）"
+            )
+        command.set_defaults(handler=run_management)
+
+
+def run_management(args: argparse.Namespace) -> int:
+    from pallas.console.cli.ai_management import change_management, current_target, register_root
+    from pallas.console.cli.media_redis_runtime import MediaRedisError
+
+    try:
+        current = str(current_target())
+        if args.ai_command == "unmanage":
+            change_management(current, False, current)
+            print(f"已解除托管：{current}")
+        else:
+            option = register_root(args.path)
+            if args.ai_command == "register":
+                print(f"已登记：{option['path']}")
+            else:
+                change_management(option["path"], True, current, installed=option["installed"])
+                print(f"已设置托管目录：{option['path']}")
+    except (ValueError, OSError, MediaRedisError) as error:
+        print(error, file=sys.stderr)
+        return 1
+    return 0
 
 
 def run_setup(args: argparse.Namespace) -> int:
     ai_root = None
     if args.ai_root:
-        from pathlib import Path
-
         ai_root = Path(args.ai_root).expanduser().resolve()
         if not (ai_root / "scripts/ai_bootstrap.sh").is_file():
             print(f"无效 --ai-root: {ai_root}", file=sys.stderr)

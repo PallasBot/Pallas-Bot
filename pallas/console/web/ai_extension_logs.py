@@ -8,6 +8,8 @@ from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlparse
 
+from pallas.console.cli import ai_ops
+
 AiExtensionLogKind = Literal["uvicorn", "celery", "celery-media", "celery-fast"]
 
 AI_EXTENSION_LOG_KINDS: tuple[AiExtensionLogKind, ...] = ("uvicorn", "celery", "celery-media", "celery-fast")
@@ -44,6 +46,10 @@ def ai_extension_log_roots(bot_repo_root: Path | None = None) -> list[Path]:
     root = (bot_repo_root or Path(__file__).resolve().parents[3]).resolve()
     ai_root = default_ai_repo_root(root)
     roots = [root, ai_root]
+    if root == ai_ops.PROJECT_ROOT:
+        selected = ai_ops.selected_ai_root()
+        if selected and selected not in roots and ai_ops.management_settings().get("selected") == str(selected):
+            roots.append(selected / "logs")
     docker_mount = DOCKER_AI_LOGS_MOUNT
     # 固定根不得被符号链接替换为任意外部目录。
     if docker_mount.is_dir() and docker_mount.resolve() == docker_mount:
@@ -109,6 +115,9 @@ def docker_log_mount_matches(cfg: dict[str, Any], roots: list[Path] | None = Non
 def selected_local_ai_root(allowed_roots: list[Path]) -> Path | None:
     """跟随实际 Runtime 选择，而不遍历其它安装的历史日志。"""
     bot_root = allowed_roots[0]
+    if bot_root == ai_ops.PROJECT_ROOT and ai_ops.management_settings().get("selected"):
+        selected = ai_ops.resolve_ai_repo_root()
+        return selected if selected and is_allowed_log_path(str(selected / "logs"), allowed_roots) else None
     override = os.environ.get("PALLAS_AI_ROOT", "").strip()
     if override:
         root = Path(override).expanduser().absolute()

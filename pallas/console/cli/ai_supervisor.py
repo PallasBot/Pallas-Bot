@@ -10,7 +10,7 @@ import urllib.request
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from pallas.console.cli.ai_ops import ai_runtime_process_env, managed_ai_root, resolve_ai_repo_root
+from pallas.console.cli.ai_ops import ai_runtime_process_env, managed_ai_root, management_settings, resolve_ai_repo_root
 from pallas.console.cli.process_util import pid_alive
 from pallas.console.webui.ai_install_writeback import DEFAULT_AI_SERVER_PORT
 
@@ -24,6 +24,8 @@ _SERVICES = ("media", "api", "fast")
 
 def mark_ai_root_managed(ai_root: Path) -> None:
     root = ai_root.resolve()
+    if management_settings().get("selected") == str(root):
+        return
     root.mkdir(parents=True, exist_ok=True)
     (root / MANAGED_MARKER_NAME).write_text("managed-by=pallas-bot\n", encoding="utf-8")
 
@@ -32,6 +34,9 @@ def is_managed_ai_root(ai_root: Path | None) -> bool:
     if ai_root is None:
         return False
     root = ai_root.resolve()
+    settings = management_settings()
+    if settings.get("selected") == str(root):
+        return bool(settings["managed"])
     if (root / MANAGED_MARKER_NAME).is_file():
         return True
     try:
@@ -52,6 +57,8 @@ def ai_root_layout(ai_root: Path | None) -> str:
             pass
     if is_managed_ai_root(ai_root):
         return "managed"
+    if management_settings().get("selected") == str(ai_root.resolve()):
+        return "custom"
     return "sibling"
 
 

@@ -192,6 +192,13 @@ def _managed_root(ai_root: Path, *, host: str, docker: bool) -> Path:
     info = root.stat()
     if info.st_uid != os.geteuid() or info.st_mode & 0o022:
         raise MediaRedisError("unmanaged_ai_runtime")
+    from pallas.console.cli.ai_ops import management_settings
+
+    settings = management_settings()
+    if settings.get("selected") == str(root):
+        if not settings["managed"]:
+            raise MediaRedisError("unmanaged_ai_runtime")
+        return root / _STATE_DIR
     marker = root / MANAGED_MARKER_NAME
     if (
         marker.is_symlink()
