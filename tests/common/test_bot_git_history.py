@@ -200,3 +200,98 @@ async def test_concurrent_worktree_stash_is_neither_applied_nor_dropped(git_hist
     assert (local / "mine").read_text() == "mine" and not (local / "foreign").exists()
     assert git(local, "stash", "list", "-1").endswith("foreign")
     assert git(local, "rev-parse", "stash@{1}") in result["message"]
+
+
+@pytest.mark.parametrize(
+    ("metadata", "installed", "expected"),
+    [
+        ('[tool.pallas.update]\nrecommended-nonebot = "2.6.0"', "2.5.0", "manual_sync_needed"),
+        ('[tool.pallas.update]\nrecommended-nonebot = "2.6.0"', "2.6.0", "ready"),
+        ('[tool.pallas.update]\nrecommended-nonebot = "2.6.0"', "2.6.1", "ready"),
+        ('[tool.pallas.update]\nrecommended-nonebot = "2.6.0"', "unknown", "unknown"),
+        ('[tool.pallas.update]\nrecommended-nonebot = "garbage"', "2.5.0", "invalid"),
+        ('[tool.pallas.update]\nrecommended-nonebot = ""', "2.5.0", "invalid"),
+        ('[tool.pallas.update]\nrecommended-nonebot = "2.6.0rc1"', "2.5.0", "invalid"),
+        ('[tool.pallas.update]\nrecommended-nonebot = 260', "2.5.0", "invalid"),
+        ('[tool.pallas.update]\nrecommended-nonebot = "2.3.0"', "2.5.0", "invalid"),
+        ('[tool.pallas]\nupdate = "invalid"', "2.5.0", "invalid"),
+        ("", "2.5.0", "not_declared"),
+    ],
+)
+def test_source_dependency_recommendation_only_uses_valid_target_metadata(metadata, installed, expected):
+    from pallas.core.shared.utils.update_preflight import source_dependency_notice, source_dependency_status
+
+    text = '[project]\ndependencies=["nonebot2[fastapi]>=2.4.4"]\n' + metadata
+    status = source_dependency_status(text, installed)
+    assert status["status"] == expected
+    assert status["automatic_sync"] is False
+    if expected == "manual_sync_needed":
+        assert status["installed_version"] == "2.5.0"
+        assert status["recommended_version"] == "2.6.0"
+        assert "--inexact" in status["manual_sync"]
+        assert "nonebot2==2.6.0" in status["manual_sync"]
+        assert "--dry-run" in status["preview"]
+        assert status["requires_stop"] is True
+        assert "未同步依赖" in source_dependency_notice(status)
+    else:
+        assert "manual_sync" not in status
+        assert not source_dependency_notice(status)
+
+
+def test_source_dependency_recommendation_with_unknown_install_or_bad_specifier(monkeypatch):
+    from pallas.core.shared.utils import update_preflight
+
+    def missing_package(_name):
+        raise update_preflight.importlib.metadata.PackageNotFoundError("nonebot2")
+
+    monkeypatch.setattr(update_preflight.importlib.metadata, "version", missing_package)
+    metadata = '[tool.pallas.update]\nrecommended-nonebot = "2.6.0"'
+    status = update_preflight.source_dependency_status('[project]\ndependencies=["nonebot2>=2.4.4"]\n' + metadata)
+    assert status["status"] == "unknown" and "manual_sync" not in status
+    status = update_preflight.source_dependency_status(
+        '[project]\ndependencies=["nonebot2>=broken@"]\n' + metadata, "2.5.0"
+    )
+    assert status["status"] == "invalid" and "manual_sync" not in status
+
+
+@pytest.mark.asyncio
+async def test_git_updates_report_stale_dependency_then_ready_and_rollback(git_history, monkeypatch):
+    from pallas.core.shared.utils import update_preflight
+
+    manage, local, _older, _middle, _divergent, _latest = git_history
+    origin = local.parent / "origin"
+    project = '[project]\ndependencies=["nonebot2>=2.4.4"]\n'
+    (origin / "pyproject.toml").write_text(project, encoding="utf-8")
+    git(origin, "add", "pyproject.toml")
+    previous = commit(origin, "before-recommendation")
+    (origin / "pyproject.toml").write_text(
+        project + '[tool.pallas.update]\nrecommended-nonebot="2.6.0"\n',
+        encoding="utf-8",
+    )
+    git(origin, "add", "pyproject.toml")
+    target = commit(origin, "recommended")
+    actual_version = "2.5.0"
+    status_fn = update_preflight.source_dependency_status
+
+    def installed_status(text):
+        return status_fn(text, actual_version)
+
+    # Keep the real fetch, target resolution, requirements preflight and Git
+    # switch; inject only the installed-version observation and startup probe.
+    monkeypatch.setattr(update_preflight, "source_dependency_status", installed_status)
+    monkeypatch.setattr(manage, "check_runtime", lambda root: None)
+    result = await manage.apply_bot_git_target(mode="commit", preferred_branch="dev", target_ref=target)
+    assert git(local, "rev-parse", "HEAD") == target
+    assert result["source_dependencies"]["status"] == "manual_sync_needed"
+    assert "未同步依赖" in result["message"]
+
+    actual_version = "2.6.0"
+    result = await manage.apply_bot_git_target(mode="commit", preferred_branch="dev", target_ref=target)
+    assert result["source_dependencies"]["status"] == "ready"
+    assert "未同步依赖" not in result["message"]
+
+    actual_version = "2.5.0"
+    result = await manage.apply_bot_git_target(mode="commit", preferred_branch="dev", target_ref=previous)
+    assert git(local, "rev-parse", "HEAD") == previous
+    assert result["source_dependencies"]["status"] == "not_declared"
+    assert "NoneBot" not in result["message"]

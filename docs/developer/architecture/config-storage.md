@@ -31,7 +31,7 @@ Bot 与 WebUI 各保留一份成功检查摘要，原子写入 `data/pb_webui/co
 
 CLI、控制台、私聊、定时更新及首次部署通过 `data/pb_webui/update.lock` 互斥。同一异步任务可以嵌套调用安装入口；多目标任务持锁到整轮结束，最后统一决定是否重启。自动更新在检查前和 Git 写入前检查工作区，手动安全更新按 stash 提交 ID 恢复改动，冲突时停止。
 
-`update_preflight` 检查目标卷和临时卷空间（估算写入量另留 64 MiB）、发布资产提供的 SHA-256 和 Python 直接依赖。Git 切换前保存 `refs/pallas/updates/<id>`，切换后在子进程检查入口和关键模块导入。Docker 从目标锁文件导出依赖到独立目录 `.pallas-deps`，通过 Python site 目录的 `pallas_runtime_overlay.pth` 加载；程序、合并文件和依赖保留备份到启动检查与版本标记写入成功。异常按反序恢复，回滚失败保留备份路径。
+`update_preflight` 检查目标卷和临时卷空间（估算写入量另留 64 MiB）、发布资产提供的 SHA-256 和 Python 直接依赖。Git 切换前保存 `refs/pallas/updates/<id>`，切换后在子进程检查入口和关键模块导入。源码更新结果附目标提交声明的 NoneBot 推荐版本和当前环境安装版本；推荐版本不作最低依赖门禁，待人工在停服且备份的目标环境同步。自动同步的候选环境、守护程序隔离与回滚尚未实现，详见运维升级文档。Docker 从目标锁文件导出依赖到独立目录 `.pallas-deps`，通过 Python site 目录的 `pallas_runtime_overlay.pth` 加载；程序、合并文件和依赖保留备份到启动检查与版本标记写入成功。异常按反序恢复，回滚失败保留备份路径。
 
 `update_apply_progress` 把最近 32 个控制台、定时及私聊任务的摘要原子写到 `data/pb_webui/update-jobs.json`。只保留必要的结果字段，省略原始事件、下载地址等，按阶段和 5% 进度保存。新进程读取后将未完成安装标为中断，不自动重放写入。`GET /update/jobs/history` 按时间倒序返回记录，单任务查询和 SSE 可继续读取原 ID。
 

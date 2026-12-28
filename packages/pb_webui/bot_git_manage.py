@@ -29,7 +29,12 @@ from pallas.core.shared.utils.format_exception import format_exception_for_log
 from pallas.core.shared.utils.git_mirror import git_update_mirror_attempts
 from pallas.core.shared.utils.github_release import fetch_github_releases, format_github_source_error
 from pallas.core.shared.utils.update_network import update_git_options, update_httpx_options
-from pallas.core.shared.utils.update_preflight import check_git_target, check_runtime, require_space
+from pallas.core.shared.utils.update_preflight import (
+    check_git_target,
+    check_runtime,
+    require_space,
+    source_dependency_notice,
+)
 
 ProgressReporter = Callable[[int, str], None]
 
@@ -472,7 +477,7 @@ async def apply_bot_git_target(
     strategy: str = "safe",
     require_clean: bool = False,
     on_progress: ProgressReporter | None = None,
-) -> dict[str, str]:
+) -> dict[str, Any]:
     """定向更新 Bot 仓库：release tag 或 commit/分支 tip。"""
     root = bot_repo_root()
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
@@ -605,18 +610,23 @@ async def apply_bot_git_target(
 
     report(30, "检查目标版本依赖和磁盘空间…")
     try:
-        changed = await asyncio.to_thread(check_git_target, root, target_sha)
+        preflight = await asyncio.to_thread(check_git_target, root, target_sha)
     except (ValueError, KeyError, OSError, subprocess.SubprocessError) as exc:
         raise BotGitUpdateError(f"更新预检失败：{exc}", status_code=409) from exc
-    if changed:
+    if preflight.dependency_changed:
         report(33, "依赖声明或锁文件有变化，已检查当前环境…")
+    dependency_notice = source_dependency_notice(preflight.source_dependencies)
     rc, original_sha, _ = await git("rev-parse", "--verify", "HEAD")
     if rc or not original_sha:
         raise BotGitUpdateError("无法确认更新前的提交")
     recovery_ref = f"refs/pallas/updates/{uuid.uuid4().hex}"
     if original_sha != target_sha and (await git("update-ref", recovery_ref, original_sha))[0]:
         raise BotGitUpdateError("无法建立 Git 恢复点，已停止更新")
-    recovery = {"target_commit": target_sha, "previous_commit": original_sha}
+    recovery: dict[str, Any] = {
+        "target_commit": target_sha,
+        "previous_commit": original_sha,
+        "source_dependencies": preflight.source_dependencies,
+    }
     if original_sha != target_sha:
         recovery["recovery_ref"] = recovery_ref
         logger.info("Bot 更新前的提交 [{}] 已保留在 [{}]", original_sha, recovery_ref)
@@ -652,7 +662,7 @@ async def apply_bot_git_target(
         return {
             **recovery,
             "tag": display,
-            "message": f"仓库已强制重置至 {display}。请重启 Bot 进程后加载新代码。",
+            "message": f"仓库已强制重置至 {display}。请重启 Bot 进程后加载新代码。{dependency_notice}",
         }
 
     if apply_mode == "commit":
@@ -685,7 +695,7 @@ async def apply_bot_git_target(
         return {
             **recovery,
             "tag": display,
-            "message": f"已处于目标提交 {display}，无需更新。",
+            "message": f"已处于目标提交 {display}，无需更新代码。{dependency_notice}",
         }
 
     rc_br, cur_branch, _ = await git("rev-parse", "--abbrev-ref", "HEAD")
@@ -821,5 +831,6 @@ async def apply_bot_git_target(
             f"请重启 Bot 进程后加载新代码。{stash_note}"
             if using_detached
             else f"仓库已更新至 {upstream_ref}（{display}）。请重启 Bot 进程后加载新代码。{stash_note}"
-        ),
+        )
+        + dependency_notice,
     }

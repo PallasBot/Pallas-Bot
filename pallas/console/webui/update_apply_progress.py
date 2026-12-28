@@ -193,6 +193,23 @@ def durable_result(data: dict[str, Any]) -> dict[str, Any]:
         for k, v in data.items()
         if k in keys and isinstance(v, (str, int, float, bool))
     }
+    source = data.get("source_dependencies")
+    if isinstance(source, dict):
+        source_keys = {
+            "package",
+            "installed_version",
+            "recommended_version",
+            "status",
+            "automatic_sync",
+            "manual_sync",
+            "preview",
+            "requires_stop",
+        }
+        out["source_dependencies"] = {
+            k: redact(v) if isinstance(v, str) else v
+            for k, v in source.items()
+            if k in source_keys and (v is None or isinstance(v, (str, bool)))
+        }
     if "tick" in data:
         out["tick"] = durable_result(data["tick"])
     if "targets" in data:

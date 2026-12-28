@@ -99,6 +99,10 @@ default = true
 name = "pypi"
 url = "https://pypi.org/simple"
 
+# 更新引导与最低兼容版本独立：老版更新器必须先能安装支持依赖同步的版本。
+[tool.pallas.update]
+recommended-nonebot = "2.6.0"
+
 [tool.nonebot]
 plugin_dirs = ["packages"]
 builtin_plugins = []

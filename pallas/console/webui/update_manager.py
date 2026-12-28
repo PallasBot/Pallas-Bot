@@ -1447,7 +1447,7 @@ async def apply_bot_repository_update(
     require_clean: bool = False,
     preferred_branch: str = "",
     on_progress: ProgressReporter | None = None,
-) -> dict[str, str]:
+) -> dict[str, Any]:
     """正式版定位到发布标签，分支模式定位到对应远端提交。"""
     from packages.pb_webui.bot_git_manage import apply_bot_git_target
 

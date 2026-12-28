@@ -665,11 +665,25 @@ async def test_update_history_recovers_terminal_and_interrupted_tasks(tmp_path, 
     monkeypatch.setattr(jobs, "history_path", lambda: tmp_path / "jobs.json")
     monkeypatch.setattr(jobs, "_JOBS", {})
     done = await jobs.create_update_apply_job("bot", restart=True)
-    done.push("done", result={"tag": "v5", "restart_scheduled": True}, progress_percent=100)
+    dependency_status = {
+        "package": "nonebot2",
+        "installed_version": "2.5.0",
+        "recommended_version": "2.6.0",
+        "status": "manual_sync_needed",
+        "automatic_sync": False,
+        "manual_sync": "uv sync --inexact --no-dev --upgrade-package nonebot2==2.6.0",
+        "requires_stop": True,
+    }
+    done.push(
+        "done",
+        result={"tag": "v5", "restart_scheduled": True, "source_dependencies": {**dependency_status, "private": "secret"}},
+        progress_percent=100,
+    )
     pending = await jobs.create_update_apply_job("webui")
     pending.push("running", "解压", progress_percent=82)
     jobs.clear_update_apply_jobs_for_tests()
     assert jobs.get_update_apply_job(done.job_id).result["tag"] == "v5"
+    assert jobs.get_update_apply_job(done.job_id).result["source_dependencies"] == dependency_status
     assert jobs.get_update_apply_job(pending.job_id).phase == "failed"
     assert not jobs.has_active_update_apply_job()
     assert jobs.update_history()[0]["job_id"] == pending.job_id
@@ -682,6 +696,19 @@ async def test_update_history_recovers_terminal_and_interrupted_tasks(tmp_path, 
     assert jobs.get_update_apply_job(matching.job_id).activation == "waiting"
     monkeypatch.setattr(jobs, "boot_id", lambda: "next-boot")
     assert jobs.get_update_apply_job(matching.job_id).activation == "online"
+
+
+def test_auto_update_notification_distinguishes_code_and_source_dependency_upgrade():
+    from packages.pb_webui.webui_auto_update import format_auto_update_notify_message
+    from pallas.core.shared.utils.update_preflight import source_dependency_status
+
+    text = '[project]\ndependencies=["nonebot2>=2.4.4"]\n[tool.pallas.update]\nrecommended-nonebot="2.6.0"'
+    row = {"kind": "bot", "result": "applied", "tag": "v5", "restart_scheduled": True}
+    stale = format_auto_update_notify_message([{**row, "source_dependencies": source_dependency_status(text, "2.5.0")}])
+    assert "v5" in stale and "未同步依赖" in stale and "nonebot2==2.6.0" in stale
+    ready = format_auto_update_notify_message([{**row, "source_dependencies": source_dependency_status(text, "2.6.0")}])
+    assert "未同步依赖" not in ready
+    assert "NoneBot" not in format_auto_update_notify_message([row])
 
 
 def test_restart_spawn_failure_clears_health_flag(monkeypatch):

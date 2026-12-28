@@ -10,10 +10,13 @@ import subprocess
 import sys
 import tempfile
 import tomllib
+from dataclasses import dataclass
 from pathlib import Path
 
 from packaging.requirements import Requirement
 from packaging.specifiers import SpecifierSet
+from packaging.utils import canonicalize_name
+from packaging.version import InvalidVersion, Version
 
 
 def require_space(path: Path, size: int = 0) -> None:
@@ -90,7 +93,80 @@ print(json.dumps(versions))
     )
 
 
-def check_git_target(root: Path, target: str) -> bool:
+@dataclass(frozen=True)
+class GitTargetPreflight:
+    dependency_changed: bool
+    source_dependencies: dict[str, str | bool | None]
+
+
+def source_dependency_status(text: str, installed: str | None = None) -> dict[str, str | bool | None]:
+    """Read the exact target's optional recommendation, not the latest registry release."""
+    info: dict[str, str | bool | None] = {
+        "package": "nonebot2",
+        "installed_version": installed,
+        "recommended_version": None,
+        "status": "not_declared",
+        "automatic_sync": False,
+    }
+    data = tomllib.loads(text)
+    settings = data
+    for key in ("tool", "pallas", "update"):
+        settings = settings.get(key, {})
+        if not isinstance(settings, dict):
+            info["status"] = "invalid"
+            return info
+    if "recommended-nonebot" not in settings:
+        return info
+    recommendation = settings["recommended-nonebot"]
+    try:
+        target_version = Version(recommendation)
+        target_requirements = [Requirement(entry) for entry in data["project"].get("dependencies", [])]
+        allowed = (
+            not target_version.is_prerelease
+            and target_version.local is None
+            and any(
+                canonicalize_name(req.name) == "nonebot2" and req.url is None and req.specifier.contains(target_version)
+                for req in target_requirements
+            )
+        )
+    except (TypeError, KeyError, ValueError):
+        allowed = False
+    if not allowed:
+        info["status"] = "invalid"
+        return info
+    if installed is None:
+        try:
+            installed = importlib.metadata.version("nonebot2")
+        except importlib.metadata.PackageNotFoundError:
+            pass
+    info.update(installed_version=installed, recommended_version=str(target_version))
+    try:
+        ready = installed is not None and Version(installed) >= target_version
+    except InvalidVersion:
+        info["status"] = "unknown"
+        return info
+    if ready:
+        info["status"] = "ready"
+        return info
+    if installed is None:
+        info["status"] = "unknown"
+        return info
+    command = f"uv sync --inexact --no-dev --upgrade-package nonebot2=={target_version}"
+    info.update(status="manual_sync_needed", manual_sync=command, preview=f"{command} --dry-run", requires_stop=True)
+    return info
+
+
+def source_dependency_notice(status: dict[str, str | bool | None]) -> str:
+    if status.get("status") != "manual_sync_needed":
+        return ""
+    return (
+        f" 当前环境 NoneBot {status['installed_version']}，目标推荐 {status['recommended_version']}；"
+        "Git 更新未同步依赖。停服并备份后，可在仓库根目录运行 "
+        f"{status['manual_sync']}（保留原有 extras/依赖组；先加 --dry-run 核对计划及插件兼容性）。"
+    )
+
+
+def check_git_target(root: Path, target: str) -> GitTargetPreflight:
     def git(*args: str) -> str:
         return subprocess.check_output(
             ["git", *args], cwd=root, stderr=subprocess.PIPE, timeout=60, text=True, errors="replace"
@@ -102,7 +178,9 @@ def check_git_target(root: Path, target: str) -> bool:
     require_space(root, sum(int(size) for size in sizes if size.isdigit()))
     changed = bool(git("diff", "--name-only", "HEAD", target, "--", "pyproject.toml", "uv.lock"))
     if git("ls-tree", target, "--", "pyproject.toml"):
-        check_requirements(git("show", f"{target}:pyproject.toml"))
-    elif (root / "pyproject.toml").exists():
+        text = git("show", f"{target}:pyproject.toml")
+        check_requirements(text)
+        return GitTargetPreflight(changed, source_dependency_status(text))
+    if (root / "pyproject.toml").exists():
         raise ValueError("目标缺少 pyproject.toml")
-    return changed
+    return GitTargetPreflight(changed, {"status": "not_declared", "automatic_sync": False})

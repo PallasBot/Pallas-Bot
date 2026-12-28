@@ -486,6 +486,8 @@ async def _run_bot_target(*, config: Any | None = None, force: bool = False) -> 
         "from_tag": current_tag,
         "applied_at": applied_at,
     }
+    if isinstance(data.get("source_dependencies"), dict):
+        notice_item["source_dependencies"] = data["source_dependencies"]
     _patch_target(
         "bot",
         {
@@ -510,6 +512,7 @@ async def _run_bot_target(*, config: Any | None = None, force: bool = False) -> 
         "from_tag": current_tag,
         "message": str(data.get("message") or "更新成功"),
         "restart_scheduled": bool(data.get("restart_scheduled")),
+        **({"source_dependencies": data["source_dependencies"]} if "source_dependencies" in data else {}),
         "target_commit": data.get("target_commit", ""),
         "previous_commit": data.get("previous_commit", ""),
         "recovery_ref": data.get("recovery_ref", ""),
@@ -975,6 +978,11 @@ def format_auto_update_notify_message(items: list[dict[str, Any]]) -> str:
             elif not tag:
                 tag = "已更新"
         lines.append(f"· {label}" + (f"：{tag}" if tag else ""))
+        if kind == "bot" and isinstance(source := item.get("source_dependencies"), dict):
+            from pallas.core.shared.utils.update_preflight import source_dependency_notice
+
+            if notice := source_dependency_notice(source):
+                lines.append("  " + notice.strip())
     if any(item.get("restart_scheduled") for item in items):
         lines.append("· 已安排重启 Bot")
     elif any("restart_scheduled" in item for item in items):
