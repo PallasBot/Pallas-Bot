@@ -219,12 +219,33 @@ def compute_model_rule_cost(
     )
 
 
-def model_pricing_currency(provider: dict[str, Any], model: str, default: str) -> str:
-    """注册模型的显式币种优先；旧模型继承全局默认币种。"""
-    for registered in provider.get("models") or []:
-        if isinstance(registered, dict) and str(registered.get("name") or "").strip().lower() == model.lower():
-            return normalize_cost_currency(registered.get("pricing_currency")) or default
-    return default
+def resolve_model_pricing(
+    provider_id: str | None, model: str | None, doc: dict[str, Any] | None
+) -> tuple[dict[str, float] | None, str, list]:
+    from pallas.product.llm.providers_store import load_providers_document
+
+    payload = doc if isinstance(doc, dict) else load_providers_document()
+    routing = payload.get("routing") or {}
+    default = normalize_cost_currency(routing.get("cost_currency") if isinstance(routing, dict) else "")
+    pid, name = str(provider_id or "").strip(), str(model or "").strip()
+    if not pid or not name:
+        return None, default, []
+    for row in payload.get("providers") or []:
+        if not isinstance(row, dict) or str(row.get("id") or "").strip() != pid:
+            continue
+        pricing = row.get("model_pricing") if isinstance(row.get("model_pricing"), dict) else {}
+        models = {str(m.get("name") or "").strip(): m for m in row.get("models") or [] if isinstance(m, dict)}
+        names = models.keys() | pricing.keys()
+        if name not in names:
+            matches = [key for key in names if str(key).casefold() == name.casefold()]
+            if len(matches) != 1:
+                return None, default, []
+            name = matches[0]
+        registered = models.get(name, {})
+        currency = normalize_cost_currency(registered.get("pricing_currency")) or default
+        rules = registered.get("pricing_rules")
+        return normalize_model_price_row(pricing.get(name)), currency, rules if isinstance(rules, list) else []
+    return None, default, []
 
 
 def lookup_model_price(
@@ -234,32 +255,8 @@ def lookup_model_price(
     doc: dict[str, Any] | None = None,
 ) -> tuple[dict[str, float] | None, str]:
     """返回 (单价行, 费用币种)；无配置时单价为 None。"""
-    from pallas.product.llm.providers_store import load_providers_document
-
-    payload = doc if isinstance(doc, dict) else load_providers_document()
-    routing = payload.get("routing") if isinstance(payload.get("routing"), dict) else {}
-    currency = normalize_cost_currency(routing.get("cost_currency") if isinstance(routing, dict) else "")
-    pid = str(provider_id or "").strip()
-    model_key = str(model or "").strip()
-    if not pid or not model_key:
-        return None, currency
-    for row in payload.get("providers") or []:
-        if not isinstance(row, dict):
-            continue
-        if str(row.get("id") or "").strip() != pid:
-            continue
-        pricing = row.get("model_pricing") if isinstance(row.get("model_pricing"), dict) else {}
-        price = pricing.get(model_key)
-        if price is None:
-            # 忽略大小写再试一次
-            lower = model_key.lower()
-            for key, value in pricing.items():
-                if str(key).strip().lower() == lower:
-                    price = value
-                    break
-        normalized = normalize_model_price_row(price)
-        return normalized, model_pricing_currency(row, model_key, currency)
-    return None, currency
+    price, currency, _ = resolve_model_pricing(provider_id, model, doc)
+    return price, currency
 
 
 def cost_details_for_usage(
@@ -273,42 +270,24 @@ def cost_details_for_usage(
     request_at: str | None = None,
     doc: dict[str, Any] | None = None,
 ) -> tuple[float, str, dict[str, Any] | None]:
-    if isinstance(doc, dict):
-        payload = doc
-    else:
-        from pallas.product.llm.providers_store import load_providers_document
-
-        payload = load_providers_document()
-    if payload is not None:
-        pid = str(provider_id or "").strip()
-        model_name = str(model or "").strip()
-        for provider in payload.get("providers") or []:
-            if not isinstance(provider, dict) or str(provider.get("id") or "").strip() != pid:
-                continue
-            for registered in provider.get("models") or []:
-                if not isinstance(registered, dict) or str(registered.get("name") or "").strip() != model_name:
-                    continue
-                rules = registered.get("pricing_rules")
-                if not isinstance(rules, list):
-                    break
-                current = request_at or datetime.now().astimezone().isoformat()
-                for rule in sorted(
-                    (item for item in rules if isinstance(item, dict)),
-                    key=lambda item: int(item.get("priority") or 0),
-                    reverse=True,
-                ):
-                    cost, snapshot = compute_model_rule_cost(
-                        rule,
-                        request_at=current,
-                        prompt_tokens=prompt_tokens,
-                        completion_tokens=completion_tokens,
-                        cache_read_tokens=cache_read_tokens,
-                        cache_write_tokens=cache_write_tokens,
-                    )
-                    if snapshot is not None:
-                        _, currency = lookup_model_price(provider_id=provider_id, model=model, doc=payload)
-                        return cost, currency, {**snapshot, "rule": deepcopy(rule)}
-    price, currency = lookup_model_price(provider_id=provider_id, model=model, doc=doc)
+    price, currency, rules = resolve_model_pricing(provider_id, model, doc)
+    if rules:
+        current = request_at or datetime.now().astimezone().isoformat()
+        for rule in sorted(
+            (item for item in rules if isinstance(item, dict)),
+            key=lambda item: int(item.get("priority") or 0),
+            reverse=True,
+        ):
+            cost, snapshot = compute_model_rule_cost(
+                rule,
+                request_at=current,
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+                cache_read_tokens=cache_read_tokens,
+                cache_write_tokens=cache_write_tokens,
+            )
+            if snapshot is not None:
+                return cost, currency, {**snapshot, "rule": deepcopy(rule)}
     if price is None:
         return 0.0, currency, None
     return (

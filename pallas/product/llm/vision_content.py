@@ -148,6 +148,20 @@ def _segment_type_and_data(segment: object) -> tuple[str, dict[str, str]]:
     return seg_type, data
 
 
+def referenced_message_content(segments: object, raw_message: str = "") -> dict[str, str]:
+    """保留完整文字和 CQ 段，供历史审查通过后再解析图片。"""
+    from nonebot.adapters.onebot.v11 import MessageSegment
+
+    if isinstance(segments, str):
+        cq = segments
+        plain = vision_plain_text(cq)
+    else:
+        parts = [_segment_type_and_data(segment) for segment in segments or ()]
+        cq = "".join(str(MessageSegment(kind, data)) for kind, data in parts)
+        plain = "".join(data.get("text", "") for kind, data in parts if kind == "text")
+    return {"plain_text": plain, "raw_message": raw_message or cq, "cq": cq or raw_message}
+
+
 def vision_payload_from_segments(
     segments: object | None,
     *,
@@ -163,9 +177,12 @@ def vision_payload_from_segments(
     limit = max(1, int(max_images))
     seen: set[str] = set()
     urls: list[str] = []
+    texts = []
     for segment in segments:
         seg_type, data = _segment_type_and_data(segment)
-        if seg_type not in {"image", "mface"}:
+        if seg_type == "text":
+            texts.append(data.get("text", ""))
+        if seg_type not in {"image", "mface"} or len(urls) >= limit:
             continue
         url = str(data.get("url") or "")
         if not url.startswith(("http://", "https://")):
@@ -177,10 +194,8 @@ def vision_payload_from_segments(
             continue
         seen.add(url.casefold())
         urls.append(url)
-        if len(urls) >= limit:
-            break
     return VisionMessagePayload(
         has_image=bool(urls),
         image_urls=tuple(urls),
-        plain_text="",
+        plain_text="".join(texts).strip(),
     )

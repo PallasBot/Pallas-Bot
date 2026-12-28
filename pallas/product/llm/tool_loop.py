@@ -539,6 +539,9 @@ async def complete_with_tool_loop(
         from pallas.product.llm.tools.wake_consent import direct_wake_message
 
         direct_wake = direct_wake_message(meta.get("wake_consent"), schema_names)
+        if direct_wake is None:
+            content = "未能设置提醒，请检查提醒内容和时间。"
+            return content, {"role": "assistant", "content": content}
     # 命令类工具：动作与开口拆分
     if schema_names and working and str(working[0].get("role") or "") == "system":
         from pallas.product.llm.assembler import ChatPromptAssembler, ToolPromptContext

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -20,6 +21,20 @@ class DeliveryReceipt:
     delivered: bool
     message_id: int | None = None
     blocked: bool = False
+    quote_invalid: bool = False
+
+
+_INVALID_QUOTE = re.compile(
+    r"(?:引用|回复)(?:的|目标|原)?消息(?:已被|已|被)?(?:不存在|撤回|删除|失效|无效)"
+    r"|(?:reply|quoted?) (?:message|target|id)(?: is| was| has been)? "
+    r"(?:not found|invalid|deleted|recalled|does not exist)",
+    re.IGNORECASE,
+)
+
+
+def invalid_quote_error(error: ActionFailed) -> bool:
+    info = getattr(error, "info", {})
+    return any(_INVALID_QUOTE.search(str(info.get(key, ""))) for key in ("wording", "message", "msg"))
 
 
 @dataclass
@@ -167,9 +182,10 @@ async def send_group_message_with_receipt(
             delivered=True,
             message_id=parse_delivery_message_id(result),
         )
-    except _CALLBACK_SEND_ERRORS as e:
+    except (ActionFailed, NetworkError, TimeoutError) as e:
         logger.warning("AI callback failed to send group message to group [{}]: [{}].", group_id, e)
-        return DeliveryReceipt(delivered=False)
+        invalid = bool(reply_to_message_id) and isinstance(e, ActionFailed) and invalid_quote_error(e)
+        return DeliveryReceipt(delivered=False, quote_invalid=invalid)
 
 
 async def send_group_image_url(

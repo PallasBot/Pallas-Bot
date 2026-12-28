@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import threading
 import time
 import uuid
@@ -140,6 +141,14 @@ def _remember_poll_cache(identity: tuple[str, int, int, int, int, int], due_at: 
         _poll_cache = (identity, due_at)
 
 
+def sensitive_reminder(text: str) -> bool:
+    from pallas.product.llm.secret_guard import check_outbound_leak
+
+    # 中文与 ASCII 都是正则单词字符，保留原文查配置值，同时为格式检测补齐边界。
+    separated = re.sub(r"[^\x00-\x7f]+", " ", text)
+    return check_outbound_leak(f"{text}\n{separated}")[0]
+
+
 def create_task(
     name: str,
     payload: dict[str, Any] | None = None,
@@ -161,6 +170,8 @@ def create_task(
             group_id = 0
         elif type(group_id) is not int or group_id < 0:
             raise ValueError("group_id must be a non-negative integer")
+    if name in DELIVERABLE_TASK_NAMES and payload and sensitive_reminder(str(payload.get("text") or "")):
+        raise ValueError("reminder contains sensitive information")
     task_id = f"task-{uuid.uuid4().hex[:12]}"
     if name in DELIVERABLE_TASK_NAMES and wake_request_id:
         scope = f"wake:{bot_id}:{group_id}:{user_id}:{wake_request_id}"

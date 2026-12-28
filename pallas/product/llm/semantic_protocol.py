@@ -190,10 +190,15 @@ def record_protocol_observation(
     if not template:
         return False
     now = int(time.time()) if created_at is None else int(created_at)
-    observation_id = f"{bot_id}:{group_id}:{source_message_id}:{reply}"
+    legacy_id = f"{bot_id}:{group_id}:{source_message_id}:{reply}"
+    observation_id = f"{bot_id}:{group_id}:{source_message_id}:{now}:{responder_id}"
     with interprocess_file_lock(protocol_examples_path().with_suffix(".lock")):
         observations = _load_observations()
-        if any(item.observation_id == observation_id for item in observations):
+        if any(
+            item.observation_id == observation_id
+            or (item.observation_id == legacy_id and item.created_at == now and item.responder_id == responder_id)
+            for item in observations
+        ):
             return False
         observations.append(
             ProtocolObservation(

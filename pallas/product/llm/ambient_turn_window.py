@@ -45,9 +45,15 @@ class AmbientCandidate:
     reception: int = 0
     received: float = 0
     config: LlmConfig | None = None
+    settled: bool = field(default=False, init=False)
+
+    def settle(self, result: SpeakDecision, decision: CurrentTurnDecision | None) -> None:
+        if not self.settled:
+            self.settled = True
+            self.resolve(result, decision)
 
     def skip(self, reason: str = "ambient_coalesced") -> None:
-        self.resolve(SpeakDecision(False, reason), None)
+        self.settle(SpeakDecision(False, reason), None)
 
     def option(self, relationship: str) -> ReplyTargetCandidate:
         return ReplyTargetCandidate(
@@ -141,16 +147,19 @@ class AmbientWindow:
         if result.should_speak and self.model_enabled:
             task = asyncio.create_task(choose_topic(self.key, candidates))
             _SELECTING[self.key] = task
-            task.add_done_callback(self.selection_done)
+            task.add_done_callback(partial(self.selection_done, candidates))
             return task
         for item in candidates[:-1]:
             item.skip()
-        candidates[-1].resolve(result, None)
+        candidates[-1].settle(result, None)
         return None
 
-    def selection_done(self, task: asyncio.Task[None]) -> None:
+    def selection_done(self, candidates: list[AmbientCandidate], task: asyncio.Task[None]) -> None:
         if _SELECTING.get(self.key) is task:
             del _SELECTING[self.key]
+        for item in candidates:
+            if not item.settled:
+                item.skip()
 
 
 async def request_topic(key: Scope, candidates: list[AmbientCandidate]) -> CurrentTurnDecision:
@@ -200,7 +209,7 @@ async def choose_topic(key: Scope, candidates: list[AmbientCandidate]) -> None:
         if asyncio.get_running_loop().time() - item.received >= MAX_AGE:
             item.skip("ambient_expired")
         elif valid and item is matches[0]:
-            item.resolve(SpeakDecision(True, "ambient"), decision)
+            item.settle(SpeakDecision(True, "ambient"), decision)
         else:
             item.skip("ambient_coalesced" if valid else "ambient_no_selection")
 

@@ -11,7 +11,8 @@ import asyncio
 import re
 import time
 from dataclasses import replace
-from operator import itemgetter
+from itertools import groupby
+from operator import attrgetter
 from typing import TYPE_CHECKING, Any
 
 from nonebot import get_driver, logger
@@ -85,92 +86,46 @@ async def _compute_group_style_profile(payload: dict[str, Any]) -> None:
     await refresh_group_style_profile(group_id)
 
 
-def collect_protocol_observations(
-    *, bot_id: int, group_id: int, known_bots: set[int], unique_map: dict[int, object]
-) -> None:
+def collect_protocol_observations(*, bot_id: int, group_id: int, known_bots: set[int], unique_map: dict) -> None:
     from pallas.product.llm.semantic_protocol import extract_protocol_commands, record_protocol_observation
 
-    # 窗口内 Bot 提示：Bot 发送且含显式命令候选的消息，按 (time, message_id) 升序，
-    # 供非 quoted 的「最近提示 → 真人命令」配对（命令一致/风险词校验在 record 端）。
-    bot_prompts: list[tuple[int, int, str, list[str]]] = []
-    for item in unique_map.values():
-        if not _is_bot_sender(
-            user_id=int(getattr(item, "user_id", 0) or 0),
-            self_bot_id=bot_id,
-            known_bots=known_bots,
-        ):
+    latest: dict[int, str] = {}
+    prompts: dict[str, str] = {}
+    events = sorted(unique_map.values(), key=attrgetter("time"))
+    for timestamp, batch in groupby(events, key=attrgetter("time")):
+        if not timestamp:
             continue
-        prompt_text = _text(getattr(item, "plain_text", "") or getattr(item, "raw_message", ""))
-        commands = extract_protocol_commands(prompt_text)
-        if commands:
-            bot_prompts.append((
-                int(getattr(item, "time", 0) or 0),
-                int(getattr(item, "message_id", 0) or 0),
-                prompt_text,
-                commands,
-            ))
-    bot_prompts.sort(key=itemgetter(0, 1))
-
-    for reply in unique_map.values():
-        reply_user_id = int(getattr(reply, "user_id", 0) or 0)
-        if _is_bot_sender(user_id=reply_user_id, self_bot_id=bot_id, known_bots=known_bots):
-            continue
-        reply_message_id = int(getattr(reply, "message_id", 0) or 0)
-        reply_time = int(getattr(reply, "time", 0) or 0)
-        reply_text = _text(getattr(reply, "plain_text", "") or getattr(reply, "raw_message", ""))
-        if not reply_text:
-            continue
-        # quoted 配对优先：显式引用窗口内消息时以被引用消息为 trigger；
-        # 被引用者非 Bot（真人互引）直接跳过，不回退到最近提示配对。
-        replied_id = int(getattr(reply, "reply_to_message_id", 0) or 0)
-        if replied_id > 0:
-            trigger = unique_map.get(replied_id)
-            if trigger is not None:
-                if not _is_bot_sender(
-                    user_id=int(getattr(trigger, "user_id", 0) or 0),
-                    self_bot_id=bot_id,
-                    known_bots=known_bots,
-                ):
-                    continue
-                trigger_text = _text(getattr(trigger, "plain_text", "") or getattr(trigger, "raw_message", ""))
-                if not trigger_text or not extract_protocol_commands(trigger_text):
-                    continue
-                try:
-                    record_protocol_observation(
-                        bot_id=bot_id,
-                        group_id=group_id,
-                        trigger_text=trigger_text,
-                        reply_text=reply_text,
-                        responder_id=reply_user_id,
-                        source_message_id=reply_message_id,
-                        created_at=reply_time,
-                    )
-                except Exception as exc:
-                    logger.warning("群洞察协议观察记录失败，群 [{}]：{}", group_id, exc)
+        # 同秒事件没有可靠先后顺序。整批回复只查之前的索引，重号或真人消息覆盖旧提示。
+        by_id: dict[int, str] = {}
+        by_command: dict[str, str] = {}
+        for event in batch:
+            mid, sender = int(event.message_id), int(event.user_id)
+            text = _text(event.plain_text or event.raw_message)
+            is_bot = _is_bot_sender(user_id=sender, self_bot_id=bot_id, known_bots=known_bots)
+            commands = extract_protocol_commands(text) if is_bot else []
+            by_id[mid] = text if commands and mid not in by_id else ""
+            for command in commands:
+                by_command[command] = text if command not in by_command else ""
+            if is_bot or not sender or not text:
                 continue
-        # 非 quoted（或引用未命中窗口）：找时间上最近、且候选命令与回复完全一致
-        # 的 Bot 提示配对；按升序扫描，最后一次命中即最近的匹配提示。
-        trigger_text = ""
-        reply_key = (reply_time, reply_message_id)
-        for prompt_time, prompt_mid, prompt_text, commands in bot_prompts:
-            if (prompt_time, prompt_mid) >= reply_key:
-                break
-            if reply_text in commands:
-                trigger_text = prompt_text
-        if not trigger_text:
-            continue
-        try:
-            record_protocol_observation(
-                bot_id=bot_id,
-                group_id=group_id,
-                trigger_text=trigger_text,
-                reply_text=reply_text,
-                responder_id=reply_user_id,
-                source_message_id=reply_message_id,
-                created_at=reply_time,
-            )
-        except Exception as exc:
-            logger.warning("群洞察协议观察记录失败，群 [{}]：{}", group_id, exc)
+            quoted = int(getattr(event, "reply_to_message_id", 0) or 0)
+            trigger = latest.get(quoted) if quoted else prompts.get(text)
+            if not trigger:
+                continue
+            try:
+                record_protocol_observation(
+                    bot_id=bot_id,
+                    group_id=group_id,
+                    trigger_text=trigger,
+                    reply_text=text,
+                    responder_id=sender,
+                    source_message_id=mid,
+                    created_at=timestamp,
+                )
+            except Exception as exc:
+                logger.warning("群洞察协议观察记录失败，群 [{}]：{}", group_id, exc)
+        latest.update(by_id)
+        prompts.update(by_command)
 
 
 def _is_bot_sender(*, user_id: int, self_bot_id: int, known_bots: set[int]) -> bool:
@@ -244,9 +199,9 @@ async def _produce_jargon_profile(payload: dict[str, Any]) -> None:
     known_bots = await _known_bots_in_group(group_id)
     repo = make_message_repository()
     try:
-        rows = await repo.list_group_messages_after(
+        rows = await repo.find_recent_distinct_in_group(
             group_id,
-            after_time=now_ts - _JARGON_LOOKBACK_SEC,
+            since_time=now_ts - _JARGON_LOOKBACK_SEC,
             limit=240,
         )
     except Exception as exc:
@@ -256,15 +211,16 @@ async def _produce_jargon_profile(payload: dict[str, Any]) -> None:
     from pallas.product.message_scrub.history import history_messages
 
     visible = history_messages(rows, group_id=group_id, bot_id=bot_id, use="summary")
+    events = {(row.message_id, row.time, row.user_id): row for row in visible if row.message_id}
     if bot_id > 0 and await asyncio.to_thread(protocol_collection_enabled, bot_id, group_id):
         await asyncio.to_thread(
             collect_protocol_observations,
             bot_id=bot_id,
             group_id=group_id,
             known_bots=known_bots,
-            unique_map={int(row.message_id): row for row in visible if int(row.message_id or 0) > 0},
+            unique_map=events,
         )
-    for row in visible:
+    for row in events.values():
         user_id = int(getattr(row, "user_id", 0) or 0)
         if _is_bot_sender(user_id=user_id, self_bot_id=bot_id, known_bots=known_bots):
             continue

@@ -18,3 +18,43 @@ def test_daily_snapshot_reuse_and_external_replace(tmp_path, monkeypatch):
     replacement.write_text('{"by_day":{}}')
     replacement.replace(path)
     assert not store.load_range(start_day=day, end_day=day)[0]
+
+
+def test_concurrent_rag_flush_preserves_newer_snapshot(tmp_path, monkeypatch):
+    import json
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from pallas.product.llm import llm_daily_stats_store, rag_metrics
+
+    path = tmp_path / "rag.json"
+    monkeypatch.setattr(rag_metrics, "stats_file_path", lambda: path)
+    monkeypatch.setattr(llm_daily_stats_store, "stats_file_path", lambda: tmp_path / "daily.json")
+    started, resume = threading.Event(), threading.Event()
+    write = type(path).write_text
+
+    def pause_first(file, data, **kwargs):
+        if not started.is_set():
+            started.set()
+            assert resume.wait(5)
+        return write(file, data, **kwargs)
+
+    monkeypatch.setattr(type(path), "write_text", pause_first)
+    rag_metrics.clear_llm_rag_metrics_for_tests()
+    try:
+        rag_metrics.record_rag_query_result(hit=True)
+        with ThreadPoolExecutor(2) as pool:
+            first = pool.submit(rag_metrics.flush_rag_stats_sync)
+            assert started.wait(5)
+            rag_metrics.record_rag_query_result(hit=True)
+            second = pool.submit(rag_metrics.flush_rag_stats_sync)
+            try:
+                second.result(timeout=0.2)
+            except TimeoutError:
+                pass
+            resume.set()
+            first.result()
+            second.result()
+        assert json.loads(path.read_text())["hit_count"] == 2
+    finally:
+        rag_metrics.clear_llm_rag_metrics_for_tests()

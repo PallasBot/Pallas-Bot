@@ -110,9 +110,19 @@ async def pull_ollama_model(base_url: str, model: str, *, timeout_sec: float = 6
         async with client.stream("POST", f"{root}/api/pull", json={"name": name}) as response:
             if response.status_code >= 400:
                 raise LlmProviderError(f"HTTP {response.status_code}", status=response.status_code)
-            async for line in response.aiter_lines():
-                if line and json.loads(line).get("error"):
-                    raise LlmProviderError("Ollama model pull failed")
+            success = False
+            try:
+                async for line in response.aiter_lines():
+                    if not line.strip():
+                        continue
+                    event = json.loads(line)
+                    if not isinstance(event, dict) or event.get("error"):
+                        raise LlmProviderError("Ollama model pull failed")
+                    success = event.get("status") == "success"
+            except (json.JSONDecodeError, httpx.TransportError) as exc:
+                raise LlmProviderError("Invalid or interrupted Ollama pull stream") from exc
+            if not success:
+                raise LlmProviderError("Ollama pull ended without success")
     logger.info("Ollama pull finished for model [{}]", name)
 
 

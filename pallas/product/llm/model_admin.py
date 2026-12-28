@@ -534,7 +534,7 @@ def _latest_historical_ai_snapshot(rows: list[dict[str, Any]]) -> dict[str, Any]
     for row in reversed(rows):
         ai = row.get("ai")
         if isinstance(ai, dict) and ai:
-            return _normalize_historical_ai_snapshot(ai)
+            return ai
     return None
 
 
@@ -598,7 +598,7 @@ def resolve_ollama_admin_target(
             return None, "", {"routing": normalize_local_routing_document(None), "runtime": {}}, False, False
         return None, _resolve_local_ollama_base_url("", cfg=cfg), legacy_ollama_state(), False, False
     shared = shared_ollama_endpoint(row, doc)
-    if network_mutation and shared and provider_id is not None:
+    if network_mutation and shared:
         raise ValueError("多个启用的 Ollama 服务商指向同一地址，不能独立操作运行模型")
     state = ollama_state_for_provider(row, doc)
     from .local_routing_store import normalize_local_routing_document
@@ -707,7 +707,6 @@ async def switch_runtime_model(
     timeout_sec: float = 600.0,
 ) -> dict[str, Any]:
     from .ollama_admin import pull_ollama_model
-    from .provider_client import LlmProviderError
 
     name = model.strip()
     if not name:
@@ -717,14 +716,15 @@ async def switch_runtime_model(
         raise RuntimeError("缺少本地 Ollama Base URL")
     generation = state.get("generation")
     if pull:
-        try:
-            await pull_ollama_model(base, name, timeout_sec=timeout_sec)
-        except LlmProviderError as exc:
-            raise RuntimeError(f"拉取模型失败: {exc}") from exc
+        if pid is not None and generation is None:
+            from .providers_store import save_ollama_provider_state
+
+            generation = save_ollama_provider_state(pid, base, generation=None)
+        await pull_ollama_model(base, name, timeout_sec=timeout_sec)
     # Re-read after a potentially long pull, so a parallel routing save is not lost.
     current_id, current_base, state, _, supported = resolve_ollama_admin_target(pid, cfg=cfg)
     current_generation = state.get("generation")
-    if current_id != pid or current_base != base or (generation is not None and current_generation != generation):
+    if current_id != pid or current_base != base or current_generation != generation:
         raise ValueError("Ollama 服务商已变更，请刷新后重试")
     state["routing"]["llm_model"] = name
     state["runtime"]["model"] = name
@@ -758,18 +758,26 @@ async def reload_runtime_model(
     if not base:
         raise ValueError("暂无已启用的本地 Ollama 服务商")
     model = str(state["routing"].get("llm_model") or "").strip()
-    if model:
-        if provider_id is not None:
-            await reload_ollama_model(
-                base,
-                model,
-                timeout_sec=timeout_sec,
-                num_gpu=state["runtime"].get("num_gpu") if supported else None,
-            )
-        persist_ollama_state(pid, base, generation=state.get("generation"), runtime={"model": model})
-        state["runtime"]["model"] = model
-    elif provider_id is not None:
+    if not model:
         raise ValueError("当前未配置模型")
+    await reload_ollama_model(
+        base,
+        model,
+        timeout_sec=timeout_sec,
+        num_gpu=state["runtime"].get("num_gpu") if supported else None,
+    )
+    if pid is not None:
+        from .providers_store import save_ollama_provider_state
+
+        save_ollama_provider_state(
+            pid, base, generation=state.get("generation"), runtime={"model": model}, expected_model=model
+        )
+    else:
+        current_id, current_base, current, _, _ = resolve_ollama_admin_target(None, cfg=cfg)
+        if current_id is not None or current_base != base or current["routing"].get("llm_model") != model:
+            raise ValueError("Ollama 模型已变更，请刷新后重试")
+        persist_ollama_state(pid, base, runtime={"model": model})
+    state["runtime"]["model"] = model
     return ollama_runtime_result(pid, state, supported=supported)
 
 
@@ -783,7 +791,7 @@ async def unload_runtime_model(
     if not base:
         raise RuntimeError("缺少本地 Ollama Base URL")
     model = ollama_runtime_result(pid, state)["model"]
-    if not model and provider_id is not None:
+    if not model:
         raise ValueError("当前未配置模型")
     try:
         await unload_ollama_model(base, model, timeout_sec=timeout_sec)
@@ -1269,82 +1277,31 @@ async def fetch_llm_task_stats(
     bot_day = str(bot_snap.get("day_key") or today_key())
     from pallas.product.llm.runtime_metrics import collect_runtime_metrics
 
-    metrics = collect_runtime_metrics(task_snapshot=bot_snap, include_persisted=True, flush=True)
+    metrics = collect_runtime_metrics(task_snapshot=bot_snap)
     token_error = metrics.errors.get("token")
     bot_tokens = metrics.token if not token_error else {}
     if token_error:
         payload["ai_reachable"] = False
         payload["error"] = f"读取 Bot 本地 token 计量失败: {token_error}"
 
-    ai_dirty_day: str | None = None
-
+    merged_ai: dict[str, Any] = {}
     if _bot_tokens_have_usage(bot_tokens):
-        merged_ai = {
-            "tokens": bot_tokens,
-            "day_key": bot_tokens.get("day_key") or bot_snap.get("day_key") or today_key(),
-            "source": "bot",
-        }
-        payload["ai"] = _normalize_ai_task_stats_snapshot(merged_ai)
-        ai_dirty_day = str(payload["ai"].get("day_key") or bot_snap.get("day_key") or today_key())
+        merged_ai.update(tokens=bot_tokens, day_key=bot_tokens.get("day_key") or bot_day)
 
-    request_snap = metrics.provider_request
-    if isinstance(request_snap, dict) and (request_snap.get("provider_stats") or request_snap.get("model_stats")):
-        ai_body = payload.get("ai") if isinstance(payload.get("ai"), dict) else {}
-        day = str(ai_body.get("day_key") or request_snap.get("day_key") or bot_snap.get("day_key") or today_key())
-        merged_ai = {
-            **ai_body,
-            "day_key": day,
-            "source": ai_body.get("source") or "bot",
-            "provider_request_hours": request_snap.get("provider_request_hours") or {},
-            "provider_stats": request_snap.get("provider_stats") or {},
-            "model_stats": request_snap.get("model_stats") or {},
-            "failure_counts": request_snap.get("failure_counts") or ai_body.get("failure_counts") or {},
-        }
-        payload["ai"] = _normalize_ai_task_stats_snapshot(merged_ai)
-        ai_dirty_day = day
+    requests = metrics.provider_request
+    if requests.get("provider_stats") or requests.get("model_stats"):
+        merged_ai.setdefault("day_key", requests.get("day_key") or bot_day)
+        for key in ("provider_request_hours", "provider_stats", "model_stats", "failure_counts"):
+            merged_ai[key] = requests.get(key) or {}
 
-    rag_snap = metrics.rag
-    if isinstance(rag_snap, dict) and (
-        int(rag_snap.get("hit_count") or 0) > 0 or int(rag_snap.get("miss_count") or 0) > 0
-    ):
-        ai_body = payload.get("ai") if isinstance(payload.get("ai"), dict) else {}
-        day = str(ai_body.get("day_key") or rag_snap.get("day_key") or bot_snap.get("day_key") or today_key())
-        merged_ai = {
-            **ai_body,
-            "day_key": day,
-            "source": ai_body.get("source") or "bot",
-            "rag": rag_snap,
-        }
-        payload["ai"] = _normalize_ai_task_stats_snapshot(merged_ai)
-        ai_dirty_day = day
+    for key, stats in (("rag", metrics.rag), ("memory_rag", metrics.memory_rag)):
+        if int(stats.get("hit_count") or 0) > 0 or int(stats.get("miss_count") or 0) > 0:
+            merged_ai.setdefault("day_key", stats.get("day_key") or bot_day)
+            merged_ai[key] = stats
 
-    memory_rag_snap = metrics.memory_rag
-    if isinstance(memory_rag_snap, dict) and (
-        int(memory_rag_snap.get("hit_count") or 0) > 0 or int(memory_rag_snap.get("miss_count") or 0) > 0
-    ):
-        ai_body = payload.get("ai") if isinstance(payload.get("ai"), dict) else {}
-        day = str(ai_body.get("day_key") or memory_rag_snap.get("day_key") or bot_snap.get("day_key") or today_key())
-        merged_ai = {
-            **ai_body,
-            "day_key": day,
-            "source": ai_body.get("source") or "bot",
-            "memory_rag": memory_rag_snap,
-        }
-        payload["ai"] = _normalize_ai_task_stats_snapshot(merged_ai)
-        ai_dirty_day = day
-
-    gates = _gates_from_bot_snapshot(bot_snap if isinstance(bot_snap, dict) else None)
+    gates = _gates_from_bot_snapshot(bot_snap)
     if gates["skip"] or gates["defer"] or gates["proceed"]:
-        ai_body = payload.get("ai") if isinstance(payload.get("ai"), dict) else {}
-        day = str(ai_body.get("day_key") or bot_snap.get("day_key") or today_key())
-        merged_ai = {
-            **ai_body,
-            "day_key": day,
-            "source": ai_body.get("source") or "bot",
-            "gates": gates,
-        }
-        payload["ai"] = _normalize_ai_task_stats_snapshot(merged_ai)
-        ai_dirty_day = day
+        merged_ai["gates"] = gates
 
     try:
         from pallas.product.llm.sticker_label_observability import fetch_sticker_label_job_stats
@@ -1353,16 +1310,7 @@ async def fetch_llm_task_stats(
     except Exception:
         sticker_label = {}
     if isinstance(sticker_label, dict):
-        ai_body = payload.get("ai") if isinstance(payload.get("ai"), dict) else {}
-        day = str(ai_body.get("day_key") or bot_snap.get("day_key") or today_key())
-        merged_ai = {
-            **ai_body,
-            "day_key": day,
-            "source": ai_body.get("source") or "bot",
-            "sticker_label": sticker_label,
-        }
-        payload["ai"] = _normalize_ai_task_stats_snapshot(merged_ai)
-        ai_dirty_day = day
+        merged_ai["sticker_label"] = sticker_label
 
     try:
         from pallas.product.llm.sticker_vision import fetch_sticker_vision_stats
@@ -1371,16 +1319,27 @@ async def fetch_llm_task_stats(
     except Exception:
         sticker_vision = {}
     if isinstance(sticker_vision, dict):
-        ai_body = payload.get("ai") if isinstance(payload.get("ai"), dict) else {}
-        day = str(ai_body.get("day_key") or bot_snap.get("day_key") or today_key())
-        merged_ai = {
-            **ai_body,
-            "day_key": day,
-            "source": ai_body.get("source") or "bot",
-            "sticker_vision": sticker_vision,
-        }
+        merged_ai["sticker_vision"] = sticker_vision
+
+    try:
+        from pallas_plugin_draw.draw_stats_store import draw_stats_snapshot
+
+        draw_images = draw_stats_snapshot(include_persisted=True)
+    except Exception:
+        draw_images = {}
+    if isinstance(draw_images, dict) and (
+        int(draw_images.get("ok_count") or 0) > 0
+        or int(draw_images.get("fail_count") or 0) > 0
+        or draw_images.get("by_model")
+        or draw_images.get("by_provider")
+    ):
+        merged_ai["images"] = draw_images
+
+    ai_dirty_day = None
+    if merged_ai:
+        ai_dirty_day = str(merged_ai.setdefault("day_key", bot_day))
+        merged_ai["source"] = "bot"
         payload["ai"] = _normalize_ai_task_stats_snapshot(merged_ai)
-        ai_dirty_day = day
 
     def _persist_sides(bot_data: dict[str, Any], ai_day: str | None, ai_data: dict[str, Any] | None) -> None:
         try:
@@ -1446,40 +1405,7 @@ async def fetch_llm_task_stats(
             merged_fallback = {key: val for key, val in fallback_ai.items() if key != "provider_request_hours"}
             if keep_images:
                 merged_fallback["images"] = keep_images
-            payload["ai"] = _normalize_ai_task_stats_snapshot(merged_fallback)
-
-    try:
-        from pallas_plugin_draw.draw_stats_store import (
-            draw_stats_snapshot,
-            flush_draw_stats_sync,
-        )
-
-        flush_draw_stats_sync()
-        draw_images = draw_stats_snapshot(include_persisted=True)
-    except Exception:
-        draw_images = {}
-    if isinstance(draw_images, dict) and (
-        int(draw_images.get("ok_count") or 0) > 0
-        or int(draw_images.get("fail_count") or 0) > 0
-        or draw_images.get("by_model")
-        or draw_images.get("by_provider")
-    ):
-        ai_body = payload.get("ai") if isinstance(payload.get("ai"), dict) else {}
-        day = str(ai_body.get("day_key") or draw_images.get("day_key") or bot_snap.get("day_key") or today_key())
-        merged_ai = {
-            **ai_body,
-            "day_key": day,
-            "source": ai_body.get("source") or "bot",
-            "images": draw_images,
-        }
-        payload["ai"] = _normalize_ai_task_stats_snapshot(merged_ai)
-        try:
-            await asyncio.to_thread(write_llm_daily_stats_side, day, "ai", {**payload["ai"], "reachable": True})
-        except Exception:
-            pass
-        payload["persistence"]["ai_collecting"] = _ai_snapshot_collecting(
-            payload.get("ai") if isinstance(payload.get("ai"), dict) else None
-        )
+            payload["ai"] = merged_fallback
 
     today_ai = payload.get("ai") if isinstance(payload.get("ai"), dict) and payload.get("ai") else None
     # 实时内存在重启后可能缺提供方；当日 token 以账本为准，避免盖掉 history 里的 ledger 分桶

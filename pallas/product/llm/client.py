@@ -20,6 +20,7 @@ from .task_routing import resolve_submit_task_name, resolve_task_route_chain, se
 from .vision_content import (
     VisionMessagePayload,
     extract_vision_message_payload,
+    referenced_message_content,
     user_message_has_vision_content,
     vision_payload_from_segments,
 )
@@ -87,35 +88,19 @@ async def _resolve_referenced_vision_payload(
     bot: Any | None = None,
     bot_id: int | None = None,
 ) -> VisionMessagePayload | None:
-    """按用户在群内引用(reply)的消息 id，解析出被引用消息里的图片与纯文字。
-
-    优先用调用方预提取的 referenced_message（来源 event.reply.message，NoneBot 收包已填充，
-    不依赖消息库回查或 get_msg）；未提供时查本地消息库，库中未命中再走 OneBot get_msg 兜底。
-    找不到图片时返回 None。
-    """
-    from pallas.product.message_scrub.history import history_messages
-
-    # 第一优先：调用方已从 event.reply.message 预提取的引用图信息。
-    pre_plain = ""
-    pre_urls = (
-        [u for u in (referenced_message or {}).get("image_urls") or [] if isinstance(u, str) and u.strip()]
-        if referenced_message
-        else []
-    )
-    if pre_urls:
-        pre_plain = str((referenced_message or {}).get("plain_text") or "").strip()
-        payload = VisionMessagePayload(has_image=True, image_urls=tuple(pre_urls), plain_text=pre_plain)
-        return payload if history_messages([payload], group_id=group_id, bot_id=bot_id) else None
-
+    """先复核当前账号历史标记，再依次使用事件、消息库、协议回查的图文。"""
     from pallas.core.foundation.db import make_message_repository
+    from pallas.product.message_scrub.history import history_messages
 
     try:
         repo = make_message_repository()
         referenced = await repo.find_by_message_ids(int(group_id), [int(reply_to_id)])
     except Exception:
-        referenced = []
+        return None
     if len(history_messages(referenced, group_id=group_id, bot_id=bot_id)) != len(referenced):
         return None
+    if referenced_message:
+        return reviewed_reference(referenced_message, group_id, bot_id)
     for message in referenced:
         payload = extract_vision_message_payload(str(getattr(message, "raw_message", "") or ""))
         if payload is not None and payload.has_image:
@@ -129,12 +114,30 @@ async def _resolve_referenced_vision_payload(
             return None
         data = resp if isinstance(resp, dict) else {}
         inner = data.get("data") if isinstance(data.get("data"), dict) else data
-        message_segments = inner.get("message") if isinstance(inner, dict) else None
-        payload = vision_payload_from_segments(message_segments)
-        if not payload.image_urls or not history_messages([payload], group_id=group_id, bot_id=bot_id):
-            return None
-        return payload
+        content = referenced_message_content(inner.get("message"), inner.get("raw_message") or "")
+        return reviewed_reference(content, group_id, bot_id)
     return None
+
+
+def reviewed_reference(content: dict[str, Any], group_id: int, bot_id: int | None) -> VisionMessagePayload | None:
+    from types import SimpleNamespace
+
+    from pallas.product.message_scrub.history import history_messages
+
+    plain = str(content.get("plain_text") or "").strip()
+    urls = tuple(u for u in content.get("image_urls") or [] if isinstance(u, str) and u.strip())
+    raw = str(content.get("raw_message") or "")
+    cq = str(content.get("cq") or raw)
+    sources = {raw, cq, *urls}
+    rows = [SimpleNamespace(plain_text=plain, raw_message=value) for value in sources]
+    if len(history_messages(rows, group_id=group_id, bot_id=bot_id)) != len(rows):
+        return None
+    if urls:
+        return VisionMessagePayload(True, urls, plain)
+    from nonebot.adapters.onebot.v11 import Message
+
+    payload = vision_payload_from_segments(Message(cq))
+    return payload if payload.image_urls else None
 
 
 async def submit_chat_task(

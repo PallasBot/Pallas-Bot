@@ -8,6 +8,7 @@ import time
 from typing import Any
 
 from pallas.core.foundation.paths import plugin_data_dir
+from pallas.product.llm.runtime_metrics import serialized_metric_flush, write_metric_snapshot
 
 _STORE_VER = 1
 _HOUR_KEYS = frozenset(f"{i:02d}" for i in range(24))
@@ -249,18 +250,14 @@ def llm_provider_request_metrics_snapshot(*, include_persisted: bool = True) -> 
         return _snapshot_locked()
 
 
+@serialized_metric_flush
 def flush_provider_request_stats_sync() -> None:
     snapshot = llm_provider_request_metrics_snapshot(include_persisted=True)
     if not snapshot.get("provider_stats") and not snapshot.get("model_stats"):
         return
     path = stats_file_path()
     payload = {"v": _STORE_VER, **snapshot}
-    tmp = path.with_suffix(".json.tmp")
-    try:
-        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-        tmp.replace(path)
-    except OSError:
-        pass
+    write_metric_snapshot(path, payload)
     try:
         from pallas.product.llm.llm_daily_stats_store import write_day_side
 

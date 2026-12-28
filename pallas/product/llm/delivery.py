@@ -547,7 +547,7 @@ async def send_first_bubble(bot, segment: str, task: dict, target: ReplyTarget, 
             bot, group_id, segment, reply_to_message_id=quote, at_user_id=mention
         )
         used_quote = quote is not None
-        if not receipt.delivered and quote is not None and not getattr(receipt, "blocked", False):
+        if not receipt.delivered and used_quote and getattr(receipt, "quote_invalid", False) and not receipt.blocked:
             signals.append("quote_fallback")
             used_quote = False
             receipt = await send_group_message_with_receipt(

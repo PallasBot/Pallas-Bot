@@ -11,6 +11,7 @@ from nonebot.log import logger
 
 from pallas.core.foundation.paths import plugin_data_dir
 from pallas.product.llm.currency_usage import add_currency_usage, currency_rows
+from pallas.product.llm.runtime_metrics import serialized_metric_flush, write_metric_snapshot
 
 _STORE_VER = 1
 
@@ -441,6 +442,7 @@ def llm_token_metrics_snapshot(*, include_persisted: bool = True) -> dict[str, A
         return _snapshot_locked()
 
 
+@serialized_metric_flush
 def flush_stats_sync() -> None:
     snapshot = llm_token_metrics_snapshot(include_persisted=True)
     if not snapshot.get("by_task") and int(snapshot.get("total_tokens") or 0) == 0:
@@ -452,12 +454,7 @@ def flush_stats_sync() -> None:
             return
     path = stats_file_path()
     payload = {"v": _STORE_VER, **snapshot}
-    tmp = path.with_suffix(".json.tmp")
-    try:
-        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-        tmp.replace(path)
-    except OSError:
-        pass
+    write_metric_snapshot(path, payload)
     try:
         from pallas.product.llm.usage_ledger import trim_old_ledger_files
 

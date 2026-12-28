@@ -1128,3 +1128,49 @@ async def test_legacy_ollama_without_generation_allows_parallel_state_save_durin
     finally:
         providers_store.clear_providers_store_cache()
         local_routing_store.clear_local_routing_cache()
+
+
+def test_private_provider_seed_and_replace(tmp_path, monkeypatch):
+    import os
+    from pallas.product.llm import providers_store as store
+
+    path = tmp_path / "providers.json"
+    row = {"id": "remote", "kind": "remote", "base_url": "https://example.org", "api_key": "sk-first"}
+    monkeypatch.setattr(store, "providers_store_path", lambda: path)
+    monkeypatch.setattr(store, "_read_ai_providers_toml", lambda: {"providers": [row]})
+    original = os.umask(0)
+    try:
+        store.load_providers_document(refresh=True)
+        for key in ("sk-first", "sk-second"):
+            if key == "sk-second":
+                store.upsert_provider_row({**row, "api_key": key})
+            assert key in path.read_text()
+            if os.name == "posix":
+                assert path.stat().st_mode & 0o777 == 0o600
+    finally:
+        os.umask(original)
+        store.clear_providers_store_cache()
+
+
+def test_model_cost_matches_case_before_currency_and_rules():
+    from pallas.product.llm.token_cost import cost_for_usage
+
+    provider = {
+        "id": "p", "model_pricing": {"Foo": {"price_in": 2}, "foo": {"price_in": 3}},
+        "models": [
+            {"name": "Foo", "pricing_currency": "USD"},
+            {"name": "foo", "pricing_currency": "CNY",
+             "pricing_rules": [{"kind": "per_request", "price_per_request": 4}]},
+        ],
+    }
+
+    def cost(model):
+        return cost_for_usage(provider_id="p", model=model, prompt_tokens=1000000, completion_tokens=0,
+                              doc={"providers": [provider], "routing": {"cost_currency": "EUR"}})
+
+    assert cost("foo") == (4, "CNY")
+    assert cost("Foo") == (2, "USD")
+    assert cost("FOO") == (0, "EUR")
+    del provider["model_pricing"]["Foo"]
+    provider["models"].pop(0)
+    assert cost("FOO") == (4, "CNY")

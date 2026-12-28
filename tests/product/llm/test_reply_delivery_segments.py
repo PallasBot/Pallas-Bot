@@ -530,19 +530,30 @@ async def test_multi_bubble_behavior_records_logical_text_and_shape(monkeypatch:
     monkeypatch.setattr(llm_delivery, "should_append_llm_session", lambda _task: False)
     monkeypatch.setattr(llm_delivery, "append_behavior_run", recorded.append)
 
-    await llm_delivery.deliver_llm_callback_success(
+    from types import SimpleNamespace
+    from packages.llm_chat.chat_message import register_chat_task
+    from pallas.core.foundation.config import TaskManager
+
+    monkeypatch.setattr(TaskManager, "_tasks", {})
+    monkeypatch.setattr("pallas.core.platform.shard.coord.ai_task_registry.register_ai_task", lambda *_: "ok")
+    await register_chat_task(
         "task-behavior-bubbles",
         {
             "task_type": "llm_chat",
             "speak_trigger": "ambient",
             "message_id": -702,
-            "social_action": "JOKE",
-            "model_selected": True,
+            "start_time": time.time(),
             "bot_id": 99,
             "group_id": 42,
             "user_id": 7,
             "behavior_scene": "banter",
         },
+        SimpleNamespace(trace=SimpleNamespace(source="model")),
+        SimpleNamespace(social_action="JOKE"),
+    )
+    await llm_delivery.deliver_llm_callback_success(
+        "task-behavior-bubbles",
+        await TaskManager.get_task("task-behavior-bubbles"),
         bot=object(),
         group_id=42,
         bot_id=99,
@@ -575,7 +586,8 @@ async def test_multi_bubble_behavior_records_logical_text_and_shape(monkeypatch:
         history_keep_messages=None,
     )
     assert sender.await_count == 2
-    assert outcome.status == "silent" and not outcome.reply_text
+    assert outcome.status == "silent"
+    assert not outcome.reply_text
     assert decision_trace(42, -703)[99]["claim"] == "yield_agent"
     assert decision_trace(42, -703)[99]["agent_delivery"] == "reply_already_claimed"
 
@@ -860,38 +872,30 @@ async def test_llm_master_switch_does_not_block_legacy_chat_or_media_tasks(monke
 async def test_send_first_bubble_falls_back_when_quote_fails_but_not_when_blocked(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from nonebot.adapters.onebot.v11.exception import ActionFailed, NetworkError
+
     from pallas.core.platform.ai_callback.delivery import DeliveryReceipt
 
-    calls: list[tuple[int | None, int | None]] = []
-
-    async def sender(_bot, _group, _text, *, reply_to_message_id=None, at_user_id=None):
-        calls.append((reply_to_message_id, at_user_id))
-        if reply_to_message_id is not None:
-            return DeliveryReceipt(delivered=False)
-        return DeliveryReceipt(delivered=True, message_id=99)
-
-    monkeypatch.setattr("pallas.core.platform.ai_callback.delivery.send_group_message_with_receipt", sender)
     monkeypatch.setattr(llm_delivery, "select_quote", lambda *_args, **_kwargs: 12345)
     monkeypatch.setattr(llm_delivery, "select_mention", lambda *_args, **_kwargs: 777)
-
-    signals: list[str] = []
     target = llm_delivery.ReplyTarget(group_id=42, bot_id=99, request_id="r1", keys=[])
-    receipt = await llm_delivery.send_first_bubble(object(), "hello", {"group_id": 42, "bot_id": 99}, target, LlmConfig(), signals)
-    assert receipt.delivered is True
-    assert calls == [(12345, 777), (None, 777)]
+    task = {"group_id": 42, "bot_id": 99}
+    for failure in (NetworkError(), TimeoutError(), ActionFailed(wording="风控拒绝"), ActionFailed(retcode=100)):
+        bot = Mock(call_api=AsyncMock(side_effect=failure))
+        receipt = await llm_delivery.send_first_bubble(bot, "hello", task, target, LlmConfig(), [])
+        assert not receipt.delivered
+        bot.call_api.assert_awaited_once()
+
+    bot = Mock(call_api=AsyncMock(side_effect=[ActionFailed(wording="引用消息不存在"), {"message_id": 99}]))
+    signals = []
+    receipt = await llm_delivery.send_first_bubble(bot, "hello", task, target, LlmConfig(), signals)
+    assert receipt.message_id == 99
     assert "quote_fallback" in signals
-
-    calls.clear()
-
-    async def blocked_sender(_bot, _group, _text, *, reply_to_message_id=None, at_user_id=None):
-        calls.append((reply_to_message_id, at_user_id))
-        return DeliveryReceipt(delivered=False, blocked=True)
-
-    monkeypatch.setattr("pallas.core.platform.ai_callback.delivery.send_group_message_with_receipt", blocked_sender)
-    blocked_signals: list[str] = []
-    blocked_receipt = await llm_delivery.send_first_bubble(
-        object(), "secret", {"group_id": 42, "bot_id": 99}, target, LlmConfig(), blocked_signals
-    )
-    assert blocked_receipt.delivered is False
-    assert calls == [(12345, 777)]
-    assert "quote_fallback" not in blocked_signals
+    assert [[seg.type for seg in c.kwargs["message"]] for c in bot.call_api.await_args_list] == [
+        ["reply", "at", "text"],
+        ["at", "text"],
+    ]
+    sender = AsyncMock(return_value=DeliveryReceipt(delivered=False, blocked=True))
+    monkeypatch.setattr("pallas.core.platform.ai_callback.delivery.send_group_message_with_receipt", sender)
+    await llm_delivery.send_first_bubble(bot, "secret", task, target, LlmConfig(), [])
+    sender.assert_awaited_once()

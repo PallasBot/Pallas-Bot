@@ -8,6 +8,7 @@ import time
 from typing import Any
 
 from pallas.core.foundation.paths import plugin_data_dir
+from pallas.product.llm.runtime_metrics import serialized_metric_flush, write_metric_snapshot
 
 _STORE_VER = 1
 _TOOL_OUTCOMES = frozenset({"first_ok", "retry_ok", "failed", "retry_failed"})
@@ -285,18 +286,14 @@ def llm_task_metrics_snapshot() -> dict[str, Any]:
         return snapshot_locked()
 
 
+@serialized_metric_flush
 def flush_stats_sync() -> None:
     snapshot = llm_task_metrics_snapshot()
     if not snapshot.get("by_task") and not snapshot.get("by_tool") and not any(snapshot.get("totals", {}).values()):
         return
     path = stats_file_path()
     payload = {"v": _STORE_VER, **snapshot}
-    tmp = path.with_suffix(".json.tmp")
-    try:
-        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-        tmp.replace(path)
-    except OSError:
-        pass
+    write_metric_snapshot(path, payload)
     try:
         from pallas.product.llm.llm_daily_stats_store import write_day_side
 

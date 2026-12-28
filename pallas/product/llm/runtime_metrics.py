@@ -3,8 +3,17 @@
 from __future__ import annotations
 
 import importlib
+import json
+import threading
 from dataclasses import dataclass, field
-from typing import Any
+from functools import wraps
+from typing import TYPE_CHECKING, Any
+
+from pallas.core.foundation.fs_lock import atomic_write_text
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+    from pathlib import Path
 
 _METRIC_FLUSH_STEPS: tuple[tuple[str, str, str], ...] = (
     ("task", "pallas.product.llm.task_metrics", "flush_stats_sync"),
@@ -40,6 +49,25 @@ class RuntimeMetricsSnapshot:
     rag: dict[str, Any] = field(default_factory=dict)
     memory_rag: dict[str, Any] = field(default_factory=dict)
     errors: dict[str, str] = field(default_factory=dict)
+
+
+def serialized_metric_flush(flush: Callable[[], None]) -> Callable[[], None]:
+    """每种指标独立串行取快照和写盘，避免较旧的快照最后落盘。"""
+    lock = threading.Lock()
+
+    @wraps(flush)
+    def write() -> None:
+        with lock:
+            flush()
+
+    return write
+
+
+def write_metric_snapshot(path: Path, payload: dict[str, Any]) -> None:
+    try:
+        atomic_write_text(path, json.dumps(payload, ensure_ascii=False, indent=2))
+    except OSError:
+        pass
 
 
 def flush_runtime_metrics(

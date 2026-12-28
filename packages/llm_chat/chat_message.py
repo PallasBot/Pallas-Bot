@@ -132,7 +132,7 @@ from pallas.product.llm.speak_perception import (
 from pallas.product.llm.task_metrics import record_bot_llm_task
 from pallas.product.llm.tools.time_now import current_time_text
 from pallas.product.llm.turn_body import observe_turn_body
-from pallas.product.llm.turn_policy import resolve_turn_policy
+from pallas.product.llm.turn_policy import TurnPolicy, resolve_turn_policy
 from pallas.product.llm.turn_style_layers import (
     apply_turn_hints,
     build_scene_tone_hint,
@@ -140,7 +140,7 @@ from pallas.product.llm.turn_style_layers import (
     recent_exchange_tone,
 )
 from pallas.product.llm.turn_telemetry import new_turn_id, record_turn_event
-from pallas.product.llm.vision_content import user_message_has_vision_content, vision_payload_from_segments
+from pallas.product.llm.vision_content import referenced_message_content, user_message_has_vision_content
 from pallas.product.persona.compile_persona_prompt import load_base_system_prompt
 from pallas.product.persona.peer_bots_prompt import save_peer_alias_from_teach
 from pallas.product.persona.self_identity import (
@@ -1000,19 +1000,22 @@ def schedule_pending_chat(
     asyncio.create_task(wake(), name=f"llm_chat_pending_wakeup:{int(bot.self_id)}:{group_id or 0}:{user_id}")
 
 
+async def register_chat_task(request_id: str, task: dict, decision: CurrentTurnDecision, policy: TurnPolicy) -> None:
+    task.update(model_selected=decision.trace.source == "model", social_action=policy.social_action)
+    await TaskManager.add_task(request_id, task)
+
+
 def _referenced_vision_metadata(event: Event) -> dict[str, object] | None:
-    """从 event.reply.message 提取被引用消息的图片直链与文字（NoneBot 收包已填充 reply）。"""
+    """保留引用图文，待账号历史审查后再提取直链。"""
     reply = getattr(event, "reply", None)
     message = getattr(reply, "message", None) if reply is not None else None
     if message is None:
         return None
     try:
-        payload = vision_payload_from_segments(message)
+        content = referenced_message_content(message, getattr(reply, "raw_message", ""))
     except Exception:
         return None
-    if not payload.image_urls:
-        return None
-    return {"image_urls": list(payload.image_urls), "plain_text": payload.plain_text}
+    return content if user_message_has_vision_content(content["cq"]) else None
 
 
 async def prepare_and_submit_llm_chat_turn(
@@ -1792,7 +1795,7 @@ async def prepare_and_submit_llm_chat_turn(
             else None
         )
         task_registration_started = time.perf_counter()
-        await TaskManager.add_task(
+        await register_chat_task(
             request_id,
             {
                 "bot_id": bot.self_id,
@@ -1843,6 +1846,8 @@ async def prepare_and_submit_llm_chat_turn(
                 "command_source_segments": command_source_segments,
                 "injection_snapshot": injection_snapshot,
             },
+            current_turn_decision,
+            turn_policy,
         )
         pre_submit_stage_durations_ms["task_registration"] = int(
             (time.perf_counter() - task_registration_started) * 1000

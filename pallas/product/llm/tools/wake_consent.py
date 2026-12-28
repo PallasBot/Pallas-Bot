@@ -6,6 +6,8 @@ from datetime import datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from pallas.product.llm.orchestration.task_store import sensitive_reminder
+
 type WakeRequest = tuple[str, dict[str, str | int]]
 BEIJING = ZoneInfo("Asia/Shanghai")
 NUMBERS = {word: n for n, word in enumerate("零一二三四五六七八九")}
@@ -59,7 +61,7 @@ def parse_wake_request(text: str, *, now: datetime | None = None) -> WakeRequest
     schedule = re.fullmatch(r"定时提醒\s+([1-9][0-9]{9})\s+(.{1,200})", text)
     if schedule:
         stamp = int(schedule[1])
-        if now.timestamp() < stamp <= now.timestamp() + 604800:
+        if now.timestamp() < stamp <= now.timestamp() + 604800 and not sensitive_reminder(schedule[2]):
             return "task.schedule", {"run_at": stamp, "text": schedule[2].strip()}
         return None
     match = re.fullmatch(r"(.{1,32}?)\s*(?:提醒我|叫我|喊我)[：:，,\s]*(.{1,200})", text)
@@ -67,6 +69,8 @@ def parse_wake_request(text: str, *, now: datetime | None = None) -> WakeRequest
         return None
     when, body = match.groups()
     if not body.strip("：:，,。！! ") or body.strip("。！! ") in {"一下", "下", "一声", "吧", "哦", "啊"}:
+        return None
+    if sensitive_reminder(body):
         return None
     if when in {"半小时后", "半个小时后"}:
         return "task.wait", {"seconds": 1800, "text": body}
@@ -95,6 +99,9 @@ def direct_wake_message(consent: Any, schemas: list[str]) -> dict[str, Any] | No
         return None
     name = from_provider_tool_name(schemas[0])
     if name not in {"task.wait", "task.schedule"} or set(consent) != {name}:
+        return None
+    args = consent[name]
+    if not isinstance(args, dict) or not isinstance(args.get("text"), str) or sensitive_reminder(args["text"]):
         return None
     function = {"name": schemas[0], "arguments": json.dumps(consent[name], ensure_ascii=False)}
     return {

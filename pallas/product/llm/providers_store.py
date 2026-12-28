@@ -14,7 +14,9 @@ from uuid import uuid4
 
 from nonebot import logger
 
+from pallas.core.foundation.fs_lock import interprocess_file_lock
 from pallas.core.foundation.paths import DATA_ROOT, PROJECT_ROOT
+from pallas.core.foundation.secret_file import write_private_bytes
 from pallas.product.llm.provider_client import mask_api_key_hint
 
 _LOCK = threading.RLock()
@@ -49,6 +51,11 @@ def clear_providers_store_cache() -> None:
         _DOC_CACHE_REV = None
 
 
+def write_provider_document(path: Path, doc: dict[str, Any]) -> None:
+    data = (json.dumps(doc, ensure_ascii=False, indent=2) + "\n").encode()
+    write_private_bytes(path, data, overwrite=True)
+
+
 def _save_provider_document(doc: dict[str, Any], message: str, *values: str) -> dict[str, Any]:
     global _DOC_CACHE, _DOC_CACHE_REV
     from pallas.product.llm.token_cost import normalize_cost_currency
@@ -61,11 +68,8 @@ def _save_provider_document(doc: dict[str, Any], message: str, *values: str) -> 
         ):
             raise ValueError(f"服务商 {row['id']} 已设置全局币种费用上限，请先调整其预算或统一模型币种")
     path = providers_store_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
     try:
-        tmp = path.with_suffix(path.suffix + ".tmp")
-        tmp.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        tmp.replace(path)
+        write_provider_document(path, doc)
     except Exception:
         from .model_admin import LlmConfigSaveError
 
@@ -652,8 +656,7 @@ def _ensure_seeded_document() -> dict[str, Any]:
         return _empty_document()
     doc = _normalize_document(imported)
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        write_provider_document(path, doc)
         logger.info("Bot LLM providers store was seeded at path [{}]", path)
     except Exception:
         logger.exception("LLM providers store seeding failed for path [{}]", path)
@@ -666,9 +669,9 @@ def _load_providers_document_readonly(*, refresh: bool = False) -> dict[str, Any
         rev = providers_store_disk_revision()
         if _DOC_CACHE is not None and not refresh and _DOC_CACHE_REV == rev:
             return _DOC_CACHE
-        doc = _ensure_seeded_document()
-        _DOC_CACHE = json.loads(json.dumps(doc))
-        _DOC_CACHE_REV = providers_store_disk_revision()
+        with interprocess_file_lock(providers_store_path().with_suffix(".lock")):
+            _DOC_CACHE = _ensure_seeded_document()
+            _DOC_CACHE_REV = providers_store_disk_revision()
         return _DOC_CACHE
 
 
@@ -679,9 +682,9 @@ def load_providers_document(*, refresh: bool = False) -> dict[str, Any]:
 def save_providers_document(document: dict[str, Any]) -> dict[str, Any]:
     from .ollama_provider_state import migrate_legacy_ollama_state
 
-    with _LOCK:
+    with _LOCK, interprocess_file_lock(providers_store_path().with_suffix(".lock")):
         raw_document = document if isinstance(document, dict) else {}
-        existing = migrate_legacy_ollama_state(load_providers_document(refresh=True))
+        existing = migrate_legacy_ollama_state(_ensure_seeded_document())
         existing_ids = {
             str(row.get("id") or "").strip()
             for row in existing.get("providers") or []
@@ -701,13 +704,13 @@ def upsert_provider_row(provider: dict[str, Any]) -> dict[str, Any]:
     """只更新单个提供方；其余行原样保留（避免整表 PUT 误擦其他密钥）。"""
     from .ollama_provider_state import migrate_legacy_ollama_state
 
-    with _LOCK:
+    with _LOCK, interprocess_file_lock(providers_store_path().with_suffix(".lock")):
         if not isinstance(provider, dict):
             raise ValueError("provider must be an object")
         pid = str(provider.get("id") or "").strip()
         if not pid:
             raise ValueError("provider id is required")
-        existing = migrate_legacy_ollama_state(load_providers_document(refresh=True))
+        existing = migrate_legacy_ollama_state(_ensure_seeded_document())
         existing_rows = [row for row in (existing.get("providers") or []) if isinstance(row, dict)]
         existing_by_id = {
             str(row.get("id") or "").strip(): row for row in existing_rows if str(row.get("id") or "").strip()
@@ -758,14 +761,14 @@ def rename_provider_row(old_id: str, new_id: str) -> dict[str, Any]:
     """
     from .ollama_provider_state import migrate_legacy_ollama_state
 
-    with _LOCK:
+    with _LOCK, interprocess_file_lock(providers_store_path().with_suffix(".lock")):
         old = str(old_id or "").strip()
         new = str(new_id or "").strip()
         if not old or not new:
             raise ValueError("provider id is required")
         if len(new) > 64:
             raise ValueError("provider id must not exceed 64 characters")
-        existing = migrate_legacy_ollama_state(load_providers_document(refresh=True))
+        existing = migrate_legacy_ollama_state(_ensure_seeded_document())
         rows = [row for row in (existing.get("providers") or []) if isinstance(row, dict)]
         index_by_id = {str(row.get("id") or "").strip(): i for i, row in enumerate(rows)}
         if old not in index_by_id:
@@ -819,24 +822,31 @@ def save_ollama_provider_state(
     generation: str | None,
     routing: dict[str, Any] | None = None,
     runtime: dict[str, Any] | None = None,
-) -> None:
+    expected_model: str | None = None,
+) -> str:
     """Merge only the selected provider's private state into the current document."""
     from .ollama_provider_state import migrate_legacy_ollama_state, resolve_ollama_provider
 
-    with _LOCK:
-        doc = load_providers_document(refresh=True)
+    with _LOCK, interprocess_file_lock(providers_store_path().with_suffix(".lock")):
+        doc = _ensure_seeded_document()
         row = resolve_ollama_provider(provider_id, doc=doc)
         if row is None or resolve_provider_base_url(row) != base_url or row.get("ollama_generation") != generation:
             raise ValueError("Ollama 服务商已变更，请刷新后重试")
         migrate_legacy_ollama_state(doc)
-        row.setdefault("ollama_generation", uuid4().hex)
+        if generation is None:
+            row["ollama_generation"] = uuid4().hex
         state = row.get("ollama_state") or {}
+        if expected_model is not None:
+            current = (state.get("routing") or {}).get("llm_model") or row.get("default_model")
+            if current != expected_model:
+                raise ValueError("Ollama 模型已变更，请刷新后重试")
         if routing is not None:
             state["routing"] = routing
         if runtime is not None:
             state["runtime"] = {**(state.get("runtime") or {}), **runtime}
         row["ollama_state"] = state
         _save_provider_document(doc, "Ollama provider [{}] state was saved to file [{}]", provider_id)
+        return row["ollama_generation"]
 
 
 def export_providers_for_api(*, doc: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -920,7 +930,7 @@ def provider_task_model(row: dict[str, Any], task: str, *, doc: dict[str, Any] |
     if row.get("kind") == "local" and task_name != "turn_decision":
         from .ollama_provider_state import ollama_state_for_provider, scoped_local_task_model
 
-        payload = doc if doc is not None else load_providers_document()
+        payload = doc if doc is not None else _load_providers_document_readonly()
         stored = find_provider(str(row.get("id") or ""), doc=payload)
         if stored is not None:
             scoped = scoped_local_task_model(ollama_state_for_provider(stored, payload), task_name)
@@ -942,8 +952,11 @@ class ResolvedLlmEndpoint:
     api_keys: tuple[str, ...] = ()
 
 
-def resolve_endpoint_candidates_for_task(task: str = "llm_chat") -> list[ResolvedLlmEndpoint]:
-    doc = _load_providers_document_readonly()
+def resolve_endpoint_candidates_for_task(
+    task: str = "llm_chat", *, doc: dict[str, Any] | None = None
+) -> list[ResolvedLlmEndpoint]:
+    if doc is None:
+        doc = _load_providers_document_readonly()
     task_name = str(task or "llm_chat").strip().lower() or "llm_chat"
     routing = doc.get("routing") if isinstance(doc.get("routing"), dict) else {}
     from pallas.product.llm.task_routing import routing_candidate_slots

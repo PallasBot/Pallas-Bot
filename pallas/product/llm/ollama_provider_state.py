@@ -96,11 +96,11 @@ def scoped_local_task_model(state: dict[str, Any], task: str) -> str:
 
 def scoped_num_gpu(provider_id: str, base_url: str) -> int | None:
     """Apply GPU setting only to the correct provider and matching native endpoint."""
-    from .providers_store import find_provider, load_providers_document, resolve_provider_base_url
+    from .providers_store import _load_providers_document_readonly, find_provider, resolve_provider_base_url
 
     if not provider_id:
         return None
-    doc = load_providers_document()
+    doc = _load_providers_document_readonly()
     row = find_provider(provider_id, doc=doc)
     if (
         not row

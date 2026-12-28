@@ -826,3 +826,17 @@ async def test_choose_topic_settles_candidates_on_cancel_and_error(monkeypatch: 
     with pytest.raises(asyncio.CancelledError):
         await task
     assert reasons == ["ambient_coalesced"]
+
+    for wait_started in (False, True):
+        started.clear()
+        reasons.clear()
+        window = win.window_for((1, 2))
+        for mid in (4, 5):
+            window.offer(_make_candidate(mid), model_enabled=True)
+        task = window.finish()
+        if wait_started:
+            await started.wait()
+        win.cancel_window((1, 2))
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert reasons == ["ambient_coalesced", "ambient_coalesced"]

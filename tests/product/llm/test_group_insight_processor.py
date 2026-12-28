@@ -447,3 +447,25 @@ def test_sweep_wake_delay_aligns_to_next_slot_boundary(monkeypatch) -> None:
 
     # Exactly on a slot boundary -> full cadence to the next one.
     assert mod._sweep_wake_delay(slot) == interval
+
+
+def test_protocol_pairs_only_unambiguous_earlier_events(tmp_path, monkeypatch):
+    from pallas.product.llm import group_insight_processor as mod, semantic_protocol as proto
+
+    monkeypatch.setattr(proto, "protocol_base_dir", lambda: tmp_path)
+    events = [
+        _msg(1, 100, "请发送「签到」", time=10),
+        _msg(2, 11, "签到", time=9, reply_to_message_id=1),
+        _msg(2, 11, "签到", time=11, reply_to_message_id=1),
+        _msg(2, 12, "签到", time=12, reply_to_message_id=1),
+        _msg(1, 13, "其他", time=13),
+        _msg(2, 11, "签到", time=14, reply_to_message_id=1),
+        _msg(1, 100, "请发送「签到」", time=15),
+        _msg(1, 14, "其他", time=15),
+        _msg(2, 11, "签到", time=16, reply_to_message_id=1),
+        _msg(2, 11, "签到", time=17, reply_to_message_id=99),
+    ]
+    for _ in range(2):
+        mod.collect_protocol_observations(bot_id=100, group_id=42, known_bots=set(),
+                                          unique_map={(m.message_id, m.time, m.user_id): m for m in events})
+    assert [(o.created_at, o.responder_id) for o in proto._load_observations()] == [(11, 11), (12, 12)]

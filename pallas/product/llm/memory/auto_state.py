@@ -45,10 +45,8 @@ def _empty_state() -> dict[str, Any]:
     }
 
 
-def _normalize_state(raw: object) -> dict[str, Any]:
+def _normalize_state(raw: dict) -> dict[str, Any]:
     state = _empty_state()
-    if not isinstance(raw, dict):
-        return state
     cooldown = raw.get("cooldown")
     if isinstance(cooldown, dict):
         state["cooldown"] = {str(key): float(value or 0.0) for key, value in cooldown.items() if str(key)}
@@ -61,40 +59,32 @@ def _normalize_state(raw: object) -> dict[str, Any]:
     return state
 
 
-def _read_state(path: Path) -> dict[str, Any]:
+def try_read_state(path: Path) -> dict[str, Any] | None:
     try:
-        text = path.read_text(encoding="utf-8")
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        return _normalize_state(raw) if isinstance(raw, dict) else None
     except FileNotFoundError:
-        return _empty_state()
-    except OSError as exc:
+        return None
+    except (OSError, ValueError, TypeError, OverflowError) as exc:
         log_rate_limited(
             logger,
             "warning",
             "llm.memory_auto_state.read_failed",
-            "自动记忆共享状态读取失败，按无状态处理：[{}]",
+            "Could not read automatic memory state from [{}] due to [{}]",
+            path,
             exc,
         )
-        return _empty_state()
-    if not text.strip():
-        return _empty_state()
-    try:
-        raw = json.loads(text)
-    except (OSError, ValueError) as exc:
-        log_rate_limited(
-            logger,
-            "warning",
-            "llm.memory_auto_state.read_failed",
-            "自动记忆共享状态 JSON 无法解析，按无状态处理：[{}]",
-            exc,
-        )
-        return _empty_state()
-    return _normalize_state(raw)
+        return None
+
+
+def _read_state(path: Path) -> dict[str, Any]:
+    return try_read_state(path) or _empty_state()
 
 
 def _state_file_sig(path: Path) -> tuple[int, int, int] | None:
     try:
         st = path.stat()
-    except OSError:
+    except FileNotFoundError:
         return None
     return (st.st_ino, st.st_mtime_ns, st.st_size)
 
@@ -102,12 +92,17 @@ def _state_file_sig(path: Path) -> tuple[int, int, int] | None:
 def _read_state_cached(path: Path) -> dict[str, Any]:
     """只读热路径缓存：按 (mtime_ns, size) 复用已解析状态，跨进程写入后自动失效。"""
     key = str(path)
-    sig = _state_file_sig(path)
+    try:
+        sig = _state_file_sig(path)
+    except OSError:
+        return _empty_state()
     with _STATE_CACHE_LOCK:
         cached = _STATE_CACHE.get(key)
         if cached is not None and cached[0] == sig:
             return cached[1]
-    state = _empty_state() if sig is None else _read_state(path)
+    state = _empty_state() if sig is None else try_read_state(path)
+    if state is None:
+        return _empty_state()
     with _STATE_CACHE_LOCK:
         _STATE_CACHE[key] = (sig, state)
     return state

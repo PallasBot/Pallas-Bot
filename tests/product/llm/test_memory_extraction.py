@@ -1,6 +1,6 @@
 import asyncio
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -51,7 +51,7 @@ async def test_person_requires_history_and_persists_empty_result(monkeypatch, cf
     monkeypatch.setattr(person, "list_user_llm_messages", AsyncMock(return_value=history))
     monkeypatch.setattr(extraction, "complete_chat_message", model)
     cfg.llm_memory_auto_person_facts_cooldown_sec = 0
-    args = dict(bot_id=1, group_id=2, user_id=7, cfg=cfg)
+    args = {"bot_id": 1, "group_id": 2, "user_id": 7, "cfg": cfg}
     await person.maybe_auto_save_person_facts(**args)
     model.assert_not_awaited()
     history.append(turns("周末也会练发球")[0])
@@ -101,7 +101,7 @@ async def test_person_failure_cools_down_but_can_retry(monkeypatch, cfg):
     model = AsyncMock(side_effect=[TimeoutError(), {"content": '{"facts":[]}'}])
     monkeypatch.setattr(person, "list_user_llm_messages", AsyncMock(return_value=history))
     monkeypatch.setattr(extraction, "complete_chat_message", model)
-    args = dict(bot_id=1, group_id=2, user_id=7, cfg=cfg)
+    args = {"bot_id": 1, "group_id": 2, "user_id": 7, "cfg": cfg}
     await person.maybe_auto_save_person_facts(**args)
     person.clear_auto_person_facts_cooldown_for_tests()
     await person.maybe_auto_save_person_facts(**args)
@@ -148,7 +148,7 @@ async def test_ip_rechecks_quota_after_waiting_and_retries_invalid_response(monk
     monkeypatch.setattr(extraction, "task_quota_paused", lambda *args: paused)
     cfg.llm_memory_auto_ip_cooldown_sec = 0
     cfg.llm_memory_auto_ip_daily_budget = 2
-    args = dict(bot_id=1, group_id=2, cfg=cfg)
+    args = {"bot_id": 1, "group_id": 2, "cfg": cfg}
     await ip.maybe_auto_save_ip_knowledge(**args)
     assert ip.auto_ip_status_snapshot()["daily_budget_used"] == 0
     paused = False
@@ -172,21 +172,34 @@ def test_auto_state_extraction_ready_uses_mtime_cache_and_invalidates_on_change(
     task_file.write_text(json.dumps({"version": 1, "cooldown": {"k1": now}, "inflight": {}}), encoding="utf-8")
 
     reads = 0
-    real_read = auto_state._read_state
+    real_read = auto_state.Path.read_text
 
-    def counting_read(path):
+    def counting_read(path, **kwargs):
         nonlocal reads
-        reads += 1
-        return real_read(path)
+        if path == task_file:
+            reads += 1
+        return real_read(path, **kwargs)
 
-    monkeypatch.setattr(auto_state, "_read_state", counting_read)
+    monkeypatch.setattr(auto_state.Path, "read_text", counting_read)
     assert auto_state.extraction_ready("person_facts", "k1", 3600) is False
     assert auto_state.extraction_ready("person_facts", "k1", 3600) is False
     assert reads == 1
 
     # 外部进程原子替换文件后，缓存自动失效并重新读取。
-    auto_state.atomic_write_text(
-        task_file, json.dumps({"version": 1, "cooldown": {"k1": now - 7200}, "inflight": {}})
-    )
+    auto_state.atomic_write_text(task_file, json.dumps({"version": 1, "cooldown": {"k1": now - 7200}, "inflight": {}}))
     assert auto_state.extraction_ready("person_facts", "k1", 3600) is True
     assert reads == 2
+
+
+@pytest.mark.parametrize("failure", [OSError("busy"), "{"])
+def test_auto_state_retries_failed_read_without_file_change(tmp_path, monkeypatch, failure):
+    from pathlib import Path
+
+    from pallas.product.llm.memory import auto_state
+
+    path = tmp_path / "state.json"
+    path.write_text('{"cooldown":{"user":42}}')
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "read_text", Mock(side_effect=[failure]))
+        assert not auto_state._read_state_cached(path)["cooldown"]
+    assert auto_state._read_state_cached(path)["cooldown"] == {"user": 42}

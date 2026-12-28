@@ -923,3 +923,20 @@ async def test_wrong_approved_arguments_do_not_execute(
     assert draft is not None
     assert draft.arguments == {"job": "取消"}
     assert draft.requires_confirmation is True
+
+
+def test_sensitive_reminder_rejected_before_consent_and_storage(tmp_path, monkeypatch):
+    from pallas.product.llm.orchestration import task_store
+    from pallas.product.llm.tools.wake_consent import wake_request, direct_wake_message
+
+    path = tmp_path / "tasks.json"
+    monkeypatch.setattr(task_store, "_path", lambda: path)
+    monkeypatch.setattr("pallas.product.llm.secret_guard.collect_secret_values", lambda: ["configured-secret"])
+    for body in ("备份sk-12345678901234567890再下线", "configured-secret"):
+        event = SimpleNamespace(group_id=2, user_id=3, get_plaintext=lambda: f"十分钟后提醒我{body}")
+        assert wake_request(event, 2, 3) is None
+        args = {"seconds": 600, "text": body}
+        assert direct_wake_message({"task.wait": args}, ["task.wait"]) is None
+        with pytest.raises(ValueError):
+            task_store.create_task("task.wait", args, bot_id=1, group_id=2, user_id=3)
+    assert not path.exists()

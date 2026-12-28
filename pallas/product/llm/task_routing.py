@@ -120,38 +120,6 @@ async def _cached_providers_payload() -> dict[str, Any]:
     return payload
 
 
-def _provider_row(providers_payload: dict[str, Any], provider_id: str) -> dict[str, Any] | None:
-    rows = providers_payload.get("providers")
-    if not isinstance(rows, list):
-        return None
-    for raw in rows:
-        if isinstance(raw, dict) and str(raw.get("id") or "").strip() == provider_id:
-            return raw
-    return None
-
-
-def _resolve_provider_task_model(providers_payload: dict[str, Any], provider_id: str, task: str) -> str | None:
-    row = _provider_row(providers_payload, provider_id)
-    if not row:
-        return None
-    task_models = row.get("task_models")
-    if isinstance(task_models, dict):
-        model = str(task_models.get(task) or "").strip()
-        if model:
-            return model
-    if row.get("kind") == "local" and task != "turn_decision":
-        from .providers_store import find_provider, load_providers_document, provider_task_model
-
-        doc = load_providers_document()
-        stored = find_provider(provider_id, doc=doc)
-        if stored:
-            scoped = provider_task_model(stored, task, doc=doc)
-            if scoped:
-                return scoped
-    default_model = str(row.get("default_model") or "").strip()
-    return default_model or None
-
-
 def routing_candidate_slots(routing: dict[str, Any], task: str) -> list[tuple[str, str]]:
     """Resolve configured slots before filtering unavailable endpoints.
 
@@ -195,6 +163,8 @@ def _chain_fallback_models(
     primary_provider: str,
     primary_model: str | None = None,
 ) -> tuple[str, ...]:
+    from .providers_store import find_provider, provider_task_model
+
     routing = providers_payload.get("routing")
     if not isinstance(routing, dict):
         return ()
@@ -204,10 +174,10 @@ def _chain_fallback_models(
     for provider_id, override in routing_candidate_slots(routing, task):
         if provider_id == primary_provider and not override:
             continue
-        row = _provider_row(providers_payload, provider_id)
-        if not row or row.get("enabled", True) is False:
+        row = find_provider(provider_id, doc=providers_payload)
+        if not row:
             continue
-        model = override or _resolve_provider_task_model(providers_payload, provider_id, task)
+        model = override or provider_task_model(row, task, doc=providers_payload)
         if model and model not in seen:
             seen.add(model)
             out.append(model)
@@ -246,13 +216,13 @@ async def resolve_task_route(task: str, *, explicit_model: str | None = None) ->
 
     from pallas.product.llm.config import get_llm_config
     from pallas.product.llm.providers_store import (
-        export_providers_for_api,
+        _load_providers_document_readonly,
         resolve_endpoint_candidates_for_task,
-        resolve_endpoint_for_task,
     )
 
+    doc = _load_providers_document_readonly()
+    candidates = resolve_endpoint_candidates_for_task(normalized_task, doc=doc)
     if normalized_task == "turn_decision":
-        candidates = resolve_endpoint_candidates_for_task(normalized_task)
         primary = candidates[0] if candidates else None
         return TaskRouteSpec(
             task=normalized_task,
@@ -262,12 +232,10 @@ async def resolve_task_route(task: str, *, explicit_model: str | None = None) ->
             fallback_models=tuple(item.model for item in candidates[1:]),
         )
 
-    cfg = get_llm_config()
-    endpoint = resolve_endpoint_for_task(normalized_task)
-    if endpoint is not None:
-        providers_payload = export_providers_for_api()
+    if candidates:
+        endpoint = candidates[0]
         chain_fallbacks = _chain_fallback_models(
-            providers_payload,
+            doc,
             task=normalized_task,
             primary_provider=endpoint.provider_id,
             primary_model=endpoint.model,
@@ -279,7 +247,7 @@ async def resolve_task_route(task: str, *, explicit_model: str | None = None) ->
             source="config",
             fallback_models=chain_fallbacks,
         )
-    model = str(cfg.llm_model or "").strip() or None
+    model = str(get_llm_config().llm_model or "").strip() or None
     return TaskRouteSpec(
         task=normalized_task,
         resolved_model=model,
