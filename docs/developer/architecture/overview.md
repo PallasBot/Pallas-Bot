@@ -59,6 +59,10 @@ Linux 上使用 glibc 时，Bot 主进程在加载插件前通过 `mallopt` 将�
 | `local/plugins/` | 站点私有插件（不入库） |
 | `data/` | 运行时数据（不入库） |
 
+## 版本与发布
+
+Bot 和 AI 构建时从 Git 标签推导 Python 包版本，容器构建由工作流传入同一版本。WebUI 将标签和提交写入 `console-version.json`。发布命令在本地签名，Actions 校验签名、目标提交和开发主干 CI；发布页从标签注释读取公告，提交明细取自相邻正式标签。联合发布先让 Bot `main` 包含最低兼容提交，待 WebUI 产物就绪后再发布绑定该控制台版本的 Bot。
+
 ## 数据库备份
 
 `pallas/core/foundation/db/backup.py` 与 `backup_jobs.py` 提供 MongoDB、PostgreSQL 逻辑备份和 SQLite 文件快照。任务先写入备份父目录内的隐藏暂存目录，通过产物检查与 SHA-256 清单后再原子发布；旧备份仍按可识别产物兼容读取。SQLite 可在线生成 WAL 一致快照，但恢复必须停机并发布到空目标；控制台在线恢复不支持 SQLite。下载 ZIP 使用父目录内独立临时目录并在响应结束或中断时清理。PostgreSQL custom/directory 的 `archive_read_check`（不带 `-d` 的 `pg_restore --file` 输出到 `os.devnull`）仅为离线归档读取/解压 smoke check，不保证可复原。

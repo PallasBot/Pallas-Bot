@@ -1,6 +1,8 @@
 # Changelog
 
-## [Unreleased]
+本文件保留历史记录，后续版本公告与提交明细见 [GitHub Releases](https://github.com/PallasBot/Pallas-Bot/releases)。
+
+## 迁移至签名标签前的待发布记录
 
 ### Fixed
 

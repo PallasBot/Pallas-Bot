@@ -21,7 +21,7 @@
 
 ## 分支与 PR
 
-- 日常开发：从 `main` 或 `dev` 拉分支，向目标分支提 PR
+- 日常开发：从 `dev` 拉分支，向 `dev` 提 PR。发布时只快进 `main`，版本与公告由签名标签提供，详见[发版流程](https://github.com/PallasBot/Pallas-Bot/blob/dev/docs/skills/pallas-release/SKILL.md)
 - **一个 PR 只解决一类问题**（功能 / 修复 / 文档 / 重构勿混杂）
 - **最小必要改动**：避免无关格式化、大范围重排；历史问题在说明里标注「历史遗留」与「本次引入」
 

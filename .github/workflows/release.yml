@@ -5,16 +5,6 @@ on:
     tags:
       - v*
   workflow_dispatch:
-    inputs:
-      version:
-        description: 'Release version (e.g., v2.0.0-beta.1)'
-        required: true
-        type: string
-      webui_tag:
-        description: 'WebUI 正式版标签，默认选择已发布且与当前 Bot 兼容的最新版'
-        required: false
-        default: ''
-        type: string
 
 concurrency:
   group: release-${{ github.repository }}
@@ -25,6 +15,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      actions: read
     outputs:
       webui_console_version: ${{ steps.webui_ref.outputs.console_version }}
       webui_git_ref: ${{ steps.webui_ref.outputs.resolved_ref }}
@@ -38,17 +29,11 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Verify release source
+      - name: Verify signed tag, main and dev CI
+        id: source
         env:
-          VERSION: ${{ inputs.version || github.ref_name }}
-        run: |
-          [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([+-][a-zA-Z0-9.-]+)?$ ]]
-          test "$(git rev-parse "refs/tags/$VERSION^{commit}")" = "$GITHUB_SHA"
-          NOTES="release-notes/${VERSION}.md"
-          if [ ! -f "$NOTES" ] || ! grep -q '[^[:space:]]' "$NOTES"; then
-            echo "::error::Missing or empty release notes: $NOTES"
-            exit 1
-          fi
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/release_tag.py
 
       - name: Checkout WebUI repo
         uses: actions/checkout@v6
@@ -63,11 +48,11 @@ jobs:
         id: webui_ref
         working-directory: pallas-webui
         env:
-          PIN_TAG: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.webui_tag || '' }}
+          PIN_TAG: ${{ steps.source.outputs.webui }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          git fetch origin --tags --force
+          git fetch origin --tags
           if [ -n "${PIN_TAG}" ]; then
             CANDIDATES="${PIN_TAG}"
           else
@@ -135,6 +120,7 @@ jobs:
     needs: [build-webui-dist, build-tagged-image]
     permissions:
       contents: write
+      actions: read
       packages: write
       pull-requests: read
 
@@ -144,49 +130,36 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Get version
-        id: get_version
-        run: |
-          if [ "${{ github.event_name }}" == "workflow_dispatch" ]; then
-            echo "version=${{ github.event.inputs.version }}" >> $GITHUB_OUTPUT
-          else
-            echo "version=${GITHUB_REF#refs/tags/}" >> $GITHUB_OUTPUT
-          fi
+      - name: Verify signed tag, main and dev CI
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/release_tag.py
 
       - name: Generate changelog
         id: changelog
         env:
-          VERSION: ${{ steps.get_version.outputs.version }}
+          VERSION: ${{ github.ref_name }}
           REPOSITORY: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           chmod +x tools/generate_release_changelog.sh
-          PREVIOUS=""
-          if git rev-parse "${VERSION}^{commit}" >/dev/null 2>&1; then
-            PREVIOUS=$(git describe --tags --abbrev=0 "${VERSION}^" 2>/dev/null || true)
-          fi
-          if [ -z "${PREVIOUS}" ]; then
-            PREVIOUS=$(git tag -l 'v*' --sort=-version:refname | grep -Fxv "${VERSION}" | head -n1 || true)
-          fi
+          PREVIOUS="${{ steps.source.outputs.previous }}"
           GIT_LOG=$(./tools/generate_release_changelog.sh "${PREVIOUS}" "${VERSION}" "${REPOSITORY}")
           THANKS=$(python3 tools/generate_release_contributors.py "${PREVIOUS}" "${VERSION}" "${REPOSITORY}")
-          NOTES="release-notes/${VERSION}.md"
-          if [ ! -f "$NOTES" ] || ! grep -q '[^[:space:]]' "$NOTES"; then
-            echo "::error::Missing or empty release notes: $NOTES"
-            exit 1
-          fi
-          ANNOUNCE=$(cat "$NOTES")
+          ANNOUNCE=$(cat "$RUNNER_TEMP/announcement.md")
+          delimiter="END_$(openssl rand -hex 16)"
           {
-            echo 'changelog<<EOF'
+            echo "changelog<<$delimiter"
             printf '%s\n' "${ANNOUNCE}"
-            echo EOF
-            echo 'commits<<EOF'
+            echo "$delimiter"
+            echo "commits<<$delimiter"
             printf '%s\n' "${GIT_LOG}"
-            echo EOF
-            echo 'thanks<<EOF'
+            echo "$delimiter"
+            echo "thanks<<$delimiter"
             printf '%s\n' "${THANKS}"
-            echo EOF
+            echo "$delimiter"
           } >> "$GITHUB_OUTPUT"
 
       - name: Download WebUI artifact
@@ -207,20 +180,20 @@ jobs:
 
       - name: Build clean deployment bundle
         env:
-          VERSION: ${{ steps.get_version.outputs.version }}
+          VERSION: ${{ github.ref_name }}
           WEBUI_VERSION: ${{ needs.build-webui-dist.outputs.webui_console_version }}
           ZIP_SHA256: ${{ needs.build-webui-dist.outputs.zip_sha256 }}
         run: |
           set -euo pipefail
           BUNDLE_NAME="pallas-bot-${VERSION}"
           echo "$ZIP_SHA256  dist.zip" | sha256sum -c -
-          git clone --filter=blob:none --no-checkout --depth 1 \
+          git clone --filter=blob:none --no-checkout --depth 1 --branch "$VERSION" \
             "https://github.com/${GITHUB_REPOSITORY}.git" "${BUNDLE_NAME}"
           git -C "${BUNDLE_NAME}" fetch --depth 1 origin "${GITHUB_SHA}"
           git -C "${BUNDLE_NAME}" sparse-checkout init --no-cone
           cp .github/release-runtime-sparse-checkout "${BUNDLE_NAME}/.git/info/sparse-checkout"
           git -C "${BUNDLE_NAME}" checkout --detach "${GITHUB_SHA}"
-          git -C "${BUNDLE_NAME}" tag -f "${VERSION}" "${GITHUB_SHA}"
+          git -C "${BUNDLE_NAME}" fetch --depth 1 origin "refs/tags/$VERSION:refs/tags/$VERSION"
 
           # 根目录 uv.lock 未跟踪；Docker 更新只使用部署包内的冻结依赖。
           (
@@ -254,14 +227,14 @@ jobs:
       - name: Create Release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65  # v2
         with:
-          tag_name: ${{ steps.get_version.outputs.version }}
-          name: Pallas-Bot ${{ steps.get_version.outputs.version }}
+          tag_name: ${{ github.ref_name }}
+          name: Pallas-Bot ${{ github.ref_name }}
           body: |
             ## 更新内容
 
             ${{ steps.changelog.outputs.changelog }}
 
-            完整变更与修复细节见[本版 CHANGELOG](https://github.com/${{ github.repository }}/blob/${{ steps.get_version.outputs.version }}/CHANGELOG.md)。
+            完整变更见下方提交明细。<!-- release:${{ github.ref_name }} -->
 
             ${{ steps.changelog.outputs.thanks }}
 
@@ -272,12 +245,12 @@ jobs:
             ### Docker
 
             ```bash
-            docker pull ${{ secrets.DOCKERHUB_USERNAME }}/pallas-bot:${{ steps.get_version.outputs.version }}
+            docker pull ${{ secrets.DOCKERHUB_USERNAME }}/pallas-bot:${{ github.ref_name }}
             ```
 
             ### 手动部署
 
-            准备好 Python 3.12、`uv` 和 PostgreSQL，下载附件 **`pallas-bot-${{ steps.get_version.outputs.version }}.tar.gz`**，按[本版安装指南](https://github.com/${{ github.repository }}/blob/${{ steps.get_version.outputs.version }}/docs/maintainer/install/bot.md)完成部署。
+            准备好 Python 3.12、`uv` 和 PostgreSQL，下载附件 **`pallas-bot-${{ github.ref_name }}.tar.gz`**，按[本版安装指南](https://github.com/${{ github.repository }}/blob/${{ github.ref_name }}/docs/maintainer/install/bot.md)完成部署。
 
             ### 控制台
 
@@ -296,7 +269,7 @@ jobs:
 
             ## 相关链接
 
-            [使用文档](https://PallasBot.github.io/Pallas-Bot-Docs/) · [控制台部署](https://github.com/${{ github.repository }}/blob/${{ steps.get_version.outputs.version }}/docs/maintainer/install/webui.md) · [问题反馈](https://github.com/${{ github.repository }}/issues)
+            [使用文档](https://PallasBot.github.io/Pallas-Bot-Docs/) · [控制台部署](https://github.com/${{ github.repository }}/blob/${{ github.ref_name }}/docs/maintainer/install/webui.md) · [问题反馈](https://github.com/${{ github.repository }}/issues)
 
             <details>
             <summary>版本信息</summary>
@@ -315,7 +288,7 @@ jobs:
             </details>
           files: |
             dist.zip
-            pallas-bot-${{ steps.get_version.outputs.version }}.tar.gz
+            pallas-bot-${{ github.ref_name }}.tar.gz
           draft: false
           prerelease: false
         env:
@@ -352,15 +325,6 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - name: Get version
-        id: get_version
-        run: |
-          if [ "${{ github.event_name }}" == "workflow_dispatch" ]; then
-            echo "version=${{ github.event.inputs.version }}" >> $GITHUB_OUTPUT
-          else
-            echo "version=${GITHUB_REF#refs/tags/}" >> $GITHUB_OUTPUT
-          fi
-
       - name: Build and push tagged image
         uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a  # v7
         with:
@@ -369,9 +333,10 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: true
           build-args: |
-            PALLAS_BOT_VERSION=${{ steps.get_version.outputs.version }}
+            PALLAS_BOT_VERSION=${{ github.ref_name }}
+            PALLAS_PACKAGE_VERSION=${{ github.ref_name }}
             PALLAS_BOT_COMMIT=${{ github.sha }}
             WEBUI_ZIP_SHA256=${{ needs.build-webui-dist.outputs.zip_sha256 }}
           tags: |
-            ${{ secrets.DOCKERHUB_USERNAME }}/pallas-bot:${{ steps.get_version.outputs.version }}
+            ${{ secrets.DOCKERHUB_USERNAME }}/pallas-bot:${{ github.ref_name }}
             ${{ secrets.DOCKERHUB_USERNAME }}/pallas-bot:latest

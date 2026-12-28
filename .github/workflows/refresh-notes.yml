@@ -11,6 +11,9 @@ on:
         description: '现有 Release 标签，如 v4.6.0'
         type: string
         required: true
+      announcement:
+        description: '修订公告正文（新版本必填，旧版留空时读取历史归档）'
+        type: string
       apply:
         description: '更新标题和公告，默认只预览'
         type: boolean
@@ -27,10 +30,11 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Refresh announcement from main
+      - name: Refresh announcement
         env:
           GH_TOKEN: ${{ secrets.PALLAS_NOTES_TOKEN || github.token }}
           COMPONENT: ${{ inputs.component }}
           TAG: ${{ inputs.tag }}
+          ANNOUNCEMENT: ${{ inputs.announcement }}
           APPLY: ${{ inputs.apply }}
         run: python3 tools/refresh_release_notes.py

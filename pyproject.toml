@@ -1,6 +1,6 @@
 [project]
 name = "pallas-bot"
-version = "4.8.1"
+dynamic = ["version"]
 description = "《明日方舟》帕拉斯 Bot"
 authors = [{ name = "MistEO" }]
 maintainers = [
@@ -112,8 +112,12 @@ nonebot-plugin-apscheduler = ["nonebot_plugin_apscheduler"]
 nonebot-adapter-onebot = [{name = "OneBot V11", module_name = "nonebot.adapters.onebot.v11"}]
 
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling", "hatch-vcs"]
 build-backend = "hatchling.build"
+
+[tool.hatch.version]
+source = "vcs"
+fallback-version = "0.0.0.dev0"
 
 [tool.hatch.metadata]
 allow-direct-references = true

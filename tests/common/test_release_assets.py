@@ -237,7 +237,7 @@ def test_release_contributors_thank_only_external_pr_authors():
     assert format_thanks([]) == ""
 
 
-def test_release_announcement_validation_and_refresh(tmp_path):
+def test_release_announcement_validation_and_refresh():
     log = "## [Unreleased]\n### 更新公告\nnext\n## [1.0.0]\n### 更新公告\nnew\n### Fixed\nfix"
     footer = "完整变更与修复细节见[本版 CHANGELOG](/blob/v1.0.0/CHANGELOG.md)"
     body = f"> [!IMPORTANT]\n> v4\n\n## 更新内容\n\nold\n\n{footer}\n\n## 致谢\n\n感谢 @contributor 的贡献！"
@@ -247,22 +247,60 @@ def test_release_announcement_validation_and_refresh(tmp_path):
     body = f"## 更新内容\n\nold\n\n{footer}"
     updated = replace_announcement(body, "", "v1.0.0", announcement="  new summary\n")
     assert updated == body.replace("old", "new summary")
+    signed = "## 更新内容\n\nold\n\n完整变更见下方提交明细。<!-- release:v1.0.0 -->\n\n## 致谢"
+    assert replace_announcement(signed, "", "v1.0.0", announcement="new") == signed.replace("old", "new")
+    with pytest.raises(ValueError, match="停止自动覆盖"):
+        replace_announcement(signed, "", "v1.0.1", announcement="new")
     with pytest.raises(ValueError, match="公告"):
         replace_announcement(body, "", "v1.0.0", announcement="  ")
-    root = Path(__file__).resolve().parents[2]
-    for workflow in ("release.yml", "auto-tag-release.yml"):
-        text = (root / ".github/workflows" / workflow).read_text()
-        check = text.split('NOTES="release-notes/${VERSION}.md"', 1)[1].split("\n          fi", 1)[0]
-        script = 'VERSION=v1.0.0\nNOTES="release-notes/${VERSION}.md"' + check + "\nfi\n"
-        notes = tmp_path / "release-notes/v1.0.0.md"
-        notes.parent.mkdir(exist_ok=True)
-        if notes.exists():
-            notes.unlink()
-        for content, expected in ((None, 1), (" \n", 1), ("- 新功能\n", 0)):
-            if content is not None:
-                notes.write_text(content)
-            result = subprocess.run(["bash", "-c", script], cwd=tmp_path, capture_output=True, check=False)
-            assert result.returncode == expected
+
+
+def test_release_tag_range_and_notes(tmp_path, monkeypatch):
+    from tools.release_tag import parse_message, previous_tag, verify
+
+    monkeypatch.chdir(tmp_path)
+
+    def git(*args):
+        subprocess.run(
+            ["git", "-c", "user.name=Test", "-c", "user.email=test@example.org",
+             "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", *args],
+            check=True,
+        )
+
+    git("init", "-b", "dev")
+    git("commit", "--allow-empty", "-m", "initial")
+    git("tag", "v1.0.0")
+    git("commit", "--allow-empty", "-m", "preview")
+    git("tag", "v2.0.0-rc.1")
+    git("commit", "--allow-empty", "-m", "stable")
+    git("tag", "v2.0.0")
+    assert previous_tag("v2.0.0") == "v1.0.0"
+    git("update-ref", "refs/remotes/origin/main", "HEAD")
+    git("update-ref", "refs/remotes/origin/dev", "HEAD")
+    monkeypatch.setenv("GITHUB_REF", "refs/tags/v2.0.0")
+    sha = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+    with pytest.raises(subprocess.CalledProcessError):
+        verify("test/repo", "v2.0.0", sha)  # lightweight tag
+    with pytest.raises(ValueError, match="目标"):
+        verify("test/repo", "v2.0.0", "a" * 40)
+    git("tag", "v1.1.0")
+    with pytest.raises(ValueError, match="低于"):
+        previous_tag("v1.1.0")
+    assert parse_message("WebUI: v1.0.0\n\n- 公告\nEOF\n") == ("v1.0.0", "- 公告\nEOF")
+    for bad in (" ", "WebUI: v1.0.0\n\n", "WebUI: invalid\n\nhello"):
+        with pytest.raises(ValueError):
+            parse_message(bad)
+
+
+def test_release_confirmation_binds_announcement_and_source():
+    from dataclasses import replace
+
+    from tools.release import BOT, Target, plan_id
+
+    target = Target(BOT, "v1.1.0", "first", "a" * 40, "b" * 40)
+    approved = plan_id({BOT: target})
+    assert approved != plan_id({BOT: replace(target, message="changed")})
+    assert approved != plan_id({BOT: replace(target, sha="c" * 40)})
 
 
 def test_webui_update_cli_runs_without_initializing_nonebot(tmp_path):

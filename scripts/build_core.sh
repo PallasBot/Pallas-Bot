@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # 构建 pallas-core wheel（从 Pallas-Bot 主仓）
 # 用法: ./scripts/build_core.sh          # 只构建
-#       ./scripts/build_core.sh --publish # 构建并发布到 PyPI
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -16,7 +15,16 @@ mkdir -p "$BUILD_DIR/pallas"
 cp -r "$PALLAS_DIR"/* "$BUILD_DIR/pallas/"
 
 # 生成 pyproject.toml
-VERSION=$(python3 -c "import sys; sys.path.insert(0, '$PALLAS_DIR'); from pallas import __version__; print(__version__)")
+VERSION=$(git -C "$ROOT" describe --tags --exact-match --match 'v[0-9]*' 2>/dev/null || true)
+if [[ $VERSION =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    VERSION=${VERSION#v}
+else
+    VERSION=$(cd "$ROOT" && uv run --no-sync python -c 'from pallas import __version__; print(__version__)')
+fi
+if [[ ${1:-} == --publish ]]; then
+    echo "请通过签名标签和 Publish pallas-core PyPI 工作流发布" >&2
+    exit 1
+fi
 cat > "$BUILD_DIR/pyproject.toml" << PYEOF
 [project]
 name = "pallas-core"
@@ -75,14 +83,4 @@ echo ""
 echo "=== 构建完成 ==="
 echo "Wheel: $BUILD_DIR/$WHEEL"
 
-if [[ "${1:-}" == "--publish" ]]; then
-    echo ""
-    echo "=== 发布到 PyPI ==="
-    uv publish --publish-url https://upload.pypi.org/legacy/ dist/*.tar.gz dist/*.whl 2>/dev/null || \
-    uv publish dist/*.whl
-    echo "=== 发布完成: pallas-core==$VERSION ==="
-else
-    echo ""
-    echo "预览发布: cd $BUILD_DIR && uv publish --dry-run dist/*.whl"
-    echo "正式发布: ./scripts/build_core.sh --publish"
-fi
+echo "预览发布: cd $BUILD_DIR && uv publish --dry-run dist/*.whl"
