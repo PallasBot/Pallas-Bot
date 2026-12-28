@@ -301,6 +301,18 @@ async def pb_webui_startup() -> None:
 
         await refresh_store_asset_snapshot()
 
+    async def bootstrap_misans_font() -> None:
+        from .data_dir import pb_webui_data_dir
+        from .misans import available, ensure_misans
+
+        try:
+            data_dir = pb_webui_data_dir(create=True)
+            if available(data_dir):
+                return
+            await asyncio.to_thread(ensure_misans, data_dir)
+        except Exception as e:
+            logger.warning("[WebUI] 后台下载 MiSans 字体失败，原因 [{}]", format_exception_for_log(e))
+
     if not check_webui_exists(public):
         register_startup_scheduled("控制台静态资源", "task=bootstrap")
         asyncio.create_task(guarded("webui-dist-bootstrap", bootstrap_webui_dist))
@@ -309,3 +321,4 @@ async def pb_webui_startup() -> None:
     asyncio.create_task(guarded("release-version-check", background_release_checks))
     asyncio.create_task(guarded("console-read-cache-warm", warm_console_read_caches))
     asyncio.create_task(guarded("plugin-store-assets-warm", warm_plugin_store_assets))
+    asyncio.create_task(guarded("misans-font-bootstrap", bootstrap_misans_font))
