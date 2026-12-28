@@ -89,9 +89,8 @@ def _reap(procs: list, expected: int, queue) -> list:
     return results
 
 
-@pytest.mark.skipif(not hasattr(os, "fork"), reason="requires fork for multiprocess race")
 def test_concurrent_first_init_all_succeed_same_credential(tmp_path) -> None:
-    ctx = mp.get_context("fork")
+    ctx = mp.get_context("fork" if hasattr(os, "fork") else "spawn")
     barrier = ctx.Barrier(4)
     queue = ctx.Queue()
     kinds = ["internal", "console", "internal", "console"]
@@ -103,17 +102,18 @@ def test_concurrent_first_init_all_succeed_same_credential(tmp_path) -> None:
     assert all(r[0] == "ok" for r in results), results
     keys = {r[1] for r in results}
     assert len(keys) == 1, results  # 所有写入者得到同一凭据
+    secret = _secret_path(tmp_path)
+    assert secret.read_bytes().hex() == next(iter(keys))
+    assert_private_file(secret)
+    assert not list(secret.parent.glob("*.tmp"))
+    if os.name == "nt":
+        return
     # 合法调度下部分进程直接读到既有赢家而不创建临时文件，故只断言创建者
     creators = [r for r in results if r[2]]
     assert creators, results  # 首次初始化至少一个进程完成创建
     for _, _, modes in creators:
         assert set(modes) == {0o600}, modes  # 创建瞬间即 0600
 
-    secret = _secret_path(tmp_path)
-    assert secret.read_bytes().hex() == next(iter(keys))  # 落盘内容即所有调用所得
-    assert stat.S_IMODE(secret.stat().st_mode) == 0o600
-    leftovers = [p.name for p in secret.parent.iterdir() if p.name.endswith(".tmp")]
-    assert not leftovers, leftovers
 
 
 # ---------- 不覆盖既有密钥 ----------
@@ -126,8 +126,6 @@ def test_existing_key_not_overwritten(tmp_path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     original = b"a" * 32
     path.write_bytes(original)
-    path.chmod(0o600)
-
     assert internal_auth.load_root_secret() == original
     # 非覆盖发布：既有赢家保留
     assert secret_file.write_private_bytes(path, b"b" * 32, overwrite=False) == original
@@ -135,6 +133,7 @@ def test_existing_key_not_overwritten(tmp_path) -> None:
     # 显式轮换：覆盖语义
     assert secret_file.write_private_bytes(path, b"c" * 32, overwrite=True) == b"c" * 32
     assert path.read_bytes() == b"c" * 32
+    assert_private_file(path)
 
 
 # ---------- 读取错误失败关闭，不静默重建 ----------
@@ -181,7 +180,7 @@ def test_permission_error_fails_closed_without_rebuild(tmp_path, monkeypatch) ->
 # ---------- 写入路径错误统一为领域异常 ----------
 
 
-def _deny_fchmod(fd: int, mode: int) -> None:
+def deny_file_operation(*args) -> None:
     raise PermissionError(13, "denied")
 
 
@@ -191,7 +190,8 @@ def test_mkstemp_failure_is_domain_error_not_raw(tmp_path, monkeypatch) -> None:
     def deny_mkstemp(*args, **kwargs):
         raise PermissionError(13, "denied")
 
-    monkeypatch.setattr("pallas.core.foundation.secret_file.tempfile.mkstemp", deny_mkstemp)
+    target = "create_windows_temp" if os.name == "nt" else "tempfile.mkstemp"
+    monkeypatch.setattr(f"pallas.core.foundation.secret_file.{target}", deny_mkstemp)
     path = internal_auth.session_secret_path()
 
     with pytest.raises(SecretFileError):
@@ -234,6 +234,7 @@ def test_publish_then_read_failure_is_domain_error(tmp_path, monkeypatch) -> Non
         secret_file.write_private_bytes(path, b"z" * 32, overwrite=True)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX fchmod")
 def test_fchmod_failure_closes_fd_and_does_not_publish(tmp_path, monkeypatch) -> None:
     from pallas.core.foundation import secret_file
 
@@ -247,7 +248,7 @@ def test_fchmod_failure_closes_fd_and_does_not_publish(tmp_path, monkeypatch) ->
         return fd, name
 
     monkeypatch.setattr(secret_file.tempfile, "mkstemp", spy_mkstemp)
-    monkeypatch.setattr(secret_file.os, "fchmod", _deny_fchmod)
+    monkeypatch.setattr(secret_file.os, "fchmod", deny_file_operation)
     closed: list[int] = []
     real_close = os.close
 
@@ -263,11 +264,12 @@ def test_fchmod_failure_closes_fd_and_does_not_publish(tmp_path, monkeypatch) ->
     assert not path.exists()  # 未发布
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX fchmod")
 def test_cleanup_failure_does_not_mask_primary_error(tmp_path, monkeypatch) -> None:
     from pallas.core.foundation import secret_file
 
     path = _secret_path(tmp_path)
-    monkeypatch.setattr(secret_file.os, "fchmod", _deny_fchmod)
+    monkeypatch.setattr(secret_file.os, "fchmod", deny_file_operation)
 
     def deny_unlink(self, *args, **kwargs):
         raise OSError(5, "io error")
@@ -283,7 +285,7 @@ def test_write_failure_does_not_leak_secret(tmp_path, monkeypatch) -> None:
 
     path = _secret_path(tmp_path)
     payload = b"super-secret-material-0123456789ab"
-    monkeypatch.setattr(secret_file.os, "fchmod", _deny_fchmod)
+    monkeypatch.setattr(secret_file.os, "fsync", deny_file_operation)
 
     with pytest.raises(secret_file.SecretFileError) as excinfo:
         secret_file.write_private_bytes(path, payload, overwrite=True)
@@ -295,7 +297,7 @@ def test_console_first_startup_raises_domain_error(tmp_path, monkeypatch) -> Non
     from pallas.console.webui import console_login as console
     from pallas.core.foundation import secret_file
 
-    monkeypatch.setattr(secret_file.os, "fchmod", _deny_fchmod)
+    monkeypatch.setattr(secret_file.os, "fsync", deny_file_operation)
     # 首次启动写失败显式领域异常，不吞掉错误、不静默为匿名
     with pytest.raises(secret_file.SecretFileError):
         console.prime_shared_console_login()
@@ -306,11 +308,29 @@ def test_console_first_startup_raises_domain_error(tmp_path, monkeypatch) -> Non
 # ---------- 与 console 共享根密钥及轮换语义 ----------
 
 
+def assert_private_file(path: Path) -> None:
+    if os.name != "nt":
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600, path
+        return
+
+    import win32api
+    import win32con
+    import win32security
+
+    token = win32security.OpenProcessToken(win32api.GetCurrentProcess(), win32con.TOKEN_QUERY)
+    user, _ = win32security.GetTokenInformation(token, win32security.TokenUser)
+    descriptor = win32security.GetFileSecurity(str(path), win32security.DACL_SECURITY_INFORMATION)
+    acl = descriptor.GetSecurityDescriptorDacl()
+    assert acl.GetAceCount() == 1
+    (kind, flags), _, sid = acl.GetAce(0)
+    assert (kind, flags, sid) == (win32security.ACCESS_ALLOWED_ACE_TYPE, 0, user)
+
+
 def test_internal_and_console_share_root_secret(tmp_path) -> None:
     from pallas.console.webui import console_login as console
 
     assert internal_auth.load_root_secret() == console._load_session_secret()
-    assert stat.S_IMODE(_secret_path(tmp_path).stat().st_mode) == 0o600
+    assert_private_file(_secret_path(tmp_path))
 
 
 def test_console_rotation_rejects_old_accepts_new(tmp_path) -> None:
@@ -334,13 +354,13 @@ def test_console_rotation_invalidates_internal_token(tmp_path) -> None:
     assert not internal_auth.verify_internal_token(PURPOSE_AI_TASK_REGISTRATION, token)
 
 
-def test_console_written_files_are_0600(tmp_path) -> None:
+def test_console_written_files_are_private(tmp_path) -> None:
     from pallas.console.webui import console_login as console
 
     console.set_console_password_plain("pw")
     console.issue_api_key(label="t")
     for path in (console.auth_state_path(), console.api_keys_path(), console.session_secret_path()):
-        assert stat.S_IMODE(path.stat().st_mode) == 0o600, path
+        assert_private_file(path)
 
 
 # ---------- 日志不含根密钥 ----------
