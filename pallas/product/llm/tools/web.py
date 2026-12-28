@@ -195,6 +195,10 @@ async def request_search(client: Any, query: str, backend: tuple[str, str, str])
                 params={"q": query, "count": _MAX_SEARCH_RESULTS},
                 headers={"Accept": "application/json", **headers},
             )
+        elif name == "searchapi":
+            response = await client.get(
+                endpoint, params={"engine": "google", "q": query}, headers={"Authorization": f"Bearer {key}"}
+            )
         else:
             headers = {"Authorization": f"Bearer {key}"} if key else {}
             if name == "exa":
@@ -207,7 +211,35 @@ async def request_search(client: Any, query: str, backend: tuple[str, str, str])
     return parse_search_response(name, payload)
 
 
+def searchapi_rows(payload: Any) -> list[dict[str, str]]:
+    """提取 SearchApi 自然结果；无结果也会带 error，须结合 search_metadata.status 与真正的失败区分。"""
+    metadata = payload.get("search_metadata") if isinstance(payload, dict) else None
+    if not isinstance(metadata, dict) or metadata.get("status") != "Success":
+        raise ValueError("search_provider_error")
+    if payload.get("error") not in (None, "", "Google didn't return any results."):
+        raise ValueError("search_provider_error")
+    items = payload.get("organic_results") or []
+    if not isinstance(items, list):
+        raise ValueError("invalid_search_results")
+    rows = []
+    for item in items:
+        url = item.get("link") if isinstance(item, dict) else None
+        if not url or not isinstance(url, str):
+            continue
+        # Google 跳转链接看不出来源，把站点写进标题
+        domain = item.get("domain") if url.startswith("https://www.google.com/goto?") else ""
+        site = f" ({domain})" if domain else ""
+        title = _clean_web_text(item.get("title") or url, max_len=160 - len(site)) + site
+        snippet = " — ".join(str(item[key]) for key in ("date", "snippet") if item.get(key))
+        rows.append({"title": title, "url": url, "snippet": snippet})
+    if items and not rows:
+        raise ValueError("invalid_search_results")
+    return rows
+
+
 def parse_search_response(name: str, payload: Any) -> list[dict[str, str]]:
+    if name == "searchapi":
+        payload = searchapi_rows(payload)
     if isinstance(payload, dict):
         if payload.get("success") is False or payload.get("error"):
             raise ValueError("search_provider_error")

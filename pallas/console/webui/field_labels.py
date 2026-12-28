@@ -302,6 +302,7 @@ FIELD_LABELS: dict[str, str] = {
     "jina_api_key": "Jina 搜索密钥",
     "brave_api_key": "Brave Search 密钥",
     "stepsearch_api_key": "阶跃 StepSearch 密钥",
+    "searchapi_api_key": "SearchApi 搜索密钥",
     "llm_reply_postprocess_enabled": "回复后处理",
     "llm_reply_trim_terminal_period_enabled": "短句省略末尾句号",
     "llm_reply_trim_terminal_period_rate": "省略句号概率",
