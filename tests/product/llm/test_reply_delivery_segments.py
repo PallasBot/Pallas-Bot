@@ -854,3 +854,44 @@ async def test_llm_master_switch_does_not_block_legacy_chat_or_media_tasks(monke
 
     assert sent == ["旧路径仍可回复"]
     assert outcome.status == "sent"
+
+
+@pytest.mark.asyncio
+async def test_send_first_bubble_falls_back_when_quote_fails_but_not_when_blocked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pallas.core.platform.ai_callback.delivery import DeliveryReceipt
+
+    calls: list[tuple[int | None, int | None]] = []
+
+    async def sender(_bot, _group, _text, *, reply_to_message_id=None, at_user_id=None):
+        calls.append((reply_to_message_id, at_user_id))
+        if reply_to_message_id is not None:
+            return DeliveryReceipt(delivered=False)
+        return DeliveryReceipt(delivered=True, message_id=99)
+
+    monkeypatch.setattr("pallas.core.platform.ai_callback.delivery.send_group_message_with_receipt", sender)
+    monkeypatch.setattr(llm_delivery, "select_quote", lambda *_args, **_kwargs: 12345)
+    monkeypatch.setattr(llm_delivery, "select_mention", lambda *_args, **_kwargs: 777)
+
+    signals: list[str] = []
+    target = llm_delivery.ReplyTarget(group_id=42, bot_id=99, request_id="r1", keys=[])
+    receipt = await llm_delivery.send_first_bubble(object(), "hello", {"group_id": 42, "bot_id": 99}, target, LlmConfig(), signals)
+    assert receipt.delivered is True
+    assert calls == [(12345, 777), (None, 777)]
+    assert "quote_fallback" in signals
+
+    calls.clear()
+
+    async def blocked_sender(_bot, _group, _text, *, reply_to_message_id=None, at_user_id=None):
+        calls.append((reply_to_message_id, at_user_id))
+        return DeliveryReceipt(delivered=False, blocked=True)
+
+    monkeypatch.setattr("pallas.core.platform.ai_callback.delivery.send_group_message_with_receipt", blocked_sender)
+    blocked_signals: list[str] = []
+    blocked_receipt = await llm_delivery.send_first_bubble(
+        object(), "secret", {"group_id": 42, "bot_id": 99}, target, LlmConfig(), blocked_signals
+    )
+    assert blocked_receipt.delivered is False
+    assert calls == [(12345, 777)]
+    assert "quote_fallback" not in blocked_signals

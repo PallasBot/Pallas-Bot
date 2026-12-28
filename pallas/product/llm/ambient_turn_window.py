@@ -8,6 +8,9 @@ from dataclasses import dataclass, field
 from functools import partial
 from typing import TYPE_CHECKING
 
+from nonebot import logger
+
+from pallas.core.foundation.logging import log_rate_limited
 from pallas.product.llm.current_turn_decision import (
     CurrentTurnAction,
     CurrentTurnDecisionInput,
@@ -173,6 +176,23 @@ async def choose_topic(key: Scope, candidates: list[AmbientCandidate]) -> None:
     except TimeoutError:
         for item in candidates:
             item.skip("ambient_expired")
+        return
+    except asyncio.CancelledError:
+        for item in candidates:
+            item.skip("ambient_coalesced")
+        raise
+    except Exception as exc:
+        log_rate_limited(
+            logger,
+            "warning",
+            f"ambient_topic_select_failed:{key[0]}:{key[1]}",
+            "Ambient topic selection failed for bot [{}] in group [{}]: [{}]",
+            key[0],
+            key[1],
+            exc,
+        )
+        for item in candidates:
+            item.skip("ambient_no_selection")
         return
     matches = [item for item in candidates if item.message_id == decision.reply_message_id]
     valid = decision.action == CurrentTurnAction.REPLY and decision.trace.source == "model" and len(matches) == 1

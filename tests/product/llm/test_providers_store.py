@@ -1091,3 +1091,40 @@ async def test_native_ollama_gpu_setting_applies_only_to_selected_instance(tmp_p
     finally:
         providers_store.clear_providers_store_cache()
         local_routing_store.clear_local_routing_cache()
+
+
+@pytest.mark.asyncio
+async def test_legacy_ollama_without_generation_allows_parallel_state_save_during_pull(tmp_path, monkeypatch):
+    from pallas.product.llm import local_routing_store, model_admin, ollama_admin, providers_store
+
+    store = tmp_path / "providers.json"
+    monkeypatch.setattr(providers_store, "providers_store_path", lambda: store)
+    monkeypatch.setattr(local_routing_store, "local_routing_store_path", lambda: tmp_path / "local.json")
+    monkeypatch.setattr(ollama_admin, "ollama_runtime_path", lambda: tmp_path / "runtime.json")
+    providers_store.clear_providers_store_cache()
+    local_routing_store.clear_local_routing_cache()
+    store.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "providers": [
+                    {"id": "a", "kind": "local", "base_url": "http://localhost:11434", "default_model": "old"}
+                ],
+                "routing": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    async def pull_with_parallel_gpu_save(base_url, model, **kwargs):
+        assert base_url == "http://localhost:11434"
+        await model_admin.set_runtime_num_gpu(16, provider_id="a")
+
+    monkeypatch.setattr(ollama_admin, "pull_ollama_model", pull_with_parallel_gpu_save)
+    try:
+        result = await model_admin.switch_runtime_model("new-model", provider_id="a")
+        assert result["model"] == "new-model"
+        assert result["num_gpu"] == 16
+    finally:
+        providers_store.clear_providers_store_cache()
+        local_routing_store.clear_local_routing_cache()

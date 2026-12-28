@@ -546,8 +546,15 @@ async def send_first_bubble(bot, segment: str, task: dict, target: ReplyTarget, 
         receipt = await send_group_message_with_receipt(
             bot, group_id, segment, reply_to_message_id=quote, at_user_id=mention
         )
+        used_quote = quote is not None
+        if not receipt.delivered and quote is not None and not getattr(receipt, "blocked", False):
+            signals.append("quote_fallback")
+            used_quote = False
+            receipt = await send_group_message_with_receipt(
+                bot, group_id, segment, reply_to_message_id=None, at_user_id=mention
+            )
         if receipt.delivered:
-            if quote:
+            if used_quote:
                 note_quote_emitted(group_id)
             if ordinary_mention:
                 note_llm_reply_mention_sent(group_id)

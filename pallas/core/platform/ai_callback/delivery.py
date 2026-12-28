@@ -19,6 +19,7 @@ _CALLBACK_SEND_ERRORS = (ActionFailed, NetworkError)
 class DeliveryReceipt:
     delivered: bool
     message_id: int | None = None
+    blocked: bool = False
 
 
 @dataclass
@@ -140,7 +141,7 @@ async def send_group_message_with_receipt(
     leaked, leak_reason = check_outbound_leak(str(message or ""))
     if leaked:
         log_secret_leak("group", leak_reason, str(message or ""))
-        return DeliveryReceipt(delivered=False)
+        return DeliveryReceipt(delivered=False, blocked=True)
     outgoing = build_group_text_message(
         message,
         reply_to_message_id=reply_to_message_id,
