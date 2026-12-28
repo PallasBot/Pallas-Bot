@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import time
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from pallas.console.cli.ai_ops import managed_ai_root, resolve_ai_repo_root
 from pallas.console.cli.ai_supervisor import is_managed_ai_root, running_in_docker
@@ -28,9 +30,17 @@ class InstallRecoveryInspection:
     redis_plan: dict[str, str | None] | None = None
 
 
+def install_input_digest(root: Path, action: str, options: dict[str, Any]) -> str:
+    from pallas.console.webui.ai_install_progress import safe_requested_options
+
+    inputs = [str(root.resolve()), action, safe_requested_options(options)]
+    return hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
+
+
 def target_matches(job: AiInstallJob, root: Path | None) -> bool:
     return bool(
         root is not None
+        and job.input_digest == install_input_digest(root, job.action, job.requested_options or {})
         and not running_in_docker()
         and root.resolve() == managed_ai_root().resolve()
         and is_managed_ai_root(root)
@@ -66,7 +76,7 @@ async def inspect_install_recovery(job: AiInstallJob) -> InstallRecoveryInspecti
     if job.target_version is None:
         return inspection("legacy_unknown")
     if not await asyncio.to_thread(target_matches, job, root):
-        return inspection("target_changed")
+        return inspection("target_changed" if job.input_digest else "legacy_unknown")
     if job.action == "clone":
         return inspection("verified", verified=True)
     if job.redis_plan is not None:

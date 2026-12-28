@@ -99,14 +99,14 @@ def check_switch(current: Path, target: Path) -> None:
     for root in (current, target):
         if any(ai_supervisor.service_running(root, name) for name in ("api", "media", "fast")):
             raise ValueError("请先停止媒体服务再切换目录")
-    status = ai_supervisor.ai_runtime_status()
-    if status.get("running") or (status.get("health") or {}).get("ok"):
-        raise ValueError("媒体服务仍在运行，请先停止再切换目录")
+        status = ai_supervisor.ai_runtime_status(ai_root=root)
+        if status.get("running") or (status.get("health") or {}).get("ok"):
+            raise ValueError("媒体服务仍在运行，请先停止再切换目录")
 
 
 def change_management(path: str, managed: bool, expected: str, *, installed: bool | None = None) -> None:
     from pallas.console.cli.ai_install import forbid_ai_clone
-    from pallas.console.cli.media_redis_install import media_redis_operation_lock
+    from pallas.console.cli.media_redis_install import local_media_redis, media_redis_operation_lock
     from pallas.console.webui.ai_install_progress import get_active_ai_install_job
     from pallas.console.webui.media_token_sync import media_token_recovery_status
 
@@ -125,6 +125,12 @@ def change_management(path: str, managed: bool, expected: str, *, installed: boo
         root = Path(path)
         if not managed and (current != root or not option["installed"]):
             raise ValueError("只能解除当前已安装仓库的托管")
+        if (not managed or current != root) and ai_supervisor.is_managed_ai_root(current):
+            redis = local_media_redis(current, probe=False).public
+            if redis.reason_code == "redis_managed_verified":
+                raise ValueError("请先停止媒体服务和专用 Redis 再变更托管")
+            if redis.source in {"needs_recheck", "external_required"} and (current / ".pallas-media-redis").exists():
+                raise ValueError("专用 Redis 状态不明，请先复检再变更托管")
         check_switch(current, root)
         settings = ai_ops.management_settings()
         settings.update(selected=path, managed=managed)

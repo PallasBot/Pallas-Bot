@@ -55,6 +55,7 @@ dependencies = [
     "httpx[socks]>=0.28.1",
     "mcp>=2.3,<3",
     "pydantic>=2.0",
+    "pywin32>=306; sys_platform == 'win32'",
     "tenacity>=9.1.2",
 ]
 

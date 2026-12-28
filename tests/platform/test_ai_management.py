@@ -42,7 +42,7 @@ def test_management(repo, monkeypatch):
 
     other = repo.parent / "custom"
     shutil.copytree(repo, other)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="未登记"):
         change_management(str(other), True, str(repo))
     register_root(other)
     change_management(str(repo), True, str(repo))
@@ -50,14 +50,14 @@ def test_management(repo, monkeypatch):
     change_management(str(repo), False, str(repo))
     assert not ai_supervisor.is_managed_ai_root(repo)
     monkeypatch.setattr(ai_supervisor, "service_running", lambda *_: True)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="停止"):
         change_management(str(other), True, str(repo))
     monkeypatch.setattr(ai_supervisor, "service_running", lambda *_: False)
     change_management(str(other), True, str(repo))
     assert ai_ops.resolve_ai_repo_root() == other
     assert ai_supervisor.is_managed_ai_root(other)
     assert not (other / ".pallas-managed").exists()
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="当前目录"):
         change_management(str(repo), True, str(repo))
 
 
@@ -103,3 +103,88 @@ def test_directory_api(repo, monkeypatch, webui_modules):
         assert not ai_supervisor.is_managed_ai_root(repo)
         assert client.post(route, json={**payload, "confirm": True}).status_code == 200
         assert ai_supervisor.is_managed_ai_root(repo)
+
+
+def test_read_only_version_local_ahead(repo):
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=repo, text=True).strip()
+
+    git("branch", "upstream")
+    git("branch", "--set-upstream-to=upstream")
+    git("-c", "user.name=test", "-c", "user.email=test@example.org", "commit", "--allow-empty", "-m", "ahead")
+    assert ai_install.read_ai_refs(repo)["has_update"] is False
+    git("checkout", "upstream")
+    git("branch", "--set-upstream-to=dev")
+    assert ai_install.read_ai_refs(repo)["has_update"] is True
+    git("-c", "user.name=test", "-c", "user.email=test@example.org", "commit", "--allow-empty", "-m", "fork")
+    diverged = ai_install.read_ai_refs(repo)
+    assert diverged["has_update"] is None
+    remote = repo.parent / "remote"
+    git("clone", "--bare", ".", str(remote))
+    git("remote", "set-url", "origin", str(remote))
+    git("branch", "--set-upstream-to=origin/dev")
+    new = git(
+        "--git-dir",
+        str(remote),
+        "-c",
+        "user.name=test",
+        "-c",
+        "user.email=test@example.org",
+        "commit-tree",
+        "dev^{tree}",
+        "-p",
+        "dev",
+        "-m",
+        "remote",
+    )
+    git("--git-dir", str(remote), "update-ref", "refs/heads/dev", new)
+    unknown = ai_install.read_ai_refs(repo)
+    assert unknown["has_update"] is None
+    assert unknown["error"] != diverged["error"]
+    assert not (repo / ".git/FETCH_HEAD").exists()
+
+
+@pytest.mark.parametrize("text", ["{", "[]", '{"roots":[1]}', '{"selected":false}', '{"managed":"false"}'])
+def test_invalid_management_does_not_fall_back(repo, text):
+    path = ai_ops.management_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    with pytest.raises(ValueError, match="管理配置"):
+        ai_ops.resolve_ai_repo_root()
+
+
+def test_switch_checks_target_health(repo, monkeypatch):
+    from pallas.console.cli.ai_management import check_switch
+
+    target = repo.parent / "other"
+    monkeypatch.setattr(ai_supervisor, "ai_runtime_status", lambda *, ai_root: {"health": {"ok": ai_root == target}})
+    with pytest.raises(ValueError, match="停止"):
+        check_switch(repo, target)
+
+
+def test_detach_keeps_running_managed_redis(repo, monkeypatch):
+    from types import SimpleNamespace
+    from pallas.console.cli import media_redis_install
+    from pallas.console.cli.ai_management import change_management
+
+    change_management(str(repo), True, str(repo))
+    choice = SimpleNamespace(public=SimpleNamespace(source="managed", reason_code="redis_managed_verified"))
+    monkeypatch.setattr(media_redis_install, "local_media_redis", lambda *a, **kw: choice)
+    with pytest.raises(ValueError, match="Redis"):
+        change_management(str(repo), False, str(repo))
+    assert ai_supervisor.is_managed_ai_root(repo)
+
+
+def test_recheck_requires_original_install_directory(repo, monkeypatch):
+    from pallas.console.webui import media_install_recovery as recovery
+    from pallas.console.webui.ai_install_progress import AiInstallJob
+
+    monkeypatch.setattr(recovery, "managed_ai_root", lambda: repo)
+    monkeypatch.setattr(recovery, "running_in_docker", lambda: False)
+    monkeypatch.setattr(recovery, "is_managed_ai_root", lambda root: True)
+    job = AiInstallJob(job_id="test", action="clone", target_version=recovery.git_read(repo, "rev-parse", "HEAD"))
+    assert not recovery.target_matches(job, repo)
+    job.input_digest = recovery.install_input_digest(repo.parent / "old", job.action, {})
+    assert not recovery.target_matches(job, repo)
+    job.input_digest = recovery.install_input_digest(repo, job.action, {})
+    assert recovery.target_matches(job, repo)

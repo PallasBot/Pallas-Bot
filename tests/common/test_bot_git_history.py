@@ -50,7 +50,9 @@ def git_history(tmp_path, monkeypatch, webui_modules):
 def test_detached_update_prefers_stable_branch_over_remote_default(git_history, monkeypatch):
     from pallas.console.webui import update_manager
 
-    _, local, older, *_ = git_history
+    manage, local, older, *_ = git_history
+    assert manage.normalize_bot_git_track_branch("") == manage.require_bot_git_track_branch("") == ""
+    assert manage.normalize_bot_git_track_branch("dev") == manage.require_bot_git_track_branch("dev") == "dev"
     monkeypatch.setattr(update_manager, "_BOT_ROOT", local)
     git(local, "update-ref", "refs/remotes/origin/main", older)
     assert update_manager.resolve_bot_upstream_ref() == "origin/main"
@@ -160,3 +162,41 @@ async def test_safe_commit_selection_preserves_branches_and_restores_local_chang
     with pytest.raises(manage.BotGitUpdateError, match="尚未归属任何分支"):
         await manage.apply_bot_git_target(mode="commit", preferred_branch="dev", target_ref=older)
     assert git(local, "rev-parse", "HEAD") == detached_only
+
+
+def test_runtime_overlay_precedes_image_for_plugins(tmp_path, monkeypatch):
+    import pallas
+    from pallas.console.webui.plugin_version_control import compatibility_for_min
+    from pallas.core.foundation import bot_version
+
+    monkeypatch.setenv("PALLAS_BOT_VERSION", "v4.8.0")
+    monkeypatch.setattr(bot_version, "pallas_bot_repo_root", lambda: tmp_path)
+    bot_version.write_runtime_overlay_version("v4.8.2")
+    assert pallas.package_version() == "4.8.2"
+    assert compatibility_for_min("4.8.2") == "compatible"
+    assert compatibility_for_min("4.8.3") == "incompatible"
+    bot_version.write_runtime_overlay_version("bad")
+    assert pallas.package_version() == "4.8.0"
+
+
+@pytest.mark.asyncio
+async def test_concurrent_worktree_stash_is_neither_applied_nor_dropped(git_history, monkeypatch):
+    manage, local, older, *_ = git_history
+    other = local.parent / "other"
+    git(local, "worktree", "add", "--detach", str(other))
+    (other / "foreign").write_text("foreign")
+    (local / "mine").write_text("mine")
+    spawn = manage.asyncio.create_subprocess_exec
+
+    async def interleave(*args, **kwargs):
+        proc = await spawn(*args, **kwargs)
+        if args[1:3] == ("stash", "push"):
+            await proc.wait()
+            git(other, "stash", "push", "-u", "-m", "foreign")
+        return proc
+
+    monkeypatch.setattr(manage.asyncio, "create_subprocess_exec", interleave)
+    result = await manage.apply_bot_git_target(mode="commit", preferred_branch="dev", target_ref=older)
+    assert (local / "mine").read_text() == "mine" and not (local / "foreign").exists()
+    assert git(local, "stash", "list", "-1").endswith("foreign")
+    assert git(local, "rev-parse", "stash@{1}") in result["message"]

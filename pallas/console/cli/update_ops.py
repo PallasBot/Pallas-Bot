@@ -120,14 +120,14 @@ async def apply_docker_bot_release(
 ) -> dict[str, Any]:
     from packages.pb_webui.bot_release_bundle import ReleaseBundleError, prepare_docker_release_bundle
     from pallas.console.cli.ai_supervisor import running_in_docker
-    from pallas.console.webui.update_manager import BotGitUpdateError, fetch_latest_bot_release
+    from pallas.console.webui.update_manager import BotGitUpdateError, official_bot_release
 
     if not running_in_docker():
         raise BotGitUpdateError("无法确认当前为 Docker 容器，已拒绝覆盖程序和依赖，请检查部署方式")
     tag = (target_tag or "").strip()
     if not tag:
-        release = await fetch_latest_bot_release(repo, token=github_token)
-        tag = str(release.get("tag") or "").strip()
+        release = await official_bot_release(repo, token=github_token)
+        tag = str(release.get("tag_name") or "").strip()
     if not tag:
         raise BotGitUpdateError("GitHub 未返回可用的正式 Release", status_code=502)
 

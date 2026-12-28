@@ -7,9 +7,23 @@ from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 
+def runtime_overlay_version() -> str:
+    from pallas.core.foundation.bot_version import get_runtime_overlay_version
+
+    if not (Path(__file__).resolve().parents[1] / "pyproject.toml").is_file():
+        return ""
+    try:
+        overlay = get_runtime_overlay_version().removeprefix("v")
+    except UnicodeDecodeError:
+        return ""
+    return overlay if re.fullmatch(r"\d+\.\d+\.\d+", overlay) else ""
+
+
 def package_version() -> str:
     root = Path(__file__).resolve().parents[1]
     if (root / "pyproject.toml").is_file():
+        if overlay := runtime_overlay_version():
+            return overlay
         image = os.getenv("PALLAS_BOT_VERSION", "").removeprefix("v")
         if re.fullmatch(r"\d+\.\d+\.\d+", image):
             return image

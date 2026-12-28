@@ -521,6 +521,15 @@ async def test_webui_api_lists_and_installs_only_the_requested_channel(webui_rel
         assert [item["tag"] for item in default["versions"]] == [stable]
         assert (await client.get(url)).json()["data"] == default
         assert release_feed.call_count == 2
+        import threading
+
+        owner = threading.get_ident()
+
+        def read_commit():
+            assert threading.get_ident() != owner
+            return "1" * 40
+
+        monkeypatch.setattr(manager, "get_bot_current_commit", read_commit)
         preview = (await client.get(url, params={"channel": "dev", "batch_start": -1})).json()["data"]
         assert preview["next_batch"] == 0
         assert all(row["pending"] and not row["compatible"] for row in preview["versions"])
@@ -632,13 +641,12 @@ async def test_update_page_shows_stale_summary_without_waiting_and_fresh_check_p
             assert data["bot"] == {**initial["bot"], "using_cached_result": True, "error": "GitHub unavailable"}
             assert second.json()["data"]["bot"]["checked_at"] == 1000.0
             assert not data["refresh_pending"]
-            assert (await client.get(url)).json()["data"]["bot"] == data["bot"]
+            assert (await client.get(url)).json()["data"]["bot"] == initial["bot"]
 
             now = 1171.0
             cached = (await client.get(url, params={"mode": "cached"})).json()["data"]
             assert cached["refresh_pending"]
-            assert cached["bot"] == {**data["bot"], "refresh_pending": True}
-            assert cached["bot"]["using_cached_result"]
+            assert cached["bot"] == {**initial["bot"], "refresh_pending": True}
             release.clear()
             monkeypatch.setattr(update_api, "_UPDATE_WAIT_SEC", 0.05)
             partial = (await asyncio.wait_for(client.get(url, params={"mode": "fresh"}), 1)).json()["data"]
@@ -653,9 +661,12 @@ async def test_update_page_shows_stale_summary_without_waiting_and_fresh_check_p
             assert restored["webui"]["latest_tag"] == "v1.0.4"
             assert restored["webui"]["refresh_pending"] and restored["webui"]["using_cached_result"]
             assert restored["bot"]["latest_tag"] == "v4.0.0" and not restored["bot"].get("error")
-            now += 86401
+            now = initial["bot"]["checked_at"] + 86399
+            stale = (await client.get(url, params={"mode": "fresh"})).json()["data"]
+            assert stale["bot"]["using_cached_result"]
+            now += 2
             expired = (await client.get(url, params={"mode": "cached"})).json()["data"]
-            assert not expired["webui"].get("latest_tag")
+            assert not expired["bot"].get("latest_tag")
         finally:
             release.set()
             console_read_cache.clear_extended_read_cache()
@@ -776,3 +787,55 @@ async def test_update_probe_distinguishes_http_rejection_and_rate_limit(monkeypa
         assert result["auth_mode"] == "token" and result["rate_limit"] == 5000 and result["remaining"] == 4217
     if expected:
         assert result["http_status"] == status
+
+
+def test_bot_pin_cannot_downgrade_previous_bundle(monkeypatch):
+    from tools import release
+
+    responses = {
+        "git/ref/tags/v4.8.2": {"object": {"type": "tag", "sha": "a" * 40}},
+        f"git/tags/{'a' * 40}": {"message": "WebUI: v1.10.0\n\nnotes"},
+    }
+    monkeypatch.setattr(release, "api", lambda repo, path: responses[path])
+    with pytest.raises(ValueError, match="降级"):
+        release.check_webui_pin("v1.9.9", "v4.8.2")
+    release.check_webui_pin("v1.10.0", "v4.8.2")
+    responses["git/ref/tags/v4.8.1"] = {"object": {"type": "commit"}}
+    responses["releases?per_page=100"] = [{"tag_name": "v4.8.1", "body": "本版搭载 [WebUI v1.9.0](url)"}]
+    with pytest.raises(ValueError, match="降级"):
+        release.check_webui_pin("v1.8.9", "v4.8.1")
+
+
+def test_docker_partial_cleanup_restores_complete_backup(tmp_path, monkeypatch):
+    import errno
+
+    from packages.pb_webui import bot_release_bundle as bundle
+
+    live, stage = tmp_path / "live", tmp_path / "stage"
+    for root in (live, stage):
+        (root / "packages").mkdir(parents=True)
+        (root / "packages/a").write_text(root.name)
+        (root / "packages/b").write_text(root.name)
+    rename, remove = bundle.shutil.os.rename, bundle.shutil.rmtree
+    original = live / "packages"
+    failed = False
+
+    def overlay(src, dst):
+        if src == original:
+            raise OSError(errno.EXDEV, "overlay")
+        rename(src, dst)
+
+    def partial(path, **kwargs):
+        nonlocal failed
+        if path == original and not failed:
+            failed = True
+            (original / "a").unlink()
+            raise OSError("partial cleanup")
+        remove(path, **kwargs)
+
+    monkeypatch.setattr(bundle.shutil.os, "rename", overlay)
+    monkeypatch.setattr(bundle.shutil, "rmtree", partial)
+    transaction = bundle.release_transaction(bundle.ReleaseBundle("v1", stage), live)
+    with pytest.raises(OSError, match="partial cleanup"), transaction:
+        pytest.fail("cleanup should have failed")
+    assert (original / "a").read_text() == (original / "b").read_text() == "live"

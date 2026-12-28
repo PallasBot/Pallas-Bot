@@ -48,7 +48,6 @@ from pallas.core.shared.utils.github_release import (
     github_public_get,
     github_release_api_url,
     github_release_asset_url,
-    github_release_asset_url_candidates,
     github_release_pages,
     github_request_ssl_env,
     parse_github_release,
@@ -65,6 +64,24 @@ from pallas.core.shared.utils.update_preflight import require_space, verify_dige
 ProgressReporter = Callable[[int, str], None]
 
 
+async def official_bot_release(repo: str, tag: str = "", *, token: str = "") -> dict[str, Any]:
+    """Docker 安装只信任指定仓库的 GitHub API，拒绝重定向和版本错配。"""
+    api = github_release_api_url(repo, tag)
+    try:
+        with github_request_ssl_env():
+            async with httpx.AsyncClient(**update_httpx_options(), timeout=httpx.Timeout(30.0, connect=10.0)) as client:
+                response = await github_public_get(client, api, token=token)
+                if response.url != httpx.URL(api) or response.history:
+                    raise ValueError("GitHub 发布信息发生重定向")
+                data = parse_github_release(response)
+        if tag and data["tag_name"] != tag:
+            raise ValueError("GitHub 发布版本不匹配")
+        return data
+    except (httpx.HTTPError, TimeoutError, ValueError) as exc:
+        logger.debug("[WebUI] 无法获取 GitHub 发布信息 [{}]", format_github_source_error(exc))
+        return {}
+
+
 async def resolve_github_release_asset_urls(
     repo: str,
     preferred_asset: str,
@@ -73,69 +90,19 @@ async def resolve_github_release_asset_urls(
     token: str = "",
     digests: dict[str, str] | None = None,
 ) -> list[str]:
-    """先查 release 资产列表再选下载 URL；失败时回退到直链候选。"""
+    """仅从 GitHub API 获取摘要，镜像只传输固定版本的资产。"""
     preferred = (preferred_asset or "").strip()
     if not preferred:
         raise ValueError("发布资产名不能为空")
-    candidates: list[str] = []
-    release_apis = [github_release_api_url(repo, tag)]
-    if (tag or "").strip():
-        release_apis.append(github_release_api_url(repo, ""))
-    with github_request_ssl_env():
-        async with httpx.AsyncClient(
-            **update_httpx_options(),
-            follow_redirects=True,
-            timeout=httpx.Timeout(30.0, connect=10.0),
-            headers={"User-Agent": "Pallas-Bot-PallasWebUI/1.0"},
-        ) as client:
-
-            async def getter(url: str) -> dict[str, Any]:
-                return parse_github_release(await github_public_get(client, url, token=token))
-
-            for api in release_apis:
-                try:
-                    data = await request_with_mirrors(
-                        api, list(iter_mirrors_for_failover("bot")), getter, fast_failover=True
-                    )
-                except Exception as e:
-                    # API 失败仍会追加 releases/download 直链候选，默认不打 WARNING 以免刷屏
-                    logger.debug(
-                        "[WebUI] GitHub Release API 请求异常（将尝试直链）api={} err={}",
-                        api,
-                        format_github_source_error(e),
-                    )
-                    continue
-                assets = data.get("assets")
-                if not isinstance(assets, list):
-                    continue
-                urls: dict[str, str] = {}
-                for item in assets:
-                    if not isinstance(item, dict):
-                        continue
-                    name = str(item.get("name", "")).strip()
-                    url = str(item.get("browser_download_url", "")).strip()
-                    if not name or not url:
-                        continue
-                    urls[name] = url
-                    if name == preferred and digests is not None and item.get("digest"):
-                        digests.setdefault(name, str(item["digest"]))
-                if preferred in urls:
-                    candidates.append(urls[preferred])
-                elif urls:
-                    for name, url in urls.items():
-                        if name.lower().endswith(".zip"):
-                            candidates.append(url)
-                            break
-    # 追加直链候选
-    candidates.extend(github_release_asset_url_candidates(repo, preferred, tag))
-    dedup: list[str] = []
-    seen: set[str] = set()
-    for u in candidates:
-        if u in seen:
-            continue
-        seen.add(u)
-        dedup.append(u)
-    return dedup
+    if digests is not None:
+        digests.pop(preferred, None)
+        data = await official_bot_release(repo, tag, token=token)
+        for item in data.get("assets", []):
+            if isinstance(item, dict) and item.get("name") == preferred:
+                digests[preferred] = str(item.get("digest") or "")
+                break
+    url = github_release_asset_url(repo, preferred, tag)
+    return list(dict.fromkeys(rewrite_github_url(url, mirror) for mirror in iter_mirrors_for_failover("bot")))
 
 
 class WebuiReleaseCompatibilityError(RuntimeError):
@@ -443,7 +410,9 @@ async def validate_webui_dist_archive(
 ) -> dict[str, int | str]:
     """在安装前校验 WebUI 压缩包声明的 Bot 兼容基线。"""
     manifest = await asyncio.to_thread(_read_webui_release_manifest_from_archive, archive_path)
-    bot_commit = (current_commit if current_commit is not None else get_bot_current_commit()).strip()
+    bot_commit = (
+        current_commit if current_commit is not None else await asyncio.to_thread(get_bot_current_commit)
+    ).strip()
     if re.fullmatch(r"[0-9a-f]{40}", bot_commit) is None:
         raise WebuiReleaseCompatibilityError("当前 Bot 没有可用于兼容性检查的完整 commit")
     minimum = str(manifest["min_bot_commit"])
@@ -1161,20 +1130,16 @@ def is_bot_release_style_tag(tag: str) -> bool:
     return t[1].isdigit()
 
 
-def webui_has_release_update(*, latest_tag: str, current_tag: str) -> bool:
+def webui_has_release_update(*, latest_tag: str, current_tag: str, pinned: bool = False) -> bool:
     """WebUI dist 是否落后于 GitHub 最新正式 release。
 
     本地 ``console-version.json`` 的 npm 版号（如 ``0.6.35``）不可比。
     """
-    from pallas.core.shared.utils.github_release import release_tags_equivalent
-
-    latest = (latest_tag or "").strip()
-    current = (current_tag or "").strip()
-    if not latest or not current:
+    latest = _webui_release_version_key(latest_tag)
+    current = _webui_release_version_key(current_tag)
+    if latest is None or current is None:
         return False
-    if not is_bot_release_style_tag(latest) or not is_bot_release_style_tag(current):
-        return False
-    return not release_tags_equivalent(current, latest)
+    return latest != current if pinned else latest > current
 
 
 def _webui_release_asset_url(release: dict[str, Any], asset_name: str) -> str:
@@ -1253,23 +1218,26 @@ async def resolve_compatible_webui_release(
     repo_name = normalize_webui_dist_zip_repo(repo)
     asset_name = ((preferred_asset or "").strip() if channel == "stable" else "") or DEFAULT_WEBUI_DIST_ZIP_ASSET
     pinned_tag = (tag or "").strip()
-    bot_commit = (current_commit if current_commit is not None else get_bot_current_commit()).strip()
+    bot_commit = (
+        current_commit if current_commit is not None else await asyncio.to_thread(get_bot_current_commit)
+    ).strip()
     if re.fullmatch(r"[0-9a-f]{40}", bot_commit) is None:
         raise WebuiReleaseCompatibilityError("当前 Bot 没有可用于兼容性检查的完整 commit")
 
     history = []
     async with webui_release_pages(repo_name, token) as pages:
         async for page in pages:
-            if include_release_history:
-                history.extend(page)
-            candidates = webui_release_candidates(page, channel, pinned_tag=pinned_tag, asset_name=asset_name)
-            selected = await compatible_release_on_page(candidates, asset_name, bot_commit, token)
-            if selected:
-                if include_release_history:
-                    selected["release_history"] = history
-                return selected
-            if pinned_tag and candidates:
-                raise WebuiReleaseCompatibilityError(f"指定 WebUI Release {pinned_tag} 与当前 Bot 不兼容")
+            history.extend(page)
+            if pinned_tag and webui_release_candidates(page, channel, pinned_tag=pinned_tag, asset_name=asset_name):
+                break
+    candidates = webui_release_candidates(history, channel, pinned_tag=pinned_tag, asset_name=asset_name)
+    selected = await compatible_release_on_page(candidates, asset_name, bot_commit, token)
+    if selected:
+        if include_release_history:
+            selected["release_history"] = history
+        return selected
+    if pinned_tag and candidates:
+        raise WebuiReleaseCompatibilityError(f"指定 WebUI Release {pinned_tag} 与当前 Bot 不兼容")
     if pinned_tag:
         channel_label = "开发版" if channel == "dev" else "正式版本"
         raise WebuiReleaseCompatibilityError(f"指定 WebUI Release {pinned_tag} 不存在或不是可下载的{channel_label}")
@@ -1359,8 +1327,9 @@ async def inspect_webui_versions(
     token: str,
     *,
     preview: bool = False,
+    bot_commit: str | None = None,
 ) -> list[dict[str, Any]]:
-    bot_commit = get_bot_current_commit().strip()
+    bot_commit = (bot_commit if bot_commit is not None else await asyncio.to_thread(get_bot_current_commit)).strip()
     current_tag = str(get_installed_webui_version().get("tag") or "").strip()
     semaphore = asyncio.Semaphore(4)
 

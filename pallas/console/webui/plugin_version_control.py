@@ -172,6 +172,12 @@ def pick_patch_version(versions: object, installed_version: object) -> dict[str,
     return max(candidates, key=itemgetter(0))[1]
 
 
+def current_bot_version() -> str:
+    from pallas import __version__, runtime_overlay_version
+
+    return runtime_overlay_version() or __version__
+
+
 def compatibility_for_min(minimum: str | None) -> str:
     if not minimum:
         return "unknown"
@@ -179,10 +185,9 @@ def compatibility_for_min(minimum: str | None) -> str:
         required = Version(minimum)
     except InvalidVersion:
         return "invalid"
-    from pallas import __version__
 
     try:
-        current = Version(__version__)
+        current = Version(current_bot_version())
     except InvalidVersion:
         return "invalid"
     return "compatible" if current >= required else "incompatible"
@@ -331,12 +336,12 @@ def _finalize_versions(
 
 async def get_official_versions(package: str, *, refresh: bool = False) -> dict[str, Any]:
     name = validate_package_name(package)
-    key = ("official-versions", name)
+    bot_version = current_bot_version()
+    key = ("official-versions", name, bot_version)
     if not refresh:
         cached = _cache_get(key)
         if cached is not None:
             return cached
-    from pallas import __version__
 
     document = await fetch_official_releases_document(name, refresh=refresh)
     error = None
@@ -407,7 +412,7 @@ async def get_official_versions(package: str, *, refresh: bool = False) -> dict[
         "id": name,
         "package": name,
         "plugin_id": None,
-        "bot_version": str(__version__),
+        "bot_version": bot_version,
         "current_version": installed_version,
         "current_ref": None,
         "installed": installed_version is not None,
@@ -657,12 +662,12 @@ async def get_community_versions(
         repo = validate_git_repository(repo)
     except CommunityPluginInstallError as exc:
         raise PluginVersionError(exc.detail, status_code=exc.status_code) from exc
-    key = ("community-versions", pid, repo)
+    bot_version = current_bot_version()
+    key = ("community-versions", pid, repo, bot_version)
     if not refresh:
         cached = _cache_get(key)
         if cached is not None:
             return cached
-    from pallas import __version__
 
     error = None
     entries: list[dict[str, Any]] = []
@@ -689,7 +694,7 @@ async def get_community_versions(
         "package": None,
         "plugin_id": pid,
         "repository_url": repo,
-        "bot_version": str(__version__),
+        "bot_version": bot_version,
         "current_version": current_version,
         "current_ref": current_commit[:12] if current_commit else None,
         "current_commit": current_commit,
@@ -738,8 +743,6 @@ async def ensure_community_version_compatible(
     ref: str | None = None,
     allow_incompatible: bool = False,
 ) -> str:
-    from pallas import __version__
-
     repo = await resolve_community_repository(plugin_id, repository_url)
     wanted = (version or "").strip().removeprefix("v")
     tags = await _community_tags(repo)
@@ -758,7 +761,7 @@ async def ensure_community_version_compatible(
     if compatibility == "incompatible" and not allow_incompatible:
         minimum = entry.get("min_pallas_version") or "未知"
         raise PluginVersionError(
-            f"插件 {plugin_id} {entry_version} 需要 Pallas-Bot >= {minimum}，当前版本为 {__version__}",
+            f"插件 {plugin_id} {entry_version} 需要 Pallas-Bot >= {minimum}，当前版本为 {current_bot_version()}",
             status_code=409,
         )
     if compatibility == "unknown":

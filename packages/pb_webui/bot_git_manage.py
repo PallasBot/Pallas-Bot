@@ -44,8 +44,10 @@ def bot_repo_root():
 
 
 def normalize_bot_git_track_branch(value: object, *, default: str = "dev") -> str:
-    """将分支名规范为允许列表中的一项；空/非法时回落 default。"""
+    """将分支名规范为允许列表中的一项；空值保留自动选择，非法时回落 default。"""
     name = str(value or "").strip().removeprefix("origin/")
+    if not name:
+        return ""
     if name in BOT_GIT_TRACK_BRANCHES:
         return name
     fallback = str(default or "dev").strip()
@@ -53,11 +55,9 @@ def normalize_bot_git_track_branch(value: object, *, default: str = "dev") -> st
 
 
 def require_bot_git_track_branch(value: object) -> str:
-    """apply 路径：显式非法分支名直接拒绝（空串可回落为 dev）。"""
+    """apply 路径：显式非法分支名直接拒绝（空串自动解析上游）。"""
     name = str(value or "").strip().removeprefix("origin/")
-    if not name:
-        return "dev"
-    if name in BOT_GIT_TRACK_BRANCHES:
+    if not name or name in BOT_GIT_TRACK_BRANCHES:
         return name
     allowed = " / ".join(BOT_GIT_TRACK_BRANCHES)
     raise BotGitUpdateError(
@@ -582,6 +582,8 @@ async def apply_bot_git_target(
 
     if apply_mode == "commit":
         upstream = resolve_bot_upstream_ref(preferred_branch=branch_name)
+        if upstream:
+            branch_name = upstream.removeprefix("origin/")
         if ref_input:
             target_sha = await resolve_commitish(ref_input)
         elif upstream:
@@ -589,7 +591,6 @@ async def apply_bot_git_target(
             if rc_up != 0 or not remote_sha:
                 raise BotGitUpdateError(f"无法解析 {upstream}", status_code=400)
             target_sha = remote_sha.strip()
-            branch_name = upstream.removeprefix("origin/")
         else:
             raise BotGitUpdateError(
                 "无法解析跟踪分支。请指定 branch 或配置 pallas_bot_update_branch。",
@@ -705,13 +706,19 @@ async def apply_bot_git_target(
     stash_sha = ""
     if dirty:
         report(36, "暂存本地改动…")
-        _, previous, _ = await git("rev-parse", "-q", "--verify", "refs/stash")
-        rc, _, err = await git("stash", "push", "-u", "-m", f"pallas-webui: before update to {target_sha[:12]}")
-        _, stash_sha, _ = await git("rev-parse", "-q", "--verify", "refs/stash")
-        if rc or not stash_sha or stash_sha == previous:
+        marker = f"pallas-webui: {recovery_ref}"
+        rc, _, err = await git("stash", "push", "-u", "-m", marker)
+        listed, entries, _ = await git("stash", "list", "--format=%H %gs")
+        matches = [line.split(" ", 1)[0] for line in entries.splitlines() if line.endswith(marker)]
+        if rc or listed or len(matches) != 1:
             raise BotGitUpdateError(f"自动暂存本地改动失败，请检查 git stash list：{err}", status_code=409)
 
+        stash_sha = matches[0]
+
+    stash_retained = False
+
     async def restore_changes() -> None:
+        nonlocal stash_retained
         if not stash_sha:
             return
         report(78, "恢复本地改动…")
@@ -726,9 +733,13 @@ async def apply_bot_git_target(
                 f"恢复本地改动失败，已保留 stash {stash_sha}。请检查 git status 并手动解决冲突，解决前请勿重启。",
                 status_code=409,
             )
-        _, top, _ = await git("rev-parse", "-q", "--verify", "refs/stash")
-        if top == stash_sha:
-            await git("stash", "drop", "stash@{0}")
+        rc, top, _ = await git("stash", "list", "-1", "--format=%H %gs")
+        if not rc and top.startswith(stash_sha + " ") and top.endswith(marker):
+            rc, _, _ = await git("stash", "drop", "stash@{0}")
+            if not rc:
+                return
+        stash_retained = True
+        logger.warning("已恢复本地改动，无法安全清理暂存，保留 stash [{}]", stash_sha)
 
     async def switch_target() -> bool:
         if release_tag:
@@ -796,6 +807,8 @@ async def apply_bot_git_target(
     await restore_changes()
     await verify_runtime()
     stash_note = " 已自动恢复先前暂存的本地改动。" if stash_sha else ""
+    if stash_retained:
+        stash_note += f" 已保留 stash {stash_sha}，请手动核对。"
     report(92, "整理版本信息…")
     after = await asyncio.to_thread(get_bot_current_version)
     display = str(release_tag or after.get("tag") or after.get("commit") or branch_name).strip()

@@ -294,7 +294,12 @@ async def _run_webui_target(*, config: Any | None = None, force: bool = False) -
 
     current_tag = str(check.get("current_tag") or "").strip()
     latest_tag = str(check.get("latest_tag") or "").strip()
-    has_update = bool(check.get("has_update"))
+    from .manager import webui_has_release_update
+
+    pinned_tag = str(getattr(cfg, "pallas_webui_dist_zip_tag", "") or "").strip()
+    has_update = check.get("has_update") and webui_has_release_update(
+        latest_tag=pinned_tag or latest_tag, current_tag=current_tag, pinned=bool(pinned_tag)
+    )
     if not has_update or not latest_tag:
         _patch_target(
             "webui",
@@ -314,7 +319,7 @@ async def _run_webui_target(*, config: Any | None = None, force: bool = False) -
 
     repo = str(getattr(cfg, "pallas_webui_dist_zip_repo", "") or DEFAULT_WEBUI_DIST_ZIP_REPO)
     asset = str(getattr(cfg, "pallas_webui_dist_zip_asset", "") or "dist.zip")
-    tag = str(getattr(cfg, "pallas_webui_dist_zip_tag", "") or "").strip() or latest_tag
+    tag = pinned_tag or latest_tag
     logger.info(
         "[WebUI] WebUI automatic update started from [{}] to [{}]",
         current_tag or "(unknown)",

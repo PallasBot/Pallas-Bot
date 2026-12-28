@@ -214,7 +214,18 @@ def read_ai_refs(root: Path) -> dict[str, Any]:
         if remote.returncode or not remote.stdout.strip():
             return {**result, "error": "无法读取上游提交"}
         latest = remote.stdout.split()[0]
-        return {**result, "latest_ref": latest[:12], "has_update": sha != latest}
+        result.update(latest_ref=latest[:12], has_update=None)
+        if sha == latest:
+            return {**result, "has_update": False}
+        for ancestor, descendant, update in ((latest, sha, False), (sha, latest, True)):
+            check = _git_run(
+                root, "--no-lazy-fetch", "merge-base", "--is-ancestor", ancestor, descendant, timeout_sec=5
+            )
+            if check.returncode == 0:
+                return {**result, "has_update": update}
+            if check.returncode != 1:
+                return {**result, "error": "本地无法确认上游提交的祖先关系"}
+        return {**result, "error": "本地与上游分支已分叉"}
     except subprocess.TimeoutExpired:
         return {**result, "error": "读取版本超时"}
 

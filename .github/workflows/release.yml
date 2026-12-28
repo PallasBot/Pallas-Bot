@@ -94,6 +94,18 @@ jobs:
           done <<< "${CANDIDATES}"
           [ "${found}" -eq 1 ] || { echo "::error::No WebUI tag is compatible with Bot commit ${GITHUB_SHA}"; exit 1; }
 
+      - name: Reject WebUI downgrades
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIOUS: ${{ steps.source.outputs.previous }}
+          PIN: ${{ steps.webui_ref.outputs.resolved_ref }}
+        run: |
+          python3 - <<'PYTHON'
+          import os
+          from tools.release import check_webui_pin
+          check_webui_pin(os.environ["PIN"], os.environ["PREVIOUS"])
+          PYTHON
+
       - name: Verify and repack published WebUI
         id: pack
         env:

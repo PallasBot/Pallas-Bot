@@ -63,6 +63,28 @@ def has_asset(release, filename):
     )
 
 
+def previous_webui(previous):
+    repo = repository(BOT)
+    ref = api(repo, f"git/ref/tags/{previous}")["object"]
+    if ref["type"] == "tag":
+        message = api(repo, f"git/tags/{ref['sha']}")["message"]
+        header = message.strip().partition("\n")[0]
+        if header.startswith("WebUI:"):
+            return header.removeprefix("WebUI:").strip()
+    # 旧版标签未绑定控制台，发布页中仍保留捆绑版本。
+    for release in api(repo, "releases?per_page=100"):
+        if release["tag_name"] == previous:
+            match = re.search(r"本版搭载 \[WebUI (v[0-9.]+)\]", release.get("body") or "")
+            return match[1] if match else ""
+    return ""
+
+
+def check_webui_pin(pin, previous):
+    floor = previous_webui(previous) if previous else ""
+    if floor and version(pin) < version(floor):
+        raise ValueError(f"WebUI 不可降级：{previous} 已捆绑 {floor}，本次选择 {pin}")
+
+
 def published_webui(pin, bot_sha):
     if pin:
         version(pin)
@@ -107,10 +129,16 @@ class Target:
             raise ValueError(f"{name} 远端 dev 尚未合入签名发布流程")
         check_ci(repository(name), self.sha)
         tags = git(name, "ls-remote", "--tags", "--refs", "origin", "v*").splitlines()
+        previous = ""
         for row in tags:
             tag = row.split("refs/tags/")[1]
             if TAG.fullmatch(tag) and version(tag) >= version(self.tag):
                 raise ValueError(f"{name} 已存在同版或更高版本 {tag}")
+            if TAG.fullmatch(tag) and (not previous or version(tag) > version(previous)):
+                previous = tag
+        if name == BOT:
+            pin, _ = parse_message(self.message)
+            check_webui_pin(pin, previous)
         if git(name, "tag", "--list", self.tag):
             ref = f"refs/tags/{self.tag}"
             git(name, "verify-tag", ref)

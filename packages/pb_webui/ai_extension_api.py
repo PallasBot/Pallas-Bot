@@ -1093,12 +1093,15 @@ def register_ai_extension_router(
                         status_code=409, detail={"code": "plan_stale", "message": "安装环境或配置已改变，请重新预览"}
                     )
                 del install_plans[body.plan_id]
+            from pallas.console.webui.media_install_recovery import install_input_digest
+
+            options = body.model_dump(exclude={"plan_id"})
             try:
                 job = create_ai_install_job(
                     body.action,
-                    input_digest=hashlib.sha256(signature.encode()).hexdigest(),
+                    input_digest=install_input_digest(Path(result.revision[0]), body.action, options),
                     target_version=result.target_version,
-                    requested_options=body.model_dump(exclude={"plan_id"}),
+                    requested_options=options,
                 )
             except InstallJournalError:
                 raise HTTPException(

@@ -30,9 +30,25 @@ def management_path() -> Path:
 
 def management_settings() -> dict:
     try:
-        return json.loads(management_path().read_text(encoding="utf-8"))
+        settings = json.loads(management_path().read_text(encoding="utf-8"))
     except FileNotFoundError:
         return {}
+    except (OSError, ValueError) as exc:
+        raise ValueError("媒体管理配置读取失败，请检查 ai-management.json") from exc
+
+    def valid_path(value: object) -> bool:
+        return isinstance(value, str) and "\x00" not in value and Path(value).is_absolute()
+
+    if not isinstance(settings, dict):
+        raise ValueError("媒体管理配置必须是 JSON 对象")
+    roots = settings.get("roots", [])
+    if not isinstance(roots, list) or not all(valid_path(root) for root in roots):
+        raise ValueError("媒体管理配置 roots 必须是绝对路径列表")
+    if "selected" in settings and not valid_path(settings["selected"]):
+        raise ValueError("媒体管理配置 selected 必须是绝对路径")
+    if "managed" in settings and (not isinstance(settings["managed"], bool) or "selected" not in settings):
+        raise ValueError("媒体管理配置 managed 必须是布尔值且需指定 selected")
+    return settings
 
 
 def selected_ai_root() -> Path | None:

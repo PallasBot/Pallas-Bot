@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import errno
+import re
 import shutil
 import tarfile
 import tempfile
@@ -102,6 +104,20 @@ def tree_size(path: Path) -> int:
     return path.stat().st_size if path.exists() else 0
 
 
+def backup_target(target: Path, saved: Path) -> None:
+    saved.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        target.rename(saved)
+    except OSError as exc:
+        if exc.errno != errno.EXDEV:
+            raise
+        # OverlayFS 可能拒绝目录重命名。由调用方登记完整备份后再清理原件。
+        if target.is_dir():
+            shutil.copytree(target, saved, symlinks=True)
+        else:
+            shutil.copy2(target, saved)
+
+
 @contextmanager
 def release_transaction(bundle: ReleaseBundle, target_root: Path):
     sources = list(release_sources(bundle.root))
@@ -118,9 +134,13 @@ def release_transaction(bundle: ReleaseBundle, target_root: Path):
         for source, target in zip(sources, targets, strict=True):
             saved = backup / target.relative_to(target_root) if target.exists() else None
             if saved:
-                saved.parent.mkdir(parents=True, exist_ok=True)
-                shutil.move(target, saved)
+                backup_target(target, saved)
             changes.append((target, saved))
+            if saved and target.exists():
+                if target.is_dir():
+                    shutil.rmtree(target)
+                else:
+                    target.unlink()
             target.parent.mkdir(parents=True, exist_ok=True)
             if source.is_dir():
                 shutil.copytree(source, target)
@@ -175,6 +195,10 @@ async def prepare_docker_release_bundle(
     if not urls:
         raise ReleaseBundleError(f"Release {release_tag} 缺少部署包 {asset}")
 
+    digest = digests.get(asset, "")
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest, re.IGNORECASE):
+        raise ReleaseBundleError(f"无法获取 {asset} 的可信 GitHub SHA-256 摘要，已拒绝安装")
+
     archive_path = temp_root / asset
     require_space(temp_root)
     errors: list[str] = []
@@ -183,7 +207,7 @@ async def prepare_docker_release_bundle(
             report(15, "下载 Release 部署包…")
             await asyncio.to_thread(sync_stream_download_to_file, url, archive_path, update_network=True)
             report(60, "校验并解压 Release 部署包…")
-            await asyncio.to_thread(verify_digest, archive_path, digests.get(asset, ""))
+            await asyncio.to_thread(verify_digest, archive_path, digest)
             return await asyncio.to_thread(
                 safe_extract_release_bundle, archive_path, temp_root / f"stage-{index}", expected_tag=release_tag
             )
