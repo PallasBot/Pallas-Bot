@@ -804,3 +804,56 @@ def test_ingress_history_preserves_legacy_and_prunes_whole_segments(tmp_path, mo
     assert [row["ts"] for row in h._read_rows(path, cutoff=7200)] == [8000]
     assert len(list(tmp_path.glob("history.*.jsonl"))) == 1
     assert h.read_route_candidate_history(now=now)["changes"] == []
+
+
+def test_ingress_history_short_window_skips_unrelated_segments_and_finds_baseline(tmp_path, monkeypatch):
+    from packages.pb_webui import ingress_metrics_history as h
+
+    path = tmp_path / "history.jsonl"
+    monkeypatch.setattr(h, "ingress_metrics_history_path", lambda: path)
+    for key in ("_last_prune_at", "_ROUTE_HISTORY_CACHE", "_ROUTE_HISTORY_CACHE_PATH"):
+        monkeypatch.setattr(h, key, getattr(h, key))
+    base = 100 * 3600
+    assert h.append_ingress_metrics_history(snapshot={"work_aux": {"completed_since_start": 10}}, ts=base - 10 * 3600)
+    assert h.append_ingress_metrics_history(snapshot={"work_aux": {"completed_since_start": 25}}, ts=base - 3 * 3600)
+    assert h.append_ingress_metrics_history(snapshot={"work_aux": {"completed_since_start": 40}}, ts=base + 120)
+
+    from pathlib import Path
+
+    opened: list[str] = []
+    real_open = Path.open
+
+    def tracking_open(self, *args, **kwargs):
+        opened.append(self.name)
+        return real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", tracking_open)
+    result = h.read_ingress_metrics_history(window_sec=900, bucket_sec=60, now=base + 300)
+    assert result["points"][-1]["work_completed"] == 15
+    # 10 小时前的旧分段无需打开（在找到 3 小时前基线行后即停）。
+    assert f"history.{(base - 10 * 3600) // 3600}.jsonl" not in opened
+
+
+@pytest.mark.asyncio
+async def test_console_stats_async_flush_collects_snapshot_on_event_loop_thread(monkeypatch):
+    import threading
+
+    from packages.pb_webui import console_metrics_runtime as rt
+
+    loop_tid = threading.get_ident()
+    collect_tids: list[int] = []
+    write_tids: list[int] = []
+
+    def fake_collect(*, include_hist: bool = False):
+        collect_tids.append(threading.get_ident())
+        return {"100": {"include_hist": include_hist}}
+
+    def fake_write(snapshot, *, include_hist: bool = False):
+        write_tids.append(threading.get_ident())
+        assert snapshot == {"100": {"include_hist": include_hist}}
+
+    monkeypatch.setattr(rt, "_collect_console_stats_snapshot", fake_collect)
+    monkeypatch.setattr(rt, "_write_unified_console_live_stats_disk", fake_write)
+    await rt.flush_unified_console_live_stats_async(include_hist=True)
+    assert collect_tids == [loop_tid]
+    assert write_tids and write_tids[0] != loop_tid

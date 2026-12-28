@@ -394,9 +394,10 @@ def _history_cache_from_rows(rows: list[dict[str, Any]], *, now: int) -> dict[st
 def hydrate_route_candidate_history_cache(*, now: int | None = None) -> None:
     global _ROUTE_HISTORY_CACHE, _ROUTE_HISTORY_CACHE_PATH
     now_sec = int(now if now is not None else time.time())
+    cutoff = now_sec - INGRESS_HISTORY_RETENTION_SEC
     path = ingress_metrics_history_path()
     with _HISTORY_LOCK:
-        _ROUTE_HISTORY_CACHE = _history_cache_from_rows(_read_rows(path, routes_only=True), now=now_sec)
+        _ROUTE_HISTORY_CACHE = _history_cache_from_rows(_read_rows(path, cutoff=cutoff, routes_only=True), now=now_sec)
         _ROUTE_HISTORY_CACHE_PATH = str(path)
 
 
@@ -439,7 +440,8 @@ def append_ingress_metrics_history(*, snapshot: dict[str, Any], ts: int | None =
     candidates = _sanitize_route_candidates(snapshot.get("route_candidates"))
     with _HISTORY_LOCK:
         if _ROUTE_HISTORY_CACHE_PATH != str(path):
-            _ROUTE_HISTORY_CACHE = _history_cache_from_rows(_read_rows(path, routes_only=True), now=now)
+            cutoff = now - INGRESS_HISTORY_RETENTION_SEC
+            _ROUTE_HISTORY_CACHE = _history_cache_from_rows(_read_rows(path, cutoff=cutoff, routes_only=True), now=now)
             _ROUTE_HISTORY_CACHE_PATH = str(path)
         day_key = str(snapshot.get("day_key") or "")
         sharded = bool(snapshot.get("sharded"))
@@ -491,13 +493,14 @@ def append_ingress_metrics_history(*, snapshot: dict[str, Any], ts: int | None =
 
 def read_route_candidate_history(*, now: int | None = None) -> dict[str, Any]:
     now_sec = int(now if now is not None else time.time())
-    rows = _read_rows(ingress_metrics_history_path(), routes_only=True)
+    cutoff = now_sec - INGRESS_HISTORY_RETENTION_SEC
+    rows = _read_rows(ingress_metrics_history_path(), cutoff=cutoff, routes_only=True)
     result = _history_cache_from_rows(rows, now=now_sec)
     return {
         **{key: value for key, value in result.items() if not key.startswith("_")},
         "changes": _candidate_changes(
             rows,
-            cutoff=now_sec - INGRESS_HISTORY_RETENTION_SEC,
+            cutoff=cutoff,
             now=now_sec,
         ),
     }
@@ -523,16 +526,48 @@ def _scheduler_counter_delta(current: dict[str, Any], previous: dict[str, Any] |
     return value - previous_value if value >= previous_value else value
 
 
+def _read_latest_row_before(path: Path, *, before_ts: int, cutoff: int) -> dict[str, Any] | None:
+    """在 [cutoff, before_ts) 区间内倒序查找最近一条基线行，避免扫描全部历史分段。"""
+    latest: dict[str, Any] | None = None
+    candidates = [
+        file
+        for hour, file in reversed(history_segments(path))
+        if (hour + 1) * 3600 > cutoff and hour * 3600 < before_ts
+    ]
+    if path.is_file():
+        candidates.append(path)
+    for file in candidates:
+        try:
+            with file.open("rb") as stream:
+                for line in stream:
+                    try:
+                        row = json.loads(line)
+                    except (json.JSONDecodeError, UnicodeDecodeError):
+                        continue
+                    if not isinstance(row, dict) or not isinstance(row.get("ts"), int):
+                        continue
+                    ts = row["ts"]
+                    if cutoff < ts < before_ts and (latest is None or ts > int(latest["ts"])):
+                        latest = row
+        except OSError:
+            continue
+        if latest is not None and file != path:
+            break
+    return latest
+
+
 def read_ingress_metrics_history(*, window_sec: int, bucket_sec: int, now: int | None = None) -> dict[str, Any]:
     now_sec = int(now if now is not None else time.time())
     window = max(60, min(INGRESS_HISTORY_RETENTION_SEC, int(window_sec)))
     bucket = max(15, min(3600, int(bucket_sec)))
     start = now_sec - window
-    rows = sorted(
-        _read_rows(ingress_metrics_history_path(), cutoff=now_sec - INGRESS_HISTORY_RETENTION_SEC),
-        key=lambda row: int(row["ts"]),
-    )
+    path = ingress_metrics_history_path()
+    retention_cutoff = now_sec - INGRESS_HISTORY_RETENTION_SEC
+    window_cutoff = max(retention_cutoff, start - 3600)
+    rows = sorted(_read_rows(path, cutoff=window_cutoff), key=lambda row: int(row["ts"]))
     previous = next((row for row in reversed(rows) if int(row["ts"]) < start), None)
+    if previous is None and window_cutoff > retention_cutoff:
+        previous = _read_latest_row_before(path, before_ts=start, cutoff=retention_cutoff)
     points: dict[int, dict[str, Any]] = {}
     for row in rows:
         ts = int(row["ts"])

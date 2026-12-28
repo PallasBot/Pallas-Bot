@@ -417,18 +417,19 @@ def _rollover_console_day_if_needed(sid: str, today: str) -> None:
     _CONSOLE_CAL_DAY[sid] = today
 
 
-def _flush_today_console_daily_stats_disk() -> None:
-    """定时刷盘：当前自然日内累计值写入磁盘。"""
-    from packages.pb_webui import daily_stats_store
+def _write_console_daily_stats_disk(
+    entries: list[tuple[str, str, int, int, int, int]],
+    group_entries: list[tuple[str, str, list[int]]],
+) -> None:
+    from packages.pb_webui import active_groups_store, daily_stats_store
 
-    today = time.strftime("%Y-%m-%d", time.localtime())
-    entries = _collect_console_daily_flush_entries(today)
     if entries:
         daily_stats_store.write_batch_day_totals(entries)
-    try:
-        _flush_active_groups_disk(today)
-    except Exception:  # noqa: BLE001
-        pass
+    if group_entries:
+        try:
+            active_groups_store.write_batch_day_groups(group_entries)
+        except Exception:  # noqa: BLE001
+            pass
     try:
         from pallas.product.llm.runtime_metrics import flush_runtime_metrics
 
@@ -437,8 +438,20 @@ def _flush_today_console_daily_stats_disk() -> None:
         pass
 
 
+def _flush_today_console_daily_stats_disk() -> None:
+    """定时刷盘：当前自然日内累计值写入磁盘。"""
+    today = time.strftime("%Y-%m-%d", time.localtime())
+    entries = _collect_console_daily_flush_entries(today)
+    group_entries = _collect_active_groups_flush_entries(today)
+    _write_console_daily_stats_disk(entries, group_entries)
+
+
 async def flush_today_console_daily_stats_disk_async() -> None:
-    await asyncio.to_thread(_flush_today_console_daily_stats_disk)
+    # 内存快照与自然日切留在事件循环线程执行，避免与主线程并发读写可变字典。
+    today = time.strftime("%Y-%m-%d", time.localtime())
+    entries = _collect_console_daily_flush_entries(today)
+    group_entries = _collect_active_groups_flush_entries(today)
+    await asyncio.to_thread(_write_console_daily_stats_disk, entries, group_entries)
 
 
 def _msg_stats_for_snapshot(mem: dict[str, Any]) -> dict[str, Any]:
@@ -577,18 +590,22 @@ def _collect_console_stats_snapshot(*, include_hist: bool = False) -> dict[str, 
     return out
 
 
-def flush_unified_console_live_stats_sync(*, include_hist: bool = False) -> None:
+def _write_unified_console_live_stats_disk(snapshot: dict[str, Any], *, include_hist: bool = False) -> None:
     from packages.pb_webui import console_live_stats
 
-    console_live_stats.write_bots_sync(
-        _collect_console_stats_snapshot(include_hist=include_hist),
-        preserve_matcher_hist=not include_hist,
-    )
+    console_live_stats.write_bots_sync(snapshot, preserve_matcher_hist=not include_hist)
     _flush_matcher_duration_log_if_dirty()
 
 
+def flush_unified_console_live_stats_sync(*, include_hist: bool = False) -> None:
+    snapshot = _collect_console_stats_snapshot(include_hist=include_hist)
+    _write_unified_console_live_stats_disk(snapshot, include_hist=include_hist)
+
+
 async def flush_unified_console_live_stats_async(*, include_hist: bool = False) -> None:
-    await asyncio.to_thread(flush_unified_console_live_stats_sync, include_hist=include_hist)
+    # 在事件循环线程完成内存快照与日切，仅把文件序列化与磁盘写入移交工作线程。
+    snapshot = _collect_console_stats_snapshot(include_hist=include_hist)
+    await asyncio.to_thread(_write_unified_console_live_stats_disk, snapshot, include_hist=include_hist)
 
 
 def flush_repeater_metrics_history_sync() -> bool:
@@ -1380,13 +1397,13 @@ def _rewrite_matcher_durations_jsonl() -> None:
 
     path = pb_webui_data_dir() / "matcher_durations.jsonl"
     lines: list[str] = []
-    for sid, rec in _PLUGIN_RUN_STATS.items():
+    for sid, rec in list(_PLUGIN_RUN_STATS.items()):
         if not isinstance(rec, dict):
             continue
         raw = rec.get("matcher_duration_log")
         if not isinstance(raw, list):
             continue
-        for it in raw:
+        for it in list(raw):
             if not isinstance(it, dict):
                 continue
             line_obj = {
