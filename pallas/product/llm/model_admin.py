@@ -723,11 +723,12 @@ async def switch_runtime_model(
             raise RuntimeError(f"拉取模型失败: {exc}") from exc
     # Re-read after a potentially long pull, so a parallel routing save is not lost.
     current_id, current_base, state, _, supported = resolve_ollama_admin_target(pid, cfg=cfg)
-    if current_id != pid or current_base != base or state.get("generation") != generation:
+    current_generation = state.get("generation")
+    if current_id != pid or current_base != base or (generation is not None and current_generation != generation):
         raise ValueError("Ollama 服务商已变更，请刷新后重试")
     state["routing"]["llm_model"] = name
     state["runtime"]["model"] = name
-    persist_ollama_state(pid, base, generation=generation, routing=state["routing"], runtime={"model": name})
+    persist_ollama_state(pid, base, generation=current_generation, routing=state["routing"], runtime={"model": name})
     from .task_routing import clear_task_route_cache
 
     clear_task_route_cache()

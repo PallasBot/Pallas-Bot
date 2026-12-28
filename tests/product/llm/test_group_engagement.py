@@ -785,3 +785,44 @@ def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open
     note_bot_delivery(45, bot_id=8, trigger="ambient", now=401)
     assert should_abandon_ordinary_reply(45, source_message_id=40, trigger="ambient") == "already_answered"
     assert not should_abandon_ordinary_reply(45, source_message_id=40, trigger="to_me")
+
+
+@pytest.mark.asyncio
+async def test_choose_topic_settles_candidates_on_cancel_and_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+
+    from pallas.product.llm import ambient_turn_window as win
+
+    reasons: list[str] = []
+
+    def _make_candidate(mid: int) -> win.AmbientCandidate:
+        return win.AmbientCandidate(
+            sender=7,
+            message_id=mid,
+            text="hi",
+            sample=lambda: win.SpeakDecision(True, "ambient"),
+            resolve=lambda decision, _turn: reasons.append(decision.reason),
+            received=asyncio.get_running_loop().time(),
+        )
+
+    async def _fail(_key, _candidates):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(win, "request_topic", _fail)
+    await win.choose_topic((1, 2), [_make_candidate(1), _make_candidate(2)])
+    assert reasons == ["ambient_no_selection", "ambient_no_selection"]
+
+    reasons.clear()
+    started = asyncio.Event()
+
+    async def _hang(_key, _candidates):
+        started.set()
+        await asyncio.sleep(10)
+
+    monkeypatch.setattr(win, "request_topic", _hang)
+    task = asyncio.create_task(win.choose_topic((1, 2), [_make_candidate(3)]))
+    await started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert reasons == ["ambient_coalesced"]
