@@ -99,9 +99,11 @@ def ban_raw_from_recalled_api_payload(message_payload: str) -> str:
 
 async def resolve_ban_reply_raw(bot: Bot, event: GroupMessageEvent) -> str:
     if event.reply and getattr(event.reply, "message", None):
-        return extract_ban_reply_raw_from_message(event.reply.message)
+        raw = extract_ban_reply_raw_from_message(event.reply.message)
+        if raw.strip():
+            return raw
 
-    reply_id = extract_reply_id_from_raw_message(event.raw_message)
+    reply_id = event.reply.message_id if event.reply else extract_reply_id_from_raw_message(event.raw_message)
     if reply_id is None:
         return ""
 
@@ -187,7 +189,7 @@ ban_msg_latest = on_message(
 async def handle_ban_reply(bot: Bot, event: GroupMessageEvent, state: T_State):
     raw_message = await resolve_ban_reply_raw(bot, event)
     message_id = event.reply.message_id if event.reply else extract_reply_id_from_raw_message(event.raw_message)
-    if message_id is None or not raw_message.strip():
+    if message_id is None or (not event.reply and not raw_message.strip()):
         logger.info(
             "Bot [{}] could not verify ban target [{}] in group [{}]", event.self_id, message_id, event.group_id
         )

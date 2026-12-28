@@ -196,7 +196,7 @@ def _managed_root(ai_root: Path, *, host: str, docker: bool) -> Path:
 
     settings = management_settings()
     if settings.get("selected") == str(root):
-        if not settings["managed"]:
+        if not settings.get("managed"):
             raise MediaRedisError("unmanaged_ai_runtime")
         return root / _STATE_DIR
     marker = root / MANAGED_MARKER_NAME
