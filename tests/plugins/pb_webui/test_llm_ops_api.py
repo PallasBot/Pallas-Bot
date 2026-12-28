@@ -455,3 +455,119 @@ def test_memory_changes_filters_before_limit_without_rebuilding_snapshots(monkey
     mixed = client.get(path, params=params).json()["data"]
     assert [row["id"] for row in mixed["items"]] == ["current"]
     assert seen == [(10001, 12)]
+
+
+def test_ollama_scoped_console_operations_and_legacy_migration(monkeypatch, tmp_path) -> None:
+    import json
+
+    from pallas.product.llm import local_routing_store, ollama_admin, providers_store
+
+    registry = tmp_path / "providers.json"
+    routing = tmp_path / "routing.json"
+    runtime = tmp_path / "runtime.json"
+    a = {"id": "a", "kind": "local", "base_url": "http://localhost:11434", "default_model": "original"}
+    b = {
+        "id": "b", "kind": "local", "base_url": "http://localhost:11435",
+        "default_model": "b-default", "request_method": "ollama_chat",
+        "task_models": {"drunk": "b-explicit"},
+    }
+    remote = {"id": "remote", "kind": "remote", "base_url": "https://remote.invalid", "default_model": "remote"}
+    disabled = {"id": "disabled", "kind": "local", "enabled": False}
+    routes = {"tasks": {"llm_chat": "b", "drunk": "b"}, "task_backups": {"llm_chat": "a"},
+              "task_backup_models": {"llm_chat": "a-explicit"}}
+    registry.write_text(json.dumps({"providers": [a, b, remote, disabled], "routing": routes}))
+    routing.write_text(json.dumps({"llm_model": "legacy-a"}))
+    runtime.write_text(json.dumps({"model": "legacy-a", "num_gpu": 7}))
+    monkeypatch.setattr(providers_store, "providers_store_path", lambda: registry)
+    monkeypatch.setattr(local_routing_store, "local_routing_store_path", lambda: routing)
+    monkeypatch.setattr(ollama_admin, "ollama_runtime_path", lambda: runtime)
+    providers_store.clear_providers_store_cache()
+    local_routing_store.clear_local_routing_cache()
+    calls = []
+
+    async def ping(base, **kwargs):
+        return True
+
+    async def pull(base, model, **kwargs):
+        calls.append(("pull", base, model))
+
+    async def reload(base, model, **kwargs):
+        calls.append(("reload", base, model, kwargs["num_gpu"]))
+
+    async def unload(base, model, **kwargs):
+        calls.append(("unload", base, model))
+
+    monkeypatch.setattr(ollama_admin, "ping_ollama", ping)
+    monkeypatch.setattr(ollama_admin, "pull_ollama_model", pull)
+    monkeypatch.setattr(ollama_admin, "reload_ollama_model", reload)
+    monkeypatch.setattr(ollama_admin, "unload_ollama_model", unload)
+    client = _build_client(monkeypatch)
+    path = "/pallas/api/common-config/llm"
+    admin = path + "/model-admin"
+    local = path + "/local-routing"
+
+    def data(response):
+        assert response.status_code == 200, response.text
+        return response.json()["data"]
+
+    try:
+        first = data(client.get(admin))
+        assert first["model"] == "legacy-a" and first["num_gpu"] == 7
+        assert not first["num_gpu_supported"]
+        assert data(client.get(admin, params={"provider_id": "b"}))["model"] == "b-default"
+        # Unknown, remote, disabled IDs never resolve to any other provider.
+        for pid in ("unknown", "remote", "disabled", ""):
+            assert client.get(admin, params={"provider_id": pid}).status_code == 400
+            assert client.put(local, params={"provider_id": pid}, json={"llm_model": "bad"}).status_code == 400
+            assert client.post(admin + "/unload", params={"provider_id": pid}).status_code == 400
+
+        scoped = {"provider_id": "b"}
+        assert data(client.post(admin + "/switch", params=scoped, json={"model": "b-new"}))["provider_id"] == "b"
+        assert data(client.post(admin + "/num-gpu", params=scoped, json={"num_gpu": 22}))["num_gpu"] == 22
+        assert data(client.post(admin + "/reload", params=scoped))["provider_id"] == "b"
+        assert data(client.post(admin + "/unload", params=scoped))["provider_id"] == "b"
+        assert calls == [
+            ("pull", b["base_url"], "b-new"),
+            ("reload", b["base_url"], "b-new", 22),
+            ("unload", b["base_url"], "b-new"),
+        ]
+        assert data(client.get(admin, params={"provider_id": "a"}))["num_gpu"] == 7
+        assert data(client.get(admin, params=scoped))["num_gpu_supported"]
+        assert data(client.get(local, params={"provider_id": "a"}))["llm_model"] == "legacy-a"
+        saved = data(client.put(local, params=scoped, json={
+            "llm_model": "b-new", "local_multi_model_enabled": True,
+            "task_models": {"llm_chat": "b-tier", "drunk": "ignored-tier", "turn_decision": "not-opted-in"},
+        }))
+        assert saved["provider_id"] == "b" and saved["application"]["saved"]
+        assert [e.model for e in providers_store.resolve_endpoint_candidates_for_task("llm_chat")] == ["b-tier", "a-explicit"]
+        assert providers_store.resolve_endpoint_for_task("drunk").model == "b-explicit"
+        assert providers_store.resolve_endpoint_for_task("turn_decision") is None
+        assert data(client.get(local))["llm_model"] == "legacy-a"
+
+        # Rename keeps state with the actual row. Removing/recreating never resurrects it.
+        providers_store.rename_provider_row("b", "renamed")
+        assert data(client.get(admin, params={"provider_id": "renamed"}))["num_gpu"] == 22
+        assert client.get(admin, params=scoped).status_code == 400
+        providers_store.save_providers_document({"providers": [], "routing": {}})
+        assert not data(client.get(admin))["model"]  # legacy files must not resurrect deleted state.
+        assert client.post(admin + "/num-gpu", json={"num_gpu": 2}).status_code == 400
+        providers_store.upsert_provider_row(b)
+        status = data(client.get(admin, params=scoped))
+        assert status["model"] == "b-default" and "num_gpu" not in status
+        # Changing an endpoint also resets runtime and routing state.
+        data(client.post(admin + "/switch", params=scoped, json={"model": "new-on-b", "pull": False}))
+        providers_store.upsert_provider_row({**b, "base_url": "http://localhost:11436"})
+        assert data(client.get(admin, params=scoped))["model"] == "b-default"
+        # Shared aliases are not physically distinct instances.
+        providers_store.upsert_provider_row({"id": "alias", "kind": "local", "base_url": "http://127.0.0.1:11436/v1"})
+        assert data(client.get(admin, params=scoped))["shared_endpoint"]
+        assert client.post(admin + "/unload", params=scoped).status_code == 400
+        assert len(calls) == 3
+
+        exported = providers_store.export_providers_for_api()
+        assert all("ollama_state" not in row and "ollama_generation" not in row for row in exported["providers"])
+        assert json.loads(routing.read_text())["llm_model"] == "legacy-a"
+        assert json.loads(runtime.read_text())["num_gpu"] == 7
+    finally:
+        providers_store.clear_providers_store_cache()
+        local_routing_store.clear_local_routing_cache()

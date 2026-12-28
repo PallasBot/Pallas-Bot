@@ -303,7 +303,7 @@ def find_image_capable_provider(*, exclude_id: str = "") -> dict[str, Any] | Non
             continue
         from pallas.product.llm.providers_store import provider_capabilities, provider_task_model
 
-        caps = provider_capabilities(row, provider_task_model(row, "llm_chat"))
+        caps = provider_capabilities(row, provider_task_model(row, "llm_chat", doc=doc))
         # 转述只用显式声明了 image 的提供方，避免把遗留空能力再当视觉模型
         if "image" in {str(item or "").strip().lower() for item in caps}:
             return row
@@ -437,6 +437,7 @@ async def describe_images_as_text(
         return described
 
     from pallas.product.llm.providers_store import (
+        provider_request_method,
         provider_task_model,
         resolve_provider_api_key,
         resolve_provider_base_url,
@@ -452,6 +453,7 @@ async def describe_images_as_text(
         model=provider_task_model(helper, "llm_chat"),
         base_url=resolve_provider_base_url(helper),
         api_key=resolve_provider_api_key(helper),
+        request_method=provider_request_method(helper),
         turn_budget=turn_budget,
     )
     _remember_image_description(group_id, cache_hash, described)

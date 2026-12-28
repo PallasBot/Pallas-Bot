@@ -139,6 +139,15 @@ def _resolve_provider_task_model(providers_payload: dict[str, Any], provider_id:
         model = str(task_models.get(task) or "").strip()
         if model:
             return model
+    if row.get("kind") == "local" and task != "turn_decision":
+        from .providers_store import find_provider, load_providers_document, provider_task_model
+
+        doc = load_providers_document()
+        stored = find_provider(provider_id, doc=doc)
+        if stored:
+            scoped = provider_task_model(stored, task, doc=doc)
+            if scoped:
+                return scoped
     default_model = str(row.get("default_model") or "").strip()
     return default_model or None
 

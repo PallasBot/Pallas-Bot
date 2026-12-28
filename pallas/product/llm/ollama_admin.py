@@ -28,7 +28,7 @@ def ollama_base_from_url(base_url: str) -> str:
     return base.removesuffix("/v1").rstrip("/")
 
 
-def _read_runtime() -> dict[str, Any]:
+def read_legacy_runtime() -> dict[str, Any]:
     path = ollama_runtime_path()
     if not path.is_file():
         return {}
@@ -50,7 +50,7 @@ def _write_runtime(data: dict[str, Any]) -> None:
 
 def get_runtime_model_name(*, fallback: str = "") -> str:
     with _LOCK:
-        model = _read_runtime().get("model")
+        model = read_legacy_runtime().get("model")
     if isinstance(model, str) and model.strip():
         return model.strip()
     return str(fallback or "").strip()
@@ -58,7 +58,7 @@ def get_runtime_model_name(*, fallback: str = "") -> str:
 
 def get_runtime_num_gpu() -> int | None:
     with _LOCK:
-        value = _read_runtime().get("num_gpu")
+        value = read_legacy_runtime().get("num_gpu")
     if isinstance(value, bool):
         return None
     if isinstance(value, int):
@@ -73,7 +73,7 @@ def set_runtime_model_name(model: str) -> str:
     if not name:
         raise ValueError("模型名不能为空")
     with _LOCK:
-        data = _read_runtime()
+        data = read_legacy_runtime()
         data["model"] = name
         _write_runtime(data)
     return name
@@ -81,7 +81,7 @@ def set_runtime_model_name(model: str) -> str:
 
 def set_runtime_num_gpu_value(num_gpu: int | None) -> int | None:
     with _LOCK:
-        data = _read_runtime()
+        data = read_legacy_runtime()
         if num_gpu is None:
             data.pop("num_gpu", None)
         else:
@@ -110,8 +110,9 @@ async def pull_ollama_model(base_url: str, model: str, *, timeout_sec: float = 6
         async with client.stream("POST", f"{root}/api/pull", json={"name": name}) as response:
             if response.status_code >= 400:
                 raise LlmProviderError(f"HTTP {response.status_code}", status=response.status_code)
-            async for _line in response.aiter_lines():
-                pass
+            async for line in response.aiter_lines():
+                if line and json.loads(line).get("error"):
+                    raise LlmProviderError("Ollama model pull failed")
     logger.info("Ollama pull finished for model [{}]", name)
 
 
@@ -128,3 +129,18 @@ async def unload_ollama_model(base_url: str, model: str, *, timeout_sec: float =
     if response.status_code >= 400:
         raise LlmProviderError(f"HTTP {response.status_code}", status=response.status_code)
     logger.info("Ollama unloaded model [{}]", name)
+
+
+async def reload_ollama_model(
+    base_url: str, model: str, *, timeout_sec: float = 60.0, num_gpu: int | None = None
+) -> None:
+    """Reload an Ollama model on the selected server via its native generate endpoint."""
+    await unload_ollama_model(base_url, model, timeout_sec=timeout_sec)
+    root = ollama_base_from_url(base_url)
+    payload: dict[str, Any] = {"model": model, "prompt": "", "stream": False}
+    if num_gpu is not None:
+        payload["options"] = {"num_gpu": num_gpu}
+    async with httpx.AsyncClient(timeout=httpx.Timeout(timeout_sec)) as client:
+        response = await client.post(f"{root}/api/generate", json=payload)
+    if response.status_code >= 400:
+        raise LlmProviderError(f"HTTP {response.status_code}", status=response.status_code)

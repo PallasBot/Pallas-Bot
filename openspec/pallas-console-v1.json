@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Pallas-Bot 控制台 API",
-    "version": "eb78853-dirty",
+    "version": "98e4f40-dirty",
     "description": "仅包含控制台 API 前缀下的接口。"
   },
   "paths": {
@@ -20191,6 +20191,22 @@
         "operationId": "_llm_model_admin_get_pallas_api_common_config_llm_model_admin_get",
         "parameters": [
           {
+            "name": "provider_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Provider Id"
+            }
+          },
+          {
             "name": "token",
             "in": "query",
             "required": false,
@@ -20284,6 +20300,22 @@
             }
           },
           {
+            "name": "provider_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Provider Id"
+            }
+          },
+          {
             "name": "X-Pallas-Token",
             "in": "header",
             "required": false,
@@ -20368,6 +20400,22 @@
                 }
               ],
               "title": "Token"
+            }
+          },
+          {
+            "name": "provider_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Provider Id"
             }
           },
           {
@@ -21048,6 +21096,22 @@
             }
           },
           {
+            "name": "provider_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Provider Id"
+            }
+          },
+          {
             "name": "X-Pallas-Token",
             "in": "header",
             "required": false,
@@ -21137,6 +21201,22 @@
             }
           },
           {
+            "name": "provider_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Provider Id"
+            }
+          },
+          {
             "name": "X-Pallas-Token",
             "in": "header",
             "required": false,
@@ -21213,6 +21293,22 @@
                 }
               ],
               "title": "Token"
+            }
+          },
+          {
+            "name": "provider_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Provider Id"
             }
           },
           {
@@ -21302,6 +21398,22 @@
                 }
               ],
               "title": "Token"
+            }
+          },
+          {
+            "name": "provider_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Provider Id"
             }
           },
           {
@@ -21548,6 +21660,22 @@
         "operationId": "_llm_local_routing_get_pallas_api_common_config_llm_local_routing_get",
         "parameters": [
           {
+            "name": "provider_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Provider Id"
+            }
+          },
+          {
             "name": "token",
             "in": "query",
             "required": false,
@@ -21638,6 +21766,22 @@
                 }
               ],
               "title": "Token"
+            }
+          },
+          {
+            "name": "provider_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Provider Id"
             }
           },
           {
@@ -51242,6 +51386,17 @@
             "type": "string",
             "title": "Env File",
             "default": ""
+          },
+          "provider_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider Id"
           },
           "application": {
             "$ref": "#/components/schemas/_LlmConfigSaveApplication"

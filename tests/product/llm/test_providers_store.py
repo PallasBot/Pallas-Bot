@@ -1008,3 +1008,86 @@ def test_model_pricing_currency_preserved_and_usage_partitioned(tmp_path, monkey
     finally:
         token_metrics.clear_llm_token_metrics_for_tests()
         clear_providers_store_cache()
+
+
+@pytest.mark.asyncio
+async def test_ollama_pull_does_not_persist_to_recreated_provider(tmp_path, monkeypatch):
+    from pallas.product.llm import local_routing_store, model_admin, ollama_admin, providers_store
+
+    monkeypatch.setattr(providers_store, "providers_store_path", lambda: tmp_path / "providers.json")
+    monkeypatch.setattr(local_routing_store, "local_routing_store_path", lambda: tmp_path / "local.json")
+    monkeypatch.setattr(ollama_admin, "ollama_runtime_path", lambda: tmp_path / "runtime.json")
+    providers_store.clear_providers_store_cache()
+    local_routing_store.clear_local_routing_cache()
+    a = {"id": "a", "kind": "local", "base_url": "http://localhost:11434", "default_model": "original"}
+    providers_store.save_providers_document({"providers": [a], "routing": {}})
+
+    async def pull_and_recreate(base_url, model, **kwargs):
+        assert base_url == a["base_url"]
+        providers_store.save_providers_document({"providers": [], "routing": {}})
+        providers_store.upsert_provider_row(a)
+
+    monkeypatch.setattr(ollama_admin, "pull_ollama_model", pull_and_recreate)
+    try:
+        with pytest.raises(ValueError, match="已变更"):
+            await model_admin.switch_runtime_model("should-not-persist", provider_id="a")
+        config = await model_admin.fetch_local_routing_config(provider_id="a")
+        assert config["llm_model"] == "original"
+    finally:
+        providers_store.clear_providers_store_cache()
+        local_routing_store.clear_local_routing_cache()
+
+
+@pytest.mark.asyncio
+async def test_native_ollama_gpu_setting_applies_only_to_selected_instance(tmp_path, monkeypatch):
+    from pallas.product.llm import local_routing_store, model_admin, ollama_admin, providers_store
+    from pallas.product.llm.provider_client import complete_chat_message
+
+    monkeypatch.setattr(providers_store, "providers_store_path", lambda: tmp_path / "providers.json")
+    monkeypatch.setattr(local_routing_store, "local_routing_store_path", lambda: tmp_path / "local.json")
+    monkeypatch.setattr(ollama_admin, "ollama_runtime_path", lambda: tmp_path / "runtime.json")
+    providers_store.clear_providers_store_cache()
+    local_routing_store.clear_local_routing_cache()
+    a = {
+        "id": "a", "kind": "local", "base_url": "http://localhost:11434",
+        "default_model": "a-model", "request_method": "ollama_chat",
+    }
+    b = {**a, "id": "b", "base_url": "http://localhost:11435", "default_model": "b-model"}
+    providers_store.save_providers_document({"providers": [a, b], "routing": {"tasks": {"llm_chat": "a", "drunk": "b"}}})
+    requests = []
+
+    class FakeResponse:
+        status_code = 200
+
+        def json(self):
+            return {"message": {"role": "assistant", "content": "ok"}}
+
+    class FakeClient:
+        async def post(self, url, json=None, **kwargs):
+            requests.append((url, json))
+            return FakeResponse()
+
+    async def get_client():
+        return FakeClient()
+
+    monkeypatch.setattr("pallas.product.llm.provider_client.get_llm_shared_httpx_client", get_client)
+    try:
+        result = await model_admin.set_runtime_num_gpu(12, provider_id="a")
+        assert result["num_gpu_supported"]
+        await model_admin.set_runtime_num_gpu(23, provider_id="b")
+        for task in ("llm_chat", "drunk"):
+            await complete_chat_message(
+                [{"role": "user", "content": "test"}], model="", task=task, cfg=LlmConfig(llm_chat_enabled=True),
+            )
+        assert [(url, payload["model"], payload["options"]["num_gpu"]) for url, payload in requests] == [
+            ("http://localhost:11434/api/chat", "a-model", 12),
+            ("http://localhost:11435/api/chat", "b-model", 23),
+        ]
+        # No protocol migration on ordinary compatible local providers; GPU remains a stored parameter.
+        providers_store.upsert_provider_row({**a, "request_method": "chat_completions"})
+        status = await model_admin.set_runtime_num_gpu(10, provider_id="a")
+        assert not status["num_gpu_supported"]
+        assert providers_store.resolve_endpoint_for_task("llm_chat").request_method == "chat_completions"
+    finally:
+        providers_store.clear_providers_store_cache()
+        local_routing_store.clear_local_routing_cache()

@@ -1089,6 +1089,11 @@ async def _post_ollama_chat(
         max_tokens = options.get("max_tokens")
     if max_tokens is not None:
         options_payload["num_predict"] = int(max_tokens)
+    from pallas.product.llm.ollama_provider_state import scoped_num_gpu
+
+    num_gpu = scoped_num_gpu(provider_id, base_url)
+    if num_gpu is not None:
+        options_payload["num_gpu"] = num_gpu
     if options_payload:
         payload["options"] = options_payload
     think = _ollama_think_value(options)

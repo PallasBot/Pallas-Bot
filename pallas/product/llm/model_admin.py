@@ -573,66 +573,122 @@ def _ai_has_live_llm_metrics(snapshot: dict[str, Any] | None) -> bool:
     return False
 
 
-def _resolve_local_provider_base(*, cfg: LlmConfig | None = None) -> str:
-    from pallas.product.llm.providers_store import find_provider, load_providers_document, resolve_provider_base_url
+def resolve_ollama_admin_target(
+    provider_id: str | None, *, cfg: LlmConfig | None = None, network_mutation: bool = False
+) -> tuple[str | None, str, dict[str, Any], bool, bool]:
+    """Resolve exactly one local provider and its private state.
+
+    Old clients without a provider ID still manage the first enabled local row,
+    or the historical environment-backed instance when no row is configured.
+    """
+    from .ollama_provider_state import (
+        legacy_ollama_state,
+        ollama_state_for_provider,
+        resolve_ollama_provider,
+        shared_ollama_endpoint,
+    )
+    from .providers_store import load_providers_document, provider_request_method, resolve_provider_base_url
 
     doc = load_providers_document()
-    for row in doc.get("providers") or []:
-        if not isinstance(row, dict):
-            continue
-        if str(row.get("kind") or "").strip().lower() != "local":
-            continue
-        if row.get("enabled", True) is False:
-            continue
-        url = resolve_provider_base_url(row)
-        if url:
-            return url
-    local = find_provider("local", doc=doc)
-    if local is not None:
-        url = resolve_provider_base_url(local)
-        if url:
-            return url
-    return _resolve_local_ollama_base_url("", cfg=cfg)
+    row = resolve_ollama_provider(provider_id, doc=doc)
+    if row is None:
+        if doc.get("ollama_state_migrated"):
+            from .local_routing_store import normalize_local_routing_document
+
+            return None, "", {"routing": normalize_local_routing_document(None), "runtime": {}}, False, False
+        return None, _resolve_local_ollama_base_url("", cfg=cfg), legacy_ollama_state(), False, False
+    shared = shared_ollama_endpoint(row, doc)
+    if network_mutation and shared and provider_id is not None:
+        raise ValueError("多个启用的 Ollama 服务商指向同一地址，不能独立操作运行模型")
+    state = ollama_state_for_provider(row, doc)
+    from .local_routing_store import normalize_local_routing_document
+
+    routing = normalize_local_routing_document(state.get("routing"))
+    if not routing["llm_model"]:
+        routing["llm_model"] = str(row.get("default_model") or "").strip()
+    return (
+        str(row["id"]),
+        resolve_provider_base_url(row),
+        {"routing": routing, "runtime": state.get("runtime") or {}, "generation": row.get("ollama_generation")},
+        shared,
+        provider_request_method(row) == "ollama_chat",
+    )
 
 
-async def fetch_model_admin_status(*, cfg: LlmConfig | None = None, timeout_sec: float = 15.0) -> dict[str, Any]:
-    from pallas.product.llm.local_routing_store import export_local_routing_for_api, load_local_routing_document
-    from pallas.product.llm.ollama_admin import get_runtime_model_name, get_runtime_num_gpu, ping_ollama
-    from pallas.product.llm.providers_store import export_providers_for_api
+def ollama_runtime_result(pid: str | None, state: dict[str, Any], *, supported: bool = False) -> dict[str, Any]:
+    runtime = state.get("runtime") or {}
+    model = str(runtime.get("model") or (state.get("routing") or {}).get("llm_model") or "").strip()
+    result: dict[str, Any] = {"model": model, "num_gpu_supported": supported}
+    if pid is not None:
+        result["provider_id"] = pid
+    num_gpu = runtime.get("num_gpu")
+    if isinstance(num_gpu, int) and not isinstance(num_gpu, bool):
+        result["num_gpu"] = num_gpu
+    return result
+
+
+def persist_ollama_state(
+    pid: str | None,
+    base: str,
+    *,
+    generation: str | None = None,
+    routing: dict[str, Any] | None = None,
+    runtime: dict[str, Any] | None = None,
+) -> None:
+    if pid is not None:
+        from .providers_store import save_ollama_provider_state
+
+        save_ollama_provider_state(pid, base, generation=generation, routing=routing, runtime=runtime)
+    else:
+        from .local_routing_store import save_local_routing_document
+        from .ollama_admin import set_runtime_model_name, set_runtime_num_gpu_value
+
+        if routing is not None:
+            save_local_routing_document(routing)
+        if runtime is not None:
+            if runtime.get("model"):
+                set_runtime_model_name(runtime["model"])
+            if "num_gpu" in runtime:
+                set_runtime_num_gpu_value(runtime["num_gpu"])
+
+
+async def fetch_model_admin_status(
+    *, provider_id: str | None = None, cfg: LlmConfig | None = None, timeout_sec: float = 15.0
+) -> dict[str, Any]:
+    from .ollama_admin import ollama_base_from_url, ping_ollama
+    from .providers_store import export_providers_for_api
 
     c = cfg or get_llm_config()
-    local_doc = load_local_routing_document()
-    exported = export_local_routing_for_api(doc=local_doc)
+    pid, base, state, shared, supported = resolve_ollama_admin_target(provider_id, cfg=c)
+    local_doc = state["routing"]
     providers_export = export_providers_for_api()
-    base = _resolve_local_provider_base(cfg=c)
     reachable = await ping_ollama(base, timeout_sec=min(timeout_sec, 5.0)) if base else False
-    model = get_runtime_model_name(fallback=str(local_doc.get("llm_model") or "").strip())
-    status: dict[str, Any] = {
-        "model": model,
+    status = {
+        **ollama_runtime_result(pid, state, supported=supported),
         "ai_reachable": reachable,
         "ollama_reachable": reachable,
         "llm_chat_enabled": c.llm_chat_enabled,
-        "health_url": f"{base.rstrip('/')}/api/tags" if base else "",
-        "error": "" if reachable else ("缺少本地 Ollama Base URL" if not base else "本地 Ollama 不可达"),
+        "health_url": f"{ollama_base_from_url(base)}/api/tags" if base else "",
+        "error": "" if reachable else ("暂无已启用的本地 Ollama 服务商" if not base else "本地 Ollama 不可达"),
+        "shared_endpoint": shared,
         "local_multi_model_enabled": bool(local_doc.get("local_multi_model_enabled")),
-        "local_task_models": dict(exported.get("task_models") or {}),
-        "local_moe_models": dict(exported.get("moe_models") or {}),
+        "local_task_models": dict(local_doc.get("task_models") or {}),
+        "local_moe_models": dict(local_doc.get("moe_models") or {}),
         "moe_tier_routing": bool(local_doc.get("local_multi_model_enabled")),
         "provider_status": providers_export.get("providers") if isinstance(providers_export, dict) else [],
         "task_routing": (providers_export.get("routing") or {}).get("tasks")
         if isinstance(providers_export, dict)
         else {},
     }
-    num_gpu = get_runtime_num_gpu()
-    if num_gpu is not None:
-        status["num_gpu"] = num_gpu
-    if reachable and not model:
+    if reachable and not status["model"]:
         status["error"] = "当前未配置模型"
     return status
 
 
-async def get_runtime_model(*, cfg: LlmConfig | None = None, timeout_sec: float = 30.0) -> str:
-    status = await fetch_model_admin_status(cfg=cfg, timeout_sec=timeout_sec)
+async def get_runtime_model(
+    *, provider_id: str | None = None, cfg: LlmConfig | None = None, timeout_sec: float = 30.0
+) -> str:
+    status = await fetch_model_admin_status(provider_id=provider_id, cfg=cfg, timeout_sec=timeout_sec)
     if not status.get("ollama_reachable") and not status.get("ai_reachable"):
         msg = str(status.get("error") or "本地 Ollama 不可达")
         raise RuntimeError(msg)
@@ -646,132 +702,148 @@ async def switch_runtime_model(
     model: str,
     *,
     pull: bool = True,
+    provider_id: str | None = None,
     cfg: LlmConfig | None = None,
     timeout_sec: float = 600.0,
 ) -> dict[str, Any]:
-    from pallas.product.llm.local_routing_store import load_local_routing_document, save_local_routing_document
-    from pallas.product.llm.ollama_admin import (
-        get_runtime_num_gpu,
-        pull_ollama_model,
-        set_runtime_model_name,
-    )
-    from pallas.product.llm.provider_client import LlmProviderError
+    from .ollama_admin import pull_ollama_model
+    from .provider_client import LlmProviderError
 
     name = model.strip()
     if not name:
         raise ValueError("模型名不能为空")
-    c = cfg or get_llm_config()
-    base = _resolve_local_provider_base(cfg=c)
+    pid, base, state, _, supported = resolve_ollama_admin_target(provider_id, cfg=cfg, network_mutation=pull)
     if not base:
         raise RuntimeError("缺少本地 Ollama Base URL")
+    generation = state.get("generation")
     if pull:
         try:
             await pull_ollama_model(base, name, timeout_sec=timeout_sec)
         except LlmProviderError as exc:
             raise RuntimeError(f"拉取模型失败: {exc}") from exc
-    set_runtime_model_name(name)
-    doc = load_local_routing_document()
-    doc["llm_model"] = name
-    save_local_routing_document(doc)
-    result: dict[str, Any] = {"model": name}
-    num_gpu = get_runtime_num_gpu()
-    if num_gpu is not None:
-        result["num_gpu"] = num_gpu
-    logger.info(
-        "LLM model switched through Bot Ollama to [{}], with pull [{}] and num_gpu [{}]",
-        name,
-        pull,
-        result.get("num_gpu"),
-    )
-    return result
+    # Re-read after a potentially long pull, so a parallel routing save is not lost.
+    current_id, current_base, state, _, supported = resolve_ollama_admin_target(pid, cfg=cfg)
+    if current_id != pid or current_base != base or state.get("generation") != generation:
+        raise ValueError("Ollama 服务商已变更，请刷新后重试")
+    state["routing"]["llm_model"] = name
+    state["runtime"]["model"] = name
+    persist_ollama_state(pid, base, generation=generation, routing=state["routing"], runtime={"model": name})
+    from .task_routing import clear_task_route_cache
+
+    clear_task_route_cache()
+    return ollama_runtime_result(pid, state, supported=supported)
 
 
 async def set_runtime_num_gpu(
-    num_gpu: int,
-    *,
-    cfg: LlmConfig | None = None,
-    timeout_sec: float = 60.0,
+    num_gpu: int, *, provider_id: str | None = None, cfg: LlmConfig | None = None, timeout_sec: float = 60.0
 ) -> dict[str, Any]:
-    from pallas.product.llm.ollama_admin import get_runtime_model_name, set_runtime_num_gpu_value
-
     del timeout_sec
     if num_gpu < 0:
         raise ValueError("GPU 层数不能为负数")
-    c = cfg or get_llm_config()
-    set_runtime_num_gpu_value(num_gpu)
-    from pallas.product.llm.local_routing_store import load_local_routing_document
+    pid, base, state, _, supported = resolve_ollama_admin_target(provider_id, cfg=cfg)
+    if not base:
+        raise ValueError("暂无已启用的本地 Ollama 服务商")
+    persist_ollama_state(pid, base, generation=state.get("generation"), runtime={"num_gpu": num_gpu})
+    state["runtime"]["num_gpu"] = num_gpu
+    return ollama_runtime_result(pid, state, supported=supported)
 
-    model = get_runtime_model_name(fallback=str(load_local_routing_document().get("llm_model") or "").strip())
-    result: dict[str, Any] = {"num_gpu": num_gpu}
+
+async def reload_runtime_model(
+    *, provider_id: str | None = None, cfg: LlmConfig | None = None, timeout_sec: float = 60.0
+) -> dict[str, Any]:
+    from .ollama_admin import reload_ollama_model
+
+    pid, base, state, _, supported = resolve_ollama_admin_target(provider_id, cfg=cfg, network_mutation=True)
+    if not base:
+        raise ValueError("暂无已启用的本地 Ollama 服务商")
+    model = str(state["routing"].get("llm_model") or "").strip()
     if model:
-        result["model"] = model
-    logger.info("LLM num_gpu was set through Bot to [{}] for model [{}]", num_gpu, model)
-    _ = c
-    return result
+        if provider_id is not None:
+            await reload_ollama_model(
+                base,
+                model,
+                timeout_sec=timeout_sec,
+                num_gpu=state["runtime"].get("num_gpu") if supported else None,
+            )
+        persist_ollama_state(pid, base, generation=state.get("generation"), runtime={"model": model})
+        state["runtime"]["model"] = model
+    elif provider_id is not None:
+        raise ValueError("当前未配置模型")
+    return ollama_runtime_result(pid, state, supported=supported)
 
 
-async def reload_runtime_model(*, cfg: LlmConfig | None = None, timeout_sec: float = 60.0) -> dict[str, Any]:
-    from pallas.product.llm.local_routing_store import load_local_routing_document
-    from pallas.product.llm.ollama_admin import get_runtime_num_gpu, set_runtime_model_name
+async def unload_runtime_model(
+    *, provider_id: str | None = None, cfg: LlmConfig | None = None, timeout_sec: float = 60.0
+) -> str | None:
+    from .ollama_admin import unload_ollama_model
+    from .provider_client import LlmProviderError
 
-    del timeout_sec
-    c = cfg or get_llm_config()
-    doc = load_local_routing_document()
-    model = str(doc.get("llm_model") or "").strip()
-    if model:
-        set_runtime_model_name(model)
-    result: dict[str, Any] = {"model": model}
-    num_gpu = get_runtime_num_gpu()
-    if num_gpu is not None:
-        result["num_gpu"] = num_gpu
-    logger.info("LLM model [{}] was reloaded from local routing with num_gpu [{}]", model, result.get("num_gpu"))
-    _ = c
-    return result
-
-
-async def unload_runtime_model(*, cfg: LlmConfig | None = None, timeout_sec: float = 60.0) -> None:
-    from pallas.product.llm.local_routing_store import load_local_routing_document
-    from pallas.product.llm.ollama_admin import get_runtime_model_name, unload_ollama_model
-    from pallas.product.llm.provider_client import LlmProviderError
-
-    c = cfg or get_llm_config()
-    base = _resolve_local_provider_base(cfg=c)
+    pid, base, state, _, _ = resolve_ollama_admin_target(provider_id, cfg=cfg, network_mutation=True)
     if not base:
         raise RuntimeError("缺少本地 Ollama Base URL")
-    model = get_runtime_model_name(fallback=str(load_local_routing_document().get("llm_model") or "").strip())
+    model = ollama_runtime_result(pid, state)["model"]
+    if not model and provider_id is not None:
+        raise ValueError("当前未配置模型")
     try:
         await unload_ollama_model(base, model, timeout_sec=timeout_sec)
     except LlmProviderError as exc:
         raise RuntimeError(f"卸载模型失败: {exc}") from exc
     logger.info("LLM model [{}] was unloaded through Bot Ollama", model)
+    return pid
+
+
+def scoped_routing_export(pid: str | None, routing: dict[str, Any]) -> dict[str, Any]:
+    from .local_routing_store import export_local_routing_for_api
+    from .providers_store import providers_store_path
+
+    payload = export_local_routing_for_api(doc=routing)
+    if pid is not None:
+        payload.update(provider_id=pid, env_file=str(providers_store_path()))
+    return payload
 
 
 async def fetch_local_routing_config(
-    *,
-    cfg: LlmConfig | None = None,
-    timeout_sec: float = 15.0,
+    *, provider_id: str | None = None, cfg: LlmConfig | None = None, timeout_sec: float = 15.0
 ) -> dict[str, Any]:
-    del cfg, timeout_sec
-    from pallas.product.llm.local_routing_store import export_local_routing_for_api
-
-    return export_local_routing_for_api()
+    del timeout_sec
+    pid, _, state, _, _ = resolve_ollama_admin_target(provider_id, cfg=cfg)
+    return scoped_routing_export(pid, state["routing"])
 
 
 async def save_local_routing_config(
     document: dict[str, Any],
     *,
+    provider_id: str | None = None,
     cfg: LlmConfig | None = None,
     timeout_sec: float = 30.0,
 ) -> dict[str, Any]:
-    del cfg, timeout_sec
-    from pallas.product.llm.local_routing_store import save_local_routing_document
-    from pallas.product.llm.ollama_admin import set_runtime_model_name
+    del timeout_sec
+    from .local_routing_store import normalize_local_routing_document
+    from .task_routing import clear_task_route_cache
 
+    pid, base, state, _, _ = resolve_ollama_admin_target(provider_id, cfg=cfg)
+    if not base:
+        raise ValueError("暂无已启用的本地 Ollama 服务商")
+    routing = normalize_local_routing_document(document)
+    model = routing["llm_model"]
     try:
-        payload = save_local_routing_document(document if isinstance(document, dict) else {})
-    except LlmConfigSaveError:
-        raise
-    except ValueError:
+        if pid is not None:
+            persist_ollama_state(
+                pid, base, generation=state.get("generation"), routing=routing, runtime={"model": model}
+            )
+        else:
+            persist_ollama_state(pid, base, routing=routing)
+            if model:
+                try:
+                    persist_ollama_state(pid, base, runtime={"model": model})
+                except Exception:
+                    raise LlmConfigSaveError(
+                        write_state="partial",
+                        saved_steps=["local_routing"],
+                        failed_step="runtime_model",
+                    ) from None
+        clear_task_route_cache()
+    except (LlmConfigSaveError, ValueError):
         raise
     except Exception:
         raise LlmConfigSaveError(
@@ -779,25 +851,7 @@ async def save_local_routing_config(
             saved_steps=[],
             failed_step="local_routing_write",
         ) from None
-    model = str(payload.get("llm_model") or "").strip()
-    if model:
-        try:
-            set_runtime_model_name(model)
-        except Exception:
-            raise LlmConfigSaveError(
-                write_state="partial",
-                saved_steps=["local_routing"],
-                failed_step="runtime_model",
-            ) from None
-    try:
-        logger.info("LLM local routing configuration was saved to path [{}]", payload.get("env_file"))
-        return _saved_config_payload(payload)
-    except Exception:
-        raise LlmConfigSaveError(
-            write_state="written",
-            saved_steps=["local_routing"],
-            failed_step="local_routing_store_response",
-        ) from None
+    return _saved_config_payload(scoped_routing_export(pid, routing))
 
 
 async def fetch_providers_config(*, cfg: LlmConfig | None = None, timeout_sec: float = 15.0) -> dict[str, Any]:

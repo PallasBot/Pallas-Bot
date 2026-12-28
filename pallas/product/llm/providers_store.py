@@ -10,6 +10,7 @@ import threading
 from dataclasses import dataclass
 from pathlib import Path  # noqa: TC003
 from typing import Any
+from uuid import uuid4
 
 from nonebot import logger
 
@@ -62,7 +63,9 @@ def _save_provider_document(doc: dict[str, Any], message: str, *values: str) -> 
     path = providers_store_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
-        path.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        tmp = path.with_suffix(path.suffix + ".tmp")
+        tmp.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        tmp.replace(path)
     except Exception:
         from .model_admin import LlmConfigSaveError
 
@@ -274,9 +277,10 @@ def provider_request_method(row: dict[str, Any] | None) -> str:
     if not isinstance(row, dict):
         return DEFAULT_REQUEST_METHOD
     kind = str(row.get("kind") or "").strip().lower()
-    if kind == "local":
+    method = _normalize_request_method(row)
+    if kind == "local" and method != "ollama_chat":
         return DEFAULT_REQUEST_METHOD
-    return _normalize_request_method(row)
+    return method
 
 
 def resolve_provider_base_url(raw: dict[str, Any]) -> str:
@@ -352,7 +356,9 @@ def _normalize_registered_models(
     return out
 
 
-def _normalize_provider_row(raw: dict[str, Any], existing: dict[str, Any] | None = None) -> dict[str, Any] | None:
+def _normalize_provider_row(
+    raw: dict[str, Any], existing: dict[str, Any] | None = None, *, from_disk: bool = False
+) -> dict[str, Any] | None:
     pid = str(raw.get("id") or "").strip()
     if not pid:
         return None
@@ -392,7 +398,7 @@ def _normalize_provider_row(raw: dict[str, Any], existing: dict[str, Any] | None
     request_method = _normalize_request_method(raw)
     if "request_method" not in raw and existing:
         request_method = _normalize_request_method(existing)
-    if kind == "local":
+    if kind == "local" and request_method != "ollama_chat":
         request_method = DEFAULT_REQUEST_METHOD
     from pallas.product.llm.token_cost import normalize_model_pricing
 
@@ -421,7 +427,7 @@ def _normalize_provider_row(raw: dict[str, Any], existing: dict[str, Any] | None
                 normalized = normalize_model_pricing({model["name"]: rule})
                 if normalized:
                     model_pricing[model["name"]] = normalized[model["name"]]
-    return {
+    output = {
         "id": pid,
         "kind": kind,
         "base_url": str(raw.get("base_url") or "").strip(),
@@ -439,6 +445,26 @@ def _normalize_provider_row(raw: dict[str, Any], existing: dict[str, Any] | None
         "daily_tokens_cap": int(raw.get("daily_tokens_cap", (existing or {}).get("daily_tokens_cap")) or 0),
         "daily_cost_cap": float(raw.get("daily_cost_cap", (existing or {}).get("daily_cost_cap")) or 0.0),
     }
+    if kind == "local":
+        from .ollama_provider_state import ollama_endpoint_key
+
+        previous = raw if from_disk else existing
+        if (
+            previous
+            and previous.get("kind") == "local"
+            and (
+                ollama_endpoint_key(resolve_provider_base_url(previous))
+                == ollama_endpoint_key(resolve_provider_base_url(output))
+            )
+        ):
+            state = previous.get("ollama_state")
+            if isinstance(state, dict):
+                output["ollama_state"] = json.loads(json.dumps(state))
+            if previous.get("ollama_generation"):
+                output["ollama_generation"] = previous["ollama_generation"]
+        if not from_disk and not output.get("ollama_generation"):
+            output["ollama_generation"] = uuid4().hex
+    return output
 
 
 def _normalize_tier_str_map(raw: object) -> dict[str, str]:
@@ -530,7 +556,7 @@ def _normalize_document(raw: dict[str, Any], *, existing: dict[str, Any] | None 
         if not isinstance(item, dict):
             continue
         pid = str(item.get("id") or "").strip()
-        normalized = _normalize_provider_row(item, existing_by_id.get(pid))
+        normalized = _normalize_provider_row(item, existing_by_id.get(pid), from_disk=existing is None)
         if normalized:
             providers.append(normalized)
     routing_raw = raw.get("routing") if isinstance(raw.get("routing"), dict) else {}
@@ -570,6 +596,11 @@ def _normalize_document(raw: dict[str, Any], *, existing: dict[str, Any] | None 
     return {
         "providers": providers,
         "routing": routing_out,
+        **(
+            {"ollama_state_migrated": True}
+            if (existing if existing is not None else raw).get("ollama_state_migrated")
+            else {}
+        ),
     }
 
 
@@ -642,65 +673,78 @@ def load_providers_document(*, refresh: bool = False) -> dict[str, Any]:
 
 
 def save_providers_document(document: dict[str, Any]) -> dict[str, Any]:
-    raw_document = document if isinstance(document, dict) else {}
-    existing = load_providers_document(refresh=True)
-    existing_ids = {
-        str(row.get("id") or "").strip()
-        for row in existing.get("providers") or []
-        if isinstance(row, dict) and str(row.get("id") or "").strip()
-    }
-    for row in raw_document.get("providers") or []:
-        pid = str(row.get("id") or "").strip() if isinstance(row, dict) else ""
-        if len(pid) > 64 and pid not in existing_ids:
-            raise ValueError("provider id must not exceed 64 characters")
-    normalized = _normalize_document(raw_document, existing=existing)
-    return _save_provider_document(normalized, "LLM providers were saved to file [{}]")
+    from .ollama_provider_state import migrate_legacy_ollama_state
+
+    with _LOCK:
+        raw_document = document if isinstance(document, dict) else {}
+        existing = migrate_legacy_ollama_state(load_providers_document(refresh=True))
+        existing_ids = {
+            str(row.get("id") or "").strip()
+            for row in existing.get("providers") or []
+            if isinstance(row, dict) and str(row.get("id") or "").strip()
+        }
+        for row in raw_document.get("providers") or []:
+            pid = str(row.get("id") or "").strip() if isinstance(row, dict) else ""
+            if len(pid) > 64 and pid not in existing_ids:
+                raise ValueError("provider id must not exceed 64 characters")
+        normalized = _normalize_document(raw_document, existing=existing)
+        return _save_provider_document(
+            migrate_legacy_ollama_state(normalized, match_legacy_address=True), "LLM providers were saved to file [{}]"
+        )
 
 
 def upsert_provider_row(provider: dict[str, Any]) -> dict[str, Any]:
     """只更新单个提供方；其余行原样保留（避免整表 PUT 误擦其他密钥）。"""
-    if not isinstance(provider, dict):
-        raise ValueError("provider must be an object")
-    pid = str(provider.get("id") or "").strip()
-    if not pid:
-        raise ValueError("provider id is required")
-    existing = load_providers_document(refresh=True)
-    existing_rows = [row for row in (existing.get("providers") or []) if isinstance(row, dict)]
-    existing_by_id = {
-        str(row.get("id") or "").strip(): row for row in existing_rows if str(row.get("id") or "").strip()
-    }
-    if len(pid) > 64 and pid not in existing_by_id:
-        raise ValueError("provider id must not exceed 64 characters")
-    normalized = _normalize_provider_row(provider, existing_by_id.get(pid))
-    if normalized is None:
-        raise ValueError("invalid provider")
-    next_rows: list[dict[str, Any]] = []
-    replaced = False
-    for row in existing_rows:
-        rid = str(row.get("id") or "").strip()
-        if rid == pid:
+    from .ollama_provider_state import migrate_legacy_ollama_state
+
+    with _LOCK:
+        if not isinstance(provider, dict):
+            raise ValueError("provider must be an object")
+        pid = str(provider.get("id") or "").strip()
+        if not pid:
+            raise ValueError("provider id is required")
+        existing = migrate_legacy_ollama_state(load_providers_document(refresh=True))
+        existing_rows = [row for row in (existing.get("providers") or []) if isinstance(row, dict)]
+        existing_by_id = {
+            str(row.get("id") or "").strip(): row for row in existing_rows if str(row.get("id") or "").strip()
+        }
+        if len(pid) > 64 and pid not in existing_by_id:
+            raise ValueError("provider id must not exceed 64 characters")
+        normalized = _normalize_provider_row(provider, existing_by_id.get(pid))
+        if normalized is None:
+            raise ValueError("invalid provider")
+        next_rows: list[dict[str, Any]] = []
+        replaced = False
+        for row in existing_rows:
+            rid = str(row.get("id") or "").strip()
+            if rid == pid:
+                next_rows.append(normalized)
+                replaced = True
+            else:
+                # 其他提供方整行拷贝，不重跑密钥归一化，杜绝连带清空
+                next_rows.append(json.loads(json.dumps(row)))
+        if not replaced:
             next_rows.append(normalized)
-            replaced = True
-        else:
-            # 其他提供方整行拷贝，不重跑密钥归一化，杜绝连带清空
-            next_rows.append(json.loads(json.dumps(row)))
-    if not replaced:
-        next_rows.append(normalized)
-    routing = existing.get("routing") if isinstance(existing.get("routing"), dict) else {}
-    doc = {
-        "providers": next_rows,
-        "routing": {
-            "chain_fallback": list(routing.get("chain_fallback") or []),
-            "tasks": dict(routing.get("tasks") or {}),
-            "tier_backups": dict(routing.get("tier_backups") or {}),
-            "tier_backup_models": dict(routing.get("tier_backup_models") or {}),
-            "task_backups": dict(routing.get("task_backups") or {}),
-            "task_backup_models": dict(routing.get("task_backup_models") or {}),
-            "route_source": str(routing.get("route_source") or ""),
-            "cost_currency": str(routing.get("cost_currency") or ""),
-        },
-    }
-    return _save_provider_document(doc, "LLM provider [{}] was upserted in file [{}]", pid)
+        routing = existing.get("routing") if isinstance(existing.get("routing"), dict) else {}
+        doc = {
+            "providers": next_rows,
+            **({"ollama_state_migrated": True} if existing.get("ollama_state_migrated") else {}),
+            "routing": {
+                "chain_fallback": list(routing.get("chain_fallback") or []),
+                "tasks": dict(routing.get("tasks") or {}),
+                "tier_backups": dict(routing.get("tier_backups") or {}),
+                "tier_backup_models": dict(routing.get("tier_backup_models") or {}),
+                "task_backups": dict(routing.get("task_backups") or {}),
+                "task_backup_models": dict(routing.get("task_backup_models") or {}),
+                "route_source": str(routing.get("route_source") or ""),
+                "cost_currency": str(routing.get("cost_currency") or ""),
+            },
+        }
+        return _save_provider_document(
+            migrate_legacy_ollama_state(doc, match_legacy_address=True),
+            "LLM provider [{}] was upserted in file [{}]",
+            pid,
+        )
 
 
 def rename_provider_row(old_id: str, new_id: str) -> dict[str, Any]:
@@ -708,49 +752,87 @@ def rename_provider_row(old_id: str, new_id: str) -> dict[str, Any]:
 
     其余行与密钥原样保留；model 名（task_models / *_backup_models）不涉及提供方 ID，不动。
     """
-    old = str(old_id or "").strip()
-    new = str(new_id or "").strip()
-    if not old or not new:
-        raise ValueError("provider id is required")
-    if len(new) > 64:
-        raise ValueError("provider id must not exceed 64 characters")
-    existing = load_providers_document(refresh=True)
-    rows = [row for row in (existing.get("providers") or []) if isinstance(row, dict)]
-    index_by_id = {str(row.get("id") or "").strip(): i for i, row in enumerate(rows)}
-    if old not in index_by_id:
-        raise ValueError(f"provider not found: {old}")
-    if new in index_by_id:
-        raise ValueError(f"provider id already exists: {new}")
-    idx = index_by_id[old]
-    row = json.loads(json.dumps(rows[idx]))
-    row["id"] = new
-    next_rows = [*rows[:idx], row, *rows[idx + 1 :]]
-    routing = existing.get("routing") if isinstance(existing.get("routing"), dict) else {}
+    from .ollama_provider_state import migrate_legacy_ollama_state
 
-    def remap(mapping: Any) -> dict[str, Any]:
-        out: dict[str, Any] = {}
-        if isinstance(mapping, dict):
-            for key, value in mapping.items():
-                out[str(key)] = new if str(value or "").strip() == old else value
-        return out
+    with _LOCK:
+        old = str(old_id or "").strip()
+        new = str(new_id or "").strip()
+        if not old or not new:
+            raise ValueError("provider id is required")
+        if len(new) > 64:
+            raise ValueError("provider id must not exceed 64 characters")
+        existing = migrate_legacy_ollama_state(load_providers_document(refresh=True))
+        rows = [row for row in (existing.get("providers") or []) if isinstance(row, dict)]
+        index_by_id = {str(row.get("id") or "").strip(): i for i, row in enumerate(rows)}
+        if old not in index_by_id:
+            raise ValueError(f"provider not found: {old}")
+        if new in index_by_id:
+            raise ValueError(f"provider id already exists: {new}")
+        idx = index_by_id[old]
+        row = json.loads(json.dumps(rows[idx]))
+        row["id"] = new
+        next_rows = [*rows[:idx], row, *rows[idx + 1 :]]
+        routing = existing.get("routing") if isinstance(existing.get("routing"), dict) else {}
 
-    doc = {
-        "providers": next_rows,
-        "routing": {
-            "chain_fallback": [
-                new if str(item or "").strip() == old else item
-                for item in (routing.get("chain_fallback") if isinstance(routing.get("chain_fallback"), list) else [])
-            ],
-            "tasks": remap(routing.get("tasks")),
-            "tier_backups": remap(routing.get("tier_backups")),
-            "tier_backup_models": dict(routing.get("tier_backup_models") or {}),
-            "task_backups": remap(routing.get("task_backups")),
-            "task_backup_models": dict(routing.get("task_backup_models") or {}),
-            "route_source": str(routing.get("route_source") or ""),
-            "cost_currency": str(routing.get("cost_currency") or ""),
-        },
-    }
-    return _save_provider_document(doc, "LLM provider [{}] was renamed to [{}] in file [{}]", old, new)
+        def remap(mapping: Any) -> dict[str, Any]:
+            out: dict[str, Any] = {}
+            if isinstance(mapping, dict):
+                for key, value in mapping.items():
+                    out[str(key)] = new if str(value or "").strip() == old else value
+            return out
+
+        doc = {
+            "providers": next_rows,
+            **({"ollama_state_migrated": True} if existing.get("ollama_state_migrated") else {}),
+            "routing": {
+                "chain_fallback": [
+                    new if str(item or "").strip() == old else item
+                    for item in (
+                        routing.get("chain_fallback") if isinstance(routing.get("chain_fallback"), list) else []
+                    )
+                ],
+                "tasks": remap(routing.get("tasks")),
+                "tier_backups": remap(routing.get("tier_backups")),
+                "tier_backup_models": dict(routing.get("tier_backup_models") or {}),
+                "task_backups": remap(routing.get("task_backups")),
+                "task_backup_models": dict(routing.get("task_backup_models") or {}),
+                "route_source": str(routing.get("route_source") or ""),
+                "cost_currency": str(routing.get("cost_currency") or ""),
+            },
+        }
+        return _save_provider_document(
+            migrate_legacy_ollama_state(doc, match_legacy_address=True),
+            "LLM provider [{}] was renamed to [{}] in file [{}]",
+            old,
+            new,
+        )
+
+
+def save_ollama_provider_state(
+    provider_id: str,
+    base_url: str,
+    *,
+    generation: str | None,
+    routing: dict[str, Any] | None = None,
+    runtime: dict[str, Any] | None = None,
+) -> None:
+    """Merge only the selected provider's private state into the current document."""
+    from .ollama_provider_state import migrate_legacy_ollama_state, resolve_ollama_provider
+
+    with _LOCK:
+        doc = load_providers_document(refresh=True)
+        row = resolve_ollama_provider(provider_id, doc=doc)
+        if row is None or resolve_provider_base_url(row) != base_url or row.get("ollama_generation") != generation:
+            raise ValueError("Ollama 服务商已变更，请刷新后重试")
+        migrate_legacy_ollama_state(doc)
+        row.setdefault("ollama_generation", uuid4().hex)
+        state = row.get("ollama_state") or {}
+        if routing is not None:
+            state["routing"] = routing
+        if runtime is not None:
+            state["runtime"] = {**(state.get("runtime") or {}), **runtime}
+        row["ollama_state"] = state
+        _save_provider_document(doc, "Ollama provider [{}] state was saved to file [{}]", provider_id)
 
 
 def export_providers_for_api(*, doc: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -824,13 +906,22 @@ def find_provider(
     return None
 
 
-def provider_task_model(row: dict[str, Any], task: str) -> str:
+def provider_task_model(row: dict[str, Any], task: str, *, doc: dict[str, Any] | None = None) -> str:
     task_name = str(task or "").strip()
     models = row.get("task_models") if isinstance(row.get("task_models"), dict) else {}
     if task_name and isinstance(models, dict):
         model = str(models.get(task_name) or "").strip()
         if model:
             return model
+    if row.get("kind") == "local" and task_name != "turn_decision":
+        from .ollama_provider_state import ollama_state_for_provider, scoped_local_task_model
+
+        payload = doc if doc is not None else load_providers_document()
+        stored = find_provider(str(row.get("id") or ""), doc=payload)
+        if stored is not None:
+            scoped = scoped_local_task_model(ollama_state_for_provider(stored, payload), task_name)
+            if scoped:
+                return scoped
     return str(row.get("default_model") or "").strip()
 
 
@@ -882,19 +973,8 @@ def resolve_endpoint_candidates_for_task(task: str = "llm_chat") -> list[Resolve
         if decision_task:
             model = model_override or str((row.get("task_models") or {}).get(task_name) or "").strip()
         else:
-            model = model_override or provider_task_model(row, task_name)
+            model = model_override or provider_task_model(row, task_name, doc=doc)
         kind = str(row.get("kind") or "remote").strip().lower() or "remote"
-        if kind == "local" and not decision_task:
-            from pallas.product.llm.local_routing_store import load_local_routing_document, resolve_local_task_model
-
-            local_doc = load_local_routing_document()
-            local_model = resolve_local_task_model(task_name)
-            if local_doc.get("local_multi_model_enabled") and local_model:
-                model = local_model
-            elif not model and local_model:
-                model = local_model
-            elif not model:
-                model = str(local_doc.get("llm_model") or "").strip()
         if not base_url or not model or (pid, model) in seen:
             continue
         seen.add((pid, model))

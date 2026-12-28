@@ -544,6 +544,7 @@ class _LlmLocalRoutingConfigBody(BaseModel):
 
 
 class _LlmLocalRoutingConfigSaveData(_LlmLocalRoutingConfigBody):
+    provider_id: str | None = None
     application: _LlmConfigSaveApplication
 
 
@@ -697,11 +698,13 @@ def register_common_config_router(
         }
 
     @router.get(f"{x}/common-config/llm/model-admin", include_in_schema=True)
-    async def _llm_model_admin_get() -> JSONResponse:
+    async def _llm_model_admin_get(provider_id: str | None = Query(default=None)) -> JSONResponse:
         from pallas.product.llm.ops_api import fetch_model_admin_status
 
         try:
-            data = await fetch_model_admin_status()
+            data = await fetch_model_admin_status(**({"provider_id": provider_id} if provider_id is not None else {}))
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
         except Exception as e:  # noqa: BLE001
             raise HTTPException(status_code=500, detail=str(e)) from e
         return JSONResponse({"ok": True, "data": data})
@@ -831,13 +834,16 @@ def register_common_config_router(
         body: LlmModelSwitchBody,
         *,
         token: str | None,
+        provider_id: str | None,
         x_pallas_token: str | None,
     ) -> JSONResponse:
         check_pallas_write_token(plugin_config, x_pallas_token=x_pallas_token, token=token)
         from pallas.product.llm.ops_api import switch_runtime_model
 
         try:
-            data = await switch_runtime_model(body.model, pull=body.pull)
+            data = await switch_runtime_model(
+                body.model, pull=body.pull, **({"provider_id": provider_id} if provider_id is not None else {})
+            )
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
         except Exception as e:  # noqa: BLE001
@@ -848,36 +854,42 @@ def register_common_config_router(
     async def _llm_model_admin_switch_post(
         body: LlmModelSwitchBody,
         token: str | None = Query(default=None),
+        provider_id: str | None = Query(default=None),
         x_pallas_token: str | None = Header(default=None, alias="X-Pallas-Token"),
     ) -> JSONResponse:
-        return await _llm_model_admin_switch(body, token=token, x_pallas_token=x_pallas_token)
+        return await _llm_model_admin_switch(body, token=token, provider_id=provider_id, x_pallas_token=x_pallas_token)
 
     @router.post(f"{x}/common-config/llm/model-admin", include_in_schema=True)
     async def _llm_model_admin_post(
         body: LlmModelSwitchBody,
         token: str | None = Query(default=None),
+        provider_id: str | None = Query(default=None),
         x_pallas_token: str | None = Header(default=None, alias="X-Pallas-Token"),
     ) -> JSONResponse:
-        return await _llm_model_admin_switch(body, token=token, x_pallas_token=x_pallas_token)
+        return await _llm_model_admin_switch(body, token=token, provider_id=provider_id, x_pallas_token=x_pallas_token)
 
     @router.put(f"{x}/common-config/llm/model-admin", include_in_schema=True)
     async def _llm_model_admin_put(
         body: LlmModelSwitchBody,
         token: str | None = Query(default=None),
+        provider_id: str | None = Query(default=None),
         x_pallas_token: str | None = Header(default=None, alias="X-Pallas-Token"),
     ) -> JSONResponse:
-        return await _llm_model_admin_switch(body, token=token, x_pallas_token=x_pallas_token)
+        return await _llm_model_admin_switch(body, token=token, provider_id=provider_id, x_pallas_token=x_pallas_token)
 
     @router.post(f"{x}/common-config/llm/model-admin/reload", include_in_schema=True)
     async def _llm_model_admin_reload(
         token: str | None = Query(default=None),
+        provider_id: str | None = Query(default=None),
         x_pallas_token: str | None = Header(default=None, alias="X-Pallas-Token"),
     ) -> JSONResponse:
         check_pallas_write_token(plugin_config, x_pallas_token=x_pallas_token, token=token)
         from pallas.product.llm.ops_api import reload_runtime_model
 
         try:
-            data = await reload_runtime_model()
+            data = await reload_runtime_model(**({"provider_id": provider_id} if provider_id is not None else {}))
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
         except Exception as e:  # noqa: BLE001
             raise HTTPException(status_code=500, detail=str(e)) from e
         return JSONResponse({"ok": True, "data": data})
@@ -886,13 +898,16 @@ def register_common_config_router(
     async def _llm_model_admin_num_gpu(
         body: LlmModelNumGpuBody,
         token: str | None = Query(default=None),
+        provider_id: str | None = Query(default=None),
         x_pallas_token: str | None = Header(default=None, alias="X-Pallas-Token"),
     ) -> JSONResponse:
         check_pallas_write_token(plugin_config, x_pallas_token=x_pallas_token, token=token)
         from pallas.product.llm.ops_api import set_runtime_num_gpu
 
         try:
-            data = await set_runtime_num_gpu(body.num_gpu)
+            data = await set_runtime_num_gpu(
+                body.num_gpu, **({"provider_id": provider_id} if provider_id is not None else {})
+            )
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
         except Exception as e:  # noqa: BLE001
@@ -902,16 +917,19 @@ def register_common_config_router(
     @router.post(f"{x}/common-config/llm/model-admin/unload", include_in_schema=True)
     async def _llm_model_admin_unload(
         token: str | None = Query(default=None),
+        provider_id: str | None = Query(default=None),
         x_pallas_token: str | None = Header(default=None, alias="X-Pallas-Token"),
     ) -> JSONResponse:
         check_pallas_write_token(plugin_config, x_pallas_token=x_pallas_token, token=token)
         from pallas.product.llm.ops_api import unload_runtime_model
 
         try:
-            await unload_runtime_model()
+            pid = await unload_runtime_model(**({"provider_id": provider_id} if provider_id is not None else {}))
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
         except Exception as e:  # noqa: BLE001
             raise HTTPException(status_code=500, detail=str(e)) from e
-        return JSONResponse({"ok": True, "data": {"status": "ok"}})
+        return JSONResponse({"ok": True, "data": {"status": "ok", **({"provider_id": pid} if pid is not None else {})}})
 
     @router.get(
         f"{x}/common-config/llm/providers",
@@ -928,11 +946,13 @@ def register_common_config_router(
         return {"ok": True, "data": data}
 
     @router.get(f"{x}/common-config/llm/local-routing", include_in_schema=True)
-    async def _llm_local_routing_get() -> JSONResponse:
+    async def _llm_local_routing_get(provider_id: str | None = Query(default=None)) -> JSONResponse:
         from pallas.product.llm.ops_api import fetch_local_routing_config
 
         try:
-            data = await fetch_local_routing_config()
+            data = await fetch_local_routing_config(**({"provider_id": provider_id} if provider_id is not None else {}))
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
         except Exception as e:  # noqa: BLE001
             raise HTTPException(status_code=500, detail=str(e)) from e
         return JSONResponse({"ok": True, "data": data})
@@ -946,13 +966,18 @@ def register_common_config_router(
     async def _llm_local_routing_put(
         body: LlmLocalRoutingConfigBody,
         token: str | None = Query(default=None),
+        provider_id: str | None = Query(default=None),
         x_pallas_token: str | None = Header(default=None, alias="X-Pallas-Token"),
     ) -> JSONResponse:
         check_pallas_write_token(plugin_config, x_pallas_token=x_pallas_token, token=token)
         from pallas.product.llm.ops_api import save_local_routing_config
 
         try:
-            data = await save_local_routing_config(body.model_dump())
+            data = await save_local_routing_config(
+                body.model_dump(), **({"provider_id": provider_id} if provider_id is not None else {})
+            )
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
         except Exception as e:  # noqa: BLE001
             raise _llm_config_save_http_exception(e, failed_step="local_routing_write") from None
         return JSONResponse({"ok": True, "data": data})
