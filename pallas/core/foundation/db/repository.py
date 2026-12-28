@@ -60,8 +60,8 @@ class ContextRepository(Protocol):
         """删除过期且 trigger_count 低于阈值的 Context 文档"""
         ...
 
-    async def find_for_cleanup(self, trigger_threshold: int, expiration: int) -> list[Context]:
-        """查找需要清理的 Context 文档"""
+    async def prune_answers(self, trigger_threshold: int, expiration: int, clear_time: int) -> None:
+        """清理高频或久未清理语料中过期且仅出现一次的回答，更新清理时间。"""
         ...
 
     async def upsert_answer(

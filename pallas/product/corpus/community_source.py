@@ -163,8 +163,8 @@ class RemoteCorpusRepository(ContextRepositoryExistenceMixin):
     async def delete_expired(self, expiration: int, threshold: int) -> None:
         return None
 
-    async def find_for_cleanup(self, trigger_threshold: int, expiration: int) -> list[Context]:
-        return []
+    async def prune_answers(self, trigger_threshold: int, expiration: int, clear_time: int) -> None:
+        return None
 
     async def upsert_answer(
         self,

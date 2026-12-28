@@ -2,13 +2,36 @@ import asyncio
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import event, select
+from sqlalchemy import event, select, update
 
 from pallas.core.foundation.db import blob_store, repository_pg
 from pallas.core.foundation.db.image_cache_migration import migrate_image_cache_blobs
 from pallas.core.foundation.db.pg_activity_diagnostics import collect_pg_activity_snapshot
 from pallas.core.foundation.db.repository_pg.image_cache_repo import PgImageCacheRepository
 from pallas.core.foundation.db.repository_pg.schema import ImageCacheRow
+
+
+@pytest.mark.asyncio
+async def test_pg_prune_preserves_concurrent_learning(pg_engine):
+    from pallas.core.foundation.db.repository_pg.context_repo import PgContextRepository
+    from pallas.core.foundation.db.repository_pg.schema import ContextAnswerRow, ContextRow
+
+    repo = PgContextRepository()
+    for key in ("busy", "idle"):
+        await repo.learn_answer(
+            keywords=key, group_id=1, answer_keywords="reply", answer_time=10, message="hello", append_on_existing=False
+        )
+    async with repository_pg.get_session() as session:
+        busy = await session.scalar(select(ContextRow.id).where(ContextRow.keywords == "busy").with_for_update())
+        await session.execute(update(ContextAnswerRow).where(ContextAnswerRow.context_id == busy).values(count=2))
+        await asyncio.wait_for(repo.prune_answers(100, 50, 150), timeout=2)
+        await session.commit()
+    assert (await repo.find_by_keywords("idle")).answers == []
+    assert (await repo.find_by_keywords("busy")).clear_time == 0
+    await repo.prune_answers(100, 50, 151)
+    busy_context = await repo.find_by_keywords("busy")
+    assert busy_context.clear_time == 151
+    assert [(a.count, a.messages) for a in busy_context.answers] == [(2, ["hello"])]
 
 
 @pytest.mark.asyncio

@@ -50,7 +50,9 @@ Repeater 接话（bundle_lookup → Responder）
 
 ### ContextRepository 协议（`core/foundation/db/repository.py:41-94`）
 
-`find_by_keywords` / `context_exists_by_keywords` / `save` / `insert` / `delete_expired` / `find_for_cleanup` / `upsert_answer` / `replace_answers` / `append_ban` / `find_ban_reply_target` / `list_answers_for_group_since`。composite 与其各源都挂此协议，上层无感知。
+`find_by_keywords` / `context_exists_by_keywords` / `save` / `insert` / `delete_expired` / `prune_answers` / `upsert_answer` / `replace_answers` / `append_ban` / `find_ban_reply_target` / `list_answers_for_group_since`。composite 与其各源都挂此协议，上层无感知。
+
+每天 04:00 只清理本地语料。`prune_answers` 处理触发次数超过 100 或上次清理早于 15 天前的语料，删除出现次数 ≤ 1 且时间不晚于截止点的回答，保留其他回答及消息。PostgreSQL 和 SQLite 按主键每批最多取 500 个 ID，在同一事务内删除回答、级联删除关联消息并更新清理时间；PostgreSQL 跳过被锁定的语料，留待下次处理。MongoDB 用 `$pull` 和 `$set` 就地更新。清理后失效接话快照和组合查询缓存，不向远端同步删除。
 
 ### 复合仓库（`composite_repo.py:24-335`）
 

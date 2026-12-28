@@ -191,8 +191,13 @@ class CompositeContextRepository:
     async def delete_expired(self, expiration: int, threshold: int) -> None:
         await self._local.delete_expired(expiration, threshold)
 
-    async def find_for_cleanup(self, trigger_threshold: int, expiration: int) -> list[Context]:
-        return await self._local.find_for_cleanup(trigger_threshold, expiration)
+    async def prune_answers(self, trigger_threshold: int, expiration: int, clear_time: int) -> None:
+        from pallas.product.corpus.find_cache import invalidate_find_cache
+
+        try:
+            await self._local.prune_answers(trigger_threshold, expiration, clear_time)
+        finally:
+            await invalidate_find_cache(None)
 
     async def upsert_answer(
         self,

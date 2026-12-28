@@ -7,7 +7,6 @@ import re
 import time
 from typing import TYPE_CHECKING, Any
 
-from beanie.operators import Or
 from pymongo.errors import BulkWriteError, DuplicateKeyError
 
 from pallas.core.foundation.db.blob_store import (
@@ -62,13 +61,14 @@ class MongoContextRepository:
             Context.trigger_count < threshold,
         ).delete()
 
-    async def find_for_cleanup(self, trigger_threshold: int, expiration: int) -> list[Context]:
-        return await Context.find(
-            Or(
-                Context.trigger_count > trigger_threshold,
-                Context.clear_time < expiration,
-            )
-        ).to_list()
+    async def prune_answers(self, trigger_threshold: int, expiration: int, clear_time: int) -> None:
+        await Context.get_pymongo_collection().update_many(
+            {"$or": [{"count": {"$gt": trigger_threshold}}, {"clear_time": {"$lt": expiration}}]},
+            {
+                "$pull": {"answers": {"count": {"$lte": 1}, "time": {"$lte": expiration}}},
+                "$set": {"clear_time": clear_time},
+            },
+        )
 
     async def upsert_answer(
         self,

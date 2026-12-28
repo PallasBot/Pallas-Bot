@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from sqlalchemy import delete, or_, select, text, update
+from sqlalchemy import delete, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import selectinload
 
@@ -17,6 +17,7 @@ from pallas.core.foundation.db.repository_pg.context_repo import (
     build_reply_message_query,
     delete_context_answer_orphans,
     keywords_hash,
+    prune_answer_batches,
     row_to_context,
 )
 from pallas.core.foundation.db.repository_pg.lifecycle import (
@@ -167,37 +168,8 @@ class SqliteContextRepository(ContextRepositoryExistenceMixin):
         if deleted_any:
             await clear_reply_query_snapshot_cache(None)
 
-    async def find_for_cleanup(self, trigger_threshold: int, expiration: int) -> list[Context]:
-        results: list[Context] = []
-        last_id = 0
-        while True:
-            async with get_sqlite_session() as session:
-                rows = list(
-                    (
-                        await session.execute(
-                            select(ContextRow)
-                            .options(*_LOAD_RELATED)
-                            .where(
-                                or_(
-                                    ContextRow.trigger_count > trigger_threshold,
-                                    ContextRow.clear_time < expiration,
-                                ),
-                                ContextRow.id > last_id,
-                            )
-                            .order_by(ContextRow.id)
-                            .limit(self._CLEANUP_CHUNK)
-                        )
-                    )
-                    .scalars()
-                    .all()
-                )
-            if not rows:
-                break
-            results.extend(row_to_context(row) for row in rows)
-            last_id = int(rows[-1].id)
-            if len(rows) < self._CLEANUP_CHUNK:
-                break
-        return results
+    async def prune_answers(self, trigger_threshold: int, expiration: int, clear_time: int) -> None:
+        await prune_answer_batches(get_sqlite_session, trigger_threshold, expiration, clear_time, self._CLEANUP_CHUNK)
 
     async def upsert_answer(
         self,

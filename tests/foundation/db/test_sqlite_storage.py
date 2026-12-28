@@ -16,7 +16,7 @@ from sqlalchemy import select
 
 from pallas.core.foundation.db import ensure_backend_registered
 from pallas.core.foundation.db.modules import Message
-from pallas.core.foundation.db.repository_pg.schema import MessageRow
+from pallas.core.foundation.db.repository_pg.schema import ContextAnswerMessageRow, MessageRow
 from pallas.core.foundation.db.repository_sqlite import (
     SqliteAclRepository,
     SqliteAdminRepository,
@@ -561,8 +561,29 @@ async def test_sqlite_context_learning_replacement_and_cleanup(sqlite_file) -> N
 
     await repo.insert(Context.model_construct(keywords="expired", time=10, trigger_count=1, clear_time=100))
     await repo.insert(Context.model_construct(keywords="active", time=10, trigger_count=5, clear_time=100))
-    cleanup = await repo.find_for_cleanup(trigger_threshold=3, expiration=50)
-    assert [context.keywords for context in cleanup] == ["learned", "active"]
+    await repo.insert(
+        Context.model_construct(
+            keywords="due",
+            time=120,
+            trigger_count=3,
+            clear_time=49,
+            answers=[
+                Answer(keywords="old", group_id=9, count=1, time=50, messages=["remove"]),
+                Answer(keywords="recent", group_id=9, count=1, time=51, messages=["recent"]),
+                Answer(keywords="frequent", group_id=9, count=2, time=49, messages=["keep"]),
+            ],
+        )
+    )
+    repo._CLEANUP_CHUNK = 1
+    await repo.prune_answers(trigger_threshold=3, expiration=50, clear_time=150)
+    assert (await repo.find_by_keywords("expired")).clear_time == 100
+    assert (await repo.find_by_keywords("active")).clear_time == 150
+    due = await repo.find_by_keywords("due")
+    assert due.clear_time == 150
+    assert {a.keywords: a.messages for a in due.answers} == {"recent": ["recent"], "frequent": ["keep"]}
+    async with get_sqlite_session() as session:
+        messages = (await session.execute(select(ContextAnswerMessageRow.message))).scalars().all()
+    assert sorted(messages) == ["keep", "recent", "saved"]
     await repo.delete_expired(expiration=20, threshold=2)
     assert await repo.find_by_keywords("expired") is None
     assert await repo.context_exists_by_keywords("active")

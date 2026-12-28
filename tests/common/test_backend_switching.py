@@ -10,6 +10,29 @@ import pytest
 from pallas.core.foundation.db.repository import ContextRepositoryExistenceMixin
 
 
+@pytest.mark.asyncio
+async def test_mongo_prune_uses_stored_trigger_count_and_preserves_learned_answers(beanie_fixture):
+    from pallas.core.foundation.db.modules import Answer, Context
+    from pallas.core.foundation.db.repository_impl import MongoContextRepository
+
+    repo = MongoContextRepository()
+    await repo.insert(
+        Context(
+            keywords="popular",
+            count=101,
+            clear_time=100,
+            answers=[
+                Answer(keywords="old", group_id=1, time=50),
+                Answer(keywords="keep", group_id=1, time=50, count=2, messages=["learned"]),
+            ],
+        )
+    )
+    await repo.prune_answers(100, 50, 150)
+    result = await repo.find_by_keywords("popular")
+    assert result.clear_time == 150
+    assert [(answer.keywords, answer.messages) for answer in result.answers] == [("keep", ["learned"])]
+
+
 class _FakeContextRepo(ContextRepositoryExistenceMixin):
     async def find_by_keywords(self, keywords):  # noqa: ARG002
         return None
@@ -23,8 +46,8 @@ class _FakeContextRepo(ContextRepositoryExistenceMixin):
     async def delete_expired(self, expiration, threshold):  # noqa: ARG002
         return None
 
-    async def find_for_cleanup(self, trigger_threshold, expiration):  # noqa: ARG002
-        return []
+    async def prune_answers(self, trigger_threshold, expiration, clear_time):  # noqa: ARG002
+        return None
 
     async def upsert_answer(self, keywords, group_id, answer_keywords, answer_time, message, append_on_existing):  # noqa: ARG002
         return None

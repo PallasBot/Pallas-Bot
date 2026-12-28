@@ -235,6 +235,45 @@ def build_reply_message_query(answer_ids: list[int], msg_cap: int):
     )
 
 
+async def prune_answer_batches(
+    session_factory, trigger_threshold: int, expiration: int, clear_time: int, chunk: int
+) -> None:
+    candidates = (
+        select(ContextRow.id)
+        .where(or_(ContextRow.trigger_count > trigger_threshold, ContextRow.clear_time < expiration))
+        .order_by(ContextRow.id)
+        .limit(chunk)
+    )
+    last_id = 0
+    try:
+        while True:
+            async with session_factory() as session:
+                stmt = candidates.where(ContextRow.id > last_id)
+                if session.get_bind().dialect.name == "sqlite":
+                    await session.execute(text("BEGIN IMMEDIATE"))
+                else:
+                    # 正在学习的语料留到下轮，避免阻塞消息处理。
+                    stmt = stmt.with_for_update(skip_locked=True)
+                ids = (await session.execute(stmt)).scalars().all()
+                if not ids:
+                    break
+                await session.execute(
+                    delete(ContextAnswerRow).where(
+                        ContextAnswerRow.context_id.in_(ids),
+                        ContextAnswerRow.count <= 1,
+                        ContextAnswerRow.time <= expiration,
+                    )
+                )
+                await session.execute(update(ContextRow).where(ContextRow.id.in_(ids)).values(clear_time=clear_time))
+                await session.commit()
+            last_id = ids[-1]
+            if len(ids) < chunk:
+                break
+    finally:
+        if last_id:
+            await clear_reply_query_snapshot_cache(None)
+
+
 class PgContextRepository:
     async def context_exists_by_keywords(self, keywords: str) -> bool:
         khash = keywords_hash(keywords)
@@ -470,36 +509,8 @@ class PgContextRepository:
 
     _CLEANUP_CHUNK = 500
 
-    async def find_for_cleanup(self, trigger_threshold: int, expiration: int) -> list[Context]:
-        """
-        语义对齐 Mongo：trigger_count > threshold OR clear_time < expiration。
-        流式按主键 id 分页，避免千万级时一次性全加载 OOM。
-        """
-        results: list[Context] = []
-        last_id = 0
-        while True:
-            async with _repo.get_session(read_only=True) as session:
-                result = await session.execute(
-                    select(ContextRow)
-                    .options(*_LOAD_RELATED)
-                    .where(
-                        or_(
-                            ContextRow.trigger_count > trigger_threshold,
-                            ContextRow.clear_time < expiration,
-                        ),
-                        ContextRow.id > last_id,
-                    )
-                    .order_by(ContextRow.id)
-                    .limit(self._CLEANUP_CHUNK)
-                )
-                rows = list(result.scalars().all())
-            if not rows:
-                break
-            results.extend(row_to_context(r) for r in rows)
-            last_id = rows[-1].id
-            if len(rows) < self._CLEANUP_CHUNK:
-                break
-        return results
+    async def prune_answers(self, trigger_threshold: int, expiration: int, clear_time: int) -> None:
+        await prune_answer_batches(_repo.get_session, trigger_threshold, expiration, clear_time, self._CLEANUP_CHUNK)
 
     async def upsert_answer(
         self,
@@ -525,7 +536,9 @@ class PgContextRepository:
             return
 
         async with _repo.get_session() as session:
-            ctx_result = await session.execute(select(ContextRow.id).where(ContextRow.keywords_hash == khash))
+            ctx_result = await session.execute(
+                select(ContextRow.id).where(ContextRow.keywords_hash == khash).with_for_update()
+            )
             ctx_id = ctx_result.scalar_one_or_none()
             if ctx_id is None:
                 return
@@ -636,7 +649,9 @@ class PgContextRepository:
     async def replace_answers(self, keywords: str, answers: list[Answer], clear_time: int) -> None:
         khash = keywords_hash(keywords)
         async with _repo.get_session() as session:
-            ctx_result = await session.execute(select(ContextRow).where(ContextRow.keywords_hash == khash))
+            ctx_result = await session.execute(
+                select(ContextRow).where(ContextRow.keywords_hash == khash).with_for_update()
+            )
             ctx_row = ctx_result.scalar_one_or_none()
             if ctx_row is None:
                 return
