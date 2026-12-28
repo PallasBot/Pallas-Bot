@@ -218,3 +218,29 @@ async def test_admin_recall_rule_accepts_owner_and_admin_roles() -> None:
         bot = SimpleNamespace(get_group_member_info=AsyncMock(return_value={"role": role}))
         event = SimpleNamespace(self_id=10001, group_id=20001, user_id=10001, operator_id=30001)
         assert await ban.is_admin_recall_self_msg(bot, event) is expected
+
+
+@pytest.mark.asyncio
+async def test_handle_ban_reply_proceeds_when_verified_reply_has_empty_text(monkeypatch) -> None:
+    from packages.repeater.handlers import ban
+
+    feedback = AsyncMock(return_value=True)
+    chat_ban = AsyncMock(return_value=False)
+    finish_ack = AsyncMock()
+    monkeypatch.setattr(ban, "apply_llm_negative_feedback_safely", feedback)
+    monkeypatch.setattr(ban.Chat, "ban", chat_ban)
+    monkeypatch.setattr(ban, "resolve_ban_reply_raw", AsyncMock(return_value=""))
+    monkeypatch.setattr(ban, "finish_ban_ack", finish_ack)
+    bot = SimpleNamespace(delete_msg=AsyncMock())
+    event = SimpleNamespace(
+        self_id=10001,
+        group_id=20001,
+        user_id=30001,
+        reply=SimpleNamespace(message_id=40001),
+    )
+
+    await ban.handle_ban_reply(bot, event, {})
+    bot.delete_msg.assert_awaited_once_with(message_id=40001)
+    feedback.assert_awaited_once()
+    chat_ban.assert_awaited_once_with(20001, 10001, "", "30001", 40001)
+    finish_ack.assert_awaited_once()

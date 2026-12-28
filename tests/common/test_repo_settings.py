@@ -549,3 +549,24 @@ def test_apply_repo_settings_keeps_explicit_command_start(tmp_path: Path, monkey
         assert os.environ["COMMAND_START"] == '["/"]'
     finally:
         os.environ.pop("COMMAND_START", None)
+
+
+def test_upsert_repo_settings_removes_keys_not_present_in_items(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    webui = tmp_path / "webui.json"
+    webui.write_text(json.dumps({"env": {"PALLAS_TEST_OLD": "1", "PALLAS_TEST_KEEP": "2"}}), encoding="utf-8")
+    monkeypatch.setattr(rs, "repo_webui_settings_path", lambda: webui)
+    monkeypatch.setattr(
+        "pallas.core.foundation.config.webui_export_toml.repo_webui_export_toml_path",
+        lambda: tmp_path / "export.toml",
+    )
+    os.environ["PALLAS_TEST_OLD"] = "1"
+    try:
+        rs.upsert_repo_settings_items({"PALLAS_TEST_NEW": "3"}, remove=frozenset({"PALLAS_TEST_OLD"}))
+        data = json.loads(webui.read_text(encoding="utf-8"))
+        assert data["env"]["PALLAS_TEST_NEW"] == "3"
+        assert data["env"]["PALLAS_TEST_KEEP"] == "2"
+        assert "PALLAS_TEST_OLD" not in data["env"]
+        assert "PALLAS_TEST_OLD" not in os.environ
+    finally:
+        for key in ("PALLAS_TEST_OLD", "PALLAS_TEST_NEW", "PALLAS_TEST_KEEP"):
+            os.environ.pop(key, None)

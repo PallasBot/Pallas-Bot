@@ -36,7 +36,7 @@ def is_managed_ai_root(ai_root: Path | None) -> bool:
     root = ai_root.resolve()
     settings = management_settings()
     if settings.get("selected") == str(root):
-        return bool(settings["managed"])
+        return bool(settings.get("managed"))
     if (root / MANAGED_MARKER_NAME).is_file():
         return True
     try:

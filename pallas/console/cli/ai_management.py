@@ -57,7 +57,12 @@ def browse_roots(path: str) -> dict:
         raise ValueError("请选择服务器上的真实绝对目录")
     entries = []
     for child in root.iterdir():
-        if child.name.startswith(".") or child.is_symlink() or not child.is_dir():
+        if child.name.startswith("."):
+            continue
+        try:
+            if child.is_symlink() or not child.is_dir():
+                continue
+        except OSError:
             continue
         entries.append({"name": child.name, "path": str(child), "kind": "dir"})
         if len(entries) >= 1000:

@@ -233,11 +233,11 @@ def reconcile(job: UpdateApplyJob) -> None:
     observed_at = time.time() if job.previous_boot_id == current_boot else _runtime_started_at
     if job.previous_boot_id == current_boot and restart_runtime_fields().get("restart_failed"):
         job.activation = "failed"
-    elif observed_at - job.result.get("restart_at", job.updated_at) > 180:
-        job.activation = "timeout"
     elif job.previous_boot_id != current_boot and _runtime_version:
         matches = commit == _runtime_commit if commit else not job.target or job.target == _runtime_version
         job.activation = "online" if matches else "mismatch"
+    elif observed_at - job.result.get("restart_at", job.updated_at) > 180:
+        job.activation = "timeout"
     else:
         return
     job.result["activation"] = job.activation

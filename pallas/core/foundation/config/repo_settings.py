@@ -629,11 +629,17 @@ def _upsert_repo_settings_items(
     from .ai_service_env import is_misplaced_ai_env_key
     from .webui_export_toml import _export_webui_inspection_toml_locked, rebuild_webui_json_sections
 
-    keys = sorted(
+    remove_keys = {
         (k or "").strip().upper()
-        for k in items
+        for k in remove
         if (k or "").strip() and not is_misplaced_ai_env_key((k or "").strip().upper())
-    )
+    }
+    updates = {
+        (k or "").strip().upper(): v
+        for k, v in items.items()
+        if (k or "").strip() and not is_misplaced_ai_env_key((k or "").strip().upper())
+    }
+    keys = sorted(updates.keys() | remove_keys)
     path = repo_webui_settings_path()
     with repo_webui_settings_lock(path):
         version = _write_revision.get()
@@ -651,23 +657,17 @@ def _upsert_repo_settings_items(
             raise ValueError("覆盖已变化，请刷新配置后重试")
         fallback = inherited_repo_settings(set(inherit)) if inherit else {}
         if hook := settings_change_hook.get():
-            updates = {k.strip().upper(): v for k, v in items.items()}
-            hook(doc, {key: None if key in inherit or key in remove else updates[key] for key in keys})
+            hook(doc, {key: None if key in inherit or key in remove_keys else updates[key] for key in keys})
             # 热载可能派生后台任务，不能把本次请求的写入上下文传给它们。
             settings_change_hook.set(None)
         if version:
             _write_revision.set(None)
         logger.info("配置落盘，keys [{}]（值已省略）", ",".join(keys))
-        for k, v in items.items():
-            key = (k or "").strip().upper()
-            if not key:
-                continue
-            if is_misplaced_ai_env_key(key):
-                continue
-            if key in inherit or key in remove:
+        for key in keys:
+            if key in inherit or key in remove_keys:
                 env.pop(key, None)
             else:
-                env[key] = v
+                env[key] = updates[key]
         doc["sections"] = rebuild_webui_json_sections(env)
         try:
             _atomic_write_text(
@@ -681,24 +681,21 @@ def _upsert_repo_settings_items(
         except Exception:
             logger.exception("配置落盘失败，keys [{}]", ",".join(keys))
             raise
-        for k, v in items.items():
-            key = (k or "").strip().upper()
-            if not key or is_misplaced_ai_env_key(key):
-                continue
+        for key in keys:
             _original_environment.setdefault(key, os.environ.get(key))
-            value = None if key in remove else fallback.get(key, v)
+            value = None if key in remove_keys else fallback.get(key, updates[key])
             if value is None:
                 os.environ.pop(key, None)
             else:
                 os.environ[key] = value
-    if any((k or "").strip().upper() == "PALLAS_COMMAND_PERMISSION_OVERRIDES" for k in items):
+    if "PALLAS_COMMAND_PERMISSION_OVERRIDES" in keys:
         try:
             from pallas.core.perm.config import clear_cmd_perm_cache
 
             clear_cmd_perm_cache()
         except Exception:
             pass
-    if any((k or "").strip().upper() == "PALLAS_COMMAND_LIMIT_OVERRIDES" for k in items):
+    if "PALLAS_COMMAND_LIMIT_OVERRIDES" in keys:
         try:
             from pallas.core.limits.config import clear_command_limits_cache
 
