@@ -167,27 +167,55 @@ def _bot_update_cache_key(plugin_config: Config, *, commit: str | None = None) -
     return f"update_check_bot:{track}:{branch}:{resolved_commit}:{token}"
 
 
-def _resolve_update_cache_keys_sync(plugin_config: Config) -> tuple[str, str]:
+_LOCAL_VERSION_CACHE_TTL_SEC = 5.0
+_LOCAL_VERSION_CACHE: tuple[float, int, int, str | None, str] | None = None
+_monotonic = time.monotonic
+
+
+def _read_local_version_pair_sync(get_commit, get_installed) -> tuple[str | None, str]:
+    commit = get_commit()
+    installed_tag = str(get_installed().get("tag") or "")
+    return commit, installed_tag
+
+
+async def _local_version_pair_async() -> tuple[str | None, str]:
+    global _LOCAL_VERSION_CACHE
     from .manager import get_bot_current_commit, get_installed_webui_version
 
-    commit = get_bot_current_commit()
-    installed_tag = str(get_installed_webui_version().get("tag") or "")
+    commit_fn_id = id(get_bot_current_commit)
+    installed_fn_id = id(get_installed_webui_version)
+    now = _monotonic()
+    cached = _LOCAL_VERSION_CACHE
+    if (
+        cached is not None
+        and cached[1] == commit_fn_id
+        and cached[2] == installed_fn_id
+        and now - cached[0] < _LOCAL_VERSION_CACHE_TTL_SEC
+    ):
+        return cached[3], cached[4]
+    commit, installed_tag = await asyncio.to_thread(
+        _read_local_version_pair_sync, get_bot_current_commit, get_installed_webui_version
+    )
+    _LOCAL_VERSION_CACHE = (_monotonic(), commit_fn_id, installed_fn_id, commit, installed_tag)
+    return commit, installed_tag
+
+
+async def _webui_update_cache_key_async(plugin_config: Config) -> str:
+    commit, installed_tag = await _local_version_pair_async()
+    return _webui_update_cache_key(plugin_config, commit=commit or "unknown", installed_tag=installed_tag)
+
+
+async def _bot_update_cache_key_async(plugin_config: Config) -> str:
+    commit, _ = await _local_version_pair_async()
+    return _bot_update_cache_key(plugin_config, commit=commit)
+
+
+async def _update_cache_keys_async(plugin_config: Config) -> tuple[str, str]:
+    commit, installed_tag = await _local_version_pair_async()
     return (
         _webui_update_cache_key(plugin_config, commit=commit or "unknown", installed_tag=installed_tag),
         _bot_update_cache_key(plugin_config, commit=commit),
     )
-
-
-async def _webui_update_cache_key_async(plugin_config: Config) -> str:
-    return await asyncio.to_thread(_webui_update_cache_key, plugin_config)
-
-
-async def _bot_update_cache_key_async(plugin_config: Config) -> str:
-    return await asyncio.to_thread(_bot_update_cache_key, plugin_config)
-
-
-async def _update_cache_keys_async(plugin_config: Config) -> tuple[str, str]:
-    return await asyncio.to_thread(_resolve_update_cache_keys_sync, plugin_config)
 
 
 _UPDATE_FRESH_SEC = 120.0
