@@ -306,6 +306,17 @@ async def test_select_blacklist():
         BanManager._blacklist_answer_reserve.clear()
 
 
+def test_image_ban_matches_delivery_or_file_only():
+    from packages.repeater.ban_manager import BanManager
+
+    first = {"reply": "[CQ:image,file=ABC.jpg,url=old]", "message_id": -4}
+    last = {"reply": "[CQ:image,file=other.jpg]", "message_id": 5}
+    history = {2: {1: [first, last]}}
+    assert BanManager.find_ban_reply(2, 1, "[CQ:image,url=new,file=abc.jpg]", history) is first
+    assert BanManager.find_ban_reply(2, 1, "[CQ:image,file=unknown.jpg]", history) is None
+    assert BanManager.find_ban_reply(2, 1, last["reply"], history, -4) is first
+
+
 @pytest.mark.asyncio
 async def test_ban_searches_other_bot_reply_cache():
     from packages.repeater.ban_manager import BanManager

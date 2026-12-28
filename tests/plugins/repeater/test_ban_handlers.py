@@ -7,18 +7,7 @@ import pytest
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("handler_name", "reason"),
-    [
-        ("handle_ban_reply", "not_allowed_reply"),
-        ("handle_ban_latest", "not_allowed_latest"),
-    ],
-)
-async def test_message_ban_handlers_apply_llm_negative_feedback_before_chat_ban(
-    monkeypatch,
-    handler_name,
-    reason,
-) -> None:
+async def test_message_ban_applies_llm_negative_feedback_before_chat_ban(monkeypatch) -> None:
     from packages.repeater.handlers import ban
 
     events: list[str] = []
@@ -45,14 +34,14 @@ async def test_message_ban_handlers_apply_llm_negative_feedback_before_chat_ban(
         reply=SimpleNamespace(message_id=40001),
     )
 
-    await getattr(ban, handler_name)(bot, event, {})
+    await ban.handle_ban_reply(bot, event, {})
 
     feedback.assert_awaited_once_with(
         bot_id="10001",
         group_id="20001",
         bot_message_id="40001",
         actor_id="30001",
-        reason=reason,
+        reason="not_allowed_reply",
     )
     chat_ban.assert_awaited_once()
     bot.delete_msg.assert_awaited_once_with(message_id=40001)
@@ -105,6 +94,8 @@ async def test_reply_feedback_failure_does_not_block_ban(monkeypatch) -> None:
     monkeypatch.setattr(ban, "apply_llm_negative_feedback_for_bot_message", feedback)
     monkeypatch.setattr(ban.Chat, "ban", chat_ban)
     monkeypatch.setattr(ban, "resolve_ban_reply_raw", AsyncMock(return_value="target"))
+    finish_ack = AsyncMock()
+    monkeypatch.setattr(ban, "finish_ban_ack", finish_ack)
     bot = SimpleNamespace(delete_msg=AsyncMock())
     event = SimpleNamespace(
         self_id=10001,
@@ -115,6 +106,7 @@ async def test_reply_feedback_failure_does_not_block_ban(monkeypatch) -> None:
 
     await ban.handle_ban_reply(bot, event, {})
 
+    finish_ack.assert_awaited_once()
     chat_ban.assert_awaited_once()
     bot.delete_msg.assert_awaited_once_with(message_id=40001)
 
@@ -157,28 +149,52 @@ async def test_ban_latest_without_reply_does_not_raise(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_latest_feedback_failure_does_not_block_ban(monkeypatch) -> None:
+async def test_quoted_latest_only_targets_the_quoted_bot() -> None:
     from packages.repeater.handlers import ban
 
-    feedback = AsyncMock(side_effect=RuntimeError("ledger unavailable"))
-    chat_ban = AsyncMock(return_value=False)
-    finish_ack = AsyncMock()
-    monkeypatch.setattr(ban, "apply_llm_negative_feedback_for_bot_message", feedback)
-    monkeypatch.setattr(ban.Chat, "ban", chat_ban)
-    monkeypatch.setattr(ban, "finish_ban_ack", finish_ack)
-    bot = SimpleNamespace(delete_msg=AsyncMock())
     event = SimpleNamespace(
-        self_id=10001,
-        group_id=20001,
-        user_id=30001,
-        reply=SimpleNamespace(message_id=40001),
+        self_id=1,
+        is_tome=lambda: True,
+        get_plaintext=lambda: "不可以发这个",
+        reply=SimpleNamespace(sender=SimpleNamespace(user_id=1)),
     )
+    assert await ban.is_ban_reply_trigger(event)
+    assert not await ban.is_ban_latest_trigger(None, event, {})
+    event.reply.sender.user_id = 2
+    assert not await ban.is_ban_reply_trigger(event)
 
-    await ban.handle_ban_latest(bot, event, {})
 
-    chat_ban.assert_awaited_once()
-    bot.delete_msg.assert_awaited_once_with(message_id=40001)
-    finish_ack.assert_not_awaited()
+@pytest.mark.asyncio
+async def test_positive_raw_reply_bypasses_llm():
+    from packages.llm_chat.message_runtime_handler import LlmChatDirectHandler
+
+    context = SimpleNamespace(is_to_me=True, command_traffic=False, plain_text="不可以")
+    event = SimpleNamespace(raw_message="[CQ:reply,id=42]不可以", reply=None)
+    outcome = await LlmChatDirectHandler().handle(context, bot=None, event=event)
+    assert outcome.fallback_to_matcher and not outcome.handled
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("applied", [True, False])
+async def test_raw_reply_ack_after_recall_failure(monkeypatch, applied):
+    from nonebot.adapters.onebot.v11.exception import ActionFailed
+
+    from packages.repeater.handlers import ban
+
+    feedback = AsyncMock(return_value=SimpleNamespace(applied=applied))
+    ack = AsyncMock()
+    monkeypatch.setattr(ban, "apply_llm_negative_feedback_for_bot_message", feedback)
+    monkeypatch.setattr(ban.Chat, "ban", AsyncMock(return_value=False))
+    monkeypatch.setattr(ban, "finish_ban_ack", ack)
+    bot = SimpleNamespace(
+        get_msg=AsyncMock(return_value={"message": "target", "group_id": 2, "sender": {"user_id": 1}}),
+        delete_msg=AsyncMock(side_effect=ActionFailed(retcode=100)),
+    )
+    event = SimpleNamespace(self_id=1, group_id=2, user_id=3, reply=None, raw_message="[CQ:reply,id=-4]不可以")
+    await ban.handle_ban_reply(bot, event, {})
+    bot.delete_msg.assert_awaited_once_with(message_id=-4)
+    assert feedback.await_args.kwargs["bot_message_id"] == "-4"
+    assert ack.await_count == int(applied)
 
 
 @pytest.mark.asyncio

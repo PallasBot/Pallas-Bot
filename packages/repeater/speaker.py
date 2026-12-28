@@ -38,14 +38,14 @@ class Speaker:
     _failed_activity: dict[int, int] = {}
 
     @staticmethod
-    async def confirm_speech(group_id, bot_id, message, reply_dict, reply_lock, *, first=True):
+    async def confirm_speech(group_id, bot_id, message, reply_dict, reply_lock, *, first=True, message_id=None):
         text = str(message)
         async with reply_lock:
             history = reply_dict[group_id][bot_id]
             base = {"time": int(time.time()), "pre_raw_message": Speaker.SPEAK_FLAG, "pre_keywords": Speaker.SPEAK_FLAG}
             if first:
                 history.append({**base, "reply": Speaker.REPLY_FLAG, "reply_keywords": Speaker.REPLY_FLAG})
-            history.append({**base, "reply": text, "reply_keywords": Speaker.SPEAK_FLAG})
+            history.append({**base, "reply": text, "reply_keywords": Speaker.SPEAK_FLAG, "message_id": message_id})
             del history[: -Responder.SAVE_RESERVED_SIZE]
             Speaker._recent_speak[group_id].append(text)
 

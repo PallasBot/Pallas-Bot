@@ -26,7 +26,7 @@ class ReplyBundle:
 @dataclass
 class PreparedReplies:
     messages: list[Message]
-    confirm: Callable[[Message], Awaitable[None]]
+    confirm: Callable[[Message, int | None], Awaitable[None]]
     pre_keywords: str
     reply_keywords: str
     corpus_token: str | None = "global"

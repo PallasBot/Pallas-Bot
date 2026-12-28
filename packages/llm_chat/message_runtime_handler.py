@@ -38,9 +38,7 @@ class LlmChatDirectHandler:
         plain = context.plain_text.strip()
         event_reply = getattr(event, "reply", None)
         raw_reply_id = extract_reply_id_from_raw_message(str(getattr(event, "raw_message", "") or ""))
-        if plain == "不可以发这个" or (
-            "不可以" in plain and (event_reply or (raw_reply_id is not None and raw_reply_id < 0))
-        ):
+        if plain == "不可以发这个" or ("不可以" in plain and (event_reply or raw_reply_id is not None)):
             return HandlingOutcome(handled=False, fallback_to_matcher=True, fallback_reason="ban_reply_command")
         from pallas.core.perm.check import satisfies_command_permission
         from pallas.core.platform.ingress.reply_coordination import trace_decision

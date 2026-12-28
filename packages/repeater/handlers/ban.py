@@ -9,7 +9,7 @@ import re
 from nonebot import logger, on_message, on_notice
 from nonebot.adapters import Bot  # noqa: TC002
 from nonebot.adapters.onebot.v11 import GroupMessageEvent, GroupRecallNoticeEvent, Message
-from nonebot.exception import ActionFailed
+from nonebot.exception import ActionFailed, NetworkError
 from nonebot.rule import Rule
 from nonebot.typing import T_State  # noqa: TC002
 
@@ -40,15 +40,16 @@ async def apply_llm_negative_feedback_safely(
     bot_message_id: int | str,
     actor_id: int | str,
     reason: str,
-) -> None:
+) -> bool:
     try:
-        await apply_llm_negative_feedback_for_bot_message(
+        result = await apply_llm_negative_feedback_for_bot_message(
             bot_id=str(bot_id),
             group_id=str(group_id),
             bot_message_id=str(bot_message_id),
             actor_id=str(actor_id),
             reason=reason,
         )
+        return result is not None and result.applied
     except Exception:
         from pallas.core.foundation.logging import log_rate_limited
 
@@ -60,13 +61,14 @@ async def apply_llm_negative_feedback_safely(
             bot_id,
             group_id,
         )
+        return False
 
 
 async def finish_ban_ack(finish, event: GroupMessageEvent | GroupRecallNoticeEvent) -> None:
     """回执发送失败（如 QQ result=120）不影响已完成的 ban。"""
     try:
         await finish(_BAN_ACK_TEXT)
-    except ActionFailed as e:
+    except (ActionFailed, NetworkError) as e:
         logger.warning(
             "bot [{}] ban ack send failed group [{}]: {}",
             event.self_id,
@@ -105,12 +107,16 @@ async def resolve_ban_reply_raw(bot: Bot, event: GroupMessageEvent) -> str:
 
     try:
         msg = await bot.get_msg(message_id=reply_id)
-    except ActionFailed:
+    except (ActionFailed, NetworkError):
         logger.warning(
             format_business_event("禁言目标读取", "失败", bot=event.self_id, group=event.group_id, message_id=reply_id)
         )
         return ""
 
+    if str(msg.get("group_id")) != str(event.group_id) or str(msg.get("sender", {}).get("user_id")) != str(
+        event.self_id
+    ):
+        return ""
     return extract_ban_reply_raw_from_message(Message(msg["message"]))
 
 
@@ -123,6 +129,8 @@ async def is_ban_reply_trigger(event: GroupMessageEvent) -> bool:
         return False
     if not await is_reply(event):
         return False
+    if event.reply:
+        return event.reply.sender.user_id == event.self_id
     return event_targets_self(event)
 
 
@@ -150,7 +158,7 @@ async def message_is_ban(bot: Bot, event: GroupMessageEvent, state: T_State) -> 
 async def is_ban_latest_trigger(bot: Bot, event: GroupMessageEvent, state: T_State) -> bool:
     if not await message_is_ban(bot, event, state):
         return False
-    return event_targets_self(event)
+    return not event_has_reply_target(event) and event_targets_self(event)
 
 
 ban_msg = on_message(
@@ -178,117 +186,80 @@ ban_msg_latest = on_message(
 @ban_msg.handle()
 async def handle_ban_reply(bot: Bot, event: GroupMessageEvent, state: T_State):
     raw_message = await resolve_ban_reply_raw(bot, event)
-    if not raw_message.strip():
-        logger.debug(
-            format_business_event("复读禁言", "已跳过", bot=event.self_id, group=event.group_id, reason="empty_target")
+    message_id = event.reply.message_id if event.reply else extract_reply_id_from_raw_message(event.raw_message)
+    if message_id is None or not raw_message.strip():
+        logger.info(
+            "Bot [{}] could not verify ban target [{}] in group [{}]", event.self_id, message_id, event.group_id
         )
         return
 
-    logger.debug(
-        format_business_event(
-            "复读禁言", "已准备", bot=event.self_id, group=event.group_id, content_len=len(raw_message)
+    try:
+        await bot.delete_msg(message_id=message_id)
+        recalled = True
+    except (ActionFailed, NetworkError):
+        recalled = False
+    feedback = await apply_llm_negative_feedback_safely(
+        bot_id=event.self_id,
+        group_id=event.group_id,
+        bot_message_id=message_id,
+        actor_id=event.user_id,
+        reason="not_allowed_reply",
+    )
+    banned = await Chat.ban(event.group_id, event.self_id, raw_message, str(event.user_id), message_id)
+    logger.info(
+        format_plugin_event(
+            "ban",
+            f"Bot [{event.self_id}] processed message [{message_id}] in group [{event.group_id}] "
+            f"for user [{event.user_id}]: recall [{recalled}], LLM feedback [{feedback}], repeater ban [{banned}]",
         )
     )
+    if recalled or feedback or banned:
+        await acknowledge_once(event, state, ban_msg.finish)
 
-    if event.reply:
-        try:
-            await bot.delete_msg(message_id=event.reply.message_id)  # type: ignore
-        except ActionFailed:
-            logger.warning(
-                format_business_event(
-                    "禁言目标撤回", "失败", bot=event.self_id, group=event.group_id, content_len=len(raw_message)
-                )
-            )
 
-    if event.reply:
-        await apply_llm_negative_feedback_safely(
-            bot_id=event.self_id,
-            group_id=event.group_id,
-            bot_message_id=event.reply.message_id,
-            actor_id=event.user_id,
-            reason="not_allowed_reply",
-        )
-    banned = await Chat.ban(event.group_id, event.self_id, raw_message, str(event.user_id))
-    if banned:
-        logger.info(
-            format_plugin_event(
-                "ban",
-                f"Bot [{event.self_id}] banned a repeater reply in group [{event.group_id}] "
-                f"at user [{event.user_id}]'s request",
-            )
-        )
-        if not state.get(DREAM_BAN_ACK_SENT_STATE_KEY):
-            state[REPEATER_BAN_ACK_SENT_STATE_KEY] = True
-            await finish_ban_ack(ban_msg.finish, event)
-    else:
-        logger.debug(
-            format_business_event("复读禁言", "未命中", bot=event.self_id, group=event.group_id, user=event.user_id)
-        )
+async def acknowledge_once(event, state: T_State, finish) -> None:
+    if state.get(DREAM_BAN_ACK_SENT_STATE_KEY) or state.get(REPEATER_BAN_ACK_SENT_STATE_KEY):
+        return
+    state[REPEATER_BAN_ACK_SENT_STATE_KEY] = True
+    await finish_ban_ack(finish, event)
 
 
 @ban_recalled_msg.handle()
 async def handle_ban_recalled(bot: Bot, event: GroupRecallNoticeEvent, state: T_State):
     try:
         msg = await bot.get_msg(message_id=event.message_id)
-    except ActionFailed:
+    except (ActionFailed, NetworkError):
         logger.warning(
             "[Repeater] Failed to read mute target for bot [{}] and message [{}]", event.self_id, event.message_id
         )
-        return
+        raw_message = ""
+    else:
+        raw_message = ban_raw_from_recalled_api_payload(msg["message"])
 
-    raw_message = ban_raw_from_recalled_api_payload(msg["message"])
-
-    logger.debug(
-        format_business_event(
-            "复读禁言", "已准备", bot=event.self_id, group=event.group_id, content_len=len(raw_message)
-        )
-    )
-
-    await apply_llm_negative_feedback_safely(
+    feedback = await apply_llm_negative_feedback_safely(
         bot_id=event.self_id,
         group_id=event.group_id,
         bot_message_id=event.message_id,
         actor_id=event.operator_id,
         reason="admin_recall",
     )
-    banned = await Chat.ban(event.group_id, event.self_id, raw_message, str(f"recall by {event.operator_id}"))
-    if banned:
-        logger.info(
-            format_plugin_event(
-                "ban",
-                f"Bot [{event.self_id}] banned a recalled repeater reply in group [{event.group_id}] "
-                f"at operator [{event.operator_id}]'s request",
-            )
-        )
-        if not state.get(DREAM_BAN_ACK_SENT_STATE_KEY):
-            state[REPEATER_BAN_ACK_SENT_STATE_KEY] = True
-            await finish_ban_ack(ban_recalled_msg.finish, event)
-    elif not state.get(DREAM_BAN_ACK_SENT_STATE_KEY):
-        pass
+    banned = await Chat.ban(
+        event.group_id, event.self_id, raw_message, f"recall by {event.operator_id}", event.message_id
+    )
+    logger.info(
+        "Bot [{}] processed recalled message [{}] in group [{}]: LLM feedback [{}], repeater ban [{}]",
+        event.self_id,
+        event.message_id,
+        event.group_id,
+        feedback,
+        banned,
+    )
+    if banned or feedback:
+        await acknowledge_once(event, state, ban_recalled_msg.finish)
 
 
 @ban_msg_latest.handle()
 async def handle_ban_latest(bot: Bot, event: GroupMessageEvent, state: T_State):
-    logger.debug(
-        format_business_event("复读禁言", "已准备", bot=event.self_id, group=event.group_id, target="latest_reply")
-    )
-
-    if event.reply:
-        try:
-            await bot.delete_msg(message_id=event.reply.message_id)  # type: ignore
-        except ActionFailed:
-            logger.warning(
-                "[Repeater] Failed to recall mute target for bot [{}] in group [{}]", event.self_id, event.group_id
-            )
-
-    if event.reply:
-        await apply_llm_negative_feedback_safely(
-            bot_id=event.self_id,
-            group_id=event.group_id,
-            bot_message_id=event.reply.message_id,
-            actor_id=event.user_id,
-            reason="not_allowed_latest",
-        )
     if await Chat.ban(event.group_id, event.self_id, "", str(event.user_id)):
         logger.info(
             format_plugin_event(
@@ -297,4 +268,6 @@ async def handle_ban_latest(bot: Bot, event: GroupMessageEvent, state: T_State):
                 f"at user [{event.user_id}]'s request",
             )
         )
-        await finish_ban_ack(ban_msg_latest.finish, event)
+        await acknowledge_once(event, state, ban_msg_latest.finish)
+    else:
+        logger.info("Bot [{}] found no latest repeater reply to ban in group [{}]", event.self_id, event.group_id)

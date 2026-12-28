@@ -242,8 +242,8 @@ class Chat:
         return await Speaker.speak(Chat._reply_dict, Chat._reply_lock, Chat._recent_topics, Chat._topics_lock)
 
     @staticmethod
-    async def ban(group_id: int, bot_id: int, ban_raw_message: str, reason: str) -> bool:
-        return await BanManager.ban(group_id, bot_id, ban_raw_message, reason, Chat._reply_dict)
+    async def ban(group_id: int, bot_id: int, ban_raw_message: str, reason: str, message_id: int | None = None) -> bool:
+        return await BanManager.ban(group_id, bot_id, ban_raw_message, reason, Chat._reply_dict, message_id)
 
     @staticmethod
     async def get_random_message_from_each_group() -> dict[int, MessageModel]:

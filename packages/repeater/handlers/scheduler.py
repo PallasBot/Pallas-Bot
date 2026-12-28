@@ -113,7 +113,7 @@ async def speak_up():
             from pallas.product.llm.sticker_followup import suppress_outgoing_sticker_followup
 
             with suppress_outgoing_sticker_followup():
-                await bot.call_api("send_group_msg", message=outgoing, group_id=group_id)
+                result = await bot.call_api("send_group_msg", message=outgoing, group_id=group_id)
         except ActionFailed as e:
             reason = classify_send_queue_error("send_group_msg", e)
             if latest is not None and reason in {"delivery_unconfirmed", "message_rejected"}:
@@ -122,10 +122,19 @@ async def speak_up():
                 quarantine_media(bot_id, msg)
             logger.warning("Bot [{}] failed proactive speech in group [{}] due to [{}]", bot_id, group_id, reason)
             return
+        from pallas.core.platform.ai_callback.delivery import parse_delivery_message_id
         from pallas.core.platform.ingress.repeater_groups import record_speech
 
         record_speech(group_id)
-        await Speaker.confirm_speech(group_id, bot_id, msg, Chat._reply_dict, Chat._reply_lock, first=first)
+        await Speaker.confirm_speech(
+            group_id,
+            bot_id,
+            msg,
+            Chat._reply_dict,
+            Chat._reply_lock,
+            first=first,
+            message_id=parse_delivery_message_id(result),
+        )
         first = False
         logger.info(format_plugin_event("speak_up", f"Bot [{bot_id}] spoke up in group [{group_id}]: {msg}"))
         await maybe_send_repeater_sticker_followup(bot, group_id, str(msg))

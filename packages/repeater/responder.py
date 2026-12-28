@@ -315,7 +315,7 @@ class Responder(ReplyDecision):
 
         first = True
 
-        async def confirm(message: Message) -> None:
+        async def confirm(message: Message, message_id: int | None = None) -> None:
             nonlocal first
             text = str(message)
             async with reply_lock:
@@ -324,7 +324,7 @@ class Responder(ReplyDecision):
                 if first:
                     history.append({**base, "reply": Responder.REPLY_FLAG, "reply_keywords": Responder.REPLY_FLAG})
                     first = False
-                history.append({**base, "reply": text, "reply_keywords": answer_keywords})
+                history.append({**base, "reply": text, "reply_keywords": answer_keywords, "message_id": message_id})
                 del history[: -Responder.SAVE_RESERVED_SIZE]
             async with topics_lock:
                 if "[CQ:" not in text:

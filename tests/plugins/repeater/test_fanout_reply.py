@@ -303,7 +303,7 @@ async def test_send_repeater_answers_registers_sent_message_for_reply_context(mo
 
     await fanout_reply.send_repeater_answers(10001, 20002, prepared)
     assert attempts == [1]
-    confirm.assert_awaited_once_with(Message("复读回复"))
+    confirm.assert_awaited_once_with(Message("复读回复"), 70001)
     preview = timeline.snapshot_message_preview((20002, -700, 10001))
     assert preview is not None
     assert preview["source"] == "群友原话"

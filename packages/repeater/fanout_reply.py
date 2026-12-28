@@ -382,15 +382,16 @@ async def deliver_repeater_answers(bot_id: int, group_id: int, answers, *, fanou
                 mode = "cross" if answers.reply_source == "cross_group" else "local"
                 record_delivery(key, "repeat" if answers.continuous_repeat else mode)
             trace_decision(group_id, source_id, bot_id, "repeater_delivery", "sent")
-            if isinstance(answers, PreparedReplies):
-                await answers.confirm(msg)
             from pallas.core.platform.ai_callback.delivery import parse_delivery_message_id
             from pallas.product.llm.bot_reply_context import record_bot_reply_context
 
+            message_id = parse_delivery_message_id(result)
+            if isinstance(answers, PreparedReplies):
+                await answers.confirm(msg, message_id)
             record_bot_reply_context(
                 group_id=group_id,
                 bot_id=bot_id,
-                message_id=parse_delivery_message_id(result),
+                message_id=message_id,
                 text=str(msg),
             )
             logger.info(

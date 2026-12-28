@@ -15,6 +15,16 @@ plugin_config = get_repeater_config()
 blacklist_repo = make_blacklist_repository()
 
 
+def image_files(message: str) -> tuple[str, ...]:
+    files = []
+    for segment in re.findall(r"\[CQ:image,[^\]]*\]", message):
+        match = re.search(r",file=([^,\]]+)", segment)
+        if not match or match[1].startswith("base64://"):
+            return ()
+        files.append(match[1].casefold())
+    return tuple(files)
+
+
 class BanManager:
     """复读插件的禁言/黑名单管理"""
 
@@ -27,32 +37,25 @@ class BanManager:
     _blacklist_answer_reserve = defaultdict(set)  # 候选黑名单
 
     @staticmethod
-    def find_ban_reply(group_id: int, bot_id: int, ban_raw_message: str, reply_dict: dict) -> dict | None:
-        if group_id not in reply_dict:
-            return None
-
-        reply_data = reply_dict[group_id][bot_id][::-1]
-        ban_reply = None
-
-        for reply in reply_data:
-            cur_reply = reply["reply"]
-            # 为空时就直接 ban 最后一条回复
-            if not ban_raw_message or ban_raw_message in cur_reply:
-                ban_reply = reply
-                break
-
-        # 这种情况一般是有些 CQ 码，牛牛发送的时候，和被回复的时候，里面的内容不一样
-        if not ban_reply:
-            search = re.search(r"(\[CQ:[a-zA-z0-9-_.]+)", ban_raw_message)
-            if search:
-                type_keyword = search.group(1)
-                for reply in reply_data:
-                    cur_reply = reply["reply"]
-                    if type_keyword in cur_reply:
-                        ban_reply = reply
-                        break
-
-        return ban_reply
+    def find_ban_reply(
+        group_id: int, bot_id: int, ban_raw_message: str, reply_dict: dict, message_id: int | None = None
+    ) -> dict | None:
+        history = reply_dict.get(group_id, {}).get(bot_id, [])
+        if message_id is not None:
+            for reply in reversed(history):
+                if reply.get("message_id") == message_id:
+                    return reply
+        files = image_files(ban_raw_message)
+        for reply in reversed(history):
+            if message_id is not None and reply.get("message_id") is not None:
+                continue
+            if not ban_raw_message and message_id is None:
+                return reply
+            if ban_raw_message and (
+                ban_raw_message == reply["reply"] or (files and files == image_files(reply["reply"]))
+            ):
+                return reply
+        return None
 
     @staticmethod
     def iter_ban_bot_ids(group_id: int, bot_id: int, reply_dict: dict) -> list[int]:
@@ -85,13 +88,16 @@ class BanManager:
         }
 
     @staticmethod
-    async def ban(group_id: int, bot_id: int, ban_raw_message: str, reason: str, reply_dict: dict) -> bool:
+    async def ban(
+        group_id: int, bot_id: int, ban_raw_message: str, reason: str, reply_dict: dict, message_id: int | None = None
+    ) -> bool:
         """
         禁止以后回复这句话，仅对该群有效果
         """
         ban_reply = None
-        for candidate_bot_id in BanManager.iter_ban_bot_ids(group_id, bot_id, reply_dict):
-            ban_reply = BanManager.find_ban_reply(group_id, candidate_bot_id, ban_raw_message, reply_dict)
+        candidates = [bot_id] if message_id is not None else BanManager.iter_ban_bot_ids(group_id, bot_id, reply_dict)
+        for candidate_bot_id in candidates:
+            ban_reply = BanManager.find_ban_reply(group_id, candidate_bot_id, ban_raw_message, reply_dict, message_id)
             if ban_reply:
                 break
         if not ban_reply:
