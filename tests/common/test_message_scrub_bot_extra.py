@@ -449,3 +449,71 @@ def test_migrate_bot_config_includes_scrub_extra() -> None:
     assert "message_scrub_extra" in insert.stmt.set_
     assert "disabled_plugins" in insert.stmt.set_
     assert session.committed is True
+
+
+def test_message_recorder_scrub_blocked_excludes_bot_only_terms(scrub_env, monkeypatch):
+    from nonebot.adapters.onebot.v11 import GroupMessageEvent, Message
+
+    from pallas.core.platform.ingress.message_recorder import MessageRecorder
+    from pallas.product.message_scrub.history import history_messages
+
+    monkeypatch.setenv("PALLAS_MESSAGE_SCRUB_ENABLED", "true")
+    monkeypatch.setenv("PALLAS_SCRUB_HISTORY_RETAIN", "true")
+    monkeypatch.setenv("PALLAS_SCRUB_HISTORY_MARK", "true")
+    monkeypatch.setenv("PALLAS_SCRUB_HISTORY_AI", "false")
+    reload_message_scrub_caches()
+    group_extra.apply_bot_scrub_extra_local(100, ["botonly"])
+    group_extra.apply_group_scrub_extra_local(42, ["grouponly"])
+
+    def _make_event(text: str, msg_id: int) -> GroupMessageEvent:
+        return GroupMessageEvent.model_construct(
+            time=1,
+            self_id=100,
+            post_type="message",
+            sub_type="normal",
+            user_id=9,
+            message_type="group",
+            message_id=msg_id,
+            message=Message(text),
+            original_message=Message(text),
+            raw_message=text,
+            font=0,
+            sender=SimpleNamespace(user_id=9, nickname="u", card="", role="member"),
+            group_id=42,
+        )
+
+    bot = SimpleNamespace(self_id="100")
+    recorder = MessageRecorder()
+    recorder.capture(_make_event("botonly", 1), bot)
+    recorder.capture(_make_event("grouponly", 2), bot)
+    msg_bot, _ = recorder._queue.get_nowait()
+    msg_group, _ = recorder._queue.get_nowait()
+
+    assert msg_bot.scrub_blocked is False
+    assert msg_group.scrub_blocked is True
+    assert history_messages([msg_bot], group_id=42, bot_id=100) == []
+    assert history_messages([msg_bot], group_id=42, bot_id=200) == [msg_bot]
+    assert history_messages([msg_group], group_id=42, bot_id=200) == []
+
+    monkeypatch.setenv("PALLAS_SCRUB_HISTORY_RETAIN", "false")
+    reload_message_scrub_caches()
+    recorder.capture(_make_event("botonly", 3), bot)
+    assert recorder._queue.empty()
+
+
+def test_refresh_work_history_config_tracks_scrub_enabled(scrub_env, monkeypatch):
+    from pallas.product.message_scrub import history as scrub_history
+
+    monkeypatch.setenv("PALLAS_MESSAGE_SCRUB_ENABLED", "true")
+    disk: dict[str, str] = {"PALLAS_MESSAGE_SCRUB_ENABLED": "false"}
+    monkeypatch.setattr(scrub_history, "merged_repo_settings_upper", lambda: dict(disk))
+    monkeypatch.setattr(scrub_history, "inherited_repo_settings", lambda keys: dict.fromkeys(keys))
+
+    keys = scrub_history.refresh_work_history_config(set())
+    assert "PALLAS_MESSAGE_SCRUB_ENABLED" in keys
+    assert scrub_history.is_message_scrub_enabled() is False
+
+    disk.clear()
+    keys = scrub_history.refresh_work_history_config(keys)
+    assert "PALLAS_MESSAGE_SCRUB_ENABLED" not in keys
+    assert scrub_history.is_message_scrub_enabled() is True

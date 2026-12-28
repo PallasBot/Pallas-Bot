@@ -1,5 +1,6 @@
 """历史读取按消费账号复查；每批只读取一次配置和本地词表。"""
 
+import os
 from collections.abc import Iterable
 from typing import Literal
 
@@ -11,6 +12,8 @@ from .local_lexicon import local_automaton, reload_local_lexicon_caches
 
 type HistoryUse = Literal["ai", "memory", "summary"]
 
+_ENABLED_ENV_KEY = "PALLAS_MESSAGE_SCRUB_ENABLED"
+
 
 def refresh_work_history_config(previous_keys: set[str]) -> set[str]:
     """work 启动环境保留旧值，按磁盘快照更新本地匹配和群洞察策略。"""
@@ -18,9 +21,18 @@ def refresh_work_history_config(previous_keys: set[str]) -> set[str]:
     disk = merged_repo_settings_upper()
     names = ("inbound_filter_substrings", "scrub_lexicon_path", "scrub_lexicon_extra", "scrub_history_summary")
     fields = {f"PALLAS_{name.upper()}": name for name in names}
-    keys = fields.keys() & disk.keys()
-    changes = {fields[key]: disk[key] for key in keys}
-    removed = previous_keys - keys
+    tracked = fields.keys() | {_ENABLED_ENV_KEY}
+    keys = tracked & disk.keys()
+    if _ENABLED_ENV_KEY in disk:
+        os.environ[_ENABLED_ENV_KEY] = disk[_ENABLED_ENV_KEY]
+    elif _ENABLED_ENV_KEY in previous_keys:
+        inherited = inherited_repo_settings({_ENABLED_ENV_KEY}).get(_ENABLED_ENV_KEY)
+        if inherited is None:
+            os.environ.pop(_ENABLED_ENV_KEY, None)
+        else:
+            os.environ[_ENABLED_ENV_KEY] = inherited
+    changes = {fields[key]: disk[key] for key in fields.keys() & disk.keys()}
+    removed = (previous_keys & fields.keys()) - keys
     if removed:
         for key, value in inherited_repo_settings(removed).items():
             name = fields[key]
