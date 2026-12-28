@@ -579,6 +579,22 @@ def inherited_repo_settings(keys: set[str]) -> dict[str, str | None]:
     return {key: raw for key, (_, raw) in inherited_repo_entries(keys).items()}
 
 
+def original_repo_env_value(key: str) -> str | None:
+    """返回首次应用磁盘配置前的环境值，包括启动时尚未覆盖的键。"""
+    return _original_environment.setdefault(key, os.environ.get(key))
+
+
+def restart_environment() -> dict[str, str]:
+    """恢复配置写入前的环境，让新进程重新读取磁盘配置。"""
+    env = os.environ.copy()
+    for key, original in _original_environment.copy().items():
+        if original is None:
+            env.pop(key, None)
+        else:
+            env[key] = original
+    return env
+
+
 def apply_repo_settings_to_environ() -> None:
     """在 ``nonebot.init()`` 前调用：将磁盘配置写入 ``os.environ``。"""
     from pallas.core.foundation.command_start_config import DEFAULT_COMMAND_START_JSON
@@ -588,14 +604,16 @@ def apply_repo_settings_to_environ() -> None:
     for k, v in merged_repo_settings_upper().items():
         if is_misplaced_ai_env_key(k):
             continue
-        _original_environment.setdefault(k, os.environ.get(k))
+        original_repo_env_value(k)
         if k not in os.environ:
             os.environ[k] = v
     # NoneBot 默认仅 ``{"/"}``；发行缺省带上空前缀，中文命令无需斜杠。
     if "COMMAND_START" not in os.environ:
+        original_repo_env_value("COMMAND_START")
         os.environ["COMMAND_START"] = DEFAULT_COMMAND_START_JSON
     # htmlrender 渲染后端（森空岛等出图插件及框架内渲染所需）；playwright 依赖随主依赖安装。
     if "RENDER_BACKEND" not in os.environ:
+        original_repo_env_value("RENDER_BACKEND")
         os.environ["RENDER_BACKEND"] = "playwright"
 
 

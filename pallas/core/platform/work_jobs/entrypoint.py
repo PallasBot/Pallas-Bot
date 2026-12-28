@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from importlib import metadata
 
 import nonebot
@@ -81,8 +82,14 @@ def main() -> None:
         raise
 
 
-def _main() -> None:
+def init_work_settings() -> None:
+    if os.environ.pop("PALLAS_WORK_SCRUB_INJECTED", None) == "1":
+        os.environ.pop("PALLAS_MESSAGE_SCRUB_ENABLED", None)
     apply_repo_settings_to_environ()
+
+
+def _main() -> None:
+    init_work_settings()
     install_uvloop()
     from pallas.core.platform.work_jobs.result_committer import SEND_JOB_KIND
 

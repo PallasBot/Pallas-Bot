@@ -384,3 +384,17 @@ def test_config_search_indexes_metadata_without_reading_values_or_hidden_fields(
     assert "hidden-secret" not in repr(index)
     assert all("current" not in row and "default" not in row for row in index["fields"])
     assert any(row["name"] == "web_search_provider" and row["surface"] == "search" for row in index["fields"])
+
+
+def test_incomplete_group_rollback_cannot_restore_a_larger_scope(monkeypatch):
+    from pallas.console.webui import config_history as history
+
+    key = history.GROUPS
+    fields = {key: {"env_key": "GROUPS", "can_inherit": True, "kind": "json"}}
+    change = {"field": key, "before": None, "after": "{}", "hidden": False}
+    monkeypatch.setattr(history, "history", lambda _: [{"id": "batch", "changes": [change]}])
+    monkeypatch.setattr(history.repo, "_load_webui_json_upper", lambda: {"GROUPS": "{}"})
+    for partial in ({"group": "1"}, {"field": key, "group": ""}, {"field": key, "group": None},
+                    {"field": key, "group": "0"}, {"field": "other", "group": "1"}):
+        with pytest.raises(ValueError, match="群"):
+            history.rollback("repeater", {"id": "batch", **partial}, fields)

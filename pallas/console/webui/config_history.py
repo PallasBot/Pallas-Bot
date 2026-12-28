@@ -1,6 +1,7 @@
 """插件表单变更随 webui.json 原子写入。只保留可安全展示的字段值。"""
 
 import json
+import re
 import time
 from typing import Any
 from uuid import uuid4
@@ -75,6 +76,10 @@ def restore_group(change: dict, current: str | None, group: str) -> dict:
 def rollback(plugin: str, request: Any, fields: dict) -> tuple[dict, dict]:
     if not isinstance(request, dict) or not request.get("id"):
         raise ValueError("请选择历史记录")
+    if "group" in request:
+        group = request["group"]
+        if request.get("field") != GROUPS or not isinstance(group, str) or not re.fullmatch(r"[1-9][0-9]*", group):
+            raise ValueError("单群恢复必须指定群覆盖字段和有效群号")
     row = next((r for r in history(plugin) if r["id"] == request["id"]), None)
     if not row:
         raise ValueError("历史记录已过期")
@@ -89,7 +94,7 @@ def rollback(plugin: str, request: Any, fields: dict) -> tuple[dict, dict]:
         if change["hidden"] or not field or field.get("can_inherit") is None:
             raise ValueError("含受保护或不可恢复的项目，请逐项恢复")
         key = field["env_key"]
-        if request.get("group") and request.get("field") == GROUPS:
+        if "group" in request:
             expected[key] = current.get(key)
             patch[name] = restore_group(change, expected[key], request["group"])
             continue

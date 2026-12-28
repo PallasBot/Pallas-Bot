@@ -20,13 +20,15 @@ from pallas.product.message_scrub import (
 
 @pytest.mark.asyncio
 async def test_console_bot_terms_patch(webui_modules, scrub_env, monkeypatch):
-    from packages.pb_webui.instances_configs_api import _BotConfigPatch, _apply_bot_config_patch
+    from packages.pb_webui.instances_configs_api import _apply_bot_config_patch, _BotConfigPatch
     from pallas.core.foundation.db.pallas_console_data import bot_config_to_public
 
     row = SimpleNamespace(account=100, admins=[], taken_name={}, drunk={}, disabled_plugins=[])
     repo = AsyncMock()
     repo.get.return_value = row
-    repo.upsert_fields.side_effect = lambda account, fields: setattr(row, "message_scrub_extra", fields["message_scrub_extra"])
+    repo.upsert_fields.side_effect = lambda account, fields: setattr(
+        row, "message_scrub_extra", fields["message_scrub_extra"]
+    )
     monkeypatch.setattr("pallas.core.foundation.db.make_bot_config_repository", lambda: repo)
     for terms, expected in [([" Foo ", "foo"], ["Foo"]), ([], [])]:
         result = await _apply_bot_config_patch(100, _BotConfigPatch(message_scrub_extra=terms))
@@ -470,6 +472,18 @@ def test_history_messages_isolates_scrub_blocked_by_bot_id(scrub_env, monkeypatc
     # 无 bot_id 元信息的历史对象仍保守沿用 scrub_blocked。
     assert history_messages([row_legacy_no_bot], group_id=42, bot_id=200) == []
 
+    group_extra.apply_bot_scrub_extra_local(100, [])
+    for mid in (-123, 0):
+        row_bot_only.message_id = mid
+        row_bot_only.user_id = 7
+        row_bot_only.time = 888
+        copy = SimpleNamespace(**{**vars(row_bot_only), "bot_id": 200, "scrub_blocked": False})
+        other = SimpleNamespace(**{**vars(copy), "message_id": None, "time": 889})
+        rows = [copy, other, row_bot_only]
+        for consumer in (100, None):
+            assert history_messages(iter(rows), group_id=42, bot_id=consumer) == [other]
+        assert history_messages(rows, group_id=42, bot_id=200) == rows
+
 
 def test_refresh_work_history_config_tracks_scrub_enabled(scrub_env, monkeypatch):
     from pallas.product.message_scrub import history as scrub_history
@@ -477,7 +491,7 @@ def test_refresh_work_history_config_tracks_scrub_enabled(scrub_env, monkeypatch
     monkeypatch.setenv("PALLAS_MESSAGE_SCRUB_ENABLED", "true")
     disk: dict[str, str] = {"PALLAS_MESSAGE_SCRUB_ENABLED": "false"}
     monkeypatch.setattr(scrub_history, "merged_repo_settings_upper", lambda: dict(disk))
-    monkeypatch.setattr(scrub_history, "inherited_repo_settings", lambda keys: dict.fromkeys(keys))
+    monkeypatch.setattr(scrub_history, "original_repo_env_value", lambda key: None)
 
     keys = scrub_history.refresh_work_history_config(set())
     assert "PALLAS_MESSAGE_SCRUB_ENABLED" in keys
@@ -487,3 +501,34 @@ def test_refresh_work_history_config_tracks_scrub_enabled(scrub_env, monkeypatch
     keys = scrub_history.refresh_work_history_config(keys)
     assert "PALLAS_MESSAGE_SCRUB_ENABLED" not in keys
     assert scrub_history.is_message_scrub_enabled() is True
+
+
+@pytest.mark.asyncio
+async def test_referenced_images_review_full_message_and_account_history(scrub_env, monkeypatch):
+    from packages.llm_chat.chat_message import _referenced_vision_metadata
+    from pallas.product.llm.client import _resolve_referenced_vision_payload as resolve
+
+    monkeypatch.setenv("PALLAS_MESSAGE_SCRUB_ENABLED", "true")
+    monkeypatch.setenv("PALLAS_SCRUB_HISTORY_AI", "false")
+    reload_message_scrub_caches()
+    group_extra.apply_group_scrub_extra_local(42, ["blocked"])
+    repo = AsyncMock()
+    monkeypatch.setattr("pallas.core.foundation.db.make_message_repository", lambda: repo)
+    repo.find_by_message_ids.return_value = []
+    image = {"type": "image", "data": {"url": "https://example.org/i?a=%2F"}}
+    segments = [image, {"type": "text", "data": {"text": "blocked"}}]
+    event = SimpleNamespace(reply=SimpleNamespace(message=segments))
+    bot = AsyncMock()
+    bot.call_api.return_value = {"message": segments}
+    pre = _referenced_vision_metadata(event)
+    assert pre and await resolve(42, 7, bot_id=10, referenced_message=pre) is None
+    assert await resolve(42, 7, bot_id=10, bot=bot) is None
+    segments.pop()
+    bot.call_api.return_value["raw_message"] = "[CQ:image,file=blocked]"
+    assert await resolve(42, 7, bot_id=10, bot=bot) is None
+    row = SimpleNamespace(message_id=7, bot_id=10, scrub_blocked=True, raw_message="[CQ:image,url=https://example.org/i?a=%2F]")
+    repo.find_by_message_ids.return_value = [row]
+    pre = _referenced_vision_metadata(event)
+    assert await resolve(42, 7, bot_id=10, referenced_message=pre) is None
+    assert await resolve(42, 7, bot_id=10, bot=bot) is None
+    assert (await resolve(42, 7, bot_id=11, referenced_message=pre)).image_urls == ("https://example.org/i?a=%2F",)

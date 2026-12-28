@@ -249,6 +249,7 @@ def _upsert_webui_in_process(
     repo_settings._load_webui_json_document = controlled_load
     original_lock = repo_settings.repo_webui_settings_lock
     if held is not None:
+
         @contextmanager
         def observed_held_lock(lock_path: Path | None = None):
             with original_lock(lock_path):
@@ -257,6 +258,7 @@ def _upsert_webui_in_process(
 
         repo_settings.repo_webui_settings_lock = observed_held_lock
     elif attempted is not None:
+
         def tracked_lock(lock_path: Path | None = None):
             attempted.set()
             return original_lock(lock_path)
@@ -471,6 +473,7 @@ def test_get_invalidates_cache_when_webui_json_changes(tmp_path: Path, monkeypat
     handle = install_hot_reload_config(Cfg, config_module="test.shard_reload")
     assert handle.get().flag is False
     webui.write_text('{"env": {"FLAG": "true"}}', encoding="utf-8")
+
     async def check_reload():
         assert handle.get().flag is True
         webui.write_text('{"env": {"FLAG": "false"}}', encoding="utf-8")
@@ -551,7 +554,9 @@ def test_apply_repo_settings_keeps_explicit_command_start(tmp_path: Path, monkey
         os.environ.pop("COMMAND_START", None)
 
 
-def test_upsert_repo_settings_removes_keys_not_present_in_items(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_upsert_repo_settings_removes_keys_not_present_in_items(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     webui = tmp_path / "webui.json"
     webui.write_text(json.dumps({"env": {"PALLAS_TEST_OLD": "1", "PALLAS_TEST_KEEP": "2"}}), encoding="utf-8")
     monkeypatch.setattr(rs, "repo_webui_settings_path", lambda: webui)
@@ -570,3 +575,61 @@ def test_upsert_repo_settings_removes_keys_not_present_in_items(tmp_path: Path, 
     finally:
         for key in ("PALLAS_TEST_OLD", "PALLAS_TEST_NEW", "PALLAS_TEST_KEEP"):
             os.environ.pop(key, None)
+
+
+@pytest.mark.parametrize(("original", "refresh_first"), [(None, True), ("true", True), (None, False)])
+def test_work_scrub_override_removed_after_start(tmp_path, monkeypatch, original, refresh_first):
+    from pallas.console.cli import work_aux
+    from pallas.core.platform.work_jobs import entrypoint
+    from pallas.product.message_scrub import history
+
+    key = "PALLAS_MESSAGE_SCRUB_ENABLED"
+    webui = tmp_path / "webui.json"
+    webui.write_text(json.dumps({"env": {key: "false"}}))
+    monkeypatch.setattr(rs, "repo_webui_settings_path", lambda: webui)
+    monkeypatch.setattr(rs, "repo_config_path", lambda: tmp_path / "missing.toml")
+    monkeypatch.setattr(rs, "repo_env_path", lambda: tmp_path / "missing.env")
+    monkeypatch.setattr(rs, "_REPO_ROOT", tmp_path)
+    monkeypatch.setattr(rs, "_original_environment", {})
+    monkeypatch.setattr(os, "environ", {} if original is None else {key: original})
+    monkeypatch.setattr(work_aux, "PID_FILE", tmp_path / "work.pid")
+    monkeypatch.setattr(work_aux, "RUN_DIR", tmp_path)
+    monkeypatch.setattr(work_aux, "LOG_DIR", tmp_path)
+    child = {}
+
+    def spawn(*args, env, **kwargs):
+        child.update({**os.environ, **env})
+        return 123
+
+    monkeypatch.setattr(work_aux, "spawn_detached", spawn)
+    assert work_aux.start_work_aux() == 0
+    monkeypatch.setattr(os, "environ", child)
+    monkeypatch.setattr(rs, "_original_environment", {})
+    entrypoint.init_work_settings()
+    keys = history.refresh_work_history_config(set()) if refresh_first else set()
+    assert not history.is_message_scrub_enabled()
+    webui.write_text("{}")
+    history.refresh_work_history_config(keys)
+    assert history.is_message_scrub_enabled()
+    assert os.environ.get(key) == original
+
+
+def test_console_restart_restores_external_environment(monkeypatch, webui_modules):
+    import subprocess
+    from unittest.mock import Mock
+
+    from pallas.console.cli import bot_process
+
+    monkeypatch.setattr(rs, "_original_environment", {"DISK_ONLY": None, "EXTERNAL": "original"})
+    monkeypatch.setenv("DISK_ONLY", "override")
+    monkeypatch.setenv("EXTERNAL", "override")
+    monkeypatch.setenv("UNRELATED", "keep")
+    popen = Mock(return_value=Mock(pid=123))
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    monkeypatch.setattr(bot_process.threading, "Thread", Mock())
+    from packages.pb_webui import restart_state
+    monkeypatch.setattr(restart_state, "mark_restart_requested", lambda: None)
+    assert bot_process.schedule_bot_restart()
+    env = popen.call_args.kwargs["env"]
+    assert "DISK_ONLY" not in env and env["EXTERNAL"] == "original" and env["UNRELATED"] == "keep"
+    assert os.environ["DISK_ONLY"] == "override"

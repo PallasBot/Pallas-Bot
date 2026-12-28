@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import sys
 import time
 
@@ -42,6 +41,8 @@ def work_aux_running() -> bool:
 
 
 def start_work_aux(*, dry_run: bool = False) -> int:
+    from pallas.core.foundation.config.repo_settings import original_repo_env_value
+
     if not work_aux_should_run():
         print("  · work 辅进程：跳过（需 PostgreSQL / MongoDB / SQLite）")
         return 0
@@ -54,10 +55,13 @@ def start_work_aux(*, dry_run: bool = False) -> int:
     RUN_DIR.mkdir(parents=True, exist_ok=True)
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     try:
+        env = {"PALLAS_BOT_ROLE": "work"}
+        if original_repo_env_value("PALLAS_MESSAGE_SCRUB_ENABLED") is None:
+            env["PALLAS_WORK_SCRUB_INJECTED"] = "1"
         pid = spawn_detached(
             uv_run_python_cmd("-m", "pallas.core.platform.work_jobs.entrypoint"),
             cwd=PROJECT_ROOT,
-            env={**os.environ, "PALLAS_BOT_ROLE": "work"},
+            env=env,
             log_path=LOG_FILE,
         )
     except OSError as err:
