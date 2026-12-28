@@ -279,8 +279,28 @@ def test_release_tag_range_and_notes(tmp_path, monkeypatch):
     git("update-ref", "refs/remotes/origin/dev", "HEAD")
     monkeypatch.setenv("GITHUB_REF", "refs/tags/v2.0.0")
     sha = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
-    with pytest.raises(subprocess.CalledProcessError):
-        verify("test/repo", "v2.0.0", sha)  # lightweight tag
+    # actions/checkout can replace the local annotated tag with its commit.
+    remote = {"type": "tag", "sha": "b" * 40}
+    signed = {
+        "tag": "v2.0.0",
+        "object": {"sha": sha, "type": "commit"},
+        "verification": {"verified": True, "payload": f"object {sha}\ntype commit\ntag v2.0.0\n\n- 公告\n"},
+    }
+    responses = {
+        "git/ref/tags/v2.0.0": {"object": remote},
+        f"git/tags/{remote['sha']}": signed,
+        f"actions/workflows/ci.yml/runs?branch=dev&event=push&head_sha={sha}&per_page=1": {
+            "workflow_runs": [{"conclusion": "success"}]
+        },
+    }
+    monkeypatch.setattr("tools.release_tag.api", lambda repo, path: responses[path])
+    assert verify("test/repo", "v2.0.0", sha) == ("", "- 公告")
+    signed["verification"]["verified"] = False
+    with pytest.raises(ValueError, match="签名"):
+        verify("test/repo", "v2.0.0", sha)
+    remote["type"] = "commit"
+    with pytest.raises(ValueError, match="签名"):
+        verify("test/repo", "v2.0.0", sha)
     with pytest.raises(ValueError, match="目标"):
         verify("test/repo", "v2.0.0", "a" * 40)
     git("tag", "v1.1.0")

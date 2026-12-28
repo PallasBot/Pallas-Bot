@@ -51,16 +51,20 @@ def verify(repo, tag, sha):
     if git("rev-parse", f"{ref}^{{commit}}") != sha or git("rev-parse", "origin/main") != sha:
         raise ValueError("标签目标必须等于当前 main")
     git("merge-base", "--is-ancestor", sha, "origin/dev")
-    oid = git("rev-parse", f"{ref}^{{tag}}")
-    obj = api(repo, f"git/tags/{oid}")
-    if obj["tag"] != tag or obj["object"]["sha"] != sha or not obj["verification"]["verified"]:
+    # actions/checkout 可能将本地标签指向提交，签名和公告以远端标签对象为准。
+    remote = api(repo, f"git/ref/tags/{tag}")["object"]
+    if remote["type"] != "tag":
+        raise ValueError("需要签名的附注标签")
+    obj = api(repo, f"git/tags/{remote['sha']}")
+    if (
+        obj["tag"] != tag
+        or obj["object"]["type"] != "commit"
+        or obj["object"]["sha"] != sha
+        or not obj["verification"]["verified"]
+    ):
         raise ValueError("GitHub 未确认标签签名或目标不符")
     check_ci(repo, sha)
-    message = git("for-each-ref", "--format=%(contents)", ref)
-    signature = git("for-each-ref", "--format=%(contents:signature)", ref)
-    if not signature or not message.endswith(signature):
-        raise ValueError("未找到签名")
-    return parse_message(message.removesuffix(signature))
+    return parse_message(obj["verification"]["payload"].partition("\n\n")[2])
 
 
 if __name__ == "__main__":
