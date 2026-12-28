@@ -83,3 +83,47 @@ uv run pallas logs            # Bot + 可选 embed 辅进程
 - [Docker 部署](/maintainer/deploy/docker)
 - [排障](/maintainer/operate/troubleshooting)
 - [运维入口](/maintainer/quickstart)
+
+### Linux 受管源码更新（可选）
+
+默认的 Git、Docker、Windows 和旧 daemon 更新方式不变；它们不会自动切换 Python 环境。
+Linux 源码部署可改用独立 supervisor，实现隔离依赖准备、受控重启及代码/环境回退。
+启用前须先升级到支持此协议的版本，再备份配置、数据库与 `data/`，停止 Bot、辅进程和旧
+daemon，并禁用旧 systemd/Supervisor/定时任务的自动启动。不要同时保留另一套启动方式。
+
+在仓库根目录（干净工作树、已有可用 `.venv`），使用不属于 Bot venv 的 Python 3.12：
+
+```bash
+mkdir -p data/pallas_source_update
+cp pallas/console/cli/source_supervisor.py data/pallas_source_update/supervisor.py
+/usr/bin/python3.12 data/pallas_source_update/supervisor.py run
+```
+
+独立脚本须保留在持久化目录，不能在 Bot 正运行时覆盖。若采用 systemd，只由其启动上述
+supervisor，设置工作目录为 Bot 仓库根目录；旧服务停止后再启用。不能使用 `uv run` 启动受管
+supervisor，否则会触碰原 venv。受管命令（另一个终端）：
+
+```bash
+/usr/bin/python3.12 data/pallas_source_update/supervisor.py status
+/usr/bin/python3.12 data/pallas_source_update/supervisor.py cli update bot --restart
+/usr/bin/python3.12 data/pallas_source_update/supervisor.py cli restart
+/usr/bin/python3.12 data/pallas_source_update/supervisor.py cancel
+```
+
+正常使用 WebUI 的「安全更新并重启」即可；不选择重启时仅准备候选环境，稍后重启激活，
+也可用上述 `cancel` 取消尚未安排重启的候选。Git 强制更新、工作树本地改动、直接链接/
+editable 第三方发行包、未声明兼容协议或依赖解析/兼容检查失败均拒绝自动切换。
+受管模式要求软件源可以重新提供已安装的软件包，保留原发行包（允许目标直接依赖必要变更），
+可选 extras 和依赖组所安装的包也保留；遇到插件或附加包版本变化、删除、依赖冲突则停止。
+目标涉及数据库/存储/ORM 模型或迁移文件时也停止自动切换，需人工核对兼容性。
+在线备份、复原与迁移任务和受管切换互斥。
+这不是对插件业务行为的完整测试。
+
+候选环境位于 `data/pallas_source_update/environments/`，事务记录为同目录上级的
+`state.json`；原环境不会重命名或修改。候选准备期间 Bot 继续使用原环境。成功确认新 Bot 的
+启动提交与实际 NoneBot 版本后才结束事务；若候选启动失败，先确认整个运行时退出，再恢复原
+Git 提交与环境并重新启动。管理员不得在候选等待期间另行使用 git、uv/pip 修改环境。
+受管更新只回退代码和 Python 环境，不回退数据库迁移、配置或业务数据，升级前仍须备份。
+若 supervisor 被强杀或机器断电，下次启动会先核对进程记录并恢复未确认的切换；
+如果仍有孤儿进程、工作树冲突或外部改动，必须手动停止进程、检查日志和事务记录后再重试。
+不要删除状态文件或旧环境来强行清除错误。

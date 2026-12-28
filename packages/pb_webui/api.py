@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from pathlib import Path
 from typing import Any
 
@@ -77,7 +78,13 @@ async def read_current_health_payload() -> dict[str, Any]:
         )
     from pallas.console.webui.update_apply_progress import runtime_commit
 
-    return {**snap, "pallas_commit": runtime_commit(), **restart_runtime_fields()}
+    managed_boot = os.environ.get("PALLAS_SOURCE_BOOT_ID")
+    return {
+        **snap,
+        "pallas_commit": runtime_commit(),
+        **({"managed_boot_id": managed_boot} if managed_boot else {}),
+        **restart_runtime_fields(),
+    }
 
 
 def register_api(

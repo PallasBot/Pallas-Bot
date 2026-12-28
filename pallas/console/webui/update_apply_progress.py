@@ -64,6 +64,7 @@ def restart_summary(result: dict[str, Any]) -> dict[str, Any]:
         "target_commit": bot.get("target_commit", ""),
         "recovery_ref": bot.get("recovery_ref", ""),
         "previous_commit": bot.get("previous_commit", ""),
+        **({"source_dependencies": bot["source_dependencies"]} if "source_dependencies" in bot else {}),
         "restart_scheduled": bool(bot.get("restart_scheduled") or plugins.get("restart_scheduled")),
         "restart_requested": any(row.get("result") in {"applied", "partial"} for row in (bot, plugins)),
     }
@@ -199,6 +200,7 @@ def durable_result(data: dict[str, Any]) -> dict[str, Any]:
             "package",
             "installed_version",
             "recommended_version",
+            "candidate_version",
             "status",
             "automatic_sync",
             "manual_sync",
@@ -245,6 +247,23 @@ def reconcile(job: UpdateApplyJob) -> None:
         return
     commit = job.result.get("target_commit")
     from packages.pb_webui.restart_state import restart_runtime_fields
+
+    if job.result.get("source_dependencies", {}).get("automatic_sync") is True:
+        from pallas.console.cli.source_supervisor import read_state
+        from pallas.core.foundation.paths import PROJECT_ROOT
+
+        try:
+            managed = read_state(PROJECT_ROOT)
+        except (ValueError, OSError):
+            return
+        if managed.get("target_commit") == commit:
+            if managed.get("phase") != "idle":
+                return
+            if managed.get("last_result") in {"rolled_back", "rejected"}:
+                job.activation = "mismatch"
+                job.result["activation"] = job.activation
+                save_history()
+                return
 
     current_boot = boot_id()
     observed_at = time.time() if job.previous_boot_id == current_boot else _runtime_started_at

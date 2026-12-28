@@ -135,58 +135,61 @@ async def _run_migrate_job(job: MigrateJobState) -> None:
         len(job.tables or []),
     )
     try:
-        from pallas.core.foundation.db.backend_config import save_db_backend_config
-        from pallas.core.foundation.db.runtime_rebind import try_rebind_runtime_backend
-        from pallas.core.foundation.db.schema_registry import list_pg_schema_ensure_steps
+        from pallas.console.cli.source_update import database_operation
 
-        mod = _load_migrate_module()
-        mod.apply_migrate_env_from_repo()
-        tables = set(job.tables) if job.tables else set(mod.ALL_TABLES)
-        job.tables = [t for t in mod.ALL_TABLES if t in tables]
-        _append_log(job, f"preflight tables={','.join(job.tables)}")
-        _append_log(job, f"schema ensure steps={len(list_pg_schema_ensure_steps())}")
+        with database_operation():
+            from pallas.core.foundation.db.backend_config import save_db_backend_config
+            from pallas.core.foundation.db.runtime_rebind import try_rebind_runtime_backend
+            from pallas.core.foundation.db.schema_registry import list_pg_schema_ensure_steps
 
-        job.phase = "migrate"
-        progress: list[str] = []
-        migrate_result = await mod.migrate(
-            job.batch_size,
-            job.dry_run,
-            tables,
-            None,
-            None,
-            job.restart_cursor,
-            progress=progress,
-        )
-        for line in progress:
-            _append_log(job, line)
-        job.result["migrate"] = migrate_result
+            mod = _load_migrate_module()
+            mod.apply_migrate_env_from_repo()
+            tables = set(job.tables) if job.tables else set(mod.ALL_TABLES)
+            job.tables = [t for t in mod.ALL_TABLES if t in tables]
+            _append_log(job, f"preflight tables={','.join(job.tables)}")
+            _append_log(job, f"schema ensure steps={len(list_pg_schema_ensure_steps())}")
 
-        if not job.dry_run:
-            job.phase = "verify"
-            verify = await mod.verify_migration_counts(tables)
-            job.result["verify"] = verify
-            _append_log(job, f"verify ok={verify.get('ok')}")
-            if not verify.get("ok"):
-                raise RuntimeError("行数校验未通过，请检查日志后重试或使用 --restart")
+            job.phase = "migrate"
+            progress: list[str] = []
+            migrate_result = await mod.migrate(
+                job.batch_size,
+                job.dry_run,
+                tables,
+                None,
+                None,
+                job.restart_cursor,
+                progress=progress,
+            )
+            for line in progress:
+                _append_log(job, line)
+            job.result["migrate"] = migrate_result
 
-            if job.switch_backend:
-                job.phase = "switch"
-                save_result = save_db_backend_config({"backend": "postgresql"}, force=True)
-                job.result["switch"] = save_result
-                _append_log(job, save_result.get("message") or "已保存 postgresql 后端")
+            if not job.dry_run:
+                job.phase = "verify"
+                verify = await mod.verify_migration_counts(tables)
+                job.result["verify"] = verify
+                _append_log(job, f"verify ok={verify.get('ok')}")
+                if not verify.get("ok"):
+                    raise RuntimeError("行数校验未通过，请检查日志后重试或使用 --restart")
 
-                if job.try_hot_rebind:
-                    job.phase = "rebind"
-                    rebind = await try_rebind_runtime_backend("postgresql")
-                    job.result["rebind"] = rebind
-                    _append_log(job, rebind.get("message") or "rebind done")
-                else:
-                    job.result["rebind"] = {"ok": False, "restart_required": True, "message": "已跳过热切换"}
+                if job.switch_backend:
+                    job.phase = "switch"
+                    save_result = save_db_backend_config({"backend": "postgresql"}, force=True)
+                    job.result["switch"] = save_result
+                    _append_log(job, save_result.get("message") or "已保存 postgresql 后端")
 
-        job.phase = "done"
-        job.status = "completed"
-        job.finished_at = time.time()
-        logger.info("mongo→pg 迁移完成，job [{}]、switch [{}]", job.job_id, job.switch_backend)
+                    if job.try_hot_rebind:
+                        job.phase = "rebind"
+                        rebind = await try_rebind_runtime_backend("postgresql")
+                        job.result["rebind"] = rebind
+                        _append_log(job, rebind.get("message") or "rebind done")
+                    else:
+                        job.result["rebind"] = {"ok": False, "restart_required": True, "message": "已跳过热切换"}
+
+            job.phase = "done"
+            job.status = "completed"
+            job.finished_at = time.time()
+            logger.info("mongo→pg 迁移完成，job [{}]、switch [{}]", job.job_id, job.switch_backend)
     except Exception as e:  # noqa: BLE001
         error = f"迁移任务失败 ({type(e).__name__})"
         logger.error("mongo→pg migrate job failed ({})", type(e).__name__)

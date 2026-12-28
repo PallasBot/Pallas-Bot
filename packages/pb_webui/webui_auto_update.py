@@ -505,7 +505,10 @@ async def _run_bot_target(*, config: Any | None = None, force: bool = False) -> 
         drop_read_cache(("update_check_bot:",))
     except Exception:  # noqa: BLE001
         pass
-    logger.info("[WebUI] Bot automatic update completed at tag [{}]", applied_tag)
+    if data.get("source_dependencies", {}).get("status") == "prepared":
+        logger.info("[WebUI] Bot 候选 [{}] 已准备，尚未切换", applied_tag)
+    else:
+        logger.info("[WebUI] Bot automatic update completed at tag [{}]", applied_tag)
     return {
         "result": "applied",
         "tag": applied_tag,

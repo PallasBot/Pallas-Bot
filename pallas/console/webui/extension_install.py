@@ -5,11 +5,13 @@ from __future__ import annotations
 import asyncio
 import os
 import shutil
+import sys
 from typing import TYPE_CHECKING
 
 from nonebot import logger
 from packaging.version import InvalidVersion, Version
 
+from pallas.console.cli.source_update import plugin_mutation
 from pallas.console.webui.plugin_version_control import (
     PluginVersionError,
     compatibility_for_min,
@@ -71,6 +73,7 @@ def resolve_official_extension_package(package: str) -> str:
     return name
 
 
+@plugin_mutation(ExtensionInstallError)
 async def run_uv_command(timeout_s: float, *args: str) -> tuple[int, str, str]:
     if shutil.which("uv") is None:
         raise ExtensionInstallError(
@@ -84,6 +87,8 @@ async def run_uv_command(timeout_s: float, *args: str) -> tuple[int, str, str]:
             status_code=400,
         )
     env = {**os.environ}
+    if env.get("PALLAS_SOURCE_SUPERVISOR") and len(args) >= 2 and args[0] == "pip":
+        args = (*args[:2], "--python", sys.executable, *args[2:])
     proc = await asyncio.create_subprocess_exec(
         "uv",
         *args,
@@ -163,6 +168,7 @@ async def checked_requirement(
     return requirement, "", target_version
 
 
+@plugin_mutation(ExtensionInstallError)
 async def install_official_extension(
     package: str,
     *,
@@ -227,6 +233,7 @@ async def install_official_extension(
     }
 
 
+@plugin_mutation(ExtensionInstallError)
 async def update_official_extension(
     package: str,
     *,
@@ -299,6 +306,7 @@ async def update_official_extension(
     }
 
 
+@plugin_mutation(ExtensionInstallError)
 async def uninstall_official_extension(
     package: str,
     *,

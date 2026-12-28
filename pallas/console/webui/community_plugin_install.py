@@ -13,6 +13,7 @@ from nonebot import logger
 from packaging.version import InvalidVersion, Version
 
 from pallas.console.cli.bot_process import bot_lifecycle_available
+from pallas.console.cli.source_update import plugin_mutation
 from pallas.console.webui.community_plugin_deps import install_missing_dependencies
 from pallas.console.webui.community_plugin_index import load_community_plugin_index_safe
 from pallas.core.foundation.paths import PROJECT_ROOT
@@ -333,6 +334,7 @@ def _promote_subdir_plugin(dest: Path, subdir: Path) -> None:
     shutil.rmtree(subdir_real)
 
 
+@plugin_mutation(CommunityPluginInstallError)
 async def install_community_plugin(
     plugin_id: str,
     *,
@@ -491,6 +493,7 @@ async def install_community_plugin(
     }
 
 
+@plugin_mutation(CommunityPluginInstallError)
 async def update_community_plugin(
     plugin_id: str,
     *,
@@ -706,6 +709,7 @@ async def update_community_plugin(
     }
 
 
+@plugin_mutation(CommunityPluginInstallError)
 async def uninstall_community_plugin(
     plugin_id: str,
     *,

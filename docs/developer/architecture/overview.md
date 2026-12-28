@@ -113,3 +113,12 @@ SQLite 可通过 `DB_BACKEND=sqlite` 启用为单机后端，Bot 与 work 进程
 - [仓库布局](/developer/reference/repo-layout)
 - [Platform API](/developer/reference/platform-api)
 - [Reload 与 Activation](/developer/plugin-development/reload-and-activation)
+
+### 受管源码部署更新
+
+可选 Linux supervisor 运行于独立 Python，由持久化脚本管理 Bot 及辅助进程。
+WebUI/CLI 使用同一 Git 目标选择；受管事务先在独立 worktree、永久候选 venv 准备依赖，
+通过版本、发行包保留和启动检查后写入持久化 journal。supervisor 在 Bot/aux 停止且确认
+没有外部变更后切换 Git、候选环境；确认健康端点的启动 commit 和实际 NoneBot 版本才
+完成事务。未确认切换在下次 supervisor 启动时恢复原代码与环境；孤儿进程、Git 冲突或
+未知部署方式拒绝自动操作。数据库及用户数据不在回退范围。旧源码部署和 Docker 路径不变。

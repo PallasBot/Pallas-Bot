@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 
 from packaging.requirements import Requirement
 
+from pallas.console.cli.source_update import plugin_mutation
 from pallas.console.webui.extension_install import ExtensionInstallError, run_uv_command, tail_output
 from pallas.core.platform.bot_runtime.plugin_deps import (
     missing_dependencies,
@@ -25,6 +26,7 @@ _repair_lock = asyncio.Lock()
 __all__ = ["parse_plugin_dependencies", "missing_dependencies", "install_missing_dependencies"]
 
 
+@plugin_mutation(ExtensionInstallError)
 async def repair_dependencies(plugin_id: str, confirmed: list[str]) -> None:
     from pallas.console.webui.community_plugin_install import local_plugin_installed, plugin_install_path
 

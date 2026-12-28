@@ -112,6 +112,8 @@ def clear_pid_file(path: Path) -> None:
 
 def uv_run_python_cmd(*script_args: str) -> list[str]:
     """``uv run --no-sync python …``，与启停脚本保持一致。"""
+    if os.environ.get("PALLAS_SOURCE_SUPERVISOR"):
+        return [sys.executable, *script_args]
     return ["uv", "run", "--no-sync", "python", *script_args]
 
 

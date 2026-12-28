@@ -608,6 +608,22 @@ async def apply_bot_git_target(
         if rc or not target_sha:
             raise BotGitUpdateError(f"fetch 后仍无法解析标签 {release_tag}")
 
+    from pallas.console.cli.source_update import enrolled, prepare_update
+
+    if enrolled(root):
+        if apply_strategy != "safe":
+            raise BotGitUpdateError("受管源码更新仅支持安全策略。", status_code=409)
+        if apply_mode == "commit":
+            upstream_ref = f"origin/{branch_name}"
+            if (await git("merge-base", "--is-ancestor", target_sha, upstream_ref))[0]:
+                raise BotGitUpdateError("无法确认目标提交属于跟踪分支", status_code=409)
+        report(34, "隔离环境准备依赖并校验原有插件，当前 Bot 继续运行…")
+        prepared = await prepare_update(root, target_sha)
+        if release_tag:
+            prepared["tag"] = release_tag
+        report(94, "候选环境已验证，等待受管重启…")
+        return prepared
+
     report(30, "检查目标版本依赖和磁盘空间…")
     try:
         preflight = await asyncio.to_thread(check_git_target, root, target_sha)

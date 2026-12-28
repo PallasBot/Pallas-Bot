@@ -157,11 +157,14 @@ def source_dependency_status(text: str, installed: str | None = None) -> dict[st
 
 
 def source_dependency_notice(status: dict[str, str | bool | None]) -> str:
+    if status.get("status") == "prepared":
+        version = status.get("candidate_version") or "已校验"
+        return f" 已准备候选依赖（NoneBot {version}），尚未切换；重启后须通过健康检查。"
     if status.get("status") != "manual_sync_needed":
         return ""
     return (
         f" 当前环境 NoneBot {status['installed_version']}，目标推荐 {status['recommended_version']}；"
-        "Git 更新未同步依赖。停服并备份后，可在仓库根目录运行 "
+        "当前部署未启用受管模式，Git 更新未同步依赖。停服并备份后，可在仓库根目录运行 "
         f"{status['manual_sync']}（保留原有 extras/依赖组；先加 --dry-run 核对计划及插件兼容性）。"
     )
 

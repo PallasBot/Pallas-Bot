@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 
 from nonebot import logger
 
+from pallas.console.cli.source_update import plugin_mutation
 from pallas.console.webui.community_plugin_install import uninstall_community_plugin
 from pallas.console.webui.extension_install import (
     ExtensionInstallError,
@@ -148,6 +149,7 @@ def _catalog_row_for_plugin(plugin_id: str) -> dict[str, Any] | None:
     return None
 
 
+@plugin_mutation(LocalPluginUninstallError)
 async def uninstall_local_plugin(
     plugin_id: str,
     *,

@@ -159,28 +159,31 @@ def run_backup_job_sync(job_id: str) -> None:
 
     run_dir: Path | None = None
     try:
-        run_dir = prepare_database_backup_run_dir(
-            output_parent=job.output_parent,
-            label=job.label,
-        )
-        with _lock:
-            job.output_dir = str(run_dir)
+        from pallas.console.cli.source_update import database_operation
 
-        result = run_database_backup(
-            output_parent=job.output_parent,
-            label=job.label,
-            scope=job.scope,  # type: ignore[arg-type]
-            pg_format=job.pg_format,  # type: ignore[arg-type]
-            pg_tables=job.pg_tables or None,
-            mongo_collections=job.mongo_collections or None,
-            run_dir=run_dir,
-        )
-        with _lock:
-            job.result = result
-            job.output_dir = result.output_dir
-            job.status = "completed"
-            job.finished_at = time.time()
-        logger.info("数据库备份完成，job [{}]、输出到 [{}]", job_id, result.output_dir)
+        with database_operation():
+            run_dir = prepare_database_backup_run_dir(
+                output_parent=job.output_parent,
+                label=job.label,
+            )
+            with _lock:
+                job.output_dir = str(run_dir)
+
+            result = run_database_backup(
+                output_parent=job.output_parent,
+                label=job.label,
+                scope=job.scope,  # type: ignore[arg-type]
+                pg_format=job.pg_format,  # type: ignore[arg-type]
+                pg_tables=job.pg_tables or None,
+                mongo_collections=job.mongo_collections or None,
+                run_dir=run_dir,
+            )
+            with _lock:
+                job.result = result
+                job.output_dir = result.output_dir
+                job.status = "completed"
+                job.finished_at = time.time()
+            logger.info("数据库备份完成，job [{}]、输出到 [{}]", job_id, result.output_dir)
     except Exception as e:  # noqa: BLE001
         if run_dir is not None and not run_dir.is_symlink():
             shutil.rmtree(run_dir, ignore_errors=True)
@@ -235,15 +238,18 @@ def run_restore_job_sync(job_id: str) -> None:
         job.started_at = time.time()
 
     try:
-        result = run_database_restore(
-            job.restore_path,
-            output_parent=job.output_parent,
-        )
-        with _lock:
-            job.result = result
-            job.status = "completed"
-            job.finished_at = time.time()
-        logger.info("数据库复原完成，job [{}]", job_id)
+        from pallas.console.cli.source_update import database_operation
+
+        with database_operation():
+            result = run_database_restore(
+                job.restore_path,
+                output_parent=job.output_parent,
+            )
+            with _lock:
+                job.result = result
+                job.status = "completed"
+                job.finished_at = time.time()
+            logger.info("数据库复原完成，job [{}]", job_id)
     except Exception as e:  # noqa: BLE001
         with _lock:
             job.status = "failed"

@@ -46,6 +46,11 @@ def run_daemon(
     if fail_threshold < 1:
         raise ValueError("fail_threshold 必须大于 0")
 
+    from pallas.console.cli.source_update import enrolled
+    from pallas.core.foundation.paths import PROJECT_ROOT
+
+    if enrolled(PROJECT_ROOT):
+        raise ValueError("受管源码部署不能同时使用旧 daemon。")
     listen_port = int(port or read_listen_port())
     stopping = False
 

@@ -22,6 +22,15 @@ def run_bot_lifecycle(
     *,
     extra_args: Sequence[str] | None = None,
 ) -> int:
+    from pallas.console.cli.source_supervisor import active_session, request_restart
+    from pallas.console.cli.source_update import enrolled
+
+    if enrolled(PROJECT_ROOT):
+        if not active_session(PROJECT_ROOT):
+            print("受管源码部署请使用独立 supervisor 的命令入口。", file=sys.stderr)
+            return 1
+        if action == "restart":
+            return 0 if request_restart(PROJECT_ROOT) else 1
     extra = list(extra_args or ())
     skip_port_sync = action == "restart" or "--skip-port-sync" in extra
     detach = "--detach" in extra
@@ -58,6 +67,16 @@ def schedule_bot_restart(
         invalidate_health_snapshot()
     except Exception:
         pass
+    from pallas.console.cli.source_supervisor import request_restart
+    from pallas.console.cli.source_update import enrolled
+
+    if enrolled(PROJECT_ROOT):
+        if request_restart(PROJECT_ROOT, delay_s):
+            return True
+        from packages.pb_webui.restart_state import clear_restart_requested
+
+        clear_restart_requested(failed=True)
+        return False
     py = f"from pallas.console.cli.bot_process import restart_after_delay; restart_after_delay({delay_s!r})"
     try:
         # spawn_detached 合并父环境，会重新带入已移除的配置键。
