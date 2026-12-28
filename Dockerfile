@@ -59,7 +59,8 @@ ARG TARGETARCH
 RUN if [ "$TARGETARCH" != "arm64" ]; then \
         python -m playwright install --with-deps chromium; \
     else \
-        echo "Skipping Playwright Chromium download on linux/arm64"; \
+        echo "Skipping Playwright Chromium download on linux/arm64" && \
+        apt-get update; \
     fi && \
     apt-get install -y --no-install-recommends fonts-noto-cjk git ffmpeg \
         libpq5 libreadline8t64 liblz4-1 libzstd1 zlib1g && \
