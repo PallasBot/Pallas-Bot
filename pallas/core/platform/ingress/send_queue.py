@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import heapq
 import re
 import time
 from collections import deque
@@ -218,6 +219,28 @@ class FairSendQueue(asyncio.PriorityQueue[tuple[int, int, int, tuple[str, str], 
         if self.last_round[key] == turn:
             del self.last_round[key]
         return item
+
+    def discard_expired(self, item: SendQueueItem) -> None:
+        if item in self.waiting_media:
+            self.waiting_media.remove(item)
+        else:
+            entry = next((row for row in self._queue if row[-1] is item), None)
+            if entry is None:
+                return  # 已被 worker 取走或正在等待重试
+            priority, turn, _, target, _ = entry
+            self._queue.remove(entry)
+            key = priority, target
+            # 仅压紧同目标后续轮次，保留其余目标的先后顺序。
+            self.last_round.pop(key)
+            for index, (p, t, seq, dest, pending) in enumerate(self._queue):
+                if (p, dest) != key:
+                    continue
+                if t > turn:
+                    t -= 1
+                    self._queue[index] = (p, t, seq, dest, pending)
+                self.last_round[key] = max(t, self.last_round.get(key, 0))
+            heapq.heapify(self._queue)
+        self.task_done()
 
     def release_media(self) -> None:
         self.media_slots += 1
@@ -585,9 +608,8 @@ def arm_expiry(item: SendQueueItem) -> None:
         item.expiry_timer = asyncio.get_running_loop().call_later(remaining, arm_expiry, item)
         return
     queue = _QUEUE
-    if queue is not None and item in queue.waiting_media:
-        queue.waiting_media.remove(item)
-        queue.task_done()
+    if queue is not None:
+        queue.discard_expired(item)
     if item.retry_task is not None:
         item.retry_task.cancel()
     expire_before_send(item)

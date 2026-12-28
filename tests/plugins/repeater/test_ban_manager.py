@@ -315,6 +315,24 @@ def test_image_ban_matches_delivery_or_file_only():
     assert BanManager.find_ban_reply(2, 1, "[CQ:image,url=new,file=abc.jpg]", history) is first
     assert BanManager.find_ban_reply(2, 1, "[CQ:image,file=unknown.jpg]", history) is None
     assert BanManager.find_ban_reply(2, 1, last["reply"], history, -4) is first
+    mixed = {"reply": "说明[CQ:image,file=ABC.jpg,url=old][CQ:face,id=1]"}
+    history[2][1].append(mixed)
+    image = "[CQ:image,file=abc.jpg]"
+    assert BanManager.find_ban_reply(2, 1, image, history) is first
+    assert BanManager.find_ban_reply(2, 1, f" 说明{image}[CQ:face,id=1]", history) is mixed
+    assert BanManager.find_ban_reply(2, 1, f"其他{image}[CQ:face,id=1]", history) is None
+    assert BanManager.find_ban_reply(2, 1, f"说明{image}[CQ:face,id=2]", history) is None
+
+
+@pytest.mark.asyncio
+async def test_conflicting_delivery_id_blocks_database_text_match():
+    from packages.repeater.ban_manager import BanManager
+
+    history = {2: {1: [{"reply": "好的", "message_id": 7}]}}
+    with patch.object(BanManager, "find_ban_reply_fallback", new_callable=AsyncMock) as fallback:
+        fallback.return_value = None
+        assert not await BanManager.ban(2, 1, "好的", "admin", history, 8)
+        fallback.assert_not_awaited()
 
 
 @pytest.mark.asyncio

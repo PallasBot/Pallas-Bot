@@ -5,6 +5,8 @@
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
+from typing import Literal
 
 from nonebot import logger, on_message, on_notice
 from nonebot.adapters import Bot  # noqa: TC002
@@ -97,29 +99,39 @@ def ban_raw_from_recalled_api_payload(message_payload: str) -> str:
     )
 
 
-async def resolve_ban_reply_raw(bot: Bot, event: GroupMessageEvent) -> str:
-    if event.reply and getattr(event.reply, "message", None):
-        raw = extract_ban_reply_raw_from_message(event.reply.message)
-        if raw.strip():
-            return raw
+@dataclass(frozen=True)
+class BanTarget:
+    status: Literal["verified", "mismatch", "unavailable"]
+    message_id: int | None
+    raw: str = ""
 
+
+async def resolve_ban_reply_raw(bot: Bot, event: GroupMessageEvent) -> BanTarget:
     reply_id = event.reply.message_id if event.reply else extract_reply_id_from_raw_message(event.raw_message)
     if reply_id is None:
-        return ""
+        return BanTarget("unavailable", None)
 
     try:
         msg = await bot.get_msg(message_id=reply_id)
-    except (ActionFailed, NetworkError):
+    except (ActionFailed, NetworkError, TimeoutError):
         logger.warning(
             format_business_event("禁言目标读取", "失败", bot=event.self_id, group=event.group_id, message_id=reply_id)
         )
-        return ""
+        return BanTarget("unavailable", reply_id)
 
-    if str(msg.get("group_id")) != str(event.group_id) or str(msg.get("sender", {}).get("user_id")) != str(
-        event.self_id
+    if not isinstance(msg, dict) or not isinstance(msg.get("sender"), dict):
+        return BanTarget("unavailable", reply_id)
+    group, sender = msg.get("group_id"), msg["sender"].get("user_id")
+    if group is None or sender is None:
+        return BanTarget("unavailable", reply_id)
+    if (
+        str(group) != str(event.group_id)
+        or str(sender) != str(event.self_id)
+        or str(msg.get("message_id", reply_id)) != str(reply_id)
     ):
-        return ""
-    return extract_ban_reply_raw_from_message(Message(msg["message"]))
+        return BanTarget("mismatch", reply_id)
+    raw = extract_ban_reply_raw_from_message(Message(msg.get("message") or ""))
+    return BanTarget("verified", reply_id, raw)
 
 
 async def is_reply(event: GroupMessageEvent) -> bool:
@@ -185,15 +197,34 @@ ban_msg_latest = on_message(
 )
 
 
+async def ban_safely(group_id: int, bot_id: int, raw_message: str, reason: str, message_id: int) -> bool:
+    try:
+        return await Chat.ban(group_id, bot_id, raw_message, reason, message_id)
+    except Exception as exc:
+        logger.warning(
+            "Bot [{}] failed to ban repeater message [{}] in group [{}] due to [{}]",
+            bot_id,
+            message_id,
+            group_id,
+            type(exc).__name__,
+        )
+        return False
+
+
 @ban_msg.handle()
 async def handle_ban_reply(bot: Bot, event: GroupMessageEvent, state: T_State):
-    raw_message = await resolve_ban_reply_raw(bot, event)
-    message_id = event.reply.message_id if event.reply else extract_reply_id_from_raw_message(event.raw_message)
-    if message_id is None or (not event.reply and not raw_message.strip()):
+    target = await resolve_ban_reply_raw(bot, event)
+    message_id = target.message_id
+    if target.status != "verified" or message_id is None:
         logger.info(
-            "Bot [{}] could not verify ban target [{}] in group [{}]", event.self_id, message_id, event.group_id
+            "Bot [{}] could not verify ban target [{}] in group [{}] due to [{}]",
+            event.self_id,
+            message_id,
+            event.group_id,
+            target.status,
         )
         return
+    raw_message = target.raw
 
     try:
         await bot.delete_msg(message_id=message_id)
@@ -207,7 +238,7 @@ async def handle_ban_reply(bot: Bot, event: GroupMessageEvent, state: T_State):
         actor_id=event.user_id,
         reason="not_allowed_reply",
     )
-    banned = await Chat.ban(event.group_id, event.self_id, raw_message, str(event.user_id), message_id)
+    banned = await ban_safely(event.group_id, event.self_id, raw_message, str(event.user_id), message_id)
     logger.info(
         format_plugin_event(
             "ban",
@@ -245,7 +276,7 @@ async def handle_ban_recalled(bot: Bot, event: GroupRecallNoticeEvent, state: T_
         actor_id=event.operator_id,
         reason="admin_recall",
     )
-    banned = await Chat.ban(
+    banned = await ban_safely(
         event.group_id, event.self_id, raw_message, f"recall by {event.operator_id}", event.message_id
     )
     logger.info(

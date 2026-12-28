@@ -303,7 +303,10 @@ async def test_speak_excludes_invalid_payload_before_selection_and_dedup(monkeyp
     monkeypatch.setattr("packages.repeater.speaker.blocks_proactive_speak", lambda _group_id: False)
     monkeypatch.setattr("packages.repeater.speaker.resolve_persona", resolve_persona)
     monkeypatch.setattr("packages.repeater.speaker.Speaker._pick_speak_message", choose_valid)
-    monkeypatch.setattr("packages.repeater.speaker.BanManager.find_ban_keywords", AsyncMock(return_value=set()))
+    from packages.repeater.ban_manager import BanManager
+
+    monkeypatch.setattr(BanManager, "_blacklist_answer", defaultdict(set))
+    monkeypatch.setattr(BanManager, "_blacklist_answer_reserve", defaultdict(set))
     monkeypatch.setattr("packages.repeater.speaker.BotConfig.taken_name", AsyncMock(return_value=-1))
     monkeypatch.setattr(
         "pallas.core.platform.multi_bot.platform_utils.pick_connected_bot_id", lambda *_args, **_kwargs: bot_id
@@ -317,6 +320,8 @@ async def test_speak_excludes_invalid_payload_before_selection_and_dedup(monkeyp
     assert result is not None
     assert result[2][0][1].data == {"id": "476", "large": False}
     assert not Speaker._recent_speak[group_id]
-    await Speaker.confirm_speech(group_id, bot_id, result[2][0], reply_dict, asyncio.Lock())
+    await Speaker.confirm_speech(group_id, bot_id, result[2][0], reply_dict, asyncio.Lock(), message_id=42)
+    assert await BanManager.ban(group_id, bot_id, "", "admin", reply_dict, 42)
+    assert await BanManager.find_ban_keywords(None, group_id) == {valid.keywords}
     assert list(Speaker._recent_speak[group_id]) == [str(result[2][0])]
     assert all(record["reply"] != "[CQ:markdown]" for record in reply_dict[group_id][bot_id])

@@ -15,14 +15,18 @@ plugin_config = get_repeater_config()
 blacklist_repo = make_blacklist_repository()
 
 
-def image_files(message: str) -> tuple[str, ...]:
-    files = []
-    for segment in re.findall(r"\[CQ:image,[^\]]*\]", message):
-        match = re.search(r",file=([^,\]]+)", segment)
+def image_reply_key(message: str) -> tuple[str, ...]:
+    parts = []
+    start = 0
+    for segment in re.finditer(r"\[CQ:image,[^\]]*\]", message):
+        match = re.search(r",file=([^,\]]+)", segment[0])
         if not match or match[1].startswith("base64://"):
             return ()
-        files.append(match[1].casefold())
-    return tuple(files)
+        parts.extend((message[start : segment.start()].strip(), match[1].casefold()))
+        start = segment.end()
+    if parts:
+        parts.append(message[start:].strip())
+    return tuple(parts)
 
 
 class BanManager:
@@ -45,14 +49,14 @@ class BanManager:
             for reply in reversed(history):
                 if reply.get("message_id") == message_id:
                     return reply
-        files = image_files(ban_raw_message)
+        image_key = image_reply_key(ban_raw_message)
         for reply in reversed(history):
             if message_id is not None and reply.get("message_id") is not None:
                 continue
             if not ban_raw_message and message_id is None:
                 return reply
             if ban_raw_message and (
-                ban_raw_message == reply["reply"] or (files and files == image_files(reply["reply"]))
+                ban_raw_message == reply["reply"] or (image_key and image_key == image_reply_key(reply["reply"]))
             ):
                 return reply
         return None
@@ -101,10 +105,17 @@ class BanManager:
             if ban_reply:
                 break
         if not ban_reply:
+            if message_id is not None and any(
+                row.get("message_id") is not None for row in reply_dict.get(group_id, {}).get(bot_id, [])
+            ):
+                return False
             ban_reply = await BanManager.find_ban_reply_fallback(group_id, ban_raw_message)
         if not ban_reply:
             return False
 
+        if ban_reply.get("proactive"):
+            BanManager._blacklist_answer[group_id].add(ban_reply["reply_keywords"])
+            return True
         return await BanManager.ban_keywords(group_id, ban_reply["pre_keywords"], ban_reply["reply_keywords"], reason)
 
     @staticmethod

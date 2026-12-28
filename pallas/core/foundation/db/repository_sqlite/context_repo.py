@@ -17,6 +17,7 @@ from pallas.core.foundation.db.repository_pg.context_repo import (
     build_reply_message_query,
     delete_context_answer_orphans,
     keywords_hash,
+    max_context_id,
     prune_answer_batches,
     row_to_context,
 )
@@ -150,11 +151,12 @@ class SqliteContextRepository(ContextRepositoryExistenceMixin):
         await clear_reply_query_snapshot_cache(context.keywords)
 
     async def delete_expired(self, expiration: int, threshold: int) -> None:
+        upper_id = await max_context_id(get_sqlite_session)
         deleted_any = False
         while True:
             ids = (
                 select(ContextRow.id)
-                .where(ContextRow.time < expiration, ContextRow.trigger_count < threshold)
+                .where(ContextRow.id <= upper_id, ContextRow.time < expiration, ContextRow.trigger_count < threshold)
                 .order_by(ContextRow.id)
                 .limit(self._DELETE_EXPIRED_CHUNK)
             )

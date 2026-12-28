@@ -35,6 +35,23 @@ async def test_pg_prune_preserves_concurrent_learning(pg_engine):
 
 
 @pytest.mark.asyncio
+async def test_delete_expired_skips_context_being_reactivated(pg_engine):
+    from pallas.core.foundation.db.modules import Context
+    from pallas.core.foundation.db.repository_pg.context_repo import PgContextRepository
+    from pallas.core.foundation.db.repository_pg.schema import ContextRow
+
+    repo = PgContextRepository()
+    for key in ("busy", "idle"):
+        await repo.insert(Context.model_construct(keywords=key, time=10, trigger_count=1, clear_time=0))
+    async with repository_pg.get_session() as session:
+        await session.execute(update(ContextRow).where(ContextRow.keywords == "busy").values(time=100))
+        await asyncio.wait_for(repo.delete_expired(50, 2), timeout=2)
+        await session.commit()
+    assert await repo.context_exists_by_keywords("busy")
+    assert not await repo.context_exists_by_keywords("idle")
+
+
+@pytest.mark.asyncio
 async def test_missing_statements_view(pg_engine):
     queries = []
     event.listen(pg_engine.sync_engine, "before_cursor_execute", lambda conn, cur, sql, *args: queries.append(sql))

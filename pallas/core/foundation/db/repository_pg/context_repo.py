@@ -235,11 +235,18 @@ def build_reply_message_query(answer_ids: list[int], msg_cap: int):
     )
 
 
+async def max_context_id(session_factory) -> int:
+    async with session_factory() as session:
+        return await session.scalar(select(func.max(ContextRow.id))) or 0
+
+
 async def prune_answer_batches(
     session_factory, trigger_threshold: int, expiration: int, clear_time: int, chunk: int
 ) -> None:
+    upper_id = await max_context_id(session_factory)
     candidates = (
         select(ContextRow.id)
+        .where(ContextRow.id <= upper_id)
         .where(or_(ContextRow.trigger_count > trigger_threshold, ContextRow.clear_time < expiration))
         .order_by(ContextRow.id)
         .limit(chunk)
@@ -487,17 +494,20 @@ class PgContextRepository:
 
     async def delete_expired(self, expiration: int, threshold: int) -> None:
         """分批删除过期 Context，避免千万级时长锁表。级联删除由 FK ondelete=CASCADE 处理。"""
+        upper_id = await max_context_id(_repo.get_session)
+        expired = (ContextRow.time < expiration, ContextRow.trigger_count < threshold)
         deleted_any = False
         while True:
             async with _repo.get_session() as session:
                 subq = (
                     select(ContextRow.id)
-                    .where(ContextRow.time < expiration, ContextRow.trigger_count < threshold)
+                    .where(ContextRow.id <= upper_id, *expired)
                     .limit(self._DELETE_EXPIRED_CHUNK)
+                    .with_for_update(skip_locked=True)
                     .subquery()
                 )
                 result = await session.execute(
-                    delete(ContextRow).where(ContextRow.id.in_(select(subq.c.id))).returning(ContextRow.id)
+                    delete(ContextRow).where(ContextRow.id.in_(select(subq.c.id)), *expired).returning(ContextRow.id)
                 )
                 deleted = len(result.scalars().all())
                 await session.commit()

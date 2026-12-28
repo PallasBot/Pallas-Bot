@@ -7,7 +7,8 @@ import pytest
 
 
 @pytest.mark.asyncio
-async def test_message_ban_applies_llm_negative_feedback_before_chat_ban(monkeypatch) -> None:
+@pytest.mark.parametrize("ban_fails", [False, True])
+async def test_message_ban_applies_llm_negative_feedback_before_chat_ban(monkeypatch, ban_fails) -> None:
     from packages.repeater.handlers import ban
 
     events: list[str] = []
@@ -17,6 +18,8 @@ async def test_message_ban_applies_llm_negative_feedback_before_chat_ban(monkeyp
 
     async def record_ban(*_args) -> bool:
         events.append("ban")
+        if ban_fails:
+            raise RuntimeError("database unavailable")
         return True
 
     feedback = AsyncMock(side_effect=record_feedback)
@@ -24,9 +27,11 @@ async def test_message_ban_applies_llm_negative_feedback_before_chat_ban(monkeyp
     finish_ack = AsyncMock()
     monkeypatch.setattr(ban, "apply_llm_negative_feedback_for_bot_message", feedback)
     monkeypatch.setattr(ban.Chat, "ban", chat_ban)
-    monkeypatch.setattr(ban, "resolve_ban_reply_raw", AsyncMock(return_value="target"))
     monkeypatch.setattr(ban, "finish_ban_ack", finish_ack)
-    bot = SimpleNamespace(delete_msg=AsyncMock())
+    bot = SimpleNamespace(
+        delete_msg=AsyncMock(),
+        get_msg=AsyncMock(return_value={"group_id": 20001, "sender": {"user_id": 10001}, "message": "target"}),
+    )
     event = SimpleNamespace(
         self_id=10001,
         group_id=20001,
@@ -50,16 +55,20 @@ async def test_message_ban_applies_llm_negative_feedback_before_chat_ban(monkeyp
 
 
 @pytest.mark.asyncio
-async def test_recalled_ban_handler_applies_llm_negative_feedback_before_chat_ban(monkeypatch) -> None:
+@pytest.mark.parametrize("ban_fails", [False, True])
+async def test_recalled_ban_handler_applies_llm_negative_feedback_before_chat_ban(monkeypatch, ban_fails) -> None:
     from packages.repeater.handlers import ban
 
     events: list[str] = []
 
-    async def record_feedback(**_kwargs) -> None:
+    async def record_feedback(**_kwargs):
         events.append("feedback")
+        return SimpleNamespace(applied=True)
 
     async def record_ban(*_args) -> bool:
         events.append("ban")
+        if ban_fails:
+            raise RuntimeError("database unavailable")
         return True
 
     feedback = AsyncMock(side_effect=record_feedback)
@@ -93,10 +102,12 @@ async def test_reply_feedback_failure_does_not_block_ban(monkeypatch) -> None:
     chat_ban = AsyncMock(return_value=False)
     monkeypatch.setattr(ban, "apply_llm_negative_feedback_for_bot_message", feedback)
     monkeypatch.setattr(ban.Chat, "ban", chat_ban)
-    monkeypatch.setattr(ban, "resolve_ban_reply_raw", AsyncMock(return_value="target"))
     finish_ack = AsyncMock()
     monkeypatch.setattr(ban, "finish_ban_ack", finish_ack)
-    bot = SimpleNamespace(delete_msg=AsyncMock())
+    bot = SimpleNamespace(
+        delete_msg=AsyncMock(),
+        get_msg=AsyncMock(return_value={"group_id": 20001, "sender": {"user_id": 10001}, "message": "target"}),
+    )
     event = SimpleNamespace(
         self_id=10001,
         group_id=20001,
@@ -171,7 +182,8 @@ async def test_positive_raw_reply_bypasses_llm():
     context = SimpleNamespace(is_to_me=True, command_traffic=False, plain_text="不可以")
     event = SimpleNamespace(raw_message="[CQ:reply,id=42]不可以", reply=None)
     outcome = await LlmChatDirectHandler().handle(context, bot=None, event=event)
-    assert outcome.fallback_to_matcher and not outcome.handled
+    assert outcome.fallback_to_matcher
+    assert not outcome.handled
 
 
 @pytest.mark.asyncio
@@ -229,9 +241,11 @@ async def test_handle_ban_reply_proceeds_when_verified_reply_has_empty_text(monk
     finish_ack = AsyncMock()
     monkeypatch.setattr(ban, "apply_llm_negative_feedback_safely", feedback)
     monkeypatch.setattr(ban.Chat, "ban", chat_ban)
-    monkeypatch.setattr(ban, "resolve_ban_reply_raw", AsyncMock(return_value=""))
     monkeypatch.setattr(ban, "finish_ban_ack", finish_ack)
-    bot = SimpleNamespace(delete_msg=AsyncMock())
+    bot = SimpleNamespace(
+        delete_msg=AsyncMock(),
+        get_msg=AsyncMock(return_value={"group_id": 20001, "sender": {"user_id": 10001}, "message": ""}),
+    )
     event = SimpleNamespace(
         self_id=10001,
         group_id=20001,
@@ -244,3 +258,25 @@ async def test_handle_ban_reply_proceeds_when_verified_reply_has_empty_text(monk
     feedback.assert_awaited_once()
     chat_ban.assert_awaited_once_with(20001, 10001, "", "30001", 40001)
     finish_ack.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("group", "sender"), [(99, 1), (2, 99), (None, 1), (None, None)])
+async def test_resolved_reply_requires_verified_group_and_sender(monkeypatch, group, sender):
+    from nonebot.adapters.onebot.v11.exception import NetworkError
+
+    from packages.repeater.handlers import ban
+
+    feedback, chat_ban = AsyncMock(return_value=False), AsyncMock(return_value=False)
+    monkeypatch.setattr(ban, "apply_llm_negative_feedback_safely", feedback)
+    monkeypatch.setattr(ban.Chat, "ban", chat_ban)
+    reply = SimpleNamespace(message_id=4, message="target", sender=SimpleNamespace(user_id=1))
+    event = SimpleNamespace(self_id=1, group_id=2, user_id=3, reply=reply)
+    payload = {"group_id": group, "sender": {"user_id": sender}, "message": "target"}
+    bot = SimpleNamespace(
+        get_msg=AsyncMock(side_effect=[payload if sender else NetworkError()]), delete_msg=AsyncMock()
+    )
+    await ban.handle_ban_reply(bot, event, {})
+    bot.delete_msg.assert_not_awaited()
+    feedback.assert_not_awaited()
+    chat_ban.assert_not_awaited()

@@ -590,6 +590,34 @@ async def test_sqlite_context_learning_replacement_and_cleanup(sqlite_file) -> N
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["UPDATE", "DELETE"])
+async def test_cleanup_defers_contexts_inserted_during_batch(sqlite_file, operation):
+    from sqlalchemy import text
+
+    from pallas.core.foundation.db.modules import Context
+
+    repo = SqliteContextRepository()
+    await repo.insert(Context.model_construct(keywords="old", time=1, trigger_count=1, clear_time=0))
+    async with get_sqlite_session() as session:
+        await session.execute(text(f"""
+            CREATE TRIGGER add_context AFTER {operation} ON context WHEN OLD.keywords = 'old'
+            BEGIN
+                INSERT INTO context (keywords, keywords_hash, time, trigger_count, clear_time)
+                VALUES ('new', 'new', 1, 1, 0);
+            END
+        """))
+        await session.commit()
+    if operation == "UPDATE":
+        repo._CLEANUP_CHUNK = 1
+        await repo.prune_answers(3, 50, 100)
+    else:
+        repo._DELETE_EXPIRED_CHUNK = 1
+        await repo.delete_expired(50, 2)
+    async with get_sqlite_session() as session:
+        assert await session.scalar(text("SELECT clear_time FROM context WHERE keywords = 'new'")) == 0
+
+
+@pytest.mark.asyncio
 async def test_sqlite_job_claim_is_exclusive_for_concurrent_workers(sqlite_file) -> None:
     store = SqliteWorkJobStore()
     job = WorkJob.create(kind="sqlite_claim", payload={}, idempotency_key="one-claim")

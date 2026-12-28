@@ -6,6 +6,8 @@ from collections import defaultdict, deque
 from functools import cmp_to_key
 from typing import TYPE_CHECKING, Any
 
+from nonebot.adapters.onebot.v11 import Message
+
 from pallas.core.foundation.config import BotConfig
 from pallas.product.persona import resolve_persona
 from pallas.product.persona.model import ResolvedPersona
@@ -22,9 +24,19 @@ from .responder import Responder
 if TYPE_CHECKING:
     import asyncio
 
-    from nonebot.adapters.onebot.v11 import Message
-
     from pallas.core.foundation.db import Message as MessageModel
+
+
+class SpeechMessage(Message):
+    reply_keywords: str
+    pre_keywords: str
+
+    @classmethod
+    def from_candidate(cls, message: Message, keywords: str, pre_keywords: str = Chat.SPEAK_FLAG) -> SpeechMessage:
+        speech = cls(message)
+        speech.reply_keywords = keywords
+        speech.pre_keywords = pre_keywords
+        return speech
 
 
 class Speaker:
@@ -45,7 +57,14 @@ class Speaker:
             base = {"time": int(time.time()), "pre_raw_message": Speaker.SPEAK_FLAG, "pre_keywords": Speaker.SPEAK_FLAG}
             if first:
                 history.append({**base, "reply": Speaker.REPLY_FLAG, "reply_keywords": Speaker.REPLY_FLAG})
-            history.append({**base, "reply": text, "reply_keywords": Speaker.SPEAK_FLAG, "message_id": message_id})
+            history.append({
+                **base,
+                "reply": text,
+                "pre_keywords": getattr(message, "pre_keywords", Speaker.SPEAK_FLAG),
+                "reply_keywords": getattr(message, "reply_keywords", text),
+                "proactive": True,
+                "message_id": message_id,
+            })
             del history[: -Responder.SAVE_RESERVED_SIZE]
             Speaker._recent_speak[group_id].append(text)
 
@@ -220,7 +239,7 @@ class Speaker:
             speak = parse_replayable_message(first_message.raw_message)
             if speak is None:
                 continue
-            speak_list = [speak]
+            speak_list = [SpeechMessage.from_candidate(speak, first_message.keywords)]
 
             while (
                 random.random() < cfg.speak_continuously_probability
@@ -243,7 +262,10 @@ class Speaker:
                 if not new_messages:
                     break
 
-                speak_list.extend(new_messages)
+                speak_list.extend(
+                    SpeechMessage.from_candidate(msg, answer_generator.reply_keywords, answer_generator.pre_keywords)
+                    for msg in new_messages
+                )
 
             target_id = None
             if random.random() < cfg.speak_poke_probability:

@@ -539,3 +539,49 @@ async def test_claimed_media_send_preserves_queue_limits_but_does_not_retry(monk
         assert send_queue.send_queue_status()["retries"] == 0
     finally:
         await send_queue.stop_send_queue_workers()
+
+
+@pytest.mark.asyncio
+async def test_repeated_expiry_releases_physical_queue_while_worker_busy(monkeypatch):
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def send(*args, **kwargs):
+        started.set()
+        await release.wait()
+
+    monkeypatch.setattr(send_queue, "_ORIGINAL_CALL_API", send)
+    monkeypatch.setattr(send_queue, "send_queue_worker_count", lambda: 1)
+    monkeypatch.setattr(send_queue, "send_queue_max_depth", lambda: 2)
+    await send_queue.start_send_queue_workers()
+    bot = MagicMock(self_id="123")
+    try:
+        first = asyncio.create_task(send_queue.enqueue_call_api(None, bot, "send_group_msg", group_id=1))
+        await asyncio.wait_for(started.wait(), 1)
+        queue = send_queue._QUEUE
+        for group in range(3):
+            with send_queue.send_deadline(time.monotonic() + 0.03), pytest.raises(send_queue.SendExpiredError):
+                await send_queue.enqueue_call_api(None, bot, "send_group_msg", group_id=group + 2)
+        assert queue.empty() and not queue.last_round
+        release.set()
+        await first
+        await asyncio.wait_for(queue.join(), 1)
+    finally:
+        release.set()
+        await send_queue.stop_send_queue_workers()
+
+
+@pytest.mark.asyncio
+async def test_expiring_next_round_keeps_target_in_current_round():
+    queue = send_queue.FairSendQueue(1)
+    items = [
+        send_queue.SendQueueItem(None, None, "send_group_msg", {"group_id": group}, asyncio.get_running_loop().create_future())
+        for group in (1, 2, 2)
+    ]
+    for item in items:
+        queue.schedule(item)
+    assert await queue.next_item() is items[0]
+    queue.task_done()
+    queue.discard_expired(items[2])
+    assert await queue.next_item() is items[1]
+    queue.task_done()
+    await asyncio.wait_for(queue.join(), 1)
