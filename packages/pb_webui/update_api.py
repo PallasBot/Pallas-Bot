@@ -55,7 +55,6 @@ async def _load_webui_update_check_payload(plugin_config: Config) -> dict[str, A
         DEFAULT_WEBUI_DIST_ZIP_ASSET,
         DEFAULT_WEBUI_DIST_ZIP_REPO,
         WebuiReleaseCompatibilityError,
-        get_installed_webui_version,
         normalize_webui_dist_zip_repo,
         resolve_compatible_webui_release,
         webui_has_release_update,
@@ -67,14 +66,15 @@ async def _load_webui_update_check_payload(plugin_config: Config) -> dict[str, A
     asset = str(getattr(plugin_config, "pallas_webui_dist_zip_asset", "") or DEFAULT_WEBUI_DIST_ZIP_ASSET)
     requested_tag = str(getattr(plugin_config, "pallas_webui_dist_zip_tag", "") or "").strip()
     github_token = update_github_token()
-    installed = await asyncio.to_thread(get_installed_webui_version)
-    current_tag = str(installed.get("tag", "") or "").strip()
+    commit, installed_tag = await _local_version_pair_async()
+    current_tag = installed_tag.strip()
     try:
         selected = await resolve_compatible_webui_release(
             repo,
             asset,
             requested_tag,
             token=github_token,
+            current_commit=commit or "",
             include_release_history=True,
         )
         latest_tag = str(selected.get("tag", "") or "").strip()
@@ -95,7 +95,7 @@ async def _load_webui_update_check_payload(plugin_config: Config) -> dict[str, A
             "requested_tag": requested_tag or None,
             "checked_at": time.time(),
         }
-    has_update = webui_has_release_update(latest_tag=latest_tag, current_tag=current_tag)
+    has_update = webui_has_release_update(latest_tag=latest_tag, current_tag=current_tag, pinned=bool(requested_tag))
     # 资产与兼容清单来自 WebUI Release，产品变更史写在 WebUI 仓 CHANGELOG
     changelog_url = "https://github.com/PallasBot/Pallas-Bot-WebUI/blob/main/CHANGELOG.md"
     release_notes = aggregate_release_notes(
@@ -169,7 +169,14 @@ def _bot_update_cache_key(plugin_config: Config, *, commit: str | None = None) -
 
 _LOCAL_VERSION_CACHE_TTL_SEC = 5.0
 _LOCAL_VERSION_CACHE: tuple[float, int, int, str | None, str] | None = None
+_LOCAL_VERSION_TASK: asyncio.Task[tuple[str | None, str]] | None = None
 _monotonic = time.monotonic
+
+
+def invalidate_local_version_cache() -> None:
+    global _LOCAL_VERSION_CACHE, _LOCAL_VERSION_TASK
+    _LOCAL_VERSION_CACHE = None
+    _LOCAL_VERSION_TASK = None
 
 
 def _read_local_version_pair_sync(get_commit, get_installed) -> tuple[str | None, str]:
@@ -179,7 +186,7 @@ def _read_local_version_pair_sync(get_commit, get_installed) -> tuple[str | None
 
 
 async def _local_version_pair_async() -> tuple[str | None, str]:
-    global _LOCAL_VERSION_CACHE
+    global _LOCAL_VERSION_TASK
     from .manager import get_bot_current_commit, get_installed_webui_version
 
     commit_fn_id = id(get_bot_current_commit)
@@ -193,11 +200,23 @@ async def _local_version_pair_async() -> tuple[str | None, str]:
         and now - cached[0] < _LOCAL_VERSION_CACHE_TTL_SEC
     ):
         return cached[3], cached[4]
-    commit, installed_tag = await asyncio.to_thread(
-        _read_local_version_pair_sync, get_bot_current_commit, get_installed_webui_version
-    )
-    _LOCAL_VERSION_CACHE = (_monotonic(), commit_fn_id, installed_fn_id, commit, installed_tag)
-    return commit, installed_tag
+
+    async def read_pair() -> tuple[str | None, str]:
+        global _LOCAL_VERSION_CACHE, _LOCAL_VERSION_TASK
+        try:
+            pair = await asyncio.to_thread(
+                _read_local_version_pair_sync, get_bot_current_commit, get_installed_webui_version
+            )
+            if _LOCAL_VERSION_TASK is asyncio.current_task():
+                _LOCAL_VERSION_CACHE = (_monotonic(), commit_fn_id, installed_fn_id, *pair)
+            return pair
+        finally:
+            if _LOCAL_VERSION_TASK is asyncio.current_task():
+                _LOCAL_VERSION_TASK = None
+
+    if _LOCAL_VERSION_TASK is None or _LOCAL_VERSION_TASK.get_loop() is not asyncio.get_running_loop():
+        _LOCAL_VERSION_TASK = asyncio.create_task(read_pair())
+    return await asyncio.shield(_LOCAL_VERSION_TASK)
 
 
 async def _webui_update_cache_key_async(plugin_config: Config) -> str:
@@ -207,14 +226,14 @@ async def _webui_update_cache_key_async(plugin_config: Config) -> str:
 
 async def _bot_update_cache_key_async(plugin_config: Config) -> str:
     commit, _ = await _local_version_pair_async()
-    return _bot_update_cache_key(plugin_config, commit=commit)
+    return _bot_update_cache_key(plugin_config, commit=commit or "unknown")
 
 
 async def _update_cache_keys_async(plugin_config: Config) -> tuple[str, str]:
     commit, installed_tag = await _local_version_pair_async()
     return (
         _webui_update_cache_key(plugin_config, commit=commit or "unknown", installed_tag=installed_tag),
-        _bot_update_cache_key(plugin_config, commit=commit),
+        _bot_update_cache_key(plugin_config, commit=commit or "unknown"),
     )
 
 
@@ -224,12 +243,24 @@ _UPDATE_WAIT_SEC = 12.0
 UpdateCheckMode = Literal["normal", "cached", "fresh"]
 
 
+def update_check_valid(data: dict[str, Any]) -> bool:
+    stamp = data.get("checked_at")
+    return isinstance(stamp, (float, int)) and 0 <= time.time() - stamp <= 86400
+
+
+def peek_update_check(key: str) -> tuple[dict[str, Any], bool] | None:
+    previous = peek_read_cache(key, max_age_sec=_UPDATE_STALE_SEC)
+    if previous and update_check_valid(previous[0]):
+        return previous
+    return None
+
+
 async def read_update_check(
     key: str,
     loader: Callable[[], Awaitable[dict[str, Any]]],
     mode: UpdateCheckMode = "normal",
 ) -> tuple[dict[str, Any], bool]:
-    previous = peek_read_cache(key, max_age_sec=_UPDATE_STALE_SEC)
+    previous = peek_update_check(key)
     if mode == "cached":
         if previous is not None:
             return previous
@@ -255,10 +286,14 @@ async def read_update_check(
                 "sources": sources,
                 "elapsed_ms": round((asyncio.get_running_loop().time() - started) * 1000),
             }
+        if data.get("using_cached_result"):
+            if update_check_valid(data):
+                return data
+            return {"checked_at": 0, "error": data.get("error") or "版本检查结果已过期"}
         if not data.get("error"):
             await asyncio.to_thread(save_update_snapshot, key, data)
             return data
-        last_success = peek_read_cache(key, max_age_sec=_UPDATE_STALE_SEC)
+        last_success = peek_update_check(key)
         if last_success is not None:
             return {**last_success[0], "error": data["error"], "using_cached_result": True}
         snapshot = await asyncio.to_thread(load_update_snapshot, key, time.time())
@@ -271,8 +306,8 @@ async def read_update_check(
         loader=load,
         ttl_sec=_UPDATE_FRESH_SEC,
         stale_sec=_UPDATE_STALE_SEC,
-        force_refresh=mode == "fresh",
-        cache_if=lambda result: not result.get("error") or bool(result.get("using_cached_result")),
+        force_refresh=mode == "fresh" or previous is None,
+        cache_if=lambda result: not result.get("error") and not result.get("using_cached_result"),
     )
     return data, False
 
@@ -489,9 +524,10 @@ def register_update_router(
 
     @router.get(f"{x}/update/check", include_in_schema=True)
     async def _update_check(fresh: bool = False) -> JSONResponse:
-        cache_key = await _webui_update_cache_key_async(plugin_config)
         if fresh:
+            invalidate_local_version_cache()
             drop_read_cache(("update_check_webui:versions:",))
+        cache_key = await _webui_update_cache_key_async(plugin_config)
 
         async def _load() -> dict[str, Any]:
             return await _load_webui_update_check_payload(plugin_config)
@@ -501,6 +537,8 @@ def register_update_router(
 
     @router.get(f"{x}/update/bot/check", include_in_schema=True)
     async def _bot_update_check(fresh: bool = False) -> JSONResponse:
+        if fresh:
+            invalidate_local_version_cache()
         cache_key = await _bot_update_cache_key_async(plugin_config)
 
         async def _load() -> dict[str, Any]:
@@ -509,12 +547,26 @@ def register_update_router(
         data, _ = await read_update_check(cache_key, _load, "fresh" if fresh else "normal")
         return JSONResponse({"ok": True, "data": data})
 
+    fresh_summary: asyncio.Task[dict[str, Any]] | None = None
+
     @router.get(f"{x}/update/check-all", include_in_schema=True)
     async def _update_check_all(mode: UpdateCheckMode = "normal") -> JSONResponse:
         """一次返回 WebUI 与 Bot 更新检查结果（GS 控制台同款聚合接口）。"""
-        webui_key, bot_key = await _update_cache_keys_async(plugin_config)
+        # 并发手动刷新共享整轮检查，避免较快的一侧重复请求。
+        nonlocal fresh_summary
         if mode == "fresh":
+            if fresh_summary is None or fresh_summary.done():
+                fresh_summary = asyncio.create_task(check_all(mode))
+            data = await asyncio.shield(fresh_summary)
+        else:
+            data = await check_all(mode)
+        return JSONResponse({"ok": True, "data": data}, headers={"Cache-Control": "no-store"})
+
+    async def check_all(mode: UpdateCheckMode) -> dict[str, Any]:
+        if mode == "fresh":
+            invalidate_local_version_cache()
             drop_read_cache(("update_check_webui:versions:",))
+        webui_key, bot_key = await _update_cache_keys_async(plugin_config)
 
         async def load_webui() -> dict[str, Any]:
             return await _load_webui_update_check_payload(plugin_config)
@@ -528,7 +580,7 @@ def register_update_router(
                 async with asyncio.timeout(_UPDATE_WAIT_SEC):
                     return await read_update_check(key, loader, mode)
             except TimeoutError:
-                previous = peek_read_cache(key, max_age_sec=_UPDATE_STALE_SEC)
+                previous = peek_update_check(key)
                 data = {**previous[0], "using_cached_result": True} if previous else {"checked_at": 0}
                 return {**data, "error": "版本检查仍在后台进行，请稍后刷新"}, True
 
@@ -537,28 +589,20 @@ def register_update_router(
             summary(bot_key, load_bot),
         )
         if mode == "cached":
-            from .manager import get_installed_webui_version
-
             if webui_pending and "current_tag" not in webui_data:
-                installed = await asyncio.to_thread(get_installed_webui_version)
-                webui_data = {**webui_data, "current_tag": installed.get("tag") or ""}
+                _, installed_tag = await _local_version_pair_async()
+                webui_data = {**webui_data, "current_tag": installed_tag}
             if bot_pending and "current_commit" not in bot_data:
                 bot_data = {**await local_bot_version(plugin_config), **bot_data}
             webui_data = {**webui_data, "refresh_pending": webui_pending}
             bot_data = {**bot_data, "refresh_pending": bot_pending}
         checked_at = max(float(webui_data.get("checked_at") or 0), float(bot_data.get("checked_at") or 0))
-        return JSONResponse(
-            {
-                "ok": True,
-                "data": {
-                    "webui": webui_data,
-                    "bot": bot_data,
-                    "checked_at": checked_at,
-                    "refresh_pending": webui_pending or bot_pending,
-                },
-            },
-            headers={"Cache-Control": "no-store"},
-        )
+        return {
+            "webui": webui_data,
+            "bot": bot_data,
+            "checked_at": checked_at,
+            "refresh_pending": webui_pending or bot_pending,
+        }
 
     @router.get(f"{x}/update/webui/versions", include_in_schema=True)
     async def _webui_versions(
@@ -571,7 +615,6 @@ def register_update_router(
         from .manager import (
             DEFAULT_WEBUI_DIST_ZIP_ASSET,
             DEFAULT_WEBUI_DIST_ZIP_REPO,
-            get_installed_webui_version,
             inspect_webui_versions,
             normalize_webui_dist_zip_repo,
             webui_version_candidates,
@@ -582,9 +625,9 @@ def register_update_router(
         )
         asset = str(getattr(plugin_config, "pallas_webui_dist_zip_asset", "") or DEFAULT_WEBUI_DIST_ZIP_ASSET)
         github_token = update_github_token()
-        installed = await asyncio.to_thread(get_installed_webui_version)
-        current_tag = str(installed.get("tag") or "").strip() or None
-        webui_key = await asyncio.to_thread(_webui_update_cache_key, plugin_config, installed_tag=current_tag or "")
+        commit, installed_tag = await _local_version_pair_async()
+        current_tag = installed_tag.strip() or None
+        webui_key = _webui_update_cache_key(plugin_config, commit=commit or "unknown", installed_tag=installed_tag)
         key = f"update_check_webui:versions:{channel}:{limit}:{webui_key}"
 
         async def candidates():
@@ -603,7 +646,11 @@ def register_update_router(
 
             async def catalog() -> list[dict[str, Any]]:
                 return await inspect_webui_versions(
-                    items, asset if channel == "stable" else DEFAULT_WEBUI_DIST_ZIP_ASSET, github_token, preview=preview
+                    items,
+                    asset if channel == "stable" else DEFAULT_WEBUI_DIST_ZIP_ASSET,
+                    github_token,
+                    preview=preview,
+                    bot_commit=commit or "",
                 )
 
             versions = await cached_read(
@@ -805,6 +852,8 @@ def register_update_router(
             except Exception as e:  # noqa: BLE001
                 logger.exception("[WebUI] Bot git 定向更新失败")
                 j.push("failed", error=format_exception_for_log(e), progress_percent=j.progress_percent)
+            finally:
+                invalidate_local_version_cache()
 
         asyncio.create_task(run_update_apply_job(job, _runner))
         return JSONResponse({
@@ -862,6 +911,8 @@ def register_update_router(
             except Exception as e:  # noqa: BLE001
                 logger.exception("[WebUI] Bot 仓库更新失败")
                 j.push("failed", error=format_exception_for_log(e), progress_percent=j.progress_percent)
+            finally:
+                invalidate_local_version_cache()
 
         asyncio.create_task(run_update_apply_job(job, _runner))
         return JSONResponse({"ok": True, "data": {"job_id": job.job_id, "kind": "bot", "restart": restart}})
@@ -913,6 +964,8 @@ def register_update_router(
             except Exception as e:  # noqa: BLE001
                 logger.exception("[WebUI] WebUI 更新失败")
                 j.push("failed", error=format_exception_for_log(e), progress_percent=j.progress_percent)
+            finally:
+                invalidate_local_version_cache()
 
         asyncio.create_task(run_update_apply_job(job, _runner))
         return JSONResponse({"ok": True, "data": {"job_id": job.job_id, "kind": "webui"}})
@@ -988,6 +1041,8 @@ def register_update_router(
             except Exception as e:  # noqa: BLE001
                 logger.exception("[WebUI] 自动更新立即执行失败")
                 j.push("failed", error=format_exception_for_log(e), progress_percent=j.progress_percent)
+            finally:
+                invalidate_local_version_cache()
 
         asyncio.create_task(run_update_apply_job(job, _runner))
         return JSONResponse({"ok": True, "data": {"job_id": job.job_id, "kind": "auto"}})

@@ -11,6 +11,7 @@ import time
 import traceback
 from collections import defaultdict
 from operator import itemgetter
+from queue import Empty, SimpleQueue
 from typing import Any
 
 from nonebot import get_bots, logger
@@ -27,7 +28,7 @@ _INIT_LOG_SINK = False
 
 _MSG_STATS: dict[str, dict[str, Any]] = {}  # self_id -> sent/received + 按本地日切片的 day_*
 _MSG_TRACKING_INIT = False
-# self_id -> 本地自然日；日切时落盘并清零当日计数
+# self_id -> 本地自然日；日切时冻结并清零当日计数
 _CONSOLE_CAL_DAY: dict[str, str] = {}
 
 
@@ -86,7 +87,9 @@ def _hist_bucket_start_local(ts: int, bucket_sec: int) -> int:
 # self_id -> { day_key, by_plugin: { plugin: { runs, errors, day_runs, day_errors, duration_* } } }
 _PLUGIN_RUN_STATS: dict[str, dict[str, Any]] = {}
 _PLUGIN_RUN_TRACKING_INIT = False
-_MATCHER_DURATION_LOG_DIRTY = False
+_MATCHER_DURATION_VERSION = 0
+_MATCHER_DURATION_WRITTEN = 0
+_PENDING_DAYS: SimpleQueue[tuple[str, str, int, int, int, int, set[str]]] = SimpleQueue()
 _UNIFIED_STATS_SYNC_STARTED = False
 _REPEATER_HISTORY_SYNC_STARTED = False
 _INGRESS_HISTORY_SYNC_STARTED = False
@@ -364,8 +367,8 @@ def _collect_console_daily_flush_entries(today: str) -> list[tuple[str, str, int
 
 
 def _rollover_console_day_if_needed(sid: str, today: str) -> None:
-    """跨自然日时把上一日的消息收/发与 Matcher 当日计数写入磁盘并清零当日字段。"""
-    from packages.pb_webui import daily_stats_store
+    """冻结上一日数据，下次刷盘时在工作线程写入。"""
+    global _MATCHER_DURATION_VERSION
 
     sid = str(sid).strip()
     if not sid:
@@ -381,17 +384,7 @@ def _rollover_console_day_if_needed(sid: str, today: str) -> None:
     ds = int(mem.get("day_sent", 0)) if isinstance(mem, dict) else 0
     ac = int(mem.get("day_api_total", 0)) if isinstance(mem, dict) else 0
     mr = _sum_matcher_day_runs(sid)
-    daily_stats_store.write_day_totals(cur, sid, dr, ds, mr, ac)
-    try:
-        from packages.pb_webui import active_groups_store
-
-        active_groups_store.write_day_groups(
-            cur,
-            sid,
-            _day_active_groups_from_mem(mem if isinstance(mem, dict) else None),
-        )
-    except Exception:  # noqa: BLE001
-        pass
+    _PENDING_DAYS.put((cur, sid, dr, ds, mr, ac, _day_active_groups_from_mem(mem)))
     if isinstance(mem, dict):
         mem["day_key"] = today
         mem["day_sent"] = 0
@@ -403,8 +396,9 @@ def _rollover_console_day_if_needed(sid: str, today: str) -> None:
     if isinstance(pblock, dict):
         pblock["day_key"] = today
         log = pblock.get("matcher_duration_log")
-        if isinstance(log, list):
+        if isinstance(log, list) and log:
             trim_matcher_duration_log_to_local_day(log, today)
+            _MATCHER_DURATION_VERSION += 1
         bp = pblock.get("by_plugin")
         if isinstance(bp, dict):
             for prow in bp.values():
@@ -417,12 +411,28 @@ def _rollover_console_day_if_needed(sid: str, today: str) -> None:
     _CONSOLE_CAL_DAY[sid] = today
 
 
+def flush_pending_console_days() -> None:
+    from packages.pb_webui import active_groups_store, daily_stats_store
+
+    for _ in range(_PENDING_DAYS.qsize()):
+        try:
+            entry = _PENDING_DAYS.get_nowait()
+        except Empty:
+            break
+        try:
+            daily_stats_store.write_day_totals(*entry[:6])
+            active_groups_store.write_day_groups(entry[0], entry[1], entry[6])
+        except Exception:  # noqa: BLE001
+            _PENDING_DAYS.put(entry)
+
+
 def _write_console_daily_stats_disk(
     entries: list[tuple[str, str, int, int, int, int]],
     group_entries: list[tuple[str, str, list[int]]],
 ) -> None:
     from packages.pb_webui import active_groups_store, daily_stats_store
 
+    flush_pending_console_days()
     if entries:
         daily_stats_store.write_batch_day_totals(entries)
     if group_entries:
@@ -461,6 +471,9 @@ def _msg_stats_for_snapshot(mem: dict[str, Any]) -> dict[str, Any]:
     api_hist = mem.get("api_call_buckets")
     if not isinstance(api_hist, list):
         api_hist = []
+    api_hist = [dict(x) for x in api_hist if isinstance(x, dict)]
+    if api_hist and isinstance(api_hist[-1].get("apis"), dict):
+        api_hist[-1]["apis"] = api_hist[-1]["apis"].copy()
     traffic_hist = mem.get("msg_traffic_buckets")
     if not isinstance(traffic_hist, list):
         traffic_hist = []
@@ -481,7 +494,7 @@ def _msg_stats_for_snapshot(mem: dict[str, Any]) -> dict[str, Any]:
         "day_key": str(mem.get("day_key") or ""),
         "day_api_total": int(mem.get("day_api_total", 0)),
         "day_api_counts": day_api,
-        "api_call_buckets": [dict(x) for x in api_hist if isinstance(x, dict)],
+        "api_call_buckets": api_hist,
         "msg_traffic_buckets": [dict(x) for x in traffic_hist if isinstance(x, dict)],
         "day_active_groups": sorted(_day_active_groups_from_mem(mem), key=lambda s: int(s)),
     }
@@ -590,22 +603,27 @@ def _collect_console_stats_snapshot(*, include_hist: bool = False) -> dict[str, 
     return out
 
 
-def _write_unified_console_live_stats_disk(snapshot: dict[str, Any], *, include_hist: bool = False) -> None:
+def _write_unified_console_live_stats_disk(
+    snapshot: dict[str, Any], version: int, *, include_hist: bool = False
+) -> None:
     from packages.pb_webui import console_live_stats
 
     console_live_stats.write_bots_sync(snapshot, preserve_matcher_hist=not include_hist)
-    _flush_matcher_duration_log_if_dirty()
+    flush_pending_console_days()
+    _flush_matcher_duration_log_if_dirty(snapshot, version)
 
 
 def flush_unified_console_live_stats_sync(*, include_hist: bool = False) -> None:
     snapshot = _collect_console_stats_snapshot(include_hist=include_hist)
-    _write_unified_console_live_stats_disk(snapshot, include_hist=include_hist)
+    version = _MATCHER_DURATION_VERSION
+    _write_unified_console_live_stats_disk(snapshot, version, include_hist=include_hist)
 
 
 async def flush_unified_console_live_stats_async(*, include_hist: bool = False) -> None:
     # 在事件循环线程完成内存快照与日切，仅把文件序列化与磁盘写入移交工作线程。
     snapshot = _collect_console_stats_snapshot(include_hist=include_hist)
-    await asyncio.to_thread(_write_unified_console_live_stats_disk, snapshot, include_hist=include_hist)
+    version = _MATCHER_DURATION_VERSION
+    await asyncio.to_thread(_write_unified_console_live_stats_disk, snapshot, version, include_hist=include_hist)
 
 
 def flush_repeater_metrics_history_sync() -> bool:
@@ -1392,20 +1410,11 @@ def _append_matcher_error_log(sid: str, plugin: str, exception: BaseException) -
         pass
 
 
-def _rewrite_matcher_durations_jsonl() -> None:
-    """用各账号进程内缓冲覆写 jsonl。"""
-
+def _rewrite_matcher_durations_jsonl(snapshot: dict[str, Any]) -> None:
     path = pb_webui_data_dir() / "matcher_durations.jsonl"
     lines: list[str] = []
-    for sid, rec in list(_PLUGIN_RUN_STATS.items()):
-        if not isinstance(rec, dict):
-            continue
-        raw = rec.get("matcher_duration_log")
-        if not isinstance(raw, list):
-            continue
-        for it in list(raw):
-            if not isinstance(it, dict):
-                continue
+    for sid, rec in snapshot.items():
+        for it in rec["matcher_duration_log"]:
             line_obj = {
                 "self_id": str(sid),
                 "at": int(it.get("at") or 0),
@@ -1533,7 +1542,7 @@ def _append_matcher_duration_log(
 ) -> None:
     """写入进程内环形缓冲，并标记 JSONL 需要刷新。"""
 
-    global _MATCHER_DURATION_LOG_DIRTY
+    global _MATCHER_DURATION_VERSION
 
     entry: dict[str, Any] = {
         "at": int(time.time()),
@@ -1549,21 +1558,19 @@ def _append_matcher_duration_log(
             log = rec["matcher_duration_log"]
         log.append(entry)
         enforce_matcher_duration_log_limits(log)
-        _MATCHER_DURATION_LOG_DIRTY = True
+        _MATCHER_DURATION_VERSION += 1
     except Exception:  # noqa: BLE001
         pass
 
 
-def _flush_matcher_duration_log_if_dirty() -> None:
-    global _MATCHER_DURATION_LOG_DIRTY
+def _flush_matcher_duration_log_if_dirty(snapshot: dict[str, Any], version: int) -> None:
+    global _MATCHER_DURATION_WRITTEN
 
-    if not _MATCHER_DURATION_LOG_DIRTY:
-        return
     with _MATCHER_DURATION_JSONL_LOCK:
-        if not _MATCHER_DURATION_LOG_DIRTY:
+        if version <= _MATCHER_DURATION_WRITTEN:
             return
-        _rewrite_matcher_durations_jsonl()
-        _MATCHER_DURATION_LOG_DIRTY = False
+        _rewrite_matcher_durations_jsonl(snapshot)
+        _MATCHER_DURATION_WRITTEN = version
 
 
 def _matcher_duration_log_public(

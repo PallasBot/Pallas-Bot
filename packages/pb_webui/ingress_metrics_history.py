@@ -527,7 +527,7 @@ def _scheduler_counter_delta(current: dict[str, Any], previous: dict[str, Any] |
 
 
 def _read_latest_row_before(path: Path, *, before_ts: int, cutoff: int) -> dict[str, Any] | None:
-    """在 [cutoff, before_ts) 区间内倒序查找最近一条基线行，避免扫描全部历史分段。"""
+    """在 (cutoff, before_ts) 区间内倒序查找最近一条基线行，避免扫描全部历史分段。"""
     latest: dict[str, Any] | None = None
     candidates = [
         file
@@ -537,6 +537,8 @@ def _read_latest_row_before(path: Path, *, before_ts: int, cutoff: int) -> dict[
     if path.is_file():
         candidates.append(path)
     for file in candidates:
+        if latest is not None and file != path:
+            continue
         try:
             with file.open("rb") as stream:
                 for line in stream:
@@ -551,8 +553,6 @@ def _read_latest_row_before(path: Path, *, before_ts: int, cutoff: int) -> dict[
                         latest = row
         except OSError:
             continue
-        if latest is not None and file != path:
-            break
     return latest
 
 

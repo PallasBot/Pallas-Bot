@@ -132,7 +132,8 @@ async def test_concurrent_cache_waiters_receive_isolated_copies(tmp_path, monkey
         assert summary["pallas_protocol"]["accounts"] == [
             {"qq": "42", "protocol_backend": "external", "external_adapter": "test"}
         ]
-        assert "napcat" not in summary and "logs" in first["napcat"]["accounts"][0]
+        assert "napcat" not in summary
+        assert "logs" in first["napcat"]["accounts"][0]
         first["db_bot_configs"][0]["admins"].append(8)
         assert second["db_bot_configs"][0]["admins"] == [7]
         assert await cached_read(key="copy-k", loader=loader, ttl_sec=60) == full
@@ -292,9 +293,11 @@ def test_container_metrics_are_scoped_and_unknown_is_not_unlimited(tmp_path, mon
     (group / "cpu.max").write_text("max 100000")
     (group / "memory.max").unlink()
     metrics = cm.read_cgroup_metrics(group)
-    assert metrics["cpu_unlimited"] and metrics["cpu_percent"] is None
+    assert metrics["cpu_unlimited"]
+    assert metrics["cpu_percent"] is None
     assert metrics["cpu_used_cores"] == 0.5
-    assert not metrics["memory_unlimited"] and metrics["memory_limit"] is None
+    assert not metrics["memory_unlimited"]
+    assert metrics["memory_limit"] is None
     # Counter resets are unavailable, never a negative or fabricated zero.
     assert cm.read_cgroup_metrics(group)["cpu_used_cores"] is None
     monkeypatch.setattr(cm, "running_in_docker", lambda: False)
@@ -431,7 +434,8 @@ async def test_runtime_endpoint_samples_first_request_and_shares_system_snapshot
             assert result.json()["data"]["stages"] == {"learn": "enqueued"}
             assert result.headers["cache-control"] == "no-store"
             assert result.json()["data"]["message_preview"] is None
-            assert "测试触发" not in str(metrics) and "确认投递" not in str(metrics)
+            assert "测试触发" not in str(metrics)
+            assert "确认投递" not in str(metrics)
             detail = await client.get(path, params=params | {"include_content": True})
             assert detail.headers["cache-control"] == "no-store"
             assert detail.json()["data"]["message_preview"] == {
@@ -607,7 +611,8 @@ async def test_plugin_auto_update_policy_skips_notify_and_locked(tmp_path, monke
 
     job = await jobs.create_update_apply_job("auto")
     tick = await au.run_auto_update_tick(config=cfg, targets=["plugins", "bot"], progress_job_id=job.job_id)
-    assert job.activation == "waiting" and job.result["tag"] == "v4.7.2"
+    assert job.activation == "waiting"
+    assert job.result["tag"] == "v4.7.2"
     assert events == ["bot", "restart"]
     result = tick["targets"]["plugins"]
     assert result["result"] == "applied"
@@ -623,7 +628,9 @@ async def test_plugin_auto_update_policy_skips_notify_and_locked(tmp_path, monke
 async def test_auto_update_skips_dirty_branch_and_blocks_restart_after_bot_failure(monkeypatch, tmp_path):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock, Mock
-    from packages.pb_webui import manager, webui_auto_update as au
+
+    from packages.pb_webui import manager
+    from packages.pb_webui import webui_auto_update as au
 
     monkeypatch.setattr(au, "auto_update_state_path", lambda: tmp_path / "auto.json")
     monkeypatch.setattr(manager, "pb_webui_data_dir", lambda: tmp_path)
@@ -683,7 +690,7 @@ def test_restart_spawn_failure_clears_health_flag(monkeypatch):
     from packages.pb_webui import restart_state
     from pallas.console.cli import bot_process
 
-    monkeypatch.setattr(bot_process, "spawn_detached", Mock(side_effect=OSError))
+    monkeypatch.setattr(bot_process.subprocess, "Popen", Mock(side_effect=OSError))
     try:
         assert not bot_process.schedule_bot_restart()
         assert not restart_state.restart_runtime_fields()["restarting"]
@@ -830,6 +837,9 @@ def test_ingress_history_short_window_skips_unrelated_segments_and_finds_baselin
     monkeypatch.setattr(Path, "open", tracking_open)
     result = h.read_ingress_metrics_history(window_sec=900, bucket_sec=60, now=base + 300)
     assert result["points"][-1]["work_completed"] == 15
+    path.write_text(f'{{"ts": {base - 7200}, "work_completed": 32}}\n')
+    result = h.read_ingress_metrics_history(window_sec=900, bucket_sec=60, now=base + 300)
+    assert result["points"][-1]["work_completed"] == 8
     # 10 小时前的旧分段无需打开（在找到 3 小时前基线行后即停）。
     assert f"history.{(base - 10 * 3600) // 3600}.jsonl" not in opened
 
@@ -848,7 +858,7 @@ async def test_console_stats_async_flush_collects_snapshot_on_event_loop_thread(
         collect_tids.append(threading.get_ident())
         return {"100": {"include_hist": include_hist}}
 
-    def fake_write(snapshot, *, include_hist: bool = False):
+    def fake_write(snapshot, version, *, include_hist: bool = False):
         write_tids.append(threading.get_ident())
         assert snapshot == {"100": {"include_hist": include_hist}}
 
@@ -856,4 +866,103 @@ async def test_console_stats_async_flush_collects_snapshot_on_event_loop_thread(
     monkeypatch.setattr(rt, "_write_unified_console_live_stats_disk", fake_write)
     await rt.flush_unified_console_live_stats_async(include_hist=True)
     assert collect_tids == [loop_tid]
-    assert write_tids and write_tids[0] != loop_tid
+    assert write_tids
+    assert write_tids[0] != loop_tid
+
+
+def test_api_snapshot_isolated_from_active_bucket():
+    from packages.pb_webui import console_metrics_runtime as rt
+
+    row = {}
+    rt._api_call_history_bump(row, "send")
+    snapshot = rt._msg_stats_for_snapshot(row)
+    rt._api_call_history_bump(row, "send")
+    assert snapshot["api_call_buckets"][-1]["apis"] == {"send": 1}
+
+
+@pytest.mark.asyncio
+async def test_duration_append_during_flush_survives(tmp_path, monkeypatch):
+    import threading
+
+    from packages.pb_webui import console_live_stats
+    from packages.pb_webui import console_metrics_runtime as rt
+
+    monkeypatch.setattr(rt, "_PLUGIN_RUN_STATS", {})
+    monkeypatch.setattr(rt, "_MSG_STATS", {})
+    monkeypatch.setattr(rt, "_CONSOLE_CAL_DAY", {})
+    monkeypatch.setattr(rt, "_MATCHER_DURATION_VERSION", 0)
+    monkeypatch.setattr(rt, "_MATCHER_DURATION_WRITTEN", 0)
+    monkeypatch.setattr(rt, "pb_webui_data_dir", lambda: tmp_path)
+    monkeypatch.setattr(console_live_stats, "write_bots_sync", lambda *a, **kw: None)
+    started, resume = threading.Event(), threading.Event()
+    rewrite = rt._rewrite_matcher_durations_jsonl
+
+    def pause(*args):
+        rewrite(*args)
+        started.set()
+        assert resume.wait(5)
+
+    monkeypatch.setattr(rt, "_rewrite_matcher_durations_jsonl", pause)
+    rt._append_matcher_duration_log("42", "first", 2, had_error=False)
+    task = asyncio.create_task(rt.flush_unified_console_live_stats_async())
+    assert await asyncio.to_thread(started.wait, 5)
+    rt._append_matcher_duration_log("42", "second", 3, had_error=False)
+    resume.set()
+    await task
+    await rt.flush_unified_console_live_stats_async()
+    assert "second" in (tmp_path / "matcher_durations.jsonl").read_text()
+
+
+@pytest.mark.asyncio
+async def test_local_version_singleflight_and_invalidation(monkeypatch):
+    from packages.pb_webui import manager
+    from packages.pb_webui import update_api as api
+
+    calls = []
+
+    def commit():
+        calls.append(1)
+        return str(len(calls))
+
+    monkeypatch.setattr(manager, "get_bot_current_commit", commit)
+    monkeypatch.setattr(manager, "get_installed_webui_version", lambda: {"tag": "v1"})
+    monkeypatch.setattr(api, "_LOCAL_VERSION_CACHE", None)
+    pairs = await asyncio.gather(*(api._local_version_pair_async() for _ in range(8)))
+    assert pairs == [("1", "v1")] * 8
+    api.invalidate_local_version_cache()
+    assert await api._local_version_pair_async() == ("2", "v1")
+
+
+@pytest.mark.asyncio
+async def test_rollover_defers_io_and_retries_frozen_groups(monkeypatch):
+    import threading
+
+    from packages.pb_webui import active_groups_store, console_live_stats, daily_stats_store
+    from packages.pb_webui import console_metrics_runtime as rt
+
+    loop_tid = threading.get_ident()
+    row = {"day_received": 7, "day_active_groups": {"12"}}
+    monkeypatch.setattr(rt, "_MSG_STATS", {"42": row})
+    monkeypatch.setattr(rt, "_PLUGIN_RUN_STATS", {})
+    monkeypatch.setattr(rt, "_CONSOLE_CAL_DAY", {"42": "2020-01-01"})
+    monkeypatch.setattr(console_live_stats, "write_bots_sync", lambda *a, **kw: None)
+    totals, groups = [], []
+
+    def write_groups(day, sid, ids):
+        groups.append((day, sid, ids))
+        if len(groups) == 1:
+            raise OSError
+
+    monkeypatch.setattr(
+        daily_stats_store, "write_day_totals", lambda *args: totals.append((threading.get_ident(), args))
+    )
+    monkeypatch.setattr(active_groups_store, "write_day_groups", write_groups)
+    rt._collect_console_stats_snapshot()
+    assert not totals
+    assert not groups
+    row["day_active_groups"].add("34")
+    await rt.flush_unified_console_live_stats_async()
+    assert totals[0][0] != loop_tid
+    assert totals[0][1][:3] == ("2020-01-01", "42", 7)
+    rt.flush_unified_console_live_stats_sync()
+    assert groups == [("2020-01-01", "42", {"12"})] * 2
