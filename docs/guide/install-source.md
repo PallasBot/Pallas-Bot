@@ -6,8 +6,10 @@
 
 ## 1. 获得可运行的源码目录
 
+部署稳定版请指定 `main`。仓库默认分支 `dev` 包含尚未发布的改动，适合参与开发或测试。
+
 ```bash
-git clone https://github.com/PallasBot/Pallas-Bot.git
+git clone --branch main https://github.com/PallasBot/Pallas-Bot.git
 cd Pallas-Bot
 ```
 

@@ -968,11 +968,8 @@ def resolve_bot_upstream_ref(*, preferred_branch: str = "") -> str:
 
     仅允许官方主干 ``dev`` / ``main``，避免跟踪 feature 或本地克隆分支。
     """
-    import subprocess
-
-    # 与 bot_git_manage.BOT_GIT_TRACK_BRANCHES 保持一致（避免循环 import）
-    allowed = ("dev", "main")
-    root = _BOT_ROOT
+    # 脱离分支且未指定目标时优先稳定版，不跟随 GitHub 默认分支。
+    allowed = ("main", "dev")
     preferred = (preferred_branch or "").strip().removeprefix("origin/")
     if preferred:
         if preferred not in allowed:
@@ -993,23 +990,6 @@ def resolve_bot_upstream_ref(*, preferred_branch: str = "") -> str:
         ref = f"origin/{branch}"
         if _git_rev_parse_text("-q", "--verify", ref) is not None:
             return ref
-
-    try:
-        sym = subprocess.check_output(
-            ["git", "symbolic-ref", "-q", "refs/remotes/origin/HEAD"],
-            cwd=root,
-            stderr=subprocess.DEVNULL,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=8.0,
-        ).strip()
-    except Exception:  # noqa: BLE001
-        sym = ""
-    if sym.startswith("refs/remotes/origin/"):
-        short = sym.rsplit("/", maxsplit=1)[-1]
-        if short in allowed:
-            return f"origin/{short}"
 
     for cand in allowed:
         ref = f"origin/{cand}"

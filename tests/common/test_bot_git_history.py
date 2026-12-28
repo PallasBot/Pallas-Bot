@@ -47,6 +47,18 @@ def git_history(tmp_path, monkeypatch, webui_modules):
     return manage, local, older, middle, divergent, latest
 
 
+def test_detached_update_prefers_stable_branch_over_remote_default(git_history, monkeypatch):
+    from pallas.console.webui import update_manager
+
+    _, local, older, *_ = git_history
+    monkeypatch.setattr(update_manager, "_BOT_ROOT", local)
+    git(local, "update-ref", "refs/remotes/origin/main", older)
+    assert update_manager.resolve_bot_upstream_ref() == "origin/main"
+    assert update_manager.resolve_bot_upstream_ref(preferred_branch="dev") == "origin/dev"
+    git(local, "checkout", "dev")
+    assert update_manager.resolve_bot_upstream_ref() == "origin/dev"
+
+
 @pytest.mark.asyncio
 async def test_history_compares_ancestry_not_log_order(git_history):
     manage, _local, older, middle, divergent, latest = git_history

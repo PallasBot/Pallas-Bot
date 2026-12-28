@@ -15,6 +15,8 @@
 
 ## 克隆与安装依赖
 
+默认克隆开发主干 `dev`。请从 `dev` 创建功能分支，提交 PR 时也以 `dev` 为目标。部署稳定版请看[源码安装](/guide/install-source)。
+
 ```bash
 git clone https://github.com/PallasBot/Pallas-Bot.git
 cd Pallas-Bot
