@@ -156,3 +156,37 @@ async def test_ip_rechecks_quota_after_waiting_and_retries_invalid_response(monk
     await ip.maybe_auto_save_ip_knowledge(**args)
     assert model.await_count == 2
     assert ip.auto_ip_status_snapshot()["empty_rate"] == 0.5
+
+
+def test_auto_state_extraction_ready_uses_mtime_cache_and_invalidates_on_change(tmp_path, monkeypatch):
+    import json
+    import time
+
+    from pallas.product.llm.memory import auto_state
+
+    state_file = tmp_path / "memory_auto_state.json"
+    monkeypatch.setenv("PALLAS_MEMORY_AUTO_STATE_PATH", str(state_file))
+    auto_state._STATE_CACHE.clear()
+    task_file = auto_state.extraction_path("person_facts")
+    now = time.time()
+    task_file.write_text(json.dumps({"version": 1, "cooldown": {"k1": now}, "inflight": {}}), encoding="utf-8")
+
+    reads = 0
+    real_read = auto_state._read_state
+
+    def counting_read(path):
+        nonlocal reads
+        reads += 1
+        return real_read(path)
+
+    monkeypatch.setattr(auto_state, "_read_state", counting_read)
+    assert auto_state.extraction_ready("person_facts", "k1", 3600) is False
+    assert auto_state.extraction_ready("person_facts", "k1", 3600) is False
+    assert reads == 1
+
+    # 外部进程原子替换文件后，缓存自动失效并重新读取。
+    auto_state.atomic_write_text(
+        task_file, json.dumps({"version": 1, "cooldown": {"k1": now - 7200}, "inflight": {}})
+    )
+    assert auto_state.extraction_ready("person_facts", "k1", 3600) is True
+    assert reads == 2

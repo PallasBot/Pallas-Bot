@@ -660,16 +660,20 @@ def _ensure_seeded_document() -> dict[str, Any]:
     return doc
 
 
-def load_providers_document(*, refresh: bool = False) -> dict[str, Any]:
+def _load_providers_document_readonly(*, refresh: bool = False) -> dict[str, Any]:
     global _DOC_CACHE, _DOC_CACHE_REV
     with _LOCK:
         rev = providers_store_disk_revision()
         if _DOC_CACHE is not None and not refresh and _DOC_CACHE_REV == rev:
-            return json.loads(json.dumps(_DOC_CACHE))
+            return _DOC_CACHE
         doc = _ensure_seeded_document()
         _DOC_CACHE = json.loads(json.dumps(doc))
         _DOC_CACHE_REV = providers_store_disk_revision()
-        return json.loads(json.dumps(_DOC_CACHE))
+        return _DOC_CACHE
+
+
+def load_providers_document(*, refresh: bool = False) -> dict[str, Any]:
+    return json.loads(json.dumps(_load_providers_document_readonly(refresh=refresh)))
 
 
 def save_providers_document(document: dict[str, Any]) -> dict[str, Any]:
@@ -939,7 +943,7 @@ class ResolvedLlmEndpoint:
 
 
 def resolve_endpoint_candidates_for_task(task: str = "llm_chat") -> list[ResolvedLlmEndpoint]:
-    doc = load_providers_document()
+    doc = _load_providers_document_readonly()
     task_name = str(task or "llm_chat").strip().lower() or "llm_chat"
     routing = doc.get("routing") if isinstance(doc.get("routing"), dict) else {}
     from pallas.product.llm.task_routing import routing_candidate_slots
