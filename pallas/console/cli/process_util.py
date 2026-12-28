@@ -147,11 +147,8 @@ def spawn_detached(
         "stderr": stderr,
     }
     if is_windows():
-        creationflags = (
-            getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-            | getattr(subprocess, "DETACHED_PROCESS", 0)
-            | getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        )
+        # DETACHED_PROCESS 与 CREATE_NO_WINDOW 互斥，且在 Windows 11 默认终端下会导致子进程弹出空白窗口。
+        creationflags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(subprocess, "CREATE_NO_WINDOW", 0)
         kwargs["creationflags"] = creationflags
         kwargs["close_fds"] = True
     else:

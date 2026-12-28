@@ -63,7 +63,7 @@ def schedule_bot_restart(
         # spawn_detached 合并父环境，会重新带入已移除的配置键。
         flags = 0
         if sys.platform == "win32":
-            flags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS | subprocess.CREATE_NO_WINDOW
+            flags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
         pid = subprocess.Popen(  # noqa: S603
             [sys.executable, "-c", py],
             cwd=PROJECT_ROOT,
