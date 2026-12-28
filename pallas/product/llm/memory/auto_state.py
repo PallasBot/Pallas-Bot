@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -21,6 +22,8 @@ from pallas.core.foundation.paths import plugin_data_dir
 DEFAULT_INFLIGHT_TTL_SEC = 300
 
 _STATE_VERSION = 1
+_STATE_CACHE_LOCK = threading.Lock()
+_STATE_CACHE: dict[str, tuple[tuple[int, int, int] | None, dict[str, Any]]] = {}
 
 
 def memory_auto_state_path() -> Path:
@@ -88,8 +91,32 @@ def _read_state(path: Path) -> dict[str, Any]:
     return _normalize_state(raw)
 
 
+def _state_file_sig(path: Path) -> tuple[int, int, int] | None:
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return (st.st_ino, st.st_mtime_ns, st.st_size)
+
+
+def _read_state_cached(path: Path) -> dict[str, Any]:
+    """只读热路径缓存：按 (mtime_ns, size) 复用已解析状态，跨进程写入后自动失效。"""
+    key = str(path)
+    sig = _state_file_sig(path)
+    with _STATE_CACHE_LOCK:
+        cached = _STATE_CACHE.get(key)
+        if cached is not None and cached[0] == sig:
+            return cached[1]
+    state = _empty_state() if sig is None else _read_state(path)
+    with _STATE_CACHE_LOCK:
+        _STATE_CACHE[key] = (sig, state)
+    return state
+
+
 def _write_state(path: Path, state: dict[str, Any]) -> None:
     atomic_write_text(path, json.dumps(state, ensure_ascii=False, indent=2) + "\n")
+    with _STATE_CACHE_LOCK:
+        _STATE_CACHE.pop(str(path), None)
 
 
 def _state_key(bot_id: int, group_id: int, scope: str = "") -> str:
@@ -110,7 +137,7 @@ def _cleanup_expired_inflight(state: dict[str, Any], *, now: float) -> bool:
 def cooldown_ok(bot_id: int, group_id: int, *, cooldown_sec: int, scope: str = "episode") -> bool:
     if int(cooldown_sec) <= 0:
         return True
-    state = _read_state(memory_auto_state_path())
+    state = _read_state_cached(memory_auto_state_path())
     last = float(state["cooldown"].get(_state_key(bot_id, group_id, scope)) or 0.0)
     if last <= 0:
         return True
@@ -132,11 +159,11 @@ def extraction_path(task: str) -> Path:
 
 
 def extraction_count(task: str) -> int:
-    return len(_read_state(extraction_path(task))["cooldown"])
+    return len(_read_state_cached(extraction_path(task))["cooldown"])
 
 
 def extraction_ready(task: str, key: str, cooldown: int) -> bool:
-    state = _read_state(extraction_path(task))
+    state = _read_state_cached(extraction_path(task))
     now = time.time()
     return state["inflight"].get(key, 0) <= now and state["cooldown"].get(key, 0) + cooldown <= now
 

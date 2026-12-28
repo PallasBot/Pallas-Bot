@@ -1265,14 +1265,7 @@ async def fetch_llm_task_stats(
             "bot_day_key": bot_snap.get("day_key") or today_key(),
         },
     }
-    try:
-        write_llm_daily_stats_side(
-            str(bot_snap.get("day_key") or today_key()),
-            "bot",
-            bot_snap if isinstance(bot_snap, dict) else {},
-        )
-    except Exception:
-        pass
+    bot_day = str(bot_snap.get("day_key") or today_key())
     from pallas.product.llm.runtime_metrics import collect_runtime_metrics
 
     metrics = collect_runtime_metrics(task_snapshot=bot_snap, include_persisted=True, flush=True)
@@ -1282,6 +1275,8 @@ async def fetch_llm_task_stats(
         payload["ai_reachable"] = False
         payload["error"] = f"读取 Bot 本地 token 计量失败: {token_error}"
 
+    ai_dirty_day: str | None = None
+
     if _bot_tokens_have_usage(bot_tokens):
         merged_ai = {
             "tokens": bot_tokens,
@@ -1289,14 +1284,7 @@ async def fetch_llm_task_stats(
             "source": "bot",
         }
         payload["ai"] = _normalize_ai_task_stats_snapshot(merged_ai)
-        try:
-            write_llm_daily_stats_side(
-                str(payload["ai"].get("day_key") or bot_snap.get("day_key") or today_key()),
-                "ai",
-                {**payload["ai"], "reachable": True},
-            )
-        except Exception:
-            pass
+        ai_dirty_day = str(payload["ai"].get("day_key") or bot_snap.get("day_key") or today_key())
 
     request_snap = metrics.provider_request
     if isinstance(request_snap, dict) and (request_snap.get("provider_stats") or request_snap.get("model_stats")):
@@ -1312,10 +1300,7 @@ async def fetch_llm_task_stats(
             "failure_counts": request_snap.get("failure_counts") or ai_body.get("failure_counts") or {},
         }
         payload["ai"] = _normalize_ai_task_stats_snapshot(merged_ai)
-        try:
-            write_llm_daily_stats_side(day, "ai", {**payload["ai"], "reachable": True})
-        except Exception:
-            pass
+        ai_dirty_day = day
 
     rag_snap = metrics.rag
     if isinstance(rag_snap, dict) and (
@@ -1330,10 +1315,7 @@ async def fetch_llm_task_stats(
             "rag": rag_snap,
         }
         payload["ai"] = _normalize_ai_task_stats_snapshot(merged_ai)
-        try:
-            write_llm_daily_stats_side(day, "ai", {**payload["ai"], "reachable": True})
-        except Exception:
-            pass
+        ai_dirty_day = day
 
     memory_rag_snap = metrics.memory_rag
     if isinstance(memory_rag_snap, dict) and (
@@ -1348,10 +1330,7 @@ async def fetch_llm_task_stats(
             "memory_rag": memory_rag_snap,
         }
         payload["ai"] = _normalize_ai_task_stats_snapshot(merged_ai)
-        try:
-            write_llm_daily_stats_side(day, "ai", {**payload["ai"], "reachable": True})
-        except Exception:
-            pass
+        ai_dirty_day = day
 
     gates = _gates_from_bot_snapshot(bot_snap if isinstance(bot_snap, dict) else None)
     if gates["skip"] or gates["defer"] or gates["proceed"]:
@@ -1364,10 +1343,7 @@ async def fetch_llm_task_stats(
             "gates": gates,
         }
         payload["ai"] = _normalize_ai_task_stats_snapshot(merged_ai)
-        try:
-            write_llm_daily_stats_side(day, "ai", {**payload["ai"], "reachable": True})
-        except Exception:
-            pass
+        ai_dirty_day = day
 
     try:
         from pallas.product.llm.sticker_label_observability import fetch_sticker_label_job_stats
@@ -1385,10 +1361,7 @@ async def fetch_llm_task_stats(
             "sticker_label": sticker_label,
         }
         payload["ai"] = _normalize_ai_task_stats_snapshot(merged_ai)
-        try:
-            write_llm_daily_stats_side(day, "ai", {**payload["ai"], "reachable": True})
-        except Exception:
-            pass
+        ai_dirty_day = day
 
     try:
         from pallas.product.llm.sticker_vision import fetch_sticker_vision_stats
@@ -1406,10 +1379,25 @@ async def fetch_llm_task_stats(
             "sticker_vision": sticker_vision,
         }
         payload["ai"] = _normalize_ai_task_stats_snapshot(merged_ai)
+        ai_dirty_day = day
+
+    def _persist_sides(bot_data: dict[str, Any], ai_day: str | None, ai_data: dict[str, Any] | None) -> None:
         try:
-            write_llm_daily_stats_side(day, "ai", {**payload["ai"], "reachable": True})
+            write_llm_daily_stats_side(bot_day, "bot", bot_data)
         except Exception:
             pass
+        if ai_day and ai_data is not None:
+            try:
+                write_llm_daily_stats_side(ai_day, "ai", {**ai_data, "reachable": True})
+            except Exception:
+                pass
+
+    await asyncio.to_thread(
+        _persist_sides,
+        bot_snap if isinstance(bot_snap, dict) else {},
+        ai_dirty_day,
+        dict(payload["ai"]) if ai_dirty_day and isinstance(payload.get("ai"), dict) else None,
+    )
 
     payload["persistence"]["ai_collecting"] = _ai_snapshot_collecting(
         payload.get("ai") if isinstance(payload.get("ai"), dict) else None
@@ -1485,7 +1473,7 @@ async def fetch_llm_task_stats(
         }
         payload["ai"] = _normalize_ai_task_stats_snapshot(merged_ai)
         try:
-            write_llm_daily_stats_side(day, "ai", {**payload["ai"], "reachable": True})
+            await asyncio.to_thread(write_llm_daily_stats_side, day, "ai", {**payload["ai"], "reachable": True})
         except Exception:
             pass
         payload["persistence"]["ai_collecting"] = _ai_snapshot_collecting(
