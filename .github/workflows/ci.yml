@@ -28,6 +28,8 @@ jobs:
       - uses: actions/checkout@v6
       - uses: astral-sh/setup-uv@v8.1.0
       - run: uv run --python 3.12 --dev python -m pytest -p no:nonebug -q tests/platform/test_internal_secret_atomicity.py
+      - name: Test native Windows source update compatibility
+        run: uv run --python 3.12 --dev python -m pytest -p no:nonebug -q tests/platform/test_windows_source_update.py
 
   regression:
     runs-on: ubuntu-latest
