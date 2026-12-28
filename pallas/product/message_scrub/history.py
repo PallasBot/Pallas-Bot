@@ -53,7 +53,10 @@ def history_messages[T](messages: Iterable[T], *, group_id: int, bot_id: int | N
     ac = local_automaton()
     visible = []
     for row in messages:
-        if getattr(row, "scrub_blocked", None) is True:
+        row_bot_id = getattr(row, "bot_id", None)
+        if getattr(row, "scrub_blocked", None) is True and (
+            bot_id is None or row_bot_id is None or int(row_bot_id) == int(bot_id)
+        ):
             continue
         plain = str(getattr(row, "plain_text", "") or "").lower()
         raw = str(getattr(row, "raw_message", "") or "").lower()

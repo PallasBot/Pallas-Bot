@@ -101,40 +101,22 @@ class MessageRecorder:
         if match_scrub_command(bot, event) is not None:
             return
         try:
-            from pallas.product.message_scrub import (
-                bot_scrub_extra_hits,
-                get_message_scrub_config,
-                is_message_scrub_blocked_sync,
-                is_message_scrub_enabled,
-            )
+            from pallas.product.message_scrub import get_message_scrub_config, is_message_scrub_blocked_sync
 
             policy = get_message_scrub_config()
-            shared_blocked = None
+            blocked = None
             if policy.scrub_history_mark or not policy.scrub_history_retain:
-                plain_text = event.get_plaintext().strip()
-                # message 表行在同群多 Bot 间共享读取，scrub_blocked 仅记录与账号无关的全局与群词表命中；
-                # Bot 专属词在读取侧按消费账号复查，避免跨账号污染或漏滤。
-                shared_blocked = is_message_scrub_blocked_sync(
-                    plain_text=plain_text,
+                blocked = is_message_scrub_blocked_sync(
+                    plain_text=event.get_plaintext().strip(),
                     raw_message=event.raw_message,
                     group_id=event.group_id,
-                    bot_id=None,
+                    bot_id=int(bot.self_id),
                 )
-                if not policy.scrub_history_retain and (
-                    shared_blocked
-                    or (
-                        is_message_scrub_enabled()
-                        and bot_scrub_extra_hits(
-                            bot_id=int(bot.self_id),
-                            plain_text=plain_text,
-                            raw_message=event.raw_message,
-                        )
-                    )
-                ):
+                if blocked and not policy.scrub_history_retain:
                     return
             message = build_message(event, bot)
             if policy.scrub_history_mark:
-                message.scrub_blocked = shared_blocked
+                message.scrub_blocked = blocked
         except Exception:
             logger.exception("message_recorder build message failed")
             return

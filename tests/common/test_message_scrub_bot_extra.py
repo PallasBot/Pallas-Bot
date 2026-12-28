@@ -451,54 +451,24 @@ def test_migrate_bot_config_includes_scrub_extra() -> None:
     assert session.committed is True
 
 
-def test_message_recorder_scrub_blocked_excludes_bot_only_terms(scrub_env, monkeypatch):
-    from nonebot.adapters.onebot.v11 import GroupMessageEvent, Message
-
-    from pallas.core.platform.ingress.message_recorder import MessageRecorder
+def test_history_messages_isolates_scrub_blocked_by_bot_id(scrub_env, monkeypatch):
     from pallas.product.message_scrub.history import history_messages
 
     monkeypatch.setenv("PALLAS_MESSAGE_SCRUB_ENABLED", "true")
-    monkeypatch.setenv("PALLAS_SCRUB_HISTORY_RETAIN", "true")
-    monkeypatch.setenv("PALLAS_SCRUB_HISTORY_MARK", "true")
     monkeypatch.setenv("PALLAS_SCRUB_HISTORY_AI", "false")
     reload_message_scrub_caches()
     group_extra.apply_bot_scrub_extra_local(100, ["botonly"])
     group_extra.apply_group_scrub_extra_local(42, ["grouponly"])
 
-    def _make_event(text: str, msg_id: int) -> GroupMessageEvent:
-        return GroupMessageEvent.model_construct(
-            time=1,
-            self_id=100,
-            post_type="message",
-            sub_type="normal",
-            user_id=9,
-            message_type="group",
-            message_id=msg_id,
-            message=Message(text),
-            original_message=Message(text),
-            raw_message=text,
-            font=0,
-            sender=SimpleNamespace(user_id=9, nickname="u", card="", role="member"),
-            group_id=42,
-        )
+    row_bot_only = SimpleNamespace(bot_id=100, plain_text="botonly", raw_message="botonly", scrub_blocked=True)
+    row_group_only = SimpleNamespace(bot_id=100, plain_text="grouponly", raw_message="grouponly", scrub_blocked=True)
+    row_legacy_no_bot = SimpleNamespace(plain_text="clean", raw_message="clean", scrub_blocked=True)
 
-    bot = SimpleNamespace(self_id="100")
-    recorder = MessageRecorder()
-    recorder.capture(_make_event("botonly", 1), bot)
-    recorder.capture(_make_event("grouponly", 2), bot)
-    msg_bot, _ = recorder._queue.get_nowait()
-    msg_group, _ = recorder._queue.get_nowait()
-
-    assert msg_bot.scrub_blocked is False
-    assert msg_group.scrub_blocked is True
-    assert history_messages([msg_bot], group_id=42, bot_id=100) == []
-    assert history_messages([msg_bot], group_id=42, bot_id=200) == [msg_bot]
-    assert history_messages([msg_group], group_id=42, bot_id=200) == []
-
-    monkeypatch.setenv("PALLAS_SCRUB_HISTORY_RETAIN", "false")
-    reload_message_scrub_caches()
-    recorder.capture(_make_event("botonly", 3), bot)
-    assert recorder._queue.empty()
+    # Bot 100 仍按自身 scrub_blocked 过滤；同群 Bot 200 不被 Bot 100 的专属标记误杀，但仍受群词过滤。
+    assert history_messages([row_bot_only, row_group_only], group_id=42, bot_id=100) == []
+    assert history_messages([row_bot_only, row_group_only], group_id=42, bot_id=200) == [row_bot_only]
+    # 无 bot_id 元信息的历史对象仍保守沿用 scrub_blocked。
+    assert history_messages([row_legacy_no_bot], group_id=42, bot_id=200) == []
 
 
 def test_refresh_work_history_config_tracks_scrub_enabled(scrub_env, monkeypatch):
