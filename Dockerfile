@@ -55,7 +55,12 @@ RUN if [ -n "$PALLAS_PACKAGE_VERSION" ]; then export SETUPTOOLS_SCM_PRETEND_VERS
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/pallas-playwright \
     RENDER_STORAGE_PATH=/opt/pallas-playwright
 ARG PLAYWRIGHT_DOWNLOAD_HOST
-RUN python -m playwright install --with-deps chromium && \
+ARG TARGETARCH
+RUN if [ "$TARGETARCH" != "arm64" ]; then \
+        python -m playwright install --with-deps chromium; \
+    else \
+        echo "Skipping Playwright Chromium download on linux/arm64"; \
+    fi && \
     apt-get install -y --no-install-recommends fonts-noto-cjk git ffmpeg \
         libpq5 libreadline8t64 liblz4-1 libzstd1 zlib1g && \
     rm -rf /var/lib/apt/lists/*
