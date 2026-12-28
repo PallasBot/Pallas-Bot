@@ -449,3 +449,41 @@ def test_migrate_bot_config_includes_scrub_extra() -> None:
     assert "message_scrub_extra" in insert.stmt.set_
     assert "disabled_plugins" in insert.stmt.set_
     assert session.committed is True
+
+
+def test_history_messages_isolates_scrub_blocked_by_bot_id(scrub_env, monkeypatch):
+    from pallas.product.message_scrub.history import history_messages
+
+    monkeypatch.setenv("PALLAS_MESSAGE_SCRUB_ENABLED", "true")
+    monkeypatch.setenv("PALLAS_SCRUB_HISTORY_AI", "false")
+    reload_message_scrub_caches()
+    group_extra.apply_bot_scrub_extra_local(100, ["botonly"])
+    group_extra.apply_group_scrub_extra_local(42, ["grouponly"])
+
+    row_bot_only = SimpleNamespace(bot_id=100, plain_text="botonly", raw_message="botonly", scrub_blocked=True)
+    row_group_only = SimpleNamespace(bot_id=100, plain_text="grouponly", raw_message="grouponly", scrub_blocked=True)
+    row_legacy_no_bot = SimpleNamespace(plain_text="clean", raw_message="clean", scrub_blocked=True)
+
+    # Bot 100 仍按自身 scrub_blocked 过滤；同群 Bot 200 不被 Bot 100 的专属标记误杀，但仍受群词过滤。
+    assert history_messages([row_bot_only, row_group_only], group_id=42, bot_id=100) == []
+    assert history_messages([row_bot_only, row_group_only], group_id=42, bot_id=200) == [row_bot_only]
+    # 无 bot_id 元信息的历史对象仍保守沿用 scrub_blocked。
+    assert history_messages([row_legacy_no_bot], group_id=42, bot_id=200) == []
+
+
+def test_refresh_work_history_config_tracks_scrub_enabled(scrub_env, monkeypatch):
+    from pallas.product.message_scrub import history as scrub_history
+
+    monkeypatch.setenv("PALLAS_MESSAGE_SCRUB_ENABLED", "true")
+    disk: dict[str, str] = {"PALLAS_MESSAGE_SCRUB_ENABLED": "false"}
+    monkeypatch.setattr(scrub_history, "merged_repo_settings_upper", lambda: dict(disk))
+    monkeypatch.setattr(scrub_history, "inherited_repo_settings", lambda keys: dict.fromkeys(keys))
+
+    keys = scrub_history.refresh_work_history_config(set())
+    assert "PALLAS_MESSAGE_SCRUB_ENABLED" in keys
+    assert scrub_history.is_message_scrub_enabled() is False
+
+    disk.clear()
+    keys = scrub_history.refresh_work_history_config(keys)
+    assert "PALLAS_MESSAGE_SCRUB_ENABLED" not in keys
+    assert scrub_history.is_message_scrub_enabled() is True
