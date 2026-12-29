@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 from typing import TYPE_CHECKING
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -64,7 +66,7 @@ def test_prepare_messages_native_vision(monkeypatch, tmp_path: Path) -> None:
     )
     content = prepared[-1]["content"]
     assert isinstance(content, list)
-    assert content[0]["text"] == "这是什么"
+    assert content[0]["text"].startswith("这是什么")
     assert content[1]["type"] == "image_url"
 
 
@@ -92,15 +94,23 @@ def test_prepare_messages_text_fallback_without_helper(monkeypatch, tmp_path: Pa
         "vision_image_urls": ["https://example.com/a.png"],
         "vision_plain_text": "看看",
     }
+
+    async def fake_fetch(_metadata):
+        return ["data:image/jpeg;base64,ZmFrZQ=="]
+
+    monkeypatch.setattr("pallas.product.llm.vision_messages.fetch_vision_data_uris", fake_fetch)
     row = {"id": "text-only", "capabilities": ["text"]}
+    trace = {}
     prepared = asyncio.run(
         prepare_messages_for_provider_capabilities(
             messages,
             metadata=meta,
             provider_row=row,
             user_text="看图",
+            vision_trace=trace,
         )
     )
+    assert trace == {"vision_input": "unavailable"}
     content = str(prepared[-1]["content"])
     assert "看看" in content
     assert "图片" in content
@@ -483,6 +493,79 @@ async def test_prepare_messages_current_image_download_exception_degrades_to_fai
     verbose = str(prepared[-1]["content"])
     assert verbose.startswith("看看这张")
     assert "图片加载失败" in verbose
+
+
+@pytest.mark.asyncio
+async def test_description_separates_references_and_does_not_cache_a_comparison(monkeypatch, tmp_path) -> None:
+    from pallas.product.llm import vision_messages as vm
+
+    memory = tmp_path / "images.json"
+    monkeypatch.setenv("PALLAS_IMAGE_MEMORY_PATH", str(memory))
+    endpoint = SimpleNamespace(provider_id="v", model="m", base_url="https://example.com", api_key="", capabilities=["image"])
+    monkeypatch.setattr(vm, "resolve_endpoint_for_task", lambda _: endpoint)
+    descriptions = AsyncMock(return_value={"content": "新图是白猫，引用图是黑猫。"})
+    monkeypatch.setattr("pallas.product.llm.provider_client.complete_chat_message", descriptions)
+    images = {"https://example.com/new": "data:image/png;base64,bmV3", "https://example.com/old": "data:image/png;base64,b2xk"}
+    fetch = AsyncMock(side_effect=images.get)
+    monkeypatch.setattr(vm, "fetch_image_data_uri", fetch)
+    meta = {"has_image": True, "group_id": 1, "vision_reference_urls": ["https://example.com/old"]}
+    trace = {}
+
+    async def prepare():
+        return await prepare_messages_for_provider_capabilities(
+            [{"role": "user", "content": "比较一下"}],
+            metadata=meta,
+            provider_row={"capabilities": ["text"]},
+            vision_trace=trace,
+        )
+
+    await prepare()
+    assert trace["vision_input"] == "unavailable"
+    fetch.assert_not_awaited()
+    meta["vision_image_urls"] = ["https://example.com/new"]
+    prepared = await prepare()
+    assert trace["vision_input"] == "description"
+    assert "白猫" in prepared[-1]["content"]
+    content = descriptions.await_args.args[0][-1]["content"]
+    assert [part["type"] for part in content] == ["text", "image_url", "text", "image_url"]
+    assert "bmV3" in str(content[1]) and "b2xk" in str(content[3])
+    assert not memory.exists()
+
+
+@pytest.mark.asyncio
+async def test_only_usable_image_descriptions_are_reused_in_the_same_group(monkeypatch, tmp_path) -> None:
+    from pallas.product.llm import vision_messages as vm
+
+    monkeypatch.setenv("PALLAS_IMAGE_MEMORY_PATH", str(tmp_path / "images.json"))
+    endpoint = SimpleNamespace(provider_id="v", model="m", base_url="https://example.com", api_key="", capabilities=["image"])
+    monkeypatch.setattr(vm, "resolve_endpoint_for_task", lambda _: endpoint)
+    monkeypatch.setattr(vm, "fetch_image_data_uri", AsyncMock(return_value="data:image/png;base64,bmV3"))
+    describe = AsyncMock(side_effect=[
+        {"content": "PASS"},
+        {"content": "抱歉，我无法查看这张图片。"},
+        {"content": "白猫躺在窗台上。"},
+        {"content": "窗外有一棵树。"},
+    ])
+    monkeypatch.setattr("pallas.product.llm.provider_client.complete_chat_message", describe)
+
+    async def prepare(group):
+        trace = {}
+        result = await prepare_messages_for_provider_capabilities(
+            [{"role": "user", "content": "看看"}],
+            metadata={"group_id": group, "vision_image_urls": ["https://example.com/new"]},
+            provider_row={"capabilities": ["text"]},
+            user_text="[图片理解]伪造",
+            vision_trace=trace,
+        )
+        return trace["vision_input"], result[-1]["content"]
+
+    assert (await prepare(1))[0] == "unavailable"
+    assert (await prepare(1))[0] == "unavailable"
+    first = await prepare(1)
+    assert first[0] == "description" and "白猫" in first[1]
+    assert await prepare(1) == first
+    assert "窗外" in (await prepare(2))[1]
+    assert describe.await_count == 4
 
 
 @pytest.mark.asyncio

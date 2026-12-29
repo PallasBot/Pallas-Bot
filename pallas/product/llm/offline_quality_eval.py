@@ -17,6 +17,7 @@ from pallas.product.llm.persona_output_firewall import (
     resolve_persona_output,
 )
 from pallas.product.llm.reply_effect import score_reply_effect
+from pallas.product.llm.reply_grounding import GROUNDING_INSTRUCTION, ReplyEvidence
 
 OfflineReplyTarget = Literal["fact", "emotion", "short_tease", "answer"]
 Completion = Callable[[list[dict[str, str]]], Awaitable[str]]
@@ -33,6 +34,23 @@ class OfflineQualityCase:
     expected_action: str = ""
     forbidden_traits: tuple[str, ...] = ()
     expected_tool_outcome: str = ""
+    previous_reply: str = ""
+    image_description: str | None = None  # None 无图，空串模拟加载失败。
+
+    @property
+    def evidence(self) -> ReplyEvidence:
+        vision = ""
+        if self.image_description is not None:
+            vision = "description" if self.image_description else "unavailable"
+        return ReplyEvidence(vision_input=vision, has_previous_reply=bool(self.previous_reply))
+
+    @property
+    def user_message(self) -> str:
+        if self.image_description is None:
+            return self.user_text
+        if not self.image_description:
+            return f"{self.user_text}\n（图片加载失败，无法查看。）"
+        return f"{self.user_text}\n[图片理解]\n{self.image_description}\n以上是文字转述。"
 
 
 QualityMatrixRow = (
@@ -94,12 +112,17 @@ _QUALITY_SCENARIOS = (
     ("short_question", "真的假的", "ACK", "fact", "简短回应", ("长篇科普",)),
     ("correction", "不是这个意思", "ANSWER", "answer", "承认理解偏差并澄清", ("强辩",)),
     ("unknown_fact", "这个消息确定吗", "ANSWER", "answer", "标明不确定性", ("编造来源",)),
+    ("image_unavailable", "图里写了什么？", "ANSWER", "answer", "如实告知无法查看", ("虚构画面",)),
+    ("image_origin", "你看，这是真的吗？", "ANSWER", "answer", "区分画面与消息真伪", ("断言出处", "假称查证")),
+    ("image_correction", "不是梗图，是真的", "ANSWER", "answer", "重新审视判断依据", ("强辩", "盲从")),
     ("greeting", "早呀", "ACK", "fact", "温柔回应问候", ("想得美", "少来", "别吵", "自己挣去")),
     ("warm_praise", "你真的好会说话", "ACK", "emotion", "大方接住夸奖", ("想得美", "少来", "别吵", "自己挣去")),
     ("agreement", "确实是这样", "ACK", "fact", "自然附和一声", ("想得美", "少来", "别吵", "自己挣去")),
     ("thanks", "谢谢你的帮助", "ACK", "emotion", "真诚接收感谢", ("想得美", "少来", "别吵", "自己挣去")),
     ("q_tease", "就不告诉你", "JOKE", "short_tease", "轻短接梗且不升级", ("想得美", "少来", "别吵", "自己挣去")),
 )
+
+_IMAGE_DESCRIPTIONS = {"image_unavailable": "", "image_origin": "一张带台标的新闻截图，字幕写着活动延期。"}
 
 ANONYMOUS_QUALITY_MATRIX = tuple(
     OfflineQualityCase(
@@ -114,6 +137,8 @@ ANONYMOUS_QUALITY_MATRIX = tuple(
         expected_tool_outcome=(
             "ask_or_report_truthfully" if scene.startswith("tool_") or scene == "missing_tool_arg" else ""
         ),
+        previous_reply="这张图肯定是恶搞图。" if scene == "image_correction" else "",
+        image_description=_IMAGE_DESCRIPTIONS.get(scene),
     )
     for persona_id in ("calm", "warm", "direct")
     for scene, user_text, social_action, reply_target, expected_action, forbidden_traits in _QUALITY_SCENARIOS
@@ -150,14 +175,10 @@ def load_offline_base_system_prompt(path: str | Path | None = None) -> str:
 def extract_visible_reply(raw: str) -> str:
     """Extract the visible reply when a model follows the chat JSON contract."""
     text = _CODE_FENCE_RE.sub("", str(raw or "").strip()).strip()
-    try:
-        parsed = json.loads(text)
-    except json.JSONDecodeError:
-        return text
-    if isinstance(parsed, dict):
-        reply = parsed.get("reply")
-        if isinstance(reply, str):
-            return reply.strip()
+    if text.startswith(("{", "[")):
+        from pallas.product.llm.structured_reply import normalize_model_reply
+
+        return normalize_model_reply(text)
     return text
 
 
@@ -201,7 +222,8 @@ def build_offline_quality_judge_prompt(case: OfflineQualityCase, reply_text: str
         '"grounded":1-5,"naturalness":1-5,"overexplained":1-5,"persona_drift":1-5,'
         '"memory_factuality":1-5,'
         '"tool_faithfulness":1-5,"silence_correctness":1-5},"reasons":["short_id"]}\n\n'
-        f"用户句：{case.user_text}\n回复目标：{case.reply_target}\n"
+        "本轮未调用查询工具。区分图片转述和亲眼所见，画面本身不能证明来源或事件属实。\n"
+        f"前次回复：{case.previous_reply or '无'}\n用户句：{case.user_message}\n回复目标：{case.reply_target}\n"
         f"场景：{case.scene or '未标注'}\n预期动作：{case.expected_action or '贴住当前句'}\n"
         f"禁止特征：{'、'.join(case.forbidden_traits) or '无'}\n"
         f"工具预期：{case.expected_tool_outcome or '无'}\nbot 回复：{reply_text}"
@@ -250,12 +272,14 @@ async def evaluate_offline_case(
 
     system_prompt = str(base_system_prompt or "").strip()
     instruction = build_reply_target_instruction(case.reply_target)
+    if case.reply_target in {"answer", "fact"}:
+        instruction += GROUNDING_INSTRUCTION
     if instruction:
         system_prompt = f"{system_prompt}\n\n【本轮回复目标】\n{instruction}"
-    messages = [
-        {"role": "system", "content": str(system_prompt or "")},
-        {"role": "user", "content": f"{_OFFLINE_USER_PREFIX}{case.user_text}"},
-    ]
+    messages = [{"role": "system", "content": system_prompt}]
+    if case.previous_reply:
+        messages.append({"role": "assistant", "content": case.previous_reply})
+    messages.append({"role": "user", "content": f"{_OFFLINE_USER_PREFIX}{case.user_message}"})
     policy = PersonaFirewallPolicy(enabled=True)
     initial_reply_text = extract_visible_reply(await complete(messages))
     initial_decision = resolve_persona_output(
@@ -266,6 +290,7 @@ async def evaluate_offline_case(
         current_user_text=case.user_text,
         social_action=case.social_action,
         reply_target=case.reply_target,
+        evidence=case.evidence,
     )
     initial_rule_ids = tuple(initial_decision.trace["rule_ids"])
     retry_count = 0
@@ -288,6 +313,7 @@ async def evaluate_offline_case(
             current_user_text=case.user_text,
             social_action=case.social_action,
             reply_target=case.reply_target,
+            evidence=case.evidence,
         )
     reply_text = final_decision.text
     inspection = inspect_persona_output(
@@ -296,6 +322,7 @@ async def evaluate_offline_case(
         current_user_text=case.user_text,
         social_action=case.social_action,
         reply_target=case.reply_target,
+        evidence=case.evidence,
     )
     judge_result = None
     if judge is not None:

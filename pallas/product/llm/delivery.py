@@ -1213,6 +1213,7 @@ async def deliver_llm_callback_success(
     if learned_reply_text and text_delivered:
         if bool(get_llm_config().llm_reply_effect_eval_enabled):
             from pallas.product.llm.reply_effect import evaluate_and_record_reply_effect
+            from pallas.product.llm.reply_grounding import ReplyEvidence
 
             try:
                 evaluate_and_record_reply_effect(
@@ -1223,6 +1224,7 @@ async def deliver_llm_callback_success(
                     current_user_text=str(task.get("user_text") or ""),
                     social_action=str(task.get("social_action") or ""),
                     reply_target=str(task.get("reply_target") or ""),
+                    evidence=ReplyEvidence.from_trace(tool_trace, has_previous_reply=bool(task.get("last_reply_text"))),
                 )
             except Exception:
                 logger.debug("reply effect eval skipped for task [{}]", task_id)

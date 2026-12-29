@@ -33,12 +33,13 @@ _VISION_MAX_IMAGES = 3
 _CONTEXT_MAX_CHARS = 600
 _CONTEXT_WINDOW_MESSAGES = 8
 _DEFAULT_VISION_PROMPT = "请看看这张图。"
-_VISION_FETCH_FAILED_NOTICE = "（用户发送了图片，但图片加载失败，无法查看。请如实告知用户你暂时看不到这张图。）"
-_VISION_RECOGNITION_HINT = (
-    "这是用户针对「当前这张图」的识别问题。请仅依据这张图的实际内容独立判断画面里的人物/事物，"
-    "如实描述；除非确认画面本身就是明日方舟角色，否则不要因为任何背景设定把图中角色套成明日方舟干员。"
-    "如果画面的信息不足以可靠识别出具体是谁（比如是表情包、动画表情、模糊截图或并非特定角色），"
-    "请直接诚实说明无法确定，不要为了作答而硬编一个角色名；只有确实认得出时才给出答案。"
+_VISION_FETCH_FAILED_NOTICE = "（图片加载失败或无法识别，请直说看不到当前图片，不要根据转述或历史图片猜测。）"
+_VISION_GROUNDING_HINT = "区分画面内容和图中说法的真伪；单凭截图不能确认出处或事件属实。"
+_VISION_RECOGNITION_HINT = "按当前图片独立辨认，认不清就直说，不要编造角色名，也别因为背景设定把人物当成明日方舟干员。"
+_DESCRIPTION_UNAVAILABLE_RE = re.compile(
+    r"PASS|(?:抱歉[，,]?)?我?(?:这边)?(?:暂时|目前)?(?:无法|不能|没法|未能|没有|没|看不到)"
+    r"(?:查看|看到|看见|加载|读取|识别)?(?:你发的|这张|该|任何)?(?:图片|图像|照片|图)[。！!]*",
+    re.IGNORECASE,
 )
 
 
@@ -49,7 +50,9 @@ def _is_recognition_ask(user_text: str) -> bool:
     return is_recognition_question(user_text)
 
 
-_DESCRIBE_SYSTEM = "你是图片理解助手。用一两句中文描述图片主要内容，不要寒暄。"
+_DESCRIBE_SYSTEM = (
+    "你是图片理解助手。用一两句中文描述可见内容，有引用图时分开描述，认不清就直说。" + _VISION_GROUNDING_HINT
+)
 
 
 def _vision_describe_prompt(plain: str, *, context_text: str = "") -> str:
@@ -231,6 +234,16 @@ async def fetch_vision_data_uris(metadata: dict[str, Any] | None) -> list[str]:
     return images
 
 
+async def fetch_vision_groups(metadata: dict[str, Any] | None) -> tuple[list[str], list[str] | None]:
+    primary = await fetch_vision_data_uris(metadata)
+    reference_urls = (metadata or {}).get("vision_reference_urls")
+    if not primary or not isinstance(reference_urls, list):
+        return primary, None
+    remaining = _VISION_MAX_IMAGES - len(primary)
+    references = await fetch_vision_data_uris({"vision_image_urls": reference_urls[:remaining]}) if remaining else []
+    return primary, references
+
+
 async def fetch_group_timeline_data_uris(
     metadata: dict[str, Any] | None,
     *,
@@ -251,9 +264,19 @@ async def fetch_group_timeline_data_uris(
     return fetched
 
 
-def openai_vision_user_content(plain: str, data_uris: list[str]) -> list[dict[str, Any]]:
+def openai_vision_user_content(
+    plain: str,
+    data_uris: list[str],
+    references: list[str] | None = None,
+) -> list[dict[str, Any]]:
+    if references is not None:
+        plain = f"{plain}\n【本次上传的图片】"
     parts: list[dict[str, Any]] = [{"type": "text", "text": plain or _DEFAULT_VISION_PROMPT}]
     parts.extend({"type": "image_url", "image_url": {"url": uri}} for uri in data_uris)
+    if references is not None:
+        label = "【引用消息中的图片】" if references else "（未能提供引用图，无法比较。）"
+        parts.append({"type": "text", "text": label})
+        parts.extend({"type": "image_url", "image_url": {"url": uri}} for uri in references)
     return parts
 
 
@@ -342,8 +365,8 @@ async def _run_vision_description(
             provider_id=provider_id,
             **budget_kwargs,
         )
-        text = str(message.get("content") or "").strip()
-        if text:
+        text = message.get("content")
+        if isinstance(text, str) and (text := text.strip()) and not _DESCRIPTION_UNAVAILABLE_RE.fullmatch(text):
             return f"[图片理解]\n{text}"
     except LlmProviderError as exc:
         logger.warning(format_business_event("视觉图片理解", "失败", provider=provider_id, error=type(exc).__name__))
@@ -403,29 +426,30 @@ async def describe_images_as_text(
     if not urls:
         return ""
 
-    data_uris = await fetch_vision_data_uris(metadata)
+    data_uris, references = await fetch_vision_groups(metadata)
     if not data_uris:
         return f"[用户发送了 {len(urls)} 张图片：拉取失败，已省略]"
 
     from pallas.product.llm import image_memory
 
-    hashes = [image_memory.image_hash_from_data_uri(uri) for uri in data_uris]
-    cache_hash = hashes[0] if len(hashes) == 1 else None
+    # 多图或比较请求的描述无法归属于单张图，即使只成功下载了一张。
+    cache_hash = image_memory.image_hash_from_data_uri(data_uris[0]) if len(urls) == 1 and references is None else None
     if group_id is not None and cache_hash:
         cached = image_memory.recall_image_observations(group_id, cache_hash, limit=1)
-        if cached:
+        if cached and not _DESCRIPTION_UNAVAILABLE_RE.fullmatch(cached[0]):
             return f"[图片理解]\n{cached[0]}"
 
     plain = vision_user_plain_text(metadata)
     prompt = _vision_describe_prompt(plain, context_text=context_text)
-    content = openai_vision_user_content(prompt, data_uris)
+    content = openai_vision_user_content(prompt, data_uris, references)
+    image_count = len(data_uris) + len(references or [])
 
     # 优先复用用户配置的视觉模型（sticker_vision 任务端点），无则回退自动探测
     endpoint = resolve_endpoint_for_task("sticker_vision")
     if endpoint is not None and "image" in endpoint.capabilities:
         described = await _run_vision_description(
             content,
-            urls_count=len(urls),
+            urls_count=image_count,
             provider_id=str(endpoint.provider_id or ""),
             model=endpoint.model,
             base_url=endpoint.base_url,
@@ -448,7 +472,7 @@ async def describe_images_as_text(
         return f"[用户发送了 {len(urls)} 张图片：当前无可用看图模型，已省略图片内容]"
     described = await _run_vision_description(
         content,
-        urls_count=len(urls),
+        urls_count=image_count,
         provider_id=str(helper.get("id") or ""),
         model=provider_task_model(helper, "llm_chat"),
         base_url=resolve_provider_base_url(helper),
@@ -555,6 +579,46 @@ async def describe_placeholder_images(
     return replaced.strip()
 
 
+def primary_image_memory(group_id: int | None, data_uris: list[str]) -> str:
+    if group_id is None:
+        return ""
+    from pallas.product.llm import image_memory
+
+    blocks: list[str] = []
+    for data_uri in data_uris:
+        content_hash = image_memory.image_hash_from_data_uri(data_uri)
+        if content_hash:
+            block = image_memory.build_image_memory_block(group_id, content_hash)
+            if block and block not in blocks:
+                blocks.append(block)
+    return "\n\n".join(blocks)
+
+
+async def native_vision_messages(
+    messages: list[dict[str, Any]],
+    metadata: dict[str, Any],
+    plain: str,
+    *,
+    recognition: bool,
+    group_id: int | None,
+) -> list[dict[str, Any]] | None:
+    primary, references = await fetch_vision_groups(metadata)
+    if not primary:
+        logger.warning(format_business_event("视觉多模态请求", "已降级", reason="no_fetchable_images"))
+        return None
+    if memory := primary_image_memory(group_id, primary):
+        plain = f"{plain}\n\n{memory}"
+    content = openai_vision_user_content(plain, primary, references)
+    working = replace_last_user_content(messages, content)
+    count = len(primary) + len(references or [])
+    logger.debug(format_business_event("视觉多模态请求", "已准备", images=count, plain_len=len(plain)))
+    if not recognition and count < _VISION_MAX_IMAGES:
+        history = await fetch_group_timeline_data_uris(metadata, max_images=_VISION_MAX_IMAGES - count)
+        if history:
+            working = insert_before_last_user_content(working, openai_group_timeline_user_content(history))
+    return working
+
+
 async def prepare_messages_for_provider_capabilities(
     messages: list[dict[str, Any]],
     *,
@@ -563,93 +627,48 @@ async def prepare_messages_for_provider_capabilities(
     model: str = "",
     user_text: str = "",
     turn_budget: LlmTurnBudget | None = None,
+    vision_trace: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """按 capabilities 注入多模态或转成文字描述。"""
     meta = metadata if isinstance(metadata, dict) else {}
-    if meta.get("vision_prepared"):
+    if meta.get("vision_prepared") or not metadata_has_vision(meta):
         return messages
-    current_has_vision = metadata_has_vision(metadata)
-    timeline_images = group_timeline_images_from_metadata(metadata)
-    if not current_has_vision and not timeline_images:
-        return messages
+    plain = vision_user_plain_text(meta, user_text)
+    missing = f"{plain}\n{_VISION_FETCH_FAILED_NOTICE}"
+    if vision_trace is not None:
+        vision_trace["vision_input"] = "unavailable"
+    if meta.get("persona_output_retry") and meta.get("previous_vision_input") == "unavailable":
+        return replace_last_user_content(messages, missing)
 
-    native_vision = provider_allows_native_vision(provider_row, model)
-    if native_vision:
-        working = messages
-        if current_has_vision:
-            plain = vision_user_plain_text(metadata, user_text)
-            data_uris = await fetch_vision_data_uris(metadata)
-            if data_uris:
-                # 识别问句（这是谁/这是什么）时用户是针对「当前这张图」提问：
-                # 附加独立识别指示，避免模型被罗德岛/方舟背景带偏，把非方舟角色套成方舟干员。
-                recognition = _is_recognition_ask(user_text)
-                vision_plain = plain
-                group_id = int(meta.get("group_id") or 0) or None
-                if group_id is not None:
-                    from pallas.product.llm import image_memory
-
-                    memory_blocks: list[str] = []
-                    for data_uri in data_uris:
-                        content_hash = image_memory.image_hash_from_data_uri(data_uri)
-                        if not content_hash:
-                            continue
-                        block = image_memory.build_image_memory_block(group_id, content_hash)
-                        if block and block not in memory_blocks:
-                            memory_blocks.append(block)
-                    if memory_blocks:
-                        memory_text = "\n\n".join(memory_blocks)
-                        vision_plain = f"{vision_plain}\n\n{memory_text}".strip() if vision_plain else memory_text
-                if recognition:
-                    vision_plain = (
-                        f"{vision_plain}\n{_VISION_RECOGNITION_HINT}".strip()
-                        if vision_plain
-                        else _VISION_RECOGNITION_HINT
-                    )
-                content = openai_vision_user_content(vision_plain, data_uris)
-                logger.debug(
-                    format_business_event(
-                        "视觉多模态请求", "已准备", images=len(data_uris), plain_len=len(vision_plain)
-                    )
-                )
-                working = replace_last_user_content(working, content)
-                # 识别问句（这是谁/这是什么）时别再注入「刚才群聊中的图片」，
-                # 避免历史图抢占模型对当前图的注意力。
-                remaining_history_slots = max(0, _VISION_MAX_IMAGES - len(data_uris))
-                if not recognition and remaining_history_slots > 0:
-                    fetched_history = await fetch_group_timeline_data_uris(
-                        metadata,
-                        max_images=remaining_history_slots,
-                    )
-                    if fetched_history:
-                        working = insert_before_last_user_content(
-                            working,
-                            openai_group_timeline_user_content(fetched_history),
-                        )
-            else:
-                logger.warning(format_business_event("视觉多模态请求", "已降级", reason="no_fetchable_images"))
-                degraded = f"{plain or _DEFAULT_VISION_PROMPT}\n{_VISION_FETCH_FAILED_NOTICE}".strip()
-                working = replace_last_user_content(working, degraded)
+    group_id = int(meta.get("group_id") or 0) or None
+    recognition = _is_recognition_ask(plain)
+    hint = _VISION_GROUNDING_HINT + (_VISION_RECOGNITION_HINT if recognition else "")
+    if provider_allows_native_vision(provider_row, model):
+        working = await native_vision_messages(
+            messages, meta, f"{plain}\n{hint}", recognition=recognition, group_id=group_id
+        )
+        if working is None:
+            return replace_last_user_content(messages, missing)
+        if vision_trace is not None:
+            vision_trace["vision_input"] = "native"
         return working
 
-    if not current_has_vision:
-        return messages
-
-    plain = vision_user_plain_text(metadata, user_text)
     pid = str((provider_row or {}).get("id") or "")
-    group_id = int(meta.get("group_id") or 0) or None
     described = await describe_images_as_text(
-        metadata,
+        meta,
         exclude_provider_id=pid,
         turn_budget=turn_budget,
         group_id=group_id,
     )
-    merged = plain
-    if described:
-        merged = f"{plain}\n{described}".strip() if plain else described
-    if _is_recognition_ask(user_text):
-        merged = f"{merged}\n{_VISION_RECOGNITION_HINT}".strip()
+    # 仅检查辅助模型或缓存的返回值，不能从合并后的用户文本推断是否看过图。
+    if described.startswith("[图片理解]") and described.removeprefix("[图片理解]").strip():
+        if vision_trace is not None:
+            vision_trace["vision_input"] = "description"
+        merged = f"{plain}\n{described}\n以上是图片转述，不要声称亲眼看到。{hint}"
+    else:
+        merged = missing
     logger.debug(format_business_event("视觉文本回退", "已准备", plain_len=len(plain), desc_len=len(described)))
-    return replace_last_user_content(messages, merged or _DEFAULT_VISION_PROMPT)
+    return replace_last_user_content(messages, merged)
 
 
 async def prepare_kernel_chat_messages(

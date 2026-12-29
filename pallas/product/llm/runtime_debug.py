@@ -19,6 +19,7 @@ from nonebot import logger
 from pallas.core.foundation.fs_lock import append_regular_file, try_interprocess_file_lock
 from pallas.core.foundation.logging import log_rate_limited
 from pallas.core.foundation.paths import plugin_data_dir
+from pallas.product.llm.reply_grounding import VISION_INPUTS
 
 _RETIRED_PERSONA_DEBUG_SECTION_RE = re.compile(
     r"(?ms)^【(?:本轮牛格塑形|情境触发|语料收尾参考|收尾变化参考)】.*?(?=^【|\Z)"
@@ -107,6 +108,8 @@ _TRACE_FLAGS = frozenset({
     "tool_loop_enabled",
     "budget_exhausted",
     "side_effect_started",
+    "query_evidence",
+    "web_evidence",
 })
 _TRACE_DURATION_FIELDS = frozenset({"generate", "output_firewall", "total", "pre_submit"})
 _TRACE_PRE_SUBMIT_STAGES = frozenset({"routing_and_persona", "history", "context", "task_registration", "submit"})
@@ -455,6 +458,7 @@ def _safe_trace_summary(source: dict[str, Any], *, include_callback_status: bool
         "reply_source": _TRACE_REPLY_SOURCES,
         "skip_reason": _TRACE_SKIP_REASONS,
         "budget_exhaust_reason": _TRACE_BUDGET_REASONS,
+        "vision_input": VISION_INPUTS,
     }
     if include_callback_status:
         enum_fields["callback_status"] = _CALLBACK_STATUSES

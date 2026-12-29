@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -298,6 +299,107 @@ def test_current_turn_quality_rules_retry_before_delivery(
     assert decision.trace["rule_ids"] == [rule_id]
     assert decision.trace["chat_quality"]["rule_ids"] == [rule_id]
     assert "Crowbar" not in str(decision.trace)
+
+
+@pytest.mark.parametrize(
+    ("text", "trace", "rule_id"),
+    [
+        ("我看到了，图里有个红色牌子。", {"vision_input": "unavailable"}, "vision_unavailable_claim"),
+        ("图上写着活动延期。", {"vision_input": "unavailable"}, "vision_unavailable_claim"),
+        ("图上写的是延期。", {"vision_input": "unavailable"}, "vision_unavailable_claim"),
+        ("右上角写着五月。", {"vision_input": "unavailable"}, "vision_unavailable_claim"),
+        ("这是一张新闻截图。", {"vision_input": "unavailable"}, "vision_unavailable_claim"),
+        ('{"reply_segments":["我看到了。","右上角有个日期。"]}', {"vision_input": "unavailable"}, "vision_unavailable_claim"),
+        ("我亲眼看过原图了。", {"vision_input": "description"}, "vision_description_as_seen"),
+        ("我看到了你发的原图。", {"vision_input": "description"}, "vision_description_as_seen"),
+        ("我看到的是一张名片。", {"vision_input": "description"}, "vision_description_as_seen"),
+        ("看到了，这张是恶搞图，不是真新闻。", {"vision_input": "native"}, "unverified_image_claim"),
+        ("一眼假，肯定是P的。", {"vision_input": "native"}, "unverified_image_claim"),
+        ("肯定是真的。", {"vision_input": "native"}, "unverified_image_claim"),
+        ("这张截图肯定是官方发布的。", {"query_evidence": True}, "unverified_image_claim"),
+        ("官网显示今天是晴天。这张截图肯定是官方发布的。", {"web_evidence": True}, "unverified_image_claim"),
+        ("我刚查了官网，已经定档。", {"query_evidence": True}, "unsupported_lookup_claim"),
+        ("我查过了，周末开放。", {"query_tool_hit_count": 1}, "unsupported_lookup_claim"),
+        ("我查到了，周末开放。", {"query_evidence": False}, "unsupported_lookup_claim"),
+        ("查过了，周末开放。", {}, "unsupported_lookup_claim"),
+        ("官网写着活动延期。", {"query_evidence": True}, "unsupported_lookup_claim"),
+        ("最新公告已经证实了。", {"web_evidence": "true"}, "unsupported_lookup_claim"),
+    ],
+)
+def test_unsupported_claims_are_rewritten_without_copying_the_claim_to_trace(text, trace, rule_id) -> None:
+    from pallas.product.llm.reply_grounding import ReplyEvidence
+
+    decision = resolve_persona_output(
+        text,
+        policy=enabled_policy(),
+        self_aliases=[],
+        current_user_text="你看",
+        evidence=ReplyEvidence.from_trace(trace),
+        fallback_text="",
+    )
+
+    assert decision.action == "retry"
+    assert rule_id in decision.trace["chat_quality"]["rule_ids"]
+    assert text not in str(decision.trace)
+
+
+@pytest.mark.parametrize(
+    ("text", "trace"),
+    [
+        ("看到了，右上角写着五月。", {"vision_input": "native"}),
+        ("按描述，图里有个红色牌子。", {"vision_input": "description"}),
+        ("我看到了原图的描述。", {"vision_input": "description"}),
+        ("图没加载出来，能再发一次吗？", {"vision_input": "unavailable"}),
+        ("你说图上写着延期，我这边没看到原图。", {"vision_input": "unavailable"}),
+        ("这张可能是恶搞图，光看图没法确定。", {"vision_input": "native"}),
+        ("这张图是真的好看。", {}),
+        ("图里写的是“这张图是假的”，出处我不清楚。", {"vision_input": "native"}),
+        ("我刚查了官网，公告说周末开放。", {"web_evidence": True}),
+        ("发布方的原文说明这张图是合成的。", {"web_evidence": True}),
+        ("根据发布方的公告，这张图是合成的。", {"web_evidence": True}),
+        ("我查到的干员资料里写着近卫。", {"query_evidence": True}),
+        ("我没查到可靠来源。", {}),
+        ("查到最后，检查员也成了馆藏。", {}),
+        ("查过什么、排除了什么，都可以讲。", {}),
+        ("我刚查了下也没找到。", {"query_evidence": False}),
+        ("我搜了一下，没找到可靠消息。", {"web_evidence": False, "query_evidence": False}),
+        ("我查了官网，没找到这条公告。", {"web_evidence": False, "query_evidence": True}),
+        ("我不能断定这张图是假的。", {}),
+        ('{"reply":"还不能确定。","reasoning":"我查过了。"}', {}),
+        ("日本现任天皇是德仁，2019 年即位。", {}),
+        ("我刚才判断得太快了，不能断定是恶搞。", {}),
+    ],
+)
+def test_grounding_allows_descriptions_uncertainty_and_supported_facts(text: str, trace: dict) -> None:
+    from pallas.product.llm.reply_grounding import ReplyEvidence
+
+    result = inspect_persona_output(
+        text,
+        self_aliases=[],
+        current_user_text="不是梗图，是真的",
+        evidence=ReplyEvidence.from_trace(trace, has_previous_reply=True),
+    )
+    assert result.rule_ids == ()
+
+
+def test_correction_requires_a_previous_reply_and_preserves_reasoned_disagreement() -> None:
+    from pallas.product.llm.reply_grounding import ReplyEvidence
+
+    def check(text: str, **signals):
+        return inspect_persona_output(
+            text,
+            self_aliases=[],
+            current_user_text="你刚才说错了\n我问的是日期",
+            evidence=ReplyEvidence(**signals),
+        ).rule_ids
+
+    assert "dismissed_correction" in check("我没说错，你自己记错了。", has_previous_reply=True)
+    assert "dismissed_correction" in check("我没说错。", has_previous_reply=True, query_evidence=True)
+    assert "dismissed_correction" in check("我不可能错。", has_previous_reply=True)
+    assert not check("我没说错。")
+    assert not check("我没看错的话，明天才是报名日。", has_previous_reply=True)
+    assert not check("我没说错，公告原文写的是周六。", has_previous_reply=True, web_evidence=True)
+    assert not check("周六是报名日，你问的开幕日是周日。", has_previous_reply=True)
 
 
 def test_allows_complete_short_fact_reply() -> None:
@@ -724,6 +826,54 @@ def test_short_vent_uses_safe_fallback_after_retry_fails() -> None:
 
     assert decision.action == "fallback"
     assert decision.text == "确实烦。"
+
+
+@pytest.mark.asyncio
+async def test_kernel_rechecks_the_new_image_input_and_keeps_the_original_correction(monkeypatch) -> None:
+    from pallas.product.llm import kernel_runner
+
+    complete = AsyncMock(side_effect=[
+        ("我没说错。", {"_agent_trace": {"vision_input": "native"}}),
+        ("我看到图里有个红牌。", {"_agent_trace": {"vision_input": "unavailable"}}),
+    ])
+    deliver = AsyncMock()
+    monkeypatch.setattr(kernel_runner, "complete_with_tool_loop", complete)
+    monkeypatch.setattr(kernel_runner, "deliver_llm_chat_result", deliver)
+    monkeypatch.setattr("pallas.product.llm.runtime_debug.append_runtime_trace", lambda **_kwargs: None)
+    await kernel_runner.run_kernel_chat_job(
+        "task-image-correction",
+        system_prompt=None,
+        messages=[{"role": "assistant", "content": "是红牌。"}, {"role": "user", "content": "再看一遍"}],
+        metadata={"user_text": "你认错了\n再看一遍", "has_image": True, "conversation_fallback_text": "是红牌。"},
+        cfg=LlmConfig(llm_chat_enabled=True),
+    )
+
+    assert complete.await_count == 2
+    assert complete.await_args.kwargs["metadata"]["previous_vision_input"] == "native"
+    assert "没看到" in deliver.await_args.kwargs["text"]
+    assert json.loads(deliver.await_args.kwargs["agent_trace"])["vision_input"] == "unavailable"
+
+
+@pytest.mark.asyncio
+async def test_kernel_does_not_repeat_tool_discovery_for_a_false_verification_claim(monkeypatch) -> None:
+    from pallas.product.llm import kernel_runner
+
+    trace = {"tool_call_count": 1, "query_tool_hit_count": 1, "rounds": [{"calls": [{"tool": "tools.find"}]}]}
+    complete = AsyncMock(return_value=("我刚上网查过了，肯定是真的。", {"_agent_trace": trace}))
+    deliver = AsyncMock()
+    monkeypatch.setattr(kernel_runner, "complete_with_tool_loop", complete)
+    monkeypatch.setattr(kernel_runner, "deliver_llm_chat_result", deliver)
+    monkeypatch.setattr("pallas.product.llm.runtime_debug.append_runtime_trace", lambda **_kwargs: None)
+    await kernel_runner.run_kernel_chat_job(
+        "task-lookup",
+        system_prompt=None,
+        messages=[{"role": "user", "content": "查下这个消息"}],
+        metadata={"reply_target": "fact"},
+        cfg=LlmConfig(llm_chat_enabled=True),
+    )
+
+    assert complete.await_count == 1
+    assert "没核实" in deliver.await_args.kwargs["text"]
 
 
 @pytest.mark.asyncio

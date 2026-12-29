@@ -112,7 +112,7 @@ async def test_submit_chat_task_propagates_group_timeline_images_to_kernel_metad
     request = ChatSubmitRequest(
         request_id="req-history-image",
         session_id="sess-history-image",
-        user_text="你看到了吗",
+        user_text="[CQ:record,file=voice.amr]",
         system_prompt="system",
         bot_id=10001,
         group_id=20002,
@@ -129,6 +129,7 @@ async def test_submit_chat_task_propagates_group_timeline_images_to_kernel_metad
     result = await submit_chat_task(request, cfg=LlmConfig(use_unified_chat_api=True, llm_chat_enabled=True))
 
     assert result.ok is True
+    assert submit_kernel.await_args.kwargs["metadata"]["has_image"] is False
     assert submit_kernel.await_args.kwargs["metadata"]["group_timeline_images"] == request.group_timeline_images
 
 
@@ -222,6 +223,51 @@ async def test_submit_chat_task_injects_referenced_image_urls_from_event_reply_m
         "https://multimedia.nt.qq.com.cn/download?appid=1407&fileid=reply3467"
     ]
     assert metadata["vision_plain_text"] == "这是谁"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("current_loaded", [False, True])
+async def test_referenced_image_cannot_stand_in_for_a_missing_new_upload(monkeypatch, current_loaded) -> None:
+    from pallas.product.llm.vision_messages import prepare_messages_for_provider_capabilities
+
+    submit = AsyncMock(return_value=ChatSubmitResult(task_id="mixed", status="processing", ok=True))
+    monkeypatch.setattr("pallas.product.llm.kernel_runner.submit_kernel_llm_chat_task", submit)
+    monkeypatch.setattr("pallas.product.llm.client.is_llm_session_store_available", lambda: False)
+    repo = AsyncMock()
+    repo.find_by_message_ids.return_value = []
+    monkeypatch.setattr("pallas.core.foundation.db.make_message_repository", lambda: repo)
+    request = ChatSubmitRequest(
+        request_id="mixed",
+        session_id="mixed",
+        system_prompt="sys",
+        user_text="这两张一样吗[CQ:image,url=https://example.com/new]",
+        bot_id=1,
+        group_id=2,
+        user_id=3,
+        reply_to_message_id=4,
+        referenced_message={"image_urls": ["https://example.com/old"]},
+    )
+    await submit_chat_task(request, cfg=LlmConfig(llm_chat_enabled=True))
+    images = {"https://example.com/old": "data:image/png;base64,b2xk"}
+    if current_loaded:
+        images["https://example.com/new"] = "data:image/png;base64,bmV3"
+    monkeypatch.setattr("pallas.product.llm.vision_messages.fetch_image_data_uri", AsyncMock(side_effect=images.get))
+    monkeypatch.setattr("pallas.product.llm.image_memory.build_image_memory_block", lambda *_: "")
+    trace = {}
+    prepared = await prepare_messages_for_provider_capabilities(
+        submit.await_args.kwargs["messages"],
+        metadata=submit.await_args.kwargs["metadata"],
+        provider_row={"capabilities": ["text", "image"]},
+        vision_trace=trace,
+    )
+    content = prepared[-1]["content"]
+    if current_loaded:
+        assert trace["vision_input"] == "native"
+        assert [part["type"] for part in content] == ["text", "image_url", "text", "image_url"]
+        assert "bmV3" in str(content[1]) and "b2xk" in str(content[3])
+    else:
+        assert trace["vision_input"] == "unavailable"
+        assert isinstance(content, str) and "b2xk" not in content
 
 
 @pytest.mark.asyncio

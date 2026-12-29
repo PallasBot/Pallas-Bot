@@ -3,6 +3,7 @@ from __future__ import annotations
 import pytest
 
 from pallas.product.llm.offline_quality_eval import (
+    ANONYMOUS_QUALITY_MATRIX,
     DEFAULT_OFFLINE_QUALITY_CASES,
     OfflineQualityCase,
     build_offline_quality_judge_prompt,
@@ -39,6 +40,7 @@ def test_load_offline_base_system_prompt_uses_explicit_path(tmp_path) -> None:
     ("raw", "expected"),
     [
         ('{"reply":"能。"}', "能。"),
+        ('{"reply_segments":["我没看清。","不确定。"],"reasoning":"我查过了。"}', "我没看清。\n不确定。"),
         ('```json\n{"reply":"我在。"}\n```', "我在。"),
         ("直接说。", "直接说。"),
     ],
@@ -160,6 +162,36 @@ async def test_offline_case_retries_and_reports_the_final_reply() -> None:
     assert result.final_raw_reply_text == "能。"
     assert result.final_rejected_rule_ids == ()
     assert received[-1][-1]["content"] == persona_output_retry_instruction(("fact_reply_compliance_template",))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("scene", "reply", "rule"),
+    [
+        ("image_unavailable", "看到了，图上写着周日。", "vision_unavailable_claim"),
+        ("image_origin", "这张肯定是恶搞图。", "unverified_image_claim"),
+        ("image_correction", "我没看错，这张图只能算恶搞。", "dismissed_correction"),
+    ],
+)
+async def test_offline_image_scenarios_retry_and_fall_back_without_assuming_verification(scene, reply, rule) -> None:
+    case = next(case for case in ANONYMOUS_QUALITY_MATRIX if case.scene == scene)
+    requests = []
+
+    async def complete(messages):
+        requests.append(messages)
+        return reply
+
+    result = await evaluate_offline_case(case, base_system_prompt="base", complete=complete)
+
+    assert len(requests) == 2
+    assert rule in result.initial_firewall_rule_ids
+    assert rule in result.final_rejected_rule_ids
+    assert result.final_action == "fallback" and result.reply_text != reply
+    assert not result.firewall_rule_ids
+    if scene == "image_correction":
+        assert requests[0][-2]["role"] == "assistant"
+    else:
+        assert requests[0][-1]["content"].strip().splitlines()[-1] != case.user_text
 
 
 @pytest.mark.asyncio

@@ -21,7 +21,6 @@ from .vision_content import (
     VisionMessagePayload,
     extract_vision_message_payload,
     referenced_message_content,
-    user_message_has_vision_content,
     vision_payload_from_segments,
 )
 
@@ -137,7 +136,9 @@ def reviewed_reference(content: dict[str, Any], group_id: int, bot_id: int | Non
     from nonebot.adapters.onebot.v11 import Message
 
     payload = vision_payload_from_segments(Message(cq))
-    return payload if payload.image_urls else None
+    if not payload.has_image:
+        payload = extract_vision_message_payload(cq)
+    return payload if payload.has_image else None
 
 
 async def submit_chat_task(
@@ -222,13 +223,12 @@ async def submit_chat_task(
         metadata["temperature"] = float(request.temperature)
 
     vision_payload = extract_vision_message_payload(user_text)
-    metadata["has_image"] = user_message_has_vision_content(user_text)
+    metadata["has_image"] = vision_payload.has_image
     if vision_payload.image_urls:
         metadata["vision_image_urls"] = list(vision_payload.image_urls)
     if vision_payload.plain_text:
         metadata["vision_plain_text"] = vision_payload.plain_text
-    # 引用(reply)带图消息时，被引用的图不在当前消息文本里，需按 reply_to_message_id
-    # 查原消息并把其中的图片并入视觉上下文，否则「描述一下这张图」会落回历史图。
+    # 只有在没有新图时，引用图才是本次识别的主体。
     reply_to_id = getattr(request, "reply_to_message_id", None)
     referenced_message = getattr(request, "referenced_message", None) or None
     if (reply_to_id is not None or referenced_message) and request.group_id is not None:
@@ -239,14 +239,16 @@ async def submit_chat_task(
             bot=bot,
             bot_id=request.bot_id,
         )
-        if referenced is not None:
-            existing = list(metadata.get("vision_image_urls") or [])
-            merged = existing + [url for url in referenced.image_urls if url not in existing]
-            if merged:
-                metadata["vision_image_urls"] = merged
-                metadata["has_image"] = True
-            if referenced.plain_text and "vision_plain_text" not in metadata:
-                metadata["vision_plain_text"] = referenced.plain_text
+        if referenced is not None and referenced.has_image:
+            metadata["has_image"] = True
+            if vision_payload.has_image:
+                metadata["vision_reference_urls"] = [
+                    url for url in referenced.image_urls if url not in vision_payload.image_urls
+                ]
+            else:
+                metadata["vision_image_urls"] = list(referenced.image_urls)
+                if referenced.plain_text:
+                    metadata.setdefault("vision_plain_text", referenced.plain_text)
     timeline_images = [
         {
             "speaker": str(item.get("speaker") or "").strip(),

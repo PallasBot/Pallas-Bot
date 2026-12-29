@@ -44,6 +44,8 @@ Provider 输出 / direct_candidate 直投
 
 - 拦：提示词泄露、舞台指示、模型身份自曝、人格漂移、模板腔收尾等。
 - 当前句相关性：`meta_style_leak` 识别用户未要求的「以后说短点」等风格确认；`current_turn_topic_mismatch` 检查短陈述后无端引入的拉丁字母专名。后者限实体介绍语境，跳过明显问句，仅记录规则 ID。
+- 图片与查证依据由 `reply_grounding.py` 检查。按生成该回复时的输入区分原图、文字转述和加载失败。当前图加载失败时，引用图不能替代它。重写时保留原始提问，并根据新请求重新判断。
+- 查询区分未执行、完成但为空、有结果。工具发现和同批尚未执行的调用不提供依据。允许如实报告空结果。收到纠正时检查无依据的强辩。规则只识别明显的声明，无法验证来源是否真的支持结论。
 - 命中：按策略最多带修正指令重生成一次；已经调用工具或预算用尽时直接检查兜底，兜底不可用则静默。
 - 配置：`llm_persona_output_firewall`（dict，运行时未指定 `enabled` 时开启）。
 
@@ -125,7 +127,7 @@ uv run python tools/run_llm_quality_eval.py [--matrix default|anonymous] [--judg
 
 | 参数 | 作用 |
 | --- | --- |
-| `--matrix anonymous` | 跑 78 例匿名矩阵（缺省 `default` 是 6 例速测） |
+| `--matrix anonymous` | 跑 87 例匿名矩阵（缺省 `default` 是 6 例速测） |
 | `--judge` | 对每条回复追加一次 LLM 评审 |
 | `--write-baseline` | 把本次结果追加进本地基线 JSONL，供后续对比 |
 | `--system-prompt <file>` | 换用别的静态 system prompt 文件 |
@@ -135,7 +137,7 @@ uv run python tools/run_llm_quality_eval.py [--matrix default|anonymous] [--judg
 | 矩阵 | 规模 | 覆盖 |
 | --- | --- | --- |
 | `default` | 6 例 | 在线确认、短事实、情绪、接梗、叫早、直接回答 |
-| `anonymous` | 3 persona × 26 场景 = 78 例 | 工具调用 / 记忆 / 隐私 / 边界 / 沉默判断等 |
+| `anonymous` | 3 persona × 29 场景 = 87 例 | 图片加载与真伪 / 用户纠正 / 工具调用 / 记忆 / 隐私 / 边界 / 沉默判断等 |
 
 ### 评分
 

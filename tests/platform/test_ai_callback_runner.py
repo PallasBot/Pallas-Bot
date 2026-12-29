@@ -467,6 +467,57 @@ async def test_run_ai_callback_appends_behavior_run(monkeypatch: pytest.MonkeyPa
 
 
 @pytest.mark.asyncio
+async def test_kernel_scores_only_the_delivered_reply_with_its_evidence(tmp_path, monkeypatch) -> None:
+    from pallas.product.llm import kernel_runner, reply_effect
+
+    bot = MagicMock()
+    bot.call_api = AsyncMock(return_value={"message_id": 23})
+    task = {
+        "bot_id": "111",
+        "group_id": 222,
+        "user_id": 333,
+        "task_type": LLM_CHAT_TASK_TYPE,
+        "user_text": "你刚才说错了",
+        "last_reply_text": "我觉得是周一。",
+        "is_to_me": True,
+    }
+    path = tmp_path / "scores.jsonl"
+    cfg = LlmConfig(llm_chat_enabled=True, llm_reply_effect_eval_enabled=True, llm_reply_postprocess_enabled=False)
+    cfg.llm_reply_trim_terminal_period_enabled = False
+    monkeypatch.setattr(reply_effect, "default_reply_effect_path", lambda: path)
+    monkeypatch.setattr("pallas.product.llm.runtime_debug.runtime_debug_dir", lambda: tmp_path)
+    monkeypatch.setattr(ai_callback_runner, "get_bot", lambda _: bot)
+    monkeypatch.setattr(ai_callback_runner.TaskManager, "claim_task", AsyncMock(side_effect=lambda *_: task.copy()))
+    monkeypatch.setattr(llm_delivery, "get_llm_config", lambda: cfg)
+    monkeypatch.setattr(llm_delivery, "should_append_llm_session", lambda _: False)
+    monkeypatch.setattr(llm_delivery, "record_llm_reply_snapshot", lambda *args, **kwargs: None)
+    bad = "我没说错，我亲眼看到原图了。"
+    good = "我刚查了官网，公告说是周五。"
+    complete = AsyncMock(side_effect=[
+        (bad, {"_agent_trace": {"vision_input": "description"}}),
+        (good, {"_agent_trace": {"web_evidence": True, "query_evidence": True, "tool_call_count": 1}}),
+        (bad, {"_agent_trace": {"vision_input": "description"}}),
+    ])
+    monkeypatch.setattr(kernel_runner, "complete_with_tool_loop", complete)
+    for enabled in (True, False):
+        cfg.llm_persona_output_firewall = {"enabled": enabled}
+        await kernel_runner.run_kernel_chat_job(
+            f"task-evidence-{enabled}",
+            messages=[{"role": "assistant", "content": task["last_reply_text"]}, {"role": "user", "content": task["user_text"]}],
+            system_prompt=None,
+            metadata={"user_text": task["user_text"], "reply_target": "answer", "has_image": True},
+            cfg=cfg,
+        )
+    assert complete.await_count == 3
+    assert [call.kwargs["message"] for call in bot.call_api.await_args_list] == [good, bad]
+    accepted, flagged = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    assert accepted["reply_text"] == good and not accepted["quality_rule_ids"]
+    assert set(flagged["quality_rule_ids"]) == {"vision_description_as_seen", "dismissed_correction"}
+    assert flagged["scores"]["factual_grounding"] == flagged["scores"]["context_continuity"] == 1
+    assert task["user_text"] not in str(flagged)
+
+
+@pytest.mark.asyncio
 async def test_run_ai_callback_attaches_raw_trace_to_behavior_run(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
     import json
 

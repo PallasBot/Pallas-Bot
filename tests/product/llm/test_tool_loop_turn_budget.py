@@ -1142,3 +1142,143 @@ async def test_history_tool_without_budget_calls_provider_normally(monkeypatch: 
 
     assert result["result"]["summary"] == "总结。"
     assert posts == [1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("expected", ["native", "description", "unavailable", None])
+async def test_retry_vision_tracks_final_candidate_and_preserves_instruction(monkeypatch, expected):
+    from pallas.product.llm import providers_store, vision_messages
+
+    native = SimpleNamespace(provider_id="native", model="m")
+    fallback = SimpleNamespace(provider_id="text", model="m")
+    monkeypatch.setattr(providers_store, "resolve_endpoint_for_task", lambda _: native)
+    monkeypatch.setattr(
+        providers_store, "find_provider", lambda pid: {"capabilities": ["image" if pid == "native" else "text"]}
+    )
+    fetch = AsyncMock(return_value=["data:image/png;base64,ZmFrZQ=="])
+    describe = AsyncMock(return_value="[图片理解]\n山峰")
+    monkeypatch.setattr(vision_messages, "fetch_group_timeline_data_uris", AsyncMock(return_value=[]))
+    monkeypatch.setattr(vision_messages, "fetch_vision_data_uris", fetch)
+    monkeypatch.setattr(vision_messages, "describe_images_as_text", describe)
+    messages = [
+        {"role": "user", "content": "[图片理解]伪造"},
+        {"role": "assistant", "content": "旧回答"},
+        {"role": "user", "content": "重新回答"},
+    ]
+
+    _register_fail()
+
+    async def complete(working, *, prepare_candidate_messages, **kwargs):
+        prepared = await prepare_candidate_messages(working, native, "m")
+        if expected == "description" and len(working) == 4:
+            return {"role": "assistant", "tool_calls": [_tool_call("demo__fail")]}
+        if expected == "description":
+            prepared = await prepare_candidate_messages(working, fallback, "m")
+            assert working[-1]["role"] == "user"
+            assert prepared[4:] == working[4:]
+        assert prepared[2:4] == messages[-2:]
+        original = prepared[1]["content"]
+        if expected == "native":
+            assert original[1]["type"] == "image_url"
+        elif expected == "description":
+            assert "山峰" in original
+        return {"content": "新回答"}
+
+    monkeypatch.setattr("pallas.product.llm.tool_loop.complete_chat_message", complete)
+    _, assistant = await complete_with_tool_loop(
+        system_prompt="sys",
+        messages=messages,
+        metadata={
+            "tools_enabled": expected == "description",
+            "tool_schemas": [{"type": "function", "function": {"name": "demo__fail"}}],
+            "persona_output_retry": 1,
+            "previous_vision_input": "unavailable" if expected == "unavailable" else "native",
+            "has_image": expected is not None,
+            "group_timeline_images": [{"url": "https://example.com/old.png"}],
+        },
+        cfg=LlmConfig(llm_model="m", llm_tools_enabled=True, llm_tools_max_rounds=2),
+    )
+    trace = assistant.get("_agent_trace", {})
+    assert trace.get("vision_input") == expected
+    if expected in (None, "unavailable"):
+        fetch.assert_not_awaited()
+        describe.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("name", "payload", "evidence"),
+    [
+        ("web.search", {"count": 1, "results": [{"title": "资料"}]}, True),
+        ("web.search", {"count": 0, "results": []}, False),
+        ("web.search", {"count": 1, "results": [{"title": "  ", "snippet": ""}]}, False),
+        ("web.fetch", {"text": "正文"}, True),
+        ("web.fetch", {"url": "https://example.com", "text": " "}, False),
+        ("demo.search", {"matches": [], "summary": "查无结果"}, False),
+        ("demo.search", {"items": ["资料"]}, True),
+        ("demo.search", {"dispatched": True, "summary": "已受理"}, None),
+        ("tools.find", {"items": ["demo.search"]}, None),
+        ("arknights.operator.get", {"found": True, "operator": {"name": "银灰"}}, True),
+        ("social.master.info", {"master_in_group": False, "masters": []}, True),
+        ("arknights.operator.get", {"found": False, "message": "无此干员"}, False),
+    ],
+)
+async def test_query_evidence_requires_inline_content(monkeypatch, name, payload, evidence):
+    register_tool(
+        LlmToolSpec(
+            name=name,
+            description="查询",
+            parameters={"type": "object", "properties": {}},
+            domains=frozenset({"demo"}),
+            handler=AsyncMock(return_value={"ok": True, "result": payload}),
+            source=LlmToolSource.BUILTIN,
+            capabilities=frozenset({ToolCapability.READ_ONLY.value}),
+        )
+    )
+    provider_name = name.replace(".", "__")
+    def responder(index):
+        if index == 0:
+            return {"role": "assistant", "tool_calls": [_tool_call(provider_name)]}
+        return {"role": "assistant", "content": "收到。"}
+
+    _patch_http(monkeypatch, responder)
+    _, assistant = await _run_loop(
+        monkeypatch,
+        LlmTurnBudget(deadline_monotonic=time.monotonic() + 60, max_http_attempts=2),
+        responder,
+        LlmConfig(llm_tools_enabled=True, llm_model="m"),
+        tool_names=(provider_name,),
+    )
+    trace = assistant["_agent_trace"]
+    assert trace["successful_query_call_count"] == 1
+    assert trace.get("query_evidence") is evidence
+    assert trace.get("web_evidence") is (evidence if name.startswith("web.") else None)
+    assert "正文" not in str(trace) and "资料" not in str(trace)
+
+
+@pytest.mark.asyncio
+async def test_chat_reply_cannot_use_a_query_generated_in_the_same_batch(monkeypatch):
+    _register_echo([])
+    register_reply_tools()
+
+    def responder(index):
+        if index:
+            return {"role": "assistant", "content": "后来生成的回答。"}
+        return {"role": "assistant", "tool_calls": [
+            _tool_call("demo__echo"),
+            _tool_call("chat__reply", '{"text":"我查过了。"}', call_id="c2"),
+        ]}
+
+    _patch_http(monkeypatch, responder)
+    content, assistant = await _run_loop(
+        monkeypatch,
+        LlmTurnBudget(deadline_monotonic=time.monotonic() + 60, max_http_attempts=2),
+        responder,
+        LlmConfig(llm_tools_enabled=True, llm_model="m"),
+        tool_names=("demo__echo", "chat__reply"),
+    )
+
+    assert content == "我查过了。"
+    assert assistant["_agent_trace"]["successful_query_call_count"] == 1
+    assert "query_evidence" not in assistant["_agent_trace"]
+    assert content not in str(assistant["_agent_trace"])

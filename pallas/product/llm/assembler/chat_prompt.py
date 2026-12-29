@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from pallas.product.llm.assembler.prompt_overrides import apply_prompt_section_overrides
+from pallas.product.llm.reply_grounding import GROUNDING_INSTRUCTION
 from pallas.product.persona.prompt_guard import PROMPT_INJECTION_GUARD, sanitize_prompt_block
 
 if TYPE_CHECKING:
@@ -134,18 +135,19 @@ class ChatPromptAssembler:
         if policy.reply_target == "silent":
             return "【本轮策略】\n这轮不接话，只输出 PASS。"
         if policy.needs_tool:
-            return "【本轮策略】\n先处理对方委托的事，缺少必要信息就先问清楚。"
+            return "【本轮策略】\n先处理对方委托的事，缺少必要信息就先问清楚。" + GROUNDING_INSTRUCTION
         if policy.give_space and not policy.needs_grounding and policy.social_action != "ASK_ONE":
             return (
                 "【本轮策略】只接对方明说的细节，没说的结果、心情和外观都别猜。"
                 "用一句短口语说自己的反应，别复述、夸奖、安慰、接梗或追问。"
             )
+        grounding = GROUNDING_INSTRUCTION if policy.needs_grounding or policy.reply_target in {"fact", "answer"} else ""
         if group_chat:
             return (
                 "【群聊现场】分清谁的事，只认对方说过的事实。别从结果倒推过程，也别把担心、打算或你的猜测当成经历。"
                 + "像平时水群一样，话短，口语，常省主语。短句自然收尾，不必每句都加句号。"
                 + "说你想凑的热闹、想吐的槽或自己的选择。对方只是说担心或分享近况时，"
-                "聊自己的反应，等人问办法再支招。别复述、例行夸奖、劝慰或追问。"
+                "聊自己的反应，等人问办法再支招。别复述、例行夸奖、劝慰或追问。" + grounding
             )
         intent = "分享近况就聊你在意的细节，没求助别支招。遇到反差可以顺势接个梗，不用提问续场。"
         if policy.seriousness == "conflict":
@@ -164,10 +166,8 @@ class ChatPromptAssembler:
             intent = "直接回答当前问题。排障时先给最有用的一步就停；缺信息时只问最关键的一项，等答复再展开。"
         elif policy.social_action == "ANSWER":
             intent += "有明确问题就直接回答。"
-        if policy.needs_grounding:
-            intent += "缺少依据的地方直说不确定。"
         scope = "只接当前发言人的话。别把他人的经历算到对方身上，换题后不追问旧事。没说结果别猜，有了结果也别倒推过程。"
-        return f"【本轮策略】\n{intent}\n{scope}"
+        return f"【本轮策略】\n{intent}{grounding}\n{scope}"
 
     @staticmethod
     def reply_shape_block(policy: ReplyShapePolicy, *, ambient: bool = False) -> str:

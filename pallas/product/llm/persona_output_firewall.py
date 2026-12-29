@@ -9,6 +9,12 @@ from typing import Literal
 from nonebot import logger
 
 from pallas.core.foundation.logging import log_rate_limited
+from pallas.product.llm.reply_grounding import (
+    GROUNDING_FALLBACKS,
+    GROUNDING_RETRIES,
+    ReplyEvidence,
+    grounding_rule_ids,
+)
 from pallas.product.llm.reply_necessity import is_short_vent
 
 FirewallAction = Literal["allow", "retry", "fallback", "silent"]
@@ -185,11 +191,14 @@ def inspect_persona_output(
     current_user_text: str = "",
     social_action: str = "",
     reply_target: str = "",
+    evidence: ReplyEvidence | None = None,
 ) -> PersonaOutputInspection:
     plain = str(text or "").strip()
     rule_ids: list[str] = []
-    quality_rule_ids: list[str] = []
-    current = str(current_user_text or "").strip().rsplit("\n", 1)[-1].strip()
+    user_text = str(current_user_text or "").strip()
+    quality_rule_ids = grounding_rule_ids(plain, user_text, evidence or ReplyEvidence())
+    rule_ids.extend(quality_rule_ids)
+    current = user_text.rsplit("\n", 1)[-1].strip()
     short_vent = is_short_vent(current)
     is_presence_check = bool(_PRESENCE_CHECK_RE.search(current))
     is_bare_self_alias_wake = _is_bare_self_alias_wake(current, self_aliases)
@@ -353,6 +362,7 @@ def resolve_persona_output(
     current_user_text: str = "",
     social_action: str = "",
     reply_target: str = "",
+    evidence: ReplyEvidence | None = None,
 ) -> PersonaOutputDecision:
     plain = str(text or "").strip()
     inspection = inspect_persona_output(
@@ -361,6 +371,7 @@ def resolve_persona_output(
         current_user_text=current_user_text,
         social_action=social_action,
         reply_target=reply_target,
+        evidence=evidence,
     )
     trace: dict[str, object] = {
         "version": policy.version,
@@ -385,7 +396,10 @@ def resolve_persona_output(
     if policy.strategy == "retry_then_fallback" and retry_count < policy.max_retries:
         trace["action"] = "retry"
         return PersonaOutputDecision(action="retry", text="", trace=trace)
-    fallback = str(fallback_text or "").strip()
+    fallback = next(
+        (GROUNDING_FALLBACKS[rule] for rule in inspection.quality_rule_ids if rule in GROUNDING_FALLBACKS),
+        str(fallback_text or "").strip(),
+    )
     if not fallback and "presence_check_overexplained" in inspection.rule_ids:
         fallback = "在"
     if not fallback and inspection.short_vent and str(reply_target or "").strip().lower() == "emotion":
@@ -396,6 +410,7 @@ def resolve_persona_output(
         current_user_text=current_user_text,
         social_action=social_action,
         reply_target=reply_target,
+        evidence=evidence,
     )
     if fallback and not fallback_inspection.rule_ids and not _FILLER_ONLY_RE.fullmatch(fallback):
         trace["action"] = "fallback"
@@ -408,6 +423,8 @@ def resolve_persona_output(
 def persona_output_retry_instruction(rule_ids: tuple[str, ...] | list[str]) -> str:
     """Describe the narrowest rewrite needed for the failed output rules."""
     rules = set(rule_ids)
+    if grounding := "".join(hint for rule, hint in GROUNDING_RETRIES.items() if rule in rules):
+        return grounding
     if "short_vent_overexplained" in rules:
         return "上一句把短抱怨说得太满了。只顺手接一句，不给建议、总结或收尾。"
     if "short_vent_generic_question" in rules:
@@ -473,6 +490,7 @@ def redact_agent_trace_for_firewall(agent_trace: object) -> dict[str, object] | 
             "calls": calls,
         })
     return {
+        **ReplyEvidence.from_trace(agent_trace).to_trace(),
         "final_stage": str(agent_trace.get("final_stage") or ""),
         "tool_call_count": int(agent_trace.get("tool_call_count") or 0),
         "proposed_tool_call_count": int(agent_trace.get("proposed_tool_call_count") or 0),

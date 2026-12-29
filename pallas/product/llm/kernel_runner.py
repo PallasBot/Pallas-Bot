@@ -160,11 +160,12 @@ async def run_kernel_chat_job(
             redact_agent_trace_for_firewall,
             resolve_persona_output,
         )
+        from pallas.product.llm.reply_grounding import ReplyEvidence
 
         policy = persona_output_firewall_policy_from_data(cfg.llm_persona_output_firewall)
         self_aliases = [str(item) for item in metadata.get("self_aliases", []) if str(item).strip()]
         fallback_text = str(metadata.get("conversation_fallback_text") or "").strip()
-        current_user_text = next(
+        current_user_text = str(metadata.get("user_text") or "").strip() or next(
             (
                 str(item.get("content") or "")
                 for item in reversed(messages)
@@ -175,37 +176,36 @@ async def run_kernel_chat_job(
         raw_social_action = metadata.get("social_action")
         social_action = str(getattr(raw_social_action, "value", raw_social_action) or "").strip().upper()
         reply_target = str(metadata.get("reply_target") or "").strip().lower()
-        decision = resolve_persona_output(
-            content,
-            policy=policy,
-            self_aliases=self_aliases,
-            fallback_text=fallback_text,
-            current_user_text=current_user_text,
-            social_action=social_action,
-            reply_target=reply_target,
-        )
+        has_previous_reply = any(item.get("role") == "assistant" and item.get("content") for item in messages)
+
+        def resolve_reply(text: str, evidence: ReplyEvidence, *, retry_count: int = 0):
+            return resolve_persona_output(
+                text,
+                policy=policy,
+                self_aliases=self_aliases,
+                fallback_text=fallback_text,
+                retry_count=retry_count,
+                current_user_text=current_user_text,
+                social_action=social_action,
+                reply_target=reply_target,
+                evidence=evidence,
+            )
+
+        initial_agent_trace = assistant_message.get("_agent_trace")
+        evidence = ReplyEvidence.from_trace(initial_agent_trace, has_previous_reply=has_previous_reply)
+        decision = resolve_reply(content, evidence)
         initial_quality = decision.trace.get("chat_quality")
         if int(decision.trace.get("rule_count") or 0) > 0 and decision.action != "allow":
             from pallas.product.llm.task_metrics import record_bot_llm_task
 
             record_bot_llm_task(task, "persona_firewall_hit")
-        initial_agent_trace = assistant_message.get("_agent_trace")
         tool_loop_ran = (
             isinstance(initial_agent_trace, dict) and int(initial_agent_trace.get("tool_call_count") or 0) > 0
         )
         budget_exhausted = isinstance(initial_agent_trace, dict) and bool(initial_agent_trace.get("budget_exhausted"))
         budget_spent = turn_budget is not None and (turn_budget.expired() or turn_budget.http_attempts_exhausted())
         if decision.action == "retry" and (tool_loop_ran or budget_exhausted or budget_spent):
-            decision = resolve_persona_output(
-                content,
-                policy=policy,
-                self_aliases=self_aliases,
-                fallback_text=fallback_text,
-                retry_count=policy.max_retries,
-                current_user_text=current_user_text,
-                social_action=social_action,
-                reply_target=reply_target,
-            )
+            decision = resolve_reply(content, evidence, retry_count=policy.max_retries)
         elif decision.action == "retry":
             if gate_reason := await exit_gate_reason():
                 await record_exit_gate_skip(gate_reason)
@@ -222,10 +222,13 @@ async def run_kernel_chat_job(
                     "content": retry_instruction,
                 },
             ]
+            retry_metadata = {**metadata, "persona_output_retry": 1}
+            if evidence.vision_input:
+                retry_metadata["previous_vision_input"] = evidence.vision_input
             content, assistant_message = await complete_with_tool_loop(
                 system_prompt=system_prompt,
                 messages=retry_messages,
-                metadata={**metadata, "persona_output_retry": 1},
+                metadata=retry_metadata,
                 cfg=cfg,
                 exit_gate=ensure_exit_gate,
                 turn_budget=turn_budget,
@@ -233,16 +236,10 @@ async def run_kernel_chat_job(
             if gate_reason := await exit_gate_reason():
                 await record_exit_gate_skip(gate_reason)
                 return
-            decision = resolve_persona_output(
-                content,
-                policy=policy,
-                self_aliases=self_aliases,
-                fallback_text=fallback_text,
-                retry_count=1,
-                current_user_text=current_user_text,
-                social_action=social_action,
-                reply_target=reply_target,
+            evidence = ReplyEvidence.from_trace(
+                assistant_message.get("_agent_trace"), has_previous_reply=has_previous_reply
             )
+            decision = resolve_reply(content, evidence, retry_count=1)
         content = decision.text
         firewall_ms = int((time.monotonic() - started) * 1000) - generate_ms
         agent_trace_raw = assistant_message.get("_agent_trace")

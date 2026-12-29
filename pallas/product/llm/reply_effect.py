@@ -7,6 +7,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from pallas.product.llm.reply_grounding import GROUNDING_RETRIES, ReplyEvidence
+
 _SERVICE_PHRASES = ("有什么可以帮", "为您服务", "希望对你有帮助", "请问", "您好")
 _OVER_EAGER = ("继续聊", "换个话题", "有事叫我", "聊聊吗")
 _REJECTION_MARKERS = (
@@ -39,8 +41,9 @@ def reply_quality_rule_ids(
     current_user_text: str,
     social_action: str,
     reply_target: str,
+    evidence: ReplyEvidence | None = None,
 ) -> tuple[str, ...]:
-    if not reply_text or not str(current_user_text or "").strip():
+    if not reply_text or (not str(current_user_text or "").strip() and evidence is None):
         return ()
     from pallas.product.llm.persona_output_firewall import inspect_persona_output
 
@@ -50,6 +53,7 @@ def reply_quality_rule_ids(
         current_user_text=current_user_text,
         social_action=social_action,
         reply_target=reply_target,
+        evidence=evidence,
     ).quality_rule_ids
 
 
@@ -74,6 +78,7 @@ def heuristic_reply_effect_scores(
     current_user_text: str = "",
     social_action: str = "",
     reply_target: str = "",
+    evidence: ReplyEvidence | None = None,
 ) -> dict[str, int]:
     text = str(reply_text or "").strip()
     rule_ids = reply_quality_rule_ids(
@@ -81,6 +86,7 @@ def heuristic_reply_effect_scores(
         current_user_text=current_user_text,
         social_action=social_action,
         reply_target=reply_target,
+        evidence=evidence,
     )
     return score_reply_effect(text, rule_ids)
 
@@ -116,6 +122,10 @@ def score_reply_effect(text: str, rule_ids: tuple[str, ...]) -> dict[str, int]:
         style_meta_leak = 5
     if "fact_reply_ungrounded_praise" in rule_ids:
         factual_grounding = 2
+    if GROUNDING_RETRIES.keys() & rule_ids:
+        factual_grounding = 1
+    if "dismissed_correction" in rule_ids:
+        context_continuity = 1
     if any(p in text for p in _SERVICE_PHRASES):
         uncanny = 5
         appropriateness = 2
@@ -222,6 +232,7 @@ def evaluate_and_record_reply_effect(
     current_user_text: str = "",
     social_action: str = "",
     reply_target: str = "",
+    evidence: ReplyEvidence | None = None,
     path: Path | None = None,
 ) -> dict[str, Any]:
     text = str(reply_text or "").strip()
@@ -230,6 +241,7 @@ def evaluate_and_record_reply_effect(
         current_user_text=current_user_text,
         social_action=social_action,
         reply_target=reply_target,
+        evidence=evidence,
     )
     record = {
         "task_type": str(task_type or ""),
@@ -238,7 +250,7 @@ def evaluate_and_record_reply_effect(
         "reply_text": text[:500],
         "scores": score_reply_effect(text, quality_rule_ids),
         "quality_rule_ids": list(quality_rule_ids),
-        "heuristic_version": 2,
+        "heuristic_version": 3,
         "rejection_tone": has_rejection_tone(reply_text),
         "source": "heuristic",
     }

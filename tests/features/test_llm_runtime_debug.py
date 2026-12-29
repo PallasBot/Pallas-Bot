@@ -130,8 +130,13 @@ def test_runtime_trace_persistence_keeps_only_bounded_diagnostics(tmp_path, monk
         "budget_http_attempts_used": 2_000_000,
         "stage_durations_ms": {"generate": 42, "total": 100_000_000, sentinel: 999},
         "error_class": sentinel,
+        "vision_input": sentinel,
+        "query_evidence": sentinel,
         "agent_trace": {
             "status": "required_tool_failed",
+            "vision_input": "description",
+            "query_evidence": True,
+            "web_evidence": False,
             "final_stage": "required_tool_failed",
             "reply_source": "required_tool_failed",
             "tool_call_count": 2,
@@ -164,6 +169,9 @@ def test_runtime_trace_persistence_keeps_only_bounded_diagnostics(tmp_path, monk
     assert persisted["trace"]["error_class"] == "OtherError"
     assert persisted["trace"]["agent_trace"] == {
         "status": "required_tool_failed",
+        "vision_input": "description",
+        "query_evidence": True,
+        "web_evidence": False,
         "final_stage": "required_tool_failed",
         "reply_source": "required_tool_failed",
         "tool_call_count": 2,

@@ -240,6 +240,63 @@ def _query_result_stats(result: dict[str, Any]) -> tuple[bool, bool]:
     return count > 0, count == 0
 
 
+def has_query_content(value: Any) -> bool:
+    if isinstance(value, str):
+        return bool(value.strip())
+    if isinstance(value, dict):
+        return any(has_query_content(item) for item in value.values())
+    if isinstance(value, list):
+        return any(has_query_content(item) for item in value)
+    return bool(value)
+
+
+def has_query_evidence(name: str, payload: dict[str, Any]) -> bool:
+    if payload.get("found") is False or payload.get("count") in (0, "0") or payload.get("message_count") in (0, "0"):
+        return False
+    if name == "web.fetch":
+        return isinstance(payload.get("text"), str) and bool(payload["text"].strip())
+    if name == "web.search":
+        results = payload.get("results")
+        return isinstance(results, list) and any(
+            isinstance(row, dict) and (has_query_content(row.get("title")) or has_query_content(row.get("snippet")))
+            for row in results
+        )
+    if name == "social.master.info" and isinstance(payload.get("master_in_group"), bool):
+        return True
+    if name == "person.profile.query" and has_query_content(payload.get("profile")):
+        return True
+    for key in ("results", "items", "matches", "hits", "messages", "facts", "masters", "operators", "enemies", "lines"):
+        if key in payload:
+            rows = payload[key]
+            return isinstance(rows, list) and has_query_content(rows)
+    fields = (
+        "text",
+        "content",
+        "summary",
+        "value",
+        "version",
+        "iso",
+        "message",
+        "answer",
+        "operator",
+        "enemy",
+        "skill",
+    )
+    return any(has_query_content(payload.get(key)) for key in fields)
+
+
+def record_query_evidence(signals: dict[str, bool], name: str, payload: Any) -> None:
+    if name.startswith(("tools.", "task.")) or name in {"chat.reply", "agent.delegate"}:
+        return
+    if not isinstance(payload, dict) or payload.get("dispatched"):
+        return
+    # False 仅允许如实报告查无结果；同一轮后续空查询不覆盖已有资料。
+    hit = has_query_evidence(name, payload)
+    signals["query_evidence"] = hit or signals.get("query_evidence", False)
+    if name in {"web.search", "web.fetch"}:
+        signals["web_evidence"] = hit or signals.get("web_evidence", False)
+
+
 def resolve_visible_reply_after_tools(
     *,
     freeform_content: str,
@@ -367,12 +424,18 @@ async def complete_with_tool_loop(
     working = build_working_messages(system_prompt=system_prompt, messages=messages)
     task = str(meta.get("task") or "llm_chat").strip() or "llm_chat"
     side_effect_started = False
+    candidate_vision: dict[str, str] = {}
+    query_signals: dict[str, bool] = {}
+    reply_inputs: dict[str, object] = {}
+    reply_texts: list[str] = []
+    agent_trace: dict[str, Any] = {}
 
     async def check_exit_gate() -> None:
         if exit_gate is not None:
             await exit_gate(side_effect_started=side_effect_started)
 
     async def complete_active_chat_message(*args, **kwargs):
+        nonlocal reply_inputs
         await check_exit_gate()
         if exit_gate is not None:
             kwargs["exit_gate"] = check_exit_gate
@@ -380,15 +443,22 @@ async def complete_with_tool_loop(
             kwargs["turn_budget"] = turn_budget
         result = await complete_chat_message(*args, **kwargs)
         await check_exit_gate()
+        # 同批工具尚未执行，不能为本次生成的对白背书；已选中的 chat.reply 保留生成时的输入。
+        reply_inputs = {**candidate_vision, **query_signals}
+        if not reply_texts:
+            agent_trace.update(reply_inputs)
         return result
 
     from pallas.product.llm.providers_store import find_provider, resolve_endpoint_for_task
     from pallas.product.llm.tools.registry import from_provider_tool_name
-    from pallas.product.llm.vision_messages import prepare_messages_for_provider_capabilities
+    from pallas.product.llm.vision_messages import metadata_has_vision, prepare_messages_for_provider_capabilities
 
+    # 只在原始提问处注图，保留重写要求与后续工具指令。
+    has_image = metadata_has_vision(meta)
+    original_end = len(working) - (2 if has_image and meta.get("persona_output_retry") else 0)
     user_text = ""
-    if working:
-        last = working[-1]
+    if original_end > 0:
+        last = working[original_end - 1]
         content = last.get("content")
         if isinstance(content, str):
             user_text = content
@@ -399,26 +469,22 @@ async def complete_with_tool_loop(
     provider_row = find_provider(primary_endpoint.provider_id) if primary_endpoint is not None else None
 
     async def prepare_candidate_messages(candidate_messages, endpoint, candidate_model):
-        row = find_provider(str(getattr(endpoint, "provider_id", "") or ""))
-        return await prepare_messages_for_provider_capabilities(
-            candidate_messages,
+        row = find_provider(endpoint.provider_id) if endpoint is not None else None
+        candidate_vision.clear()
+        prepared = await prepare_messages_for_provider_capabilities(
+            candidate_messages[:original_end] if has_image else candidate_messages,
             metadata=meta,
             provider_row=row,
             model=candidate_model,
             user_text=user_text,
             turn_budget=turn_budget,
+            vision_trace=candidate_vision,
         )
+        return prepared + candidate_messages[original_end:] if has_image else prepared
 
     if primary_endpoint is None:
         working = await await_within_budget(
-            lambda: prepare_messages_for_provider_capabilities(
-                working,
-                metadata=meta,
-                provider_row=None,
-                model=model,
-                user_text=user_text,
-                turn_budget=turn_budget,
-            ),
+            lambda: prepare_candidate_messages(working, None, model),
             turn_budget,
         )
         prepare_candidate = None
@@ -486,6 +552,7 @@ async def complete_with_tool_loop(
                 ),
             }
         else:
+            original_end += 1
             working.insert(
                 0,
                 {
@@ -510,11 +577,14 @@ async def complete_with_tool_loop(
         )
         content = str(last_message.get("content", "") or "").strip()
         assistant_message = dict(last_message)
+        assistant_message.pop("_agent_trace", None)
         assistant_message.setdefault("role", "assistant")
         assistant_message["content"] = content
         provider_trace = last_message.get("_provider_trace")
         if isinstance(provider_trace, dict):
-            assistant_message["_agent_trace"] = {"provider_calls": [provider_trace]}
+            agent_trace["provider_calls"] = [provider_trace]
+        if agent_trace:
+            assistant_message["_agent_trace"] = agent_trace
         return content, assistant_message
 
     from pallas.product.llm.task_metrics import record_bot_llm_task, record_tool_outcome
@@ -583,7 +653,7 @@ async def complete_with_tool_loop(
     missing_required_params = dict(meta.get("missing_required_params") or {})
     if missing_required_params:
         tool_selection["missing_required_params"] = missing_required_params
-    agent_trace: dict[str, Any] = {
+    agent_trace.update({
         "final_stage": "generate",
         "tool_call_count": 0,
         "proposed_tool_call_count": 0,
@@ -609,8 +679,7 @@ async def complete_with_tool_loop(
         "invalid_arguments_rejected": 0,
         "tool_retry_count": 0,
         "provider_calls": [],
-    }
-    reply_texts: list[str] = []
+    })
     side_effect_ok = False
     visible_delivery_ok = False
     chat_reply_injected = False
@@ -991,9 +1060,14 @@ async def complete_with_tool_loop(
                     "user_hint": "该操作需要当前用户明确确认；先说明将要执行的内容并询问是否确认，不要声称已完成。",
                 }
             summary = summarize_tool_result(result_dict)
-            trace_preview = summary["result_preview"]
+            hide_preview = is_query or resolved_name == CHAT_REPLY_NAME
+            trace_preview = None if hide_preview else summary["result_preview"]
             payload = result_dict.get("result")
-            if isinstance(payload, dict) and "result_preview" in payload:
+            if (
+                (not hide_preview or resolved_name in {"task.status", "task.list"})
+                and isinstance(payload, dict)
+                and "result_preview" in payload
+            ):
                 trace_preview = str(payload.get("result_preview") or "")[:160] or None
             round_trace["calls"].append({
                 "tool": resolved_name,
@@ -1027,6 +1101,8 @@ async def complete_with_tool_loop(
                     agent_trace["successful_query_call_count"] = (
                         int(agent_trace.get("successful_query_call_count") or 0) + 1
                     )
+                    if not run_in_background:
+                        record_query_evidence(query_signals, resolved_name, payload)
                     has_hits, is_empty = _query_result_stats(result_dict)
                     query = effective_args.get("query")
                     if (
@@ -1059,6 +1135,7 @@ async def complete_with_tool_loop(
                     extracted = extract_chat_reply_text(result_dict)
                     if extracted is not None:
                         reply_texts.append(extracted)
+                        agent_trace.update(reply_inputs)
                 elif (
                     is_side_effect and not delivered and isinstance(payload, dict) and payload.get("dispatched") is True
                 ):
