@@ -132,6 +132,12 @@ def test_expiry_and_limits(configured, monkeypatch):
     monkeypatch.setattr(archive, "MAX_BYTES", 10)
     archive._write_batch(epoch, [entry(configured[0], 7, "over byte cap")])
     assert archive.search_records()["recent"] == []
+    monkeypatch.setenv("PALLAS_REPEATER_ARCHIVE_MAX_RECORDS", "1")
+    monkeypatch.setenv("PALLAS_REPEATER_ARCHIVE_MAX_BYTES", "1048576")
+    for i in range(2):
+        configured[0] += 1
+        archive._write_batch(epoch, [entry(configured[0], 10 + i, "env override")])
+    assert [row["message_id"] for row in archive.search_records()["recent"]] == [11]
 
 
 @pytest.mark.asyncio

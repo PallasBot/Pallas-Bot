@@ -20,8 +20,8 @@ if TYPE_CHECKING:
     from collections.abc import Generator
 
 RETENTION_HOURS = 24
-MAX_RECORDS = 50_000
-MAX_BYTES = 128 * 1024 * 1024
+MAX_RECORDS = 150_000
+MAX_BYTES = 256 * 1024 * 1024
 MAX_PENDING = 2048
 _BATCH = 256
 _epoch: int | None = None
@@ -126,14 +126,40 @@ def archive_epoch() -> int | None:
     return _epoch
 
 
+def archive_max_records() -> int:
+    raw = os.environ.get("PALLAS_REPEATER_ARCHIVE_MAX_RECORDS", "").strip()
+    if raw:
+        try:
+            value = int(raw)
+            if value > 0:
+                return value
+        except ValueError:
+            pass
+    return MAX_RECORDS
+
+
+def archive_max_bytes() -> int:
+    raw = os.environ.get("PALLAS_REPEATER_ARCHIVE_MAX_BYTES", "").strip()
+    if raw:
+        try:
+            value = int(raw)
+            if value > 0:
+                return value
+        except ValueError:
+            pass
+    return MAX_BYTES
+
+
 def _trim(db: sqlite3.Connection) -> None:
+    max_records = archive_max_records()
+    max_bytes = archive_max_bytes()
     count = db.execute("SELECT COUNT(*) FROM entries").fetchone()[0]
-    if count > MAX_RECORDS:
+    if count > max_records:
         db.execute(
             "DELETE FROM entries WHERE rowid IN (SELECT rowid FROM entries ORDER BY at LIMIT ?)",
-            (count - MAX_RECORDS,),
+            (count - max_records,),
         )
-    while db.execute("SELECT COALESCE(SUM(payload_bytes),0) FROM entries").fetchone()[0] > MAX_BYTES:
+    while db.execute("SELECT COALESCE(SUM(payload_bytes),0) FROM entries").fetchone()[0] > max_bytes:
         db.execute("DELETE FROM entries WHERE rowid IN (SELECT rowid FROM entries ORDER BY at LIMIT 256)")
 
 
