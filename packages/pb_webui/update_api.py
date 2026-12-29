@@ -930,7 +930,7 @@ def register_update_router(
             create_update_apply_job,
             run_update_apply_job,
         )
-        from pallas.core.shared.utils.format_exception import format_exception_for_log
+        from pallas.core.shared.utils.github_release import format_github_source_error
 
         repo = str(getattr(plugin_config, "pallas_webui_dist_zip_repo", "") or DEFAULT_WEBUI_DIST_ZIP_REPO)
         asset = str(getattr(plugin_config, "pallas_webui_dist_zip_asset", "") or "dist.zip")
@@ -962,8 +962,10 @@ def register_update_router(
             except WebuiUpdateError as e:
                 j.push("failed", error=e.detail, progress_percent=j.progress_percent)
             except Exception as e:  # noqa: BLE001
-                logger.exception("[WebUI] WebUI 更新失败")
-                j.push("failed", error=format_exception_for_log(e), progress_percent=j.progress_percent)
+                # 外部请求异常可能含带签名的 URL，不把原异常链送入公开运行日志。
+                error = format_github_source_error(e)
+                logger.error("[WebUI] WebUI 更新执行异常：{}", error)
+                j.push("failed", error=error, progress_percent=j.progress_percent)
             finally:
                 invalidate_local_version_cache()
 

@@ -98,3 +98,38 @@ def test_loop_exception_hook_retains_exception_type():
     assert len(rows) == 1
     assert rows[0]["exc_type"] == "ValueError"
     assert "async diagnostic sentinel" in rows[0]["traceback"]
+
+
+
+def test_live_log_sink_keeps_traceback_but_not_local_credentials(monkeypatch):
+    from pallas.console.web import bot_web
+
+    captured = []
+    installed = []
+    add = logger.add
+
+    def add_sink(*args, **kwargs):
+        sink = add(*args, **kwargs)
+        installed.append(sink)
+        return sink
+
+    monkeypatch.setattr(logger, "add", add_sink)
+    monkeypatch.setattr(bot_web, "_installed", False)
+    monkeypatch.setattr(bot_web, "_sink_dispatch", lambda message: captured.append(str(message)))
+    bot_web.install_nonebot_log_sink()
+
+    def fail():
+        github_token = "private-local-token-sentinel"
+        int(github_token[:0])
+
+    try:
+        try:
+            fail()
+        except ValueError:
+            logger.exception("live update failed")
+        text = "\n".join(captured)
+        assert "ValueError" in text and "live update failed" in text
+        assert "private-local-token-sentinel" not in text
+    finally:
+        for sink in installed:
+            logger.remove(sink)

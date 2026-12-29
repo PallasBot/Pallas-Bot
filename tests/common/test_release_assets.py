@@ -30,6 +30,127 @@ def test_stream_download_size_limit_preserves_destination(tmp_path, monkeypatch)
     assert not target.with_suffix(".download").exists()
 
 
+
+class UnreadErrorStream(httpx.SyncByteStream):
+    def __iter__(self):
+        pytest.fail("HTTP 错误摘要不应该读取未消费的响应体")
+        yield b"unreachable"
+
+
+def test_stream_error_formatter_retains_status_without_reading_body():
+    from pallas.core.shared.utils.format_exception import format_exception_for_log
+
+    transport = httpx.MockTransport(lambda request: httpx.Response(404, stream=UnreadErrorStream()))
+    with httpx.Client(transport=transport) as client:
+        with client.stream("GET", "https://example.org/asset?token=private-query") as response:
+            with pytest.raises(httpx.HTTPStatusError) as error:
+                response.raise_for_status()
+            open_summary = format_exception_for_log(error.value)
+        assert format_exception_for_log(error.value) == open_summary
+    assert "404 Not Found" in open_summary
+    assert "private-query" not in open_summary
+
+    request = httpx.Request("GET", "https://user:private-pass@example.org/asset")
+    read = httpx.Response(503, request=request, text="safe summary\n" + "x" * 500)
+    with pytest.raises(httpx.HTTPStatusError) as error:
+        read.raise_for_status()
+    summary = format_exception_for_log(error.value)
+    assert "503 Service Unavailable" in summary
+    assert "safe summary " in summary and summary.endswith("...'") and len(summary) < 520
+    assert "private-pass" not in summary
+
+
+@pytest.mark.asyncio
+async def test_webui_streaming_http_failure_reports_each_source_and_keeps_live_version(
+    webui_modules, monkeypatch, tmp_path
+):
+    from io import BytesIO
+    from unittest.mock import AsyncMock
+
+    from pallas.console.cli import update_ops
+    from pallas.console.webui import update_manager as manager
+    from pallas.core.shared.utils import git_mirror, stream_download
+
+    github = git_mirror.BUILTIN_MIRRORS[0]
+    mirror = git_mirror.BUILTIN_MIRRORS[-1]
+    repo = manager.DEFAULT_WEBUI_DIST_ZIP_REPO
+    asset_url = f"https://github.com/{repo}/releases/download/v1.3.0/dist.zip"
+    fake_commit = "1" * 40
+    manifest = {"schema_version": 1, "requires": {"bot": {"min_commit": fake_commit}}}
+    monkeypatch.setattr(
+        manager,
+        "resolve_compatible_webui_release",
+        AsyncMock(
+            return_value={
+                "tag": "v1.3.0",
+                "asset_url": asset_url,
+                "bot_commit": fake_commit,
+            }
+        ),
+    )
+    monkeypatch.setattr(manager, "is_bot_commit_compatible", AsyncMock(return_value=True))
+    monkeypatch.setattr(manager, "pb_webui_data_dir", lambda: tmp_path)
+    monkeypatch.setattr(manager, "iter_mirrors_for_failover", lambda _: iter([mirror, github]))
+    monkeypatch.setattr(stream_download, "update_httpx_options", lambda: {"trust_env": False})
+    public = manager.webui_public_path()
+    public.mkdir(parents=True)
+    entry = public / "index.html"
+    entry.write_text("old")
+    manager.save_installed_webui_version("v1.2.2")
+    old_version = manager.webui_version_path().read_bytes()
+    archive = BytesIO()
+    with ZipFile(archive, "w") as zf:
+        zf.writestr("index.html", "new")
+        zf.writestr("release-manifest.json", json.dumps(manifest))
+        zf.writestr("console-version.json", json.dumps({"version": "v1.3.0"}))
+    requests = []
+    github_ok = False
+    client_class = httpx.Client
+
+    def respond(request):
+        requests.append((request.url.host, request.headers.get("Authorization")))
+        if request.url.host != "github.com":
+            return httpx.Response(404, stream=UnreadErrorStream())
+        if github_ok:
+            return httpx.Response(200, stream=httpx.ByteStream(archive.getvalue()))
+        return httpx.Response(302, headers={"Location": "https://cdn.example.org/asset?token=private-query"})
+
+    def transport(request):
+        if request.url.host == "cdn.example.org":
+            requests.append((request.url.host, request.headers.get("Authorization")))
+            return httpx.Response(502, stream=UnreadErrorStream())
+        return respond(request)
+
+    def client(**kwargs):
+        assert kwargs["trust_env"] is False
+        return client_class(transport=httpx.MockTransport(transport), **kwargs)
+
+    monkeypatch.setattr(httpx, "Client", client)
+    monkeypatch.setattr(
+        update_ops,
+        "webui_update_settings_from_repo",
+        lambda: {
+            "repo": repo,
+            "asset": "dist.zip",
+            "tag": "",
+            "github_token": "test-pat",
+        },
+    )
+    with pytest.raises(update_ops.WebuiUpdateError) as error:
+        await update_ops.apply_webui_dist_update()
+    assert "github-akams: GitHub HTTP 404" in error.value.detail
+    assert "github: GitHub HTTP 502" in error.value.detail
+    assert "ResponseNotRead" not in error.value.detail and "private-query" not in error.value.detail
+    assert requests == [("github.akams.cn", None), ("github.com", None), ("cdn.example.org", None)]
+    assert entry.read_text() == "old" and manager.webui_version_path().read_bytes() == old_version
+
+    github_ok = True
+    requests.clear()
+    assert (await update_ops.apply_webui_dist_update())["tag"] == "v1.3.0"
+    assert requests == [("github.akams.cn", None), ("github.com", None)]
+    assert entry.read_text() == "new"
+
+
 def test_webui_release_repack(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     manifest = tmp_path / "pallas-webui/release-manifest.json"
@@ -560,6 +681,30 @@ async def test_webui_api_lists_and_installs_only_the_requested_channel(webui_rel
         sse = await client.get(f"/pallas/api/update/jobs/{applied.job_id}/stream")
         assert '"type": "complete"' in sse.text and dev in sse.text
         assert (await webui_auto_update._run_webui_target(config=config))["result"] == "up_to_date"
+        assert manager.get_installed_webui_version()["tag"] == dev
+
+        from nonebot.log import logger
+
+        async def reject_release_metadata(*args, **kwargs):
+            request = httpx.Request(
+                "GET",
+                "https://user:private-meta-pass@api.github.com/releases?token=private-meta-query",
+                headers={"Authorization": "Bearer private-meta-header"},
+            )
+            httpx.Response(401, request=request, text="private-meta-body").raise_for_status()
+
+        monkeypatch.setattr(manager, "resolve_compatible_webui_release", reject_release_metadata)
+        logs = []
+        sink = logger.add(lambda message: logs.append(str(message)), diagnose=True)
+        try:
+            assert (await client.post(url, headers=headers, params={"tag": stable})).status_code == 200
+            failed = await asyncio.wait_for(completed.get(), 3)
+        finally:
+            logger.remove(sink)
+        assert failed.phase == "failed" and "GitHub HTTP 401" in failed.error
+        stream = await client.get(f"/pallas/api/update/jobs/{failed.job_id}/stream")
+        assert "GitHub HTTP 401" in stream.text
+        assert "private-meta-" not in stream.text + "\n".join(logs)
         assert manager.get_installed_webui_version()["tag"] == dev
 
 

@@ -9,6 +9,7 @@ from collections.abc import Callable  # noqa: TC003
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+import httpx
 from nonebot import logger
 
 from pallas.console.webui.update_manager import (
@@ -22,6 +23,7 @@ from pallas.core.foundation.bot_version import pallas_bot_repo_root, write_runti
 from pallas.core.foundation.config.repo_settings import merged_repo_settings_upper
 from pallas.core.foundation.fs_lock import atomic_write_text
 from pallas.core.shared.utils.format_exception import format_exception_for_log
+from pallas.core.shared.utils.github_release import format_github_source_error
 from pallas.core.shared.utils.update_network import update_github_token
 from pallas.core.shared.utils.update_preflight import check_runtime, require_space
 
@@ -224,7 +226,11 @@ async def apply_webui_dist_update(
             channel=channel,
         )
     except WebuiReleaseCompatibilityError as e:
-        raise WebuiUpdateError(str(e)) from e
+        raise WebuiUpdateError(str(e)) from None
+    except (httpx.HTTPError, TimeoutError) as e:
+        err_msg = format_github_source_error(e)
+        logger.warning("[CLI] WebUI 发布信息读取失败：{}", err_msg)
+        raise WebuiUpdateError("WebUI 发布信息读取失败：" + err_msg) from None
     selected_url = str(selected.get("asset_url") or "").strip()
     selected_tag = str(selected.get("tag") or "").strip()
     selected_commit = str(selected.get("bot_commit") or "").strip() or None
@@ -235,8 +241,7 @@ async def apply_webui_dist_update(
     errors: list[str] = []
     download_progress = map_webui_download_progress(report, base=8, span=72)
     for i, candidate in enumerate(url_candidates, start=1):
-        short = candidate if len(candidate) <= 160 else candidate[:157] + "..."
-        logger.info("[CLI] WebUI 更新尝试 {}/{} {}", i, len(url_candidates), short)
+        logger.info("[CLI] WebUI 更新尝试 {}/{}", i, len(url_candidates))
         report(6, f"尝试下载源 {i}/{len(url_candidates)}…")
         try:
             await download_and_extract_dist_zip(
@@ -253,8 +258,12 @@ async def apply_webui_dist_update(
             errors.clear()
             break
         except Exception as e:  # noqa: BLE001
-            err_msg = format_exception_for_log(e)
-            errors.append(f"{candidate} -> {err_msg}")
+            err_msg = (
+                format_github_source_error(e)
+                if isinstance(e, (httpx.HTTPError, TimeoutError))
+                else format_exception_for_log(e)
+            )
+            errors.append(err_msg)
             logger.warning("[CLI] WebUI 下载/解压失败 {}", err_msg)
     if errors:
         raise WebuiUpdateError("下载失败: " + " | ".join(errors))

@@ -830,6 +830,7 @@ def install_nonebot_log_sink() -> None:
         level="INFO",
         format=format_repo_file_log,
         colorize=False,
+        diagnose=False,
         # 分片多进程同时刷启动日志时，enqueue 可能阻塞 lifespan 导致 worker 永不 listen
         enqueue=False,
     )

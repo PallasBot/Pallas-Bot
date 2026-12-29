@@ -15,6 +15,7 @@ from pallas.core.foundation.startup_report import (
     register_startup_warning,
 )
 from pallas.core.shared.utils.format_exception import format_exception_for_log
+from pallas.core.shared.utils.github_release import format_github_source_error
 from pallas.core.shared.utils.update_network import update_github_token
 
 from .api import register_api
@@ -190,7 +191,9 @@ async def pb_webui_startup() -> None:
                 url_candidates = [url] if url else []
                 selected_tag = str(selected.get("tag", "") or "").strip()
             except Exception as e:
-                resolve_err = format_exception_for_log(e)
+                from pallas.console.webui.update_manager import WebuiReleaseCompatibilityError
+
+                resolve_err = str(e) if isinstance(e, WebuiReleaseCompatibilityError) else format_github_source_error(e)
                 url = ""
                 url_candidates = []
         else:
@@ -220,7 +223,7 @@ async def pb_webui_startup() -> None:
                 break
             except Exception as e:
                 err_msg = format_exception_for_log(e)
-                errors.append(f"{candidate} -> {err_msg}")
+                errors.append(err_msg)
         if errors:
             logger.error("[WebUI] dist 下载/解压失败: {}", " | ".join(errors))
             register_startup_warning("console", "dist-bootstrap-failed")

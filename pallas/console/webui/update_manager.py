@@ -586,11 +586,9 @@ async def download_and_extract_dist_zip(
     if not url:
         return False
     preferred = resolve_mirror_for_scope("webui")
-    preview = url if len(url) <= 200 else url[:197] + "..."
     logger.info(
-        "[WebUI] 正在下载 WebUI dist（首选镜像 {}，将按 failover 改写）{}",
+        "[WebUI] 正在下载 WebUI dist（首选镜像 {}，将按 failover 改写）",
         preferred.id,
-        preview,
     )
     if on_stage is not None:
         on_stage(8, "开始下载 WebUI dist…")
@@ -605,6 +603,7 @@ async def download_and_extract_dist_zip(
         attempts = list(iter_failover_download_attempts(url))
         if not attempts:
             raise ValueError("无可用镜像源")
+        download_errors: list[str] = []
         for index, (mirror_id, attempt_url) in enumerate(attempts, 1):
             logger.info("[WebUI] 正在尝试来源 [{}]（{}/{}）", mirror_id, index, len(attempts))
             try:
@@ -615,6 +614,15 @@ async def download_and_extract_dist_zip(
                     follow_redirects=follow_redirects,
                     on_progress=on_download_progress,
                 )
+            except (httpx.HTTPError, TimeoutError) as exc:
+                reason = format_github_source_error(exc)
+                download_errors.append(f"{mirror_id}: {reason}")
+                logger.warning("[WebUI] 来源 [{}] 下载失败：{}", mirror_id, reason)
+                if index == len(attempts):
+                    raise ValueError(
+                        "WebUI 下载来源失败，请检查更新网络与镜像设置：" + "；".join(download_errors)
+                    ) from None
+                continue
             except Exception:
                 if index == len(attempts):
                     raise

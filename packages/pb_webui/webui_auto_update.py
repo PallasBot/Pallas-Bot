@@ -257,7 +257,7 @@ async def run_webui_auto_update_tick(
 
 
 async def _run_webui_target(*, config: Any | None = None, force: bool = False) -> dict[str, Any]:
-    from pallas.core.shared.utils.format_exception import format_exception_for_log
+    from pallas.core.shared.utils.github_release import format_github_source_error
 
     cfg = config if config is not None else get_pallas_webui_config()
     enabled = bool(getattr(cfg, "pallas_webui_auto_update_enabled", False))
@@ -282,7 +282,7 @@ async def _run_webui_target(*, config: Any | None = None, force: bool = False) -
     try:
         check = await _load_webui_check(cfg)
     except Exception as e:  # noqa: BLE001
-        err = format_exception_for_log(e)
+        err = format_github_source_error(e)
         logger.warning("[WebUI] WebUI automatic update check failed: [{}]", err)
         _patch_target("webui", {"last_check_at": now, "last_check_result": "failed", "last_error": err})
         return {"result": "failed", "error": err}
@@ -338,8 +338,8 @@ async def _run_webui_target(*, config: Any | None = None, force: bool = False) -
         _patch_target("webui", {"last_check_at": now, "last_check_result": "failed", "last_error": err})
         return {"result": "failed", "error": err}
     except Exception as e:  # noqa: BLE001
-        err = format_exception_for_log(e)
-        logger.exception("[WebUI] WebUI 自动更新异常")
+        err = format_github_source_error(e)
+        logger.error("[WebUI] WebUI 自动更新异常：{}", err)
         _patch_target("webui", {"last_check_at": now, "last_check_result": "failed", "last_error": err})
         return {"result": "failed", "error": err}
 
