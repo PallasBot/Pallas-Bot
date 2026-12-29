@@ -1,4 +1,4 @@
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from nonebot.adapters.onebot.v11 import ActionFailed, Message
@@ -56,13 +56,76 @@ def test_pick_fanout_plan_assigns_distinct_candidates_before_reuse(monkeypatch):
     monkeypatch.setattr(fanout_reply.random.Random, "shuffle", lambda _self, _items: None)
 
     peers = [10, 20, 30, 40]
-    replies = [Responder.pick_fanout_plan(bundle, bot_id, peer_bot_ids=peers)[0][0] for bot_id in peers]
-
-    assert replies == ["one", "two", "three", "one"]
-    bundle.message_pool[:] = ["好  呀。", "好 呀", "好 呀？", "[CQ:face,id=1]", "[CQ:face,id=2]"]
-    assert [Responder.pick_fanout_plan(bundle, bot, peer_bot_ids=peers)[0][0] for bot in peers] == [
-        "好  呀。", "好 呀？", "[CQ:face,id=1]", "[CQ:face,id=2]",
+    replies = [
+        (plan[0][0] if (plan := Responder.pick_fanout_plan(bundle, bot_id, peer_bot_ids=peers)) else None)
+        for bot_id in peers
     ]
+
+    assert replies == ["one", "two", "three", None]
+    bundle.message_pool[:] = ["好  呀。", "好 呀", "好 呀？", "[CQ:face,id=1]", "[CQ:face,id=2]"]
+    assert [Responder.pick_fanout_plan(bundle, bot, peer_bot_ids=peers)[0][0] for bot in peers[:4]] == [
+        "好  呀。",
+        "好 呀？",
+        "[CQ:face,id=1]",
+        "[CQ:face,id=2]",
+    ]
+
+
+def test_pick_fanout_plan_skips_excess_bots_for_single_candidate():
+    bundle = ReplyBundle(answer_list=["same"], answer_keywords="key", message_pool=["same"])
+
+    assert Responder.pick_fanout_plan(bundle, 10, peer_bot_ids=[10, 20]) == (["same"], "key")
+    assert Responder.pick_fanout_plan(bundle, 20, peer_bot_ids=[10, 20]) is None
+
+
+def test_pick_fanout_plan_skips_excess_bots_when_pool_is_shorter_than_peers(monkeypatch):
+    bundle = ReplyBundle(answer_list=["fallback"], answer_keywords="key", message_pool=["one", "two"])
+    monkeypatch.setattr(fanout_reply.random.Random, "shuffle", lambda _self, _items: None)
+
+    assert Responder.pick_fanout_plan(bundle, 10, peer_bot_ids=[10, 20, 30])[0] == ["one"]
+    assert Responder.pick_fanout_plan(bundle, 20, peer_bot_ids=[10, 20, 30])[0] == ["two"]
+    assert Responder.pick_fanout_plan(bundle, 30, peer_bot_ids=[10, 20, 30]) is None
+
+
+def test_pick_fanout_plan_keeps_repeat_hit_reuse(monkeypatch):
+    bundle = ReplyBundle(answer_list=["same"], answer_keywords="key", message_pool=["one"], repeat_hit=True)
+
+    assert Responder.pick_fanout_plan(bundle, 10, peer_bot_ids=[10, 20]) == (["same"], "key")
+    assert Responder.pick_fanout_plan(bundle, 20, peer_bot_ids=[10, 20]) == (["same"], "key")
+
+
+@pytest.mark.asyncio
+async def test_run_repeater_reply_for_bot_skips_send_when_plan_is_duplicate(monkeypatch):
+    class Config:
+        async def is_cooldown(self, _name):
+            return True
+
+    payload = {
+        "group_id": 3,
+        "user_id": 4,
+        "message_id": 5,
+        "raw_message": "原句",
+        "plain_text": "原句",
+        "time": 6,
+        "fanout_bot_ids": [10, 20],
+        "reply_bundle": {
+            "answer_list": ["same"],
+            "answer_keywords": "key",
+            "message_pool": ["same"],
+        },
+    }
+    answer = AsyncMock()
+    send = AsyncMock()
+    monkeypatch.setattr(fanout_reply, "bot_may_repeater_reply", AsyncMock(return_value=True))
+    monkeypatch.setattr(fanout_reply, "BotConfig", lambda *_args, **_kwargs: Config())
+    monkeypatch.setattr(fanout_reply.Responder, "pick_fanout_plan", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(fanout_reply.Chat, "answer_from_bundle", answer)
+    monkeypatch.setattr(fanout_reply, "send_repeater_answers", send)
+
+    await fanout_reply.run_repeater_reply_for_bot(20, payload)
+
+    answer.assert_not_awaited()
+    send.assert_not_awaited()
 
 
 @pytest.mark.asyncio

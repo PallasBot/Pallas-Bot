@@ -83,9 +83,28 @@ def normalize_cq_ban_token(token: str) -> str:
     return _CQ_URL_STRIP_RE.sub(r"\1\2", str(token))
 
 
-def extract_ban_reply_raw_from_message(message: Message | str) -> str:
-    if isinstance(message, str):
-        return message
+def extract_ban_reply_raw_from_message(message: Message | str | list[dict]) -> str:
+    if not isinstance(message, Message):
+        if isinstance(message, list):
+            segments = []
+            for item in message:
+                if not isinstance(item, dict):
+                    continue
+                try:
+                    converted = try_convert_to_cqcode([item])
+                except Exception:
+                    continue
+                if isinstance(converted, str):
+                    segments.append(converted)
+            message = "".join(segments)
+        elif isinstance(message, str):
+            message = try_convert_to_cqcode(message)
+        else:
+            message = ""
+        try:
+            message = Message(message)
+        except (TypeError, ValueError):
+            message = Message()
 
     raw_message = "".join(normalize_cq_ban_token(str(item)) for item in message)
     if not raw_message.strip():
@@ -130,7 +149,7 @@ async def resolve_ban_reply_raw(bot: Bot, event: GroupMessageEvent) -> BanTarget
         or str(msg.get("message_id", reply_id)) != str(reply_id)
     ):
         return BanTarget("mismatch", reply_id)
-    raw = extract_ban_reply_raw_from_message(Message(msg.get("message") or ""))
+    raw = extract_ban_reply_raw_from_message(msg.get("message") or "")
     return BanTarget("verified", reply_id, raw)
 
 

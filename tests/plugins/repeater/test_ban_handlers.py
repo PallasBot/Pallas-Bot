@@ -280,3 +280,43 @@ async def test_resolved_reply_requires_verified_group_and_sender(monkeypatch, gr
     bot.delete_msg.assert_not_awaited()
     feedback.assert_not_awaited()
     chat_ban.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        (
+            [
+                {"type": "image", "data": {"file": "photo"}},
+                {"type": "text", "data": {"text": "说明"}},
+                {"type": "face", "data": {"id": 14}},
+            ],
+            "[CQ:image,file=photo]说明[CQ:face,id=14]",
+        ),
+        ("[CQ:image,file=photo]说明", "[CQ:image,file=photo]说明"),
+    ],
+)
+async def test_resolve_ban_reply_raw_accepts_onebot_segments_and_cq_text(message, expected):
+    from packages.repeater.handlers import ban
+
+    bot = SimpleNamespace(
+        get_msg=AsyncMock(
+            return_value={
+                "message_id": 40001,
+                "group_id": 20001,
+                "sender": {"user_id": 10001},
+                "message": message,
+            }
+        )
+    )
+    event = SimpleNamespace(
+        self_id=10001,
+        group_id=20001,
+        reply=SimpleNamespace(message_id=40001),
+        raw_message="",
+    )
+
+    target = await ban.resolve_ban_reply_raw(bot, event)
+
+    assert target == ban.BanTarget("verified", 40001, expected)
