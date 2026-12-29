@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from nonebot import logger
 
+from pallas.console.webui.update_manager import BotGitUpdateError, public_git_recovery_fields
 from pallas.core.foundation.fs_lock import atomic_write_text
 
 if TYPE_CHECKING:
@@ -52,8 +53,12 @@ def redact(text: str) -> str:
     return re.sub(r"(?i)(?:github_pat_|gh[pousr]_|pls_)[\w-]+", "[已隐藏]", text)[:1600]
 
 
+def result_targets(result: dict[str, Any]) -> dict[str, Any]:
+    return result.get("tick", result).get("targets", {})
+
+
 def restart_summary(result: dict[str, Any]) -> dict[str, Any]:
-    targets = result.get("tick", result).get("targets", {})
+    targets = result_targets(result)
     if not targets:
         return result
     bot = targets.get("bot", {})
@@ -62,12 +67,25 @@ def restart_summary(result: dict[str, Any]) -> dict[str, Any]:
         **result,
         "tag": bot.get("tag", ""),
         "target_commit": bot.get("target_commit", ""),
-        "recovery_ref": bot.get("recovery_ref", ""),
+        **({"recovery_ref": bot["recovery_ref"]} if "recovery_ref" in bot else {}),
         "previous_commit": bot.get("previous_commit", ""),
         **({"source_dependencies": bot["source_dependencies"]} if "source_dependencies" in bot else {}),
         "restart_scheduled": bool(bot.get("restart_scheduled") or plugins.get("restart_scheduled")),
         "restart_requested": any(row.get("result") in {"applied", "partial"} for row in (bot, plugins)),
     }
+
+
+def sanitize_git_recovery_result(data: dict[str, Any]) -> None:
+    fields = public_git_recovery_fields(data)
+    for key in ("error_code", "recovery_ref", "stash_sha", "conflict_files"):
+        data.pop(key, None)
+    data.update(fields)
+    if isinstance(data.get("tick"), dict):
+        sanitize_git_recovery_result(data["tick"])
+    if isinstance(data.get("targets"), dict):
+        for row in data["targets"].values():
+            if isinstance(row, dict):
+                sanitize_git_recovery_result(row)
 
 
 @dataclass
@@ -110,10 +128,16 @@ class UpdateApplyJob:
         if error:
             self.error = error
         if phase in ("done", "failed") and self.result is not None:
+            sanitize_git_recovery_result(self.result)
             self.result = restart_summary(self.result)
             self.result["previous_boot_id"] = self.previous_boot_id
             self.target = self.result.get("tag") or self.target
-            if self.result.get("restart_scheduled"):
+            bot = result_targets(self.result).get("bot", self.result)
+            if phase == "failed" and bot.get("error_code"):
+                self.restart = False
+                self.result["restart_scheduled"] = False
+                self.activation = "not_scheduled"
+            elif self.result.get("restart_scheduled"):
                 self.activation = "waiting"
                 self.result.setdefault("restart_at", time.time())
             elif self.restart or self.result.get("restart_requested"):
@@ -131,6 +155,14 @@ class UpdateApplyJob:
         })
         if phase != "running" or before != (phase, self.progress_percent // 5):
             save_history()
+
+    def fail_bot_git_update(self, error: BotGitUpdateError) -> None:
+        self.push(
+            "failed",
+            error=error.detail,
+            progress_percent=self.progress_percent,
+            result=error.failure_result() if error.error_code else None,
+        )
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -180,7 +212,6 @@ def durable_result(data: dict[str, Any]) -> dict[str, Any]:
         "version",
         "target_commit",
         "previous_commit",
-        "recovery_ref",
         "previous_boot_id",
         "restart_scheduled",
         "restart_at",
@@ -195,6 +226,7 @@ def durable_result(data: dict[str, Any]) -> dict[str, Any]:
         for k, v in data.items()
         if k in keys and isinstance(v, (str, int, float, bool))
     }
+    out.update(public_git_recovery_fields(data))
     source = data.get("source_dependencies")
     if isinstance(source, dict):
         source_keys = {
@@ -237,6 +269,8 @@ def load_history() -> None:
             logger.warning("无法读取更新记录 [{}]", exc)
             return
         for job in jobs:
+            if isinstance(job.result, dict):
+                sanitize_git_recovery_result(job.result)
             if job.phase in ("queued", "running"):
                 job.phase = "failed"
                 job.error = "进程中断，未确认更新完成，请检查当前版本和日志"
@@ -379,6 +413,8 @@ async def run_update_apply_job(
     except asyncio.CancelledError:
         job.push("failed", error="更新中断，请检查实际版本")
         raise
+    except BotGitUpdateError as e:
+        job.fail_bot_git_update(e)
     except Exception as e:  # noqa: BLE001
         job.push("failed", error=str(e), progress_percent=job.progress_percent)
 

@@ -1477,13 +1477,78 @@ def bot_is_development_build(
     return bot_git_rev_list_count(f"{latest_sha}..{head_sha}") > 0
 
 
+_GIT_UPDATE_ERROR_CODES = {
+    "git_stash_push_failed",
+    "git_stash_restore_failed",
+    "git_stash_conflict",
+}
+
+
+def public_git_conflict_path(path: object) -> bool:
+    return (
+        isinstance(path, str)
+        and path.isprintable()
+        and not any(part in {"", ".", ".."} for part in path.split("/"))
+        and not any(char in path for char in "\\:@?=#%")
+        and not re.search(r"(?i)(?:github_pat_|gh[pousr]_|pls_)[\w-]+", path)
+    )
+
+
+def public_git_recovery_fields(data: dict[str, Any]) -> dict[str, Any]:
+    fields: dict[str, Any] = {}
+    code = data.get("error_code")
+    if isinstance(code, str) and code in _GIT_UPDATE_ERROR_CODES:
+        fields["error_code"] = code
+    ref = data.get("recovery_ref")
+    if isinstance(ref, str) and re.fullmatch(r"refs/pallas/updates/[0-9a-f]{32}", ref):
+        fields["recovery_ref"] = ref
+    sha = data.get("stash_sha")
+    if isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", sha):
+        fields["stash_sha"] = sha
+    paths = data.get("conflict_files")
+    if isinstance(paths, (list, tuple)):
+        fields["conflict_files"] = list(dict.fromkeys(path for path in paths if public_git_conflict_path(path)))
+    return fields
+
+
 class BotGitUpdateError(Exception):
     """控制台 Bot git 更新失败，携带 HTTP 状态码供 API 层映射。"""
 
-    def __init__(self, detail: str, *, status_code: int = 400) -> None:
+    def __init__(
+        self,
+        detail: str,
+        *,
+        status_code: int = 400,
+        error_code: str = "",
+        recovery_ref: str = "",
+        stash_sha: str = "",
+        conflict_files: tuple[str, ...] = (),
+    ) -> None:
         self.detail = detail
         self.status_code = status_code
+        fields = public_git_recovery_fields({
+            "error_code": error_code,
+            "recovery_ref": recovery_ref,
+            "stash_sha": stash_sha,
+            "conflict_files": conflict_files,
+        })
+        self.error_code: str = fields.get("error_code", "")
+        self.recovery_ref: str = fields.get("recovery_ref", "")
+        self.stash_sha: str = fields.get("stash_sha", "")
+        self.conflict_files: tuple[str, ...] = tuple(fields["conflict_files"])
         super().__init__(detail)
+
+    def failure_result(self) -> dict[str, Any]:
+        result: dict[str, Any] = {"result": "failed", "error": self.detail}
+        if self.error_code:
+            result.update({
+                "error_code": self.error_code,
+                "recovery_ref": self.recovery_ref,
+                "stash_sha": self.stash_sha,
+                "conflict_files": list(self.conflict_files),
+                "restart_scheduled": False,
+            })
+        return result
 
 
 async def apply_bot_repository_update(

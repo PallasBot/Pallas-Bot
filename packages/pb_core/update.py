@@ -300,7 +300,7 @@ async def _apply_bot() -> dict[str, Any]:
                     "target_commit": data.get("target_commit", ""),
                 }
             except BotGitUpdateError as exc:
-                return {"result": "failed", "error": exc.detail}
+                return exc.failure_result()
     return out if isinstance(out, dict) else {"result": "failed", "error": "unknown"}
 
 

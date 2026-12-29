@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import threading
 from dataclasses import dataclass
+from hashlib import sha256
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 import httpx
@@ -22,7 +23,7 @@ EmbeddingProviderKind = Literal["stub", "remote", "local"]
 
 _DEFAULT_LOCAL_MODEL = "BAAI/bge-small-zh-v1.5"
 _DEFAULT_REMOTE_MODEL = "text-embedding-3-small"
-_provider_cache: dict[str, EmbeddingProvider] = {}
+_provider_cache: dict[tuple[str, str, bool, bytes | None], EmbeddingProvider] = {}
 _local_model_lock = threading.Lock()
 _local_models: dict[str, Any] = {}
 
@@ -292,16 +293,19 @@ def get_embedding_provider(cfg: LlmConfig | None = None) -> EmbeddingProvider:
     import os
 
     name = resolve_embedding_provider_name(cfg)
+    endpoint_fingerprint = None
     if name == "local":
         model = resolve_local_embedding_model(cfg)
     elif name == "openai":
         model = resolve_remote_embedding_model(cfg)
+        endpoint = resolve_embedding_http_endpoint(cfg)
+        endpoint_fingerprint = sha256(repr(endpoint).encode()).digest()
     else:
         model = embedding_model_name(cfg)
     role = str(os.environ.get("PALLAS_BOT_ROLE") or "").strip().lower()
     # 仅 embed 辅进程在进程内加载 fastembed
     local_in_process = name == "local" and role == "embed"
-    cache_key = f"{name}|{model}|{'native' if local_in_process or name != 'local' else 'queue'}"
+    cache_key = (name, model, local_in_process, endpoint_fingerprint)
     hit = _provider_cache.get(cache_key)
     if hit is not None and (not hasattr(hit, "cfg") or hit.cfg is cfg):
         return hit

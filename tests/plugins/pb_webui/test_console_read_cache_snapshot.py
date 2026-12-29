@@ -518,7 +518,17 @@ async def test_runtime_endpoint_samples_first_request_and_shares_system_snapshot
             finally:
                 repeater_archive.configure_archive(False)
                 timeline.configure_message_preview(False)
-            assert not (await client.post("/pallas/api/repeater-metrics/search", json={})).json()["data"]["recent"]
+            monkeypatch.setenv("PALLAS_REPEATER_ARCHIVE_MAX_RECORDS", "200000")
+            monkeypatch.setenv("PALLAS_REPEATER_ARCHIVE_MAX_BYTES", "536870912")
+            search = await client.post("/pallas/api/repeater-metrics/search", json={"offset": 60_000})
+            assert search.status_code == 200
+            assert search.json()["data"] == {
+                "archive_enabled": False,
+                "recent": [],
+                "has_more": False,
+                "max_records": 200_000,
+                "max_bytes": 536_870_912,
+            }
     finally:
         clear_extended_read_cache()
 

@@ -1,5 +1,7 @@
 import asyncio
+from contextlib import nullcontext
 from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
 from sqlalchemy import event, select, update
@@ -60,6 +62,35 @@ async def test_missing_statements_view(pg_engine):
         if available.scalar():
             pytest.skip("requires an instance without pg_stat_statements")
         snap = await collect_pg_activity_snapshot()
+    assert not snap.error and snap.state_counts and not snap.statements_available
+    assert not any("FROM pg_stat_statements" in query for query in queries)
+
+
+@pytest.mark.asyncio
+async def test_statements_view_without_select_privilege(pg_engine, monkeypatch):
+    queries = []
+    event.listen(pg_engine.sync_engine, "before_cursor_execute", lambda conn, cur, sql, *args: queries.append(sql))
+    async with pg_engine.connect(), pg_engine.connect() as conn:
+        can_create_role = await conn.exec_driver_sql(
+            "SELECT rolcreaterole OR rolsuper FROM pg_roles WHERE rolname = current_user"
+        )
+        if not can_create_role.scalar_one():
+            pytest.skip("requires CREATEROLE on the test instance")
+        probe_role = f"statements_probe_{uuid4().hex}"
+        await conn.exec_driver_sql(f"CREATE ROLE {probe_role} ADMIN CURRENT_USER")
+        await conn.exec_driver_sql("""
+            CREATE TEMP VIEW pg_stat_statements AS
+            SELECT oid AS dbid, 'SELECT 1'::text AS query, 1 AS calls,
+                   1.0 AS mean_exec_time, 1.0 AS total_exec_time
+            FROM pg_database WHERE datname = current_database()
+            """)
+        await conn.exec_driver_sql(f"SET LOCAL ROLE {probe_role}")
+        visible = await conn.exec_driver_sql("SELECT to_regclass('pg_stat_statements') IS NOT NULL")
+        assert visible.scalar_one()
+        monkeypatch.setattr(repository_pg, "pg_engine", lambda: SimpleNamespace(connect=lambda: nullcontext(conn)))
+
+        snap = await collect_pg_activity_snapshot()
+
     assert not snap.error and snap.state_counts and not snap.statements_available
     assert not any("FROM pg_stat_statements" in query for query in queries)
 
