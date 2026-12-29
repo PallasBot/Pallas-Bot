@@ -8,7 +8,6 @@ import httpx
 import pytest
 
 from pallas.core.shared.utils.stream_download import sync_stream_download_to_file
-
 from tools.generate_release_contributors import (
     extract_pr_numbers,
     format_thanks,
@@ -194,16 +193,27 @@ async def test_webui_install_keeps_live_tree_on_invalid_assets_or_metadata_failu
             )
             if html:
                 bundle.writestr("index.html", html)
-            bundle.writestr("console-version.json", json.dumps({"version": version}))
+            if version:
+                bundle.writestr("console-version.json", json.dumps({"version": version}))
 
     monkeypatch.setattr(manager, "_sync_download_webui_zip", archive)
     version = "v1.0.0"
-    for html in ("", '<script src="/pallas/assets/missing.js"></script>', '<link rel="stylesheet" href="app.css">'):
+    for invalid_entry in (
+        "",
+        '<script src="/pallas/assets/missing.js"></script>',
+        '<link rel="stylesheet" href="app.css">',
+    ):
+        html = invalid_entry
         with pytest.raises(update_ops.WebuiUpdateError):
             await update_ops.apply_webui_dist_update()
-        assert entry.read_text() == "previous" and manager.webui_version_path().read_bytes() == previous
+        assert entry.read_text() == "previous"
+        assert manager.webui_version_path().read_bytes() == previous
 
     html = "<html>new</html>"
+    version = ""
+    with pytest.raises(update_ops.WebuiUpdateError, match="console-version.json"):
+        await update_ops.apply_webui_dist_update()
+    assert entry.read_text() == "previous"
     version = "v2.0.0"
     with pytest.raises(update_ops.WebuiUpdateError, match="不一致"):
         await update_ops.apply_webui_dist_update()
@@ -215,7 +225,8 @@ async def test_webui_install_keeps_live_tree_on_invalid_assets_or_metadata_failu
     monkeypatch.setattr(manager, "save_installed_webui_version", fail_save)
     with pytest.raises(update_ops.WebuiUpdateError, match="metadata write failed"):
         await update_ops.apply_webui_dist_update()
-    assert entry.read_text() == "previous" and manager.webui_version_path().read_bytes() == previous
+    assert entry.read_text() == "previous"
+    assert manager.webui_version_path().read_bytes() == previous
 
 
 @pytest.mark.asyncio
@@ -231,7 +242,7 @@ with try_interprocess_file_lock(Path(sys.argv[1])) as acquired:
     print(acquired, flush=True)
     sys.stdin.read()
 """
-    with subprocess.Popen(
+    with subprocess.Popen(  # noqa: ASYNC220 - 独立进程持锁，等待安装请求结束
         [sys.executable, "-c", script, str(tmp_path / "update.lock")],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
@@ -245,7 +256,43 @@ with try_interprocess_file_lock(Path(sys.argv[1])) as acquired:
     assert (await update_ops.apply_webui_dist_update())["tag"] == "v1.0.0"
 
 
-def test_webui_interrupted_switch_restores_both_files(webui_release_feed, tmp_path):
+@pytest.mark.skipif(sys.platform not in {"linux", "darwin"}, reason="Native directory exchange")
+def test_webui_live_entry_survives_switch_and_rollback(webui_release_feed, tmp_path, monkeypatch):
+    from packages.pb_webui import manager
+
+    public = manager.webui_public_path()
+    staged = tmp_path / "staged"
+    for path, value in ((public, "old"), (staged, "new")):
+        path.mkdir()
+        (path / "index.html").write_text(value)
+    if not manager.exchange_dist_dirs(public, staged):
+        pytest.skip("Filesystem lacks native directory exchange")
+    manager.exchange_dist_dirs(staged, public)
+    entry = public / "index.html"
+    rename = Path.rename
+    observed = []
+
+    def observe(path, target):
+        result = rename(path, target)
+        observed.append(entry.exists())
+        return result
+
+    def fail_save(*args):
+        assert entry.read_text() == "new"
+        raise OSError("metadata")
+
+    monkeypatch.setattr(Path, "rename", observe)
+    monkeypatch.setattr(manager, "save_installed_webui_version", fail_save)
+    with pytest.raises(OSError, match="metadata"):
+        manager.activate_dist(staged, public, "v1.0.0", "")
+    assert all(observed)
+    assert entry.read_text() == "old"
+
+
+@pytest.mark.parametrize("switch", ["native", "fallback", "interrupted_before_exchange"])
+def test_webui_interrupted_switch_restores_both_files(webui_release_feed, tmp_path, switch):
+    if switch == "interrupted_before_exchange" and sys.platform not in {"linux", "darwin"}:
+        pytest.skip("No directory exchange on this platform")
     from packages.pb_webui import manager
 
     public = manager.webui_public_path()
@@ -266,11 +313,16 @@ def interrupt(*args):
     save(*args)
     os._exit(42)
 manager.save_installed_webui_version = interrupt
+if sys.argv[2] == "fallback":
+    manager.exchange_dist_dirs = lambda *_: False
+elif sys.argv[2] == "interrupted_before_exchange":
+    manager.exchange_dist_dirs = lambda *_: os._exit(42)
 manager.activate_dist(public.parent / "staged", public, "v1.0.0", "")
 """
-    assert subprocess.run([sys.executable, "-c", script, str(public)], timeout=15).returncode == 42
-    assert (public / "index.html").read_text() == "new"
-    assert manager.get_installed_webui_version()["tag"] == "v1.0.0"
+    assert subprocess.run([sys.executable, "-c", script, str(public), switch], timeout=15).returncode == 42
+    if switch != "interrupted_before_exchange":
+        assert (public / "index.html").read_text() == "new"
+        assert manager.get_installed_webui_version()["tag"] == "v1.0.0"
     manager.recover_webui_install(public)
     assert (public / "index.html").read_text() == "old"
     assert manager.get_installed_webui_version()["tag"] == "v0.9.0"
@@ -306,8 +358,9 @@ def test_docker_rollback_restores_code_dependencies_and_merged_files(tmp_path, m
 
 @pytest.mark.asyncio
 async def test_webui_space_and_digest_prevent_switch(webui_release_feed, monkeypatch):
-    from packages.pb_webui import manager
     from types import SimpleNamespace
+
+    from packages.pb_webui import manager
 
     public = manager.webui_public_path()
     with pytest.raises(ValueError, match="SHA"):
@@ -383,8 +436,18 @@ def test_release_tag_range_and_notes(tmp_path, monkeypatch):
 
     def git(*args):
         subprocess.run(
-            ["git", "-c", "user.name=Test", "-c", "user.email=test@example.org",
-             "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", *args],
+            [
+                "git",
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.org",
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "tag.gpgsign=false",
+                *args,
+            ],
             check=True,
         )
 
@@ -429,7 +492,7 @@ def test_release_tag_range_and_notes(tmp_path, monkeypatch):
         previous_tag("v1.1.0")
     assert parse_message("WebUI: v1.0.0\n\n- 公告\nEOF\n") == ("v1.0.0", "- 公告\nEOF")
     for bad in (" ", "WebUI: v1.0.0\n\n", "WebUI: invalid\n\nhello"):
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="公告|标签"):
             parse_message(bad)
 
 
@@ -527,12 +590,13 @@ def webui_release_feed(webui_modules, tmp_path, monkeypatch):
         }
 
     async def compare(required, actual, *, token=""):
-        return required == actual
+        return bool(required and required == actual)
 
     def archive(url, path, **_):
         tag = url.split("/")[-2]
         with ZipFile(path, "w") as bundle:
             bundle.writestr("index.html", f"{tag}\n")
+            bundle.writestr("console-version.json", json.dumps({"version": tag, "commit": tag.removeprefix("dev-")}))
             bundle.writestr(
                 "release-manifest.json",
                 json.dumps({
@@ -592,7 +656,9 @@ async def test_webui_api_lists_and_installs_only_the_requested_channel(webui_rel
     from pallas.core.shared.utils import github_release
 
     _, stable, dev, newer = webui_release_feed
-    monkeypatch.setattr(repo_settings, "merged_repo_settings_upper", lambda: {"PALLAS_PROTOCOL_GITHUB_TOKEN": "test-pat"})
+    monkeypatch.setattr(
+        repo_settings, "merged_repo_settings_upper", lambda: {"PALLAS_PROTOCOL_GITHUB_TOKEN": "test-pat"}
+    )
     monkeypatch.setattr(extended_common, "current_http_request", lambda: SimpleNamespace(cookies={}, client=None))
     monkeypatch.setattr(extended_common, "is_console_auth_configured", lambda: True)
     monkeypatch.setattr(
@@ -679,7 +745,8 @@ async def test_webui_api_lists_and_installs_only_the_requested_channel(webui_rel
         assert history[0]["result"]["tag"] == dev
         assert history[1]["phase"] == "failed"
         sse = await client.get(f"/pallas/api/update/jobs/{applied.job_id}/stream")
-        assert '"type": "complete"' in sse.text and dev in sse.text
+        assert '"type": "complete"' in sse.text
+        assert dev in sse.text
         assert (await webui_auto_update._run_webui_target(config=config))["result"] == "up_to_date"
         assert manager.get_installed_webui_version()["tag"] == dev
 
@@ -764,9 +831,12 @@ async def test_update_page_shows_stale_summary_without_waiting_and_fresh_check_p
         assert (await client.get("/pallas/api/update/auto/status")).json()["ok"]
         try:
             cold = (await client.get(url, params={"mode": "cached"})).json()["data"]
-            assert cold["refresh_pending"] and cold["checked_at"] == 0
-            assert cold["webui"]["current_tag"] == "v1.2.3" and cold["webui"]["refresh_pending"]
-            assert cold["bot"]["current_commit"] == "abc1234" and cold["bot"]["refresh_pending"]
+            assert cold["refresh_pending"]
+            assert cold["checked_at"] == 0
+            assert cold["webui"]["current_tag"] == "v1.2.3"
+            assert cold["webui"]["refresh_pending"]
+            assert cold["bot"]["current_commit"] == "abc1234"
+            assert cold["bot"]["refresh_pending"]
             assert calls == 0
             initial = (await client.get(url)).json()["data"]
             # The button checks remotely even during the usual fresh window.
@@ -796,16 +866,20 @@ async def test_update_page_shows_stale_summary_without_waiting_and_fresh_check_p
             monkeypatch.setattr(update_api, "_UPDATE_WAIT_SEC", 0.05)
             partial = (await asyncio.wait_for(client.get(url, params={"mode": "fresh"}), 1)).json()["data"]
             assert partial["webui"]["latest_tag"] == "v1.0.3"
-            assert partial["bot"]["using_cached_result"] and partial["refresh_pending"]
+            assert partial["bot"]["using_cached_result"]
+            assert partial["refresh_pending"]
             release.set()
             settled = (await client.get(url)).json()["data"]
-            assert not settled["refresh_pending"] and settled["webui"] == partial["webui"]
+            assert not settled["refresh_pending"]
+            assert settled["webui"] == partial["webui"]
             assert (await client.get("/pallas/api/update/check?fresh=true")).json()["data"]["latest_tag"] == "v1.0.4"
             console_read_cache.clear_extended_read_cache()
             restored = (await client.get(url, params={"mode": "cached"})).json()["data"]
             assert restored["webui"]["latest_tag"] == "v1.0.4"
-            assert restored["webui"]["refresh_pending"] and restored["webui"]["using_cached_result"]
-            assert restored["bot"]["latest_tag"] == "v4.0.0" and not restored["bot"].get("error")
+            assert restored["webui"]["refresh_pending"]
+            assert restored["webui"]["using_cached_result"]
+            assert restored["bot"]["latest_tag"] == "v4.0.0"
+            assert not restored["bot"].get("error")
             now = initial["bot"]["checked_at"] + 86399
             stale = (await client.get(url, params={"mode": "fresh"})).json()["data"]
             assert stale["bot"]["using_cached_result"]
@@ -917,6 +991,7 @@ async def test_update_probe_distinguishes_http_rejection_and_rate_limit(monkeypa
     from pallas.core.shared.utils import update_network
 
     client_cls = httpx.AsyncClient
+
     def respond(req):
         assert req.url.host == "api.github.com"
         assert req.headers["Authorization"] == "Bearer test-token"
@@ -929,7 +1004,9 @@ async def test_update_probe_distinguishes_http_rejection_and_rate_limit(monkeypa
     assert result.get("failure_kind") == expected
     assert "test-token" not in str(result)
     if status == 200:
-        assert result["auth_mode"] == "token" and result["rate_limit"] == 5000 and result["remaining"] == 4217
+        assert result["auth_mode"] == "token"
+        assert result["rate_limit"] == 5000
+        assert result["remaining"] == 4217
     if expected:
         assert result["http_status"] == status
 

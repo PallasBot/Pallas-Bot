@@ -176,6 +176,7 @@ def history_row(job: UpdateApplyJob) -> dict[str, Any]:
 def durable_result(data: dict[str, Any]) -> dict[str, Any]:
     keys = {
         "tag",
+        "from_tag",
         "version",
         "target_commit",
         "previous_commit",

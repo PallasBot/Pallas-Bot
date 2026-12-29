@@ -792,7 +792,8 @@ def register_update_router(
 
         if has_active_update_apply_job():
             raise HTTPException(status_code=409, detail="update_busy")
-        job = await create_update_apply_job("bot", restart=restart, target=target_ref or branch or "latest")
+        target = target_ref or ((branch or "upstream") if apply_mode == "commit" else "latest")
+        job = await create_update_apply_job("bot", restart=restart, target=target)
         logger.info(
             "[WebUI] Bot git update job [{}] queued with mode [{}], strategy [{}], reference [{}], restart [{}]",
             job.job_id,
@@ -880,12 +881,16 @@ def register_update_router(
             create_update_apply_job,
             run_update_apply_job,
         )
+        from pallas.console.webui.update_manager import normalize_bot_update_track
         from pallas.core.shared.utils.format_exception import format_exception_for_log
 
         github_token = update_github_token()
         if has_active_update_apply_job():
             raise HTTPException(status_code=409, detail="update_busy")
-        job = await create_update_apply_job("bot", restart=restart)
+        target = "latest"
+        if normalize_bot_update_track(getattr(plugin_config, "pallas_bot_update_track", "release")) == "branch":
+            target = getattr(plugin_config, "pallas_bot_update_branch", "") or "upstream"
+        job = await create_update_apply_job("bot", restart=restart, target=target)
         logger.info(
             "[WebUI] Bot repository update job [{}] queued with restart [{}]",
             job.job_id,

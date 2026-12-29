@@ -74,8 +74,21 @@ async def test_history_compares_ancestry_not_log_order(git_history):
 
 
 @pytest.mark.asyncio
-async def test_conflicting_stash_stops_update_and_keeps_local_edit(git_history):
+@pytest.mark.parametrize("mask_exit_code", [False, True])
+async def test_conflicting_stash_stops_update_and_keeps_local_edit(git_history, monkeypatch, mask_exit_code):
     manage, local, older, *_ = git_history
+    spawn = manage.asyncio.create_subprocess_exec
+
+    async def wrapped_git(*args, **kwargs):
+        proc = await spawn(*args, **kwargs)
+        if args[1:3] == ("stash", "apply"):
+            from types import SimpleNamespace
+
+            return SimpleNamespace(communicate=proc.communicate, returncode=0)
+        return proc
+
+    if mask_exit_code:
+        monkeypatch.setattr(manage.asyncio, "create_subprocess_exec", wrapped_git)
     (local / "middle").write_text("local edit")
     with pytest.raises(manage.BotGitUpdateError, match="stash") as failure:
         await manage.apply_bot_git_target(mode="commit", preferred_branch="dev", target_ref=older)
@@ -197,7 +210,8 @@ async def test_concurrent_worktree_stash_is_neither_applied_nor_dropped(git_hist
 
     monkeypatch.setattr(manage.asyncio, "create_subprocess_exec", interleave)
     result = await manage.apply_bot_git_target(mode="commit", preferred_branch="dev", target_ref=older)
-    assert (local / "mine").read_text() == "mine" and not (local / "foreign").exists()
+    assert (local / "mine").read_text() == "mine"
+    assert not (local / "foreign").exists()
     assert git(local, "stash", "list", "-1").endswith("foreign")
     assert git(local, "rev-parse", "stash@{1}") in result["message"]
 
@@ -212,7 +226,7 @@ async def test_concurrent_worktree_stash_is_neither_applied_nor_dropped(git_hist
         ('[tool.pallas.update]\nrecommended-nonebot = "garbage"', "2.5.0", "invalid"),
         ('[tool.pallas.update]\nrecommended-nonebot = ""', "2.5.0", "invalid"),
         ('[tool.pallas.update]\nrecommended-nonebot = "2.6.0rc1"', "2.5.0", "invalid"),
-        ('[tool.pallas.update]\nrecommended-nonebot = 260', "2.5.0", "invalid"),
+        ("[tool.pallas.update]\nrecommended-nonebot = 260", "2.5.0", "invalid"),
         ('[tool.pallas.update]\nrecommended-nonebot = "2.3.0"', "2.5.0", "invalid"),
         ('[tool.pallas]\nupdate = "invalid"', "2.5.0", "invalid"),
         ("", "2.5.0", "not_declared"),
@@ -247,11 +261,13 @@ def test_source_dependency_recommendation_with_unknown_install_or_bad_specifier(
     monkeypatch.setattr(update_preflight.importlib.metadata, "version", missing_package)
     metadata = '[tool.pallas.update]\nrecommended-nonebot = "2.6.0"'
     status = update_preflight.source_dependency_status('[project]\ndependencies=["nonebot2>=2.4.4"]\n' + metadata)
-    assert status["status"] == "unknown" and "manual_sync" not in status
+    assert status["status"] == "unknown"
+    assert "manual_sync" not in status
     status = update_preflight.source_dependency_status(
         '[project]\ndependencies=["nonebot2>=broken@"]\n' + metadata, "2.5.0"
     )
-    assert status["status"] == "invalid" and "manual_sync" not in status
+    assert status["status"] == "invalid"
+    assert "manual_sync" not in status
 
 
 @pytest.mark.asyncio

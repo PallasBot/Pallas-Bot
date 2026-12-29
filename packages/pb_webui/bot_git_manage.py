@@ -750,11 +750,12 @@ async def apply_bot_git_target(
         report(78, "恢复本地改动…")
         try:
             rc, _, _ = await git("stash", "apply", stash_sha)
-        except BotGitUpdateError as exc:
+            check, conflicts, _ = await git("diff", "--name-only", "--diff-filter=U")
+        except (BotGitUpdateError, OSError) as exc:
             raise BotGitUpdateError(
                 f"恢复本地改动中断，已保留 stash {stash_sha}，请检查 git status。", status_code=409
             ) from exc
-        if rc:
+        if rc or check or conflicts:
             raise BotGitUpdateError(
                 f"恢复本地改动失败，已保留 stash {stash_sha}。请检查 git status 并手动解决冲突，解决前请勿重启。",
                 status_code=409,

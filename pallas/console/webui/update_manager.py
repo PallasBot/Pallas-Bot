@@ -304,7 +304,9 @@ def validate_dist_tree(source: Path, tag: str) -> None:
     parser.feed(html)
     parser.close()
     version = source / "console-version.json"
-    if tag and version.is_file():
+    if tag:
+        if not version.is_file():
+            raise ValueError("WebUI 安装包缺少 console-version.json")
         meta = json.loads(version.read_text(encoding="utf-8"))
         if not isinstance(meta, dict):
             raise ValueError("WebUI 版本信息无效")
@@ -316,17 +318,44 @@ def validate_dist_tree(source: Path, tag: str) -> None:
             raise ValueError(f"WebUI 安装包与所选版本 {tag} 不一致")
 
 
+def exchange_dist_dirs(first: Path, second: Path) -> bool:
+    """原子交换两个非空目录。平台或文件系统不支持时使用原有事务。"""
+    if sys.platform not in {"linux", "darwin"}:
+        return False
+    import ctypes
+    import errno
+
+    libc = ctypes.CDLL(None, use_errno=True)
+    left, right = os.fsencode(first), os.fsencode(second)
+    if sys.platform == "linux" and hasattr(libc, "renameat2"):
+        # AT_FDCWD, RENAME_EXCHANGE
+        rc = libc.renameat2(-100, left, -100, right, 2)
+    elif sys.platform == "darwin" and hasattr(libc, "renamex_np"):
+        rc = libc.renamex_np(left, right, 2)  # RENAME_SWAP
+    else:
+        return False
+    if rc == 0:
+        return True
+    code = ctypes.get_errno()
+    if code in {errno.ENOSYS, errno.EINVAL, errno.ENOTSUP, errno.EXDEV}:
+        return False
+    raise OSError(code, os.strerror(code), first)
+
+
 def recover_webui_install(public: Path) -> None:
     """持锁调用。事务标记删除前中断，恢复原目录和版本。"""
     journal = public.with_name(f".{public.name}.install.json")
     backup = public.with_name(f".{public.name}.previous")
     if journal.exists():
         state = json.loads(journal.read_text(encoding="utf-8"))
-        if backup.exists() or not state["had_public"]:
-            if public.exists():
-                shutil.rmtree(public)
-            if backup.exists():
+        # 交换前及回滚后，备份位均为候选目录。此时不能再交换一次。
+        if backup.exists() and backup.stat().st_ino != state.get("staged_inode"):
+            if "staged_inode" not in state or not public.exists() or not exchange_dist_dirs(public, backup):
+                if public.exists():
+                    shutil.rmtree(public)
                 backup.rename(public)
+        elif not state["had_public"] and public.exists():
+            shutil.rmtree(public)
         version = webui_version_path()
         if state["version"] is None:
             version.unlink(missing_ok=True)
@@ -343,11 +372,21 @@ def activate_dist(source: Path, public: Path, tag: str | None, url: str) -> None
     backup = public.with_name(f".{public.name}.previous")
     version = webui_version_path()
     previous = version.read_text(encoding="utf-8") if version.exists() else None
-    atomic_write_text(journal, json.dumps({"had_public": public.exists(), "version": previous}))
+    state = {"had_public": public.exists(), "version": previous}
+    if state["had_public"] and sys.platform in {"linux", "darwin"}:
+        state["staged_inode"] = source.stat().st_ino
+    atomic_write_text(journal, json.dumps(state))
     try:
-        if public.exists():
-            public.rename(backup)
-        source.rename(public)
+        exchanged = False
+        if "staged_inode" in state:
+            source.rename(backup)
+            exchanged = exchange_dist_dirs(public, backup)
+            if not exchanged:
+                backup.rename(source)
+        if not exchanged:
+            if state["had_public"]:
+                public.rename(backup)
+            source.rename(public)
         if tag is not None:
             save_installed_webui_version(tag, url)
         journal.unlink()
