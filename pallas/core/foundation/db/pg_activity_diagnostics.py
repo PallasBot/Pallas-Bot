@@ -104,7 +104,7 @@ ORDER BY mean_exec_time DESC
 LIMIT :limit
 """
 
-_STATEMENTS_AVAILABLE_SQL = "SELECT to_regclass('pg_stat_statements') IS NOT NULL"
+_STATEMENTS_AVAILABLE_SQL = "SELECT coalesce(has_table_privilege(to_regclass('pg_stat_statements'), 'SELECT'), false)"
 
 
 def pg_activity_diag_mode() -> str:

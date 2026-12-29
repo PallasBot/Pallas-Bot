@@ -61,6 +61,49 @@ def test_embedding_batch_and_reconfigured_provider(monkeypatch):
     assert providers.get_embedding_provider(b).cfg is b
 
 
+def test_embedding_provider_cache_tracks_endpoint_and_credential_changes(monkeypatch):
+    from types import SimpleNamespace
+
+    import httpx
+
+    from pallas.product.llm.knowledge import embedding_provider as providers
+
+    monkeypatch.setattr(providers, "_provider_cache", {})
+    cfg = LlmConfig(
+        llm_embedding_provider="openai",
+        llm_embedding_model="model",
+        llm_embedding_provider_id="",
+        llm_embedding_base_url="https://first.example",
+        llm_embedding_api_key="test-first",
+    )
+    monkeypatch.setattr(providers, "repo_env_raw_value", lambda key: None)
+    monkeypatch.setattr("pallas.product.llm.providers_store.resolve_endpoint_for_task", lambda task: None)
+    requests = []
+
+    def post(url, *, headers, **kwargs):
+        requests.append((url, headers["Authorization"]))
+        return SimpleNamespace(
+            raise_for_status=lambda: None, json=lambda: {"data": [{"index": 0, "embedding": [1]}]}
+        )
+
+    monkeypatch.setattr(httpx, "post", post)
+    first = providers.get_embedding_provider(cfg)
+    first.embed_sync(["ping"])
+    cfg.llm_embedding_base_url = "https://second.example"
+    second = providers.get_embedding_provider(cfg)
+    second.embed_sync(["ping"])
+    cfg.llm_embedding_api_key = "test-second"
+    third = providers.get_embedding_provider(cfg)
+    third.embed_sync(["ping"])
+    assert first is not second and second is not third
+    assert providers.get_embedding_provider(cfg) is third
+    assert requests == [
+        ("https://first.example/v1/embeddings", "Bearer test-first"),
+        ("https://second.example/v1/embeddings", "Bearer test-first"),
+        ("https://second.example/v1/embeddings", "Bearer test-second"),
+    ]
+
+
 def test_providers_store_roundtrip(tmp_path: Path, monkeypatch) -> None:
     store = tmp_path / "llm_providers.json"
     monkeypatch.setattr("pallas.product.llm.providers_store.providers_store_path", lambda: store)

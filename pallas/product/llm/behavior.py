@@ -469,28 +469,30 @@ def infer_behavior_feedback(
 
     window_session_turns = [item for item in later_user_turns if within_window(item)]
     window_ambient_turns = [item for item in ambient_later_turns if within_window(item)]
+    window_user_turns = window_session_turns or [
+        item
+        for item in window_ambient_turns
+        if run.user_id is not None and getattr(item, "user_id", None) == run.user_id
+    ]
+    # 触发原文在投递后才写入。其他同秒消息缺乏先后证据，保留未决。
+    if not window_user_turns and any(
+        str(getattr(item, "role", "")).strip() == "user"
+        and getattr(item, "user_id", run.user_id) == run.user_id
+        and int(getattr(item, "created_at", 0) or 0) == run.created_at
+        and (not run.user_text or getattr(item, "content", "") != run.user_text)
+        for source in (turns, ambient_turns or ())
+        for item in source
+    ):
+        return None, {}
     window_turns = sorted(
-        window_session_turns or window_ambient_turns,
+        window_user_turns or window_ambient_turns,
         key=lambda item: int(getattr(item, "created_at", 0) or 0),
     )[:3]
     if not window_turns:
         end = run.created_at + window_limit
         times = _activity.get((run.bot_id, run.group_id, run.user_id), ())
         observed = sum(run.created_at < ts <= end and now - 600 <= ts <= now for ts in times)
-        # 触发原文在投递后才写入。其他同秒消息无法判断先后，不计分。
-        ambiguous = any(
-            getattr(item, "role", "") == "user"
-            and getattr(item, "user_id", run.user_id) == run.user_id
-            and int(getattr(item, "created_at", 0) or 0) == run.created_at
-            and (not run.user_text or getattr(item, "content", "") != run.user_text)
-            for source in (turns, ambient_turns or ())
-            for item in source
-        )
-        if ambiguous:
-            if now < end:
-                return None, {}
-            source, signal = "session", "ambiguous_same_second"
-        elif observed:
+        if observed:
             if now < end:
                 return None, {}
             source, signal = "ambient", "same_user_activity"

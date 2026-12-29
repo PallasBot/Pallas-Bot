@@ -325,20 +325,23 @@ def test_infer_behavior_feedback_marks_no_followup_as_shadow_only_evidence() -> 
     }
     assert map_behavior_outcome_score(outcome) == -1
 
+
 def test_same_second_feedback_preserves_user_scope():
     from types import SimpleNamespace
 
     run = BehaviorRun(request_id="tie", created_at=100, user_id=22, scene=BehaviorScene.SMALLTALK)
     same = SimpleNamespace(role="user", user_id=22, created_at=100, content="收到")
     other = SimpleNamespace(role="user", user_id=33, created_at=100, content="路过")
-    for turns, ambient in (([same], []), ([], [same])):
+    for turns, ambient in (([same], []), ([], [same]), ([same], [other])):
         assert infer_behavior_feedback(run=run, turns=turns, ambient_turns=ambient, now=120) == (None, {})
-        outcome, payload = infer_behavior_feedback(run=run, turns=turns, ambient_turns=ambient, now=400)
-        assert outcome == BehaviorOutcome.NEUTRAL and payload["shadow_feedback"]
+        assert infer_behavior_feedback(run=run, turns=turns, ambient_turns=ambient, now=400) == (None, {})
+    followup = SimpleNamespace(role="user", user_id=22, created_at=110, content="确实")
+    bystander = SimpleNamespace(role="user", user_id=33, created_at=115, content="别转话题")
+    assert infer_behavior_feedback(run=run, turns=[same], ambient_turns=[bystander], now=400) == (None, {})
+    for turns, ambient in (([same, followup], [bystander]), ([same], [followup, bystander])):
+        assert infer_behavior_feedback(run=run, turns=turns, ambient_turns=ambient, now=400)[0] == BehaviorOutcome.ENGAGED
     run.user_text = "收到"
     assert infer_behavior_feedback(run=run, turns=[same], now=400)[0] == BehaviorOutcome.IGNORED
-    correction = SimpleNamespace(role="user", user_id=22, created_at=110, content="别转话题")
-    assert infer_behavior_feedback(run=run, turns=[same, correction], now=400)[0] == BehaviorOutcome.DERAILED
     assert infer_behavior_feedback(run=run, turns=[other], ambient_turns=[other], now=400)[0] == BehaviorOutcome.IGNORED
 
 
