@@ -676,12 +676,20 @@ async def test_update_history_recovers_terminal_and_interrupted_tasks(tmp_path, 
     }
     done.push(
         "done",
-        result={"tag": "v5", "restart_scheduled": True, "source_dependencies": {**dependency_status, "private": "secret"}},
+        result={
+            "tag": "v5",
+            "restart_scheduled": True,
+            "source_dependencies": {**dependency_status, "private": "secret"},
+        },
         progress_percent=100,
     )
+    auto = await jobs.create_update_apply_job("auto")
+    auto.push("done", result={"tick": {"targets": {"webui": {"tag": "v3", "from_tag": "v2"}}}})
     pending = await jobs.create_update_apply_job("webui")
     pending.push("running", "解压", progress_percent=82)
     jobs.clear_update_apply_jobs_for_tests()
+    webui = jobs.get_update_apply_job(auto.job_id).result["tick"]["targets"]["webui"]
+    assert webui == {"tag": "v3", "from_tag": "v2"}
     assert jobs.get_update_apply_job(done.job_id).result["tag"] == "v5"
     assert jobs.get_update_apply_job(done.job_id).result["source_dependencies"] == dependency_status
     assert jobs.get_update_apply_job(pending.job_id).phase == "failed"
@@ -705,7 +713,9 @@ def test_auto_update_notification_distinguishes_code_and_source_dependency_upgra
     text = '[project]\ndependencies=["nonebot2>=2.4.4"]\n[tool.pallas.update]\nrecommended-nonebot="2.6.0"'
     row = {"kind": "bot", "result": "applied", "tag": "v5", "restart_scheduled": True}
     stale = format_auto_update_notify_message([{**row, "source_dependencies": source_dependency_status(text, "2.5.0")}])
-    assert "v5" in stale and "未同步依赖" in stale and "nonebot2==2.6.0" in stale
+    assert "v5" in stale
+    assert "未同步依赖" in stale
+    assert "nonebot2==2.6.0" in stale
     ready = format_auto_update_notify_message([{**row, "source_dependencies": source_dependency_status(text, "2.6.0")}])
     assert "未同步依赖" not in ready
     assert "NoneBot" not in format_auto_update_notify_message([row])

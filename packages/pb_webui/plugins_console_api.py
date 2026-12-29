@@ -294,6 +294,8 @@ def register_plugins_console_router(
             loader=_load,
             ttl_sec=1.6,
             stale_sec=25.0,
+            swr=True,
+            swr_immediate=True,
             copy_on_read=False,
         )
         return JSONResponse({"ok": True, "data": data})
@@ -1107,7 +1109,15 @@ def register_plugins_console_router(
         async def _load() -> dict[str, Any]:
             return await build_community_plugin_store(force_refresh=refresh)
 
-        data = await cached_read(key="plugins-community-store", loader=_load, ttl_sec=30.0, stale_sec=120.0)
+        data = await cached_read(
+            key="plugins-community-store",
+            loader=_load,
+            ttl_sec=30.0,
+            stale_sec=120.0,
+            swr=True,
+            swr_immediate=True,
+            copy_on_read=False,
+        )
         return JSONResponse({"ok": True, "data": data})
 
     @router.post(f"{x}/plugins/store/refresh", include_in_schema=True)

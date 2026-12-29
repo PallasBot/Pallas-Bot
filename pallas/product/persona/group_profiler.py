@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import statistics
 import time
 from collections import Counter, defaultdict
@@ -221,7 +222,8 @@ async def build_group_style_profile_from_recent_repos(
 
     from pallas.product.message_scrub.history import history_messages
 
-    return build_group_style_profile(
+    return await asyncio.to_thread(
+        build_group_style_profile,
         group_id=int(group_id),
         messages=history_messages(messages, group_id=group_id, bot_id=None, use="summary"),
         answers=list(answers),

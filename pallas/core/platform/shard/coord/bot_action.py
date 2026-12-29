@@ -520,7 +520,7 @@ async def bot_action_redis_listen_loop() -> None:
         pubsub = None
         try:
             pubsub = client.pubsub(ignore_subscribe_messages=True)
-            pubsub.subscribe(_WAKE_CHANNEL)
+            await asyncio.to_thread(pubsub.subscribe, _WAKE_CHANNEL)
             while True:
                 msg = await asyncio.to_thread(pubsub.get_message, timeout=1.0)
                 if not msg or msg.get("type") != "message":
@@ -555,8 +555,8 @@ async def bot_action_redis_listen_loop() -> None:
         finally:
             if pubsub is not None:
                 try:
-                    pubsub.unsubscribe(_WAKE_CHANNEL)
-                    pubsub.close()
+                    await asyncio.to_thread(pubsub.unsubscribe, _WAKE_CHANNEL)
+                    await asyncio.to_thread(pubsub.close)
                 except Exception:
                     pass
 

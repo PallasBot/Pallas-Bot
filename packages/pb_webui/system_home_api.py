@@ -245,7 +245,7 @@ async def load_plugins(*, background: bool = False) -> list[dict[str, Any]]:
         loader=lambda: asyncio.to_thread(ext._list_plugins_dict),
         ttl_sec=1.6,
         stale_sec=120.0 if background else 25.0,
-        swr=background,
+        swr=True,
         swr_immediate=True,
         copy_on_read=False,
     )
@@ -283,6 +283,8 @@ async def _home_overview_payload(*, compact: bool = False, fresh: bool = False) 
             loader=lambda: build_system_snapshot(background=compact and not fresh),
             ttl_sec=0.8,
             stale_sec=8.0,
+            swr=True,
+            swr_immediate=True,
             copy_on_read=False,
         )
 

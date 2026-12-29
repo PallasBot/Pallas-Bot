@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import time
@@ -281,6 +282,17 @@ async def prune_answer_batches(
             await clear_reply_query_snapshot_cache(None)
 
 
+def _construct_reply_context(context_type, answer_type, ban_type, row, bans, answers):
+    return context_type.model_construct(
+        keywords=row["keywords"],
+        time=row["time"],
+        trigger_count=row["trigger_count"],
+        clear_time=row["clear_time"],
+        ban=[ban_type.model_construct(**ban) for ban in bans],
+        answers=[answer_type.model_construct(**answer) for answer in answers],
+    )
+
+
 class PgContextRepository:
     async def context_exists_by_keywords(self, keywords: str) -> bool:
         khash = keywords_hash(keywords)
@@ -395,13 +407,14 @@ class PgContextRepository:
             message_count=sum(len(answer["messages"]) for answer in answers),
             hit=True,
         )
-        return Context.model_construct(
-            keywords=row["keywords"],
-            time=row["time"],
-            trigger_count=row["trigger_count"],
-            clear_time=row["clear_time"],
-            ban=[Ban.model_construct(**ban) for ban in bans],
-            answers=[Answer.model_construct(**answer) for answer in answers],
+        return await asyncio.to_thread(
+            _construct_reply_context,
+            Context,
+            Answer,
+            Ban,
+            row,
+            bans,
+            answers,
         )
 
     @staticmethod
