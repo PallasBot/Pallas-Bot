@@ -16,6 +16,7 @@ from pallas.product.llm.behavior_store import (
     update_behavior_run_annotation,
 )
 from pallas.product.llm.config import LlmConfig, get_llm_config
+from pallas.product.llm.group_timeline import direct_topic_tokens, matches_direct_topic
 from pallas.product.llm.kernel.memory_governance import can_read_runtime_state
 from pallas.product.llm.message_guard import format_user_turn
 from pallas.product.llm.models import ChatCompletionMessage
@@ -425,6 +426,10 @@ async def build_llm_chat_messages(
                 normalize_group_scope(group_id),
                 exc,
             )
+        if group_target and ambient:
+            topics = direct_topic_tokens(sanitize_prompt_block(current_user_text, max_len=c.user_message_max_len))
+            if topics:
+                ambient = [turn for turn in ambient if matches_direct_topic(topics, turn.content)]
         ambient_block, ambient_snapshot = format_group_ambient_block_with_snapshot(
             ambient,
             bot_id=bot_id,

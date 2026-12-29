@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -21,6 +22,48 @@ if TYPE_CHECKING:
 _TIMELINE_MAX_IMAGES = 3
 _TIMELINE_WINDOW_SEC = 120
 _TIMELINE_TRIGGERS = frozenset({"alias", "mention", "followup", "ambient", "vision"})
+
+
+_AMBIENT_CONTEXT_CUES = re.compile(
+    r"\[CQ:reply[,\]]|[这那][个件种条段位些款里]|[他她它](?:们|说|问|提|发|觉得|的)|"
+    r"^(?:这|那|所以|我也|我还|接下来)|刚[才刚]|然后|后来|接着|继续|还有呢|刚说|上面|前面|之前|上次|"
+    r"[这那]张|图里|图中|图片|截图|上图|这是谁|这是啥|这是什么|什么意思|怎么回事|怎么办|你怎么看|为啥|"
+    r"群聊|群里|群消息|聊天记录|聊了(?:些?什么|啥)|在聊(?:什么|啥)|谁[说提问发定]的"
+)
+_DIRECT_QUESTION = re.compile(
+    r"[?？吗]|怎么|如何|为什么|能不能|帮我|什么|哪里|哪儿|哪款|多少|有没有|要不要|是不是|能否|是谁"
+)
+_AMBIENT_REQUEST_PREFIX = re.compile(r"^(?:请)?(?:推荐|介绍|解释)一下")
+_AMBIENT_TOPIC_FILLER = re.compile(
+    r"(?:牛牛|你觉得|你知道|我想问|请问|请帮|帮我|帮忙|能不能|可不可以|可以|有没有|是不是|要不要|"
+    r"是谁|怎么样|怎么|如何|为什么|哪里|哪儿|什么|一下|看看|今天|昨天|明天|最近|现在|吗|呢)"
+)
+
+
+_STOP_JOKE_CUES = ("停梗", "别拿", "别再", "不要再", "别提", "不想再聊", "到此为止")
+_JOKE_CUES = ("梗", "玩笑", "开玩笑")
+
+
+def explicitly_stops_joke(text: str) -> bool:
+    return "停梗" in text or (any(cue in text for cue in _STOP_JOKE_CUES) and any(cue in text for cue in _JOKE_CUES))
+
+
+def direct_topic_tokens(text: str) -> set[str]:
+    from pallas.product.llm.memory.retrieve import strip_memory_template_noise, tokenize_for_memory
+
+    if _AMBIENT_CONTEXT_CUES.search(text) or not (_AMBIENT_REQUEST_PREFIX.match(text) or _DIRECT_QUESTION.search(text)):
+        return set()
+    subject = _AMBIENT_REQUEST_PREFIX.sub("", strip_memory_template_noise(text))
+    topic = _AMBIENT_TOPIC_FILLER.sub(" ", subject)
+    return tokenize_for_memory(topic)
+
+
+def matches_direct_topic(topics: set[str], text: str) -> bool:
+    from pallas.product.llm.memory.retrieve import strip_memory_template_noise, tokenize_for_memory
+
+    return explicitly_stops_joke(text) or bool(
+        topics.intersection(tokenize_for_memory(strip_memory_template_noise(text)))
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,6 +103,7 @@ async def assemble_turn_timeline(
     quoted_id: int | None,
     target: ReplyTargetCandidate | None,
     bot_reply: str | None,
+    current_text: str = "",
     override: str | None = None,
 ) -> TurnTimeline:
     bot, group, user = scope
@@ -70,13 +114,17 @@ async def assemble_turn_timeline(
     if override in {"disable", "replace"}:
         return TurnTimeline("", [], [], topic, False)
     context = None
+    topics = set()
     if group and should_include_group_timeline(is_to_me=is_to_me, speak_trigger=trigger, isolated_progress=isolated):
+        if not (isolated or quoted_id or target or bot_reply) and trigger in {"alias", "mention", "to_me"}:
+            topics = direct_topic_tokens(current_text)
         try:
             context = await build_recent_group_timeline_context(
                 group,
                 current_message_id=message_id or None,
                 current_message_time=event_time,
                 current_user_id=user,
+                topics=topics,
                 self_bot_id=bot,
                 quoted_message_id=quoted_id,
                 limit=4 if trigger == "ambient" else 8,
@@ -102,7 +150,9 @@ async def assemble_turn_timeline(
         images = [{"speaker": item.speaker, "text": item.text, "url": item.url} for item in context.images]
         if context.text:
             snapshot = ambient_snapshot_from_timeline(context, bot_id=bot, group_id=group, self_bot_id=bot)
-    return TurnTimeline("\n".join(parts), images, snapshot, topic, not isolated and not snapshot, context)
+    return TurnTimeline(
+        "\n".join(parts), images, snapshot, topic, not isolated and not snapshot and not topics, context
+    )
 
 
 def should_include_group_timeline(*, is_to_me: bool, speak_trigger: str, isolated_progress: bool = False) -> bool:
@@ -259,6 +309,7 @@ async def build_recent_group_timeline_context(
     limit: int = 8,
     self_bot_id: int | None = None,
     isolated_progress: bool = False,
+    topics: set[str] | None = None,
 ) -> GroupTimelineContext:
     """读取当前消息之前最近的同群消息及图片上下文。
 
@@ -312,7 +363,14 @@ async def build_recent_group_timeline_context(
         if target:
             parent = by_id.get(target.reply_to_message_id)
             visible = [msg for msg in visible if msg is target or msg is parent]
-    context = format_group_timeline_context(visible[-cap:], self_bot_id=self_bot_id, current_user_id=current_user_id)
+    visible = visible[-cap:]
+    if topics and not quoted_message_id:
+        visible = [
+            msg
+            for msg in visible
+            if msg.user_id == current_user_id or matches_direct_topic(topics, msg.plain_text or "")
+        ]
+    context = format_group_timeline_context(visible, self_bot_id=self_bot_id, current_user_id=current_user_id)
     if isolated_progress:
         return GroupTimelineContext(text=context.text, snapshot_sources=context.snapshot_sources)
     return context

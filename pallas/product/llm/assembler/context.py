@@ -7,6 +7,7 @@ import time
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
+from pallas.product.llm.group_timeline import explicitly_stops_joke
 from pallas.product.llm.knowledge.inject import enrich_system_with_knowledge_sources, looks_like_invite_topic
 from pallas.product.llm.memory import (
     enrich_system_with_memory_context,
@@ -24,6 +25,7 @@ from pallas.product.llm.memory.inject import (
     memory_trace_entry,
 )
 from pallas.product.llm.memory.planner import group_reference_query
+from pallas.product.llm.memory.retrieve import canonical_memory_source
 from pallas.product.persona.prompt_guard import sanitize_prompt_block
 
 if TYPE_CHECKING:
@@ -35,8 +37,6 @@ if TYPE_CHECKING:
 
 _EXPLICIT_RECALL_CUES = ("记得", "以前", "上次", "曾经", "之前", "过去", "那次", "当时", "那天", "回忆")
 _PERSON_SWITCH_CUES = ("换人", "换一个人", "换个对象")
-_STOP_JOKE_CUES = ("停梗", "别拿", "别再", "不要再", "别提", "不想再聊", "到此为止")
-_JOKE_CUES = ("梗", "玩笑", "开玩笑")
 
 
 def _is_explicit_memory_recall(query_text: str) -> bool:
@@ -100,11 +100,6 @@ def _allow_shared_experiences(query_text: str, group_timeline: str) -> bool:
     if any(cue in current for cue in _PERSON_SWITCH_CUES):
         return False
 
-    def explicitly_stops_joke(text: str) -> bool:
-        return "停梗" in text or (
-            any(cue in text for cue in _STOP_JOKE_CUES) and any(cue in text for cue in _JOKE_CUES)
-        )
-
     return not any(
         explicitly_stops_joke(line.casefold())
         for line in (current.splitlines() or [current]) + str(group_timeline or "").splitlines()
@@ -132,6 +127,13 @@ def _contains_exact_context_text(candidate: str, blocks: Sequence[str]) -> bool:
     return False
 
 
+def group_summary_matches_topic(topic: str, content: str) -> bool:
+    """检查当前话题与群摘要正文是否有去噪后的词面交集。"""
+    from pallas.product.llm.memory.followup_guard import episode_topics
+
+    return bool(episode_topics(topic) & episode_topics(content))
+
+
 def _select_group_experiences(
     candidates: Sequence[dict[str, Any]],
     *,
@@ -139,6 +141,7 @@ def _select_group_experiences(
     group_id: int,
     user_id: int = 0,
     query_text: str = "",
+    topic: str,
     explicit_memory_recall: bool = False,
     followup_entry_ids: list[str] | None = None,
     max_items: int | None,
@@ -174,6 +177,13 @@ def _select_group_experiences(
                 continue
         content = sanitize_prompt_block(str(item.get("content") or ""), max_len=max_len)
         if not content or _contains_exact_context_text(content, excluded):
+            continue
+        if (
+            not explicit_memory_recall
+            and not is_followup_item
+            and canonical_memory_source(item.get("source")) == "auto_episode_summary"
+            and not group_summary_matches_topic(topic, content)
+        ):
             continue
         selected.append({**item, "content": content})
         if is_followup_item and followup_entry_ids is not None:
@@ -257,6 +267,7 @@ async def assemble_group_experience_context(
             group_id=group_id,
             user_id=user_id,
             query_text=query_text,
+            topic=topic,
             explicit_memory_recall=explicit_memory_recall,
             followup_entry_ids=followup_entry_ids,
             max_items=None if explicit_memory_recall else 1,

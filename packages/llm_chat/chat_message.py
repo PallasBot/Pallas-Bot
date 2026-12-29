@@ -1496,6 +1496,7 @@ async def prepare_and_submit_llm_chat_turn(
         section_overrides = load_chat_prompt_overrides(int(bot.self_id), group_id) or {}
         timeline = await assemble_turn_timeline(
             scope,
+            current_text=focus_text if not user_message_has_vision_content(msg) else "",
             message_id=message_id,
             event_time=source_event_time,
             trigger=speak_trigger,

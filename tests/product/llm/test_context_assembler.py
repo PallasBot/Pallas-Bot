@@ -82,6 +82,28 @@ async def test_timeline_keeps_latest_complete_messages_and_matching_sources(monk
     assert isolated.text and not (isolated.images or isolated.snapshot or isolated.allow_ambient)
 
 
+@pytest.mark.asyncio
+async def test_direct_topic_filters_timeline_before_images_and_snapshot(monkeypatch):
+    from pallas.product.llm.group_timeline import assemble_turn_timeline
+
+    rows = [
+        SimpleNamespace(user_id=i, time=i, message_id=i, sender_name="甲", reply_to_message_id=None, plain_text=text)
+        for i, text in enumerate(("今天签到成功", "路由器在数码城有售", "还在等快递"), start=1)
+    ]
+    rows[0].raw_message = "[CQ:image,file=a.jpg,url=https://example.com/old.jpg]今天签到成功"
+    repo = SimpleNamespace(find_recent_in_group=AsyncMock(return_value=rows))
+    monkeypatch.setattr("pallas.product.llm.group_timeline.make_message_repository", lambda: repo)
+    args = dict(scope=(99, 42, 3), message_id=4, event_time=4, is_to_me=True, isolated=False,
+                target=None, bot_reply="", current_text="你觉得今天去哪里买路由器？")
+    direct = await assemble_turn_timeline(**args, trigger="mention", quoted_id=None)
+    assert [row["user_id"] for row in direct.snapshot] == [2, 3]
+    assert not direct.images and "签到" not in direct.text
+    quoted = await assemble_turn_timeline(**args, trigger="mention", quoted_id=1)
+    assert quoted.images and "签到" in quoted.text
+    ambient = await assemble_turn_timeline(**args, trigger="ambient", quoted_id=None)
+    assert ambient.images and len(ambient.snapshot) == 3
+
+
 def test_quote_distinguishes_own_message_from_another_speaker():
     from pallas.product.llm.assembler.context import progress_history
     from pallas.product.llm.group_timeline import build_current_reply_context
@@ -606,6 +628,39 @@ async def test_shared_event_budget_at_provider(monkeypatch, tmp_path, provider_r
     trace = context.hybrid_retrieval_trace["memory"]
     assert trace["hit_count"] == len(trace["entries"]) == (3 if len(expected) == 1 else 4)
     assert all(entry["text_preview"] in system for entry in trace["entries"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("query", "unrelated", "related"),
+    [
+        ("打王者", "群友晚上约玩瓦，其他三人先玩", ""),
+        ("牛牛钓鱼", "群友正在备考英语", ""),
+        ("浇水", "群友讨论服务器地址", ""),
+        ("抢老婆", "群友讨论服务器地址", "群友讨论抢老婆"),
+        ("浇水", "群友讨论服务器地址 ![浇水](https://example.com/img.jpg)", ""),
+        ("还记得上次打王者吗？", "群友晚上约玩瓦，其他三人先玩", ""),
+    ],
+)
+async def test_group_auto_summary_matches_current_topic(monkeypatch, tmp_path, query, unrelated, related):
+    hits = [{"source": "auto_episode_summary", "content": unrelated, "score": 90}]
+    if related:
+        hits.append({"source": "auto_episode_sum", "content": related, "score": 80})
+    seed_event_candidates(monkeypatch, tmp_path, hits, [])
+    context = await assemble_direct_chat_context(
+        bot_id=1,
+        group_id=42,
+        user_id=7,
+        query_text=query,
+        cfg=LlmConfig(llm_chat_enabled=True, llm_knowledge_sources_enabled=False),
+    )
+
+    expected = [unrelated] if query.startswith("还记得") else ([related] if related else [])
+    assert [text for text in (unrelated, related) if text and text in context.memory] == expected
+    trace = context.hybrid_retrieval_trace["memory"]
+    assert [entry["text_preview"] for entry in trace["entries"]] == expected
+    assert trace["hit_count"] == len(expected)
+    assert trace["sources"] == (["auto_episode_summary"] if expected else [])
 
 
 @pytest.mark.asyncio

@@ -7,6 +7,8 @@ import pytest
 from pallas.product.llm.client import delete_llm_chat_session, resolve_chat_messages, submit_chat_task
 from pallas.product.llm.config import LlmConfig
 from pallas.product.llm.models import ChatCompletionMessage, ChatSubmitRequest, ChatSubmitResult
+from pallas.product.llm.session_models import LlmChatTurn
+from pallas.product.llm.session_store import build_llm_chat_messages
 from pallas.product.llm.task_routing import TaskRouteSpec
 
 
@@ -597,6 +599,69 @@ async def test_resolve_chat_messages_passes_bounded_recent_pair(monkeypatch: pyt
 
     assert build_messages.await_args.kwargs["history_limit"] is None
     assert build_messages.await_args.kwargs["include_group_ambient"] is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("current_text", "group_target", "expected_speakers"),
+    [
+        ("你觉得今天去哪里买路由器？", True, [11]),
+        ("推荐一下路由器", True, [11]),
+        ("怎么配置打印机？", True, []),
+        ("他说的路由器是哪款？", True, [10, 11, 12]),
+        ("后来路由器怎么说？", True, [10, 11, 12]),
+        ("总结一下群聊", True, [10, 11, 12]),
+        ("你觉得怎么样？", True, [10, 11, 12]),
+        ("牛牛这是谁？", True, [10, 11, 12]),
+        ("这么多单", True, [10, 11, 12]),
+        ("牛牛什么意思？", True, [10, 11, 12]),
+        ("你觉得今天去哪里买路由器？", False, [10, 11, 12]),
+    ],
+)
+async def test_build_group_messages_filters_ambient_for_direct_topic(
+    monkeypatch: pytest.MonkeyPatch, current_text: str, group_target: bool, expected_speakers: list[int]
+) -> None:
+    ambient_texts = {
+        10: "今天签到成功",
+        11: "路由器在数码城有售",
+        12: "你觉得今天适合听音乐吗？我推荐这首歌",
+        13: "被停用的路由器摘录",
+        30003: "路由器是我昨天提到的",
+    }
+    ambient = [
+        LlmChatTurn(role="user", content=content, user_id=speaker, created_at=1)
+        for speaker, content in ambient_texts.items()
+    ]
+    monkeypatch.setattr("pallas.product.llm.session_store.list_group_ambient_messages", AsyncMock(return_value=ambient))
+    monkeypatch.setattr("pallas.product.llm.injection_feedback._ambient_blacklist", lambda *_: ["被停用的路由器摘录"])
+    history = [LlmChatTurn(role="assistant", content="这是选中的历史回复", user_id=30003, created_at=1)]
+    snapshot: list[dict[str, object]] = []
+    tokens: list[str] = []
+
+    messages = await build_llm_chat_messages(
+        10001,
+        20002,
+        30003,
+        current_text,
+        cfg=LlmConfig(llm_chat_enabled=True, llm_session_enabled=True, llm_session_group_ambient_enabled=True),
+        selected_history=history,
+        group_target=group_target,
+        ambient_turns_out=snapshot,
+        ambient_message_token_out=tokens,
+    )
+
+    assert [turn["user_id"] for turn in snapshot] == expected_speakers
+    assert [turn["text_preview"] for turn in snapshot] == [ambient_texts[speaker] for speaker in expected_speakers]
+    assert messages[-2].content == history[0].content
+    assert messages[-1].content.endswith(current_text)
+    if expected_speakers:
+        assert len(messages) == 3
+        assert tokens == [messages[0].source_token]
+        for speaker, content in ambient_texts.items():
+            assert (content in messages[0].content) == (speaker in expected_speakers)
+    else:
+        assert len(messages) == 2
+        assert tokens == []
 
 
 @pytest.mark.asyncio
