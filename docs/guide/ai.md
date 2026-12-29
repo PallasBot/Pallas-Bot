@@ -137,7 +137,7 @@ TinyFish 使用 TinySearch（TinyFish 面向 Agent 的网页搜索 API）：`GET
 
 SearchApi 使用 [Google 搜索接口](https://www.searchapi.io/docs/google)：`GET https://www.searchapi.io/api/v1/search?engine=google&q=…`，以 `Authorization: Bearer` 发送密钥；需手动选为主用或加入备用顺序。不指定地区与语言，按 SearchApi 默认（美国、英文）返回；只取一页，最多 8 条。部分结果是 Google 跳转链接（`https://www.google.com/goto?…`），链接原样保留，来源站点写在标题末尾；用 `web.fetch` 打开这类链接可能只得到 Google 的验证页，而不是原文。
 
-并确认 **AI 配置 → 对话** 中允许对话调用工具。环境变量键为 `KEENABLE_API_KEY`、`DEEPSEEK_SEARCH_API_KEY`、`WEB_SEARCH_API_URL`、`TAVILY_API_KEY`、`TINYFISH_API_KEY`；主用与回退顺序可用 `WEB_SEARCH_PROVIDER`、`WEB_SEARCH_STRATEGY`、`WEB_SEARCH_FALLBACK_ORDER` 调整。搜索词会发送给对应服务，可能包含消息中的内容；不要搜索个人信息或其它敏感内容。使用 Keenable 前请查看其[数据隐私说明](https://docs.keenable.ai/data-privacy)；使用 DeepSeek、Tavily、TinyFish 或其它服务时请查看对应服务商的隐私政策。
+并确认 **AI 配置 → 对话** 中允许对话调用工具。环境变量键为 `KEENABLE_API_KEY`、`DEEPSEEK_SEARCH_API_KEY`、`WEB_SEARCH_API_URL`、`TAVILY_API_KEY`、`TINYFISH_API_KEY`、`SEARCHAPI_API_KEY`；主用与回退顺序可用 `WEB_SEARCH_PROVIDER`、`WEB_SEARCH_STRATEGY`、`WEB_SEARCH_FALLBACK_ORDER` 调整。搜索词会发送给对应服务，可能包含消息中的内容；不要搜索个人信息或其它敏感内容。使用 Keenable 前请查看其[数据隐私说明](https://docs.keenable.ai/data-privacy)；使用 DeepSeek、Tavily、TinyFish、SearchApi 或其它服务时请查看对应服务商的隐私政策。
 
 ### 工具：何时交给模型
 
