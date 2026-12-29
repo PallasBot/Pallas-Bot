@@ -12,7 +12,18 @@
 
 ### 协议端在另一台主机
 
-优先通过 VPN 或受限内网访问 Bot，防火墙只允许协议端来源。仓库 Docker Compose 默认只绑定 `127.0.0.1`；跨主机接入时需要把 `pallas-bot/config/compose.env` 的 `BOT_BIND_HOST` 设为 `0.0.0.0` 或指定内网地址，再执行 `up -d`，并限制防火墙来源。不可信网络上使用有受信证书的 `wss://<协议域名>/onebot/v11/ws`。反向代理保留 WebSocket 升级和鉴权头，并限制来源；不要因此开放后台的 `8088` 或将控制台路径一起暴露。配置 OneBot V11 的 `ONEBOT_ACCESS_TOKEN` 并在协议端填相同的访问令牌；它与控制台密钥是两种凭据。
+优先通过 VPN 或受限内网访问 Bot，防火墙只允许协议端来源。仓库 Docker Compose 默认只绑定 `127.0.0.1`；跨主机接入时需要把 `pallas-bot/config/compose.env` 的 `BOT_BIND_HOST` 设为 `0.0.0.0` 或指定内网地址，再执行 `up -d`，并限制防火墙来源。不可信网络上使用有受信证书的 `wss://<协议域名>/onebot/v11/ws`。反向代理保留 WebSocket 升级和鉴权头，并限制来源；不要因此开放后台的 `8088` 或将控制台路径一起暴露。跨主机或经过反向代理时，建议同时配置下方「配置访问令牌」。
+
+### 配置访问令牌（跨主机 / 反代推荐）
+
+在 `config/pallas.toml`（Docker 部署为 `pallas-bot/config/pallas.toml`）的 `[env]` 段添加 `ONEBOT_ACCESS_TOKEN`，保存后重启 Bot：
+
+```toml
+[env]
+ONEBOT_ACCESS_TOKEN = "替换为随机长字符串"
+```
+
+然后在协议端的反向 WebSocket 鉴权 / Access Token 字段填入相同字符串（协议端会以 `Authorization: Bearer <令牌>` 发起连接）。仅本机 `127.0.0.1` 回环接入时可留空；`ONEBOT_ACCESS_TOKEN` 与控制台登录密钥、`[bootstrap]` 段的 `access_token` 相互独立。
 
 ## 第 1 步：准备协议端
 
@@ -26,8 +37,8 @@ Pallas 不提供协议端的安装、托管或容器管理入口，也不随发�
 
 ## 第 2 步：接入反向 WebSocket
 
-1. 在协议端启用反向 WebSocket。
-2. URL 填本页开头的 `/onebot/v11/ws` 地址。
+1. 在协议端新增或启用 **OneBot V11 反向 WebSocket**（Reverse WebSocket / WebSocket 客户端）。
+2. URL 填本页开头的 `/onebot/v11/ws` 地址；若 Bot 已配置 `ONEBOT_ACCESS_TOKEN`，在协议端填入相同的 Access Token。
 3. 启动连接并登录 QQ。
 
 连接成功后，账号会自动出现在 Pallas 控制台首页与 **数据库实例** 中，并标记为“外置账号”。外置账号的安装、升级、扫码和进程生命周期由协议端自己负责；Pallas 只显示连接状态并使用该连接收发消息。

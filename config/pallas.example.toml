@@ -39,6 +39,8 @@ db = "PallasBot"
 [env]
 # 命令前缀：含空串则中文命令无需加 /；仅 ["/"] 时须写 /牛牛…。也可在 WebUI「牛牛核心 → 命令前缀」改（须重启）。
 COMMAND_START = '["", "/"]'
+# OneBot V11 反向 WebSocket 访问令牌：跨主机或反代接入时建议设置，须与协议端 Access Token 一致（重启生效）。
+# ONEBOT_ACCESS_TOKEN = ""
 # LLM 聊天：在 WebUI「AI 配置 → 接入」配置 Provider 后开 LLM_CHAT_ENABLED，无需 AI Runtime / 9099。
 # LLM_RUNTIME 已移除；即使遗留配置中存在 ai_service 也会被忽略，不要再设置。
 # LLM_BASE_URL = "http://127.0.0.1:11434/v1"   # 兼容 LLM_REMOTE_BASE_URL
