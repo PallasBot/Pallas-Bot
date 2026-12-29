@@ -221,10 +221,11 @@ class SqlAlchemyLlmSessionMessageBackend:
             LlmChatMessageRow.user_id.label("user_id"),
             LlmChatMessageRow.role.label("last_role"),
             LlmChatMessageRow.content.label("last_content"),
-            LlmChatMessageRow.created_at.label("last_created_at"),
+            LlmChatMessageRow.created_at.label("latest_created_at"),
             LlmChatMessageRow.id.label("latest_message_id"),
             func.count().over(partition_by=session_key).label("turn_count"),
             func.min(LlmChatMessageRow.created_at).over(partition_by=session_key).label("first_created_at"),
+            func.max(LlmChatMessageRow.created_at).over(partition_by=session_key).label("last_created_at"),
             session_rank.label("session_rank"),
         )
 
@@ -239,7 +240,7 @@ class SqlAlchemyLlmSessionMessageBackend:
         stmt = (
             select(ranked_sessions)
             .where(ranked_sessions.c.session_rank == 1)
-            .order_by(ranked_sessions.c.last_created_at.desc(), ranked_sessions.c.latest_message_id.desc())
+            .order_by(ranked_sessions.c.latest_created_at.desc(), ranked_sessions.c.latest_message_id.desc())
             .limit(limit)
         )
 

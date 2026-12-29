@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import stat
-from itertools import batched
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import and_, case, delete, func, literal_column, or_, select, text, update
@@ -48,6 +47,18 @@ async def acquire_image_blob_locks(session, *hashes: str) -> None:
             "FROM (SELECT DISTINCT k FROM unnest(CAST(:keys AS integer[])) AS t(k) ORDER BY k) AS locks"
         ),
         {"namespace": _IMAGE_BLOB_LOCK_NAMESPACE, "keys": [image_blob_lock_key(h) for h in hashes]},
+    )
+
+
+async def acquire_image_blob_lock(session, content_hash: str) -> None:
+    """获取单个 blob 的共享事务锁。"""
+    if session.get_bind().dialect.name == "sqlite":
+        await session.execute(text("BEGIN IMMEDIATE"))
+        return
+    await session.connection(execution_options={"isolation_level": "READ COMMITTED"})
+    await session.execute(
+        text("SELECT pg_advisory_xact_lock(:namespace, :key)"),
+        {"namespace": _IMAGE_BLOB_LOCK_NAMESPACE, "key": image_blob_lock_key(content_hash)},
     )
 
 
@@ -133,17 +144,21 @@ async def image_cache_cleanup_blobs(
         return []
     session_factory = session_factory or _repo.get_session
     removed = []
-    for batch in batched(present, 256):
+    for content_hash in present:
         async with session_factory() as session:
-            await acquire_image_blob_locks(session, *batch)
-            paths = [str(image_blob_rel_path(h)) for h in batch]
-            rows = await session.execute(
-                select(ImageCacheRow.content_hash, ImageCacheRow.blob_path).where(
-                    or_(ImageCacheRow.content_hash.in_(batch), ImageCacheRow.blob_path.in_(paths))
+            await acquire_image_blob_lock(session, content_hash)
+            blob_path = str(image_blob_rel_path(content_hash))
+            referenced = await session.scalar(
+                select(ImageCacheRow.id)
+                .where(
+                    or_(
+                        ImageCacheRow.content_hash == content_hash,
+                        ImageCacheRow.blob_path == blob_path,
+                    )
                 )
+                .limit(1)
             )
-            referenced = {h for digest, path in rows for h in (digest, canonical_image_blob_hash(path)) if h}
-            for content_hash in set(batch) - referenced:
+            if referenced is None:
                 size = image_blob_size(content_hash)
                 if delete_image_blob(content_hash):
                     removed.append((content_hash, size))

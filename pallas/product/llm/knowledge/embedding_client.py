@@ -119,11 +119,12 @@ def parse_embeddings_response(payload: object) -> list[list[float]]:
             return []
         index = raw_index if raw_index is not None else position
         parsed.append((index, floats))
+    indices = [index for index, _ in parsed]
+    if len(set(indices)) != len(rows) or set(indices) != set(range(len(rows))):
+        return []
     if len({len(vector) for _, vector in parsed}) != 1:
         return []
     parsed.sort(key=itemgetter(0))
-    if any(index != position for position, (index, _) in enumerate(parsed)):
-        return []
     return [vec for _, vec in parsed]
 
 

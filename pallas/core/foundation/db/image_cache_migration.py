@@ -40,7 +40,7 @@ async def migrate_image_cache_blobs(*, clear_blob: bool = False) -> int:
 
     from pallas.core.foundation.db.repository_pg import get_session, is_pg_initialized
     from pallas.core.foundation.db.repository_pg.image_cache_repo import (
-        acquire_image_blob_locks,
+        acquire_image_blob_lock,
         image_cache_persist_blob,
     )
 
@@ -53,7 +53,7 @@ async def migrate_image_cache_blobs(*, clear_blob: bool = False) -> int:
         data = bytes(row.blob_data)
         blob_hash = hashlib.sha256(data).hexdigest()
         async with get_session() as session:
-            await acquire_image_blob_locks(session, blob_hash)
+            await acquire_image_blob_lock(session, blob_hash)
             current = (
                 await session.execute(
                     text("SELECT content_hash, blob_data, blob_path FROM image_cache WHERE id = :id FOR UPDATE"),
@@ -94,7 +94,7 @@ async def migrate_image_cache_blobs(*, clear_blob: bool = False) -> int:
             return
         blob_hash = hashlib.sha256(data).hexdigest()
         async with get_session() as session:
-            await acquire_image_blob_locks(session, blob_hash)
+            await acquire_image_blob_lock(session, blob_hash)
             current = (
                 await session.execute(
                     text("SELECT content_hash, blob_data, blob_path FROM image_cache WHERE id = :id FOR UPDATE"),
