@@ -25,10 +25,27 @@ _TYPO_MAP: dict[str, tuple[str, ...]] = {
 }
 
 
+def allows_casual_period_removal(task: dict) -> bool:
+    from pallas.product.llm.scene_style import scene_seriousness
+
+    scene = task.get("scene") or task.get("behavior_scene")
+    return (
+        task.get("reply_total_length_band") not in {"task", "complete"}
+        and not task.get("needs_grounding")
+        and task.get("seriousness", "casual") == "casual"
+        and task.get("reply_target") not in {"answer", "fact", "silent"}
+        and (not scene or scene_seriousness(scene) == "casual")
+    )
+
+
 def trim_terminal_period(text: str, *, trim_rate: float = 0.9, rng_seed: int | None = None) -> str:
     """Occasionally omit only the terminal period on a short casual statement."""
     plain = str(text or "").strip()
-    if len(plain) > 24 or not plain.endswith("。") or "。" in plain[:-1]:
+    if (
+        len(plain) > 28
+        or not re.fullmatch(r"[\u4e00-\u9fffA-Za-z0-9]+(?:[，,、 ]+[\u4e00-\u9fffA-Za-z0-9]+)*。", plain)
+        or re.match(r"(?:[0-9]+|[一二三四五六七八九十]+|[A-Za-z])、", plain)
+    ):
         return plain
     rate = max(0.0, min(1.0, float(trim_rate)))
     if rate <= 0 or random.Random(rng_seed).random() >= rate:

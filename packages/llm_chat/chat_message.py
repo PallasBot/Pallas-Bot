@@ -638,7 +638,8 @@ async def handle_llm_chat(
             defer_sample=True,
         )
 
-        def record_speak(result: SpeakDecision) -> None:
+        def record_speak(result: SpeakDecision, selection: SpeakDecision | None = None) -> None:
+            batch_size = selection.ambient_batch_size if selection else 0
             for metric in speak_perception_metrics(result):
                 record_bot_llm_task(LLM_CHAT_TASK_TYPE, metric)
             emit_turn_telemetry(
@@ -655,6 +656,8 @@ async def handle_llm_chat(
                 is_to_me=False,
                 speak_trigger=result.reason,
                 score=result.score,
+                latency_ms=selection.latency_ms if selection else None,
+                signals=(f"ambient_batch_{batch_size}",) if batch_size else (),
             )
             if can_match_plan and not result.should_speak and result.reason != "ambient_coalesced":
                 stop_matching_plan((bot_id, group_id, user_id), plain or msg, skipped=True)
@@ -699,12 +702,11 @@ async def handle_llm_chat(
                 if result.should_speak and should_abandon_ordinary_reply(
                     group_id, source_message_id=message_id, trigger="ambient"
                 ):
-                    record_speak(SpeakDecision(False, "ambient_coalesced"))
+                    record_speak(SpeakDecision(False, "ambient_coalesced"), result)
                     return
-                if result.should_speak:
-                    result = sample(commit=True)
-                record_speak(result)
-                if result.should_speak:
+                final = sample(commit=True) if result.should_speak else result
+                record_speak(final, result)
+                if final.should_speak:
                     enqueue("ambient", chosen)
 
             window.offer(
@@ -1827,6 +1829,8 @@ async def prepare_and_submit_llm_chat_turn(
                 "last_reply_text": last_reply_text,
                 "recent_reply_texts": recent_reply_texts[:6],
                 "behavior_scene": str(behavior_scene),
+                "seriousness": turn_policy.seriousness,
+                "needs_grounding": turn_policy.needs_grounding,
                 "behavior_pattern_ids": [item.pattern_id for item in behavior_patterns],
                 "behavior_actions": [str(item.action) for item in behavior_patterns],
                 "behavior_hint": behavior_hint,

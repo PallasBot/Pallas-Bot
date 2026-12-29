@@ -177,41 +177,50 @@ async def request_topic(key: Scope, candidates: list[AmbientCandidate]) -> Curre
     return await decide_current_turn_with_model(turn, enabled=True)
 
 
+def topic_selection(
+    decision: CurrentTurnDecision | None, candidates: list[AmbientCandidate]
+) -> tuple[AmbientCandidate | None, str]:
+    if decision is None or decision.trace.source != "model":
+        return None, "ambient_select_error"
+    if decision.action != CurrentTurnAction.REPLY:
+        return None, "ambient_model_pass"
+    matches = [item for item in candidates if item.message_id == decision.reply_message_id]
+    if len(matches) != 1:
+        return None, "ambient_invalid_target"
+    return matches[0], "ambient_coalesced"
+
+
 async def choose_topic(key: Scope, candidates: list[AmbientCandidate]) -> None:
-    remaining = MAX_AGE - (asyncio.get_running_loop().time() - candidates[-1].received)
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    decision = None
     try:
-        async with asyncio.timeout(remaining):
+        async with asyncio.timeout_at(candidates[-1].received + MAX_AGE):
             decision = await request_topic(key, candidates)
-    except TimeoutError:
-        for item in candidates:
-            item.skip("ambient_expired")
-        return
     except asyncio.CancelledError:
         for item in candidates:
             item.skip("ambient_coalesced")
         raise
     except Exception as exc:
-        log_rate_limited(
-            logger,
-            "warning",
-            f"ambient_topic_select_failed:{key[0]}:{key[1]}",
-            "Ambient topic selection failed for bot [{}] in group [{}]: [{}]",
-            key[0],
-            key[1],
-            exc,
-        )
-        for item in candidates:
-            item.skip("ambient_no_selection")
-        return
-    matches = [item for item in candidates if item.message_id == decision.reply_message_id]
-    valid = decision.action == CurrentTurnAction.REPLY and decision.trace.source == "model" and len(matches) == 1
+        if loop.time() - candidates[-1].received < MAX_AGE:
+            log_rate_limited(
+                logger,
+                "warning",
+                f"ambient_topic_select_failed:{key[0]}:{key[1]}",
+                "Ambient topic selection failed for bot [{}] in group [{}] with [{}]",
+                key[0],
+                key[1],
+                type(exc).__name__,
+            )
+    finished = loop.time()
+    latency_ms = int((finished - started) * 1000)
+    selected, skip_reason = topic_selection(decision, candidates)
     for item in candidates:
-        if asyncio.get_running_loop().time() - item.received >= MAX_AGE:
-            item.skip("ambient_expired")
-        elif valid and item is matches[0]:
-            item.settle(SpeakDecision(True, "ambient"), decision)
-        else:
-            item.skip("ambient_coalesced" if valid else "ambient_no_selection")
+        expired = finished - item.received >= MAX_AGE
+        chosen = item is selected and not expired
+        reason = "ambient_expired" if expired else "ambient" if chosen else skip_reason
+        result = SpeakDecision(chosen, reason, ambient_batch_size=len(candidates), latency_ms=latency_ms)
+        item.settle(result, decision if chosen else None)
 
 
 _BUFFERS: dict[Scope, AmbientWindow] = {}
