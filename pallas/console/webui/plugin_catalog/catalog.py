@@ -7,7 +7,11 @@ from pathlib import Path
 from typing import Any
 
 from pallas.console.webui import plugin_catalog as _repo
-from pallas.core.platform.bot_runtime.plugin_matrix import extra_package_for_plugin
+from pallas.core.platform.bot_runtime.plugin_matrix import (
+    discover_installed_nonebot_plugin_modules,
+    extra_package_for_plugin,
+    pip_module_installed,
+)
 from pallas.core.platform.plugin_runtime.plugin_identity import canonical_plugin_id
 
 _PACKAGES_DISTRIBUTIONS_TTL_SEC = 60.0
@@ -101,10 +105,14 @@ def build_plugin_catalog_rows(
     global_disable_protected: set[str] | None = None,
 ) -> list[dict[str, Any]]:
     """合并磁盘插件与当前进程已加载插件。"""
-    ignored = ignored or set()
-    hidden = hidden or set()
-    globally_disabled = globally_disabled or set()
-    global_disable_protected = global_disable_protected or set()
+
+    def normalize_names(names: set[str] | None) -> set[str]:
+        return {canonical_plugin_id(name.replace("-", "_")) for name in names or ()}
+
+    ignored = normalize_names(ignored)
+    hidden = normalize_names(hidden)
+    globally_disabled = normalize_names(globally_disabled)
+    global_disable_protected = normalize_names(global_disable_protected)
     _, by_package = _repo._loaded_plugin_index()
     extra_pkgs = _repo.discover_extra_plugin_packages()
     try:
@@ -113,13 +121,6 @@ def build_plugin_catalog_rows(
         top_level_distributions = {}
     rows: list[dict[str, Any]] = []
     seen_packages: set[str] = set()
-
-    def _help_flags(nb_name: str, package: str) -> tuple[bool, bool, bool]:
-        ids = {nb_name, package, f"packages.{package}"}
-        ign = any(x in ignored for x in ids if x)
-        hid = any(x in hidden for x in ids if x)
-        visible = not ign and not hid
-        return visible, ign, hid
 
     def _append_row(
         *,
@@ -136,10 +137,24 @@ def build_plugin_catalog_rows(
         loaded_plugin: object | None = None,
     ) -> None:
         resolved_plugin_id = _repo.resolved_plugin_identity(package, module_name or nb_name)
-        visible, ign, hid = _help_flags(nb_name, resolved_plugin_id)
-        ids = {nb_name, package, resolved_plugin_id, f"packages.{resolved_plugin_id}"}
-        g_disabled = any(x in globally_disabled for x in ids if x)
-        g_protected = any(x in global_disable_protected for x in ids if x)
+        if not _repo.should_show_in_plugin_catalog(resolved_plugin_id):
+            return
+        kind = (meta or {}).get("type")
+        if kind == "library" or (not kind and _repo.is_infrastructure_plugin_name(nb_name, module_name)):
+            role = "infra"
+        ids = normalize_names({nb_name, package, resolved_plugin_id, module_name})
+        ign = bool(ids & ignored)
+        hid = bool(ids & hidden)
+        g_disabled = bool(ids & globally_disabled)
+        g_protected = bool(ids & global_disable_protected)
+        extra = (meta or {}).get("extra")
+        audience = str(extra.get("help_audience", "")).strip().lower() if isinstance(extra, dict) else ""
+        visible = (
+            not (ign or hid or g_disabled)
+            and loaded
+            and role != "infra"
+            and audience not in ("maintainer", "superuser")
+        )
         root = plugin_root
         if root is None and loaded_plugin is not None:
             mod = getattr(loaded_plugin, "module", None)
@@ -171,7 +186,7 @@ def build_plugin_catalog_rows(
             top_level_distributions=top_level_distributions,
         )
         deps_missing: list[str] = []
-        if plugin_source == "community" and root is not None:
+        if plugin_source in {"community", "local"} and root is not None:
             from pallas.core.platform.bot_runtime.plugin_deps import (
                 missing_dependencies,
                 parse_plugin_dependencies,
@@ -209,9 +224,9 @@ def build_plugin_catalog_rows(
 
     all_packages = sorted(set(_repo.discover_plugin_packages()) | set(extra_pkgs.keys()))
     for package in all_packages:
-        if not _repo.should_show_in_plugin_catalog(package):
+        if canonical_plugin_id(package) in seen_packages or not _repo.should_show_in_plugin_catalog(package):
             continue
-        seen_packages.add(package)
+        seen_packages.add(canonical_plugin_id(package))
         local_root = extra_pkgs.get(package)
         main_root = _repo._PLUGINS_ROOT / package
         disk_root = local_root if local_root is not None else main_root
@@ -219,10 +234,10 @@ def build_plugin_catalog_rows(
             continue
         init_path = disk_root / "__init__.py"
         stub = _repo._parse_plugin_metadata_stub(init_path)
-        loaded = package in by_package
-        p = by_package.get(package)
+        p = by_package.get(package) or by_package.get(canonical_plugin_id(package))
+        loaded = p is not None
         nb_name = str(getattr(p, "name", "") or "") if p is not None else package
-        module_name = f"packages.{package}"
+        module_name = _repo._package_dir_to_module_id(local_root) if local_root else f"packages.{package}"
         if p is not None:
             mod = getattr(p, "module", None)
             module_name = getattr(mod, "__name__", "") or module_name
@@ -247,12 +262,12 @@ def build_plugin_catalog_rows(
             loaded_plugin=p,
         )
 
-    for module_path in _repo.discover_pyproject_plugin_modules():
+    for module_path in [*_repo.discover_pyproject_plugin_modules(), *discover_installed_nonebot_plugin_modules()]:
         package = _repo._module_short_name(module_path)
-        if not package or package in seen_packages:
+        if not package or canonical_plugin_id(package) in seen_packages:
             continue
-        seen_packages.add(package)
-        p = by_package.get(package)
+        seen_packages.add(canonical_plugin_id(package))
+        p = by_package.get(package) or by_package.get(canonical_plugin_id(package))
         loaded = p is not None
         nb_name = str(getattr(p, "name", "") or "") if p is not None else package
         module_name = module_path
@@ -268,8 +283,8 @@ def build_plugin_catalog_rows(
             nb_name=nb_name,
             meta=meta,
             loaded=loaded,
-            role="infra",
-            plugin_source="nonebot",
+            role=_repo.package_load_role(package),
+            plugin_source=_repo.classify_distribution_source(module_name) or "pip",
             plugin_source_dir=None,
             has_config=_repo.module_has_config_module(module_name),
             loaded_plugin=p,
@@ -294,7 +309,7 @@ def build_plugin_catalog_rows(
             meta = _repo.metadata_to_dict(getattr(p, "metadata", None)) if p is not None else None
             if meta is None:
                 meta = _repo._pip_plugin_metadata_stub(module_path)
-            if meta is None:
+            if meta is None and not loaded and not pip_module_installed(module_path):
                 continue
             _append_row(
                 package=resolved_plugin_id,
@@ -320,26 +335,23 @@ def build_plugin_catalog_rows(
         if "." in module_name:
             continue
         short = module_name.rsplit(".", 1)[-1] if module_name else ""
-        if short in seen_packages:
+        if canonical_plugin_id(short or nb_name) in seen_packages:
             continue
-        if not _repo.is_infrastructure_plugin_name(nb_name, module_name):
-            continue
-        plugin_metadata = getattr(p, "metadata", None)
         if (
             _repo.classify_distribution_source(nb_name) is None
             and _repo.classify_distribution_source(module_name) is None
-            and plugin_metadata is None
+            and not _repo.is_infrastructure_plugin_name(nb_name, module_name)
         ):
             continue
         pkg_key = short or nb_name
-        seen_packages.add(pkg_key)
+        seen_packages.add(canonical_plugin_id(pkg_key))
         _append_row(
             package=pkg_key,
             module_name=module_name,
             nb_name=nb_name,
             meta=_repo.metadata_to_dict(getattr(p, "metadata", None)),
             loaded=True,
-            role="infra",
+            role=_repo.package_load_role(pkg_key),
             plugin_source=(
                 _repo.classify_distribution_source(nb_name)
                 or _repo.classify_distribution_source(module_name)
@@ -353,7 +365,7 @@ def build_plugin_catalog_rows(
     catalog_role = _repo.resolve_catalog_process_role()
     for row in rows:
         row["catalog_process_role"] = catalog_role
-        row["expected_in_catalog_process"] = _repo.expected_loaded_in_catalog_process(
+        row["expected_in_catalog_process"] = not row["globally_disabled"] and _repo.expected_loaded_in_catalog_process(
             str(row.get("load_role") or ""),
             catalog_role,
         )
