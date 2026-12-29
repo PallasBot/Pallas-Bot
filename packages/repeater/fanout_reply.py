@@ -490,6 +490,10 @@ async def run_repeater_reply_for_bot(bot_id: int, payload: dict[str, Any]) -> No
     peers = [int(x) for x in peers_raw] if isinstance(peers_raw, list) else None
     plan = Responder.pick_fanout_plan(bundle, bot_id, peer_bot_ids=peers)
 
+    if plan is None:
+        step(key, "answer", "duplicate")
+        return
+
     chat = Chat(chat_data)
 
     answers = await chat.answer_from_bundle(bundle, plan=plan)

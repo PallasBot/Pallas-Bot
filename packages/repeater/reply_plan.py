@@ -57,18 +57,30 @@ class ReplyPlanner:
         bot_id: int,
         *,
         peer_bot_ids: list[int] | tuple[int, ...] | None = None,
-    ) -> tuple[list[str], str]:
+    ) -> tuple[list[str], str] | None:
         """各牛从共享候选池选句：按 peer 次序轮转，尽量互不重复。
 
-        池大于牛数时一人一句；池不足时按轮次复用，仍优先错开。
+        池大于牛数时一人一句；普通消息候选耗尽后跳过发送。
         peer_bot_ids 缺省时退回 bot_id 哈希分化（兼容旧调用）。
         """
         # 保序去重，避免池里重复句把多人分到同一句
         pool = distinct_replies(str(raw or "") for raw in bundle.message_pool)
-        if len(pool) <= 1:
+        if not pool:
+            pool = distinct_replies(bundle.answer_list)
+        if bundle.repeat_hit:
             return bundle.answer_list, bundle.answer_keywords
 
         peers = sorted({int(x) for x in (peer_bot_ids or ()) if int(x) > 0})
+        bid = int(bot_id)
+        if peers and bid in peers:
+            idx = peers.index(bid)
+            if len(pool) == 1:
+                return (bundle.answer_list, bundle.answer_keywords) if idx == 0 else None
+            if idx >= len(pool):
+                return None
+        elif len(pool) <= 1:
+            return bundle.answer_list, bundle.answer_keywords
+
         # 跨进程/分片须稳定：勿用 builtin hash（受 PYTHONHASHSEED 影响）
         seed_src = f"{bundle.answer_keywords}|{'|'.join(pool[:24])}".encode()
         seed = int.from_bytes(hashlib.blake2b(seed_src, digest_size=8).digest(), "big")
@@ -76,7 +88,6 @@ class ReplyPlanner:
         shuffled = pool.copy()
         rng.shuffle(shuffled)
 
-        bid = int(bot_id)
         if peers and bid in peers:
             idx = peers.index(bid)
         elif peers:
@@ -89,7 +100,7 @@ class ReplyPlanner:
             )
             idx = solo % len(shuffled)
 
-        text = shuffled[idx % len(shuffled)]
+        text = shuffled[idx if peers and bid in peers else idx % len(shuffled)]
         plan = cls._plan_from_answer_text(text, bundle.answer_keywords)
         if plan is None:
             return bundle.answer_list, bundle.answer_keywords
