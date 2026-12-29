@@ -1220,6 +1220,9 @@ async def deliver_llm_callback_success(
                     task_type=task_type,
                     group_id=int(group_id) if group_id is not None else None,
                     user_id=int(task.get("user_id") or 0) or None,
+                    current_user_text=str(task.get("user_text") or ""),
+                    social_action=str(task.get("social_action") or ""),
+                    reply_target=str(task.get("reply_target") or ""),
                 )
             except Exception:
                 logger.debug("reply effect eval skipped for task [{}]", task_id)

@@ -16,6 +16,8 @@ from pallas.product.llm.offline_quality_eval import (
     summarize_quality_matrix,
 )
 
+_NEGATIVE_QUALITY_SCORES = {"style_meta_leak", "overexplained", "persona_drift", "uncanny_risk"}
+
 
 def default_quality_baseline_path() -> Path:
     env_dir = str(os.environ.get("PALLAS_DATA_DIR") or "").strip()
@@ -166,7 +168,12 @@ def compare_quality_baselines(
                     previous_number = float(previous_score)
                 except (TypeError, ValueError):
                     continue
-                if current_number < previous_number:
+                regressed = (
+                    current_number > previous_number
+                    if score_name in _NEGATIVE_QUALITY_SCORES
+                    else current_number < previous_number
+                )
+                if regressed:
                     score_regressions.append({
                         "bucket": bucket_name,
                         "key": str(key),

@@ -100,6 +100,18 @@ _SUPPORTIVE_CONTEXT_DEFLECTION_RE = re.compile(r"(?:哎呀)?这个我不会嘛[�
 _SUPPORTIVE_HELP_REQUEST_RE = re.compile(
     r"(?:我|自己)不知道(?:该)?怎么办|(?:我|自己)不知所措[，,。！？!?\s]{0,4}(?:我)?该怎么办|(?:我|自己)撑不住"
 )
+_STYLE_REQUEST_RE = re.compile(r"短(?:点|一点|些|句|答)|简短|简洁|精简|少说点|别说太长|别啰嗦")
+_META_STYLE_LEAK_RE = re.compile(
+    r"(?:^|[，,。！!\s])(?:(?:记住了|收到|明白了|好的)[，,、\s]*|(?:以后|之后|后面|接下来))"
+    r"我?都?(?:尽量)?(?:用短句|短答|说短(?:点|一点|些)|短(?:点|一点|些)说|(?:保持)?简短|少说点)"
+    r"(?=$|[，,。！!~～\s])"
+)
+_TOPIC_ENTITY_QUESTION_RE = re.compile(
+    r"[？?]|吗\b|谁|什么|哪|怎么|为何|是否|是不是|多久|概念|介绍|列出|最新|适合|型号|发布"
+)
+_TOPIC_ENTITY_CONTEXT_RE = re.compile(r"(?:里的|中的|叫|属于|人物|角色|作品|游戏|模式|型号|系统|战车)")
+_LATIN_TOPIC_TERM_RE = re.compile(r"(?<![A-Za-z0-9])[A-Z][A-Za-z0-9_-]{3,}(?![A-Za-z0-9])")
+_LATIN_ANY_TERM_RE = re.compile(r"(?<![A-Za-z0-9])[A-Za-z][A-Za-z0-9_-]{3,}(?![A-Za-z0-9])")
 
 
 @dataclass(frozen=True, slots=True)
@@ -211,6 +223,12 @@ def inspect_persona_output(
         rule_ids.append("gender_identity_conflict")
     if _GENERIC_TEMPLATE_CLOSURE_RE.search(plain):
         rule_ids.append("generic_template_closure")
+    if _META_STYLE_LEAK_RE.search(plain) and not _STYLE_REQUEST_RE.search(current):
+        quality_rule_ids.append("meta_style_leak")
+        rule_ids.append("meta_style_leak")
+    if has_unprompted_topic_term(plain, current):
+        quality_rule_ids.append("current_turn_topic_mismatch")
+        rule_ids.append("current_turn_topic_mismatch")
     if short_vent and len(plain) > 16:
         quality_rule_ids.append("short_vent_overexplained")
         rule_ids.append("short_vent_overexplained")
@@ -312,6 +330,19 @@ def _is_bare_self_alias_wake(current_user_text: str, self_aliases: list[str]) ->
     return any(compact == str(alias or "").strip().casefold() for alias in self_aliases if str(alias or "").strip())
 
 
+def has_unprompted_topic_term(text: str, current: str) -> bool:
+    if not current or len(current) > 24 or _TOPIC_ENTITY_QUESTION_RE.search(current):
+        return False
+    if not _TOPIC_ENTITY_CONTEXT_RE.search(text):
+        return False
+    current_terms = {normalize_latin_term(term) for term in _LATIN_ANY_TERM_RE.findall(current)}
+    return any(normalize_latin_term(term) not in current_terms for term in _LATIN_TOPIC_TERM_RE.findall(text))
+
+
+def normalize_latin_term(term: str) -> str:
+    return term.casefold().replace("-", "").replace("_", "")
+
+
 def resolve_persona_output(
     text: str,
     *,
@@ -383,6 +414,10 @@ def persona_output_retry_instruction(rule_ids: tuple[str, ...] | list[str]) -> s
         return "上一句只是泛问，没接住短抱怨。顺手接一句，不反问、不总结、不提建议。"
     if "short_vent_unsolicited_advice" in rules:
         return "上一句擅自安排了下一步。只接住这句情绪，不提建议、做法或时间安排。"
+    if "meta_style_leak" in rules:
+        return "上一句把内部的说话风格调整说出来了。只回答当前这句话，不提记住、短答、短句或之后怎么说。"
+    if "current_turn_topic_mismatch" in rules:
+        return "上一句引入了当前消息没有依据的专名。只围绕当前这句话回答，不补充陌生人物、作品、游戏内容或其他新实体。"
     if "presence_check_overexplained" in rules:
         return "上一句在确认是否在线时补了状态和反问。只回答是否在，四字以内，不追加任何话。"
     if "alias_wake_generic_reply" in rules:

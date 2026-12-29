@@ -12,6 +12,7 @@ from pallas.product.llm.offline_quality_eval import (
     parse_offline_quality_judge,
     run_configured_offline_quality_eval,
 )
+from pallas.product.llm.offline_quality_history import compare_quality_baselines
 from pallas.product.llm.persona_output_firewall import persona_output_retry_instruction
 
 
@@ -48,11 +49,17 @@ def test_extract_visible_reply_from_model_content(raw: str, expected: str) -> No
 
 def test_parse_offline_quality_judge_normalizes_scores() -> None:
     result = parse_offline_quality_judge(
-        '```json\n{"verdict":"retry","scores":{"grounded":5,"naturalness":6,"overexplained":0,"persona_drift":3},"reasons":["too_long"]}\n```'
+        '```json\n{"verdict":"retry","scores":{"relevance":4,"factual_grounding":6,'
+        '"context_continuity":2,"style_meta_leak":0,"grounded":5,"naturalness":6,'
+        '"overexplained":0,"persona_drift":3},"reasons":["too_long"]}\n```'
     )
 
     assert result.verdict == "RETRY"
     assert result.scores == {
+        "relevance": 4,
+        "factual_grounding": 5,
+        "context_continuity": 2,
+        "style_meta_leak": 1,
         "grounded": 5,
         "naturalness": 5,
         "overexplained": 1,
@@ -72,6 +79,20 @@ def test_offline_quality_judge_prompt_defines_score_directions() -> None:
 
     assert "grounded/naturalness：1=差，5=好" in prompt
     assert "overexplained/persona_drift：1=无，5=严重" in prompt
+
+
+def test_compare_quality_baselines_respects_score_directions() -> None:
+    risks = {"style_meta_leak", "overexplained", "persona_drift", "uncanny_risk"}
+    previous_scores = dict.fromkeys(risks | {"relevance", "naturalness"}, 3)
+    current_scores = {**dict.fromkeys(risks, 4), "relevance": 2, "naturalness": 4}
+    previous = {"by_scene": {"fact": {"scores": previous_scores}}}
+    current = {"by_scene": {"fact": {"scores": current_scores}}}
+
+    regressions = compare_quality_baselines(current, previous)["score_regressions"]
+    reverse_regressions = compare_quality_baselines(previous, current)["score_regressions"]
+
+    assert {item["score"] for item in regressions} == risks | {"relevance"}
+    assert {item["score"] for item in reverse_regressions} == {"naturalness"}
 
 
 @pytest.mark.asyncio
@@ -95,6 +116,8 @@ async def test_offline_case_uses_current_target_without_side_effects() -> None:
 
     assert result.reply_text == "能。"
     assert result.firewall_rule_ids == ()
+    assert result.heuristic_scores["relevance"] == 3
+    assert result.heuristic_scores["context_continuity"] == 3
     assert "【本轮回复目标】" in received["messages"][0]["content"]
     assert received["messages"][-1]["role"] == "user"
 

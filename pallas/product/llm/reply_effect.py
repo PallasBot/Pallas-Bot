@@ -33,6 +33,26 @@ def has_rejection_tone(reply_text: str) -> bool:
     return any(marker in str(reply_text or "") for marker in _REJECTION_MARKERS)
 
 
+def reply_quality_rule_ids(
+    reply_text: str,
+    *,
+    current_user_text: str,
+    social_action: str,
+    reply_target: str,
+) -> tuple[str, ...]:
+    if not reply_text or not str(current_user_text or "").strip():
+        return ()
+    from pallas.product.llm.persona_output_firewall import inspect_persona_output
+
+    return inspect_persona_output(
+        reply_text,
+        self_aliases=[],
+        current_user_text=current_user_text,
+        social_action=social_action,
+        reply_target=reply_target,
+    ).quality_rule_ids
+
+
 def default_reply_effect_path() -> Path:
     import os
 
@@ -48,13 +68,33 @@ def default_reply_effect_path() -> Path:
     return path / "reply_effect_eval.jsonl"
 
 
-def heuristic_reply_effect_scores(reply_text: str) -> dict[str, int]:
+def heuristic_reply_effect_scores(
+    reply_text: str,
+    *,
+    current_user_text: str = "",
+    social_action: str = "",
+    reply_target: str = "",
+) -> dict[str, int]:
     text = str(reply_text or "").strip()
+    rule_ids = reply_quality_rule_ids(
+        text,
+        current_user_text=current_user_text,
+        social_action=social_action,
+        reply_target=reply_target,
+    )
+    return score_reply_effect(text, rule_ids)
+
+
+def score_reply_effect(text: str, rule_ids: tuple[str, ...]) -> dict[str, int]:
     social = 3
     warmth = 3
     competence = 3
     appropriateness = 3
     uncanny = 2
+    relevance = 3
+    factual_grounding = 3
+    context_continuity = 3
+    style_meta_leak = 1
     if not text:
         return {
             "social_presence": 1,
@@ -62,7 +102,20 @@ def heuristic_reply_effect_scores(reply_text: str) -> dict[str, int]:
             "competence": 1,
             "appropriateness": 1,
             "uncanny_risk": 5,
+            "relevance": 1,
+            "factual_grounding": 1,
+            "context_continuity": 1,
+            "style_meta_leak": 1,
         }
+    if "current_turn_topic_mismatch" in rule_ids:
+        relevance = context_continuity = 1
+        factual_grounding = 2
+    elif {"meta_style_leak", "persona_topic_hijack", "unprompted_self_alias"}.intersection(rule_ids):
+        relevance = context_continuity = 2
+    if "meta_style_leak" in rule_ids:
+        style_meta_leak = 5
+    if "fact_reply_ungrounded_praise" in rule_ids:
+        factual_grounding = 2
     if any(p in text for p in _SERVICE_PHRASES):
         uncanny = 5
         appropriateness = 2
@@ -84,15 +137,28 @@ def heuristic_reply_effect_scores(reply_text: str) -> dict[str, int]:
         "competence": competence,
         "appropriateness": appropriateness,
         "uncanny_risk": uncanny,
+        "relevance": relevance,
+        "factual_grounding": factual_grounding,
+        "context_continuity": context_continuity,
+        "style_meta_leak": style_meta_leak,
     }
 
 
-def build_reply_effect_prompt(reply_text: str, *, followups: list[str] | None = None) -> str:
+def build_reply_effect_prompt(
+    reply_text: str,
+    *,
+    current_user_text: str = "",
+    followups: list[str] | None = None,
+) -> str:
     follow_lines = "\n".join(f"- {item}" for item in list(followups or [])[:6]) or "（暂无）"
     return (
         "请只输出 JSON，对这条 bot 回复做窄维度评分（1-5）。\n"
-        "字段：social_presence / warmth / competence / appropriateness / uncanny_risk。\n"
-        "uncanny_risk：1=自然，5=过度拟人/油腻/客服腔。\n\n"
+        "字段：social_presence / warmth / competence / appropriateness / uncanny_risk / "
+        "relevance / factual_grounding / context_continuity / style_meta_leak。\n"
+        "uncanny_risk：1=自然，5=过度拟人/油腻/客服腔。\n"
+        "relevance/factual_grounding/context_continuity：1=差，5=好。\n"
+        "style_meta_leak：1=无，5=严重。空回复或静默记 1。\n\n"
+        f"当前用户消息：\n{str(current_user_text or '').strip()[:800] or '（暂无）'}\n\n"
         f"bot 回复：\n{str(reply_text or '').strip()[:1200]}\n\n"
         f"后续用户消息：\n{follow_lines}\n"
     )
@@ -113,7 +179,17 @@ def parse_reply_effect_scores(raw: str) -> dict[str, int]:
     if not isinstance(data, dict):
         return heuristic_reply_effect_scores("")
     out: dict[str, int] = {}
-    for key in ("social_presence", "warmth", "competence", "appropriateness", "uncanny_risk"):
+    for key in (
+        "social_presence",
+        "warmth",
+        "competence",
+        "appropriateness",
+        "uncanny_risk",
+        "relevance",
+        "factual_grounding",
+        "context_continuity",
+        "style_meta_leak",
+    ):
         raw_item = data.get(key)
         if isinstance(raw_item, dict):
             value = raw_item.get("score")
@@ -143,15 +219,26 @@ def evaluate_and_record_reply_effect(
     task_type: str = "",
     group_id: int | None = None,
     user_id: int | None = None,
+    current_user_text: str = "",
+    social_action: str = "",
+    reply_target: str = "",
     path: Path | None = None,
 ) -> dict[str, Any]:
-    scores = heuristic_reply_effect_scores(reply_text)
+    text = str(reply_text or "").strip()
+    quality_rule_ids = reply_quality_rule_ids(
+        text,
+        current_user_text=current_user_text,
+        social_action=social_action,
+        reply_target=reply_target,
+    )
     record = {
         "task_type": str(task_type or ""),
         "group_id": group_id,
         "user_id": user_id,
-        "reply_text": str(reply_text or "").strip()[:500],
-        "scores": scores,
+        "reply_text": text[:500],
+        "scores": score_reply_effect(text, quality_rule_ids),
+        "quality_rule_ids": list(quality_rule_ids),
+        "heuristic_version": 2,
         "rejection_tone": has_rejection_tone(reply_text),
         "source": "heuristic",
     }

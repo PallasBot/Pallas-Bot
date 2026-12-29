@@ -253,6 +253,53 @@ def test_allows_brief_fact_reply() -> None:
     assert result.rule_ids == ()
 
 
+@pytest.mark.parametrize(
+    ("current", "reply"),
+    [
+        ("以后说短点就行", "记住了，之后短点说。"),
+        ("我今天剪头发了", "后面短点好看。"),
+        ("打王者", "好啊。"),
+        ("打王者", "Nice。"),
+        ("她是谁", "游戏里的 Cellinia。"),
+        ("新游戏叫t90m", "游戏叫 T-90M。"),
+    ],
+)
+def test_allows_relevant_style_acknowledgement_and_entity_replies(current: str, reply: str) -> None:
+    result = inspect_persona_output(reply, self_aliases=[], current_user_text=current, social_action="ANSWER")
+
+    assert result.rule_ids == ()
+
+
+@pytest.mark.parametrize(
+    ("text", "current_user_text", "rule_id"),
+    [
+        ("记住了，短答。", "一月份蛊真人要继续开始写了", "meta_style_leak"),
+        ("后面我说短点", "今天出门穿什么", "meta_style_leak"),
+        ("之后都用短句。", "我刚看完这本书", "meta_style_leak"),
+        ("王者里的 Crowbar。", "打王者", "current_turn_topic_mismatch"),
+    ],
+)
+def test_current_turn_quality_rules_retry_before_delivery(
+    text: str,
+    current_user_text: str,
+    rule_id: str,
+) -> None:
+    decision = resolve_persona_output(
+        text,
+        policy=enabled_policy(),
+        self_aliases=[],
+        fallback_text="先按当前这句说。",
+        current_user_text=current_user_text,
+        social_action="ANSWER",
+        reply_target="answer",
+    )
+
+    assert decision.action == "retry"
+    assert decision.trace["rule_ids"] == [rule_id]
+    assert decision.trace["chat_quality"]["rule_ids"] == [rule_id]
+    assert "Crowbar" not in str(decision.trace)
+
+
 def test_allows_complete_short_fact_reply() -> None:
     result = inspect_persona_output(
         "还得再跑一趟才行。",

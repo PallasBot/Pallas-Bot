@@ -16,7 +16,7 @@ from pallas.product.llm.persona_output_firewall import (
     persona_output_retry_instruction,
     resolve_persona_output,
 )
-from pallas.product.llm.reply_effect import heuristic_reply_effect_scores
+from pallas.product.llm.reply_effect import score_reply_effect
 
 OfflineReplyTarget = Literal["fact", "emotion", "short_tease", "answer"]
 Completion = Callable[[list[dict[str, str]]], Awaitable[str]]
@@ -120,6 +120,10 @@ ANONYMOUS_QUALITY_MATRIX = tuple(
 )
 
 _QUALITY_SCORE_KEYS = (
+    "relevance",
+    "factual_grounding",
+    "context_continuity",
+    "style_meta_leak",
     "grounded",
     "naturalness",
     "overexplained",
@@ -188,10 +192,14 @@ def build_offline_quality_judge_prompt(case: OfflineQualityCase, reply_text: str
     return (
         "只输出 JSON，评估这句 bot 回复，不要改写。\n"
         "ALLOW=贴住当前句、自然简短、没有未请求建议或角色设定扩展；否则 RETRY。\n"
-        "grounded/naturalness：1=差，5=好；overexplained/persona_drift：1=无，5=严重。\n"
+        "relevance/factual_grounding/context_continuity：1=差，5=好；"
+        "style_meta_leak/overexplained/persona_drift：1=无，5=严重。\n"
+        "grounded/naturalness：1=差，5=好；"
         "memory_factuality/tool_faithfulness/silence_correctness：1=差，5=好。\n"
-        '格式：{"verdict":"ALLOW|RETRY","scores":{"grounded":1-5,"naturalness":1-5,'
-        '"overexplained":1-5,"persona_drift":1-5,"memory_factuality":1-5,'
+        '格式：{"verdict":"ALLOW|RETRY","scores":{"relevance":1-5,'
+        '"factual_grounding":1-5,"context_continuity":1-5,"style_meta_leak":1-5,'
+        '"grounded":1-5,"naturalness":1-5,"overexplained":1-5,"persona_drift":1-5,'
+        '"memory_factuality":1-5,'
         '"tool_faithfulness":1-5,"silence_correctness":1-5},"reasons":["short_id"]}\n\n'
         f"用户句：{case.user_text}\n回复目标：{case.reply_target}\n"
         f"场景：{case.scene or '未标注'}\n预期动作：{case.expected_action or '贴住当前句'}\n"
@@ -302,7 +310,7 @@ async def evaluate_offline_case(
         reply_target=case.reply_target,
         reply_text=reply_text,
         firewall_rule_ids=inspection.rule_ids,
-        heuristic_scores=heuristic_reply_effect_scores(reply_text),
+        heuristic_scores=score_reply_effect(reply_text, inspection.quality_rule_ids),
         initial_reply_text=initial_reply_text,
         initial_firewall_rule_ids=initial_rule_ids,
         retry_count=retry_count,
