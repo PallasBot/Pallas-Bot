@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Pallas-Bot 控制台 API",
-    "version": "v4.9.2-11-g7ec701e9-dirty",
+    "version": "v4.10.0-5-g1e31fcb0-dirty",
     "description": "仅包含控制台 API 前缀下的接口。"
   },
   "paths": {
@@ -46952,7 +46952,8 @@
             "type": "string",
             "enum": [
               "solid",
-              "glass"
+              "glass",
+              "liquid"
             ],
             "title": "Surfacestyle",
             "default": "glass"

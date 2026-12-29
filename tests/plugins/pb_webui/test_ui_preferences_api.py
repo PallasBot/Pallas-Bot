@@ -126,6 +126,11 @@ def test_authenticated_read_defaults_and_cas(client, tmp_path):
         state = get(client)
         assert all(state["prefs"][key] == value for key, value in visual.items())
         assert state["wallpaper"]["blur"] == wallpaper_blur
+    liquid = client.patch(
+        f"{BASE}/ui", headers=HEADERS, json={"revision": get(client)["revision"], "prefs": {"surfaceStyle": "liquid"}}
+    )
+    assert liquid.status_code == 200
+    assert get(client)["prefs"]["surfaceStyle"] == "liquid"
     for bad in [
         {"prefs": {"controlRadius": 25}},
         {"prefs": {"controlRadius": -1}},

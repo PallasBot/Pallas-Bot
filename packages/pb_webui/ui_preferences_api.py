@@ -53,7 +53,7 @@ class UiPrefs(_StrictModel):
     theme: Literal["dark", "light", "system"] = "system"
     controlRadius: Integer = Field(default=10, ge=0, le=24)
     radius: Literal["tight", "default", "round"] = "default"
-    surfaceStyle: Literal["solid", "glass"] = "glass"
+    surfaceStyle: Literal["solid", "glass", "liquid"] = "glass"
     density: Literal["comfortable", "compact"] = "comfortable"
     motionPreference: Literal["standard", "gentle", "off"] = "standard"
     accentPreset: Literal["sky", "indigo", "emerald", "rose", "amber", "violet", "custom"] = "violet"
