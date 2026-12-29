@@ -631,6 +631,7 @@ class LlmWebuiConfig(BaseModel):
     jina_api_key: str = search_key_field("Jina")
     brave_api_key: str = search_key_field("Brave Search")
     stepsearch_api_key: str = search_key_field("阶跃 StepSearch")
+    searchapi_api_key: str = search_key_field("SearchApi")
     anysearch_anonymous: bool = Field(
         default=False,
         description=field_help("未填写密钥时允许向 AnySearch 发送搜索词", "按 IP 限额，密钥失效不会自动改用匿名访问"),

@@ -1,3 +1,4 @@
+import asyncio
 import importlib.util
 import json
 import os
@@ -545,7 +546,7 @@ def isolated_webui_settings(tmp_path, monkeypatch):
     for key in list(os.environ):
         if key.upper().startswith((
             "LLM_", "TAVILY_", "WEB_SEARCH_", "KEENABLE_", "TINYFISH_", "DEEPSEEK_SEARCH_",
-            "ANYSEARCH_", "FIRECRAWL_", "EXA_", "BOCHA_", "JINA_", "BRAVE_", "STEPSEARCH_",
+            "ANYSEARCH_", "FIRECRAWL_", "EXA_", "BOCHA_", "JINA_", "BRAVE_", "STEPSEARCH_", "SEARCHAPI_",
         )):
             monkeypatch.delenv(key, raising=False)
     rs.clear_merged_repo_settings_cache()
@@ -840,6 +841,99 @@ async def test_tinyfish_search_backend_sends_get_with_its_own_key(isolated_webui
     apply_webui_env_section_patch("llm", {"deepseek_search_api_key": "ds-test-key"})
     assert (await web.handle_web_search({"query": "401"}))["ok"] is True
     assert [r.url.host for r in requests[count:]] == ["api.search.tinyfish.ai", "api.deepseek.com"]
+
+
+async def test_searchapi_search_backend_keeps_text_only_and_reports_failures(
+    isolated_webui_settings, monkeypatch, caplog
+) -> None:
+    import httpx
+
+    from pallas.console.webui import apply_webui_env_section_patch
+    from pallas.product.llm.search_health import SearchHealth
+    from pallas.product.llm.tools import web
+
+    image = "data:image/png;base64,iVBORw0KGgo="
+    goto = "https://www.google.com/goto?url=abc"
+    ok = {"search_metadata": {"status": "Success"}}
+    rows = [
+        {
+            "title": "Goto", "link": goto, "domain": "example.com", "date": "2 days ago", "snippet": "S",
+            "favicon": image, "thumbnail": image, "sitelinks": {"inline": [{"image": image}]},
+        },
+        "not a result",
+        {"title": "No link", "thumbnail": image},
+        {"title": "L" * 200, "link": goto, "domain": "  example.org\n"},
+        {"title": "Wide", "link": goto, "domain": "d" * 120 + ".example.net"},
+        {"link": goto},
+        *({"title": f"T{i}", "link": f"https://example.com/{i}", "domain": "example.com"} for i in range(8)),
+    ]
+    replies = {
+        "rows": (200, {**ok, "organic_results": rows, "knowledge_graph": {"image": image}}),
+        "missing": (200, ok),
+        "empty": (200, {**ok, "organic_results": []}),
+        "no results": (200, {**ok, "error": "Google didn't return any results."}),
+        "401": (401, {"error": "secret body"}),
+        "429": (429, {"error": "secret body"}),
+        "error in 200": (200, {**ok, "error": "secret body"}),
+        "failed": (200, {"search_metadata": {"status": "Error"}}),
+        "no status": (200, {"organic_results": []}),
+        "not an object": (200, ["secret body"]),
+        "not a list": (200, {**ok, "organic_results": {"title": "secret body"}}),
+        "empty dict": (200, {**ok, "organic_results": {}}),
+        "no usable row": (200, {**ok, "organic_results": ["secret body"]}),
+    }
+    sent: list[httpx.Request] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        if request.url.host == "api.search.tinyfish.ai":
+            return httpx.Response(200, json={"results": [{"title": "Fallback"}]})
+        query = request.url.params["q"]
+        if query == "offline":
+            raise httpx.ConnectError("secret body")
+        if query == "slow":
+            await asyncio.sleep(5)
+            return httpx.Response(200, json={**ok, "organic_results": [{"title": "Late", "link": "https://example.com/late"}]})
+        status, body = replies[query]
+        return httpx.Response(status, json=body)
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real_client(transport=httpx.MockTransport(handler), **kw))
+    monkeypatch.setattr(web, "search_health", SearchHealth())
+
+    apply_webui_env_section_patch("llm", {"searchapi_api_key": " sa-test-key ", "web_search_provider": "keenable"})
+    assert (await web.handle_web_search({"query": "rows"}))["error"] == "web_search_unconfigured"
+    assert not sent
+
+    apply_webui_env_section_patch("llm", {"web_search_provider": "searchapi"})
+    found, empty = await asyncio.gather(*(web.handle_web_search({"query": q}) for q in ("rows", "empty")))
+    assert "data:image" not in json.dumps(found)
+    results = found["result"]["results"]
+    assert results[0] == {"title": "Goto (example.com)", "url": goto, "snippet": "2 days ago — S"}
+    assert len(results[1]["title"]) == 160 and results[1]["title"].endswith("L (example.org)")
+    assert len(results[2]["title"]) <= 160 and "\n" not in results[2]["title"]
+    assert results[3] == {"title": goto, "url": goto, "snippet": ""}
+    assert results[4] == {"title": "T0", "url": "https://example.com/0", "snippet": ""}
+    assert len(results) == 8
+    assert empty["result"]["count"] == 0
+    assert sent[0].method == "GET"
+    assert str(sent[0].url) == "https://www.searchapi.io/api/v1/search?engine=google&q=rows"
+    assert sent[0].headers["authorization"] == "Bearer sa-test-key"
+
+    for query in ("missing", "no results"):
+        assert (await web.handle_web_search({"query": query}))["result"]["results"] == []
+    caplog.set_level("DEBUG")
+    monkeypatch.setattr(web, "WEB_SEARCH_BACKEND_TIMEOUT_SEC", 0.2)
+    for query in (*list(replies)[4:], "offline", "slow"):
+        monkeypatch.setattr(web, "search_health", SearchHealth())
+        failed = await web.handle_web_search({"query": query})
+        assert failed["error"] == "web_search_failed", query
+        assert "sa-test-key" not in str(failed) + caplog.text
+        assert "secret body" not in str(failed) + caplog.text
+
+    apply_webui_env_section_patch("llm", {"tinyfish_api_key": "tf-test-key", "web_search_fallback_order": ["tinyfish"]})
+    fallback = await web.handle_web_search({"query": "error in 200"})
+    assert fallback["result"]["results"][0]["title"] == "Fallback"
 
 
 def test_runtime_snapshot_webui_opt_in_roundtrip(isolated_webui_settings) -> None:

@@ -15,6 +15,7 @@ WebSearchProvider = Literal[
     "jina",
     "brave",
     "stepsearch",
+    "searchapi",
 ]
 DEFAULT_FALLBACK = ("deepseek", "tavily", "tinyfish")
 
@@ -55,4 +56,5 @@ PROVIDERS: dict[WebSearchProvider, SearchProvider] = {
     "jina": SearchProvider("Jina", "https://s.jina.ai/", "jina_api_key"),
     "brave": SearchProvider("Brave Search", "https://api.search.brave.com/res/v1/web/search", "brave_api_key"),
     "stepsearch": SearchProvider("阶跃 StepSearch", "https://api.stepfun.com/v1/search", "stepsearch_api_key"),
+    "searchapi": SearchProvider("SearchApi", "https://www.searchapi.io/api/v1/search", "searchapi_api_key"),
 }

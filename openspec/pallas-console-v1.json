@@ -46548,7 +46548,8 @@
               "bocha",
               "jina",
               "brave",
-              "stepsearch"
+              "stepsearch",
+              "searchapi"
             ],
             "title": "Provider"
           }
