@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Pallas-Bot 控制台 API",
-    "version": "v4.8.1-6-g19ad6709-dirty",
+    "version": "v4.9.2-11-g7ec701e9-dirty",
     "description": "仅包含控制台 API 前缀下的接口。"
   },
   "paths": {
@@ -45853,7 +45853,7 @@
           },
           "offset": {
             "type": "integer",
-            "maximum": 50000.0,
+            "maximum": 9.223372036854776e+18,
             "minimum": 0.0,
             "title": "Offset",
             "default": 0
@@ -45886,13 +45886,23 @@
           "has_more": {
             "type": "boolean",
             "title": "Has More"
+          },
+          "max_records": {
+            "type": "integer",
+            "title": "Max Records"
+          },
+          "max_bytes": {
+            "type": "integer",
+            "title": "Max Bytes"
           }
         },
         "type": "object",
         "required": [
           "archive_enabled",
           "recent",
-          "has_more"
+          "has_more",
+          "max_records",
+          "max_bytes"
         ],
         "title": "RepeaterArchiveSearchData"
       },

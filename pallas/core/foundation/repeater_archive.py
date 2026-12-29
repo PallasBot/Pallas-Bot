@@ -320,7 +320,13 @@ def search_records(
 ) -> dict[str, Any]:
     from pallas.core.foundation.task_body_observation import body_preview_text
 
-    empty = {"archive_enabled": False, "recent": [], "has_more": False}
+    empty = {
+        "archive_enabled": False,
+        "recent": [],
+        "has_more": False,
+        "max_records": archive_max_records(),
+        "max_bytes": archive_max_bytes(),
+    }
     epoch = _epoch
     if epoch is None:
         return empty
@@ -364,8 +370,8 @@ def search_records(
                     if reply:
                         timeline["trigger_preview"]["reply_text"] = reply
                 recent.append(timeline)
-            return (
-                {"archive_enabled": True, "recent": recent, "has_more": len(rows) > limit} if _epoch == epoch else empty
-            )
+            if _epoch != epoch:
+                return empty
+            return {**empty, "archive_enabled": True, "recent": recent, "has_more": len(rows) > limit}
     except (OSError, sqlite3.Error):
         return empty

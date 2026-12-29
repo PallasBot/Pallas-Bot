@@ -835,7 +835,7 @@ class RepeaterArchiveSearch(BaseModel):
     message_id: int | None = None
     bot_id: int | None = Field(default=None, gt=0)
     group_id: int | None = Field(default=None, gt=0)
-    offset: int = Field(default=0, ge=0, le=50_000)
+    offset: int = Field(default=0, ge=0, le=2**63 - 1)
     limit: int = Field(default=50, ge=1, le=100)
 
 
@@ -843,6 +843,8 @@ class RepeaterArchiveSearchData(BaseModel):
     archive_enabled: bool
     recent: list[RepeaterTimeline]
     has_more: bool
+    max_records: int
+    max_bytes: int
 
 
 class RepeaterTraceData(BaseModel):

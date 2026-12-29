@@ -1,5 +1,6 @@
 """Local repeater diagnostics are opt-in, bounded and searchable after restart."""
 
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -121,6 +122,11 @@ def test_expiry_and_limits(configured, monkeypatch):
     archive.configure_archive(True)
     epoch = archive.archive_epoch()
     monkeypatch.setattr(archive, "MAX_RECORDS", 2)
+    monkeypatch.setattr(archive, "MAX_BYTES", 4096)
+    monkeypatch.delenv("PALLAS_REPEATER_ARCHIVE_MAX_RECORDS", raising=False)
+    monkeypatch.delenv("PALLAS_REPEATER_ARCHIVE_MAX_BYTES", raising=False)
+    result = archive.search_records()
+    assert (result["max_records"], result["max_bytes"]) == (2, 4096)
     for i in range(3):
         configured[0] += 1
         archive._write_batch(epoch, [entry(configured[0], i + 1, "x" * 30)])
@@ -137,7 +143,33 @@ def test_expiry_and_limits(configured, monkeypatch):
     for i in range(2):
         configured[0] += 1
         archive._write_batch(epoch, [entry(configured[0], 10 + i, "env override")])
-    assert [row["message_id"] for row in archive.search_records()["recent"]] == [11]
+    result = archive.search_records()
+    assert [row["message_id"] for row in result["recent"]] == [11]
+    assert (result["max_records"], result["max_bytes"]) == (1, 1048576)
+
+
+def test_search_paginates_past_50000_records(configured, monkeypatch):
+    from packages.pb_webui.console_openapi_models import RepeaterArchiveSearch
+
+    monkeypatch.setenv("PALLAS_REPEATER_ARCHIVE_MAX_RECORDS", "70000")
+    archive.configure_archive(True)
+    now = configured[0]
+    timeline = json.dumps(entry(now, 1, None).timeline)
+    with archive._transaction(write=True) as db:
+        db.execute(
+            """WITH RECURSIVE ids(id) AS (
+                   VALUES (1) UNION ALL SELECT id + 1 FROM ids WHERE id < 60002
+               )
+               INSERT INTO entries
+               SELECT 2, id, 1, ?, ?, ?, json_set(?, '$.message_id', id), NULL, '[]', 0, ?
+               FROM ids""",
+            (now, now + 3600, now, timeline, len(timeline)),
+        )
+    for offset, has_more in ((60_000, True), (60_001, False)):
+        request = RepeaterArchiveSearch(offset=offset, limit=1)
+        result = archive.search_records(**request.model_dump())
+        assert [row["message_id"] for row in result["recent"]] == [offset + 1]
+        assert result["has_more"] is has_more
 
 
 @pytest.mark.asyncio
