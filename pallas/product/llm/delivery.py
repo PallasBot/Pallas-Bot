@@ -743,12 +743,13 @@ async def deliver_llm_callback_success(
     from pallas.product.llm.output_filter import profile_for_task_type, resolve_output_filtered_chat_reply
     from pallas.product.llm.structured_reply import parse_structured_reply
 
-    if reply_text and profile_for_task_type(task_type) is not None:
+    chat_profile = profile_for_task_type(task_type) is not None
+    if reply_text and chat_profile:
         reply_text, marker_intent = extract_sticker_marker(reply_text)
 
     had_reply_before_filter = bool(reply_text)
     structured_reply = StructuredChatReply.single(reply_text)
-    if profile_for_task_type(task_type) is not None:
+    if chat_profile:
         structured_reply = parse_structured_reply(reply_text)
     structured_reply = resolve_output_filtered_chat_reply(task, structured_reply)
     from pallas.product.llm.tools.social import extract_mention_tokens
@@ -821,9 +822,12 @@ async def deliver_llm_callback_success(
             delivery_segments = []
             reply_text = ""
     if delivery_segments:
-        from pallas.product.llm.reply_postprocess import apply_reply_postprocess
+        from pallas.product.llm.reply_postprocess import allows_casual_period_removal, apply_reply_postprocess
 
         cfg = get_llm_config()
+        trim_enabled = bool(cfg.llm_reply_trim_terminal_period_enabled) and (
+            not chat_profile or allows_casual_period_removal(task)
+        )
         delivery_segments = [
             processed
             for segment in delivery_segments
@@ -833,7 +837,7 @@ async def deliver_llm_callback_success(
                     enabled=bool(cfg.llm_reply_postprocess_enabled),
                     typo_enabled=bool(cfg.llm_reply_typo_enabled),
                     typo_rate=float(cfg.llm_reply_typo_rate),
-                    trim_terminal_period_enabled=bool(cfg.llm_reply_trim_terminal_period_enabled),
+                    trim_terminal_period_enabled=trim_enabled,
                     trim_terminal_period_rate=float(cfg.llm_reply_trim_terminal_period_rate),
                 )
             )

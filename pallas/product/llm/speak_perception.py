@@ -39,6 +39,8 @@ class SpeakDecision:
     should_speak: bool
     reason: str
     score: int = 0
+    ambient_batch_size: int = 0
+    latency_ms: int | None = None
 
 
 def clear_speak_perception_state() -> None:

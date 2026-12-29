@@ -838,7 +838,7 @@ class LlmWebuiConfig(BaseModel):
         default=True,
         description=field_help(
             "短句末尾要不要偶尔不打句号",
-            "只作用于 24 字以内的单句陈述；问号、感叹号、多句和长答不动",
+            "只作用于 28 字以内的闲聊单句，答疑、严肃场景和多句回复保留句号",
             "默认开。关闭后始终保留模型给出的句号",
         ),
     )

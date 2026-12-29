@@ -617,7 +617,13 @@ def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open
     monkeypatch.setattr(chat_message, "current_turn_model_configured", lambda: False)
     monkeypatch.setattr(chat_message, "is_llm_chat_service_enabled", lambda: True)
     monkeypatch.setattr(chat_message, "enqueue_chat", lambda bot, event, **kw: selected.append(kw))
-    monkeypatch.setattr(chat_message, "emit_turn_telemetry", lambda **kw: None)
+    speaks = {}
+
+    def capture_speak(**fields):
+        if fields["stage"] == "speak":
+            speaks[fields["message_id"]] = fields
+
+    monkeypatch.setattr(chat_message, "emit_turn_telemetry", capture_speak)
 
     async def say(group, speaker, mid, body):
         event = SimpleNamespace(
@@ -662,6 +668,9 @@ def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open
         assert job is not None
         await job
         assert choose_topic.await_count == 1
+        assert speaks[23].get("latency_ms") is None
+        assert speaks[-27]["signals"] == ("ambient_batch_2",)
+        assert speaks[-27]["latency_ms"] >= 0
         import json
 
         options = json.loads(choose_topic.await_args.args[0][-1]["content"])
@@ -699,11 +708,14 @@ def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open
         await say(50, 8, 29, "我第一次做陶杯成功了！")
         await window_for((9, 50)).finish()
         assert len(selected) == 2
+        assert speaks[28]["reason"] == "ambient_invalid_target"
         # 没有历史也能观察。PASS 不消耗发言冷却。
         choose_topic.return_value = {"content": '{"action":"PASS"}'}
         await say(57, 7, 101, "面包烤成了板砖，笑死")
         await window_for((9, 57)).finish()
         assert choose_topic.await_count == 3
+        assert speaks[101]["reason"] == "ambient_model_pass"
+        assert speaks[101]["signals"] == ("ambient_batch_1",)
         monkeypatch.setattr(behavior_feedback, "_social_history", {
             (9, 57, 7): behavior_feedback.SocialHistory(topics={"面包": 1}),
             (9, 59, 7): behavior_feedback.SocialHistory(scenes={"smalltalk": 1}),
@@ -724,6 +736,7 @@ def test_group_activity_suppresses_unanswered_and_group_dialogue_but_allows_open
         choose_topic.return_value = {"content": "invalid"}
         await window_for((9, 59)).finish()
         assert len(selected) == 2
+        assert speaks[106]["reason"] == "ambient_select_error"
         assert json.loads(choose_topic.await_args.args[0][-1]["content"])[0]["reception"] == 1
         await say(51, 7, 26, "大家有没有做面包的建议？")
         await say(51, 8, -27, "我第一次做陶杯成功了！")
@@ -810,7 +823,7 @@ async def test_choose_topic_settles_candidates_on_cancel_and_error(monkeypatch: 
 
     monkeypatch.setattr(win, "request_topic", _fail)
     await win.choose_topic((1, 2), [_make_candidate(1), _make_candidate(2)])
-    assert reasons == ["ambient_no_selection", "ambient_no_selection"]
+    assert reasons == ["ambient_select_error", "ambient_select_error"]
 
     reasons.clear()
     started = asyncio.Event()

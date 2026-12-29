@@ -57,6 +57,30 @@ def test_bubble_delay_reads_llm_config(monkeypatch) -> None:
     assert delay == 3.0
 
 
+def test_casual_period_postprocess_boundaries() -> None:
+    from pallas.product.llm.reply_postprocess import trim_terminal_period
+
+    for text in ("刚打完3把。", "这波SSR不错。", "面包、牛奶，都要。", "哈" * 27 + "。"):
+        assert trim_terminal_period(text, trim_rate=1) == text[:-1]
+    for text in (
+        "哈" * 28 + "。", "。", "PASS", "好。。", "好。行。", "好……", "好.", "版本 1.2。",
+        "先看：这里。", "先看\n这里。", "1、看这里。", "一、看这里。", "看 https://a。", "用 `echo`。",
+    ):
+        assert trim_terminal_period(text, trim_rate=1) == text
+
+
+def test_casual_period_respects_task_context() -> None:
+    from pallas.product.llm.reply_postprocess import allows_casual_period_removal
+
+    task = {"behavior_scene": "smalltalk", "reply_target": "short_tease"}
+    assert allows_casual_period_removal(task)
+    for context in (
+        {"behavior_scene": "light_help"}, {"scene": "conflict"}, {"reply_target": "answer"},
+        {"reply_target": "fact"}, {"seriousness": "serious"}, {"needs_grounding": True},
+    ):
+        assert not allows_casual_period_removal(task | context)
+
+
 def test_reply_postprocess_schema_no_longer_advertises_sentence_splitting() -> None:
     description = str(LlmWebuiConfig.model_fields["llm_reply_postprocess_enabled"].description or "")
 
@@ -199,7 +223,15 @@ async def test_drunk_reply_splits_into_bubbles_and_extracts_sticker(monkeypatch:
 
 
 @pytest.mark.asyncio
-async def test_delivery_keeps_complete_reply_as_one_bubble(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    ("enabled", "band", "text", "expected"),
+    [
+        (True, "complete", "这个参数需要先填写地址，再保存并重启服务。", "这个参数需要先填写地址，再保存并重启服务。"),
+        (False, "short", "刚打完3把。", "刚打完3把。"),
+        (True, "short", "刚打完3把。", "刚打完3把"),
+    ],
+)
+async def test_delivery_trims_only_enabled_casual_bubbles(monkeypatch, enabled, band, text, expected) -> None:
     sender = AsyncMock(return_value=type("Receipt", (), {"delivered": True, "message_id": 10})())
     monkeypatch.setattr(
         "pallas.core.platform.ai_callback.delivery.send_group_message_with_receipt",
@@ -209,7 +241,8 @@ async def test_delivery_keeps_complete_reply_as_one_bubble(monkeypatch: pytest.M
         llm_delivery,
         "get_llm_config",
         lambda: LlmConfig(
-            llm_reply_trim_terminal_period_enabled=False,
+            llm_reply_trim_terminal_period_enabled=enabled,
+            llm_reply_trim_terminal_period_rate=1,
         ),
     )
 
@@ -220,20 +253,20 @@ async def test_delivery_keeps_complete_reply_as_one_bubble(monkeypatch: pytest.M
             "bot_id": 99,
             "group_id": 42,
             "user_id": 7,
-            "reply_total_length_band": "complete",
+            "reply_total_length_band": band,
         },
         bot=object(),
         group_id=42,
         bot_id=99,
         bot_id_str="99",
-        text="这个参数需要先填写地址，再保存并重启服务。",
+        text=text,
         parsed_agent_trace=None,
         history_summary=None,
         history_keep_messages=None,
         sleeper=lambda _delay: None,
     )
 
-    assert [call.args[2] for call in sender.await_args_list] == ["这个参数需要先填写地址，再保存并重启服务。"]
+    assert [call.args[2] for call in sender.await_args_list] == [expected]
 
 
 @pytest.mark.asyncio

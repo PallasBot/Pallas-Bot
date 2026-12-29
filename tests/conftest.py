@@ -215,3 +215,14 @@ def _reset_nonebot_plugin_registry():
     nb_plugin._plugins.update(saved_plugins)
     nb_plugin._managers[:] = saved_managers
     nb_manager._current_plugin.set(saved_current_plugin)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_turn_telemetry(tmp_path):
+    from pallas.product.llm import turn_telemetry
+
+    turn_telemetry._DEFAULT_WRITER = turn_telemetry.TurnTelemetryWriter(tmp_path / "llm_telemetry")
+    try:
+        yield
+    finally:
+        turn_telemetry.reset_default_writer_for_tests()
