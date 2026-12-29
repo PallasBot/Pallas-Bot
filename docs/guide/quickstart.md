@@ -4,11 +4,14 @@
 
 ## 1. 选择部署方式
 
-- **推荐：[Docker 部署](https://PallasBot.github.io/Pallas-Bot-Docs/maintainer/deploy/docker)**。Compose 一起启动 Bot 和 PostgreSQL；适合 Windows、macOS、Linux。页面里的初始化脚本会询问 QQ 号并自动生成随机数据库密码、启动服务。
+- **Windows x64 本机：[下载牛牛桌面版](https://github.com/PallasBot/Pallas-Bot-Desktop/releases/latest)**。初次部署选择 `Setup` 安装版，引导安装 Python、`uv` 与牛牛本体，默认使用 SQLite；也可连接已有 PostgreSQL 或 MongoDB。已有后端可选择 `Portable` 便携版，连接运行中的控制台或选择已有后端目录，不会自动下载后端。
+- **服务器或容器：[Docker 部署](https://PallasBot.github.io/Pallas-Bot-Docs/maintainer/deploy/docker)**。Compose 一起启动 Bot 和 PostgreSQL；适合 Windows、macOS、Linux。页面里的初始化脚本会询问 QQ 号并自动生成随机数据库密码、启动服务。
 - **不用 Docker：[Release 部署包](https://PallasBot.github.io/Pallas-Bot-Docs/maintainer/install/bot)**。下载命令行用的 `.tar.gz`，不是图形安装器；需 Python 3.12、`uv` 和 PostgreSQL。
 - **要改代码：[源码安装](install-source.md)**。另需 Git；非 Docker 路径先看[环境准备](prepare-environment.md)。
 
-按上面的教程填写 `superusers` 并启动牛牛（Docker 初始化脚本只需输入 QQ 号）。确认程序一直在运行，日志里没有反复报数据库连接失败，就可以登录控制台了。
+桌面版当前尚未进行 Windows 代码签名，请从官方发布页下载并对照同版 `SHA256SUMS.txt` 校验。首次准备需联网，不会自动安装 QQ 协议端或 PostgreSQL、MongoDB 服务。安装、连接及排障详见[桌面版说明](https://github.com/PallasBot/Pallas-Bot-Desktop#readme)。
+
+按所选教程配置管理员 QQ 并启动牛牛（桌面版引导与 Docker 初始化脚本均提供填写入口；手动部署填写 `superusers`）。确认程序一直在运行，日志里没有反复报数据库连接失败，就可以登录控制台了。
 
 <details>
 <summary>下载慢或失败怎么办？</summary>
@@ -42,7 +45,7 @@ ssh -N -L 127.0.0.1:18088:127.0.0.1:8088 user@server
 
 ## 2. 登录控制台
 
-第一次登录，用启动日志里的**控制台初始密钥**。Docker 初始化脚本会在结束时打印密钥；错过时可运行 `docker compose --env-file ./pallas-bot/config/compose.env exec -T pallasbot cat /app/data/pallas_console/default_login_password.txt`（修改过密钥后该文件会移除），或查看 `docker compose logs pallasbot`。看到[控制台首页](web-console.md)时，牛牛还没连上 QQ 也正常。
+第一次登录，用**控制台初始密钥**。桌面版首次打开控制台时会提示并可复制密钥，手动部署可从启动日志获取。Docker 初始化脚本会在结束时打印密钥；错过时可运行 `docker compose --env-file ./pallas-bot/config/compose.env exec -T pallasbot cat /app/data/pallas_console/default_login_password.txt`（修改过密钥后该文件会移除），或查看 `docker compose logs pallasbot`。看到[控制台首页](web-console.md)时，牛牛还没连上 QQ 也正常。
 
 <details>
 <summary>进阶：让 Bot 在关闭终端后仍保持运行</summary>

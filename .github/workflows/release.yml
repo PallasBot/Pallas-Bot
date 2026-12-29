@@ -254,6 +254,10 @@ jobs:
 
             Docker 镜像和部署包均已包含控制台，无需另行下载 `dist.zip`。
 
+            ### Windows 桌面版
+
+            [下载牛牛桌面版（Windows x64）](https://github.com/PallasBot/Pallas-Bot-Desktop/releases/latest)。首次部署选择安装版，已有后端可使用便携版。桌面版独立发布，安装和文件校验见[桌面版说明](https://github.com/PallasBot/Pallas-Bot-Desktop#readme)。
+
             ### Docker
 
             ```bash

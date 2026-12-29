@@ -1,6 +1,6 @@
 # Release 部署包安装
 
-不用 Docker，也不打算改代码？用 Release 部署包就能把牛牛跑起来，适合放在服务器上长期运行。它提供的是命令行使用的 `.tar.gz` 部署目录，不是 Windows `.exe` 或 macOS `.dmg` 图形安装器；Docker 和源码安装见文末。
+不用 Docker，也不打算改代码？用 Release 部署包就能把牛牛跑起来，适合放在服务器上长期运行。它提供的是命令行使用的 `.tar.gz` 部署目录，不是图形安装器。Windows x64 本机图形安装请使用独立发布的[牛牛桌面版](https://github.com/PallasBot/Pallas-Bot-Desktop/releases/latest)；Docker 和源码安装见文末。
 
 ## 开始前准备
 

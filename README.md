@@ -65,7 +65,7 @@
 想自己养牛牛，可以参考下面的部署教程。<br>
 不想折腾部署，也可以加入 [QQ 群](#qq-群) 领养一只牛牛。
 
-- **Windows 电脑**：试试 [牛牛桌面版（Beta）](https://github.com/PallasBot/Pallas-Bot-Desktop#readme)，下载 x64 安装版，首次启动会自动准备运行环境并打开控制台。
+- **Windows x64 电脑**：[下载牛牛桌面版](https://github.com/PallasBot/Pallas-Bot-Desktop/releases/latest)。初次部署选安装版，可引导准备运行环境和牛牛本体；已有后端也可以使用便携版。
 - **用 Docker**：参考 [Docker 部署](https://PallasBot.github.io/Pallas-Bot-Docs/maintainer/deploy/docker)，数据库也会一起启动。
 - **不用 Docker**：下载 [Release 部署包](https://PallasBot.github.io/Pallas-Bot-Docs/maintainer/install/bot)，准备好 Python 3.12、`uv` 和 PostgreSQL。
 - **想折腾源码**：照[源码安装](docs/guide/install-source.md)配好环境。
@@ -116,6 +116,7 @@ https://mcp.pallasbot.top/mcp
 | --- | --- |
 | [Pallas-Bot-Docs](https://github.com/PallasBot/Pallas-Bot-Docs) | 文档站源码 |
 | [Pallas-Bot-WebUI](https://github.com/PallasBot/Pallas-Bot-WebUI) | 控制台前端 |
+| [Pallas-Bot-Desktop](https://github.com/PallasBot/Pallas-Bot-Desktop) | Windows 安装器与桌面客户端 |
 | [Pallas-Bot-AI](https://github.com/PallasBot/Pallas-Bot-AI) | 唱歌 / TTS 等 AI Runtime |
 | [TogetsuDo on Hugging Face](https://huggingface.co/TogetsuDo) | 社区 RVC / DDSP-SVC 音色模型下载 |
 | [Pallas-Bot-Community-Stats](https://github.com/TogetsuDo/Pallas-Bot-Community-Stats) | 社区统计与语料中心服务 |

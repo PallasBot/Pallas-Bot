@@ -11,6 +11,7 @@
 
 ## 按当前任务
 
+- **Windows x64 本机安装或连接已有实例**：使用[牛牛桌面版](https://github.com/PallasBot/Pallas-Bot-Desktop/releases/latest)，图形安装见 [快速开始](/guide/quickstart)。
 - **使用 Release 部署包**：见 [Release 部署包安装](/maintainer/install/bot)，包含跨平台解压、配置与首次启动。
 - **使用 Docker**：见 [Docker 部署](/maintainer/deploy/docker)，包含容器部署和运行方式。
 - **升级现有实例**：见 [升级](/maintainer/deploy/upgrade)；从 3.x 升级时，先看 [3.x → V4 迁移](/guide/4.0-migration)。
