@@ -127,7 +127,7 @@ def _discover_plugin_modules(*, load_bundled_extra: bool | str | None = None) ->
     for entry in sorted(_PLUGINS_ROOT.iterdir()):
         if not entry.is_dir():
             continue
-        if entry.name.startswith("_"):
+        if entry.name.startswith((".", "_")):
             continue
         if not (entry / "__init__.py").is_file():
             continue
@@ -189,7 +189,7 @@ def classify_site_local_plugins(plugin_dirs: list[Path]) -> tuple[int, int]:
 
 
 def check_loaded_plugin_dependencies(plugin_dirs: list[Path]) -> None:
-    """对 local/plugins 已加载插件做依赖缺失检测，缺失则警告并登记启动事实。"""
+    """对尝试加载的目录插件做依赖缺失检测，缺失则警告并登记启动事实。"""
     from pallas.core.foundation.startup_report import register_startup_warning
     from pallas.core.platform.bot_runtime.plugin_deps import missing_dependencies, parse_plugin_dependencies
 
@@ -204,7 +204,7 @@ def check_loaded_plugin_dependencies(plugin_dirs: list[Path]) -> None:
     if not missing_by_plugin:
         return
     detail = "、".join(f"{pid}（{' '.join(deps)}）" for pid, deps in missing_by_plugin.items())
-    logger.warning("启动：社区插件依赖缺失，请用 uv pip install 补装：{}", detail)
+    logger.warning("启动：目录插件依赖缺失，请用 uv pip install 补装：{}", detail)
     register_startup_warning("plugin_deps", detail)
 
 
@@ -327,9 +327,14 @@ def runtime_loaded_short_names() -> set[str]:
 def hot_load_extra_dir_plugin(plugin_id: str, *, role_label: str = "runtime") -> bool:
     """尝试从 extra_plugin_dirs 热加载单个社区插件（仅首次加载；已加载则跳过）。"""
     pid = (plugin_id or "").strip()
-    if not pid:
+    if not pid or pid.startswith((".", "_")):
         return False
     if _skip_builtin_replaced_plugin(pid):
+        return False
+    from packages.help.global_disable import load_global_disabled_plugins
+
+    disabled = load_global_disabled_plugins()
+    if _load_slot_key(pid) in UNIFIED_SKIP_PLUGIN_NAMES or pid in disabled or _load_slot_key(pid) in disabled:
         return False
     if pid in runtime_loaded_short_names():
         logger.debug("Runtime hot load: {} already loaded, skipping", pid)
@@ -340,11 +345,13 @@ def hot_load_extra_dir_plugin(plugin_id: str, *, role_label: str = "runtime") ->
 
     loaded_short = runtime_loaded_short_names()
     load_apscheduler_plugin_first(role_label=role_label, loaded_short=loaded_short)
+    load_required_dependency_plugin(role_label=role_label, loaded_short=loaded_short)
     if _load_slot_key(pid) in loaded_short:
         logger.debug("Runtime hot load: {} slot already occupied", pid)
         return False
 
-    for rel_dir in resolve_extra_plugin_dirs():
+    local, custom = split_site_local_plugin_dirs(resolve_extra_plugin_dirs())
+    for rel_dir in (*local, *custom):
         norm = rel_dir.strip().replace("\\", "/").rstrip("/")
         pkg_path = PROJECT_ROOT / norm / pid
         if not (pkg_path / "__init__.py").is_file():
@@ -441,7 +448,7 @@ def _load_discovered_plugin_modules(
             _record_startup_plugin_skip(mod)
             logger.info("跳过 {}：配置排除", mod)
             continue
-        if short in skip_short:
+        if short in skip_short or slot in skip_short:
             _record_startup_plugin_skip(mod)
             logger.info("跳过 {}：配置禁用", mod)
             continue
@@ -461,8 +468,10 @@ def _load_toml_extra_plugin_dirs(
     role_label: str,
     loaded_short: set[str],
     loaded_plugin_dirs: list[Path] | None = None,
+    attempted_dirs: list[Path] | None = None,
 ) -> int:
     count = 0
+    skip = merge_startup_skip_plugins(UNIFIED_SKIP_PLUGIN_NAMES)
     for rel_dir in plugin_dirs:
         root = PROJECT_ROOT / rel_dir
         if not root.is_dir():
@@ -471,12 +480,15 @@ def _load_toml_extra_plugin_dirs(
         dir_loaded = 0
         entries = sorted(root.iterdir(), key=lambda p: p.name)
         for entry in entries:
-            if not entry.is_dir() or entry.name.startswith("."):
+            if not entry.is_dir() or entry.name.startswith((".", "_")):
                 continue
             if not (entry / "__init__.py").is_file():
                 continue
             sub_rel = f"{rel_dir.rstrip('/')}/{entry.name}"
             if _skip_builtin_replaced_plugin(sub_rel):
+                continue
+            if entry.name in skip or _load_slot_key(entry.name) in skip:
+                _record_startup_plugin_skip(sub_rel)
                 continue
             if _load_slot_key(entry.name) in loaded_short:
                 logger.info(
@@ -484,6 +496,8 @@ def _load_toml_extra_plugin_dirs(
                     sub_rel,
                 )
                 continue
+            if attempted_dirs is not None:
+                attempted_dirs.append(entry)
             pkg_path = PROJECT_ROOT / sub_rel
             try:
                 started_at = time.perf_counter()
@@ -529,15 +543,19 @@ def load_extra_plugin_dirs_by_source(
 ) -> tuple[int, int, int]:
     site_local_dirs, custom_dirs = split_site_local_plugin_dirs(plugin_dirs)
     site_local_plugin_dirs: list[Path] = []
+    attempted: list[Path] = []
     _load_toml_extra_plugin_dirs(
         site_local_dirs,
         role_label=role_label,
         loaded_short=loaded_short,
         loaded_plugin_dirs=site_local_plugin_dirs,
+        attempted_dirs=attempted,
     )
     local, community = classify_site_local_plugins(site_local_plugin_dirs)
-    check_loaded_plugin_dependencies(site_local_plugin_dirs)
-    extra = _load_toml_extra_plugin_dirs(custom_dirs, role_label=role_label, loaded_short=loaded_short)
+    extra = _load_toml_extra_plugin_dirs(
+        custom_dirs, role_label=role_label, loaded_short=loaded_short, attempted_dirs=attempted
+    )
+    check_loaded_plugin_dependencies(attempted)
     return local, community, extra
 
 
@@ -593,6 +611,7 @@ def load_plugins_for_role() -> None:
     loaded_short: set[str] = set()
     nonebot_loaded = int(load_apscheduler_plugin_first(role_label="unified", loaded_short=loaded_short))
     register_kernel_runtime()
+    load_required_dependency_plugin(role_label="unified", loaded_short=loaded_short)
 
     bootstrap_dirs = resolve_extra_plugin_dirs()
     local_loaded = 0
@@ -625,7 +644,6 @@ def load_plugins_for_role() -> None:
         skip_short=unified_skip,
         loaded_short=loaded_short,
     )
-    load_required_dependency_plugin(role_label="unified", loaded_short=loaded_short)
     third_party = _load_discovered_plugin_modules(
         role_label="unified",
         module_paths=discover_installed_nonebot_plugin_modules(),

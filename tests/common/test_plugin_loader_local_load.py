@@ -61,8 +61,8 @@ def test_load_discovered_plugin_modules_skips_canonical_alias(monkeypatch):
     loaded_short = {"draw"}
     count = plugin_loader._load_discovered_plugin_modules(
         role_label="worker",
-        module_paths=["pallas_plugin_draw"],
-        skip_short=frozenset(),
+        module_paths=["pallas_plugin_draw", "pallas_plugin_maa_hub"],
+        skip_short=frozenset({"maa_hub"}),
         loaded_short=loaded_short,
     )
 
@@ -291,3 +291,35 @@ def test_hot_load_legacy_prts_plugin_is_skipped_before_import(tmp_path, monkeypa
 
     assert plugin_loader.hot_load_extra_dir_plugin("prts_corpus") is False
     assert any("pallas mcp corpus update" in message for message, _ in logs)
+
+
+def test_extra_directory_respects_disabled_and_private_packages(tmp_path, monkeypatch):
+    for name in ("_support", "disabled", "enabled"):
+        root = tmp_path / "custom" / name
+        root.mkdir(parents=True)
+        (root / "__init__.py").touch()
+    monkeypatch.setattr(plugin_loader, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(plugin_loader, "merge_startup_skip_plugins", lambda base: base | {"disabled"})
+    calls = []
+    monkeypatch.setattr(plugin_loader.nonebot, "load_plugin", lambda path: calls.append(path.name))
+    plugin_loader._load_toml_extra_plugin_dirs(["custom"], role_label="unified", loaded_short=set())
+    assert calls == ["enabled"]
+
+
+def test_failed_directory_load_reports_missing_dependency(tmp_path, monkeypatch):
+    from pallas.core.foundation import startup_report
+
+    root = tmp_path / "external" / "broken"
+    root.mkdir(parents=True)
+    (root / "__init__.py").touch()
+    (root / "pyproject.toml").write_text('[project]\ndependencies=["pallas-missing-example>=4"]')
+    warnings = {}
+    monkeypatch.setattr(startup_report, "register_startup_warning", warnings.__setitem__)
+    monkeypatch.setattr(plugin_loader, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(plugin_loader.nonebot, "load_plugin", lambda path: None)
+    assert plugin_loader.load_extra_plugin_dirs_by_source(["external"], role_label="unified", loaded_short=set()) == (
+        0,
+        0,
+        0,
+    )
+    assert "pallas-missing-example>=4" in warnings["plugin_deps"]

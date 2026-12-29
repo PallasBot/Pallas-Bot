@@ -11,13 +11,6 @@ from pallas.core.platform.bot_runtime.plugin_matrix import (
     is_extra_plugin,
 )
 
-_INFRA_NAME_PREFIXES = (
-    "nonebot",
-    "nonebot_plugin",
-    "nonebot-plugin",
-    "uniseg",
-)
-
 _INFRA_EXACT = frozenset({
     "nonebot_plugin_waiter",
     "nonebot_plugin_apscheduler",
@@ -32,9 +25,7 @@ def discover_plugin_packages() -> list[str]:
         return []
     out: list[str] = []
     for entry in sorted(_repo._PLUGINS_ROOT.iterdir()):
-        if not entry.is_dir() or entry.name.startswith("."):
-            continue
-        if entry.name.startswith("_"):
+        if not entry.is_dir() or entry.name.startswith((".", "_")):
             continue
         if not (entry / "__init__.py").is_file():
             continue
@@ -53,18 +44,23 @@ def discover_pyproject_plugin_modules() -> list[str]:
 def discover_extra_plugin_packages() -> dict[str, Path]:
     """站点 ``extra_plugin_dirs`` 下的插件包：目录名 → 包根路径。"""
     from pallas.core.foundation.config.repo_settings import resolve_extra_plugin_dirs
+    from pallas.core.platform.bot_runtime.plugin_loader import split_site_local_plugin_dirs
+    from pallas.core.platform.bot_runtime.pyproject_plugins import extra_plugin_dirs, parse_nonebot_plugin_config
 
+    local, custom = split_site_local_plugin_dirs(resolve_extra_plugin_dirs())
+    _, dirs = parse_nonebot_plugin_config()
+    project_local, project_custom = split_site_local_plugin_dirs(extra_plugin_dirs(dirs))
     out: dict[str, Path] = {}
-    for rel in resolve_extra_plugin_dirs():
+    for rel in dict.fromkeys([*local, *custom, *project_local, *project_custom]):
         root = (_repo.PROJECT_ROOT / rel).resolve()
         if not root.is_dir():
             continue
         for entry in sorted(root.iterdir()):
-            if not entry.is_dir() or entry.name.startswith("."):
+            if not entry.is_dir() or entry.name.startswith((".", "_")):
                 continue
             if not (entry / "__init__.py").is_file():
                 continue
-            out[entry.name] = entry
+            out.setdefault(entry.name, entry)
     return out
 
 
@@ -108,6 +104,9 @@ def infer_plugin_source(
         mod = getattr(loaded, "module", None)
         module_name = getattr(mod, "__name__", "") if mod is not None else ""
         file_path = getattr(mod, "__file__", "") if mod is not None else ""
+        local_root = extra_pkgs.get(package)
+        if file_path and local_root and Path(file_path).resolve().parent == local_root.resolve():
+            return "local", _package_dir_posix(local_root)
         src = plugin_source_from_module_path(file_path)
         if src == "local":
             return "local", module_dir_rel(file_path) or _package_dir_posix(extra_pkgs.get(package))
@@ -151,6 +150,4 @@ def _package_dir_posix(path: Path | None) -> str | None:
 def is_infrastructure_plugin_name(name: str, module_name: str) -> bool:
     n = (name or "").strip().lower()
     m = (module_name or "").strip().lower()
-    if n in _INFRA_EXACT or m in _INFRA_EXACT:
-        return True
-    return any(n.startswith(p) or m.startswith(p) for p in _INFRA_NAME_PREFIXES)
+    return n in _INFRA_EXACT or m in _INFRA_EXACT

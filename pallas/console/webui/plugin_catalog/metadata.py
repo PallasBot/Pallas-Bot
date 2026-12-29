@@ -55,16 +55,16 @@ def _parse_plugin_metadata_stub(init_path: Path) -> dict[str, Any] | None:
 
     try:
         text = init_path.read_text(encoding="utf-8")
-    except OSError:
+    except (OSError, UnicodeError):
         return None
     try:
         tree = ast.parse(text)
     except SyntaxError:
         return None
     for node in tree.body:
-        if not isinstance(node, ast.Assign):
+        if not isinstance(node, (ast.Assign, ast.AnnAssign)):
             continue
-        for target in node.targets:
+        for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
             if not isinstance(target, ast.Name) or target.id != "__plugin_meta__":
                 continue
             if not isinstance(node.value, ast.Call):
@@ -86,34 +86,35 @@ def _parse_plugin_metadata_stub(init_path: Path) -> dict[str, Any] | None:
                         menu_data = extra.get("menu_data")
                         if isinstance(menu_data, list):
                             filtered_extra["menu_data"] = menu_data
+                        if isinstance(extra.get("help_audience"), str):
+                            filtered_extra["help_audience"] = extra["help_audience"]
                         version = extra.get("version")
                         if isinstance(version, str):
                             filtered_extra["version"] = version
                         extra = filtered_extra
                         if extra:
                             meta["extra"] = extra
-            if meta.get("name") or meta.get("extra"):
+            if meta.get("name") or meta.get("extra") or meta.get("type"):
                 return meta
     return None
 
 
 def _pip_plugin_metadata_stub(module_path: str) -> dict[str, Any] | None:
-    """未加载时从已安装包 __init__.py 解析 __plugin_meta__。"""
+    """静态读取模块或包的元数据，避免 find_spec 导入父包。"""
+    top, *parts = module_path.split(".")
     try:
-        spec = importlib.util.find_spec(module_path)
+        spec = importlib.util.find_spec(top)
     except (ImportError, ModuleNotFoundError, ValueError):
         return None
     if spec is None:
         return None
-    origin = getattr(spec, "origin", None) or ""
-    if not origin or origin.endswith("__init__.py"):
-        init_path = Path(origin) if origin else None
-    else:
-        init_path = Path(origin).parent / "__init__.py"
-    if init_path is None or not init_path.is_file():
-        sub = getattr(spec, "submodule_search_locations", None)
-        if sub:
-            init_path = Path(sub[0]) / "__init__.py"
-    if init_path is None or not init_path.is_file():
+    if parts:
+        for root in spec.submodule_search_locations or ():
+            target = Path(root).joinpath(*parts)
+            for candidate in (target / "__init__.py", target.with_suffix(".py")):
+                if candidate.is_file():
+                    return _repo._parse_plugin_metadata_stub(candidate)
         return None
-    return _repo._parse_plugin_metadata_stub(init_path)
+    if spec.origin and spec.origin.endswith(".py"):
+        return _repo._parse_plugin_metadata_stub(Path(spec.origin))
+    return None

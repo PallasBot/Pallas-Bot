@@ -16,12 +16,13 @@ def parse_plugin_dependencies(dest: Path) -> list[str]:
         return []
     try:
         data = tomllib.loads(toml_path.read_text(encoding="utf-8"))
-    except (OSError, tomllib.TOMLDecodeError):
+    except (OSError, UnicodeError, tomllib.TOMLDecodeError):
         return []
-    deps = data.get("project", {}).get("dependencies")
+    project = data.get("project")
+    deps = project.get("dependencies") if isinstance(project, dict) else None
     if not isinstance(deps, list):
         return []
-    return [str(x).strip() for x in deps if str(x).strip()]
+    return [x.strip() for x in deps if isinstance(x, str) and x.strip()]
 
 
 def missing_dependencies(requirements: list[str]) -> list[str]:

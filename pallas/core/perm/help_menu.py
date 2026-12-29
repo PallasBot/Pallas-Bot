@@ -57,7 +57,9 @@ def plugin_help_audience(plugin: Any) -> str:
 
 
 def is_user_help_plugin(plugin: Any) -> bool:
-    """插件级 help_audience 为 superuser 时不进入用户帮助总览（maintainer 为历史别名）。"""
+    """依赖库和超管专属插件不进入普通用户帮助总览。"""
+    if getattr(getattr(plugin, "metadata", None), "type", None) == "library":
+        return False
     return plugin_help_audience(plugin) not in {"maintainer", "superuser"}
 
 

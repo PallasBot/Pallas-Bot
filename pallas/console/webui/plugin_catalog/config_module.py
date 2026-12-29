@@ -75,7 +75,10 @@ def load_config_class_for_package(package: str) -> type | None:
 
 
 def _package_dir_to_module_id(package_root: Path) -> str:
-    rel = package_root.resolve().relative_to(_repo.PROJECT_ROOT.resolve())
+    try:
+        rel = package_root.resolve().relative_to(_repo.PROJECT_ROOT.resolve())
+    except ValueError:
+        return package_root.name
     return rel.as_posix().replace("/", ".")
 
 

@@ -94,14 +94,15 @@ def test_superuser_only_plugins_hidden_from_user_help_but_visible_in_superuser_h
         metadata=SimpleNamespace(name="智能对话", extra={}),
     )
 
-    monkeypatch.setattr(pm, "get_loaded_plugins", lambda: [pb_core, draw, llm_chat])
+    library = SimpleNamespace(name="support", metadata=SimpleNamespace(type="library", extra={}))
+    monkeypatch.setattr(pm, "get_loaded_plugins", lambda: [pb_core, draw, llm_chat, library])
     monkeypatch.setattr(pm, "is_plugin_help_available", lambda _name: True)
 
     user_menu = pm.get_help_menu_plugins(show_ignored=False, ignored_plugins=[])
     superuser_menu = pm.get_help_menu_plugins(show_ignored=True)
 
     assert {p.name for p in user_menu} == {"draw", "llm_chat"}
-    assert {p.name for p in superuser_menu} == {"pb_core", "draw", "llm_chat"}
+    assert {p.name for p in superuser_menu} == {"pb_core", "draw", "llm_chat", "support"}
 
 
 def test_get_help_menu_plugins_sorted_by_help_tag_then_display_name(monkeypatch):
