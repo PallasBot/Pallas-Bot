@@ -862,7 +862,8 @@ async def test_searchapi_search_backend_keeps_text_only_and_reports_failures(
         },
         "not a result",
         {"title": "No link", "thumbnail": image},
-        {"title": "L" * 200, "link": goto, "domain": "example.org"},
+        {"title": "L" * 200, "link": goto, "domain": "  example.org\n"},
+        {"title": "Wide", "link": goto, "domain": "d" * 120 + ".example.net"},
         {"link": goto},
         *({"title": f"T{i}", "link": f"https://example.com/{i}", "domain": "example.com"} for i in range(8)),
     ]
@@ -878,6 +879,7 @@ async def test_searchapi_search_backend_keeps_text_only_and_reports_failures(
         "no status": (200, {"organic_results": []}),
         "not an object": (200, ["secret body"]),
         "not a list": (200, {**ok, "organic_results": {"title": "secret body"}}),
+        "empty dict": (200, {**ok, "organic_results": {}}),
         "no usable row": (200, {**ok, "organic_results": ["secret body"]}),
     }
     sent: list[httpx.Request] = []
@@ -891,6 +893,7 @@ async def test_searchapi_search_backend_keeps_text_only_and_reports_failures(
             raise httpx.ConnectError("secret body")
         if query == "slow":
             await asyncio.sleep(5)
+            return httpx.Response(200, json={**ok, "organic_results": [{"title": "Late", "link": "https://example.com/late"}]})
         status, body = replies[query]
         return httpx.Response(status, json=body)
 
@@ -908,8 +911,9 @@ async def test_searchapi_search_backend_keeps_text_only_and_reports_failures(
     results = found["result"]["results"]
     assert results[0] == {"title": "Goto (example.com)", "url": goto, "snippet": "2 days ago — S"}
     assert len(results[1]["title"]) == 160 and results[1]["title"].endswith("L (example.org)")
-    assert results[2] == {"title": goto, "url": goto, "snippet": ""}
-    assert results[3] == {"title": "T0", "url": "https://example.com/0", "snippet": ""}
+    assert len(results[2]["title"]) <= 160 and "\n" not in results[2]["title"]
+    assert results[3] == {"title": goto, "url": goto, "snippet": ""}
+    assert results[4] == {"title": "T0", "url": "https://example.com/0", "snippet": ""}
     assert len(results) == 8
     assert empty["result"]["count"] == 0
     assert sent[0].method == "GET"
@@ -918,6 +922,7 @@ async def test_searchapi_search_backend_keeps_text_only_and_reports_failures(
 
     for query in ("missing", "no results"):
         assert (await web.handle_web_search({"query": query}))["result"]["results"] == []
+    caplog.set_level("DEBUG")
     monkeypatch.setattr(web, "WEB_SEARCH_BACKEND_TIMEOUT_SEC", 0.2)
     for query in (*list(replies)[4:], "offline", "slow"):
         monkeypatch.setattr(web, "search_health", SearchHealth())

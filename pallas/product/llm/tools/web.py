@@ -218,7 +218,8 @@ def searchapi_rows(payload: Any) -> list[dict[str, str]]:
         raise ValueError("search_provider_error")
     if payload.get("error") not in (None, "", "Google didn't return any results."):
         raise ValueError("search_provider_error")
-    items = payload.get("organic_results") or []
+    raw_items = payload.get("organic_results")
+    items = [] if raw_items is None else raw_items
     if not isinstance(items, list):
         raise ValueError("invalid_search_results")
     rows = []
@@ -227,7 +228,8 @@ def searchapi_rows(payload: Any) -> list[dict[str, str]]:
         if not url or not isinstance(url, str):
             continue
         # Google 跳转链接看不出来源，把站点写进标题
-        domain = item.get("domain") if url.startswith("https://www.google.com/goto?") else ""
+        raw_domain = item.get("domain") if url.startswith("https://www.google.com/goto?") else ""
+        domain = _clean_web_text(raw_domain, max_len=60) if isinstance(raw_domain, str) else ""
         site = f" ({domain})" if domain else ""
         title = _clean_web_text(item.get("title") or url, max_len=160 - len(site)) + site
         snippet = " — ".join(str(item[key]) for key in ("date", "snippet") if item.get(key))
