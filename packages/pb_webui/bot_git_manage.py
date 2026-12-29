@@ -22,6 +22,7 @@ from packages.pb_webui.manager import (
     inspect_bot_deployment,
     is_bot_release_style_tag,
     normalize_bot_update_track,
+    public_git_recovery_fields,
     resolve_bot_upstream_ref,
 )
 from pallas.core.foundation.bot_version import pallas_bot_repo_root
@@ -516,9 +517,9 @@ async def apply_bot_git_target(
                 raise
             msg = "git 操作超时，请检查网络或稍后在命令行重试"
             raise BotGitUpdateError(msg, status_code=504) from None
-        out = out_b.decode(errors="replace").strip() if out_b else ""
+        out = out_b.decode(errors="replace") if out_b else ""
         err = err_b.decode(errors="replace").strip() if err_b else ""
-        return int(proc.returncode or 0), out, err
+        return int(proc.returncode or 0), out if "-z" in args else out.strip(), err
 
     async def fetch_origin() -> None:
         _, remote, _ = await git("config", "--get", "remote.origin.url")
@@ -733,13 +734,25 @@ async def apply_bot_git_target(
     if dirty:
         report(36, "暂存本地改动…")
         marker = f"pallas-webui: {recovery_ref}"
-        rc, _, err = await git("stash", "push", "-u", "-m", marker)
-        listed, entries, _ = await git("stash", "list", "--format=%H %gs")
+        try:
+            rc, _, _ = await git("stash", "push", "-u", "-m", marker)
+        except (BotGitUpdateError, OSError):
+            rc = 1
+        try:
+            listed, entries, _ = await git("stash", "list", "--format=%H %gs")
+        except (BotGitUpdateError, OSError):
+            listed, entries = 1, ""
         matches = [line.split(" ", 1)[0] for line in entries.splitlines() if line.endswith(marker)]
-        if rc or listed or len(matches) != 1:
-            raise BotGitUpdateError(f"自动暂存本地改动失败，请检查 git stash list：{err}", status_code=409)
-
-        stash_sha = matches[0]
+        if not listed and len(matches) == 1:
+            stash_sha = public_git_recovery_fields({"stash_sha": matches[0]}).get("stash_sha", "")
+        if rc or not stash_sha:
+            raise BotGitUpdateError(
+                "自动暂存本地改动失败，请检查 git status 和 git stash list。",
+                status_code=409,
+                error_code="git_stash_push_failed",
+                recovery_ref=recovery.get("recovery_ref", ""),
+                stash_sha=stash_sha,
+            )
 
     stash_retained = False
 
@@ -750,15 +763,22 @@ async def apply_bot_git_target(
         report(78, "恢复本地改动…")
         try:
             rc, _, _ = await git("stash", "apply", stash_sha)
-            check, conflicts, _ = await git("diff", "--name-only", "--diff-filter=U")
-        except (BotGitUpdateError, OSError) as exc:
-            raise BotGitUpdateError(
-                f"恢复本地改动中断，已保留 stash {stash_sha}，请检查 git status。", status_code=409
-            ) from exc
+        except (BotGitUpdateError, OSError):
+            rc = 1
+        try:
+            check, conflicts, _ = await git("diff", "--name-only", "--diff-filter=U", "-z")
+        except (BotGitUpdateError, OSError):
+            check, conflicts = 1, ""
         if rc or check or conflicts:
             raise BotGitUpdateError(
-                f"恢复本地改动失败，已保留 stash {stash_sha}。请检查 git status 并手动解决冲突，解决前请勿重启。",
+                f"恢复本地改动存在冲突，已保留 stash {stash_sha}。请检查 git status，解决冲突前请勿重启。"
+                if conflicts
+                else f"恢复本地改动失败，已保留 stash {stash_sha}。请检查 git status，确认前请勿重启。",
                 status_code=409,
+                error_code="git_stash_conflict" if conflicts else "git_stash_restore_failed",
+                recovery_ref=recovery.get("recovery_ref", ""),
+                stash_sha=stash_sha,
+                conflict_files=tuple(conflicts.rstrip("\0").split("\0")) if conflicts else (),
             )
         rc, top, _ = await git("stash", "list", "-1", "--format=%H %gs")
         if not rc and top.startswith(stash_sha + " ") and top.endswith(marker):
@@ -824,9 +844,16 @@ async def apply_bot_git_target(
             original = ["--detach", current_commit_full] if cur_branch == "HEAD" else [cur_branch]
             rc, _, _ = await git("checkout", *original)
             if rc or (await git("rev-parse", "HEAD"))[1] != current_commit_full:
-                note = f" 已保留 stash {stash_sha}。" if stash_sha else ""
+                if stash_sha:
+                    raise BotGitUpdateError(
+                        f"切换目标失败且无法回到原提交，已保留 stash {stash_sha}。请检查 git status，确认前请勿重启。",
+                        status_code=409,
+                        error_code="git_stash_restore_failed",
+                        recovery_ref=recovery.get("recovery_ref", ""),
+                        stash_sha=stash_sha,
+                    ) from exc
                 raise BotGitUpdateError(
-                    f"{exc.detail} 无法回到原提交 {current_commit_full}。{note}", status_code=409
+                    f"{exc.detail} 无法回到原提交 {current_commit_full}。", status_code=409
                 ) from exc
         await restore_changes()
         raise

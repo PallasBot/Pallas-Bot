@@ -93,9 +93,129 @@ async def test_conflicting_stash_stops_update_and_keeps_local_edit(git_history, 
     with pytest.raises(manage.BotGitUpdateError, match="stash") as failure:
         await manage.apply_bot_git_target(mode="commit", preferred_branch="dev", target_ref=older)
     assert failure.value.status_code == 409
-    assert git(local, "rev-parse", "refs/stash") in failure.value.detail
+    assert failure.value.error_code == "git_stash_conflict"
+    assert failure.value.recovery_ref.startswith("refs/pallas/updates/")
+    assert git(local, "rev-parse", failure.value.recovery_ref) == git(local, "rev-parse", "refs/stash^1")
+    assert failure.value.stash_sha == git(local, "rev-parse", "refs/stash")
+    assert failure.value.stash_sha in failure.value.detail
+    assert failure.value.conflict_files == ("middle",)
     assert git(local, "show", "refs/stash:middle") == "local edit"
     assert git(local, "diff", "--name-only", "--diff-filter=U") == "middle"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("operation", "error_code"), [("push", "git_stash_push_failed"), ("apply", "git_stash_restore_failed")]
+)
+async def test_interrupted_stash_reports_safe_recovery_point(git_history, monkeypatch, operation, error_code):
+    manage, local, older, middle, *_ = git_history
+    spawn = manage.asyncio.create_subprocess_exec
+
+    async def interrupt_stash(*args, **kwargs):
+        if args[1:3] == ("stash", operation):
+            if operation == "push":
+                proc = await spawn(*args, **kwargs)
+                await proc.communicate()
+                assert proc.returncode == 0
+            raise OSError(f"Cannot access {local}/ghp_secret")
+        return await spawn(*args, **kwargs)
+
+    monkeypatch.setattr(manage.asyncio, "create_subprocess_exec", interrupt_stash)
+    (local / "middle").write_text("local edit")
+    with pytest.raises(manage.BotGitUpdateError) as failure:
+        await manage.apply_bot_git_target(mode="commit", preferred_branch="dev", target_ref=older)
+    error = failure.value
+    assert error.error_code == error_code
+    assert git(local, "rev-parse", error.recovery_ref) == middle
+    assert error.stash_sha == git(local, "rev-parse", "refs/stash")
+    assert error.conflict_files == ()
+    assert "ghp_secret" not in error.detail
+    assert str(local) not in error.detail
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("batch", [False, True])
+async def test_git_update_failure_record_survives_reload(git_history, monkeypatch, tmp_path, batch):
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+
+    import httpx
+    from fastapi import APIRouter, FastAPI
+
+    from packages.pb_webui import manager, update_api, webui_auto_update
+    from pallas.console.cli import bot_process
+    from pallas.console.webui import update_apply_progress as jobs
+
+    _, local, older, middle, *_ = git_history
+    (local / "middle").write_text("local edit")
+    monkeypatch.setattr(jobs, "history_path", lambda: tmp_path / "jobs.json")
+    monkeypatch.setattr(update_api, "check_pallas_write_token", lambda *args, **kwargs: None)
+    monkeypatch.setattr(manager, "inspect_bot_deployment", lambda: {"git_available": True, "docker": False})
+    monkeypatch.setattr(bot_process, "bot_lifecycle_available", lambda: True)
+    schedule = Mock()
+    monkeypatch.setattr(bot_process, "schedule_bot_restart", schedule)
+    completed = asyncio.Queue()
+    run_job = jobs.run_update_apply_job
+
+    async def run_test_job(job, runner):
+        await run_job(job, runner)
+        await completed.put(job)
+
+    monkeypatch.setattr(jobs, "run_update_apply_job", run_test_job)
+    config = SimpleNamespace(pallas_bot_auto_update_enabled=True, pallas_plugins_auto_update_enabled=True)
+    if batch:
+        error = manager.BotGitUpdateError(
+            "恢复本地改动存在冲突，已保留 stash。",
+            error_code="git_stash_conflict",
+            recovery_ref="refs/pallas/updates/" + "a" * 32,
+            stash_sha="b" * 40,
+            conflict_files=("middle", "/private/secret", "src/ghp_secret"),
+        )
+        monkeypatch.setattr(webui_auto_update, "apply_bot_update", AsyncMock(side_effect=error))
+        monkeypatch.setattr(webui_auto_update, "bot_auto_update_eligibility", lambda *args: (True, ""))
+        monkeypatch.setattr(
+            webui_auto_update, "_load_bot_check", AsyncMock(return_value={"has_update": True, "latest_tag": "v9"})
+        )
+        monkeypatch.setattr(webui_auto_update, "_run_plugins_target", AsyncMock(return_value={"result": "applied"}))
+        monkeypatch.setattr(webui_auto_update, "notify_superusers_auto_update", AsyncMock())
+        monkeypatch.setattr(webui_auto_update, "_patch_target", lambda *args: None)
+        monkeypatch.setattr(webui_auto_update, "save_auto_update_state", lambda *args: None)
+        monkeypatch.setattr(webui_auto_update, "auto_update_status_payload", lambda config: {})
+
+    app = FastAPI()
+    router = APIRouter()
+    update_api.register_update_router(router, x="/api", plugin_config=config)
+    app.include_router(router)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post(
+            "/api/update/auto/run-once" if batch else "/api/update/git/bot/apply",
+            json=None if batch else {"mode": "commit", "branch": "dev", "ref": older, "restart": True},
+        )
+        assert response.status_code == 200
+        job = await asyncio.wait_for(completed.get(), 5)
+        route = f"/api/update/jobs/{job.job_id}"
+        live = job.as_dict()
+        assert (await client.get(route)).json()["data"] == live
+        jobs.clear_update_apply_jobs_for_tests()
+        assert (await client.get(route)).json()["data"]["result"] == jobs.update_history()[0]["result"]
+        persisted = (await client.get("/api/update/jobs/history")).json()["data"][0]
+        for row in (live, persisted):
+            assert row["phase"] == "failed"
+            assert row["restart"] is False
+            assert row["result"]["restart_scheduled"] is False
+            failure = row["result"]["tick"]["targets"]["bot"] if batch else row["result"]
+            assert failure["error_code"] == "git_stash_conflict"
+            assert failure["conflict_files"] == ["middle"]
+            if batch:
+                assert row["result"]["tick"]["targets"]["plugins"]["restart_scheduled"] is False
+                assert failure["restart_scheduled"] is False
+                assert failure["recovery_ref"] == "refs/pallas/updates/" + "a" * 32
+                assert failure["stash_sha"] == "b" * 40
+            else:
+                assert git(local, "rev-parse", failure["recovery_ref"]) == middle
+                assert failure["stash_sha"] == git(local, "rev-parse", "refs/stash")
+        schedule.assert_not_called()
 
 
 @pytest.mark.asyncio

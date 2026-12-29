@@ -471,7 +471,7 @@ async def _run_bot_target(*, config: Any | None = None, force: bool = False) -> 
         err = e.detail
         logger.warning("[WebUI] Bot automatic update failed: [{}]", err)
         _patch_target("bot", {"last_check_at": now, "last_check_result": "failed", "last_error": err})
-        return {"result": "failed", "error": err}
+        return e.failure_result()
     except Exception as e:  # noqa: BLE001
         err = format_exception_for_log(e)
         logger.exception("[WebUI] Bot 自动更新异常")

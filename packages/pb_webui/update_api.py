@@ -849,7 +849,7 @@ def register_update_router(
                 on_progress(100, j.message)
             except BotGitUpdateError as e:
                 logger.warning("[WebUI] Bot 更新业务失败: {}", e.detail)
-                j.push("failed", error=e.detail, progress_percent=j.progress_percent)
+                j.fail_bot_git_update(e)
             except Exception as e:  # noqa: BLE001
                 logger.exception("[WebUI] Bot git 定向更新失败")
                 j.push("failed", error=format_exception_for_log(e), progress_percent=j.progress_percent)
@@ -912,7 +912,7 @@ def register_update_router(
                 j.result = data
                 j.message = str(data.get("message") or "完成")
             except BotGitUpdateError as e:
-                j.push("failed", error=e.detail, progress_percent=j.progress_percent)
+                j.fail_bot_git_update(e)
             except Exception as e:  # noqa: BLE001
                 logger.exception("[WebUI] Bot 仓库更新失败")
                 j.push("failed", error=format_exception_for_log(e), progress_percent=j.progress_percent)
