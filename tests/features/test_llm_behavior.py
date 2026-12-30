@@ -186,8 +186,45 @@ def test_select_behavior_patterns_prefers_group_then_manual_and_recent_scores() 
     assert [item.pattern_id for item in picked] == ["group-1", "global-manual", "global-recent", "global-1"]
 
 
+def test_select_behavior_patterns_explores_low_sample_safe_pattern_deterministically() -> None:
+    patterns = [
+        BehaviorPattern(
+            pattern_id="primary",
+            scene=BehaviorScene.SMALLTALK,
+            action=BehaviorAction.ACK_THEN_SHORT_REPLY,
+            manual_score=2,
+        ),
+        BehaviorPattern(
+            pattern_id="seen-often",
+            scene=BehaviorScene.SMALLTALK,
+            action=BehaviorAction.AVOID_FORCED_TOPIC_SHIFT,
+            manual_score=1,
+        ),
+        BehaviorPattern(
+            pattern_id="new-safe",
+            scene=BehaviorScene.SMALLTALK,
+            action=BehaviorAction.ACK_THEN_SHORT_REPLY,
+            manual_score=1,
+        ),
+    ]
+    kwargs = {
+        "scene": BehaviorScene.SMALLTALK,
+        "group_id": 20002,
+        "patterns": patterns,
+        "recent_scores": {},
+        "recent_sample_counts": {"seen-often": 12, "new-safe": 0},
+        "exploration_key": "turn-stable",
+        "exploration_rate": 1.0,
+        "limit": 1,
+    }
+    assert [item.pattern_id for item in select_behavior_patterns(**kwargs)] == ["new-safe"]
+    assert [item.pattern_id for item in select_behavior_patterns(**kwargs)] == ["new-safe"]
+    kwargs["recent_scores"] = {"new-safe": -1.1}
+    assert [item.pattern_id for item in select_behavior_patterns(**kwargs)] == ["seen-often"]
+
+
 def test_recent_behavior_scores_decay_smooth_and_filter_feedback() -> None:
-    from pallas.product.llm.behavior_feedback import build_recent_behavior_scores
+    from pallas.product.llm.behavior_feedback import build_recent_behavior_profile, build_recent_behavior_scores
 
     day = 86400
     now = 10 * day
@@ -236,6 +273,9 @@ def test_recent_behavior_scores_decay_smooth_and_filter_feedback() -> None:
 
     scores = build_recent_behavior_scores([engaged, older_correction, neutral, *excluded_runs], now)
     assert scores == pytest.approx({"p1": (2 - 3 * 0.5) / (5 + 1 + 0.5 + 1), "p2": 2 / (5 + 1)})
+    profile_scores, sample_counts = build_recent_behavior_profile([engaged, older_correction, neutral], now)
+    assert profile_scores == pytest.approx(scores)
+    assert sample_counts == {"p1": 3, "p2": 1}
 
 
 async def test_behavior_settlement_refreshes_recent_scores(tmp_path, monkeypatch) -> None:

@@ -51,11 +51,13 @@ _RECENT_SCORE_NEUTRAL_WEIGHT = 5
 _startup_bound = False
 _settle_task: asyncio.Task[Any] | None = None
 _recent_behavior_scores: dict[str, float] = {}
+_recent_behavior_sample_counts: dict[str, int] = {}
 
 
-def build_recent_behavior_scores(runs: list[BehaviorRun], now: int) -> dict[str, float]:
+def build_recent_behavior_profile(runs: list[BehaviorRun], now: int) -> tuple[dict[str, float], dict[str, int]]:
     rewards: dict[str, float] = defaultdict(float)
     weights: dict[str, float] = defaultdict(float)
+    sample_counts: dict[str, int] = defaultdict(int)
     for run in runs:
         outcome = run.final_outcome
         if outcome is None or outcome == BehaviorOutcome.IGNORED or not run.effects_applied:
@@ -73,14 +75,24 @@ def build_recent_behavior_scores(runs: list[BehaviorRun], now: int) -> dict[str,
         for pattern_id in set(run.selected_pattern_ids):
             rewards[pattern_id] += reward
             weights[pattern_id] += weight
-    return {
+            sample_counts[pattern_id] += 1
+    scores = {
         pattern_id: reward / (weights[pattern_id] + _RECENT_SCORE_NEUTRAL_WEIGHT)
         for pattern_id, reward in rewards.items()
     }
+    return scores, dict(sample_counts)
+
+
+def build_recent_behavior_scores(runs: list[BehaviorRun], now: int) -> dict[str, float]:
+    return build_recent_behavior_profile(runs, now)[0]
 
 
 def recent_behavior_scores() -> Mapping[str, float]:
     return _recent_behavior_scores
+
+
+def recent_behavior_sample_counts() -> Mapping[str, int]:
+    return _recent_behavior_sample_counts
 
 
 @dataclass(frozen=True, slots=True)
@@ -429,7 +441,13 @@ async def settle_pending_behavior_runs(*, now: int | None = None) -> int:
     if not is_llm_session_store_available():
         return 0
     now = int(now or time.time())
-    global _interests, _account_choices, _pause_until, _social_history, _recent_behavior_scores
+    global \
+        _interests, \
+        _account_choices, \
+        _pause_until, \
+        _social_history, \
+        _recent_behavior_scores, \
+        _recent_behavior_sample_counts
     snapshot = await asyncio.to_thread(settlement_snapshot)
     runs = snapshot[1]
     pending = {}
@@ -460,7 +478,9 @@ async def settle_pending_behavior_runs(*, now: int | None = None) -> int:
         pending[run.request_id] = outcome, payload
     updated = await asyncio.to_thread(settle_behavior_batch, pending, snapshot)
     runs = [updated.get(run.request_id, run) for run in runs]
-    _recent_behavior_scores = await asyncio.to_thread(build_recent_behavior_scores, runs, now)
+    _recent_behavior_scores, _recent_behavior_sample_counts = await asyncio.to_thread(
+        build_recent_behavior_profile, runs, now
+    )
     from pallas.product.llm.config import get_llm_config
     from pallas.product.llm.memory.followup_guard import refresh_plan_index
 
@@ -477,11 +497,14 @@ async def settle_pending_behavior_runs(*, now: int | None = None) -> int:
 
 
 async def restore_recent_behavior_scores(*, now: int) -> None:
-    global _recent_behavior_scores
+    global _recent_behavior_scores, _recent_behavior_sample_counts
     _recent_behavior_scores = {}
+    _recent_behavior_sample_counts = {}
     try:
         _, runs = await asyncio.to_thread(settlement_snapshot)
-        _recent_behavior_scores = await asyncio.to_thread(build_recent_behavior_scores, runs, now)
+        _recent_behavior_scores, _recent_behavior_sample_counts = await asyncio.to_thread(
+            build_recent_behavior_profile, runs, now
+        )
     except (OSError, ValueError) as exc:
         logger.warning("Could not restore recent behavior scores [{}]", type(exc).__name__)
 

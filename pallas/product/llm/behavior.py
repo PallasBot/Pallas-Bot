@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 import time
 from collections import OrderedDict, deque
@@ -77,6 +78,10 @@ class BehaviorRun(BaseModel):
     manual_labels: list[str] = Field(default_factory=list)
     disabled: bool = False
     effects_applied: bool = False
+
+
+BEHAVIOR_EXPLORATION_RATE = 0.05
+_EXPLORATION_BLOCK_SCORE = -1.0
 
 
 _PROVOCATION_TOKENS = ("效忠", "反党", "走资派", "快说", "表态", "忠诚")
@@ -339,9 +344,13 @@ def select_behavior_patterns(
     group_id: int | None,
     patterns: list[BehaviorPattern],
     recent_scores: Mapping[str, float] | None = None,
+    recent_sample_counts: Mapping[str, int] | None = None,
+    exploration_key: str = "",
+    exploration_rate: float = BEHAVIOR_EXPLORATION_RATE,
     limit: int = 2,
 ) -> list[BehaviorPattern]:
     scores = recent_scores or {}
+    sample_counts = recent_sample_counts or {}
     rows = [
         item
         for item in patterns
@@ -356,6 +365,26 @@ def select_behavior_patterns(
             item.pattern_id,
         )
     )
+    if exploration_key and 0 < exploration_rate <= 1 and len(rows) > 1:
+        digest = hashlib.sha256(str(exploration_key).encode("utf-8")).digest()
+        should_explore = int.from_bytes(digest[:8], "big") / 2**64 < exploration_rate
+        if should_explore:
+            group_scope = rows[0].scope_group_id if group_id is not None else None
+            candidates = [
+                item
+                for item in rows[1:]
+                if item.scope_group_id == group_scope and scores.get(item.pattern_id, 0.0) > _EXPLORATION_BLOCK_SCORE
+            ]
+            if candidates:
+                candidates.sort(
+                    key=lambda item: (
+                        int(sample_counts.get(item.pattern_id, 0)),
+                        hashlib.sha256(f"{exploration_key}:{item.pattern_id}".encode()).hexdigest(),
+                        item.pattern_id,
+                    )
+                )
+                selected = candidates[0]
+                rows = [selected, *[item for item in rows if item is not selected]]
     return rows[: max(1, int(limit))]
 
 
