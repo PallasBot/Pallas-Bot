@@ -275,6 +275,11 @@ async def test_behavior_settlement_refreshes_recent_scores(tmp_path, monkeypatch
     assert feedback.recent_behavior_scores() == pytest.approx({"p1": 2 * weight / (5 + weight)})
     assert list_behavior_patterns()[0].success_score == -98
 
+    monkeypatch.setattr(feedback, "_recent_behavior_scores", {})
+    await feedback.restore_recent_behavior_scores(now=now)
+    assert feedback.recent_behavior_scores() == pytest.approx({"p1": 2 * weight / (5 + weight)})
+    assert list_behavior_patterns()[0].success_score == -98
+
     assert await feedback.settle_pending_behavior_runs(now=now + 7 * day) == 0
     assert feedback.recent_behavior_scores() == {}
     assert list_behavior_patterns()[0].success_score == -98

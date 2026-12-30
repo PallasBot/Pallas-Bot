@@ -476,7 +476,18 @@ async def settle_pending_behavior_runs(*, now: int | None = None) -> int:
     return len(updated)
 
 
+async def restore_recent_behavior_scores(*, now: int) -> None:
+    global _recent_behavior_scores
+    _recent_behavior_scores = {}
+    try:
+        _, runs = await asyncio.to_thread(settlement_snapshot)
+        _recent_behavior_scores = await asyncio.to_thread(build_recent_behavior_scores, runs, now)
+    except (OSError, ValueError) as exc:
+        logger.warning("Could not restore recent behavior scores [{}]", type(exc).__name__)
+
+
 async def _settle_loop() -> None:
+    await restore_recent_behavior_scores(now=int(time.time()))
     while True:
         await asyncio.sleep(_SETTLE_INTERVAL_SEC)
         try:
