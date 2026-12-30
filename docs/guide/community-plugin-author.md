@@ -4,6 +4,10 @@
 
 大家怎么安装插件见 [社区插件商店](community-plugin-store.md)。
 
+> [!IMPORTANT]
+> **作者上架只需要提交收录 Issue，不要直接修改官方 `index.json`，也不要向 `community-plugin-index` 提交索引 PR。**
+> 正式入口只有[社区插件收录申请表](https://github.com/PallasBot/community-plugin-index/issues/new?template=community-plugin-intake.yml)。提交后由维护者审核，并由收录工作流生成候选 PR。作者工具的 `--add-to` 只用于本地核对或维护者的手工回退流程。
+
 ## 你要完成什么
 
 | 阶段 | 产出 |
@@ -157,7 +161,10 @@ uv run pallas plugin community author index-entry ./my_plugin \
   --tags "工具,示例"
 ```
 
-默认只输出单条 JSON，供核对或维护者手工回退收录使用。作者正式收录只需按步骤 5 提交收录申请表（Issue），无需自行修改 `index.json` 或提交索引 PR。在上述命令后加 `--add-to ../community-plugin-index/index.json`，可运行 L1 自检、校验目标索引、追加条目并更新 `updated_at`；不会覆盖同名 ID，不会提交、推送或自动创建 PR。请确认目标是从索引仓最新 `main` 检出的工作副本，再检查差异。
+默认只输出单条 JSON，供作者核对或维护者手工回退收录使用。
+
+> [!WARNING]
+> `index-entry` 只生成条目草稿。作者正式收录仍要按步骤 5 提交 Issue，**不要**使用 `--add-to` 修改官方索引，也不要据此创建索引 PR。`--add-to` 仅供维护者在工作流不可用、明确改走手工回退时使用。
 
 版本优先读取仓库 `[project].version`，其次是插件的 `extra["version"]` 字面量，也可指定 `--version`。显式版本与本地声明或版本号形式的 `--ref` 不一致时会报错。未指定 `--ref` 时仍跟踪 `main`；展示版本不会自动固定安装代码，工具也不联网验证 tag 是否存在。
 
@@ -195,6 +202,8 @@ uv run pallas plugin community author validate-index /path/to/index.json
 不指定路径时默认校验主仓的 `config/community_plugin_index.json`。索引仓另有 `python tools/validate_index.py`（与 CI 一致）。
 
 ## 步骤 5：申请收录
+
+这是作者唯一需要主动提交给官方索引仓的步骤。**不要创建索引 PR，也不要直接编辑官方 `index.json`。**
 
 作者只需通过[收录申请表](https://github.com/PallasBot/community-plugin-index/issues/new?template=community-plugin-intake.yml)提交插件信息，无需自行修改 `index.json` 或提交索引 PR。自动预检只检查表单格式，不下载、安装或运行插件，也不会自动批准。维护者人工审核申请后，若索引仓已启用收录工作流，则手动触发工作流并完成审批，由工作流生成草稿 PR；维护者复核并合并后才正式收录。若工作流未启用或不可用，维护者可按索引仓要求手工提交 PR 作为回退。
 
