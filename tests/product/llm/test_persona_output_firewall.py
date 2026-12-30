@@ -194,6 +194,19 @@ def test_detects_reciprocal_social_question_after_an_answer() -> None:
     assert result.rule_ids == ("reciprocal_social_question",)
 
 
+def test_keeps_dinner_answer_without_regenerating_the_polite_question() -> None:
+    result = resolve_persona_output(
+        "今晚吃牛肉面。你呢？",
+        policy=enabled_policy(),
+        self_aliases=[],
+        fallback_text="",
+        current_user_text="牛牛晚饭吃什么",
+        social_action="ANSWER",
+    )
+    assert result.action == "allow"
+    assert result.text == "今晚吃牛肉面。"
+
+
 def test_allows_necessary_clarification_question() -> None:
     result = inspect_persona_output(
         "你说的是哪个版本？",
@@ -257,6 +270,8 @@ def test_allows_brief_fact_reply() -> None:
 @pytest.mark.parametrize(
     ("current", "reply"),
     [
+        ("别再反问了", "记住了，不再反问。"),
+        ("记住我爱吃面", "记住了，晚饭吃面。"),
         ("以后说短点就行", "记住了，之后短点说。"),
         ("我今天剪头发了", "后面短点好看。"),
         ("打王者", "好啊。"),
@@ -275,6 +290,7 @@ def test_allows_relevant_style_acknowledgement_and_entity_replies(current: str, 
 @pytest.mark.parametrize(
     ("text", "current_user_text", "rule_id"),
     [
+        ("记住了，前面接住就收，不再礼貌反问。", "牛牛晚饭吃什么", "meta_style_leak"),
         ("记住了，短答。", "一月份蛊真人要继续开始写了", "meta_style_leak"),
         ("后面我说短点", "今天出门穿什么", "meta_style_leak"),
         ("之后都用短句。", "我刚看完这本书", "meta_style_leak"),
@@ -1035,7 +1051,8 @@ async def test_kernel_keeps_short_social_reply_silent_after_two_quality_failures
     ])
     delivered: list[tuple[str, bool]] = []
 
-    async def fake_complete(**_kwargs):
+    async def fake_complete(**kwargs):
+        assert kwargs["messages"] == [{"role": "user", "content": "就是骂你"}]
         return next(replies)
 
     async def fake_deliver(_task_id, *, text=None, **_kwargs):

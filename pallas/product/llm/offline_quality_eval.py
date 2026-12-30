@@ -13,7 +13,7 @@ from pallas.product.llm.inference_params import task_token_budget
 from pallas.product.llm.persona_output_firewall import (
     PersonaFirewallPolicy,
     inspect_persona_output,
-    persona_output_retry_instruction,
+    persona_retry_system_prompt,
     resolve_persona_output,
 )
 from pallas.product.llm.reply_effect import score_reply_effect
@@ -299,9 +299,8 @@ async def evaluate_offline_case(
     if initial_decision.action == "retry":
         retry_count = 1
         retry_messages = [
-            *messages,
-            {"role": "assistant", "content": initial_reply_text},
-            {"role": "user", "content": persona_output_retry_instruction(list(initial_rule_ids))},
+            {"role": "system", "content": persona_retry_system_prompt(system_prompt, initial_rule_ids)},
+            *messages[1:],
         ]
         final_raw_reply_text = extract_visible_reply(await complete(retry_messages))
         final_decision = resolve_persona_output(

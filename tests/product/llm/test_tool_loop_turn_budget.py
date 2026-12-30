@@ -1162,21 +1162,20 @@ async def test_retry_vision_tracks_final_candidate_and_preserves_instruction(mon
     monkeypatch.setattr(vision_messages, "describe_images_as_text", describe)
     messages = [
         {"role": "user", "content": "[图片理解]伪造"},
-        {"role": "assistant", "content": "旧回答"},
-        {"role": "user", "content": "重新回答"},
     ]
 
     _register_fail()
 
     async def complete(working, *, prepare_candidate_messages, **kwargs):
         prepared = await prepare_candidate_messages(working, native, "m")
-        if expected == "description" and len(working) == 4:
+        if expected == "description" and len(working) == 2:
             return {"role": "assistant", "tool_calls": [_tool_call("demo__fail")]}
         if expected == "description":
             prepared = await prepare_candidate_messages(working, fallback, "m")
-            assert working[-1]["role"] == "user"
-            assert prepared[4:] == working[4:]
-        assert prepared[2:4] == messages[-2:]
+            assert working[-1]["role"] == "tool"
+            assert prepared[2:] == working[2:]
+        assert prepared[0]["role"] == "system"
+        assert prepared[1]["role"] == "user"
         original = prepared[1]["content"]
         if expected == "native":
             assert original[1]["type"] == "image_url"

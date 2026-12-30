@@ -453,9 +453,9 @@ async def complete_with_tool_loop(
     from pallas.product.llm.tools.registry import from_provider_tool_name
     from pallas.product.llm.vision_messages import metadata_has_vision, prepare_messages_for_provider_capabilities
 
-    # 只在原始提问处注图，保留重写要求与后续工具指令。
+    # 只在原始提问处注图，保留后续工具结果。
     has_image = metadata_has_vision(meta)
-    original_end = len(working) - (2 if has_image and meta.get("persona_output_retry") else 0)
+    original_end = len(working)
     user_text = ""
     if original_end > 0:
         last = working[original_end - 1]
@@ -727,9 +727,16 @@ async def complete_with_tool_loop(
         assistant_message = {"role": "assistant", "content": content, "_agent_trace": agent_trace}
         return content, assistant_message
 
+    def add_system_instruction(instruction: str) -> None:
+        nonlocal original_end
+        if working and working[0]["role"] == "system":
+            working[0] = {"role": "system", "content": f"{working[0]['content']}\n\n{instruction}"}
+        else:
+            working.insert(0, {"role": "system", "content": instruction})
+            original_end += 1
+
     async def complete_final_answer(round_number: int) -> tuple[str, dict[str, Any]]:
-        if not working or str(working[-1].get("content") or "") != final_answer_instruction:
-            working.append({"role": "user", "content": final_answer_instruction})
+        add_system_instruction(final_answer_instruction)
         record_provider_prompt_hit(working)
         try:
             final_message = await complete_active_chat_message(
@@ -1292,7 +1299,7 @@ async def complete_with_tool_loop(
                 if stored_record.result_id not in stored_ids:
                     stored_ids.append(stored_record.result_id)
         if round_had_failure and not failure_notice_sent:
-            working.append({"role": "user", "content": _TOOL_FAILURE_CONTRACT})
+            add_system_instruction(_TOOL_FAILURE_CONTRACT)
             failure_notice_sent = True
         agent_trace["rounds"].append(round_trace)
         if budget_stop:

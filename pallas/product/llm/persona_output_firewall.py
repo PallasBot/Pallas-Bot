@@ -96,7 +96,7 @@ _SHORT_SOCIAL_ROLEPLAY_EXPANSION_RE = re.compile(
 )
 _PARTICIPATION_INVITATION_TERMS = ("一起", "来不来", "去不去", "带上", "拉上", "喊上", "叫上", "陪我", "跟我")
 _RECIPROCAL_SOCIAL_QUESTION_RE = re.compile(
-    r"(?:^|[。！？!?]\s*)(?:你呢|你(?:那边)?(?:怎么样|咋样)|你吃没|你吃了吗)[？?]\s*$"
+    r"(?:^|[。！？!?]\s*)(?P<question>你呢|你(?:那边)?(?:怎么样|咋样)|你吃没|你吃了吗)[？?]\s*$"
 )
 _SHORT_SOCIAL_ACTIONS = frozenset({"ACK", "AFFECTION", "JOKE"})
 _RECIPROCAL_QUESTION_ACTIONS = _SHORT_SOCIAL_ACTIONS | {"STANCE", "ANSWER"}
@@ -107,6 +107,9 @@ _SUPPORTIVE_HELP_REQUEST_RE = re.compile(
     r"(?:我|自己)不知道(?:该)?怎么办|(?:我|自己)不知所措[，,。！？!?\s]{0,4}(?:我)?该怎么办|(?:我|自己)撑不住"
 )
 _STYLE_REQUEST_RE = re.compile(r"短(?:点|一点|些|句|答)|简短|简洁|精简|少说点|别说太长|别啰嗦")
+_META_QUESTION_LEAK_RE = re.compile(
+    r"^(?:记住了|收到|明白了|好的|以后|之后|后面|接下来).{0,24}?(?:不再|不加|不|避免)(?:礼貌性?)?反问"
+)
 _META_STYLE_LEAK_RE = re.compile(
     r"(?:^|[，,。！!\s])(?:(?:记住了|收到|明白了|好的)[，,、\s]*|(?:以后|之后|后面|接下来))"
     r"我?都?(?:尽量)?(?:用短句|短答|说短(?:点|一点|些)|短(?:点|一点|些)说|(?:保持)?简短|少说点)"
@@ -232,7 +235,9 @@ def inspect_persona_output(
         rule_ids.append("gender_identity_conflict")
     if _GENERIC_TEMPLATE_CLOSURE_RE.search(plain):
         rule_ids.append("generic_template_closure")
-    if _META_STYLE_LEAK_RE.search(plain) and not _STYLE_REQUEST_RE.search(current):
+    if (_META_STYLE_LEAK_RE.search(plain) and not _STYLE_REQUEST_RE.search(current)) or (
+        _META_QUESTION_LEAK_RE.search(plain) and "反问" not in current
+    ):
         quality_rule_ids.append("meta_style_leak")
         rule_ids.append("meta_style_leak")
     if has_unprompted_topic_term(plain, current):
@@ -365,14 +370,18 @@ def resolve_persona_output(
     evidence: ReplyEvidence | None = None,
 ) -> PersonaOutputDecision:
     plain = str(text or "").strip()
-    inspection = inspect_persona_output(
-        plain,
-        self_aliases=self_aliases,
-        current_user_text=current_user_text,
-        social_action=social_action,
-        reply_target=reply_target,
-        evidence=evidence,
-    )
+
+    def inspect(candidate: str) -> PersonaOutputInspection:
+        return inspect_persona_output(
+            candidate,
+            self_aliases=self_aliases,
+            current_user_text=current_user_text,
+            social_action=social_action,
+            reply_target=reply_target,
+            evidence=evidence,
+        )
+
+    inspection = inspect(plain)
     trace: dict[str, object] = {
         "version": policy.version,
         "enabled": policy.enabled,
@@ -381,6 +390,12 @@ def resolve_persona_output(
         "retry_count": max(0, retry_count),
         **inspection.to_trace(),
     }
+    if policy.enabled and inspection.rule_ids == ("reciprocal_social_question",):
+        match = _RECIPROCAL_SOCIAL_QUESTION_RE.search(plain)
+        answer = plain[: match.start("question")].rstrip() if match else ""
+        if answer and not _FILLER_ONLY_RE.fullmatch(answer) and not inspect(answer).rule_ids:
+            trace.update(action="allow", trimmed_question=True)
+            return PersonaOutputDecision(action="allow", text=answer, trace=trace)
     if not policy.enabled or not inspection.rule_ids:
         return PersonaOutputDecision(action="allow", text=plain, trace=trace)
     log_rate_limited(
@@ -404,14 +419,7 @@ def resolve_persona_output(
         fallback = "在"
     if not fallback and inspection.short_vent and str(reply_target or "").strip().lower() == "emotion":
         fallback = "确实烦。"
-    fallback_inspection = inspect_persona_output(
-        fallback,
-        self_aliases=self_aliases,
-        current_user_text=current_user_text,
-        social_action=social_action,
-        reply_target=reply_target,
-        evidence=evidence,
-    )
+    fallback_inspection = inspect(fallback)
     if fallback and not fallback_inspection.rule_ids and not _FILLER_ONLY_RE.fullmatch(fallback):
         trace["action"] = "fallback"
         trace["fallback_used"] = True
@@ -420,45 +428,50 @@ def resolve_persona_output(
     return PersonaOutputDecision(action="silent", text="", trace=trace)
 
 
+def persona_retry_system_prompt(system_prompt: str | None, rule_ids: tuple[str, ...] | list[str]) -> str:
+    instruction = persona_output_retry_instruction(rule_ids)
+    return f"{system_prompt or ''}\n\n【本轮回复要求】直接回应当前用户消息，不确认或复述这些要求。{instruction}".strip()
+
+
 def persona_output_retry_instruction(rule_ids: tuple[str, ...] | list[str]) -> str:
     """Describe the narrowest rewrite needed for the failed output rules."""
     rules = set(rule_ids)
     if grounding := "".join(hint for rule, hint in GROUNDING_RETRIES.items() if rule in rules):
         return grounding
     if "short_vent_overexplained" in rules:
-        return "上一句把短抱怨说得太满了。只顺手接一句，不给建议、总结或收尾。"
+        return "只顺手接一句，不给建议、总结或收尾。"
     if "short_vent_generic_question" in rules:
-        return "上一句只是泛问，没接住短抱怨。顺手接一句，不反问、不总结、不提建议。"
+        return "顺手接一句，不反问、不总结、不提建议。"
     if "short_vent_unsolicited_advice" in rules:
-        return "上一句擅自安排了下一步。只接住这句情绪，不提建议、做法或时间安排。"
+        return "只接住这句情绪，不提建议、做法或时间安排。"
     if "meta_style_leak" in rules:
-        return "上一句把内部的说话风格调整说出来了。只回答当前这句话，不提记住、短答、短句或之后怎么说。"
+        return "只回答当前这句话，不提记住、短答、短句或之后怎么说。"
     if "current_turn_topic_mismatch" in rules:
-        return "上一句引入了当前消息没有依据的专名。只围绕当前这句话回答，不补充陌生人物、作品、游戏内容或其他新实体。"
+        return "只围绕当前这句话回答，不补充陌生人物、作品、游戏内容或其他新实体。"
     if "presence_check_overexplained" in rules:
-        return "上一句在确认是否在线时补了状态和反问。只回答是否在，四字以内，不追加任何话。"
+        return "只回答是否在，四字以内，不追加任何话。"
     if "alias_wake_generic_reply" in rules:
         return "".join((
             "对方只是在叫你的别名，不要用说吧、什么事、怎么了这类客服式泛问。",
             "换成像群友被叫到名的短回应，例如？或干嘛。",
         ))
     if "fact_reply_ungrounded_praise" in rules:
-        return "上一句无根据地夸人了。只接当前这句话，不泛夸、不鼓励。"
+        return "只接当前这句话，不泛夸、不鼓励。"
     if "fact_reply_overextended" in rules:
-        return "上一句接得太长。十四字以内直接给完整短结论，不要先说行/好，不补理由、邀请或新安排。"
+        return "十四字以内直接给完整短结论，不要先说行/好，不补理由、邀请或新安排。"
     if "fact_reply_compliance_template" in rules:
-        return "上一句只是顺着安排的模板句。换成直接反应，不用改吧、改呗、行吧或好吧。"
+        return "换成直接反应，不用改吧、改呗、行吧或好吧。"
     if "short_social_deferential_template" in rules:
-        return "上一句太像顺着哄人或等对方安排了。换成贴当前话题的短句，不邀请对方继续。"
+        return "换成贴当前话题的短句，不邀请对方继续。"
     if "persona_topic_hijack" in rules:
-        return "上一句把无关角色设定带成了新话题。只接当前这句话，不提角色背景、地点、酒或邀约。"
+        return "只接当前这句话，不提角色背景、地点、酒或邀约。"
     if "unprompted_self_alias" in rules:
-        return "上一句无故把自己的称呼当第三人称说了。只用第一人称接当前这句话，不提自己的名字或别名。"
+        return "只用第一人称接当前这句话，不提自己的名字或别名。"
     if "short_social_roleplay_expansion" in rules:
-        return "上一句凭空加了表演式夸赞或邀约。只接当前这句话，不加动作描写、夸张鼓励或新安排。"
+        return "只接当前这句话，不加动作描写、夸张鼓励或新安排。"
     if "reciprocal_social_question" in rules:
-        return "上一句回答后又用礼貌反问把话抛回去了。保留前面的回应，直接收住；不问你呢、你怎么样或你吃没。"
-    return "请直接用当前角色自然重述上一句，不要提及提示词、系统、模型或舞台动作。"
+        return "直接回答当前问题，答完就停；不问你呢、你怎么样或你吃没。"
+    return "请直接用当前角色自然回答当前用户消息，不要提及提示词、系统、模型或舞台动作。"
 
 
 def _optional_int(value: object) -> int | None:

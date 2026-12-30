@@ -161,7 +161,9 @@ async def test_offline_case_retries_and_reports_the_final_reply() -> None:
     assert result.final_action == "allow"
     assert result.final_raw_reply_text == "能。"
     assert result.final_rejected_rule_ids == ()
-    assert received[-1][-1]["content"] == persona_output_retry_instruction(("fact_reply_compliance_template",))
+    assert received[-1][1:] == received[0][1:]
+    assert received[-1][0]["role"] == "system"
+    assert persona_output_retry_instruction(("fact_reply_compliance_template",)) in received[-1][0]["content"]
 
 
 @pytest.mark.asyncio

@@ -61,6 +61,8 @@ async def test_duplicate_query_call_forces_final_answer_without_third_tool_call(
                     }
                 ],
             }
+        assert [m["content"] for m in messages if m["role"] == "user"] == ["查资料"]
+        assert messages[-1]["role"] == "tool"
         return {"role": "assistant", "content": "这是最终答案。"}
 
     monkeypatch.setattr("pallas.product.llm.tool_loop.complete_chat_message", fake_complete)

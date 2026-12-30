@@ -156,7 +156,7 @@ async def run_kernel_chat_job(
         generate_ms = int((time.monotonic() - started) * 1000)
         from pallas.product.llm.persona_output_firewall import (
             persona_output_firewall_policy_from_data,
-            persona_output_retry_instruction,
+            persona_retry_system_prompt,
             redact_agent_trace_for_firewall,
             resolve_persona_output,
         )
@@ -213,21 +213,15 @@ async def run_kernel_chat_job(
             from pallas.product.llm.task_metrics import record_bot_llm_task
 
             record_bot_llm_task(task, "persona_firewall_retry")
-            retry_instruction = persona_output_retry_instruction(list((initial_quality or {}).get("rule_ids") or []))
-            retry_messages = [
-                *messages,
-                {"role": "assistant", "content": content},
-                {
-                    "role": "user",
-                    "content": retry_instruction,
-                },
-            ]
+            retry_prompt = persona_retry_system_prompt(
+                system_prompt, list((initial_quality or {}).get("rule_ids") or [])
+            )
             retry_metadata = {**metadata, "persona_output_retry": 1}
             if evidence.vision_input:
                 retry_metadata["previous_vision_input"] = evidence.vision_input
             content, assistant_message = await complete_with_tool_loop(
-                system_prompt=system_prompt,
-                messages=retry_messages,
+                system_prompt=retry_prompt,
+                messages=messages,
                 metadata=retry_metadata,
                 cfg=cfg,
                 exit_gate=ensure_exit_gate,

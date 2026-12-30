@@ -40,7 +40,7 @@ Repeater 回放入站消息时优先将 OneBot `original_message`（入站结构
 | 步骤 | 位置 | 说明 |
 | --- | --- | --- |
 | 生成 + 工具循环 | `complete_with_tool_loop` | 模型提 tool call → 执行工具 → 结果回填上下文继续补全 |
-| 人设输出防火墙 | `pallas/product/llm/persona_output_firewall.py` | 命中规则可带修正指令重试，或回落 fallback |
+| 人设输出防火墙 | `pallas/product/llm/persona_output_firewall.py` | 仅命中句末礼貌反问时先裁剪并复检正文。需要重试时保留原始对话，修正要求只写入系统提示。工具失败和收尾约束也放在系统提示中 |
 | JSON 契约解析 | `structured_reply.py` `parse_structured_reply` | 期望 `reply_segments` 数组逐条成气泡；纯文本退化单段 |
 | 输出过滤 | `output_filter.py` | 语料污染词、续写残片、角色 / 形态守卫、长度硬闸（由 reply_shape 的 p50 段长推导 `reply_max_length`，超限找干净断点压短，否则回落 fallback） |
 | 短气泡兜底拆分 | `reply_postprocess.py` `split_short_reply_segments` | short 取向但只有单段时，按句末标点 / 换行拆成多气泡 |
