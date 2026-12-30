@@ -35,6 +35,9 @@ from pallas.product.message_scrub import start_message_scrub_if_enabled
 
 def apply_repo_settings() -> None:
     apply_repo_settings_to_environ()
+    from pallas.core.platform.render.browser_fallback import apply_playwright_browser_fallback_to_environ
+
+    apply_playwright_browser_fallback_to_environ()
 
 
 def limit_bot_malloc_arenas() -> None:

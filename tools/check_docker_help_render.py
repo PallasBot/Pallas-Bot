@@ -35,9 +35,9 @@ async def check_help_render() -> None:
 
 
 def main() -> None:
-    from pallas.core.foundation.config.repo_settings import apply_repo_settings_to_environ
+    from pallas.core.runtime import apply_repo_settings
 
-    apply_repo_settings_to_environ()
+    apply_repo_settings()
     nonebot.init()
     if nonebot.load_plugin("packages.help") is None:
         raise RuntimeError("Could not load packages.help")

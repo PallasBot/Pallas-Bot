@@ -182,7 +182,7 @@ Bot 启动后可在控制台的 **更新 → 镜像源** 或 **插件商店 → 
 
 ### 「牛牛帮助」只出 Pillow 版
 
-新版官方镜像内置 Chromium、运行库和中文字体，默认使用 HTML，不需要在容器启动后下载浏览器。旧镜像请拉取更新并重建容器；仅重启不会更换镜像。自建镜像访问 Chromium 下载站失败时，可在构建时用 `--build-arg PLAYWRIGHT_DOWNLOAD_HOST=...` 指定可信的 Playwright 下载镜像。
+新版官方镜像内置 Chromium（`amd64` 使用 Playwright Chromium，`arm64` 使用 Debian 原生 Chromium）、运行库和中文字体，默认使用 HTML，不需要在容器启动后下载浏览器；启动时若未显式指定浏览器路径，也会在 revision 变更或 `arm64` 场景下自动复用镜像内已安装的 Chromium。旧镜像请拉取更新并重建容器；仅 `restart` 或仅容器内更新 Bot 不会更换底层镜像。自建镜像访问 Chromium 下载站失败时，可在构建时用 `--build-arg PLAYWRIGHT_DOWNLOAD_HOST=...` 指定可信的 Playwright 下载镜像。
 
 若仍回退 Pillow，先确认「牛牛帮助」插件选中 HTML，再查看 Bot 日志中 `HTML help menu rendering failed; falling back to Pillow` 后的异常。不要把整个宿主机 `resource/` 挂到 `/app/resource`，以免盖住镜像内的素材。
 
