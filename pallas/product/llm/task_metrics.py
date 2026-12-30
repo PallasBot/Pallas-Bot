@@ -77,6 +77,12 @@ _EVENTS = frozenset({
     "tool_call_fail",
     "tool_session_called",
     "tool_session_no_call",
+    "turn_budget_exhausted",
+    "reply_evaluated",
+    "reply_trimmed",
+    "reply_retried",
+    "reply_retry_failed",
+    "reply_quality_silent",
     "persona_firewall_hit",
     "persona_firewall_retry",
     "output_filter_block",
@@ -114,6 +120,31 @@ def today_key() -> str:
     return time.strftime("%Y-%m-%d", time.localtime())
 
 
+def reply_quality_rates(totals: dict[str, int]) -> dict[str, float | None]:
+    evaluated = totals.get("reply_evaluated", 0)
+    retried = totals.get("reply_retried", 0)
+    return {
+        "trim_rate": totals.get("reply_trimmed", 0) / evaluated if evaluated else None,
+        "retry_rate": retried / evaluated if evaluated else None,
+        "retry_failure_rate": totals.get("reply_retry_failed", 0) / retried if retried else None,
+        "silence_rate": totals.get("reply_quality_silent", 0) / evaluated if evaluated else None,
+    }
+
+
+def record_reply_quality(task: str, *, action: str, retried: bool, trimmed: bool) -> None:
+    events = ["reply_evaluated"]
+    if trimmed:
+        events.append("reply_trimmed")
+    if retried:
+        events.append("reply_retried")
+        if action in {"fallback", "silent", "error"}:
+            events.append("reply_retry_failed")
+    if action == "silent":
+        events.append("reply_quality_silent")
+    name = normalize_llm_task_name(task)
+    increment_counter(*(f"{name}:{event}" for event in events))
+
+
 def snapshot_locked(*, day_override: str | None = None) -> dict[str, Any]:
     by_task: dict[str, dict[str, int]] = {}
     by_tool: dict[str, dict[str, int]] = {}
@@ -145,6 +176,7 @@ def snapshot_locked(*, day_override: str | None = None) -> dict[str, Any]:
         "by_task": by_task,
         "by_tool": by_tool,
         "totals": totals,
+        "reply_quality": reply_quality_rates(totals),
     }
 
 
@@ -256,12 +288,13 @@ def record_tool_outcome(name: str, *, ok: bool, retried: bool) -> None:
     increment_counter(f"tool:{outcome}:{name}")
 
 
-def increment_counter(key: str) -> None:
+def increment_counter(*keys: str) -> None:
     try:
         with _lock:
             rollover_if_needed()
             _hydrate_from_disk_locked()
-            _counters[key] = _counters.get(key, 0) + 1
+            for key in keys:
+                _counters[key] = _counters.get(key, 0) + 1
     except Exception:
         pass
 

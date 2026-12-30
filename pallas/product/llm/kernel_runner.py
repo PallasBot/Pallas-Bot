@@ -19,6 +19,7 @@ from pallas.product.llm.execution_budget import (
 from pallas.product.llm.governance import LlmChatGovernance
 from pallas.product.llm.models import ChatSubmitRequest, ChatSubmitResult
 from pallas.product.llm.provider_client import ModelQuotaCooldownError
+from pallas.product.llm.task_metrics import record_bot_llm_task, record_reply_quality
 from pallas.product.llm.tool_loop import complete_with_tool_loop
 from pallas.product.llm.turn_budget import LlmTurnBudgetExceeded
 
@@ -42,6 +43,7 @@ async def run_kernel_chat_job(
     started = time.monotonic()
     metadata.setdefault("request_id", request_id)
     task = str(metadata.get("task") or "llm_chat").strip() or "llm_chat"
+    retry_in_flight = False
     turn_budget = None
     if task == "llm_chat":
         from pallas.product.llm.turn_budget import new_llm_chat_turn_budget
@@ -196,22 +198,19 @@ async def run_kernel_chat_job(
         decision = resolve_reply(content, evidence)
         initial_quality = decision.trace.get("chat_quality")
         if int(decision.trace.get("rule_count") or 0) > 0 and decision.action != "allow":
-            from pallas.product.llm.task_metrics import record_bot_llm_task
-
             record_bot_llm_task(task, "persona_firewall_hit")
         tool_loop_ran = (
             isinstance(initial_agent_trace, dict) and int(initial_agent_trace.get("tool_call_count") or 0) > 0
         )
         budget_exhausted = isinstance(initial_agent_trace, dict) and bool(initial_agent_trace.get("budget_exhausted"))
         budget_spent = turn_budget is not None and (turn_budget.expired() or turn_budget.http_attempts_exhausted())
+        retried = False
         if decision.action == "retry" and (tool_loop_ran or budget_exhausted or budget_spent):
             decision = resolve_reply(content, evidence, retry_count=policy.max_retries)
         elif decision.action == "retry":
             if gate_reason := await exit_gate_reason():
                 await record_exit_gate_skip(gate_reason)
                 return
-            from pallas.product.llm.task_metrics import record_bot_llm_task
-
             record_bot_llm_task(task, "persona_firewall_retry")
             retry_prompt = persona_retry_system_prompt(
                 system_prompt, list((initial_quality or {}).get("rule_ids") or [])
@@ -219,6 +218,7 @@ async def run_kernel_chat_job(
             retry_metadata = {**metadata, "persona_output_retry": 1}
             if evidence.vision_input:
                 retry_metadata["previous_vision_input"] = evidence.vision_input
+            retry_in_flight = True
             content, assistant_message = await complete_with_tool_loop(
                 system_prompt=retry_prompt,
                 messages=messages,
@@ -227,6 +227,7 @@ async def run_kernel_chat_job(
                 exit_gate=ensure_exit_gate,
                 turn_budget=turn_budget,
             )
+            retry_in_flight = False
             if gate_reason := await exit_gate_reason():
                 await record_exit_gate_skip(gate_reason)
                 return
@@ -234,9 +235,24 @@ async def run_kernel_chat_job(
                 assistant_message.get("_agent_trace"), has_previous_reply=has_previous_reply
             )
             decision = resolve_reply(content, evidence, retry_count=1)
+            retried = True
+        final_trace = assistant_message.get("_agent_trace")
+        exhausted = isinstance(final_trace, dict) and bool(final_trace.get("budget_exhausted"))
+        if exhausted:
+            record_bot_llm_task(task, "turn_budget_exhausted")
+        if not exhausted or content:
+            action = decision.action
+            if retried and action == "allow":
+                from pallas.product.llm.structured_reply import normalize_model_reply
+
+                if not normalize_model_reply(decision.text):
+                    action = "silent"
+            record_reply_quality(
+                task, action=action, retried=retried, trimmed=bool(decision.trace.get("trimmed_question"))
+            )
         content = decision.text
         firewall_ms = int((time.monotonic() - started) * 1000) - generate_ms
-        agent_trace_raw = assistant_message.get("_agent_trace")
+        agent_trace_raw = final_trace
         if int(decision.trace.get("rule_count") or 0) > 0:
             agent_trace_raw = redact_agent_trace_for_firewall(agent_trace_raw)
         agent_trace = None
@@ -246,7 +262,7 @@ async def run_kernel_chat_job(
             "persona_output_firewall": decision.trace,
             "chat_reply_quality": {
                 "initial": initial_quality,
-                "final": decision.trace.get("chat_quality"),
+                "final": decision.trace.get("final_chat_quality", decision.trace.get("chat_quality")),
             },
         }
         if isinstance(agent_trace_raw, dict):
@@ -286,8 +302,6 @@ async def run_kernel_chat_job(
             "record_runtime_trace": False,
         }
         if decision.action == "silent":
-            from pallas.product.llm.task_metrics import record_bot_llm_task
-
             record_bot_llm_task(task, "reply_silenced")
         await deliver_llm_chat_result(request_id, **delivery_kwargs)
     except LlmChatExitGateError as exc:
@@ -313,8 +327,6 @@ async def run_kernel_chat_job(
         except Exception:
             logger.debug("LLM kernel budget trace skipped for request [{}]", request_id)
         try:
-            from pallas.product.llm.task_metrics import record_bot_llm_task
-
             record_bot_llm_task(task, "turn_budget_exhausted")
         except Exception:
             logger.debug("LLM kernel budget metric skipped for request [{}]", request_id)
@@ -323,6 +335,8 @@ async def run_kernel_chat_job(
         except Exception:
             logger.debug("LLM task cleanup failed after turn budget exhausted for request [{}]", request_id)
     except Exception as exc:
+        if retry_in_flight:
+            record_reply_quality(task, action="error", retried=True, trimmed=False)
         if isinstance(exc, ModelQuotaCooldownError):
             logger.debug("LLM quota cooldown blocked request [{}]", request_id)
         else:
