@@ -387,6 +387,43 @@ async def test_invalid_zip_contents_retry_next_source(webui_modules, tmp_path, m
     assert (public / "index.html").read_text() == "ok"
 
 
+@pytest.mark.asyncio
+async def test_archive_validation_failure_does_not_retry_mirrors(webui_modules, tmp_path, monkeypatch):
+    from pallas.console.webui import update_manager as manager
+
+    calls = []
+
+    def download(url, dest, **kwargs):
+        calls.append(url)
+        with ZipFile(dest, "w") as archive:
+            archive.writestr("index.html", "ok")
+
+    monkeypatch.setattr(manager, "pb_webui_data_dir", lambda: tmp_path)
+    monkeypatch.setattr(manager, "_sync_download_webui_zip", download)
+    monkeypatch.setattr(
+        manager,
+        "iter_failover_download_attempts",
+        lambda url: [("first", "first"), ("second", "second")],
+    )
+    monkeypatch.setattr(manager, "verify_digest", lambda *args: (_ for _ in ()).throw(ValueError("digest mismatch")))
+
+    with pytest.raises(ValueError, match="digest mismatch"):
+        await manager.download_and_extract_dist_zip(manager.webui_public_path(), "https://example.org/test")
+
+    assert calls == ["first"]
+
+
+def test_dist_tree_allows_runtime_font_asset(webui_modules, tmp_path):
+    from pallas.console.webui import update_manager as manager
+
+    (tmp_path / "index.html").write_text(
+        '<link rel="stylesheet" href="/pallas/fonts/misans/font.css">',
+        encoding="utf-8",
+    )
+
+    manager.validate_dist_tree(tmp_path, "")
+
+
 def test_release_contributors_thank_only_external_pr_authors():
     subjects = [
         "feat(llm): 支持 TinyFish 联网搜索后端 (#420)",

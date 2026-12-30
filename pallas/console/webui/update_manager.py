@@ -272,6 +272,8 @@ def exclusive_update(error_type):
 
 
 class EntryAssets(HTMLParser):
+    runtime_asset_prefixes = ("/pallas/fonts/",)
+
     def __init__(self, root: Path):
         super().__init__()
         self.root = root.resolve()
@@ -290,6 +292,8 @@ class EntryAssets(HTMLParser):
             return
         url = urlsplit(ref or "")
         if url.scheme or url.netloc or not url.path:
+            return
+        if any(url.path.startswith(prefix) for prefix in self.runtime_asset_prefixes):
             return
         path = self.root / unquote(url.path).removeprefix("/pallas/").lstrip("/")
         if not path.resolve().is_relative_to(self.root) or not path.is_file() or not path.stat().st_size:
@@ -666,18 +670,27 @@ async def download_and_extract_dist_zip(
                 if index == len(attempts):
                     raise
                 continue
+            if on_stage:
+                on_stage(82, "校验安装包和兼容性…")
             try:
-                if on_stage:
-                    on_stage(82, "校验安装包和兼容性…")
                 await asyncio.to_thread(verify_digest, zip_path, digest)
                 if require_compatible_manifest:
                     await validate_webui_dist_archive(zip_path, token=github_token, current_commit=current_commit)
+            except (ValueError, WebuiReleaseCompatibilityError, zipfile.BadZipFile) as exc:
+                logger.warning("[WebUI] 安装包校验失败（来源 [{}]）：{}", mirror_id, format_exception_for_log(exc))
+                raise
+            try:
                 await install_dist_archive(zip_path, public_dir, installed_tag, url)
-                break
-            except (ValueError, WebuiReleaseCompatibilityError, zipfile.BadZipFile):
+            except (ValueError, zipfile.BadZipFile) as exc:
                 if index == len(attempts):
                     raise
-                logger.warning("[WebUI] 来源 [{}] 的安装包未通过校验，尝试下一来源", mirror_id)
+                logger.warning(
+                    "[WebUI] 来源 [{}] 的安装包内容无效，尝试下一来源：{}",
+                    mirror_id,
+                    format_exception_for_log(exc),
+                )
+                continue
+            break
         logger.info("[WebUI] 已解压 dist 到 {}", public_dir)
         if on_stage is not None:
             on_stage(92, "解压完成")
