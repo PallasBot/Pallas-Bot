@@ -116,9 +116,21 @@ _VENTING_TOKENS = ("烦死", "气死", "无语", "沃日", "绷不住", "受不�
 _BANTER_TOKENS = ("哈哈", "笑死", "乐死", "蚌埠住", "玩梗", "接梗", "开玩笑")
 _REQUEST_TOKENS = ("帮我", "帮忙", "怎么", "咋办", "如何", "排查")
 _HELP_TOKENS = ("为啥", "为什么", "咋", "能不能", "可以吗", "报错")
-_NEGATIVE_OUTCOME_TOKENS = ("答非所问", "没懂", "没看懂", "什么玩意", "你在说啥", "不是这个", "尬", "怪")
-_DERAILED_TOKENS = ("跑题", "别转话题", "别转移话题", "扯远", "别岔开", "别拐弯", "不是在说这个")
-_ENGAGED_TOKENS = ("?", "？", "然后", "所以", "笑死", "哈哈", "确实", "行", "草")
+_ADDRESSED_FEEDBACK = r"^\s*(?:哈哈+[，, ]*)?(?:(?:牛牛[，, ]*)?你|牛牛[，, ]*)(?:刚才|刚刚|这次)?"
+_FEEDBACK_START = r"^\s*(?:哈哈+[，, ]*)?(?:牛牛[，, ]*)?(?:你(?:刚才|刚刚|这次)?)?(?:又|完全|有点)?"
+_FEEDBACK_END = r"(?:了|啦)?[啊呀吧哦诶嘛呢]*(?=$|[\s，,。.!！?？、~～])"
+_DERAILED_RE = re.compile(
+    _FEEDBACK_START
+    + r"(别?跑题|答偏|串台|答非所问|别?扯远|不是在说这个|不是这个(?:意思|问题)?|别转话题|别转移话题|别岔开|别拐弯)"
+    + r"(?:好吗)?"
+    + _FEEDBACK_END
+)
+_NEGATIVE_RE = re.compile(
+    rf"(?:{_ADDRESSED_FEEDBACK}(?:又|完全)?(说错|看错|认错|理解错|搞错|在说啥)|"
+    rf"{_FEEDBACK_START}(没懂|没看懂|什么玩意儿?|好尴尬|太尴尬|好怪)){_FEEDBACK_END}"
+)
+_ENGAGED_RE = re.compile(r"[?？]|然后|所以|笑死|哈哈|确实|(?:^|[\s，,。！!])(行|草)(?=[啊呀吧哦啦]|$|[\s，,。！!])")
+
 
 _ACTION_HINTS: dict[BehaviorAction, str] = {
     BehaviorAction.LIGHT_TEASE_AND_CLOSE: "这类怪话先接住，轻吐槽一句就收。",
@@ -413,7 +425,8 @@ def topic_followup(run: BehaviorRun, turns: list[Any]) -> str:
 
 
 def derailment_signals(text: str) -> list[str]:
-    return [token for token in _DERAILED_TOKENS if token in text]
+    match = _DERAILED_RE.match(text)
+    return [match[1]] if match else []
 
 
 def expresses_interest(reply: str) -> bool:
@@ -462,10 +475,20 @@ def infer_behavior_feedback(
         if str(getattr(item, "role", "")).strip() == "user"
         and int(getattr(item, "created_at", 0) or 0) > int(run.created_at)
     ]
-    window_limit = max(20, int(window_sec))
+    # 本人下一次收到回复后，新的反馈不再归给上一轮。
+    end_time = run.created_at + max(20, int(window_sec))
+    for turn in turns:
+        if (
+            str(getattr(turn, "role", "")).strip() != "assistant"
+            or getattr(turn, "user_id", run.user_id) != run.user_id
+        ):
+            continue
+        timestamp = int(getattr(turn, "created_at", 0) or 0)
+        if run.created_at < timestamp < end_time:
+            end_time = timestamp
 
     def within_window(item: object) -> bool:
-        return int(getattr(item, "created_at", 0) or 0) - int(run.created_at) <= window_limit
+        return int(getattr(item, "created_at", 0) or 0) <= end_time
 
     window_session_turns = [item for item in later_user_turns if within_window(item)]
     window_ambient_turns = [item for item in ambient_later_turns if within_window(item)]
@@ -489,16 +512,15 @@ def infer_behavior_feedback(
         key=lambda item: int(getattr(item, "created_at", 0) or 0),
     )[:3]
     if not window_turns:
-        end = run.created_at + window_limit
         times = _activity.get((run.bot_id, run.group_id, run.user_id), ())
-        observed = sum(run.created_at < ts <= end and now - 600 <= ts <= now for ts in times)
+        observed = sum(run.created_at < ts <= end_time and now - 600 <= ts <= now for ts in times)
         if observed:
-            if now < end:
+            if now < end_time:
                 return None, {}
             source, signal = "ambient", "same_user_activity"
         elif later_user_turns or ambient_later_turns:
             source, signal = "session", "followup_outside_window"
-        elif now >= end:
+        elif now >= end_time:
             source, signal = "timeout", "timeout_without_followup"
         else:
             return None, {}
@@ -514,7 +536,7 @@ def infer_behavior_feedback(
                 "observed_turn_count": observed,
             },
         }
-    merged = " ".join(str(getattr(item, "content", "") or "").strip() for item in window_turns)
+    messages = [str(getattr(item, "content", "") or "").strip() for item in window_turns]
     if window_ambient_turns and window_session_turns:
         source = "mixed"
     elif window_ambient_turns:
@@ -543,15 +565,13 @@ def infer_behavior_feedback(
         if confirmed_bystanders and not window_session_turns
         else None
     )
-    if matched := derailment_signals(merged):
+    if matched := [token for text in messages for token in derailment_signals(text)]:
         outcome = BehaviorOutcome.DERAILED
         matched_signal = "derailed_token"
-    elif any(token in merged for token in _NEGATIVE_OUTCOME_TOKENS):
-        matched = [token for token in _NEGATIVE_OUTCOME_TOKENS if token in merged]
+    elif matched := [match[1] or match[2] for text in messages if (match := _NEGATIVE_RE.match(text))]:
         outcome = BehaviorOutcome.AWKWARD
         matched_signal = "negative_token"
-    elif any(token in merged for token in _ENGAGED_TOKENS):
-        matched = [token for token in _ENGAGED_TOKENS if token in merged]
+    elif matched := [m[1] or m[0] for text in messages for m in _ENGAGED_RE.finditer(text)]:
         outcome = BehaviorOutcome.ENGAGED
         matched_signal = "engaged_token"
     elif window_ambient_turns and not window_session_turns:
@@ -565,7 +585,7 @@ def infer_behavior_feedback(
     payload = {
         "source": source,
         "matched_signal": matched_signal,
-        "matched_tokens": matched,
+        "matched_tokens": list(dict.fromkeys(matched)),
         "observed_turn_count": len(window_turns),
     }
     if shadow_feedback is not None:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -11,6 +12,23 @@ from pallas.product.llm.reply_grounding import GROUNDING_RETRIES, ReplyEvidence
 
 _SERVICE_PHRASES = ("有什么可以帮", "为您服务", "希望对你有帮助", "请问", "您好")
 _OVER_EAGER = ("继续聊", "换个话题", "有事叫我", "聊聊吗")
+_QUOTED_TONE_RE = re.compile(r'“[^”]*”|‘[^’]*’|「[^」]*」|『[^』]*』|"[^"]*"')
+_REPORTED_TONE_RE = re.compile(r"(?:说|问|喊|骂|回|写|转述|引用)(?:过|了)?(?:一句|一声|道|句)?\s*[，,：:]")
+_TONE_SENTENCE_RE = re.compile(r"[。！？.!?；;\n]+")
+_TONE_CLAUSE_RE = re.compile(r"[，,、：:]+")
+_CARING_TONE_RE = re.compile(
+    r"(?:辛苦(?:你)?了|抱抱(?:你)?|我陪你|我担心你|心疼你|你还好吗|你没事吧|"
+    r"照顾好自己|(?:你也?|那就)?早点(?:睡|休息)|睡个好觉|做个好梦|好梦|你安心睡|先听你说|别(?:担心|着急|难过|害怕|怕))(?:吧|呀|啊|了)?"
+)
+_HOSTILE_TONE_RE = re.compile(
+    r"(?:滚(?:开|一边去)?|(?:你)?活该|别烦我|少来这套|关[你我]屁事|你(?:真|可真)烦)(?:吧|啊|了)?"
+)
+_COMPETENCE_CONCERNS = {
+    "current_turn_topic_mismatch",
+    "fact_reply_ungrounded_praise",
+    "persona_topic_hijack",
+    "supportive_context_deflection",
+}
 _REJECTION_MARKERS = (
     "想得美",
     "别吵",
@@ -91,9 +109,22 @@ def heuristic_reply_effect_scores(
     return score_reply_effect(text, rule_ids)
 
 
+def score_warmth(text: str) -> int:
+    warmth = 3
+    for sentence in _TONE_SENTENCE_RE.split(_QUOTED_TONE_RE.sub("…", text)):
+        if report := _REPORTED_TONE_RE.search(sentence):
+            sentence = sentence[: report.start()]
+        for clause in _TONE_CLAUSE_RE.split(sentence):
+            clause = clause.strip()
+            if _HOSTILE_TONE_RE.fullmatch(clause):
+                return 2
+            if _CARING_TONE_RE.fullmatch(clause):
+                warmth = 4
+    return warmth
+
+
 def score_reply_effect(text: str, rule_ids: tuple[str, ...]) -> dict[str, int]:
     social = 3
-    warmth = 3
     competence = 3
     appropriateness = 3
     uncanny = 2
@@ -122,28 +153,28 @@ def score_reply_effect(text: str, rule_ids: tuple[str, ...]) -> dict[str, int]:
         style_meta_leak = 5
     if "fact_reply_ungrounded_praise" in rule_ids:
         factual_grounding = 2
+    if _COMPETENCE_CONCERNS.intersection(rule_ids):
+        competence = 2
     if GROUNDING_RETRIES.keys() & rule_ids:
         factual_grounding = 1
+        competence = 1
     if "dismissed_correction" in rule_ids:
         context_continuity = 1
     if any(p in text for p in _SERVICE_PHRASES):
         uncanny = 5
         appropriateness = 2
         social = 2
+    elif len(text) <= 24:
+        social = 4
     if any(p in text for p in _OVER_EAGER):
         uncanny = max(uncanny, 4)
         appropriateness = min(appropriateness, 2)
-    if len(text) <= 24:
-        social = max(social, 4)
-        warmth = max(warmth, 3)
     if len(text) > 80:
         uncanny = max(uncanny, 4)
         appropriateness = min(appropriateness, 2)
-    if "？" in text or "?" in text:
-        competence = max(competence, 3)
     return {
         "social_presence": social,
-        "warmth": warmth,
+        "warmth": score_warmth(text),
         "competence": competence,
         "appropriateness": appropriateness,
         "uncanny_risk": uncanny,
@@ -250,7 +281,7 @@ def evaluate_and_record_reply_effect(
         "reply_text": text[:500],
         "scores": score_reply_effect(text, quality_rule_ids),
         "quality_rule_ids": list(quality_rule_ids),
-        "heuristic_version": 3,
+        "heuristic_version": 4,
         "rejection_tone": has_rejection_tone(reply_text),
         "source": "heuristic",
     }

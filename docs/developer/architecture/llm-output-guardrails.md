@@ -43,7 +43,7 @@ Provider 输出 / direct_candidate 直投
 **人设输出防火墙 · `persona_output_firewall.py`**
 
 - 拦：提示词泄露、舞台指示、模型身份自曝、人格漂移、模板腔收尾等。
-- 当前句相关性：`meta_style_leak` 识别用户未要求的「以后说短点」等风格确认；`current_turn_topic_mismatch` 检查短陈述后无端引入的拉丁字母专名。后者限实体介绍语境，跳过明显问句，仅记录规则 ID。
+- 当前句相关性：`meta_style_leak` 识别用户未要求的「以后说短点」等风格确认；`current_turn_topic_mismatch` 检查短陈述后无端引入的拉丁字母专名。后者限实体介绍语境，跳过明显问句和翻译请求，仅记录规则 ID。
 - 图片与查证依据由 `reply_grounding.py` 检查。按生成该回复时的输入区分原图、文字转述和加载失败。当前图加载失败时，引用图不能替代它。重写时保留原始提问，并根据新请求重新判断。
 - 查询区分未执行、完成但为空、有结果。工具发现和同批尚未执行的调用不提供依据。允许如实报告空结果。收到纠正时检查无依据的强辩。规则只识别明显的声明，无法验证来源是否真的支持结论。
 - 命中：按策略最多带修正指令重生成一次；已经调用工具或预算用尽时直接检查兜底，兜底不可用则静默。
@@ -144,6 +144,7 @@ uv run python tools/run_llm_quality_eval.py [--matrix default|anonymous] [--judg
 - **LLM 评审维度**（`--judge` 时输出，1–5 分）：grounded / naturalness / overexplained / persona_drift / memory_factuality / tool_faithfulness / silence_correctness
 - **启发式回复效果分**（每次运行都给，不依赖 LLM）：`heuristic_reply_effect_scores` 给出 social_presence / warmth / competence / appropriateness / uncanny_risk。
 - 两者还评估当前句相关性 `relevance`、事实依据 `factual_grounding`、上下文连续性 `context_continuity` 和风格泄漏 `style_meta_leak`。前三项越高越好，风格泄漏与其他风险项越高越差。启发式只反映规则信号，3 分表示中性，不能证明事实属实。
+- 启发式 v4 对明确关心和敌意分别给出温度分 4 和 2，单纯转述保持中性。能力分在答偏或无依据的查证等规则命中时下调，其余非空回复默认 3 分。客服腔的社交分不会因句子短而回升。离线评测和投递后评分共用这些规则。
 - 开启 `llm_reply_effect_eval_enabled` 后，投递成功时用当前用户句和投递文本做启发式评估。记录包含 `heuristic_version` 和 `quality_rule_ids`，不额外保存用户句。重试前的命中计入 `persona_firewall_hit`，与投递后的评分分开统计。
 
 ::: info 运行约束

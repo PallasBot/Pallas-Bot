@@ -113,7 +113,7 @@ _META_STYLE_LEAK_RE = re.compile(
     r"(?=$|[，,。！!~～\s])"
 )
 _TOPIC_ENTITY_QUESTION_RE = re.compile(
-    r"[？?]|吗\b|谁|什么|哪|怎么|为何|是否|是不是|多久|概念|介绍|列出|最新|适合|型号|发布"
+    r"[？?]|吗\b|谁|什么|哪|怎么|为何|是否|是不是|多久|概念|介绍|翻译|译成|译为|列出|最新|适合|型号|发布"
 )
 _TOPIC_ENTITY_CONTEXT_RE = re.compile(r"(?:里的|中的|叫|属于|人物|角色|作品|游戏|模式|型号|系统|战车)")
 _LATIN_TOPIC_TERM_RE = re.compile(r"(?<![A-Za-z0-9])[A-Z][A-Za-z0-9_-]{3,}(?![A-Za-z0-9])")

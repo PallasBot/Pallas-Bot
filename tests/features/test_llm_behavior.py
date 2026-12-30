@@ -215,6 +215,58 @@ def test_infer_behavior_outcome_detects_engaged() -> None:
     assert infer_behavior_outcome(run=run, turns=turns, now=130) == BehaviorOutcome.ENGAGED
 
 
+@pytest.mark.parametrize(
+    ("text", "outcome"),
+    [
+        ("牛牛，你又答偏了，我问的是日期？", BehaviorOutcome.DERAILED),
+        ("串台了吧？", BehaviorOutcome.DERAILED),
+        ("你别跑题好吗？", BehaviorOutcome.DERAILED),
+        ("别扯远了", BehaviorOutcome.DERAILED),
+        ("牛牛你在说啥呢？", BehaviorOutcome.AWKWARD),
+        ("什么玩意儿？", BehaviorOutcome.AWKWARD),
+        ("你答非所问。", BehaviorOutcome.DERAILED),
+        ("不是这个啊。", BehaviorOutcome.DERAILED),
+        ("你说错了 苏神很坏", BehaviorOutcome.AWKWARD),
+        ("哈哈，你看错了。", BehaviorOutcome.AWKWARD),
+        ("这个怪物不难打", BehaviorOutcome.NEUTRAL),
+        ("不是这个游戏，是另一个", BehaviorOutcome.NEUTRAL),
+        ("他说“你答偏了”，我觉得你没跑题", BehaviorOutcome.NEUTRAL),
+        ("广播串台了", BehaviorOutcome.NEUTRAL),
+        ("刚才说错了", BehaviorOutcome.NEUTRAL),
+        ("周末打算去旅行", BehaviorOutcome.NEUTRAL),
+        ("这个方案不行", BehaviorOutcome.NEUTRAL),
+        ("行啊", BehaviorOutcome.ENGAGED),
+        ("我没看懂这本书", BehaviorOutcome.NEUTRAL),
+    ],
+)
+def test_behavior_distinguishes_correction_from_topic_discussion(text, outcome):
+    from types import SimpleNamespace
+
+    run = BehaviorRun(request_id="correction", user_id=22, created_at=100, scene=BehaviorScene.SMALLTALK)
+    turn = SimpleNamespace(role="user", user_id=22, created_at=110, content=text)
+    actual, feedback = infer_behavior_feedback(run=run, turns=[turn], now=200)
+    assert actual == outcome
+    if outcome == BehaviorOutcome.DERAILED:
+        assert feedback["matched_signal"] == "derailed_token"
+        assert feedback["matched_tokens"] and "日期" not in str(feedback)
+
+
+def test_followup_does_not_correct_two_different_replies():
+    from types import SimpleNamespace
+
+    run = BehaviorRun(request_id="older", user_id=22, created_at=100, scene=BehaviorScene.SMALLTALK)
+    turns = [
+        SimpleNamespace(role="user", user_id=22, created_at=110, content="哈哈"),
+        SimpleNamespace(role="assistant", user_id=22, created_at=115, content="那就是明天"),
+        SimpleNamespace(role="assistant", user_id=33, created_at=116),
+        SimpleNamespace(role="assistant", user_id=22, created_at=None),
+        SimpleNamespace(role="user", user_id=22, created_at=120, content="你跑题了"),
+    ]
+    assert infer_behavior_outcome(run=run, turns=turns, now=220) == BehaviorOutcome.ENGAGED
+    newer = run.model_copy(update={"request_id": "newer", "created_at": 115})
+    assert infer_behavior_outcome(run=newer, turns=turns, now=220) == BehaviorOutcome.DERAILED
+
+
 def test_infer_behavior_outcome_detects_ignored_after_window() -> None:
     run = BehaviorRun(request_id="req-1", created_at=100, scene=BehaviorScene.SMALLTALK)
     assert infer_behavior_outcome(run=run, turns=[], now=220) == BehaviorOutcome.IGNORED

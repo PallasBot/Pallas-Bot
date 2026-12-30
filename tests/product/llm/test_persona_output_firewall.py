@@ -262,6 +262,7 @@ def test_allows_brief_fact_reply() -> None:
         ("打王者", "好啊。"),
         ("打王者", "Nice。"),
         ("她是谁", "游戏里的 Cellinia。"),
+        ("牛牛翻译一下", "图里的英文代号分别是：Nightmare 是噩梦，Error 是错误。"),
         ("新游戏叫t90m", "游戏叫 T-90M。"),
     ],
 )
