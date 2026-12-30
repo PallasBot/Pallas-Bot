@@ -96,6 +96,24 @@ async def test_ip_prefilter_keeps_evidence_and_reserves_last_slot(monkeypatch, c
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("limit", "status", "attempts"), [(1, None, 1), (2, None, 2), (2, 429, 1)])
+async def test_extraction_retries_only_within_daily_limit(monkeypatch, cfg, limit, status, attempts):
+    from pallas.product.llm.provider_client import LlmProviderError
+
+    truncated = LlmProviderError("incomplete", status=status, failure_class="incomplete_token_limit")
+    model = AsyncMock(side_effect=[truncated, {"content": '{"facts":[]}'}])
+    monkeypatch.setattr(extraction, "complete_chat_message", model)
+    job = extraction.Extraction("memory_person_facts", (1, 2, 7), 600, limit)
+    apply = AsyncMock()
+    await job.run(cfg, "提取", "我喜欢网球", apply)
+    assert model.await_count == daily_budget.used_today(job.task)["calls"] == attempts
+    if attempts == 2:
+        first, retry = model.await_args_list
+        assert retry.kwargs["options"]["max_tokens"] > first.kwargs["options"]["max_tokens"]
+    apply.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_person_failure_cools_down_but_can_retry(monkeypatch, cfg):
     history = turns("我爱好网球", "每周都去球场", "我喜欢练发球")
     model = AsyncMock(side_effect=[TimeoutError(), {"content": '{"facts":[]}'}])

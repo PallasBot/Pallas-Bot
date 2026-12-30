@@ -17,7 +17,7 @@ from pallas.product.llm.config import LlmConfig, get_llm_config
 from pallas.product.llm.inference_params import task_token_budget
 from pallas.product.llm.kernel.memory_governance import can_write_runtime_state_summary
 from pallas.product.llm.memory.rate_limit import DailyBudget, WriteCooldown
-from pallas.product.llm.provider_client import complete_chat_message
+from pallas.product.llm.provider_client import LlmProviderError, complete_chat_message
 from pallas.product.llm.session_models import (
     SESSION_SUMMARY_MARK,
     SESSION_SUMMARY_PREFIX,
@@ -33,6 +33,7 @@ _in_flight: set[tuple[int, int, int]] = set()
 _last_compact_at = WriteCooldown()
 _daily_budget = DailyBudget()
 
+_SUMMARY_TASK = "memory_session_summary"
 _SESSION_SUMMARY_SYSTEM = """你是群聊对话摘要助手。把用户与机器人的一段聊天历史压缩成一条不超过 120 字的中文摘要。
 
 要求：
@@ -99,12 +100,37 @@ def _compact_ok(bot_id: int, group_id: int, user_id: int, *, cooldown_sec: int) 
     return _last_compact_at.ok(key, cooldown_sec)
 
 
-def _daily_budget_ok(*, cfg: LlmConfig) -> bool:
-    return _daily_budget.ok(int(cfg.llm_session_summary_daily_budget))
+def summary_request_allowed(cfg: LlmConfig) -> bool:
+    from pallas.product.llm.provider_client.client import task_quota_paused
+
+    return _daily_budget.ok(int(cfg.llm_session_summary_daily_budget)) and not task_quota_paused(_SUMMARY_TASK, cfg)
 
 
-def _bump_daily_budget(*, cfg: LlmConfig) -> None:
+async def request_session_summary(
+    transcript: str, *, group_id: int | None, cfg: LlmConfig, retry: bool = False
+) -> dict[str, Any]:
+    system = _SESSION_SUMMARY_SYSTEM
+    if retry:
+        system += "\n仅保留最重要的结论、待办和偏好，用最短句子概括。"
+    # 调用方检查预算后，在首次挂起前计入本次请求。
     _daily_budget.bump(int(cfg.llm_session_summary_daily_budget))
+    return await complete_chat_message(
+        [{"role": "system", "content": system}, {"role": "user", "content": transcript}],
+        model="",
+        options={"temperature": 0.2, "max_tokens": 320 if retry else task_token_budget("memory_extract")},
+        task=_SUMMARY_TASK,
+        cfg=cfg,
+        telemetry_context={"group_id": str(group_id or 0)},
+    )
+
+
+async def generate_session_summary(transcript: str, *, group_id: int | None, cfg: LlmConfig) -> dict[str, Any]:
+    try:
+        return await request_session_summary(transcript, group_id=group_id, cfg=cfg)
+    except LlmProviderError as exc:
+        if exc.status == 429 or exc.failure_class != "incomplete_token_limit" or not summary_request_allowed(cfg):
+            raise
+    return await request_session_summary(transcript, group_id=group_id, cfg=cfg, retry=True)
 
 
 def _mark_compacted(bot_id: int, group_id: int, user_id: int) -> None:
@@ -134,9 +160,7 @@ async def maybe_compact_session_history(
         return False
     if not _compact_ok(bid, gid, uid, cooldown_sec=int(c.llm_session_summary_cooldown_sec)):
         return False
-    from pallas.product.llm.provider_client.client import task_quota_paused
-
-    if not _daily_budget_ok(cfg=c) or task_quota_paused("memory_session_summary", c):
+    if not summary_request_allowed(c):
         return False
     # 首次 await 前认领 scope，读取/生成/压缩全程由 finally 释放
     _in_flight.add(key)
@@ -169,26 +193,14 @@ async def maybe_compact_session_history(
         if not any(not is_session_summary_turn(turn) for turn in source_turns):
             return False
         transcript = await _summary_messages(source_turns, group_id=gid, bot_id=bid)
-        if not transcript:
+        if not transcript or not summary_request_allowed(c):
             return False
         try:
-            message = await complete_chat_message(
-                [{"role": "system", "content": _SESSION_SUMMARY_SYSTEM}, {"role": "user", "content": transcript}],
-                model="",
-                options={
-                    "temperature": 0.2,
-                    "max_tokens": task_token_budget("memory_extract"),
-                },
-                task="memory_session_summary",
-                cfg=c,
-                telemetry_context={"group_id": str(int(gid or 0))},
-            )
+            message = await generate_session_summary(transcript, group_id=gid, cfg=c)
         except Exception as exc:
+            _mark_compacted(bid, gid, uid)
             logger.warning("Session summary generation failed for bot [{}] and user [{}]: [{}]", bid, uid, exc)
             return False
-        finally:
-            # 请求已发出即计入预算，避免失败后同一用户反复重试
-            _bump_daily_budget(cfg=c)
         summary = sanitize_session_summary(str(message.get("content") or "") if isinstance(message, dict) else "")
         if not summary:
             _mark_compacted(bid, gid, uid)
@@ -208,8 +220,8 @@ async def maybe_compact_session_history(
             summary_created_at=summary_created_at,
             cfg=c,
         )
+        _mark_compacted(bid, gid, uid)
         if ok:
-            _mark_compacted(bid, gid, uid)
             logger.info(
                 "Session history compacted for bot [{}], group [{}], user [{}]: kept [{}]",
                 bid,

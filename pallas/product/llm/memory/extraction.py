@@ -11,11 +11,11 @@ from typing import TYPE_CHECKING
 
 from nonebot import logger
 
-from pallas.product.llm.daily_budget import used_today
+from pallas.product.llm.daily_budget import reserve_today, used_today
 from pallas.product.llm.inference_params import task_token_budget
 from pallas.product.llm.memory import auto_state
 from pallas.product.llm.memory.rate_limit import memory_llm_sem
-from pallas.product.llm.provider_client import complete_chat_message
+from pallas.product.llm.provider_client import LlmProviderError, complete_chat_message
 from pallas.product.llm.provider_client.client import task_quota_paused
 from pallas.product.llm.task_metrics import llm_task_metrics_snapshot, record_bot_llm_task
 
@@ -93,19 +93,32 @@ class Extraction:
                 await asyncio.to_thread(auto_state.finish_extraction, self.task, self.key, remember)
 
     async def request(self, cfg: LlmConfig, prompt: str, transcript: str) -> str:
-        try:
+        budget = task_token_budget("memory_extract")
+
+        async def generate(instruction: str, tokens: int) -> str:
             message = await complete_chat_message(
-                [{"role": "system", "content": prompt}, {"role": "user", "content": transcript}],
+                [{"role": "system", "content": instruction}, {"role": "user", "content": transcript}],
                 model="",
-                options={
-                    "temperature": 0.3 if self.task == "memory_person_facts" else 0,
-                    "max_tokens": task_token_budget("memory_extract"),
-                },
+                options={"temperature": 0.3 if self.task == "memory_person_facts" else 0, "max_tokens": tokens},
                 task=self.task,
                 cfg=cfg,
                 telemetry_context={"group_id": str(self.scope[1])},
             )
+            return str(message.get("content") or "").strip()
+
+        try:
+            try:
+                return await generate(prompt, budget)
+            except LlmProviderError as exc:
+                if (
+                    exc.status == 429
+                    or exc.failure_class != "incomplete_token_limit"
+                    or task_quota_paused(self.task, cfg)
+                ):
+                    raise
+                if not await asyncio.to_thread(reserve_today, self.task, limit=self.limit):
+                    raise
+                return await generate(prompt + "\n最多保留一条证据最充分的事实，保持原 JSON 格式。", budget * 2)
         except Exception as exc:
             logger.warning("Memory extraction [{}] failed in group [{}]: [{}]", self.task, self.scope[1], exc)
             return ""
-        return str(message.get("content") or "").strip()
