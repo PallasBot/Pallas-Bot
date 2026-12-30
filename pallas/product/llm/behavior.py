@@ -373,7 +373,11 @@ def select_behavior_patterns(
             candidates = [
                 item
                 for item in rows[1:]
-                if item.scope_group_id == group_scope and scores.get(item.pattern_id, 0.0) > _EXPLORATION_BLOCK_SCORE
+                if (
+                    item.scope_group_id == group_scope
+                    and item.manual_score >= 0
+                    and scores.get(item.pattern_id, 0.0) > _EXPLORATION_BLOCK_SCORE
+                )
             ]
             if candidates:
                 candidates.sort(

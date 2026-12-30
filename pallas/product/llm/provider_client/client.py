@@ -346,11 +346,11 @@ def _provider_output_failure_class(method: str, data: dict[str, Any], message_ob
         return "provider_failed"
     if _provider_response_is_refusal(method, data, message_obj):
         return "refusal"
-    if str(message_obj.get("content") or "").strip() or message_obj.get("tool_calls"):
-        return None
     failure_class = _provider_empty_completion_failure_class(method, data)
     if failure_class:
         return failure_class
+    if str(message_obj.get("content") or "").strip() or message_obj.get("tool_calls"):
+        return None
     if str(message_obj.get("reasoning_content") or message_obj.get("reasoning") or "").strip():
         return "reasoning_only"
     if method == "responses":

@@ -1271,6 +1271,7 @@ async def deliver_llm_callback_success(
                         "bubble_rhythm": "multi" if len(delivery_segments) > 1 else "single",
                         "rejection_tone": has_rejection_tone(learned_reply_text),
                         **({"voluntary_reply": True} if voluntary_reply else {}),
+                        "behavior_explored": bool(task.get("behavior_explored")),
                     },
                 )
             )

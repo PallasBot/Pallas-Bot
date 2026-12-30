@@ -1700,6 +1700,7 @@ async def prepare_and_submit_llm_chat_turn(
         if scene_tone_hint:
             hints["exchange_tone" if exchange_tone else "scene_tone"] = scene_tone_hint
         behavior_patterns = []
+        behavior_explored = False
         behavior_hint = ""
         if (
             group_id
@@ -1718,14 +1719,28 @@ async def prepare_and_submit_llm_chat_turn(
                 and turn_policy.allow_teasing
                 and can_read_behavioral_learning(llm_cfg)
             ):
+                pattern_rows = ensure_default_behavior_patterns()
+                normal_patterns = select_behavior_patterns(
+                    scene=behavior_scene,
+                    group_id=group_id,
+                    patterns=pattern_rows,
+                    recent_scores=recent_behavior_scores(),
+                    recent_sample_counts=recent_behavior_sample_counts(),
+                    limit=1,
+                )
                 behavior_patterns = select_behavior_patterns(
                     scene=behavior_scene,
                     group_id=group_id,
-                    patterns=ensure_default_behavior_patterns(),
+                    patterns=pattern_rows,
                     recent_scores=recent_behavior_scores(),
                     recent_sample_counts=recent_behavior_sample_counts(),
                     exploration_key=turn_id,
                     limit=1,
+                )
+                behavior_explored = bool(
+                    behavior_patterns
+                    and normal_patterns
+                    and behavior_patterns[0].pattern_id != normal_patterns[0].pattern_id
                 )
                 behavior_hint = build_behavior_hint_text(
                     scene=behavior_scene, actions=[item.action for item in behavior_patterns]
@@ -1844,6 +1859,7 @@ async def prepare_and_submit_llm_chat_turn(
                 "needs_grounding": turn_policy.needs_grounding,
                 "behavior_pattern_ids": [item.pattern_id for item in behavior_patterns],
                 "behavior_actions": [str(item.action) for item in behavior_patterns],
+                "behavior_explored": behavior_explored,
                 "behavior_hint": behavior_hint,
                 "recent_group_bot_speaker": recent_group_bot_speaker(group_id=group_id) if group_id else None,
                 "reply_max_length": int(reply_max_length or 0),

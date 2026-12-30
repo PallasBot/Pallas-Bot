@@ -438,8 +438,6 @@ def participation_for_turn(
 
 async def settle_pending_behavior_runs(*, now: int | None = None) -> int:
     """结算观察窗口已过的未结算行为 run；返回本次结算数量。"""
-    if not is_llm_session_store_available():
-        return 0
     now = int(now or time.time())
     global \
         _interests, \
@@ -448,10 +446,11 @@ async def settle_pending_behavior_runs(*, now: int | None = None) -> int:
         _social_history, \
         _recent_behavior_scores, \
         _recent_behavior_sample_counts
+    session_store_available = is_llm_session_store_available()
     snapshot = await asyncio.to_thread(settlement_snapshot)
     runs = snapshot[1]
     pending = {}
-    for run in runs:
+    for run in runs if session_store_available else []:
         if len(pending) >= _SETTLE_MAX_PER_PASS:
             break
         if run.final_outcome is not None:
@@ -476,8 +475,11 @@ async def settle_pending_behavior_runs(*, now: int | None = None) -> int:
         if outcome is None:
             continue
         pending[run.request_id] = outcome, payload
-    updated = await asyncio.to_thread(settle_behavior_batch, pending, snapshot)
-    runs = [updated.get(run.request_id, run) for run in runs]
+    settled_count = 0
+    if session_store_available:
+        updated = await asyncio.to_thread(settle_behavior_batch, pending, snapshot)
+        settled_count = len(updated)
+        runs = (await asyncio.to_thread(settlement_snapshot))[1]
     _recent_behavior_scores, _recent_behavior_sample_counts = await asyncio.to_thread(
         build_recent_behavior_profile, runs, now
     )
@@ -493,7 +495,7 @@ async def settle_pending_behavior_runs(*, now: int | None = None) -> int:
     else:
         _account_choices = {}
     await refresh_plan_index(now)
-    return len(updated)
+    return settled_count
 
 
 async def restore_recent_behavior_scores(*, now: int) -> None:
