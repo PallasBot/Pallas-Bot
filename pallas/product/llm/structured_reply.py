@@ -101,21 +101,25 @@ def _segments_from_json(data: dict[object, object]) -> tuple[str, ...]:
     return (*segments[:2], "\n".join(segments[2:]))
 
 
+def decode_reply_payload(text: str) -> object:
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        start = text.find("{")
+        if start < 0:
+            return None
+        try:
+            return json.JSONDecoder().raw_decode(text[start:])[0]
+        except json.JSONDecodeError:
+            return None
+
+
 def parse_structured_reply(raw: str) -> StructuredChatReply:
     """解析模型原始输出。JSON 缺 reply / 半截对象 → 空 reply（fail-closed）。"""
     if not raw or not str(raw).strip():
         return StructuredChatReply()
     s = _strip_fences(str(raw))
-    data = None
-    try:
-        data = json.loads(s)
-    except (json.JSONDecodeError, TypeError):
-        start = s.find("{")
-        if start >= 0:
-            try:
-                data, _end = json.JSONDecoder().raw_decode(s[start:])
-            except json.JSONDecodeError:
-                data = None
+    data = decode_reply_payload(s)
     if isinstance(data, dict):
         reply_segments = _segments_from_json(data)
         if not reply_segments:
@@ -160,6 +164,28 @@ def parse_structured_reply(raw: str) -> StructuredChatReply:
     if validate_reply_chars(plain)[0]:
         return StructuredChatReply.single(plain)
     return StructuredChatReply()
+
+
+def replace_visible_prefix(raw: str, answer: str) -> str:
+    """裁去末尾反问后，保留原气泡边界及非正文字段。"""
+    data = decode_reply_payload(_strip_fences(raw))
+    if not isinstance(data, (dict, list)):
+        return answer
+    if isinstance(data, dict) and isinstance(data.get("reply"), str):
+        data["reply"] = answer
+    else:
+        parts = []
+        offset = 0
+        for segment in parse_structured_reply(raw).reply_segments:
+            if offset >= len(answer):
+                break
+            parts.append(answer[offset : offset + len(segment)])
+            offset += len(segment) + 1
+        if isinstance(data, dict):
+            data["reply_segments"] = parts
+        else:
+            data = parts
+    return json.dumps(data, ensure_ascii=False)
 
 
 def normalize_model_reply(raw: str) -> str:

@@ -454,7 +454,9 @@ async def test_chat_reply_finishes_without_extra_llm(monkeypatch: pytest.MonkeyP
 
 @pytest.mark.asyncio
 async def test_kernel_budget_exhausted_delivers_once_without_retry(monkeypatch: pytest.MonkeyPatch) -> None:
-    from pallas.product.llm import kernel_runner
+    from pallas.product.llm import kernel_runner, task_metrics
+
+    task_metrics.clear_llm_task_metrics_for_tests()
 
     calls: list[str] = []
     _register_echo(calls)
@@ -503,11 +505,16 @@ async def test_kernel_budget_exhausted_delivers_once_without_retry(monkeypatch: 
     assert traces
     assert traces[-1]["status"] == "budget_exhausted"
     assert traces[-1]["budget_exhausted"] is True
+    totals = task_metrics.llm_task_metrics_snapshot()["totals"]
+    assert totals["turn_budget_exhausted"] == 1
+    assert totals["reply_evaluated"] == 0
 
 
 @pytest.mark.asyncio
 async def test_kernel_no_tools_budget_exhausted_is_silent(monkeypatch: pytest.MonkeyPatch) -> None:
-    from pallas.product.llm import kernel_runner
+    from pallas.product.llm import kernel_runner, task_metrics
+
+    task_metrics.clear_llm_task_metrics_for_tests()
 
     cfg = LlmConfig(
         llm_tools_enabled=False,
@@ -545,6 +552,7 @@ async def test_kernel_no_tools_budget_exhausted_is_silent(monkeypatch: pytest.Mo
     )
 
     delivered.assert_not_awaited()
+    assert task_metrics.llm_task_metrics_snapshot()["totals"]["turn_budget_exhausted"] == 1
     removed.assert_awaited()
     assert traces
     assert traces[-1]["status"] == "budget_exhausted"
@@ -1180,7 +1188,13 @@ async def test_retry_vision_tracks_final_candidate_and_preserves_instruction(mon
         if expected == "native":
             assert original[1]["type"] == "image_url"
         elif expected == "description":
-            assert "山峰" in original
+            assert original.endswith("山峰")
+            assert "山峰" not in prepared[0]["content"]
+            assert "转述" in prepared[0]["content"]
+            assert "转述" not in working[0]["content"]
+        elif expected == "unavailable":
+            assert original == messages[0]["content"]
+            assert "图片加载失败" in prepared[0]["content"]
         return {"content": "新回答"}
 
     monkeypatch.setattr("pallas.product.llm.tool_loop.complete_chat_message", complete)

@@ -113,7 +113,8 @@ def test_prepare_messages_text_fallback_without_helper(monkeypatch, tmp_path: Pa
     assert trace == {"vision_input": "unavailable"}
     content = str(prepared[-1]["content"])
     assert "看看" in content
-    assert "图片" in content
+    assert prepared[0]["role"] == "system"
+    assert "图片" in prepared[0]["content"]
 
 
 def test_replace_last_user_content() -> None:
@@ -274,7 +275,9 @@ async def test_prepare_messages_native_vision_recognition_ask_appends_independen
     assert [item["role"] for item in prepared] == ["system", "assistant", "user"]
     last = prepared[-1]["content"]
     text_parts = [part.get("text", "") for part in last if part.get("type") == "text"]
-    assert any(_VISION_RECOGNITION_HINT in str(text) for text in text_parts)
+    assert text_parts == ["这是谁"]
+    assert _VISION_RECOGNITION_HINT in prepared[0]["content"]
+    assert messages[0]["content"] == "system"
     assert any(item.get("type") == "image_url" for item in last)
 
 
@@ -491,8 +494,9 @@ async def test_prepare_messages_current_image_download_exception_degrades_to_fai
     )
 
     verbose = str(prepared[-1]["content"])
-    assert verbose.startswith("看看这张")
-    assert "图片加载失败" in verbose
+    assert verbose == "看看这张"
+    assert prepared[0]["role"] == "system"
+    assert "图片加载失败" in prepared[0]["content"]
 
 
 @pytest.mark.asyncio
@@ -774,5 +778,5 @@ async def test_native_vision_skips_timeline_fetch_when_current_images_fill_cap(
         "https://example.com/c2.png",
         "https://example.com/c3.png",
     ]
-    assert [item["role"] for item in prepared] == ["user"]
-    assert [part["type"] for part in prepared[0]["content"]].count("image_url") == 3
+    assert [item["role"] for item in prepared] == ["system", "user"]
+    assert [part["type"] for part in prepared[-1]["content"]].count("image_url") == 3

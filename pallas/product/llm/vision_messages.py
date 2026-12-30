@@ -12,6 +12,7 @@ from nonebot import logger
 
 from pallas.core.foundation.logging.bridge import format_business_event
 from pallas.product.llm.inference_params import task_token_budget
+from pallas.product.llm.message_guard import with_system_instruction
 from pallas.product.llm.providers_store import (
     find_provider,
     load_providers_document,
@@ -634,24 +635,25 @@ async def prepare_messages_for_provider_capabilities(
     if meta.get("vision_prepared") or not metadata_has_vision(meta):
         return messages
     plain = vision_user_plain_text(meta, user_text)
-    missing = f"{plain}\n{_VISION_FETCH_FAILED_NOTICE}"
+
+    def unavailable() -> list[dict[str, Any]]:
+        return with_system_instruction(replace_last_user_content(messages, plain), _VISION_FETCH_FAILED_NOTICE)
+
     if vision_trace is not None:
         vision_trace["vision_input"] = "unavailable"
     if meta.get("persona_output_retry") and meta.get("previous_vision_input") == "unavailable":
-        return replace_last_user_content(messages, missing)
+        return unavailable()
 
     group_id = int(meta.get("group_id") or 0) or None
     recognition = _is_recognition_ask(plain)
     hint = _VISION_GROUNDING_HINT + (_VISION_RECOGNITION_HINT if recognition else "")
     if provider_allows_native_vision(provider_row, model):
-        working = await native_vision_messages(
-            messages, meta, f"{plain}\n{hint}", recognition=recognition, group_id=group_id
-        )
+        working = await native_vision_messages(messages, meta, plain, recognition=recognition, group_id=group_id)
         if working is None:
-            return replace_last_user_content(messages, missing)
+            return unavailable()
         if vision_trace is not None:
             vision_trace["vision_input"] = "native"
-        return working
+        return with_system_instruction(working, hint)
 
     pid = str((provider_row or {}).get("id") or "")
     described = await describe_images_as_text(
@@ -664,11 +666,13 @@ async def prepare_messages_for_provider_capabilities(
     if described.startswith("[图片理解]") and described.removeprefix("[图片理解]").strip():
         if vision_trace is not None:
             vision_trace["vision_input"] = "description"
-        merged = f"{plain}\n{described}\n以上是图片转述，不要声称亲眼看到。{hint}"
+        merged = f"{plain}\n{described}"
     else:
-        merged = missing
+        return unavailable()
     logger.debug(format_business_event("视觉文本回退", "已准备", plain_len=len(plain), desc_len=len(described)))
-    return replace_last_user_content(messages, merged)
+    return with_system_instruction(
+        replace_last_user_content(messages, merged), f"图片内容来自转述，不要声称亲眼看到。{hint}"
+    )
 
 
 async def prepare_kernel_chat_messages(

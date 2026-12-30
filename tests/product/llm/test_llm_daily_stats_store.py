@@ -58,3 +58,17 @@ def test_concurrent_rag_flush_preserves_newer_snapshot(tmp_path, monkeypatch):
         assert json.loads(path.read_text())["hit_count"] == 2
     finally:
         rag_metrics.clear_llm_rag_metrics_for_tests()
+
+
+def test_merged_reply_quality_uses_counts_across_restarts():
+    from pallas.product.llm.llm_daily_stats_store import merge_side_snapshot
+
+    existing = {"totals": {"reply_evaluated": 4, "reply_trimmed": 2, "reply_retried": 2}}
+    incoming = {"totals": {"reply_evaluated": 5, "reply_retry_failed": 1, "reply_quality_silent": 1}}
+    merged = merge_side_snapshot(existing, incoming)
+    assert merged["reply_quality"] == {
+        "trim_rate": 0.4,
+        "retry_rate": 0.4,
+        "retry_failure_rate": 0.5,
+        "silence_rate": 0.2,
+    }

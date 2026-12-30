@@ -359,6 +359,10 @@ def merge_side_snapshot(existing: dict[str, Any] | None, snapshot: dict[str, Any
             out[key] = _prefer_complete_metric(key, out.get(key), snapshot.get(key))
         else:
             out[key] = snapshot[key]
+    if isinstance(out.get("totals"), dict) and "reply_evaluated" in out["totals"]:
+        from pallas.product.llm.task_metrics import reply_quality_rates
+
+        out["reply_quality"] = reply_quality_rates(out["totals"])
     return out
 
 

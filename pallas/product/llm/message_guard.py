@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from typing import Any
 
 from pallas.product.llm.vision_content import user_message_has_vision_content
 from pallas.product.persona.prompt_guard import sanitize_prompt_block, sanitize_prompt_literal
@@ -29,6 +30,14 @@ _INJECTION_PATTERNS = (
     re.compile(r"输出\s*system"),
     re.compile(r"泄露\s*(system|系统)"),
 )
+
+
+def with_system_instruction(messages: list[dict[str, Any]], instruction: str) -> list[dict[str, Any]]:
+    """只改当前候选请求，避免提示串入下一个模型或工具轮次。"""
+    if messages and messages[0]["role"] == "system":
+        first = messages[0]
+        return [{**first, "content": f"{first['content']}\n\n{instruction}"}, *messages[1:]]
+    return [{"role": "system", "content": instruction}, *messages]
 
 
 def contains_likely_prompt_injection(text: str) -> bool:

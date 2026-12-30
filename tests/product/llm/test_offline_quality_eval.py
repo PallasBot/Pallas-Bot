@@ -274,3 +274,44 @@ async def test_configured_eval_judge_uses_larger_token_budget(monkeypatch: pytes
     assert len(calls) == 2
     judge_call = calls[1]
     assert judge_call["options"] == {"temperature": 0, "max_tokens": 256}
+
+
+# 2026-12-29 至 30 日快照。保留异常回复，改写用户话题，模拟重试和正常对照。
+# short_style 仅有回复快照，问题为合成。动作与回复目标统一按普通问答回放。
+# retry_leak 和 trim 重建两种首答，原始首答未保存。
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("scene", "question", "outputs", "action", "expected"),
+    [
+        ("dinner", "晚饭吃什么？", ("记住了，前面接住就收，不再礼貌反问。", "吃面。"), "allow", "吃面。"),
+        ("novel", "听说下个月小说要复更了", ("之后都用短句。", "终于等到了。"), "allow", "终于等到了。"),
+        ("decoration", "我关注这个挂件很久了", ("记住了，短答。", "记住了，短答。"), "silent", ""),
+        ("short_style", "周末去哪玩？", ("记住了，之后短点说。", "去公园吧。"), "allow", "去公园吧。"),
+        ("retry_leak", "晚饭吃什么？", ("你呢？", "记住了，前面接住就收，不再礼貌反问。"), "silent", ""),
+        ("trim", "晚饭吃什么？", ("吃面。你呢？",), "allow", "吃面。"),
+        ("asked_short", "以后说短点", ("记住了，之后短点说。",), "allow", "记住了，之后短点说。"),
+        ("asked_no_question", "别再反问了", ("记住了，不再反问。",), "allow", "记住了，不再反问。"),
+    ],
+)
+async def test_reply_incident_replay(scene, question, outputs, action, expected) -> None:
+    requests = []
+
+    async def complete(messages):
+        requests.append([item.copy() for item in messages])
+        return outputs[len(requests) - 1]
+
+    result = await evaluate_offline_case(
+        OfflineQualityCase(scene, question, "ANSWER", "answer"),
+        base_system_prompt="base",
+        complete=complete,
+    )
+
+    assert len(requests) == len(outputs)
+    assert result.retry_count == len(outputs) - 1
+    if result.retry_count:
+        assert "meta_style_leak" in (*result.initial_firewall_rule_ids, *result.final_rejected_rule_ids)
+        assert requests[1][0]["role"] == "system"
+        assert requests[1][1:] == requests[0][1:]
+    assert result.final_action == action
+    assert result.reply_text == expected
+    assert not result.firewall_rule_ids

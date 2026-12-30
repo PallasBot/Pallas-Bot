@@ -48,6 +48,14 @@ Repeater 回放入站消息时优先将 OneBot `original_message`（入站结构
 | 多气泡投递 | `delivery.py` `deliver_llm_callback_success` | 每个气泡发送前复核 live 开关；返回 `DeliveryOutcome`，`sent` / `partial` / `failed` / `silent` 由真实回执推导。部分发送保留已发事实且不写完整会话历史；气泡间按上句长度叠加随机抖动（0.5~3.5s） |
 | 学习回写 | 会话 / `behavior_store` / `reply_snapshot` / `auto_episode` | 投递成功后写历史、行为与表达；回复注入快照供负反馈治理与引语风格效果回查 |
 
+工具失败、工具收尾和视觉约束通过系统消息传递。每个候选模型独立组装看图请求，用户消息保留问题与图片或转述证据。图片加载失败时，系统提示要求说明不可见。上一个候选的提示不带入下一个候选。
+
+防火墙对可见正文检查修正指令复述和句末礼貌反问。裁剪结构化回复时保留气泡边界、记忆及表情字段。运行轨迹 `chat_reply_quality.initial` 记录首答，`final` 在裁剪或兜底时记录复检结果，静默时保留最后一次拒绝原因。
+
+任务统计 `bot.reply_quality` 按日从计数计算比率（0 至 1，分母为零时返回 `null`）。裁剪率、重试率和静默率以有判定结果的轮次（含重试请求出错）为分母。重试失败率以有结果或请求出错的重试为分母，统计重试后仍需兜底、静默、没有可见正文或请求出错的情况。请求出错不计为防火墙静默。工具已执行或预算不足而跳过的重试不计入重试次数。预算耗尽且无正文时不参与质量比率。工具轮和异常出口的预算耗尽均记作 `turn_budget_exhausted`。这些指标衡量生成阶段，投递结果仍以适配器回执为准。
+
+事故复现用例位于 `tests/product/llm/test_offline_quality_eval.py`，运行 `uv run pytest -p no:nonebug -q tests/product/llm/test_offline_quality_eval.py -k incident` 即可离线回放。追加案例时只保留脱敏话题与必要的异常回复，注明重建内容，并配正常对照。
+
 发送队列的 `errors` 与 `errors_by_operation` 统计每次失败的适配器调用；重试后最终成功仍会保留先前失败次数。`message`、`interaction`、`other` 分桶用于区分正文投递、表情 / 戳一戳等互动和未分类 API，不等价于最终投递结果；`DeliveryOutcome` 仍按真实回执判断。
 
 非点名的 `ambient`、`followup`、`vision`、`mention` 文本回复通过出口检查后，在首泡与复读共用[群聊回复权](message-runtime.md#群聊回复权与学习)。已被认领时以 `reply_already_claimed` 静默结束，不发送后续表情，不写已发送会话。已经开始的多泡回复不重新竞争。

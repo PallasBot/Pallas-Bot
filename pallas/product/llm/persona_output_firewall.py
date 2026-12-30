@@ -16,6 +16,7 @@ from pallas.product.llm.reply_grounding import (
     grounding_rule_ids,
 )
 from pallas.product.llm.reply_necessity import is_short_vent
+from pallas.product.llm.structured_reply import normalize_model_reply, replace_visible_prefix
 
 FirewallAction = Literal["allow", "retry", "fallback", "silent"]
 FirewallSeverity = Literal["soft", "strict"]
@@ -96,7 +97,7 @@ _SHORT_SOCIAL_ROLEPLAY_EXPANSION_RE = re.compile(
 )
 _PARTICIPATION_INVITATION_TERMS = ("一起", "来不来", "去不去", "带上", "拉上", "喊上", "叫上", "陪我", "跟我")
 _RECIPROCAL_SOCIAL_QUESTION_RE = re.compile(
-    r"(?:^|[。！？!?]\s*)(?P<question>你呢|你(?:那边)?(?:怎么样|咋样)|你吃没|你吃了吗)[？?]\s*$"
+    r"(?:^|[。！？!?\n]\s*|(?<=\S)[，,]\s*(?=你呢))(?P<question>你呢|你(?:那边)?(?:怎么样|咋样)|你吃没|你吃了吗)[？?]\s*$"
 )
 _SHORT_SOCIAL_ACTIONS = frozenset({"ACK", "AFFECTION", "JOKE"})
 _RECIPROCAL_QUESTION_ACTIONS = _SHORT_SOCIAL_ACTIONS | {"STANCE", "ANSWER"}
@@ -108,7 +109,10 @@ _SUPPORTIVE_HELP_REQUEST_RE = re.compile(
 )
 _STYLE_REQUEST_RE = re.compile(r"短(?:点|一点|些|句|答)|简短|简洁|精简|少说点|别说太长|别啰嗦")
 _META_QUESTION_LEAK_RE = re.compile(
-    r"^(?:记住了|收到|明白了|好的|以后|之后|后面|接下来).{0,24}?(?:不再|不加|不|避免)(?:礼貌性?)?反问"
+    r"^(?:记住了|收到|明白了|好的|以后|之后|后面|接下来).{0,24}?(?:不会再?|不再|不加|不|避免)(?:礼貌性?)?反问"
+)
+_META_REPLY_LEAK_RE = re.compile(
+    r"^(?:(?:记住了|收到|明白了|好的)[，,。！!\s]*)?我?(?:会|将)?直接(?:回答|回应)当前用户消息"
 )
 _META_STYLE_LEAK_RE = re.compile(
     r"(?:^|[，,。！!\s])(?:(?:记住了|收到|明白了|好的)[，,、\s]*|(?:以后|之后|后面|接下来))"
@@ -187,6 +191,12 @@ def persona_output_firewall_policy_from_data(data: object) -> PersonaFirewallPol
     )
 
 
+def visible_chat_text(plain: str) -> str:
+    if "{" in plain or plain.startswith(("[", "```")):
+        return normalize_model_reply(plain)
+    return plain
+
+
 def inspect_persona_output(
     text: str,
     *,
@@ -235,8 +245,11 @@ def inspect_persona_output(
         rule_ids.append("gender_identity_conflict")
     if _GENERIC_TEMPLATE_CLOSURE_RE.search(plain):
         rule_ids.append("generic_template_closure")
-    if (_META_STYLE_LEAK_RE.search(plain) and not _STYLE_REQUEST_RE.search(current)) or (
-        _META_QUESTION_LEAK_RE.search(plain) and "反问" not in current
+    visible = visible_chat_text(plain)
+    if (
+        (_META_STYLE_LEAK_RE.search(visible) and not _STYLE_REQUEST_RE.search(current))
+        or (_META_QUESTION_LEAK_RE.search(visible) and "反问" not in current)
+        or (_META_REPLY_LEAK_RE.search(visible) and "当前用户消息" not in current)
     ):
         quality_rule_ids.append("meta_style_leak")
         rule_ids.append("meta_style_leak")
@@ -289,7 +302,11 @@ def inspect_persona_output(
     if action in _SHORT_SOCIAL_ACTIONS and unprompted_self_aliases:
         quality_rule_ids.append("unprompted_self_alias")
         rule_ids.append("unprompted_self_alias")
-    if action in _RECIPROCAL_QUESTION_ACTIONS and _RECIPROCAL_SOCIAL_QUESTION_RE.search(plain):
+    if (
+        action in _RECIPROCAL_QUESTION_ACTIONS
+        and _RECIPROCAL_SOCIAL_QUESTION_RE.search(visible)
+        and not re.search(r"翻译|译成|译为|怎么说|复述|照念|原样", current)
+    ):
         quality_rule_ids.append("reciprocal_social_question")
         rule_ids.append("reciprocal_social_question")
     if (
@@ -391,11 +408,16 @@ def resolve_persona_output(
         **inspection.to_trace(),
     }
     if policy.enabled and inspection.rule_ids == ("reciprocal_social_question",):
-        match = _RECIPROCAL_SOCIAL_QUESTION_RE.search(plain)
-        answer = plain[: match.start("question")].rstrip() if match else ""
-        if answer and not _FILLER_ONLY_RE.fullmatch(answer) and not inspect(answer).rule_ids:
-            trace.update(action="allow", trimmed_question=True)
-            return PersonaOutputDecision(action="allow", text=answer, trace=trace)
+        visible = visible_chat_text(plain)
+        match = _RECIPROCAL_SOCIAL_QUESTION_RE.search(visible)
+        answer = visible[: match.start("question")].rstrip() if match else ""
+        if answer.endswith(("，", ",")):
+            answer = answer[:-1].rstrip() + "。"
+        trimmed = inspect(answer) if answer and not _FILLER_ONLY_RE.fullmatch(answer) else None
+        if trimmed and not trimmed.rule_ids:
+            trace.update(action="allow", trimmed_question=True, final_chat_quality=trimmed.to_trace()["chat_quality"])
+            output = replace_visible_prefix(plain, answer) if visible != plain else answer
+            return PersonaOutputDecision(action="allow", text=output, trace=trace)
     if not policy.enabled or not inspection.rule_ids:
         return PersonaOutputDecision(action="allow", text=plain, trace=trace)
     log_rate_limited(
@@ -423,6 +445,7 @@ def resolve_persona_output(
     if fallback and not fallback_inspection.rule_ids and not _FILLER_ONLY_RE.fullmatch(fallback):
         trace["action"] = "fallback"
         trace["fallback_used"] = True
+        trace["final_chat_quality"] = fallback_inspection.to_trace()["chat_quality"]
         return PersonaOutputDecision(action="fallback", text=fallback, trace=trace)
     trace["action"] = "silent"
     return PersonaOutputDecision(action="silent", text="", trace=trace)

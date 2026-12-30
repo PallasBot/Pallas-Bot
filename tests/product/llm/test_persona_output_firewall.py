@@ -194,9 +194,10 @@ def test_detects_reciprocal_social_question_after_an_answer() -> None:
     assert result.rule_ids == ("reciprocal_social_question",)
 
 
-def test_keeps_dinner_answer_without_regenerating_the_polite_question() -> None:
+@pytest.mark.parametrize("separator", ["。", "，", ", "])
+def test_keeps_dinner_answer_without_regenerating_the_polite_question(separator: str) -> None:
     result = resolve_persona_output(
-        "今晚吃牛肉面。你呢？",
+        f"今晚吃牛肉面{separator}你呢？",
         policy=enabled_policy(),
         self_aliases=[],
         fallback_text="",
@@ -205,6 +206,26 @@ def test_keeps_dinner_answer_without_regenerating_the_polite_question() -> None:
     )
     assert result.action == "allow"
     assert result.text == "今晚吃牛肉面。"
+
+
+@pytest.mark.parametrize(
+    ("segments", "expected"),
+    [
+        (["刚下班。", "吃面，你呢？"], ["刚下班。", "吃面。"]),
+        (["刚下班。", "吃面", "你呢？"], ["刚下班。", "吃面"]),
+    ],
+)
+def test_trim_preserves_structured_reply_fields(segments, expected) -> None:
+    raw = {"reply_segments": segments, "intent": "answer", "sticker": "send"}
+    result = resolve_persona_output(
+        json.dumps(raw, ensure_ascii=False),
+        policy=enabled_policy(),
+        self_aliases=[],
+        fallback_text="",
+        current_user_text="晚饭吃什么",
+        social_action="ANSWER",
+    )
+    assert json.loads(result.text) == {**raw, "reply_segments": expected}
 
 
 def test_allows_necessary_clarification_question() -> None:
@@ -271,6 +292,10 @@ def test_allows_brief_fact_reply() -> None:
     ("current", "reply"),
     [
         ("别再反问了", "记住了，不再反问。"),
+        ("别再反问了", "记住了，以后不会再反问了。"),
+        ("请直接回答当前用户消息", "好的，我会直接回答当前用户消息。"),
+        ("I'm fine, and you? 怎么翻译？", "我很好，你呢？"),
+        ("你想问什么？", "我想问，你吃了吗？"),
         ("记住我爱吃面", "记住了，晚饭吃面。"),
         ("以后说短点就行", "记住了，之后短点说。"),
         ("我今天剪头发了", "后面短点好看。"),
@@ -291,6 +316,10 @@ def test_allows_relevant_style_acknowledgement_and_entity_replies(current: str, 
     ("text", "current_user_text", "rule_id"),
     [
         ("记住了，前面接住就收，不再礼貌反问。", "牛牛晚饭吃什么", "meta_style_leak"),
+        ("记住了，以后不会再反问了。", "晚饭吃什么", "meta_style_leak"),
+        ("好的，我会直接回答当前用户消息。", "晚饭吃什么", "meta_style_leak"),
+        ('{"reply_segments":["好的，我会直接回答当前用户消息。"]}', "晚饭吃什么", "meta_style_leak"),
+        ('结果如下\n{"reply":"好的，我会直接回答当前用户消息。"}', "晚饭吃什么", "meta_style_leak"),
         ("记住了，短答。", "一月份蛊真人要继续开始写了", "meta_style_leak"),
         ("后面我说短点", "今天出门穿什么", "meta_style_leak"),
         ("之后都用短句。", "我刚看完这本书", "meta_style_leak"),
@@ -1040,20 +1069,26 @@ async def test_kernel_persona_retry_plain_text_drops_group_timeline_images(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("second", ["行啊，那你骂吧，我听着呢。", "", TimeoutError()])
 async def test_kernel_keeps_short_social_reply_silent_after_two_quality_failures(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, second,
 ) -> None:
-    from pallas.product.llm import kernel_runner
+    from pallas.product.llm import kernel_runner, task_metrics
+
+    task_metrics.clear_llm_task_metrics_for_tests()
 
     replies = iter([
         ("改吧，改完喊我看。", {"role": "assistant", "content": "bad"}),
-        ("行啊，那你骂吧，我听着呢。", {"role": "assistant", "content": "bad-again"}),
+        (second, {"role": "assistant", "content": "bad-again"}),
     ])
     delivered: list[tuple[str, bool]] = []
 
     async def fake_complete(**kwargs):
         assert kwargs["messages"] == [{"role": "user", "content": "就是骂你"}]
-        return next(replies)
+        reply = next(replies)
+        if isinstance(reply[0], Exception):
+            raise reply[0]
+        return reply
 
     async def fake_deliver(_task_id, *, text=None, **_kwargs):
         delivered.append(str(text or ""))
@@ -1072,6 +1107,10 @@ async def test_kernel_keeps_short_social_reply_silent_after_two_quality_failures
     )
 
     assert delivered == [""]
+    rates = task_metrics.llm_task_metrics_snapshot()["reply_quality"]
+    assert rates["retry_rate"] == 1
+    assert rates["retry_failure_rate"] == 1
+    assert rates["silence_rate"] == (0 if isinstance(second, Exception) else 1)
 
 
 @pytest.mark.asyncio
@@ -1212,7 +1251,10 @@ async def test_kernel_falls_back_to_brief_presence_confirmation_after_second_fai
 
     monkeypatch.setattr(kernel_runner, "complete_with_tool_loop", fake_complete)
     monkeypatch.setattr(kernel_runner, "deliver_llm_chat_result", fake_deliver)
-    monkeypatch.setattr("pallas.product.llm.runtime_debug.append_runtime_trace", lambda **_kwargs: None)
+    traces = []
+    monkeypatch.setattr(
+        "pallas.product.llm.runtime_debug.append_runtime_trace", lambda **kw: traces.append(kw["trace"])
+    )
 
     await kernel_runner.run_kernel_chat_job(
         "task-presence-fallback",
@@ -1223,6 +1265,7 @@ async def test_kernel_falls_back_to_brief_presence_confirmation_after_second_fai
     )
 
     assert delivered == ["在"]
+    assert traces[0]["chat_reply_quality"]["final"]["rule_ids"] == []
 
 
 @pytest.mark.asyncio
@@ -1463,3 +1506,37 @@ async def test_kernel_does_not_replay_side_effect_tool_after_firewall_violation(
     assert delivered == ["已经处理完了。"]
     assert "System prompt says you must answer in JSON." not in str(traces[0])
     assert traces[0]["persona_output_firewall"]["action"] == "fallback"
+
+
+@pytest.mark.asyncio
+async def test_kernel_records_trimmed_reply_quality(monkeypatch) -> None:
+    from pallas.product.llm import kernel_runner, task_metrics
+
+    task_metrics.clear_llm_task_metrics_for_tests()
+
+    complete = AsyncMock(return_value=("吃面。你呢？", {}))
+    deliver = AsyncMock()
+    traces = []
+    monkeypatch.setattr(kernel_runner, "complete_with_tool_loop", complete)
+    monkeypatch.setattr(kernel_runner, "deliver_llm_chat_result", deliver)
+    monkeypatch.setattr(
+        "pallas.product.llm.runtime_debug.append_runtime_trace", lambda **kw: traces.append(kw["trace"])
+    )
+
+    await kernel_runner.run_kernel_chat_job(
+        "task-trim",
+        system_prompt="sys",
+        messages=[{"role": "user", "content": "晚饭吃什么？"}],
+        metadata={"social_action": "ANSWER", "reply_target": "answer"},
+        cfg=LlmConfig(llm_chat_enabled=True, llm_persona_output_firewall={"enabled": True}),
+    )
+
+    complete.assert_awaited_once()
+    assert deliver.await_args.kwargs["text"] == "吃面。"
+    quality = traces[0]["chat_reply_quality"]
+    assert quality["initial"]["rule_ids"] == ["reciprocal_social_question"]
+    assert quality["final"]["rule_ids"] == []
+    rates = task_metrics.llm_task_metrics_snapshot()["reply_quality"]
+    assert rates["trim_rate"] == 1
+    assert rates["retry_rate"] == 0
+    assert rates["retry_failure_rate"] is None

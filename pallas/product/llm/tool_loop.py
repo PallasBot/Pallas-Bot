@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 
 from pallas.product.llm.config import LlmConfig, get_llm_config
 from pallas.product.llm.event_observation import record_provider_prompt_hit
+from pallas.product.llm.message_guard import with_system_instruction
 from pallas.product.llm.provider_client import complete_chat_message
 from pallas.product.llm.tools.arguments import (
     MAX_TOOL_CALLS_PER_RESPONSE,
@@ -728,12 +729,10 @@ async def complete_with_tool_loop(
         return content, assistant_message
 
     def add_system_instruction(instruction: str) -> None:
-        nonlocal original_end
-        if working and working[0]["role"] == "system":
-            working[0] = {"role": "system", "content": f"{working[0]['content']}\n\n{instruction}"}
-        else:
-            working.insert(0, {"role": "system", "content": instruction})
-            original_end += 1
+        nonlocal original_end, working
+        updated = with_system_instruction(working, instruction)
+        original_end += len(updated) - len(working)
+        working = updated
 
     async def complete_final_answer(round_number: int) -> tuple[str, dict[str, Any]]:
         add_system_instruction(final_answer_instruction)
