@@ -144,14 +144,14 @@ def test_classify_behavior_scene_detects_group_threading() -> None:
     assert scene == BehaviorScene.GROUP_THREADING
 
 
-def test_select_behavior_patterns_prefers_group_and_high_score() -> None:
+def test_select_behavior_patterns_prefers_group_then_manual_and_recent_scores() -> None:
     patterns = [
         BehaviorPattern(
             pattern_id="global-1",
             scene=BehaviorScene.PROVOCATION,
             action=BehaviorAction.ACK_THEN_SHORT_REPLY,
             scope_group_id=None,
-            success_score=2,
+            success_score=26_000,
             manual_score=0,
         ),
         BehaviorPattern(
@@ -160,16 +160,124 @@ def test_select_behavior_patterns_prefers_group_and_high_score() -> None:
             action=BehaviorAction.LIGHT_TEASE_AND_CLOSE,
             scope_group_id=20002,
             success_score=1,
-            manual_score=2,
+            manual_score=-2,
         ),
     ]
+    global_pattern = patterns[0]
+    patterns.extend([
+        global_pattern.model_copy(update={"pattern_id": "global-recent", "success_score": -26_000}),
+        global_pattern.model_copy(update={"pattern_id": "global-manual", "manual_score": 1, "success_score": -30_000}),
+        global_pattern.model_copy(update={"pattern_id": "global-disabled", "disabled": True}),
+        global_pattern.model_copy(update={"pattern_id": "other-group", "scope_group_id": 20003}),
+        global_pattern.model_copy(update={"pattern_id": "other-scene", "scene": BehaviorScene.BANTER}),
+    ])
+    patterns.reverse()
+
+    picked = select_behavior_patterns(scene=BehaviorScene.PROVOCATION, group_id=20002, patterns=patterns, limit=4)
+    assert [item.pattern_id for item in picked] == ["group-1", "global-manual", "global-1", "global-recent"]
+
     picked = select_behavior_patterns(
         scene=BehaviorScene.PROVOCATION,
         group_id=20002,
         patterns=patterns,
-        limit=2,
+        recent_scores={"global-recent": 0.5, "global-disabled": 2, "other-group": 2, "other-scene": 2},
+        limit=4,
     )
-    assert [item.pattern_id for item in picked] == ["group-1", "global-1"]
+    assert [item.pattern_id for item in picked] == ["group-1", "global-manual", "global-recent", "global-1"]
+
+
+def test_recent_behavior_scores_decay_smooth_and_filter_feedback() -> None:
+    from pallas.product.llm.behavior_feedback import build_recent_behavior_scores
+
+    day = 86400
+    now = 10 * day
+    engaged = BehaviorRun(
+        request_id="engaged",
+        created_at=now,
+        user_id=7,
+        scene=BehaviorScene.SMALLTALK,
+        selected_pattern_ids=["p1", "p2", "p2"],
+        effects_applied=True,
+        final_outcome=BehaviorOutcome.ENGAGED,
+        auto_feedback_payload={"source": "session"},
+    )
+    older_correction = engaged.model_copy(
+        update={
+            "request_id": "correction",
+            "created_at": now - 3 * day,
+            "selected_pattern_ids": ["p1"],
+            "final_outcome": BehaviorOutcome.DERAILED,
+            "auto_feedback_payload": {"source": "mixed"},
+        }
+    )
+    neutral = engaged.model_copy(
+        update={
+            "request_id": "neutral",
+            "selected_pattern_ids": ["p1"],
+            "final_outcome": BehaviorOutcome.NEUTRAL,
+        }
+    )
+    excluded = [
+        {"effects_applied": False},
+        {"final_outcome": None},
+        {"final_outcome": BehaviorOutcome.IGNORED},
+        {"manual_labels": ["手标"]},
+        {"disabled": True},
+        {"created_at": now + 1},
+        {"created_at": now - 7 * day - 1},
+        {"auto_feedback_payload": {"source": "ambient"}},
+        {"auto_feedback_payload": {"source": "session", "shadow_feedback": {"reason": "timeout"}}},
+        {"auto_feedback_payload": {}},
+    ]
+    excluded_runs = [
+        engaged.model_copy(update={"request_id": f"excluded-{index}", "selected_pattern_ids": ["p1"], **fields})
+        for index, fields in enumerate(excluded)
+    ]
+
+    scores = build_recent_behavior_scores([engaged, older_correction, neutral, *excluded_runs], now)
+    assert scores == pytest.approx({"p1": (2 - 3 * 0.5) / (5 + 1 + 0.5 + 1), "p2": 2 / (5 + 1)})
+
+
+async def test_behavior_settlement_refreshes_recent_scores(tmp_path, monkeypatch) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from pallas.product.llm import behavior_feedback as feedback
+    from pallas.product.llm.memory import followup_guard
+
+    day = 86400
+    now = 10 * day
+    monkeypatch.setenv("PALLAS_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(feedback, "is_llm_session_store_available", lambda: True)
+    monkeypatch.setattr(feedback, "_recent_behavior_scores", {})
+    monkeypatch.setattr(feedback, "list_group_ambient_messages", AsyncMock(return_value=[]))
+    monkeypatch.setattr(followup_guard, "refresh_plan_index", AsyncMock())
+    followup = SimpleNamespace(role="user", user_id=7, created_at=now - 100, content="哈哈")
+    monkeypatch.setattr(feedback, "list_user_llm_messages", AsyncMock(return_value=[followup]))
+
+    pattern = BehaviorPattern(
+        pattern_id="p1", scene=BehaviorScene.SMALLTALK, action=BehaviorAction.ACK_THEN_SHORT_REPLY, success_score=-100
+    )
+    save_behavior_patterns([pattern])
+    append_behavior_run(
+        BehaviorRun(
+            request_id="pending",
+            created_at=now - 120,
+            bot_id=9,
+            user_id=7,
+            scene=pattern.scene,
+            selected_pattern_ids=[pattern.pattern_id],
+        )
+    )
+
+    assert await feedback.settle_pending_behavior_runs(now=now) == 1
+    weight = 2 ** (-120 / (3 * day))
+    assert feedback.recent_behavior_scores() == pytest.approx({"p1": 2 * weight / (5 + weight)})
+    assert list_behavior_patterns()[0].success_score == -98
+
+    assert await feedback.settle_pending_behavior_runs(now=now + 7 * day) == 0
+    assert feedback.recent_behavior_scores() == {}
+    assert list_behavior_patterns()[0].success_score == -98
 
 
 def test_behavior_hint_survives_only_with_prompt_budget() -> None:

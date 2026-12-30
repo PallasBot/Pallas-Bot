@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import re
 import time
+from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -24,6 +25,7 @@ from pallas.product.llm.behavior import (
     derailment_signals,
     expresses_interest,
     infer_behavior_feedback,
+    map_behavior_outcome_score,
 )
 from pallas.product.llm.behavior_store import settle_behavior_batch, settlement_snapshot
 from pallas.product.llm.session_store import (
@@ -33,6 +35,8 @@ from pallas.product.llm.session_store import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from pallas.product.llm.config import LlmConfig
 
 _SETTLE_INTERVAL_SEC = 300
@@ -40,9 +44,43 @@ _SETTLE_WINDOW_SEC = 90
 # 每轮最多结算条数：backlog 分多轮消化，避免一次性大批量结算
 # 阻塞事件循环。
 _SETTLE_MAX_PER_PASS = 300
+_RECENT_SCORE_WINDOW_SEC = 7 * 86400
+_RECENT_SCORE_HALF_LIFE_SEC = 3 * 86400
+_RECENT_SCORE_NEUTRAL_WEIGHT = 5
 
 _startup_bound = False
 _settle_task: asyncio.Task[Any] | None = None
+_recent_behavior_scores: dict[str, float] = {}
+
+
+def build_recent_behavior_scores(runs: list[BehaviorRun], now: int) -> dict[str, float]:
+    rewards: dict[str, float] = defaultdict(float)
+    weights: dict[str, float] = defaultdict(float)
+    for run in runs:
+        outcome = run.final_outcome
+        if outcome is None or outcome == BehaviorOutcome.IGNORED or not run.effects_applied:
+            continue
+        if run.disabled or run.manual_labels or not run.selected_pattern_ids:
+            continue
+        age = now - run.created_at
+        if run.created_at <= 0 or not 0 <= age <= _RECENT_SCORE_WINDOW_SEC:
+            continue
+        feedback = run.auto_feedback_payload
+        if feedback.get("source") not in {"session", "mixed"} or feedback.get("shadow_feedback"):
+            continue
+        weight = 2 ** (-age / _RECENT_SCORE_HALF_LIFE_SEC)
+        reward = weight * map_behavior_outcome_score(outcome)
+        for pattern_id in set(run.selected_pattern_ids):
+            rewards[pattern_id] += reward
+            weights[pattern_id] += weight
+    return {
+        pattern_id: reward / (weights[pattern_id] + _RECENT_SCORE_NEUTRAL_WEIGHT)
+        for pattern_id, reward in rewards.items()
+    }
+
+
+def recent_behavior_scores() -> Mapping[str, float]:
+    return _recent_behavior_scores
 
 
 @dataclass(frozen=True, slots=True)
@@ -391,7 +429,7 @@ async def settle_pending_behavior_runs(*, now: int | None = None) -> int:
     if not is_llm_session_store_available():
         return 0
     now = int(now or time.time())
-    global _interests, _account_choices, _pause_until, _social_history
+    global _interests, _account_choices, _pause_until, _social_history, _recent_behavior_scores
     snapshot = await asyncio.to_thread(settlement_snapshot)
     runs = snapshot[1]
     pending = {}
@@ -422,6 +460,7 @@ async def settle_pending_behavior_runs(*, now: int | None = None) -> int:
         pending[run.request_id] = outcome, payload
     updated = await asyncio.to_thread(settle_behavior_batch, pending, snapshot)
     runs = [updated.get(run.request_id, run) for run in runs]
+    _recent_behavior_scores = await asyncio.to_thread(build_recent_behavior_scores, runs, now)
     from pallas.product.llm.config import get_llm_config
     from pallas.product.llm.memory.followup_guard import refresh_plan_index
 

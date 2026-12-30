@@ -6,9 +6,12 @@ import re
 import time
 from collections import OrderedDict, deque
 from enum import StrEnum
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, Field
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 
 class BehaviorScene(StrEnum):
@@ -335,8 +338,10 @@ def select_behavior_patterns(
     scene: BehaviorScene,
     group_id: int | None,
     patterns: list[BehaviorPattern],
+    recent_scores: Mapping[str, float] | None = None,
     limit: int = 2,
 ) -> list[BehaviorPattern]:
+    scores = recent_scores or {}
     rows = [
         item
         for item in patterns
@@ -347,7 +352,7 @@ def select_behavior_patterns(
     rows.sort(
         key=lambda item: (
             0 if group_id is not None and item.scope_group_id == group_id else 1,
-            -(int(item.success_score) + int(item.manual_score)),
+            -(scores.get(item.pattern_id, 0.0) + item.manual_score),
             item.pattern_id,
         )
     )

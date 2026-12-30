@@ -41,7 +41,7 @@ from pallas.product.llm.behavior import (
     observe_group_activity,
     select_behavior_patterns,
 )
-from pallas.product.llm.behavior_feedback import participation_for_turn
+from pallas.product.llm.behavior_feedback import participation_for_turn, recent_behavior_scores
 from pallas.product.llm.behavior_store import ensure_default_behavior_patterns
 from pallas.product.llm.bot_reply_context import lookup_bot_reply_context, recent_group_bot_speaker
 from pallas.product.llm.budget import trim_messages_to_char_budget
@@ -1715,7 +1715,11 @@ async def prepare_and_submit_llm_chat_turn(
                 and can_read_behavioral_learning(llm_cfg)
             ):
                 behavior_patterns = select_behavior_patterns(
-                    scene=behavior_scene, group_id=group_id, patterns=ensure_default_behavior_patterns(), limit=1
+                    scene=behavior_scene,
+                    group_id=group_id,
+                    patterns=ensure_default_behavior_patterns(),
+                    recent_scores=recent_behavior_scores(),
+                    limit=1,
                 )
                 behavior_hint = build_behavior_hint_text(
                     scene=behavior_scene, actions=[item.action for item in behavior_patterns]
