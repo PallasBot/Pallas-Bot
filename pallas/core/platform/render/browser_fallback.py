@@ -98,6 +98,28 @@ def has_matching_playwright_chromium(
     return False
 
 
+def effective_playwright_storage_dir(env: Mapping[str, str]) -> Path | None:
+    """返回 htmlrender 实际使用的 Playwright 存储目录。"""
+    raw = (env.get("RENDER_STORAGE_PATH") or env.get("PLAYWRIGHT_BROWSERS_PATH") or "").strip()
+    return Path(raw).expanduser() if raw else None
+
+
+def playwright_engine(env: Mapping[str, str]) -> str:
+    """读取扁平或 JSON 形式的 Playwright engine 配置。"""
+    value = (env.get("RENDER_PLAYWRIGHT__ENGINE") or "").strip().lower()
+    if value:
+        return value
+    raw = (env.get("RENDER_PLAYWRIGHT") or "").strip()
+    if raw:
+        try:
+            payload = json.loads(raw)
+        except json.JSONDecodeError:
+            payload = None
+        if isinstance(payload, dict):
+            return str(payload.get("engine") or "").strip().lower()
+    return "chromium"
+
+
 def playwright_executable_candidates(browser_dir: Path, *, platform: str = sys.platform) -> tuple[Path, ...]:
     """列出单个 Playwright Chromium 目录内的可执行文件候选路径。"""
     if platform == "win32":
@@ -277,6 +299,8 @@ def resolve_fallback_chromium_executable(
     """当 Playwright 精确 revision 缺失时，解析可复用的本地浏览器可执行路径。"""
     if (env.get("RENDER_BACKEND") or "").strip().lower() != "playwright":
         return None
+    if playwright_engine(env) != "chromium":
+        return None
     if any((env.get(key) or "").strip() for key in _EXPLICIT_PLAYWRIGHT_KEYS):
         return None
 
@@ -285,7 +309,10 @@ def resolve_fallback_chromium_executable(
         platform=platform,
         include_system_defaults=include_system_defaults,
     )
-    if has_matching_playwright_chromium(search_dirs, platform=platform, expected_groups=expected_groups):
+    storage_dir = effective_playwright_storage_dir(env)
+    if storage_dir is not None and has_matching_playwright_chromium(
+        [storage_dir], platform=platform, expected_groups=expected_groups
+    ):
         return None
 
     cached = find_any_playwright_chromium_executable(search_dirs, platform=platform)
@@ -309,8 +336,7 @@ def apply_playwright_browser_fallback_to_environ(
         from pallas.core.foundation.config.repo_settings import original_repo_env_value
 
         original_repo_env_value("RENDER_PLAYWRIGHT__EXECUTABLE_PATH")
-        if "RENDER_PLAYWRIGHT__SKIP_BROWSER_INSTALL" not in target_env:
-            original_repo_env_value("RENDER_PLAYWRIGHT__SKIP_BROWSER_INSTALL")
+        original_repo_env_value("RENDER_PLAYWRIGHT__SKIP_BROWSER_INSTALL")
 
     target_env["RENDER_PLAYWRIGHT__EXECUTABLE_PATH"] = str(executable)
     if not (target_env.get("RENDER_PLAYWRIGHT__SKIP_BROWSER_INSTALL") or "").strip():

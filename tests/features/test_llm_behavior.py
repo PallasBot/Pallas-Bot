@@ -223,6 +223,28 @@ def test_select_behavior_patterns_explores_low_sample_safe_pattern_deterministic
     assert [item.pattern_id for item in select_behavior_patterns(**kwargs)] == ["seen-often"]
 
 
+def test_select_behavior_patterns_does_not_explore_manually_downranked_pattern() -> None:
+    patterns = [
+        BehaviorPattern(
+            pattern_id="primary", scene=BehaviorScene.SMALLTALK, action=BehaviorAction.ACK_THEN_SHORT_REPLY
+        ),
+        BehaviorPattern(
+            pattern_id="downranked",
+            scene=BehaviorScene.SMALLTALK,
+            action=BehaviorAction.AVOID_FORCED_TOPIC_SHIFT,
+            manual_score=-5,
+        ),
+    ]
+    assert select_behavior_patterns(
+        scene=BehaviorScene.SMALLTALK,
+        group_id=1,
+        patterns=patterns,
+        exploration_key="always",
+        exploration_rate=1.0,
+        limit=1,
+    )[0].pattern_id == "primary"
+
+
 def test_recent_behavior_scores_decay_smooth_and_filter_feedback() -> None:
     from pallas.product.llm.behavior_feedback import build_recent_behavior_profile, build_recent_behavior_scores
 

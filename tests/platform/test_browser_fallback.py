@@ -84,6 +84,29 @@ def test_resolve_fallback_reuses_older_cached_revision_when_playwright_upgraded(
     assert result == older_chrome
 
 
+def test_resolve_fallback_does_not_treat_other_cache_as_effective_storage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    storage = tmp_path / "render"
+    cache = tmp_path / "cache"
+    _touch(cache / "chromium-1259" / "chrome-linux" / "chrome")
+    _touch(cache / "chromium_headless_shell-1259" / "chrome-headless-shell-linux64" / "chrome-headless-shell")
+    fake_sys = _touch(tmp_path / "usr" / "bin" / "chromium")
+    monkeypatch.setattr(bf, "find_system_chromium_executable", lambda **_kw: fake_sys)
+    env = {
+        "RENDER_BACKEND": "playwright",
+        "RENDER_STORAGE_PATH": str(storage),
+        "PLAYWRIGHT_BROWSERS_PATH": str(cache),
+    }
+    result = bf.resolve_fallback_chromium_executable(
+        env,
+        platform="linux",
+        expected_groups=(("chromium-1259",), ("chromium_headless_shell-1259",)),
+        include_system_defaults=False,
+    )
+    assert result == cache / "chromium-1259" / "chrome-linux" / "chrome"
+
+
 def test_resolve_fallback_uses_system_chromium_when_cache_missing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -108,6 +131,8 @@ def test_resolve_fallback_uses_system_chromium_when_cache_missing(
         {"RENDER_PLAYWRIGHT__CHANNEL": "chrome"},
         {"RENDER_PLAYWRIGHT__CONNECT_CDP__ENDPOINT": "http://127.0.0.1:9222"},
         {"RENDER_PLAYWRIGHT__CONNECT_WS__ENDPOINT": "ws://127.0.0.1:3000"},
+        {"RENDER_PLAYWRIGHT__ENGINE": "firefox"},
+        {"RENDER_PLAYWRIGHT": '{"engine":"webkit"}'},
     ],
 )
 def test_resolve_fallback_respects_explicit_configuration(

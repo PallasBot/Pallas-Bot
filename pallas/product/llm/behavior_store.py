@@ -104,13 +104,21 @@ def append_behavior_run(run: BehaviorRun) -> None:
             f.write(line)
 
 
-def list_behavior_runs(*, limit: int = 50) -> list[BehaviorRun]:
+def _read_behavior_runs(*, limit: int = 50) -> list[BehaviorRun]:
     path = _runs_path()
     if not path.exists():
         return []
     with path.open("rb") as stream:
         lines = deque((line for line in stream if line.strip()), maxlen=max(1, int(limit)))
     return [BehaviorRun.model_validate_json(line) for line in lines]
+
+
+def list_behavior_runs(*, limit: int = 50) -> list[BehaviorRun]:
+    from pallas.core.foundation.fs_lock import interprocess_file_lock
+
+    path = _runs_path()
+    with interprocess_file_lock(path.with_suffix(path.suffix + ".lock")):
+        return _read_behavior_runs(limit=limit)
 
 
 def run_file_version() -> tuple | None:
@@ -220,7 +228,7 @@ def settle_behavior_batch(
         if snapshot and snapshot[0] is not None and snapshot[0] == run_file_version():
             rows = snapshot[1]
         else:
-            rows = list_behavior_runs(limit=10_000)
+            rows = _read_behavior_runs(limit=10_000)
         counts = Counter(item.request_id for item in rows)
         for item in rows:
             key = item.request_id

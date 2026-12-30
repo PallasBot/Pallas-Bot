@@ -117,7 +117,10 @@ async def request_session_summary(
     return await complete_chat_message(
         [{"role": "system", "content": system}, {"role": "user", "content": transcript}],
         model="",
-        options={"temperature": 0.2, "max_tokens": 320 if retry else task_token_budget("memory_extract")},
+        options={
+            "temperature": 0.2,
+            "max_tokens": task_token_budget("memory_extract") * (2 if retry else 1),
+        },
         task=_SUMMARY_TASK,
         cfg=cfg,
         telemetry_context={"group_id": str(group_id or 0)},

@@ -7,9 +7,23 @@ import pytest
 from pallas.product.llm.client import delete_llm_chat_session, resolve_chat_messages, submit_chat_task
 from pallas.product.llm.config import LlmConfig
 from pallas.product.llm.models import ChatCompletionMessage, ChatSubmitRequest, ChatSubmitResult
+from pallas.product.llm.provider_client.client import _provider_output_failure_class
 from pallas.product.llm.session_models import LlmChatTurn
 from pallas.product.llm.session_store import build_llm_chat_messages
 from pallas.product.llm.task_routing import TaskRouteSpec
+
+
+@pytest.mark.parametrize(
+    ("method", "data"),
+    [
+        ("chat_completions", {"choices": [{"finish_reason": "length"}]}),
+        ("responses", {"status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"}}),
+        ("anthropic_messages", {"stop_reason": "max_tokens"}),
+        ("ollama_chat", {"done_reason": "length"}),
+    ],
+)
+def test_provider_output_failure_detects_non_empty_truncation(method: str, data: dict[str, object]) -> None:
+    assert _provider_output_failure_class(method, data, {"content": "半截输出"}) == "incomplete_token_limit"
 
 
 @pytest.fixture(autouse=True)

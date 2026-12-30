@@ -363,13 +363,13 @@ async def build_recent_group_timeline_context(
         if target:
             parent = by_id.get(target.reply_to_message_id)
             visible = [msg for msg in visible if msg is target or msg is parent]
-    visible = visible[-cap:]
     if topics and not quoted_message_id:
         visible = [
             msg
             for msg in visible
             if msg.user_id == current_user_id or matches_direct_topic(topics, msg.plain_text or "")
         ]
+    visible = visible[-cap:]
     context = format_group_timeline_context(visible, self_bot_id=self_bot_id, current_user_id=current_user_id)
     if isolated_progress:
         return GroupTimelineContext(text=context.text, snapshot_sources=context.snapshot_sources)
