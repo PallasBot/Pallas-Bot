@@ -43,13 +43,24 @@ def read_log_tail(path: Path, *, lines: int = 40) -> str:
     if not path.is_file():
         return ""
     try:
-        text = path.read_text(encoding="utf-8", errors="replace")
+        if lines <= 0:
+            return path.read_text(encoding="utf-8", errors="replace")
+        with path.open("rb") as stream:
+            offset = stream.seek(0, 2)
+            chunks = []
+            newlines = 0
+            # 多找一个换行，避免把首块截断的 UTF-8 字符或半行返回给调用方。
+            while offset and newlines <= lines:
+                size = min(offset, 65536)
+                offset -= size
+                stream.seek(offset)
+                block = stream.read(size)
+                chunks.append(block)
+                newlines += block.count(b"\n")
     except OSError:
         return ""
-    parts = text.splitlines()
-    if lines <= 0:
-        return text
-    return "\n".join(parts[-lines:])
+    text = b"".join(reversed(chunks)).decode("utf-8", errors="replace")
+    return "\n".join(text.splitlines()[-lines:])
 
 
 def latest_unified_launcher_log() -> Path | None:

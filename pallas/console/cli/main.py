@@ -6,6 +6,7 @@ from importlib import import_module
 
 from pallas.console.cli import CLI_VERSION
 
+_LOGS_MODULE = "pallas.console.cli.commands.logs_cmd"
 _COMMAND_MODULES = (
     "pallas.console.cli.commands.doctor",
     "pallas.console.cli.commands.sync_cmd",
@@ -13,7 +14,7 @@ _COMMAND_MODULES = (
     "pallas.console.cli.commands.plugin_cmd",
     "pallas.console.cli.commands.update_cmd",
     "pallas.console.cli.commands.lifecycle",
-    "pallas.console.cli.commands.logs_cmd",
+    _LOGS_MODULE,
     "pallas.console.cli.commands.maintenance_cmd",
     "pallas.console.cli.commands.deploy_cmd",
     "pallas.console.cli.commands.ai_cmd",
@@ -24,7 +25,7 @@ _COMMAND_MODULES = (
 )
 
 
-def build_parser() -> argparse.ArgumentParser:
+def build_parser(modules: tuple[str, ...] = _COMMAND_MODULES) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="pallas",
         description="Pallas Bot 统一运维：依赖同步、官方插件、启停与更新（无子命令时前台启动 unified；加 -d 转入后台）",
@@ -42,7 +43,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="无子命令时转入后台运行",
     )
     sub = parser.add_subparsers(dest="command", required=False)
-    for module_name in _COMMAND_MODULES:
+    for module_name in modules:
         module = import_module(module_name)
         if hasattr(module, "register"):
             module.register(sub)
@@ -55,7 +56,13 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = build_parser()
+    argv = sys.argv[1:] if argv is None else argv
+    modules = _COMMAND_MODULES
+    if argv and argv[0] == "logs":
+        modules = (_LOGS_MODULE,)
+    elif argv in (["--version"], ["-V"]):
+        modules = ()
+    parser = build_parser(modules)
     args = parser.parse_args(argv)
     handler = getattr(args, "handler", None)
     if handler is not None:
