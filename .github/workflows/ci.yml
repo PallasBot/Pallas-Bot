@@ -225,8 +225,17 @@ jobs:
           echo "cache_read=${cache_read}" >> "$GITHUB_OUTPUT"
           echo "cache_write=${cache_write}" >> "$GITHUB_OUTPUT"
 
+          # containerd 镜像存储支持原生 GHA 缓存，成品镜像可直接用于验收。
+          if docker info --format '{{json .DriverStatus}}' | grep -Fq 'io.containerd.snapshotter.v1'; then
+            echo "driver=docker" >> "$GITHUB_OUTPUT"
+          else
+            echo "driver=docker-container" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@bb05f3f5519dd87d3ba754cc423b652a5edd6d2c  # v4
+        with:
+          driver: ${{ steps.docker_build.outputs.driver }}
 
       - name: Test Docker build
         uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a  # v7
@@ -234,7 +243,7 @@ jobs:
           context: .
           file: ./Dockerfile
           platforms: linux/amd64
-          load: true
+          load: ${{ steps.docker_build.outputs.driver == 'docker-container' }}
           push: false
           pull: true
           no-cache: ${{ inputs.docker_cache == 'cold' }}
