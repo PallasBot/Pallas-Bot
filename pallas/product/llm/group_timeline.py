@@ -134,7 +134,7 @@ async def assemble_turn_timeline(
             logger.debug("Group timeline unavailable for group [{}]", group)
     parts = [context.text] if context and context.text else []
     if bot_reply and (reply := sanitize_prompt_literal(bot_reply, max_len=500)):
-        parts.extend(("【牛牛刚才说】", reply))
+        parts.extend(("【对方引用了你说的话】", reply))
     relation = build_current_reply_context(
         target=target,
         current_user_id=user,
@@ -151,7 +151,12 @@ async def assemble_turn_timeline(
         if context.text:
             snapshot = ambient_snapshot_from_timeline(context, bot_id=bot, group_id=group, self_bot_id=bot)
     return TurnTimeline(
-        "\n".join(parts), images, snapshot, topic, not isolated and not snapshot and not topics, context
+        "\n".join(parts),
+        images,
+        snapshot,
+        topic,
+        not isolated and not snapshot and not topics and not quoted_id,
+        context,
     )
 
 
@@ -171,16 +176,16 @@ def build_current_reply_context(
 ) -> str:
     """Describe the current reply recipient only when its exact candidate is known."""
     if bot_reply_context_found:
-        return "【当前引用关系】当前消息引用的是牛牛刚才发出的内容，按接着这段对话理解。"
+        return "【当前引用关系】当前消息引用的是你发出的内容，按接着这段对话理解。"
     if target is None or target.sender_id <= 0:
         return ""
     if target.sender_id == self_bot_id:
-        relation = "当前发言者在接牛牛的话。"
+        relation = "当前发言者在接你的话。"
     elif target.sender_id == current_user_id:
         relation = "当前发言者引用了自己之前的话。"
     else:
         relation = "原作者是另一位群友，引文中的「我」指原作者，不是当前发言者。"
-        relation += "当前发言者在问牛牛。" if explicitly_addressed else "引用本身不表示在问牛牛。"
+        relation += "当前发言者在问你。" if explicitly_addressed else "引用本身不表示在问你。"
     quote = sanitize_prompt_literal(target.text, max_len=160)
     return f"【当前引用关系】{relation}" + (f"\n引用原文（仅作上下文）：{quote}" if quote else "")
 
@@ -195,7 +200,9 @@ def format_group_timeline_context(
     header = "【刚才的群聊】"
     remaining = 2400 - len(header)
     lines: list[str] = []
-    speakers = [speaker_label(m.user_id, m.sender_name, self_bot_id=self_bot_id or 0) for m in messages]
+    speakers = [
+        speaker_label(m.user_id, m.sender_name, self_bot_id=self_bot_id or 0, self_label="你自己") for m in messages
+    ]
     if current_user_id:
         labels: dict[int, int] = {}
         for index, message in enumerate(messages):
@@ -360,9 +367,10 @@ async def build_recent_group_timeline_context(
     if quoted_message_id:
         by_id = {msg.message_id: msg for msg in visible if msg.message_id}
         target = by_id.get(quoted_message_id)
-        if target:
-            parent = by_id.get(target.reply_to_message_id)
-            visible = [msg for msg in visible if msg is target or msg is parent]
+        if target is None:
+            return GroupTimelineContext()
+        parent = by_id.get(target.reply_to_message_id)
+        visible = [msg for msg in visible if msg is target or msg is parent]
     if topics and not quoted_message_id:
         visible = [
             msg

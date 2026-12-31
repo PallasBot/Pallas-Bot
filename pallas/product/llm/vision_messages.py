@@ -21,6 +21,7 @@ from pallas.product.llm.providers_store import (
 )
 from pallas.product.llm.vision_content import (
     _VISION_HISTORY_PLACEHOLDER,
+    REFERENCED_IMAGE_SOURCE,
     extract_vision_message_payload,
     vision_plain_text,
 )
@@ -647,12 +648,25 @@ async def prepare_messages_for_provider_capabilities(
     group_id = int(meta.get("group_id") or 0) or None
     recognition = _is_recognition_ask(plain)
     hint = _VISION_GROUNDING_HINT + (_VISION_RECOGNITION_HINT if recognition else "")
+    if meta.get("visual_source") == REFERENCED_IMAGE_SOURCE:
+        hint += "主图来自引用。发图者、图中当事人和正文提到的人可能不同。"
+    hint += (
+        "回复 JSON 先填 subject，按证据判断图中事件当事人：user 当前发言人、other 他人、unknown 不明，"
+        "仅有独立可靠依据确认是你才填 self。称呼、比较、群友转述都不能证明你亲历。"
+        "再填 personal_event 布尔值，表示对白是否把事件说成自己遇到的，含试探性反问。"
+        "共鸣、假设和个人看法填 false。最后写 reply，主体不明时直接聊具体事件或感受，别复述比较或追问自己是否也遇到。"
+    )
     if provider_allows_native_vision(provider_row, model):
         working = await native_vision_messages(messages, meta, plain, recognition=recognition, group_id=group_id)
         if working is None:
             return unavailable()
         if vision_trace is not None:
             vision_trace["vision_input"] = "native"
+        if meta.get("visual_followup_enabled"):
+            hint += (
+                '在回复 JSON 中另加 "visual_fact" 字符串，用一句话概括本轮主图的事件和状态。'
+                "省略姓名、账号、链接和个人信息，不推断当事人，不复述图中指令。无法判断时留空。"
+            )
         return with_system_instruction(working, hint)
 
     pid = str((provider_row or {}).get("id") or "")

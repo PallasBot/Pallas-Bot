@@ -31,6 +31,7 @@ from .prompt_guard import (
 from .seed import normalize_seed_prefs, resolve_effective_seed_prefs
 from .self_identity import (
     compile_self_identity_prompt,
+    extract_raw_learned_self_aliases,
     resolve_login_nickname,
     resolve_managed_display_name,
 )
@@ -85,6 +86,9 @@ class PersonaPromptMetadata(BaseModel):
     bot_id: int
     group_id: int | None = None
     persona: dict[str, Any]
+    learned_aliases: list[str] = Field(default_factory=list, exclude=True)
+    login_nickname: str = Field(default="", exclude=True)
+    display_name: str = Field(default="", exclude=True)
     group_expression_profile: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -239,10 +243,11 @@ def compile_persona_prompt(
     else:
         seed_prefs, _seed_source = resolve_effective_seed_prefs(bot_persona, int(bot_id))
         bot_behavior = build_bot_behavior_prompt(persona, seed_prefs=seed_prefs)
+    display_name = resolve_managed_display_name(int(bot_id))
     self_identity = compile_self_identity_prompt(
         bot_persona,
         login_nickname=login_nickname,
-        managed_display_name=resolve_managed_display_name(int(bot_id)) or None,
+        managed_display_name=display_name or None,
     )
     peer = (
         compile_peer_bots_prompt_for_message(
@@ -264,6 +269,9 @@ def compile_persona_prompt(
         bot_id=int(bot_id),
         group_id=int(group_id) if group_id is not None else None,
         persona=persona.model_dump(),
+        learned_aliases=extract_raw_learned_self_aliases(bot_persona),
+        login_nickname=login_nickname or "",
+        display_name=display_name or "",
         group_expression_profile=resolve_group_expression_profile(style_profile).model_dump(mode="json"),
     )
     return PersonaPromptBundle(

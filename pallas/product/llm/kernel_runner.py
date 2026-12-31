@@ -178,7 +178,9 @@ async def run_kernel_chat_job(
         raw_social_action = metadata.get("social_action")
         social_action = str(getattr(raw_social_action, "value", raw_social_action) or "").strip().upper()
         reply_target = str(metadata.get("reply_target") or "").strip().lower()
-        has_previous_reply = any(item.get("role") == "assistant" and item.get("content") for item in messages)
+        has_previous_reply = metadata.get("quoted_bot_reply") is True or any(
+            item.get("role") == "assistant" and item.get("content") for item in messages
+        )
 
         def resolve_reply(text: str, evidence: ReplyEvidence, *, retry_count: int = 0):
             return resolve_persona_output(
@@ -191,8 +193,13 @@ async def run_kernel_chat_job(
                 social_action=social_action,
                 reply_target=reply_target,
                 evidence=evidence,
+                attribution_conflict=attribution_conflict,
             )
 
+        from pallas.product.llm.bot_reply_context import pending_visual_facts
+        from pallas.product.llm.structured_reply import unpack_chat_response
+
+        content, visual_fact, attribution_conflict = unpack_chat_response(content)
         initial_agent_trace = assistant_message.get("_agent_trace")
         evidence = ReplyEvidence.from_trace(initial_agent_trace, has_previous_reply=has_previous_reply)
         decision = resolve_reply(content, evidence)
@@ -212,9 +219,7 @@ async def run_kernel_chat_job(
                 await record_exit_gate_skip(gate_reason)
                 return
             record_bot_llm_task(task, "persona_firewall_retry")
-            retry_prompt = persona_retry_system_prompt(
-                system_prompt, list((initial_quality or {}).get("rule_ids") or [])
-            )
+            retry_prompt = persona_retry_system_prompt(system_prompt, list(decision.trace.get("rule_ids") or []))
             retry_metadata = {**metadata, "persona_output_retry": 1}
             if evidence.vision_input:
                 retry_metadata["previous_vision_input"] = evidence.vision_input
@@ -234,6 +239,7 @@ async def run_kernel_chat_job(
             evidence = ReplyEvidence.from_trace(
                 assistant_message.get("_agent_trace"), has_previous_reply=has_previous_reply
             )
+            content, visual_fact, attribution_conflict = unpack_chat_response(content)
             decision = resolve_reply(content, evidence, retry_count=1)
             retried = True
         final_trace = assistant_message.get("_agent_trace")
@@ -248,7 +254,10 @@ async def run_kernel_chat_job(
                 if not normalize_model_reply(decision.text):
                     action = "silent"
             record_reply_quality(
-                task, action=action, retried=retried, trimmed=bool(decision.trace.get("trimmed_question"))
+                task,
+                action=action,
+                retried=retried,
+                trimmed=bool(decision.trace.get("trimmed_question") or decision.trace.get("trimmed_promotion")),
             )
         content = decision.text
         firewall_ms = int((time.monotonic() - started) * 1000) - generate_ms
@@ -303,7 +312,18 @@ async def run_kernel_chat_job(
         }
         if decision.action == "silent":
             record_bot_llm_task(task, "reply_silenced")
-        await deliver_llm_chat_result(request_id, **delivery_kwargs)
+        if (
+            visual_fact
+            and metadata.get("visual_followup_enabled")
+            and evidence.vision_input == "native"
+            and decision.action == "allow"
+        ):
+            source = metadata.get("visual_source") or "图片"
+            pending_visual_facts[request_id] = f"{source}：{visual_fact}"
+        try:
+            await deliver_llm_chat_result(request_id, **delivery_kwargs)
+        finally:
+            pending_visual_facts.pop(request_id, None)
     except LlmChatExitGateError as exc:
         await record_exit_gate_skip(exc.reason, side_effect_started=exc.side_effect_started)
     except LlmTurnBudgetExceeded as exc:

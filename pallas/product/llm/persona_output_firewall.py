@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal
 
 from nonebot import logger
@@ -125,6 +125,26 @@ _TOPIC_ENTITY_QUESTION_RE = re.compile(
 _TOPIC_ENTITY_CONTEXT_RE = re.compile(r"(?:里的|中的|叫|属于|人物|角色|作品|游戏|模式|型号|系统|战车)")
 _LATIN_TOPIC_TERM_RE = re.compile(r"(?<![A-Za-z0-9])[A-Z][A-Za-z0-9_-]{3,}(?![A-Za-z0-9])")
 _LATIN_ANY_TERM_RE = re.compile(r"(?<![A-Za-z0-9])[A-Za-z][A-Za-z0-9_-]{3,}(?![A-Za-z0-9])")
+_PROMOTION_SENTENCE_RE = re.compile(r"[。！？!?；;\n]+")
+_PROMOTION_QUOTE_RE = re.compile(r'“[^”\n]*”|‘[^’\n]*’|「[^」\n]*」|『[^』\n]*』|"[^"\n]*"')
+_PROMOTION_ACTION_RE = re.compile(
+    r"(?<!请勿)(?<!不要)(?<!别)(?<!不必)(?<!不建议)(?:(?:立即|马上|现在|即刻|赶快)"
+    r"(?:下单|注册|开户|购买|下载|领取|抢购|订阅|关注|报名|扫码|投注|下注|试玩)|"
+    r"(?:点击|戳)(?:(?:下方|下边)(?:的)?(?:链接|按钮)|此处|这里)|"
+    r"(?:扫码|点击链接)\s*(?:领取|注册|下单|参与|抢购)(?!了|过))"
+)
+_PROMOTION_OFFER_RE = re.compile(
+    r"优惠券|折扣码|(?:新人|新客|新用户|首单|首充)(?:礼包|红包|立减|返现|优惠)|"
+    r"(?:限时|专享|专属|独家)(?:福利|优惠|折扣|好礼)|"
+    r"(?:限时|低至)[一二两三四五六七八九十0-9.]{1,4}折|"
+    r"(?:高额|最高|充值|首充)返利|(?:包中|必中|稳赚)(?:大奖|奖金)?"
+)
+_REWARD_SLOGAN_RE = re.compile(
+    r"(?P<platform>(?:手机|网页|电脑|官方|极速|国际)版)?"
+    r"(?P<period>[天日周月次把局单])(?P=period)(?:中|赢|赚|领|拿|送|返)"
+    r"(?P<reward>[\u4e00-\u9fff]{2,6}?)(?P<endorsement>(?:高手|专家|达人|大神|官方)(?:推荐|精选|直推))?$"
+)
+_PROMOTION_REQUEST_RE = re.compile(r"(?:写|拟|翻译|复述|润色|生成|分析).{0,10}(?:广告|推广|宣传|营销)(?:语|文案)")
 
 
 @dataclass(frozen=True, slots=True)
@@ -246,6 +266,9 @@ def inspect_persona_output(
     if _GENERIC_TEMPLATE_CLOSURE_RE.search(plain):
         rule_ids.append("generic_template_closure")
     visible = visible_chat_text(plain)
+    if has_unprompted_promotion_tail(visible, user_text):
+        quality_rule_ids.append("unprompted_promotion_tail")
+        rule_ids.append("unprompted_promotion_tail")
     if (
         (_META_STYLE_LEAK_RE.search(visible) and not _STYLE_REQUEST_RE.search(current))
         or (_META_QUESTION_LEAK_RE.search(visible) and "反问" not in current)
@@ -374,6 +397,32 @@ def normalize_latin_term(term: str) -> str:
     return term.casefold().replace("-", "").replace("_", "")
 
 
+def has_unprompted_promotion_tail(text: str, current: str) -> bool:
+    stripped = _PROMOTION_QUOTE_RE.sub(" ", text).rstrip("。！!；; \n\t")
+    tail = _PROMOTION_SENTENCE_RE.split(stripped)[-1][-96:]
+    if _PROMOTION_REQUEST_RE.search(current):
+        return False
+    slogan = _REWARD_SLOGAN_RE.search(tail)
+    if slogan and (slogan["platform"] or slogan["endorsement"]) and slogan["reward"] not in current:
+        return True
+    offers = [offer for offer in _PROMOTION_OFFER_RE.finditer(tail) if offer[0] not in current]
+    if not offers:
+        return False
+    return any(
+        abs(action.start() - offer.start()) <= 36 for action in _PROMOTION_ACTION_RE.finditer(tail) for offer in offers
+    )
+
+
+def independent_promotion_prefix(visible: str) -> str:
+    answer, _, tail = visible.rpartition("\n")
+    tail = tail.strip().rstrip("。！!；;")
+    if _PROMOTION_SENTENCE_RE.search(tail):
+        return ""
+    if not (_PROMOTION_ACTION_RE.match(tail) or _PROMOTION_OFFER_RE.match(tail) or _REWARD_SLOGAN_RE.fullmatch(tail)):
+        return ""
+    return answer.rstrip()
+
+
 def resolve_persona_output(
     text: str,
     *,
@@ -385,6 +434,7 @@ def resolve_persona_output(
     social_action: str = "",
     reply_target: str = "",
     evidence: ReplyEvidence | None = None,
+    attribution_conflict: bool = False,
 ) -> PersonaOutputDecision:
     plain = str(text or "").strip()
 
@@ -399,6 +449,13 @@ def resolve_persona_output(
         )
 
     inspection = inspect(plain)
+    if attribution_conflict and evidence and evidence.vision_input in {"native", "description"} and plain:
+        rule = "unsupported_personal_event"
+        inspection = replace(
+            inspection,
+            rule_ids=(*inspection.rule_ids, rule),
+            quality_rule_ids=(*inspection.quality_rule_ids, rule),
+        )
     trace: dict[str, object] = {
         "version": policy.version,
         "enabled": policy.enabled,
@@ -407,6 +464,17 @@ def resolve_persona_output(
         "retry_count": max(0, retry_count),
         **inspection.to_trace(),
     }
+    if policy.enabled and inspection.rule_ids == ("unprompted_promotion_tail",):
+        visible = visible_chat_text(plain)
+        answer = independent_promotion_prefix(visible)
+        if answer and not _FILLER_ONLY_RE.fullmatch(answer):
+            output = replace_visible_prefix(plain, answer) if visible != plain else answer
+            trimmed = inspect(output)
+            if not trimmed.rule_ids:
+                trace.update(
+                    action="allow", trimmed_promotion=True, final_chat_quality=trimmed.to_trace()["chat_quality"]
+                )
+                return PersonaOutputDecision(action="allow", text=output, trace=trace)
     if policy.enabled and inspection.rule_ids == ("reciprocal_social_question",):
         visible = visible_chat_text(plain)
         match = _RECIPROCAL_SOCIAL_QUESTION_RE.search(visible)
@@ -461,6 +529,8 @@ def persona_output_retry_instruction(rule_ids: tuple[str, ...] | list[str]) -> s
     rules = set(rule_ids)
     if grounding := "".join(hint for rule, hint in GROUNDING_RETRIES.items() if rule in rules):
         return grounding
+    if "unprompted_promotion_tail" in rules:
+        return "只回应当前话题，不附加无关的宣传、优惠或参与邀请。"
     if "short_vent_overexplained" in rules:
         return "只顺手接一句，不给建议、总结或收尾。"
     if "short_vent_generic_question" in rules:

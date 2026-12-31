@@ -1099,7 +1099,16 @@ async def deliver_llm_callback_success(
                     )
                 if user_text:
                     await append_llm_message(int(bot_id), scope_group, speaker_id, "user", user_text)
-                await append_llm_message(int(bot_id), scope_group, speaker_id, "assistant", learned_reply_text)
+                saved = await append_llm_message(int(bot_id), scope_group, speaker_id, "assistant", learned_reply_text)
+                if scope_group:
+                    from pallas.product.llm.bot_reply_context import pending_visual_facts, record_visual_exchange
+
+                    record_visual_exchange(
+                        (int(bot_id), scope_group, speaker_id),
+                        learned_reply_text,
+                        pending_visual_facts.get(task_id, "") if saved else "",
+                        bot_message_id,
+                    )
         except Exception as exc:
             log_rate_limited(
                 logger,

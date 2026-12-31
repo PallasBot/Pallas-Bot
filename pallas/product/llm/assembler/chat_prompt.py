@@ -183,7 +183,8 @@ class ChatPromptAssembler:
         )
         return (
             f"【回复形状与输出契约】\n- {participation}\n"
-            f"- 回复只写中文对白。{layout}不用 JSON、Markdown、旁白、动作描写或 emoji。\n"
+            '- 最终发言只输出一个 JSON 对象，唯一必填字段 "reply" 是中文对白字符串。对象外不要续写。'
+            f"无需发言仍只输出 PASS。{layout}不用 Markdown、旁白、动作描写或 emoji。\n"
             "- 想配表情包时优先用 sticker.send 按情绪或画面选图；工具不可用时可在末尾另起一行写 [表情：得意]。"
         )
 

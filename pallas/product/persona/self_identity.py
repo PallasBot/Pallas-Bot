@@ -189,29 +189,47 @@ def extract_self_aliases(
     return aliases
 
 
+def account_names(managed_display_name: str | None, login_nickname: str | None) -> list[str]:
+    names: list[str] = []
+    seen = set(_DEFAULT_GENERIC_ALIAS_CASEFOLDS)
+    for raw in (managed_display_name, login_nickname):
+        _append_alias(names, seen, raw or "")
+    for name in names.copy():
+        _append_alias(names, seen, single_niu_variant(name) or "")
+    return names
+
+
+def self_reference(text: str, names: list[str]) -> str:
+    body = text.strip(" \t\n，,。.!！?？~～、").casefold()
+    keys = [name.casefold() for name in names if name]
+    if body in keys:
+        return "call"
+    for key in keys:
+        if key in body and re.search(r"(?<![a-z0-9_])" + re.escape(key) + r"(?![a-z0-9_])", body):
+            return "mention"
+    return ""
+
+
 def compile_self_identity_prompt(
     bot_persona: dict[str, Any] | None = None,
     *,
     login_nickname: str | None = None,
     managed_display_name: str | None = None,
 ) -> str:
-    generic_aliases = extract_generic_self_aliases()
-    generic_text = "、".join(generic_aliases[:4]) or "牛牛"
-    exclusive = extract_exclusive_self_aliases(
-        bot_persona,
-        login_nickname=login_nickname,
-        managed_display_name=managed_display_name,
-    )
-    body = [
-        "【自称与群称呼】",
-        f"- 「{generic_text}」是群友叫你的外号，只用于判断是否在叫你，不是物种、身体设定或话题联想。",
-    ]
-    if exclusive:
-        names = "、".join(exclusive[:8])
-        body.append(
-            f"- 别人也可能用「{names}」等称呼叫你；被这些称呼叫到时同样算在叫你，用第一人称接话，别反问对方是在叫谁。"
-        )
-    body.append("- 被叫到时用第一人称回应；日常自称优先用「我」，不要把「牛牛」当第三者。")
+    names = account_names(managed_display_name, login_nickname)
+    learned = [name for name in extract_raw_learned_self_aliases(bot_persona) if name not in names]
+    body = ["【自称与群称呼】"]
+    if names:
+        body.append(f"- 你的账号叫「{names[0]}」。")
+        if len(names) > 1:
+            body.append(f"- 群友也会叫你「{'、'.join(names[1:])}」。")
+    if learned:
+        body.append(f"- 群友还用过这些称呼指你：{'、'.join(learned[:8])}。结合上下文判断。")
+    body.extend([
+        "- 「牛牛」是多个账号共用的外号，不代表物种。区分自己、同伴和被引用的人。",
+        "- 别人谈到你时也用第一人称接话。只叫名字时不要把名字拆成评价。",
+        "- 名字出现在别人的经历、截图或比较里，只说明对方提到了你，不等于那件事发生在你身上。",
+    ])
     return wrap_stats_block("self_identity", "\n".join(body))
 
 

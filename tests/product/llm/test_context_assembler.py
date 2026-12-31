@@ -68,8 +68,16 @@ async def test_timeline_keeps_latest_complete_messages_and_matching_sources(monk
 
     from pallas.product.llm.group_timeline import assemble_turn_timeline
 
-    args = dict(scope=(99, 42, 16), message_id=17, event_time=17, trigger="ambient", is_to_me=False,
-                quoted_id=2, target=None, bot_reply="")
+    args = dict(
+        scope=(99, 42, 16),
+        message_id=17,
+        event_time=17,
+        trigger="ambient",
+        is_to_me=False,
+        quoted_id=2,
+        target=None,
+        bot_reply="",
+    )
     visible = await assemble_turn_timeline(**args, isolated=False)
     assert visible.images and visible.snapshot and visible.quoted_topic == ""
     assert not visible.allow_ambient
@@ -93,13 +101,23 @@ async def test_direct_topic_filters_timeline_before_images_and_snapshot(monkeypa
     rows[0].raw_message = "[CQ:image,file=a.jpg,url=https://example.com/old.jpg]今天签到成功"
     repo = SimpleNamespace(find_recent_in_group=AsyncMock(return_value=rows))
     monkeypatch.setattr("pallas.product.llm.group_timeline.make_message_repository", lambda: repo)
-    args = dict(scope=(99, 42, 3), message_id=4, event_time=4, is_to_me=True, isolated=False,
-                target=None, bot_reply="", current_text="你觉得今天去哪里买路由器？")
+    args = dict(
+        scope=(99, 42, 3),
+        message_id=4,
+        event_time=4,
+        is_to_me=True,
+        isolated=False,
+        target=None,
+        bot_reply="",
+        current_text="你觉得今天去哪里买路由器？",
+    )
     direct = await assemble_turn_timeline(**args, trigger="mention", quoted_id=None)
     assert [row["user_id"] for row in direct.snapshot] == [2, 3]
     assert not direct.images and "签到" not in direct.text
     quoted = await assemble_turn_timeline(**args, trigger="mention", quoted_id=1)
     assert quoted.images and "签到" in quoted.text
+    missing = await assemble_turn_timeline(**args, trigger="mention", quoted_id=88)
+    assert not (missing.images or missing.snapshot or missing.text or missing.allow_ambient)
     ambient = await assemble_turn_timeline(**args, trigger="ambient", quoted_id=None)
     assert ambient.images and len(ambient.snapshot) == 3
 
@@ -932,7 +950,11 @@ async def test_short_social_turn_skips_persistent_personal_retrieval_but_keeps_t
     relationship_retrieval.side_effect = None
     for speaker in (7, 8):
         context = await assemble_direct_chat_context(
-            bot_id=1, group_id=42, user_id=speaker, query_text="今天怎么样", cfg=cfg,
+            bot_id=1,
+            group_id=42,
+            user_id=speaker,
+            query_text="今天怎么样",
+            cfg=cfg,
             turn_relationship=snapshot,
         )
         assert ("短回合不该出现的关系事实" in context.relationship) == (speaker == 7)
@@ -1007,13 +1029,19 @@ async def test_personal_followup_memory_is_scoped_recent_and_topic_matched(monke
     monkeypatch.setattr(auto_episode, "save_memory_entry", saved)
     cfg = LlmConfig(llm_chat_enabled=True, llm_memory_rag_enabled=True, llm_memory_auto_episode_enabled=True)
     for plan in (
-        "我最近在学做蛋糕", "我在准备驾照考试", "我在组一把机械键盘",
-        "我最近在做陶杯，试了海蓝釉", "我明天考科二", "我下周去面试",
+        "我最近在学做蛋糕",
+        "我在准备驾照考试",
+        "我在组一把机械键盘",
+        "我最近在做陶杯，试了海蓝釉",
+        "我明天考科二",
+        "我下周去面试",
     ):
         assert await auto_episode.maybe_auto_save_episode(bot_id=1, group_id=42, user_id=7, user_text=plan, cfg=cfg)
         assert saved.await_args.kwargs["subject_user_id"] == 7
     for unsafe in ("我最近在医院检查病情", "我在帮朋友准备驾照考试", "我在想要不要换电脑", "我正在做什么呢"):
-        assert not await auto_episode.maybe_auto_save_episode(bot_id=1, group_id=42, user_id=7, user_text=unsafe, cfg=cfg)
+        assert not await auto_episode.maybe_auto_save_episode(
+            bot_id=1, group_id=42, user_id=7, user_text=unsafe, cfg=cfg
+        )
 
     offer = "我准备做两个杯子，成功了送你一个"
     args = dict(bot_id=1, group_id=42, user_id=7, user_text=offer, cfg=cfg)
@@ -1049,7 +1077,14 @@ async def test_personal_followup_memory_is_scoped_recent_and_topic_matched(monke
     assert done.startswith(stage) and "出窑了" in done
     assert not extend_episode(stage, "我的杯子上釉了！", 500)
     assert not extend_episode(done, "我的杯子又出窑了", 500)
-    for unsafe in ("他做的杯子出窑了", "如果我的杯子出窑了", "我朋友的杯子出窑了", "我换键盘了", "过了", "我的杯子出窑了吗"):
+    for unsafe in (
+        "他做的杯子出窑了",
+        "如果我的杯子出窑了",
+        "我朋友的杯子出窑了",
+        "我换键盘了",
+        "过了",
+        "我的杯子出窑了吗",
+    ):
         assert not extend_episode(joint, unsafe, 500)
     assert not extend_episode(joint, "我的杯子出窑了", len(joint) + 2)
     finished = dict(joint_item, content=done, created_at=now - 21 * 86400)
@@ -1192,3 +1227,75 @@ async def test_relationship_guidance_hides_numeric_affinity_and_respects_serious
     assert "+0.50" not in normal.system_prompt
     assert "认真回应" in serious.system_prompt
     assert "先收住玩笑" in serious.system_prompt
+
+
+def test_self_reference_distinguishes_names_and_conversation_repair():
+    from pallas.product.llm.session_models import LlmChatTurn
+    from pallas.product.llm.turn_style_layers import conversation_repair
+    from pallas.product.persona.self_identity import account_names, self_reference
+
+
+    names = account_names("晴天牛牛", "云朵")
+    assert self_reference("晴天牛牛！", names) == "call"
+    assert self_reference("晴天牛牛也遇到了", names) == "mention"
+    assert self_reference("晴天牛今天真好看", names) == "mention"
+    assert not self_reference("晴天适合骑车", names)
+    assert not self_reference("牛牛", names)
+    assert self_reference("小云朵", account_names("云朵", "小云朵")) == "call"
+    assert not self_reference("小云朵", account_names("其他账号", None))
+    assert not self_reference("Marble", account_names("Mar", None))
+
+    pair = [
+        LlmChatTurn(role="user", content="晴天牛牛也遇到了", user_id=7, created_at=101),
+        LlmChatTurn(role="assistant", content="晴天牛牛也这么倒霉？", user_id=7, created_at=105),
+    ]
+    assert conversation_repair("我说的晴天牛就是你", pair, names, 7, 110)
+    assert conversation_repair("你理解错了", pair, names, 7, 110)
+    assert not conversation_repair("晴天牛你吃饭了吗", pair, names, 7, 110)
+    assert not conversation_repair("你理解错了", pair, names, 8, 110)
+    assert not conversation_repair("你理解错了", pair, names, 7, 405)
+
+
+def test_secondary_disposition_distinguishes_accounts_without_overriding_manual_style():
+    from pallas.product.persona.account_profile import AccountPersonaProfile
+    from pallas.product.persona.disposition import chat_disposition_prompt
+
+    a = AccountPersonaProfile(energy=0.17, mischief=0.15)
+    b = AccountPersonaProfile(energy=0.17, mischief=-0.15)
+    assert chat_disposition_prompt({}, a) != chat_disposition_prompt({}, b)
+    swapped = AccountPersonaProfile(energy=0.15, mischief=0.17)
+    assert chat_disposition_prompt({}, a) == chat_disposition_prompt({}, swapped)
+    explicit = {"disposition": {"approach": "喜欢听大家讲完再开口"}}
+    assert chat_disposition_prompt(explicit, a) == chat_disposition_prompt(explicit, b)
+
+
+def test_peer_mentioned_beyond_prompt_limit_is_retained():
+    from pallas.product.persona.peer_bots_prompt import compile_peer_bots_prompt_for_message
+
+    labels = [f"伙伴{index}" for index in range(10)]
+    prompt = compile_peer_bots_prompt_for_message(self_bot_id=1, plain_text="伙伴9去了哪里", peer_labels=labels)
+    assert "伙伴9" in prompt
+    assert "伙伴0" not in prompt
+
+
+def test_visual_followup_requires_matching_recent_delivered_exchange(monkeypatch):
+    from pallas.product.llm import bot_reply_context as ctx
+    from pallas.product.llm.session_models import LlmChatTurn
+
+    scope = (17, 9, 21)
+    turns = [
+        LlmChatTurn(role="user", content="我也这样", user_id=21, created_at=101),
+        LlmChatTurn(role="assistant", content="有点可惜", user_id=21, created_at=102),
+    ]
+    monkeypatch.setattr(ctx.time, "monotonic", lambda: 10)
+    ctx.record_visual_exchange(scope, "有点可惜", "屏幕显示活动取消", 31)
+    assert ctx.previous_visual_fact(scope, turns, None) == "屏幕显示活动取消"
+    assert not ctx.previous_visual_fact((17, 9, 20), turns, None)
+    assert not ctx.previous_visual_fact((17, 8, 21), turns, None)
+    assert not ctx.previous_visual_fact((16, 9, 21), turns, None)
+    assert not ctx.previous_visual_fact(scope, turns, 32)
+    assert ctx.previous_visual_fact(scope, turns, 31)
+    turns[-1].content = "换个话题吧"
+    assert not ctx.previous_visual_fact(scope, turns, None)
+    monkeypatch.setattr(ctx.time, "monotonic", lambda: 131)
+    assert not ctx.previous_visual_fact(scope, turns, 31)

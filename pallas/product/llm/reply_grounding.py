@@ -8,6 +8,7 @@ from dataclasses import dataclass
 VISION_INPUTS = frozenset({"native", "description", "unavailable"})
 GROUNDING_INSTRUCTION = "只有本轮查到相关资料才说查过。对方纠正时重新看依据，拿不准就直说，别硬撑或盲从。"
 GROUNDING_RETRIES = {
+    "unsupported_personal_event": "图中事件没有依据归到你身上。直接谈具体事件或感受，不用反问来认领。",
     "vision_unavailable_claim": "这次没能看到图片。直说看不到，不猜画面、人物或图中文字。",
     "vision_description_as_seen": "你只有图片的文字转述。按转述回答，别声称亲眼看到原图。",
     "dismissed_correction": "对方在纠正上一轮。重新核对依据，撤回没把握的判断，不要强辩或直接照认。",
@@ -15,6 +16,7 @@ GROUNDING_RETRIES = {
     "unsupported_lookup_claim": "本轮没有相应的查询依据。别声称查过或得到官方证实，只说有把握的部分。",
 }
 GROUNDING_FALLBACKS = {
+    "unsupported_personal_event": "只凭这张图看不出和我有关。",
     "vision_unavailable_claim": "这张图我没看到。",
     "vision_description_as_seen": "我只有描述，没看到原图。",
     "dismissed_correction": "刚才说得太满了。",
@@ -94,7 +96,7 @@ _CITED_SOURCE_RE = re.compile(
     r"(?:根据|对照|据)(?:官网|官方公告|原文|发布方)"
 )
 _SOURCE_PREFIX_RE = re.compile(r"((?:根据|对照|据)(?:官网|官方公告|原文|发布方的(?:公告|原文)))[，,]")
-_CORRECTION_RE = re.compile(
+CORRECTION_RE = re.compile(
     r"你(?:刚才|之前|这次)?(?:说|看|认|弄|搞|记|理解)?错了|你(?:刚才)?说的?不对|不是这个意思|"
     r"你(?:的)?数据有问题|不是(?:梗图|恶搞|假图|[Pp]的)|没(?:有)?玩梗"
 )
@@ -156,7 +158,7 @@ def grounding_rule_ids(text: str, current: str, evidence: ReplyEvidence) -> list
         rules.append("vision_unavailable_claim")
     elif evidence.vision_input == "description" and seen:
         rules.append("vision_description_as_seen")
-    if evidence.has_previous_reply and _CORRECTION_RE.search(current):
+    if evidence.has_previous_reply and CORRECTION_RE.search(current):
         supported = cited and (evidence.query_evidence or evidence.web_evidence)
         if image_claim or (not supported and any(_INSISTENCE_RE.search(part) for part in assertions)):
             rules.append("dismissed_correction")

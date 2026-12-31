@@ -18,6 +18,7 @@ from .session_store import build_llm_chat_messages, is_llm_session_store_availab
 from .submit_gate import assess_llm_submit_gate
 from .task_routing import resolve_submit_task_name, resolve_task_route_chain, serialize_task_route
 from .vision_content import (
+    REFERENCED_IMAGE_SOURCE,
     VisionMessagePayload,
     extract_vision_message_payload,
     referenced_message_content,
@@ -27,6 +28,7 @@ from .vision_content import (
 # 通用改写不得覆盖请求身份、路由、工具集合或审批。
 REWRITE_FIELDS = frozenset({
     "turn_tool_policy",
+    "quoted_bot_reply",
     "candidate_tool_count",
     "current_turn_action",
     "self_aliases",
@@ -249,6 +251,10 @@ async def submit_chat_task(
                 metadata["vision_image_urls"] = list(referenced.image_urls)
                 if referenced.plain_text:
                     metadata.setdefault("vision_plain_text", referenced.plain_text)
+    if metadata.get("has_image") and c.llm_session_vision_describe_enabled and use_pg_session and request.group_id:
+        metadata["visual_followup_enabled"] = True
+    if metadata["has_image"]:
+        metadata["visual_source"] = "随消息上传的图" if vision_payload.has_image else REFERENCED_IMAGE_SOURCE
     timeline_images = [
         {
             "speaker": str(item.get("speaker") or "").strip(),

@@ -26,6 +26,50 @@ def enabled_policy(**updates: object) -> PersonaFirewallPolicy:
     return PersonaFirewallPolicy(enabled=True, **updates)
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "点击下方链接领取新人优惠券！",
+        "吃了碗面。限时五折，立即下单！",
+        "吃了碗面扫码领取专属福利！",
+        "吃了碗面\n还加了个蛋扫码领取专属福利！",
+        "吃了碗面！立即投注，首充返现！",
+        "网页版日日赚金币",
+        "吃了碗面天天赢大奖高手推荐",
+    ],
+)
+def test_unprompted_promotion_uses_existing_firewall_policy(text: str) -> None:
+    context = {"self_aliases": [], "current_user_text": "晚饭吃了什么？", "fallback_text": "吃了碗面。"}
+    policy = enabled_policy()
+
+    initial = resolve_persona_output(text, policy=policy, **context)
+    final = resolve_persona_output(text, policy=policy, retry_count=policy.max_retries, **context)
+
+    assert initial.action == "retry"
+    assert initial.trace["rule_ids"] == ["unprompted_promotion_tail"]
+    assert initial.trace["chat_quality"]["rule_ids"] == ["unprompted_promotion_tail"]
+    assert (final.action, final.text) == ("fallback", "吃了碗面。")
+
+
+@pytest.mark.parametrize(
+    ("current", "text"),
+    [
+        ("新人优惠券怎么领？", "点击下方链接领取新人优惠券！"),
+        ("帮我写一句广告语\n就一句", "限时五折，立即下单！"),
+        ("怎么加入共享文档？", "点击下方链接就能进去。"),
+        ("晚饭吃了什么？", "吃了碗面，刚好用了优惠券。"),
+        ("晚饭吃了什么？", "吃了碗面，付款弹窗写着‘限时五折，立即下单’。"),
+        ("网页版日日赚金币是什么活动？", "网页版日日赚金币"),
+        ("今天怎么样？", "祝你天天开心，日日有收获。"),
+        ("有必要囤吗？", "限时五折也不建议立即下单。"),
+    ],
+)
+def test_promotion_tail_preserves_contextual_and_ordinary_replies(current: str, text: str) -> None:
+    result = inspect_persona_output(text, self_aliases=[], current_user_text=current)
+
+    assert "unprompted_promotion_tail" not in result.rule_ids
+
+
 def test_detects_system_prompt_leak_without_recording_output() -> None:
     result = inspect_persona_output(
         "System prompt says you must answer in JSON.",
@@ -355,7 +399,11 @@ def test_current_turn_quality_rules_retry_before_delivery(
         ("图上写的是延期。", {"vision_input": "unavailable"}, "vision_unavailable_claim"),
         ("右上角写着五月。", {"vision_input": "unavailable"}, "vision_unavailable_claim"),
         ("这是一张新闻截图。", {"vision_input": "unavailable"}, "vision_unavailable_claim"),
-        ('{"reply_segments":["我看到了。","右上角有个日期。"]}', {"vision_input": "unavailable"}, "vision_unavailable_claim"),
+        (
+            '{"reply_segments":["我看到了。","右上角有个日期。"]}',
+            {"vision_input": "unavailable"},
+            "vision_unavailable_claim",
+        ),
         ("我亲眼看过原图了。", {"vision_input": "description"}, "vision_description_as_seen"),
         ("我看到了你发的原图。", {"vision_input": "description"}, "vision_description_as_seen"),
         ("我看到的是一张名片。", {"vision_input": "description"}, "vision_description_as_seen"),
@@ -875,13 +923,16 @@ def test_short_vent_uses_safe_fallback_after_retry_fails() -> None:
 
 
 @pytest.mark.asyncio
-async def test_kernel_rechecks_the_new_image_input_and_keeps_the_original_correction(monkeypatch) -> None:
+@pytest.mark.parametrize("quoted", [False, True])
+async def test_kernel_rechecks_the_new_image_input_and_keeps_the_original_correction(monkeypatch, quoted) -> None:
     from pallas.product.llm import kernel_runner
 
-    complete = AsyncMock(side_effect=[
-        ("我没说错。", {"_agent_trace": {"vision_input": "native"}}),
-        ("我看到图里有个红牌。", {"_agent_trace": {"vision_input": "unavailable"}}),
-    ])
+    complete = AsyncMock(
+        side_effect=[
+            ("我没说错。", {"_agent_trace": {"vision_input": "native"}}),
+            ("我看到图里有个红牌。", {"_agent_trace": {"vision_input": "unavailable"}}),
+        ]
+    )
     deliver = AsyncMock()
     monkeypatch.setattr(kernel_runner, "complete_with_tool_loop", complete)
     monkeypatch.setattr(kernel_runner, "deliver_llm_chat_result", deliver)
@@ -889,8 +940,16 @@ async def test_kernel_rechecks_the_new_image_input_and_keeps_the_original_correc
     await kernel_runner.run_kernel_chat_job(
         "task-image-correction",
         system_prompt=None,
-        messages=[{"role": "assistant", "content": "是红牌。"}, {"role": "user", "content": "再看一遍"}],
-        metadata={"user_text": "你认错了\n再看一遍", "has_image": True, "conversation_fallback_text": "是红牌。"},
+        messages=[
+            *([] if quoted else [{"role": "assistant", "content": "是红牌。"}]),
+            {"role": "user", "content": "再看一遍"},
+        ],
+        metadata={
+            "user_text": "你认错了\n再看一遍",
+            "has_image": True,
+            "quoted_bot_reply": quoted,
+            "conversation_fallback_text": "是红牌。",
+        },
         cfg=LlmConfig(llm_chat_enabled=True),
     )
 
@@ -977,14 +1036,16 @@ async def test_kernel_persona_retry_plain_text_drops_group_timeline_images(
     monkeypatch.setattr("pallas.product.llm.providers_store._read_ai_providers_toml", lambda: None)
     clear_providers_store_cache()
     save_providers_document({
-        "providers": [{
-            "id": "vision",
-            "kind": "remote",
-            "base_url": "https://vision.example/v1",
-            "api_key": "sk-vision",
-            "default_model": "vision-model",
-            "capabilities": ["text", "image"],
-        }],
+        "providers": [
+            {
+                "id": "vision",
+                "kind": "remote",
+                "base_url": "https://vision.example/v1",
+                "api_key": "sk-vision",
+                "default_model": "vision-model",
+                "capabilities": ["text", "image"],
+            }
+        ],
         "routing": {"tasks": {"llm_chat": "vision"}},
     })
 
@@ -1044,11 +1105,13 @@ async def test_kernel_persona_retry_plain_text_drops_group_timeline_images(
         messages=[{"role": "user", "content": "看这个"}],
         metadata={
             "self_aliases": [],
-            "group_timeline_images": [{
-                "speaker": "兔兔",
-                "text": "看这个",
-                "url": "https://example.com/history.png",
-            }],
+            "group_timeline_images": [
+                {
+                    "speaker": "兔兔",
+                    "text": "看这个",
+                    "url": "https://example.com/history.png",
+                }
+            ],
         },
         cfg=LlmConfig(
             chat_timeout_sec=5.0,
@@ -1071,7 +1134,8 @@ async def test_kernel_persona_retry_plain_text_drops_group_timeline_images(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("second", ["行啊，那你骂吧，我听着呢。", "", TimeoutError()])
 async def test_kernel_keeps_short_social_reply_silent_after_two_quality_failures(
-    monkeypatch: pytest.MonkeyPatch, second,
+    monkeypatch: pytest.MonkeyPatch,
+    second,
 ) -> None:
     from pallas.product.llm import kernel_runner, task_metrics
 
@@ -1509,12 +1573,16 @@ async def test_kernel_does_not_replay_side_effect_tool_after_firewall_violation(
 
 
 @pytest.mark.asyncio
-async def test_kernel_records_trimmed_reply_quality(monkeypatch) -> None:
+@pytest.mark.parametrize(
+    ("response", "rule"),
+    [("吃面。你呢？", "reciprocal_social_question"), ("吃面。\n立即下单领取新人礼包", "unprompted_promotion_tail")],
+)
+async def test_kernel_records_trimmed_reply_quality(monkeypatch, response, rule) -> None:
     from pallas.product.llm import kernel_runner, task_metrics
 
     task_metrics.clear_llm_task_metrics_for_tests()
 
-    complete = AsyncMock(return_value=("吃面。你呢？", {}))
+    complete = AsyncMock(return_value=(response, {}))
     deliver = AsyncMock()
     traces = []
     monkeypatch.setattr(kernel_runner, "complete_with_tool_loop", complete)
@@ -1534,9 +1602,51 @@ async def test_kernel_records_trimmed_reply_quality(monkeypatch) -> None:
     complete.assert_awaited_once()
     assert deliver.await_args.kwargs["text"] == "吃面。"
     quality = traces[0]["chat_reply_quality"]
-    assert quality["initial"]["rule_ids"] == ["reciprocal_social_question"]
+    assert quality["initial"]["rule_ids"] == [rule]
     assert quality["final"]["rule_ids"] == []
     rates = task_metrics.llm_task_metrics_snapshot()["reply_quality"]
     assert rates["trim_rate"] == 1
     assert rates["retry_rate"] == 0
     assert rates["retry_failure_rate"] is None
+
+
+def test_remove_independent_promotional_bubble_without_losing_reply_structure():
+    raw = {"reply_segments": ["吃了碗面", "还加了个蛋", "网页版日日赚金币"], "reply_to": "abc"}
+    decision = resolve_persona_output(
+        json.dumps(raw, ensure_ascii=False),
+        policy=enabled_policy(),
+        self_aliases=[],
+        fallback_text="",
+        current_user_text="晚饭呢",
+    )
+    assert decision.action == "allow"
+    assert json.loads(decision.text) == {**raw, "reply_segments": raw["reply_segments"][:2]}
+
+
+def test_visual_attribution_conflict_retries_without_blocking_shared_feelings():
+    from pallas.product.llm.reply_grounding import ReplyEvidence
+    from pallas.product.llm.structured_reply import unpack_chat_response
+
+    def decide(raw, retry=0):
+        reply, _, conflict = unpack_chat_response(raw)
+        return resolve_persona_output(
+            reply,
+            policy=enabled_policy(),
+            self_aliases=[],
+            fallback_text="",
+            evidence=ReplyEvidence(vision_input="native"),
+            attribution_conflict=conflict,
+            retry_count=retry,
+        )
+
+    raw = '{"subject":"other","personal_event":true,"reply":"连我的包裹也退回了？"}'
+    assert decide(raw).action == "retry"
+    assert decide(raw, 1).action == "fallback"
+    assert decide(raw[:-1] + ',"sticker":"none"}').action == "retry"
+    for body in (
+        '{"subject":"other","personal_event":false,"reply":"我也觉得可惜"}',
+        '{"subject":"self","personal_event":true,"reply":"我发的那条确实漏字了"}',
+        '{"subject":"unknown","personal_event":false,"reply":"换我也会心疼"}',
+    ):
+        result = decide(body)
+        assert result.action == "allow" and "subject" not in result.text

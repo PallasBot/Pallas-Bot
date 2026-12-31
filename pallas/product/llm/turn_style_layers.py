@@ -37,6 +37,47 @@ def has_previous_exchange(user_text: str, recent_turns: list[LlmChatTurn]) -> bo
     return False
 
 
+def corrects_reply(text: str, reply: str, names: list[str]) -> bool:
+    from pallas.product.llm.behavior import derailment_signals
+    from pallas.product.llm.reply_grounding import CORRECTION_RE
+    from pallas.product.persona.self_identity import self_reference
+
+    if derailment_signals(text) or CORRECTION_RE.search(text):
+        return True
+    if not self_reference(reply, names):
+        return False
+    for name in names:
+        alias = re.escape(name)
+        if re.search(
+            rf"你(?:自己)?(?:就|才|不就)?是[「“ ]?{alias}|{alias}[」” ]?(?:指的|说的)?(?:就|才)?是你",
+            text,
+            re.IGNORECASE,
+        ):
+            return True
+    return False
+
+
+def conversation_repair(
+    text: str, recent_turns: list[LlmChatTurn], names: list[str], user_id: int, event_time: int | None
+) -> bool:
+    from pallas.product.llm.session_models import is_session_summary_turn
+
+    if not event_time or len(recent_turns) < 2:
+        return False
+    previous, reply = recent_turns[-2:]
+    if (
+        previous.role != "user"
+        or reply.role != "assistant"
+        or previous.user_id != user_id
+        or reply.user_id != user_id
+        or not event_time - 120 <= previous.created_at <= reply.created_at <= event_time
+        or is_session_summary_turn(previous)
+        or not reply.content.strip()
+    ):
+        return False
+    return corrects_reply(text, reply.content, names)
+
+
 def tone_boundary(text: str) -> bool:
     from pallas.product.llm.followup_window import is_followup_stop_request
     from pallas.product.llm.memory.followup_guard import allows_topic_followup

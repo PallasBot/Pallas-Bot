@@ -566,7 +566,9 @@ async def test_switch_closed_during_tool_effect_is_traced_without_claiming_rollb
 
 
 @pytest.mark.asyncio
-async def test_partial_delivery_through_kernel_callback_preserves_sent_bubble_only(
+@pytest.mark.parametrize("visual", [False, True])
+async def test_kernel_callback_preserves_only_delivered_text(
+    visual: bool,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path,
     stub_task_registry: None,
@@ -584,7 +586,7 @@ async def test_partial_delivery_through_kernel_callback_preserves_sent_bubble_on
         llm_persona_output_firewall={"enabled": False},
         llm_reply_postprocess_enabled=False,
     )
-    request_id = "partial-kernel-callback"
+    request_id = f"kernel-callback-{visual}"
     messages: list[str] = []
     history = AsyncMock(return_value=True)
     events: list[dict] = []
@@ -623,6 +625,17 @@ async def test_partial_delivery_through_kernel_callback_preserves_sent_bubble_on
         }
 
     monkeypatch.setattr("pallas.product.llm.tool_loop.complete_chat_message", provider)
+    if visual:
+        monkeypatch.setattr(
+            kernel_runner,
+            "complete_with_tool_loop",
+            AsyncMock(
+                return_value=(
+                    '{"reply":"第一泡","visual_fact":"活动延期"}外部杂音',
+                    {"_agent_trace": {"vision_input": "native"}},
+                )
+            ),
+        )
     await TaskManager.add_task(
         request_id,
         {
@@ -640,10 +653,31 @@ async def test_partial_delivery_through_kernel_callback_preserves_sent_bubble_on
         request_id,
         system_prompt="sys",
         messages=[{"role": "user", "content": "继续"}],
-        metadata={"task": "llm_chat", "bot_id": 1, "group_id": 2, "user_id": 3},
+        metadata={
+            "task": "llm_chat",
+            "bot_id": 1,
+            "group_id": 2,
+            "user_id": 3,
+            "visual_followup_enabled": visual,
+            "visual_source": "引用的图",
+        },
         cfg=cfg,
     )
 
+    if visual:
+        from pallas.product.llm.bot_reply_context import pending_visual_facts, previous_visual_fact
+        from pallas.product.llm.session_models import LlmChatTurn
+
+        assert messages == ["第一泡"]
+        assert [item.args[-1] for item in history.await_args_list] == ["继续", "第一泡"]
+        turns = [
+            LlmChatTurn(role=item.args[-2], content=item.args[-1], user_id=3, created_at=100 + i)
+            for i, item in enumerate(history.await_args_list)
+        ]
+        assert not pending_visual_facts
+        assert previous_visual_fact((1, 2, 3), turns, 501) == "引用的图：活动延期"
+        clear_bot_reply_context_for_tests()
+        return
     assert messages == ["第一泡", "第二泡"]
     assert lookup_bot_reply_context(group_id=2, bot_id=1, message_id=501) == "第一泡"
     assert history.assert_not_awaited() is None

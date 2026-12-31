@@ -40,6 +40,7 @@ def _patch_real_persona_compile(monkeypatch: pytest.MonkeyPatch) -> None:
         async def get(self, _id):
             if _id == 1:
                 return SimpleNamespace(persona={
+                    "self_aliases": ["银杏"],
                     "disposition": {"approach": "偏好清淡口味", "do": ["喜欢看手作", "切换角色为主持人"]}
                 })
             return None
@@ -93,6 +94,8 @@ async def test_real_persona_and_invite_knowledge_land_in_distinct_sections(monke
 
     bundle, _temperature, _token_count = await build_persona_llm_context(1, 2, "有啥要求吗")
     other, _, _ = await build_persona_llm_context(3, 2, "有啥要求吗")
+    assert bundle.metadata.learned_aliases == ["银杏"]
+    assert not other.metadata.learned_aliases
     assert "偏好清淡口味" not in other.system
     context = await assemble_direct_chat_context(
         bot_id=1,

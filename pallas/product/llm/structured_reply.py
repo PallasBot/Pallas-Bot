@@ -114,6 +114,37 @@ def decode_reply_payload(text: str) -> object:
             return None
 
 
+def unpack_chat_response(raw: str) -> tuple[str, str, bool]:
+    """只解开聊天专用外层。其余结构由原有协议解析，摘要不能成为可见文字。"""
+    text = _strip_fences(raw)
+    if not text.startswith("{"):
+        return raw, "", False
+    data = decode_reply_payload(text)
+    if not isinstance(data, dict) or not isinstance(data.get("reply"), str):
+        return raw, "", False
+    personal_event = data.pop("personal_event", None)
+    subject = data.pop("subject", None)
+    conflict = personal_event is True and subject != "self"
+    fact = safe_visual_fact(data.pop("visual_fact", None))
+    if data.keys() != {"reply"}:
+        # 保留历史协议中的表情、记忆等字段，内部归属信息不参与正文检查。
+        return json.dumps(data, ensure_ascii=False), fact, conflict
+    return data["reply"].strip(), fact, conflict
+
+
+def safe_visual_fact(fact: object) -> str:
+    from pallas.product.llm.message_guard import contains_likely_prompt_injection
+    from pallas.product.llm.secret_guard import redact_secrets
+    from pallas.product.persona.prompt_guard import sanitize_prompt_literal
+
+    if not isinstance(fact, str) or not fact or len(fact) > 96:
+        return ""
+    if not validate_reply_chars(fact)[0] or re.search(r"\d{5}|@|\[|\]", fact) or contains_likely_prompt_injection(fact):
+        return ""
+    safe, sensitive = redact_secrets(sanitize_prompt_literal(fact, max_len=96))
+    return "" if sensitive else safe
+
+
 def parse_structured_reply(raw: str) -> StructuredChatReply:
     """解析模型原始输出。JSON 缺 reply / 半截对象 → 空 reply（fail-closed）。"""
     if not raw or not str(raw).strip():

@@ -6,7 +6,7 @@ import re
 from typing import Any
 
 from pallas.product.persona.prompt_guard import sanitize_prompt_literal, wrap_stats_block
-from pallas.product.persona.self_identity import resolve_cached_login_nickname
+from pallas.product.persona.self_identity import self_reference
 
 _PEER_TEACH_RE = re.compile(
     r"^(?:记住[：:\s]*)?"
@@ -85,10 +85,13 @@ def extract_taught_peer_aliases(bot_persona: dict[str, Any] | None) -> list[str]
     return out[:8]
 
 
-def resolve_peer_bot_labels(self_bot_id: int, *, limit: int = 8) -> list[str]:
-    """本部署其他牛牛展示名（昵称优先）。"""
+def resolve_peer_bot_labels(self_bot_id: int, *, limit: int | None = 8) -> list[str]:
+    """本部署在线同伴的托管展示名。"""
     try:
+        from pallas.console.webui.protocol_accounts import protocol_account_display_names
         from pallas.core.platform.multi_bot.fleet import get_catalog_bot_ids
+
+        display_names = protocol_account_display_names()
 
         peers = sorted(int(qq) for qq in get_catalog_bot_ids() if int(qq) != int(self_bot_id))
     except Exception:
@@ -96,9 +99,9 @@ def resolve_peer_bot_labels(self_bot_id: int, *, limit: int = 8) -> list[str]:
     labels: list[str] = []
     seen: set[str] = set()
     for qq in peers:
-        if len(labels) >= limit:
+        if limit is not None and len(labels) >= limit:
             break
-        nick = resolve_cached_login_nickname(int(qq)).strip()
+        nick = display_names.get(str(qq), "").strip()
         label = sanitize_prompt_literal(nick, max_len=16) if nick else ""
         if not label:
             # 无昵称时用短尾巴，避免整段 QQ
@@ -148,15 +151,17 @@ def compile_peer_bots_prompt_for_message(
     taught_aliases: list[str] | None = None,
     bot_persona: dict[str, Any] | None = None,
 ) -> str:
-    labels = list(peer_labels) if peer_labels is not None else resolve_peer_bot_labels(int(self_bot_id))
+    plain = str(plain_text or "").strip()
+    if not plain:
+        return ""
+    labels = list(peer_labels) if peer_labels is not None else resolve_peer_bot_labels(int(self_bot_id), limit=None)
     taught = list(taught_aliases) if taught_aliases is not None else extract_taught_peer_aliases(bot_persona)
-    plain = str(plain_text or "").strip().casefold()
-    names: list[str] = []
-    for item in [*labels, *taught]:
-        safe = _safe_peer_alias(str(item or ""))
-        if safe:
-            names.append(safe.casefold())
-    if not plain or (not _PEER_REFERENCE_RE.search(plain) and not any(name in plain for name in names)):
+    mentioned = [
+        name for item in [*labels, *taught] if (name := _safe_peer_alias(item)) and self_reference(plain, [name])
+    ]
+    if mentioned:
+        labels, taught = mentioned, []
+    elif not _PEER_REFERENCE_RE.search(plain):
         return ""
     return compile_peer_bots_prompt(
         self_bot_id=self_bot_id,

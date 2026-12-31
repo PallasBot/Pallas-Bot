@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from html import unescape
 from urllib.parse import unquote
 
+REFERENCED_IMAGE_SOURCE = "引用的图"
 _CQ_VISION_RE = re.compile(r"\[CQ:(?:image|mface|record)", re.IGNORECASE)
 _CQ_VISION_SEGMENT_RE = re.compile(r"\[CQ:(?:image|mface)[^\]]*\]", re.IGNORECASE)
 _VISION_HISTORY_PLACEHOLDER = "[图片]"

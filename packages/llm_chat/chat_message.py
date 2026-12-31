@@ -47,7 +47,12 @@ from pallas.product.llm.behavior_feedback import (
     recent_behavior_scores,
 )
 from pallas.product.llm.behavior_store import ensure_default_behavior_patterns
-from pallas.product.llm.bot_reply_context import lookup_bot_reply_context, recent_group_bot_speaker
+from pallas.product.llm.bot_reply_context import (
+    lookup_bot_reply_context,
+    previous_visual_fact,
+    recent_group_bot_speaker,
+    visual_followup_hint,
+)
 from pallas.product.llm.budget import trim_messages_to_char_budget
 from pallas.product.llm.chat_queue import (
     PendingChat,
@@ -74,6 +79,7 @@ from pallas.product.llm.followup_window import (
     clear_followup_window,
     is_followup_continuation,
     is_followup_stop_request,
+    is_topic_followup,
     note_hard_speak_trigger,
 )
 from pallas.product.llm.governance import check_llm_chat_gate, refresh_llm_chat_cooldown
@@ -140,6 +146,8 @@ from pallas.product.llm.turn_policy import TurnPolicy, resolve_turn_policy
 from pallas.product.llm.turn_style_layers import (
     apply_turn_hints,
     build_scene_tone_hint,
+    conversation_repair,
+    corrects_reply,
     has_previous_exchange,
     recent_exchange_tone,
 )
@@ -148,14 +156,15 @@ from pallas.product.llm.vision_content import referenced_message_content, user_m
 from pallas.product.persona.compile_persona_prompt import load_base_system_prompt
 from pallas.product.persona.peer_bots_prompt import save_peer_alias_from_teach
 from pallas.product.persona.self_identity import (
+    account_names,
     extract_generic_self_aliases,
-    extract_raw_learned_self_aliases,
     extract_self_aliases,
     maybe_persist_self_alias_from_utterance,
     resolve_cached_login_nickname,
     resolve_login_nickname,
     resolve_managed_display_name,
     save_self_alias_from_teach,
+    self_reference,
 )
 
 from . import startup as _startup  # noqa: F401
@@ -1095,7 +1104,8 @@ async def prepare_and_submit_llm_chat_turn(
             logger.error("llm chat system prompt file is missing or empty")
             return
 
-        raw = getattr(getattr(persona_bundle, "metadata", None), "persona", None)
+        identity_meta = getattr(persona_bundle, "metadata", None)
+        raw = getattr(identity_meta, "persona", None)
         persona_dict = raw if isinstance(raw, dict) else None
         persona = None
         if persona_dict is not None:
@@ -1486,6 +1496,25 @@ async def prepare_and_submit_llm_chat_turn(
         if not turn_policy.allow_tools:
             # 显式空集合阻止 client 重新选型，也不保留补参和确认信息。
             tool_meta = {}
+        section_overrides = load_chat_prompt_overrides(int(bot.self_id), group_id) or {}
+        login_nick = getattr(identity_meta, "login_nickname", None)
+        if login_nick is None:
+            login_nick = await resolve_login_nickname(int(bot.self_id))
+        display_name = getattr(identity_meta, "display_name", None) or resolve_managed_display_name(int(bot.self_id))
+        learned_self_aliases = getattr(identity_meta, "learned_aliases", [])
+        names = account_names(display_name, login_nick)
+        if section_overrides.get("identity", {}).get("mode") in {"disable", "replace"}:
+            names = []
+        quoted = bool(replied_message_id or protocol_reply)
+        repair = not turn_policy.needs_tool and (
+            bool(replied_text and corrects_reply(focus_text, replied_text, names))
+            if quoted
+            else conversation_repair(focus_text, recent_turns, names, user_id, source_event_time)
+        )
+        if repair:
+            turn_policy = replace(
+                turn_policy, reply_target="answer", social_action="ANSWER", allow_teasing=False, give_space=False
+            )
         reply_target = turn_policy.reply_target
         skip_group_ambient = should_skip_group_ambient_for_turn(
             focus_text,
@@ -1497,7 +1526,6 @@ async def prepare_and_submit_llm_chat_turn(
         )
         direct_context_started = time.perf_counter()
         isolated_progress = selected_history is not None
-        section_overrides = load_chat_prompt_overrides(int(bot.self_id), group_id) or {}
         timeline = await assemble_turn_timeline(
             scope,
             current_text=focus_text if not user_message_has_vision_content(msg) else "",
@@ -1627,9 +1655,9 @@ async def prepare_and_submit_llm_chat_turn(
             from pallas.product.persona.self_identity import compile_self_identity_prompt
 
             self_identity = compile_self_identity_prompt(
-                persona_dict,
-                login_nickname=resolve_cached_login_nickname(int(bot.self_id)) or None,
-                managed_display_name=resolve_managed_display_name(int(bot.self_id)) or None,
+                {"self_aliases": learned_self_aliases},
+                login_nickname=login_nick,
+                managed_display_name=display_name,
             )
 
         from pallas.product.llm.tools.inventory import capability_summary
@@ -1654,13 +1682,10 @@ async def prepare_and_submit_llm_chat_turn(
             ),
             section_overrides=section_overrides,
         )
-        login_nickname_started = time.perf_counter()
-        login_nick = await resolve_login_nickname(int(bot.self_id))
-        pre_submit_context_durations_ms["login_nickname"] = int((time.perf_counter() - login_nickname_started) * 1000)
         self_aliases = extract_self_aliases(
-            persona_dict,
+            {"self_aliases": learned_self_aliases},
             login_nickname=login_nick or None,
-            managed_display_name=resolve_managed_display_name(int(bot.self_id)) or None,
+            managed_display_name=display_name,
         )
         llm_user_text = (
             normalize_llm_chat_user_text(
@@ -1671,9 +1696,30 @@ async def prepare_and_submit_llm_chat_turn(
             )
             or focus_text.strip()
         )
-        learned_self_aliases = extract_raw_learned_self_aliases(persona_dict)
         hints: dict[str, str] = {}
-        if participation.checkin:
+        reference = self_reference(llm_user_text, names)
+        if (
+            group_id
+            and llm_cfg.llm_session_vision_describe_enabled
+            and not turn_policy.needs_tool
+            and not (referenced_message or user_message_has_vision_content(msg))
+            and (not quoted or replied_text)
+            and (repair or speak_trigger == "followup" or is_topic_followup(focus_text))
+            and section_overrides.get("group_timeline", {}).get("mode") not in {"disable", "replace"}
+        ):
+            fact = previous_visual_fact(scope, recent_turns, replied_message_id)
+            if fact:
+                hints["previous_image"] = visual_followup_hint(fact)
+        if repair:
+            hints["repair"] = "按纠正后的意思直接回应原本的事。别复述自己的误解，也别把自己的猜测当作事实。"
+        elif reference == "call" and not quoted:
+            hints["call"] = "对方只是在叫你的名字。自然应声，连续点名时别反复追问来意或猜对方心情。"
+        elif reference:
+            hints["reference"] = (
+                "对方提到了你。谈自己的看法时用第一人称，不必重复称呼或比较。"
+                "把听来的经历留在对方的叙述里，别替自己确认发生过，更别补出自己的回忆。"
+            )
+        elif participation.checkin:
             hints["checkin"] = "对方之前说的安排就在今天。只在你真挂心时顺口问一句，不预设结果，不想问就 PASS。"
         elif (
             not (has_multi_party or replied_message_id or protocol_reply or chat_context.followup_content)
@@ -1687,7 +1733,7 @@ async def prepare_and_submit_llm_chat_turn(
                 recent=recent_plain,
                 allow_choices=llm_cfg.llm_memory_rag_enabled,
             )
-        if not turn_policy.give_space and (recent_turns or action_replies):
+        if not repair and not turn_policy.give_space and (recent_turns or action_replies):
             hints["variation"] = build_recent_reply_variation_hint(
                 recent_turns,
                 current_text=llm_user_text,
@@ -1697,7 +1743,7 @@ async def prepare_and_submit_llm_chat_turn(
             if not replied_message_id and has_previous_exchange(llm_user_text, recent_turns):
                 hints["repeat"] = "【同句重回】有新情况就接着聊，不必为换说法改口，也别照搬原话。"
         scene_tone_hint = exchange_tone or build_scene_tone_hint(llm_user_text)
-        if scene_tone_hint:
+        if scene_tone_hint and not repair:
             hints["exchange_tone" if exchange_tone else "scene_tone"] = scene_tone_hint
         behavior_patterns = []
         behavior_explored = False
@@ -1706,7 +1752,8 @@ async def prepare_and_submit_llm_chat_turn(
             group_id
             and not turn_policy.give_space
             and section_overrides.get("behavior_reference", {}).get("mode") not in {"disable", "replace"}
-            and not (scene_tone_hint or turn_policy.needs_grounding or turn_policy.needs_tool)
+            and not (repair or reference == "call" or scene_tone_hint)
+            and not (turn_policy.needs_grounding or turn_policy.needs_tool)
         ):
             behavior_hint = build_retaliation_hint(
                 pressure=detect_attack_pressure(user_text=focus_text, recent_turns=recent_turns, is_to_me=is_to_me),
@@ -1911,6 +1958,7 @@ async def prepare_and_submit_llm_chat_turn(
                 referenced_message=referenced_message,
                 llm_rewrite_metadata={
                     "turn_tool_policy": turn_policy.tool_policy,
+                    "quoted_bot_reply": bool(replied_text),
                     "candidate_tool_count": candidate_tool_count,
                     "current_turn_action": current_turn_decision.action,
                     "self_aliases": self_aliases[:8],
