@@ -6,6 +6,7 @@ import json
 import os
 import re
 import time
+from functools import lru_cache
 from typing import Any
 
 from nonebot import logger
@@ -58,6 +59,11 @@ def _collect_from_object(values: set[str], obj: Any, *, depth: int = 0) -> None:
             _collect_from_object(values, item, depth=depth + 1)
 
 
+@lru_cache(maxsize=2048)
+def is_secret_setting_name(name: str) -> bool:
+    return _SECRET_ENV_NAME_RE.search(name) is not None
+
+
 def collect_secret_values(*, read_only: bool = False) -> list[str]:
     """收集当前运行时配置中的敏感值（覆盖环境变量、仓库配置与 Provider 存储）。"""
     values: set[str] = set()
@@ -70,7 +76,7 @@ def collect_secret_values(*, read_only: bool = False) -> list[str]:
     except Exception:
         pass
     for key, value in sources.items():
-        if _SECRET_ENV_NAME_RE.search(str(key or "")):
+        if is_secret_setting_name(str(key or "")):
             _add_secret_value(values, value)
     try:
         from pallas.product.llm.providers_store import load_providers_document, providers_store_path

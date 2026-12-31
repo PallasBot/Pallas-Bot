@@ -47,18 +47,20 @@ def contains_likely_prompt_injection(text: str) -> bool:
     return any(pattern.search(cleaned) for pattern in _INJECTION_PATTERNS)
 
 
-def sanitize_user_message(text: str, *, max_len: int = 4000) -> str:
+def sanitize_user_message(text: str, *, max_len: int = 4000, secrets: list[str] | None = None) -> str:
     cleaned = sanitize_prompt_block(text, max_len=max_len)
     if not cleaned:
         return cleaned
     from pallas.product.llm.secret_guard import redact_secrets
 
-    redacted, hit = redact_secrets(cleaned)
+    redacted, hit = redact_secrets(cleaned, secrets=secrets)
     return redacted if hit else cleaned
 
 
-def format_user_turn(text: str, *, max_len: int = 4000, group_target: bool = False) -> str:
-    safe = sanitize_user_message(text, max_len=max_len)
+def format_user_turn(
+    text: str, *, max_len: int = 4000, group_target: bool = False, secrets: list[str] | None = None
+) -> str:
+    safe = sanitize_user_message(text, max_len=max_len, secrets=secrets)
     if not safe:
         return ""
     body = safe

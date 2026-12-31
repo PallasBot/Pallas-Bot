@@ -306,13 +306,15 @@ async def update_llm_behavior_annotation(
     )
 
 
-def turn_to_completion_message(turn: LlmChatTurn, *, max_len: int) -> ChatCompletionMessage | None:
+def turn_to_completion_message(
+    turn: LlmChatTurn, *, max_len: int, secrets: list[str] | None = None
+) -> ChatCompletionMessage | None:
     if turn.role == "assistant":
         content = sanitize_prompt_literal(turn.content, max_len=max_len)
         if not content:
             return None
         return ChatCompletionMessage(role="assistant", content=content)
-    content = format_user_turn(turn.content, max_len=max_len)
+    content = format_user_turn(turn.content, max_len=max_len, secrets=secrets)
     if not content:
         return None
     return ChatCompletionMessage(role="user", content=content)
@@ -397,13 +399,8 @@ async def build_llm_chat_messages(
     c = cfg or get_llm_config()
     messages: list[ChatCompletionMessage] = []
 
-    current = format_user_turn(current_user_text, max_len=c.user_message_max_len, group_target=group_target)
-    if not can_read_runtime_state(c):
-        if not current:
-            return messages
-        messages.append(ChatCompletionMessage(role="user", content=current))
-        return messages
-
+    ambient_block = ""
+    include_history = include_history and can_read_runtime_state(c)
     if (
         include_history
         and include_group_ambient
@@ -436,29 +433,38 @@ async def build_llm_chat_messages(
             group_id=group_id,
             max_len=c.user_message_max_len,
         )
-        if ambient_block:
-            wrapped = format_user_turn(ambient_block, max_len=c.user_message_max_len)
-            if wrapped:
-                token_text = "\n".join(str(item["turn_id"]) for item in ambient_snapshot)
-                ambient_token = f"ambient:{hashlib.sha256(token_text.encode()).hexdigest()}"
-                messages.append(ChatCompletionMessage(role="user", content=wrapped, source_token=ambient_token))
-                if ambient_turns_out is not None:
-                    ambient_turns_out.extend(ambient_snapshot)
-                if ambient_message_token_out is not None:
-                    ambient_message_token_out.append(ambient_token)
 
+    history = []
     if include_history:
         history = selected_history
         if history is None:
             history = await list_user_llm_messages(bot_id, group_id, user_id, limit=history_limit, cfg=c)
-        for turn in history:
-            item = turn_to_completion_message(turn, max_len=c.llm_history_turn_max_len)
-            if item is not None:
-                messages.append(item)
 
-    if not current:
-        return messages
-    messages.append(ChatCompletionMessage(role="user", content=current))
+    # 在最后一次 await 后取一次脱敏配置，仅用于本次同步组装。
+    from pallas.product.llm.secret_guard import collect_secret_values
+
+    secrets = collect_secret_values() if history or ambient_block else None
+    if ambient_block:
+        wrapped = format_user_turn(ambient_block, max_len=c.user_message_max_len, secrets=secrets)
+        if wrapped:
+            token_text = "\n".join(str(item["turn_id"]) for item in ambient_snapshot)
+            ambient_token = f"ambient:{hashlib.sha256(token_text.encode()).hexdigest()}"
+            messages.append(ChatCompletionMessage(role="user", content=wrapped, source_token=ambient_token))
+            if ambient_turns_out is not None:
+                ambient_turns_out.extend(ambient_snapshot)
+            if ambient_message_token_out is not None:
+                ambient_message_token_out.append(ambient_token)
+
+    for turn in history:
+        item = turn_to_completion_message(turn, max_len=c.llm_history_turn_max_len, secrets=secrets)
+        if item is not None:
+            messages.append(item)
+
+    current = format_user_turn(
+        current_user_text, max_len=c.user_message_max_len, group_target=group_target, secrets=secrets
+    )
+    if current:
+        messages.append(ChatCompletionMessage(role="user", content=current))
     return messages
 
 
