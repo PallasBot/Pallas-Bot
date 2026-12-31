@@ -15,6 +15,7 @@ if TYPE_CHECKING:
 _STORE_VER = 1
 _MAX_RETAIN_DAYS = 500
 _LOCK = threading.RLock()
+_verified_batch: tuple[Path, tuple[int, ...], dict[tuple[str, str], set[str]]] | None = None
 
 
 @contextmanager
@@ -102,7 +103,16 @@ def write_day_groups(day: str, self_id: str, group_ids: object) -> None:
     write_batch_day_groups([(day, self_id, group_ids)])
 
 
+def stats_file_version(path: Path) -> tuple[int, ...] | None:
+    try:
+        info = path.stat()
+    except OSError:
+        return None
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
 def write_batch_day_groups(entries: list[tuple[str, str, object]]) -> None:
+    global _verified_batch
     pending: dict[tuple[str, str], set[str]] = {}
     for day, self_id, group_ids in entries:
         sid = str(self_id).strip()
@@ -119,6 +129,10 @@ def write_batch_day_groups(entries: list[tuple[str, str, object]]) -> None:
         return
     with _LOCK:
         with interprocess_stats_lock():
+            path = stats_file_path()
+            version = stats_file_version(path)
+            if _verified_batch == (path, version, pending):
+                return
             data = _read_raw()
             days = data.setdefault("by_day", {})
             if not isinstance(days, dict):
@@ -138,6 +152,10 @@ def write_batch_day_groups(entries: list[tuple[str, str, object]]) -> None:
             _trim_old_days(days)
             if changed:
                 _atomic_write(data)
+                _verified_batch = None
+            elif version is not None:
+                # Record the version observed before reading, so replacements invalidate the shortcut.
+                _verified_batch = (path, version, pending)
 
 
 def _parse_iso_day(s: str) -> date | None:
