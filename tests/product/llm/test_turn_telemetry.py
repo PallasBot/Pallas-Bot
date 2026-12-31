@@ -886,3 +886,99 @@ async def test_console_scoped_ids_are_local_authenticated_and_expire(tmp_path, m
         now[0] += 1
         body.record_turn_scope(direct, {**ids, "group": None})
         assert list(body.read_turn_scopes([turn, direct])) == [direct]
+
+
+def test_turn_history_detail_prefilter_keeps_target_rows_and_truncation(tmp_path) -> None:
+    from pallas.product.llm.turn_history import recent_events
+
+    root = tmp_path / "llm_telemetry"
+    folder = root / "v2"
+    folder.mkdir(parents=True)
+    target = "a" * 32
+    rows = [
+        {
+            "turn_id": f"{index:032x}",
+            "stage": "delivery",
+            "decision": "sent",
+            "ts": "2026-12-31T12:00:00+08:00",
+            "delivery_status": "sent",
+        }
+        for index in range(30_000)
+    ]
+    rows[-2]["turn_id"] = target
+    rows[-1]["turn_id"] = target
+    path = folder / "turn_events-2026-12-31-v2-test.jsonl"
+    path.write_text("\n".join(json.dumps(row) for row in rows) + "\n", encoding="utf-8")
+
+    all_groups, all_truncated = recent_events(root)
+    target_groups, target_truncated = recent_events(root, turn_id=target)
+
+    assert all_truncated is True
+    assert target_truncated is True
+    assert len(all_groups[target]) == len(target_groups[target]) == 2
+    assert set(target_groups) == {target}
+
+
+def test_turn_history_detail_prefilter_does_not_skip_untruncated_bad_rows(tmp_path) -> None:
+    from pallas.product.llm.turn_history import recent_events
+
+    root = tmp_path / "llm_telemetry"
+    folder = root / "v2"
+    folder.mkdir(parents=True)
+    target = "b" * 32
+    path = folder / "turn_events-2026-12-31-v2-test.jsonl"
+    rows = [
+        {"turn_id": target, "stage": "delivery", "decision": "sent", "ts": "2026-12-31T12:00:00+08:00"},
+        {"turn_id": "c" * 32, "stage": "delivery", "decision": "sent", "ts": "2026-12-31T12:00:01+08:00"},
+    ]
+    path.write_text("\n".join(json.dumps(row) for row in rows) + "\n{bad json\n", encoding="utf-8")
+
+    groups, truncated = recent_events(root, turn_id=target)
+
+    assert truncated is True
+    assert set(groups) == {target, "c" * 32}
+
+
+def test_turn_history_detail_prefilter_falls_back_for_unicode_escaped_rows(tmp_path) -> None:
+    from pallas.product.llm.turn_history import recent_events
+
+    root = tmp_path / "llm_telemetry"
+    folder = root / "v2"
+    folder.mkdir(parents=True)
+    target = "d" * 32
+    path = folder / "turn_events-2026-12-31-v2-test.jsonl"
+    row = {
+        "turn_id": target,
+        "stage": "delivery",
+        "decision": "sent",
+        "ts": "2026-12-31T12:00:00+08:00",
+        "scope_hashes": {"bot": "h:秘密"},
+    }
+    encoded_row = json.dumps(row, ensure_ascii=True).replace(target, r"\u0064" * 32)
+    path.write_text(("{}\n" * 800_000) + encoded_row + "\n", encoding="utf-8")
+
+    groups, truncated = recent_events(root, turn_id=target)
+
+    assert truncated is True
+    assert groups[target][0]["scope_hashes"] == {"bot": "h:秘密"}
+
+
+def test_turn_history_scoped_detail_keeps_hmac_key_validation_when_target_missing(tmp_path, monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    import pallas.product.llm.turn_history as turn_history
+
+    root = tmp_path / "llm_telemetry"
+    folder = root / "v2"
+    folder.mkdir(parents=True)
+    row = {
+        "turn_id": "e" * 32,
+        "stage": "delivery",
+        "decision": "sent",
+        "ts": "2026-12-31T12:00:00+08:00",
+    }
+    (folder / "turn_events-2026-12-31-v2-test.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
+    monkeypatch.setattr(turn_history, "TurnTelemetryWriter", lambda: SimpleNamespace(root=root))
+
+    with pytest.raises(OSError):
+        turn_history.query_turns(turn_id="f" * 32, bot_id=123)
