@@ -40,6 +40,21 @@ def test_behavior_tail_skips_invalid_older_rows(tmp_path, monkeypatch):
     assert [run.request_id for run in list_behavior_runs(limit=1)] == ["latest"]
 
 
+def test_behavior_tail_keeps_complete_rows_across_blocks(tmp_path, monkeypatch):
+    from pallas.product.llm import behavior_store as store
+
+    monkeypatch.setenv("PALLAS_DATA_DIR", str(tmp_path))
+    first = BehaviorRun(request_id="跨块" * 30000, created_at=100, scene=BehaviorScene.SMALLTALK)
+    last = BehaviorRun(request_id="末行", created_at=101, scene=BehaviorScene.SMALLTALK)
+    store._runs_path().write_bytes(
+        b"broken\n" + first.model_dump_json().encode() + b"\r\n  \n\t\n" + last.model_dump_json().encode()
+    )
+    assert list_behavior_runs(limit=2) == [first, last]
+    assert list_behavior_runs(limit=0) == [last]
+    with pytest.raises(ValueError):
+        list_behavior_runs(limit=3)
+
+
 def test_attack_pressure_requires_repeated_directed_attacks() -> None:
     assert detect_attack_pressure(
         user_text="你这废物",

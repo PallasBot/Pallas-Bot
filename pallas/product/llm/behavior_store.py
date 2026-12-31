@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from collections import Counter, deque
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 from pallas.core.foundation.paths import plugin_data_dir
 
@@ -104,12 +104,39 @@ def append_behavior_run(run: BehaviorRun) -> None:
             f.write(line)
 
 
+def recent_run_lines(stream: BinaryIO, limit: int) -> list[bytes]:
+    # 结算和标注读取整个保留窗口，顺序读取可避免反向拼接。
+    if limit >= 10_000:
+        return list(deque((line for line in stream if line.strip()), maxlen=limit))
+
+    offset = stream.seek(0, 2)
+    lines: list[bytes] = []
+    fragments: list[bytes] = []
+    while offset:
+        size = min(offset, 64 * 1024)
+        offset -= size
+        stream.seek(offset)
+        parts = stream.read(size).split(b"\n")
+        # 非首块的第一段可能从 UTF-8 字符中间开始，拼完整行后再校验。
+        for line in reversed(parts[1:] if offset else parts):
+            if fragments:
+                line += b"".join(reversed(fragments))
+                fragments.clear()
+            if line.strip():
+                lines.append(line)
+                if len(lines) == limit:
+                    return lines[::-1]
+        if offset:
+            fragments.append(parts[0])
+    return lines[::-1]
+
+
 def _read_behavior_runs(*, limit: int = 50) -> list[BehaviorRun]:
     path = _runs_path()
     if not path.exists():
         return []
     with path.open("rb") as stream:
-        lines = deque((line for line in stream if line.strip()), maxlen=max(1, int(limit)))
+        lines = recent_run_lines(stream, max(1, int(limit)))
     return [BehaviorRun.model_validate_json(line) for line in lines]
 
 
