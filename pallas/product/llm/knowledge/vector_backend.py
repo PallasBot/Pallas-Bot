@@ -78,7 +78,6 @@ class EmbeddingAugmentedBackend:
         max_chunk_len: int,
     ) -> list[RetrievedKnowledgeChunk]:
         mode = vector_retrieve_mode()
-        keyword_hits = KeywordVectorBackend().retrieve(decl, query_text, top_k=top_k, max_chunk_len=max_chunk_len)
         embedding_hits = retrieve_chunks_embedding(
             decl,
             query_text,
@@ -88,7 +87,7 @@ class EmbeddingAugmentedBackend:
         )
         if embedding_hits is not None:
             return embedding_hits
-        return keyword_hits
+        return KeywordVectorBackend().retrieve(decl, query_text, top_k=top_k, max_chunk_len=max_chunk_len)
 
 
 def retrieve_chunks_embedding(
@@ -111,14 +110,19 @@ def retrieve_chunks_embedding(
     if not query or not decl.chunks:
         return []
 
-    chunk_rows: list[KnowledgeChunkDecl] = []
+    chunk_rows: list[tuple[KnowledgeChunkDecl, int]] = []
     embed_inputs: list[str] = [query]
     for raw in decl.chunks:
         chunk = raw if isinstance(raw, KnowledgeChunkDecl) else KnowledgeChunkDecl.model_validate(raw)
         text = chunk_embedding_text(chunk.title, chunk.content)
         if not text.strip():
             continue
-        chunk_rows.append(chunk)
+        keyword_score = 0
+        if mode == "hybrid":
+            keyword_score = memory_relevance_score(query, keywords=chunk.keywords, content=chunk.content)
+            if keyword_score <= 0:
+                continue
+        chunk_rows.append((chunk, keyword_score))
         embed_inputs.append(text)
 
     if not chunk_rows:
@@ -130,15 +134,13 @@ def retrieve_chunks_embedding(
 
     query_vec = vectors[0]
     scored: list[RetrievedKnowledgeChunk] = []
-    for chunk, chunk_vec in zip(chunk_rows, vectors[1:], strict=True):
+    for (chunk, keyword_score), chunk_vec in zip(chunk_rows, vectors[1:], strict=True):
         emb_score = embedding_relevance_score(query_vec, chunk_vec)
-        kw_score = memory_relevance_score(query, keywords=chunk.keywords, content=chunk.content)
-        if mode == "hybrid":
-            if kw_score <= 0:
-                continue
-            score = blend_hybrid_score(embedding_score=emb_score, keyword_score=kw_score)
-        else:
-            score = emb_score
+        score = (
+            blend_hybrid_score(embedding_score=emb_score, keyword_score=keyword_score)
+            if mode == "hybrid"
+            else emb_score
+        )
         if score <= 0:
             continue
         content = (chunk.content or "").strip()

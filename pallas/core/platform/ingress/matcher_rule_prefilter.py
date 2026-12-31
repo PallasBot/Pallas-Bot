@@ -33,6 +33,7 @@ class RuleDescriptor:
     value: object | None = None
     flags: int = 0
     ignorecase: bool = False
+    prefixes: tuple[str, ...] = ()
 
 
 def mark_exact_plaintext_rule(*texts: str):
@@ -80,13 +81,8 @@ def normalize_command(text: str) -> str:
     return (text or "").strip().lower()
 
 
-def command_matches_message(text: str, command: str) -> bool:
-    """预筛：消息是否像该命令（与 NoneBot 一致，命令后可无空白紧贴参数）。"""
-    cmd = normalize_command(command)
-    if not cmd:
-        return False
-    normalized = normalize_command(text)
-    return normalized == cmd or normalized.startswith(cmd)
+def command_prefixes(value: object) -> tuple[str, ...]:
+    return tuple(prefix for item in normalize_nested_string_tuple(value) if (prefix := normalize_command(item)))
 
 
 @lru_cache(maxsize=512)
@@ -105,11 +101,9 @@ def extract_matcher_rule_descriptors(matcher_cls: type[Matcher]) -> tuple[RuleDe
             descriptors.append(RuleDescriptor("custom"))
             continue
         if call_name == "CommandRule":
-            descriptors.append(RuleDescriptor("command", normalize_nested_string_tuple(getattr(call, "cmds", ()))))
+            descriptors.append(RuleDescriptor("command", prefixes=command_prefixes(getattr(call, "cmds", ()))))
         elif call_name == "ShellCommandRule":
-            descriptors.append(
-                RuleDescriptor("shell_command", normalize_nested_string_tuple(getattr(call, "cmds", ())))
-            )
+            descriptors.append(RuleDescriptor("shell_command", prefixes=command_prefixes(getattr(call, "cmds", ()))))
         elif call_name == "RegexRule":
             descriptors.append(
                 RuleDescriptor("regex", getattr(call, "regex", ""), flags=int(getattr(call, "flags", 0) or 0))
@@ -170,16 +164,7 @@ def matcher_rule_decision(
         if kind == "custom":
             return "unknown"
         if kind in {"command", "shell_command"}:
-            commands: set[str] = set()
-            value = descriptor.value
-            if isinstance(value, str):
-                commands.add(value)
-            elif isinstance(value, list | tuple | set | frozenset):
-                commands.update(str(item) for item in value if str(item))
-            normalized_commands = {normalize_command(item) for item in commands if normalize_command(item)}
-            if any(
-                command_matches_message(text, command) for text in plain_candidates for command in normalized_commands
-            ):
+            if any(text.lower().startswith(descriptor.prefixes) for text in plain_candidates):
                 matched_any = True
             else:
                 return "miss"
@@ -243,22 +228,6 @@ def matcher_rule_decision(
     return "unknown"
 
 
-def matcher_prefilter_should_skip(
-    matcher: type[Matcher],
-    event: Event | None,
-    plain_text: str,
-    raw_text: str,
-) -> bool:
-    descriptors = extract_matcher_rule_descriptors(matcher)
-    decision = matcher_rule_decision(
-        descriptors,
-        plain_text=plain_text,
-        raw_text=raw_text,
-        event=event,
-    )
-    return decision == "miss"
-
-
 def apply_matcher_rule_prefilter(
     matchers: list[type[Matcher]],
     event: Event | None,
@@ -269,6 +238,7 @@ def apply_matcher_rule_prefilter(
         return matchers
     kept: list[type[Matcher]] = []
     original = None
+    normalized = None
     for matcher in matchers:
         hint = getattr(matcher, "__pallas_plaintext_prefilter__", None)
         if hint is not None:
@@ -279,7 +249,16 @@ def apply_matcher_rule_prefilter(
                     continue
             except Exception:
                 pass  # 提示不可用时仍交给完整规则判断。
-        if matcher_prefilter_should_skip(matcher, event, plain_text, raw_text):
+        descriptors = extract_matcher_rule_descriptors(matcher)
+        if len(descriptors) == 1 and descriptors[0].kind in {"command", "shell_command"}:
+            if normalized is None:
+                normalized = tuple(text.lower() for text in text_candidates(plain_text, raw_text))
+            for text in normalized:
+                if text.startswith(descriptors[0].prefixes):
+                    break
+            else:
+                continue
+        elif matcher_rule_decision(descriptors, plain_text=plain_text, raw_text=raw_text, event=event) == "miss":
             continue
         kept.append(matcher)
     return kept

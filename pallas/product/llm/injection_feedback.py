@@ -191,10 +191,34 @@ def _iter_outcomes(path: Path):
                 yield row
 
 
+_READ_FIELDS = ("bot_id", "group_id", "created_at", "undo", "outcome_id", "blacklist_phrases", "decisions")
+_LedgerRevision = tuple[Path, int, int, int, int, int]
+_outcome_snapshot: tuple[_LedgerRevision, list[dict[str, Any]]] | None = None
+
+
+def ledger_revision(path: Path) -> _LedgerRevision:
+    stat = path.stat()
+    return path, stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size
+
+
 def _load_outcomes() -> list[dict[str, Any]]:
+    global _outcome_snapshot
     path = outcomes_path(create=False)
     try:
-        return list(_iter_outcomes(path))
+        revision = ledger_revision(path)
+        snapshot = _outcome_snapshot
+        if snapshot is not None and snapshot[0] == revision:
+            return snapshot[1]
+        # 只保留查询字段，写入和撤销仍从磁盘读取完整账本。
+        rows = [{key: row[key] for key in _READ_FIELDS if key in row} for row in _iter_outcomes(path)]
+        if revision[-1] <= 8 * 1024 * 1024 and ledger_revision(path) == revision:
+            _outcome_snapshot = revision, rows
+        else:
+            _outcome_snapshot = None
+        return rows
+    except FileNotFoundError:
+        _outcome_snapshot = None
+        return []
     except OSError:
         log_rate_limited(
             logger,
@@ -724,6 +748,8 @@ def _turn_text(turn: Any) -> str:
 
 
 def filter_ambient_turns(bot_id: int, group_id: int, turns: list[Any]) -> list[Any]:
+    if not turns:
+        return []
     blacklist = _ambient_blacklist(bot_id, group_id)
     if not blacklist:
         return list(turns)

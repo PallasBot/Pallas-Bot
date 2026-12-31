@@ -939,3 +939,55 @@ def test_resolve_llm_chat_enabled_priority(monkeypatch: pytest.MonkeyPatch) -> N
     set_env({})
     assert resolve_llm_chat_enabled() is False
     assert resolve_legacy_rwkv_drunk_chat_enabled() is False
+
+
+@pytest.mark.asyncio
+async def test_chat_history_redacts_current_secret_after_rotation(monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg = LlmConfig(llm_chat_enabled=True, llm_session_enabled=True)
+    for secret in ("example-first-value", "example-rotated-value"):
+        monkeypatch.setenv("PALLAS_TEST_CHAT_SECRET", secret)
+        history = [LlmChatTurn(role="user", content=f"历史 {secret}", user_id=3, created_at=1)]
+        messages = await build_llm_chat_messages(
+            1, 2, 3, f"当前 {secret}", cfg=cfg, selected_history=history, include_group_ambient=False
+        )
+        assert len(messages) == 2
+        assert all(secret not in message.content and "[已屏蔽]" in message.content for message in messages)
+
+
+def test_feedback_ranking_and_ambient_follow_ledger_changes(tmp_path, monkeypatch):
+    import json
+    import time
+
+    from pallas.product.llm import injection_feedback as feedback
+    from pallas.product.llm.memory.inject import rank_memory_hits_by_feedback
+
+    monkeypatch.setenv("PALLAS_DATA_DIR", str(tmp_path))
+    path = feedback.outcomes_path()
+    hits = [{"id": 1, "score": 5}, {"id": 2, "score": 4}]
+    turns = [{"content": "禁用摘录"}]
+    now = int(time.time())
+    row = {
+        "bot_id": 1,
+        "group_id": 2,
+        "created_at": now,
+        "blacklist_phrases": ["禁用摘录"],
+        "decisions": [{"kind": "memory", "source_id": "memory:1", "score": -2}],
+    }
+    line = json.dumps(row) + "\n"
+    path.write_text(line)
+    assert rank_memory_hits_by_feedback(hits, bot_id=1, group_id=2) == hits[::-1]
+    assert feedback.filter_ambient_turns(1, 2, turns) == []
+    assert feedback.filter_ambient_turns(1, 3, turns) == turns
+    assert feedback.effective_source_score(1, 2, "memory", "memory:1", now=now + 30 * 86400) == -1
+    with path.open("a") as handle:
+        handle.write(line)
+    assert rank_memory_hits_by_feedback(hits, bot_id=1, group_id=2) == hits[1:]
+    replacement = tmp_path / "replacement"
+    replacement.write_text(json.dumps(dict(row, undo=True)) + "\n")
+    replacement.replace(path)
+    assert feedback.filter_ambient_turns(1, 2, turns) == turns
+    assert rank_memory_hits_by_feedback(hits, bot_id=1, group_id=2) == hits
+    path.write_text(line)
+    assert feedback.filter_ambient_turns(1, 2, turns) == []
+    path.unlink()
+    assert feedback.filter_ambient_turns(1, 2, turns) == turns

@@ -364,6 +364,19 @@ def test_find_request_snapshot_skips_invalid_rows_and_utf8(tmp_path, monkeypatch
     assert find_request_snapshot(request_id="found") == {"request_id": "found"}
 
 
+def test_debug_lookup_matches_escaped_ulid_and_ignores_nested_ids(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr("pallas.product.llm.runtime_debug.runtime_debug_dir", lambda: tmp_path)
+    rid = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+    rows = [
+        json.dumps({"request_id": rid, "v": 1}),
+        json.dumps({"request_id": rid, "v": 2}).replace("01A", r"01\u0041"),
+        json.dumps({"request_id": "other", "nested": {"request_id": rid}}),
+    ]
+    for name, lookup in (("request_snapshots", find_request_snapshot), ("runtime_traces", find_runtime_trace)):
+        (tmp_path / f"{name}.jsonl").write_text("\n".join(rows), encoding="utf-8")
+        assert lookup(request_id=rid)["v"] == 2
+
+
 def test_find_request_snapshot_skips_only_open_cleanup_race(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr("pallas.product.llm.runtime_debug.runtime_debug_dir", lambda: tmp_path)
     path = tmp_path / "request_snapshots.jsonl"

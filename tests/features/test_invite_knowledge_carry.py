@@ -608,3 +608,35 @@ async def test_approval_time_followup_without_history_no_injection(
 )
 def test_approval_time_followup_rejects_untrusted_history(history: list[LlmChatTurn]) -> None:
     assert resolve_knowledge_query("多久能同意", recent_user_turns=history, user_id=7, now=NOW) == ("多久能同意", False)
+
+
+def test_hybrid_embeds_only_keyword_candidates_before_ranking(monkeypatch: pytest.MonkeyPatch) -> None:
+    from pallas.product.llm.knowledge import embedding_client, vector_backend
+
+    source = KnowledgeSourceDecl(
+        source_id="faq",
+        title="帮助",
+        chunks=[
+            {"content": "无关内容"},
+            {"content": "邀请步骤"},
+            {"content": "邀请条件"},
+        ],
+    )
+    batches = []
+
+    def embed(texts, **kwargs):
+        batches.append(texts)
+        return [[0.0, 1.0] if text == "邀请步骤" else [1.0, 0.0] for text in texts]
+
+    monkeypatch.setattr(embedding_client, "fetch_embeddings_sync", embed)
+    monkeypatch.setattr(vector_backend, "vector_retrieve_mode", lambda: "hybrid")
+    backend = vector_backend.EmbeddingAugmentedBackend()
+    hits = backend.retrieve(source, "邀请", top_k=1, max_chunk_len=100)
+    assert [hit.content for hit in hits] == ["邀请条件"]
+    assert backend.retrieve(source, "天气", top_k=1, max_chunk_len=100) == []
+    assert batches == [["邀请", "邀请步骤", "邀请条件"]]
+    monkeypatch.setattr(vector_backend, "vector_retrieve_mode", lambda: "vector")
+    assert backend.retrieve(source, "天气", top_k=1, max_chunk_len=100)[0].content == "无关内容"
+    monkeypatch.setattr(vector_backend, "vector_retrieve_mode", lambda: "hybrid")
+    monkeypatch.setattr(embedding_client, "fetch_embeddings_sync", lambda *args, **kwargs: None)
+    assert backend.retrieve(source, "邀请", top_k=1, max_chunk_len=100)[0].content == "邀请步骤"

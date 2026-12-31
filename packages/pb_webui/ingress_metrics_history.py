@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import threading
 import time
 from contextlib import contextmanager
@@ -225,13 +226,27 @@ def history_segments(path: Path) -> list[tuple[int, Path]]:
     return sorted(parts)
 
 
+_legacy_bounds: tuple[tuple[int, ...], int] | None = None
+
+
+def history_revision(info: os.stat_result) -> tuple[int, ...]:
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
 def _read_rows(path: Path, *, cutoff: int = 0, routes_only: bool = False) -> list[dict[str, Any]]:
+    global _legacy_bounds
     # 旧单文件只读，过渡期与小时分段共同查询。
     files = [path, *(file for hour, file in history_segments(path) if (hour + 1) * 3600 > cutoff)]
     rows: list[dict[str, Any]] = []
     for file in files:
         try:
+            if file == path:
+                cached = _legacy_bounds
+                if cached and cached[1] <= cutoff and cached[0] == history_revision(file.stat()):
+                    continue
             with file.open("rb") as stream:
+                revision = history_revision(os.fstat(stream.fileno())) if file == path and not routes_only else None
+                latest = 0
                 for line in stream:
                     if routes_only and b'"route_candidates"' not in line:
                         continue
@@ -239,8 +254,13 @@ def _read_rows(path: Path, *, cutoff: int = 0, routes_only: bool = False) -> lis
                         row = json.loads(line)
                     except (json.JSONDecodeError, UnicodeDecodeError):
                         continue
-                    if isinstance(row, dict) and isinstance(row.get("ts"), int) and row["ts"] > cutoff:
-                        rows.append(row)
+                    if isinstance(row, dict) and isinstance(row.get("ts"), int):
+                        if revision is not None:
+                            latest = max(latest, row["ts"])
+                        if row["ts"] > cutoff:
+                            rows.append(row)
+                if revision is not None and revision == history_revision(os.fstat(stream.fileno())):
+                    _legacy_bounds = (revision, latest)
         except OSError:
             continue
     return rows

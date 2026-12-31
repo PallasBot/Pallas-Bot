@@ -887,6 +887,11 @@ def test_ingress_history_short_window_skips_unrelated_segments_and_finds_baselin
     path.write_text(f'{{"ts": {base - 7200}, "work_completed": 32}}\n')
     result = h.read_ingress_metrics_history(window_sec=900, bucket_sec=60, now=base + 300)
     assert result["points"][-1]["work_completed"] == 8
+    opened_before = len(opened)
+    h._read_rows(path, cutoff=base)
+    assert path.name not in opened[opened_before:]
+    path.write_text(f'{{"ts": {base + 30}}}\n{{"ts": {base - 7200}}}\n')
+    assert [row["ts"] for row in h._read_rows(path, cutoff=base)] == [base + 30, base + 120]
     # 10 小时前的旧分段无需打开（在找到 3 小时前基线行后即停）。
     assert f"history.{(base - 10 * 3600) // 3600}.jsonl" not in opened
 

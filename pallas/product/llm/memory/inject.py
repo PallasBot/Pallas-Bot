@@ -181,16 +181,18 @@ def memory_trace_entry(item: dict[str, Any]) -> dict[str, object]:
 def rank_memory_hits_by_feedback(
     hits: list[dict[str, Any]], *, bot_id: int, group_id: int | None
 ) -> list[dict[str, Any]]:
-    if group_id is None or int(group_id) <= 0:
+    if not hits or group_id is None or int(group_id) <= 0:
         return list(hits)
     try:
-        from pallas.product.llm.injection_feedback import effective_source_score
+        from pallas.product.llm.injection_feedback import effective_source_scores
+
+        source_ids = [str(memory_trace_entry(item)["entry_id"]) for item in hits]
+        scores = effective_source_scores(int(bot_id), int(group_id), "memory", set(source_ids))
 
         ranked: list[tuple[float, int, dict[str, Any]]] = []
         has_negative_score = False
         for index, item in enumerate(hits):
-            source_id = str(memory_trace_entry(item)["entry_id"])
-            score = effective_source_score(int(bot_id), int(group_id), "memory", source_id)
+            score = scores[source_ids[index]]
             if score <= -3.0:
                 continue
             has_negative_score = has_negative_score or score < 0.0

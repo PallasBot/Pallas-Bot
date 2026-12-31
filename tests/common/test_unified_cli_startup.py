@@ -52,3 +52,16 @@ def test_background_cli_receipt_reports_the_confirmed_child_version(tmp_path, mo
     pending = capsys.readouterr().out
     assert "尚未确认就绪" in pending
     assert "Bot 启动版本" not in pending
+
+
+def test_logs_tail_keeps_long_utf8_lines_and_blank_lines(tmp_path, monkeypatch, capsys):
+    from pallas.console.cli.commands import logs_cmd
+
+    log = tmp_path / "bot.log"
+    long_line = "长消息" * 24000
+    log.write_bytes(f"旧记录\r\n{long_line}\r\n\r\n末行".encode())
+    monkeypatch.setattr(logs_cmd, "list_default_log_targets", lambda: [("Bot", log)])
+    assert main(["logs", "-n", "3"]) == 0
+    output = capsys.readouterr().out
+    assert "旧记录" not in output
+    assert f"    {long_line}\n    \n    末行\n" in output

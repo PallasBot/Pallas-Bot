@@ -689,8 +689,14 @@ def build_replay_payload(*, request_id: str, mode: str = "mock_tools") -> dict[s
     }
 
 
+def request_id_filter(request_id: str) -> bytes:
+    # 只预筛聊天请求的 ULID，旧格式保留原来的解析和类型转换。
+    return request_id.encode("ascii") if re.fullmatch(r"[0-9A-HJKMNP-TV-Z]{26}", request_id) else b""
+
+
 def find_request_snapshot(*, request_id: str) -> dict[str, Any] | None:
     matched: dict[str, Any] | None = None
+    needle = request_id_filter(request_id)
     for path in request_snapshot_paths():
         try:
             handle = path.open("rb")
@@ -702,6 +708,8 @@ def find_request_snapshot(*, request_id: str) -> dict[str, Any] | None:
         try:
             with handle:
                 for raw_line in handle:
+                    if needle not in raw_line and b"\\u" not in raw_line:
+                        continue
                     try:
                         line = raw_line.decode("utf-8").strip()
                     except UnicodeDecodeError:
@@ -722,6 +730,7 @@ def find_request_snapshot(*, request_id: str) -> dict[str, Any] | None:
 
 def find_runtime_trace(*, request_id: str) -> dict[str, Any] | None:
     matched: dict[str, Any] | None = None
+    needle = request_id_filter(request_id)
     matched_priority: tuple[bool, int, bool, int, int] | None = None
     for path_index, path in enumerate(runtime_trace_paths()):
         try:
@@ -734,6 +743,8 @@ def find_runtime_trace(*, request_id: str) -> dict[str, Any] | None:
         try:
             with handle:
                 for line_index, raw_line in enumerate(handle):
+                    if needle not in raw_line and b"\\u" not in raw_line:
+                        continue
                     try:
                         line = raw_line.decode("utf-8").strip()
                     except UnicodeDecodeError:
