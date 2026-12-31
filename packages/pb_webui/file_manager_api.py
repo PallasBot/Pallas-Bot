@@ -6,8 +6,11 @@
 
 from __future__ import annotations
 
+import json
 import mimetypes
 import shutil
+import time
+import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -15,7 +18,7 @@ from fastapi import APIRouter, File, Header, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from pallas.core.foundation.paths import PROJECT_ROOT
+from pallas.core.foundation.paths import DATA_ROOT, PROJECT_ROOT
 
 from .extended_common import check_pallas_write_token
 
@@ -25,6 +28,7 @@ if TYPE_CHECKING:
 _MAX_TEXT_BYTES = 1024 * 1024
 _MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 _MAX_PATH_LEN = 4096
+_TRASH_RETENTION_SECONDS = 30 * 24 * 60 * 60
 
 _IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".svg", ".ico", ".avif"}
 _FORBIDDEN_NAME_CHARS = '<>:"|?*'
@@ -87,9 +91,16 @@ class _FilesDeleteBody(BaseModel):
     path: str = Field(default="", max_length=_MAX_PATH_LEN)
 
 
+class _FilesRestoreBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    trash_id: str = Field(min_length=1, max_length=64, pattern=r"^[0-9a-f-]+$")
+
+
 class _FilesOkData(BaseModel):
     path: str
     size: int = 0
+    trash_id: str | None = None
 
 
 class _FilesOkResponse(BaseModel):
@@ -124,6 +135,53 @@ def _rel_text(path: Path) -> str:
     if path == PROJECT_ROOT:
         return ""
     return str(path.relative_to(PROJECT_ROOT))
+
+
+def _trash_root() -> Path:
+    return DATA_ROOT / "pallas_console" / "file_trash"
+
+
+def _purge_trash() -> None:
+    root = _trash_root()
+    if not root.is_dir():
+        return
+    cutoff = time.time() - _TRASH_RETENTION_SECONDS
+    for item in root.iterdir():
+        try:
+            if item.stat().st_mtime < cutoff:
+                shutil.rmtree(item) if item.is_dir() else item.unlink()
+        except FileNotFoundError:
+            continue
+
+
+def _trash_file(target: Path) -> str:
+    root = _trash_root()
+    root.mkdir(parents=True, exist_ok=True)
+    trash_id = str(uuid.uuid4())
+    item = root / trash_id
+    item.mkdir()
+    (item / "meta.json").write_text(json.dumps({"path": _rel_text(target)}, encoding="utf-8"))
+    shutil.move(str(target), str(item / "payload"))
+    return trash_id
+
+
+def _restore_file(trash_id: str) -> Path:
+    item = _trash_root() / trash_id
+    meta = item / "meta.json"
+    payload = item / "payload"
+    if not meta.is_file() or not payload.exists():
+        raise HTTPException(status_code=404, detail="回收项不存在或已过期")
+    try:
+        relative = json.loads(meta.read_text(encoding="utf-8"))["path"]
+    except (OSError, KeyError, TypeError, json.JSONDecodeError) as exc:
+        raise HTTPException(status_code=400, detail="回收项信息无效") from exc
+    target = _allowed_path(str(relative))
+    if target.exists():
+        raise HTTPException(status_code=409, detail="原路径已有同名文件，无法恢复")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(payload), str(target))
+    shutil.rmtree(item, ignore_errors=True)
+    return target
 
 
 def register_file_manager_router(router: APIRouter, *, x: str, plugin_config: Config) -> None:
@@ -238,12 +296,22 @@ def register_file_manager_router(router: APIRouter, *, x: str, plugin_config: Co
         target = _allowed_path(body.path)
         if target == PROJECT_ROOT:
             raise HTTPException(status_code=400, detail="不能删除根目录")
-        if target.is_dir():
-            shutil.rmtree(target)
-        elif target.is_file():
-            target.unlink()
+        if target.is_dir() or target.is_file():
+            _purge_trash()
+            trash_id = _trash_file(target)
         else:
             raise HTTPException(status_code=400, detail="路径不存在")
+        return _FilesOkResponse(data=_FilesOkData(path=_rel_text(target), trash_id=trash_id))
+
+    @router.post(f"{x}/files/restore", response_model=_FilesOkResponse)
+    async def _files_restore(
+        body: _FilesRestoreBody,
+        token: str | None = Query(default=None),
+        x_pallas_token: str | None = Header(default=None, alias="X-Pallas-Token"),
+    ) -> _FilesOkResponse:
+        check_pallas_write_token(plugin_config, x_pallas_token=x_pallas_token, token=token)
+        _purge_trash()
+        target = _restore_file(body.trash_id)
         return _FilesOkResponse(data=_FilesOkData(path=_rel_text(target)))
 
     @router.post(f"{x}/files/upload", response_model=_FilesOkResponse)
