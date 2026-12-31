@@ -158,56 +158,6 @@ def _ensure_log_sink() -> None:
     logger.info("[WebUI] 日志环已接入 [/pallas/api/logs]")
 
 
-def _gpu_metrics() -> dict[str, Any]:
-    """GPU 监控：优先 NVML，未安装时返回 unavailable。"""
-    fallback = {"available": False, "reason": "pynvml not installed", "devices": []}
-    try:
-        import pynvml  # type: ignore
-    except Exception:  # noqa: BLE001
-        return fallback
-
-    try:
-        pynvml.nvmlInit()
-    except Exception as e:  # noqa: BLE001
-        return {"available": False, "reason": str(e), "devices": []}
-
-    devices: list[dict[str, Any]] = []
-    try:
-        count = int(pynvml.nvmlDeviceGetCount())
-        for i in range(count):
-            h = pynvml.nvmlDeviceGetHandleByIndex(i)
-            mem = pynvml.nvmlDeviceGetMemoryInfo(h)
-            util = pynvml.nvmlDeviceGetUtilizationRates(h)
-            try:
-                temp = int(pynvml.nvmlDeviceGetTemperature(h, pynvml.NVML_TEMPERATURE_GPU))
-            except Exception:  # noqa: BLE001
-                temp = None
-            name_raw = pynvml.nvmlDeviceGetName(h)
-            if isinstance(name_raw, (bytes, bytearray)):
-                name = name_raw.decode("utf-8", errors="ignore")
-            else:
-                name = str(name_raw)
-            devices.append({
-                "index": i,
-                "name": name,
-                "memory_total": int(getattr(mem, "total", 0) or 0),
-                "memory_used": int(getattr(mem, "used", 0) or 0),
-                "memory_free": int(getattr(mem, "free", 0) or 0),
-                "utilization_gpu": float(getattr(util, "gpu", 0) or 0),
-                "utilization_memory": float(getattr(util, "memory", 0) or 0),
-                "temperature": temp,
-            })
-    except Exception as e:  # noqa: BLE001
-        return {"available": False, "reason": str(e), "devices": []}
-    finally:
-        try:
-            pynvml.nvmlShutdown()
-        except Exception:  # noqa: BLE001
-            pass
-
-    return {"available": True, "reason": "", "devices": devices}
-
-
 def _extract_message_stats(raw: object) -> dict[str, int]:
     """尽量兼容不同 OneBot 实现的 get_status 统计字段。"""
     sent = 0
