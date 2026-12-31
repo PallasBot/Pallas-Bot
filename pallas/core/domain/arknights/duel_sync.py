@@ -4,10 +4,15 @@ from __future__ import annotations
 
 import json
 import operator
-import urllib.request
+from io import BytesIO
 from pathlib import Path  # noqa: TC003
+from tempfile import TemporaryDirectory
 from typing import Any
 
+import httpx
+from PIL import Image
+
+from pallas.core.domain.arknights import packs
 from pallas.core.domain.arknights.skill_text import skill_last_level_plain
 from pallas.core.domain.arknights.sources import (
     AVATAR_URL_TEMPLATE,
@@ -17,30 +22,35 @@ from pallas.core.domain.arknights.sources import (
     PROFESSION_CN,
 )
 from pallas.core.foundation.paths import resource_dir
+from pallas.core.shared.utils.stream_download import sync_stream_download_to_file
 
 ARKNIGHTS_DIR = resource_dir("arknights")
 OPERATORS_JSON = ARKNIGHTS_DIR / "operators_6star.json"
 OPERATORS_KB_JSON = ARKNIGHTS_DIR / "operators.json"
 AVATARS_DIR = ARKNIGHTS_DIR / "avatars"
+PNG_END_CHUNK = b"\x00\x00\x00\x00IEND\xaeB\x60\x82"
 
 
 def avatar_remote_url(char_id: str) -> str:
     return AVATAR_URL_TEMPLATE.format(char_id=char_id)
 
 
+def avatar_install_path(char_id: str) -> Path:
+    return packs.AVATARS_PACK_DIR / f"{char_id}.png"
+
+
 def avatar_local_path(char_id: str) -> Path:
-    return AVATARS_DIR / f"{char_id}.png"
+    installed = avatar_install_path(char_id)
+    if is_avatar_file_valid(installed):
+        return installed
+    bundled = AVATARS_DIR / installed.name
+    return bundled if is_avatar_file_valid(bundled) else installed
 
 
 def operator_avatar_bytes(char_id: str) -> bytes | None:
     """本地头像 PNG 二进制。"""
-    path = avatar_local_path(char_id)
-    if not is_avatar_file_valid(path):
-        return None
-    try:
-        return path.read_bytes()
-    except OSError:
-        return None
+    installed = avatar_install_path(char_id)
+    return read_verified_avatar(installed) or read_verified_avatar(AVATARS_DIR / installed.name)
 
 
 def avatar_relpath(char_id: str) -> str:
@@ -48,9 +58,12 @@ def avatar_relpath(char_id: str) -> str:
 
 
 def fetch_json_sync(url: str, *, timeout: float = 120.0) -> dict[str, Any]:
-    req = urllib.request.Request(url, headers={"User-Agent": "Pallas-Bot-ark-sync/1.0"})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
+    with TemporaryDirectory() as folder:
+        dest = Path(folder) / "table.json"
+        sync_stream_download_to_file(
+            url, dest, timeout=httpx.Timeout(timeout), max_bytes=128 << 20, update_network=True
+        )
+        data = json.loads(dest.read_bytes())
     if not isinstance(data, dict):
         msg = f"expected JSON object from {url}"
         raise TypeError(msg)
@@ -152,48 +165,59 @@ def operator_ids_from_payload(payload: dict[str, Any]) -> list[str]:
 
 
 def load_operators_payload(path: Path | None = None) -> dict[str, Any] | None:
-    dest = path or OPERATORS_JSON
+    dest = path or packs.active_dir() / OPERATORS_JSON.name
     if not dest.is_file():
         return None
     try:
         data = json.loads(dest.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return None
     return data if isinstance(data, dict) else None
 
 
 def load_kb_operators_payload() -> dict[str, Any] | None:
     """知识库优先读全量 operators.json，回退六星表。"""
-    payload = load_operators_payload(OPERATORS_KB_JSON)
+    directory = packs.active_dir()
+    payload = load_operators_payload(directory / OPERATORS_KB_JSON.name)
     if payload:
         return payload
-    return load_operators_payload(OPERATORS_JSON)
+    return load_operators_payload(directory / OPERATORS_JSON.name)
+
+
+def read_verified_avatar(path: Path) -> bytes | None:
+    try:
+        data = path.read_bytes()
+        # Pillow stops at the IEND header without checking its checksum.
+        if len(data) < MIN_AVATAR_BYTES or not data.endswith(PNG_END_CHUNK):
+            return None
+        with Image.open(BytesIO(data), formats=("PNG",)) as image:
+            image.verify()
+    except (OSError, SyntaxError, ValueError, Image.DecompressionBombError):
+        return None
+    return data
 
 
 def is_avatar_file_valid(path: Path) -> bool:
-    try:
-        return path.is_file() and path.stat().st_size >= MIN_AVATAR_BYTES
-    except OSError:
-        return False
+    return read_verified_avatar(path) is not None
 
 
 def count_valid_avatars(operator_ids: list[str]) -> int:
-    return sum(1 for cid in operator_ids if is_avatar_file_valid(avatar_local_path(cid)))
+    return sum(operator_avatar_bytes(cid) is not None for cid in operator_ids)
 
 
 def download_avatar_sync(char_id: str, dest: Path | None = None) -> bool:
-    out = dest or avatar_local_path(char_id)
+    out = dest or avatar_install_path(char_id)
     out.parent.mkdir(parents=True, exist_ok=True)
     url = avatar_remote_url(char_id)
-    req = urllib.request.Request(url, headers={"User-Agent": "Pallas-Bot-ark-sync/1.0"})
     try:
-        with urllib.request.urlopen(req, timeout=60) as resp:
-            data = resp.read()
-    except OSError:
+        with TemporaryDirectory(dir=out.parent) as folder:
+            dest = Path(folder) / "avatar.png"
+            sync_stream_download_to_file(url, dest, timeout=httpx.Timeout(60), max_bytes=5 << 20, update_network=True)
+            if not is_avatar_file_valid(dest):
+                return False
+            dest.replace(out)
+    except (OSError, httpx.HTTPError, ValueError):
         return False
-    if len(data) < MIN_AVATAR_BYTES:
-        return False
-    out.write_bytes(data)
     return True
 
 
@@ -206,10 +230,9 @@ def sync_avatars_sync(
     tried = 0
     ok = 0
     for cid in operator_ids:
-        dest = avatar_local_path(cid)
-        if missing_only and is_avatar_file_valid(dest):
+        if missing_only and operator_avatar_bytes(cid) is not None:
             continue
         tried += 1
-        if download_avatar_sync(cid, dest):
+        if download_avatar_sync(cid):
             ok += 1
     return ok, tried

@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import Path  # noqa: TC003
 from typing import Any
 
+from pallas.core.domain.arknights import packs
 from pallas.core.domain.arknights.duel_sync import (
     OPERATORS_JSON,
     OPERATORS_KB_JSON,
@@ -202,12 +203,12 @@ def write_enemies_json(payload: dict[str, Any], path: Path | None = None) -> Pat
 
 
 def load_enemies_payload(path: Path | None = None) -> dict[str, Any] | None:
-    dest = path or ENEMIES_JSON
+    dest = path or packs.active_dir() / ENEMIES_JSON.name
     if not dest.is_file():
         return None
     try:
         data = json.loads(dest.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return None
     return data if isinstance(data, dict) else None
 
@@ -296,6 +297,7 @@ class ArknightsSyncPlan:
     operators_path: Path | None = None
     operators_kb_path: Path | None = None
     enemies_path: Path | None = None
+    gamedata_revision: str | None = None
 
 
 @dataclass
@@ -344,6 +346,11 @@ def full_sync_plan() -> ArknightsSyncPlan:
 
 
 def run_arknights_sync(plan: ArknightsSyncPlan) -> ArknightsSyncResult:
+    def fetch_table(url: str) -> dict[str, Any]:
+        if plan.gamedata_revision is not None:
+            url = url.replace(f"/{GAMEDATA_REPO}/master/", f"/{GAMEDATA_REPO}/{plan.gamedata_revision}/", 1)
+        return fetch_json_sync(url)
+
     result = ArknightsSyncResult()
     char_table: dict[str, Any] | None = None
     skill_table: dict[str, Any] | None = None
@@ -357,27 +364,28 @@ def run_arknights_sync(plan: ArknightsSyncPlan) -> ArknightsSyncResult:
     need_enemy = plan.enemies
 
     if plan.avatars_only:
-        payload = load_operators_payload(plan.operators_path)
+        operators_path = plan.operators_path or packs.active_dir() / OPERATORS_JSON.name
+        payload = load_operators_payload(operators_path)
         if not payload:
-            msg = f"missing {plan.operators_path or OPERATORS_JSON}, sync operators first"
+            msg = f"missing {operators_path}, sync operators first"
             result.messages.append(msg)
             return result
         operator_ids = operator_ids_from_payload(payload)
         result.operators_count = int(payload.get("count") or 0)
-        result.operators_path = plan.operators_path or OPERATORS_JSON
+        result.operators_path = operators_path
     elif need_char:
         result.messages.append("fetching character_table + skill_table ...")
-        char_table = fetch_json_sync(CHAR_URL)
-        skill_table = fetch_json_sync(SKILL_URL)
+        char_table = fetch_table(CHAR_URL)
+        skill_table = fetch_table(SKILL_URL)
         if need_handbook:
             result.messages.append("fetching handbook_info_table ...")
-            handbook_table = normalize_handbook_dict(fetch_json_sync(HANDBOOK_INFO_URL))
+            handbook_table = normalize_handbook_dict(fetch_table(HANDBOOK_INFO_URL))
         if need_stage:
             result.messages.append("fetching stage_table ...")
-            stage_table = fetch_json_sync(STAGE_URL)
+            stage_table = fetch_table(STAGE_URL)
         if need_enemy:
             result.messages.append("fetching enemy_handbook_table ...")
-            enemy_table = fetch_json_sync(ENEMY_HANDBOOK_URL)
+            enemy_table = fetch_table(ENEMY_HANDBOOK_URL)
 
         if plan.operators:
             handbook_data = handbook_table if plan.handbook_enrich else None
@@ -427,9 +435,9 @@ def run_arknights_sync(plan: ArknightsSyncPlan) -> ArknightsSyncResult:
     else:
         operator_ids = []
         if need_handbook:
-            handbook_table = normalize_handbook_dict(fetch_json_sync(HANDBOOK_INFO_URL))
+            handbook_table = normalize_handbook_dict(fetch_table(HANDBOOK_INFO_URL))
         if need_enemy:
-            enemy_table = fetch_json_sync(ENEMY_HANDBOOK_URL)
+            enemy_table = fetch_table(ENEMY_HANDBOOK_URL)
             if plan.enemies:
                 enemies_payload = build_enemies_payload(enemy_table)
                 dest = write_enemies_json(enemies_payload, plan.enemies_path)
@@ -456,7 +464,7 @@ def sync_operators_json_sync(*, path: Path | None = None, handbook_enrich: bool 
         operators_path=path,
     )
     run_arknights_sync(plan)
-    payload = load_operators_payload(path)
+    payload = load_operators_payload(path or OPERATORS_JSON)
     if not payload:
         msg = "operators sync produced no payload"
         raise RuntimeError(msg)

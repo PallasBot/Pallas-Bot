@@ -42,7 +42,7 @@ PRTS 从 PRTS.chat release 指定的公开来源按需下载，保留 manifest �
 | 配置 | 用途 |
 | --- | --- |
 | `ARKNIGHTS_KB_ENABLED` | 两类查询的总开关 |
-| `ARKNIGHTS_KB_AUTO_SYNC` | 既有 Bot 结构化表缺失时的自动同步；不意味着 MCP 查询会联网 |
+| `ARKNIGHTS_KB_AUTO_SYNC` | 干员表及已安装语料的默认自动更新策略，数据包页的单包设置优先；不意味着 MCP 查询会联网 |
 | `PRTS_CORPUS_ENABLED` | PRTS 查询开关 |
 | `PRTS_CORPUS_PACKS` | 启用的 PRTS 分区 |
 | `PRTS_CORPUS_INCLUDE_ENDFIELD` | 按需包含终末地资料 |
@@ -53,7 +53,16 @@ PRTS 从 PRTS.chat release 指定的公开来源按需下载，保留 manifest �
 
 配置仍按 `pallas.toml → 遗留环境配置 → webui.json` 合并，见 [配置存储](config-storage.md)。本地资料目录沿用 `data/prts_corpus/`，MCP 凭据独立落在 `data/pallas_mcp/`。
 
-PRTS 更新先校验完整新快照再发布指针，失败保留旧资料。运行中的请求只读取其选定的数据代，不混合更新前后内容。首版不在服务启动或查询时自动下载 PRTS。
+PRTS 更新先校验完整新快照再发布指针，失败保留旧资料。运行中的请求只读取其选定的数据代，不混合更新前后内容。MCP 的启动和查询不会触发下载。
+
+## 控制台数据包
+
+在控制台「数据包」启用需要的资料，点击更新即可首次下载。Bot 主进程启动及每 5 分钟检查到期项目，默认间隔 24 小时，可设 1–720 小时。失败后约一小时重试。全局自动更新开关不影响手动更新。停用数据包会停止后续更新，保留已下载文件。控制台显示上次检查、成功时间、版本、占用和错误。
+
+- 主仓的 `pallas.core.platform.data_packs.Manager` 串行执行更新，按包加跨进程锁，策略及结果存入 `data/pallas_data_packs/`。仅鉴权控制台可管理，MCP 保持只读。独立部署时需共享 Bot 的 data 目录。
+- 方舟包按同一个 Git 提交构建干员、六星和敌人表，校验后切换目录指针，保留上一代。知识库、MCP 与决斗共用数据，未安装时读取随仓库提供的表。决斗头像只补缺失或损坏的文件。
+- PRTS 继续使用原目录和版本指针，新部署需主动安装。方舟知识库配置决定语料范围，终末地语料与画画用的终末地角色目录分开管理。
+- 画画可通过 `pallas.api.data_packs` 读取最新目录。终末地表按 AKEDatabase 版本与中文文本配对校验。立绘索引单独启用，按角色首次请求时下载并缓存，索引版本变化后按需刷新。游戏素材权利属于原权利人。
 
 ## 身份、部署与兼容边界
 
@@ -91,7 +100,7 @@ uv run pallas mcp revoke <key-id>
 结构化表沿用 Bot 的方舟知识库同步。新站若仅运行 MCP、尚未准备这些表，可由本机管理员显式调用既有同步入口；以下操作会访问游戏数据上游，查询请求本身不会触发它：
 
 ```bash
-uv run python -c 'from pallas.core.domain.arknights.sync import kb_sync_plan, run_arknights_sync; print(run_arknights_sync(kb_sync_plan(avatars=False)))'
+uv run python -c 'from pallas.product.arknights_kb.packs import manager; print(manager.check(manager.packs["arknights_operators"], False))'
 ```
 
 客户端地址为 `http://127.0.0.1:8765/mcp`，请求头为 `Authorization: Bearer <签发的密钥>`。如客户端在另一台机器上，应填写管理员实际配置的 HTTPS 地址，而非该回环地址。

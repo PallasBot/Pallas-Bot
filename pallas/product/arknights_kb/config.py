@@ -34,7 +34,7 @@ class ArknightsKbConfig(BaseModel):
     )
     arknights_kb_auto_sync: bool = Field(
         default=True,
-        description=field_help("缺干员数据时后台自动同步", "与决斗插件共用 resource/arknights/"),
+        description=field_help("自动检查干员表与已安装的 PRTS 语料", "数据包页的单包策略优先，全局关闭后不再自动检查"),
     )
     prts_corpus_enabled: bool = Field(
         default=True,

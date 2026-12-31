@@ -592,7 +592,7 @@ def auto_update_pack_scope(data_dir: Path, configured: Iterable[str]) -> list[st
 
 
 def auto_update_if_needed(data_dir: Path, pack_ids: list[str], *, timeout: int = 120) -> dict[str, Any]:
-    """按需检查并下载；不得在启动或查询时触发。"""
+    """由维护命令或 Bot 数据包任务检查并下载，查询时不触发。"""
     with _update_lock(data_dir):
         return _auto_update_if_needed(data_dir, pack_ids, timeout=timeout)
 

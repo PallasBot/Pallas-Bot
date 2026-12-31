@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from pathlib import Path  # noqa: TC003
+from tempfile import TemporaryDirectory
 
 import httpx
 from nonebot import logger
 
 from pallas.core.domain.arknights.duel_sync import (
     MIN_AVATAR_BYTES,
+    avatar_install_path,
     avatar_local_path,
     count_valid_avatars,
     download_avatar_sync,
@@ -18,12 +21,10 @@ from pallas.core.domain.arknights.duel_sync import (
     operator_ids_from_payload,
 )
 from pallas.core.domain.arknights.sources import AVATAR_URL_TEMPLATE
-from pallas.core.domain.arknights.sync import duel_sync_plan, run_arknights_sync
 
 _json_lock = asyncio.Lock()
 _bulk_avatar_lock = asyncio.Lock()
 _avatar_locks: dict[str, asyncio.Lock] = {}
-_background_sync_task: asyncio.Task[None] | None = None
 
 
 def _avatar_lock(char_id: str) -> asyncio.Lock:
@@ -44,17 +45,19 @@ async def _download_avatar_async(client: httpx.AsyncClient, char_id: str, dest: 
     if len(data) < MIN_AVATAR_BYTES:
         return False
     dest.parent.mkdir(parents=True, exist_ok=True)
-    await asyncio.to_thread(dest.write_bytes, data)
+    with TemporaryDirectory(dir=dest.parent) as folder:
+        tmp = Path(folder) / "avatar.png"
+        await asyncio.to_thread(tmp.write_bytes, data)
+        if not is_avatar_file_valid(tmp):
+            return False
+        tmp.replace(dest)
     return True
 
 
 async def sync_operators_json_async() -> bool:
-    plan = duel_sync_plan(avatars=False)
-    result = await asyncio.to_thread(run_arknights_sync, plan)
-    if result.operators_path and result.operators_count > 0:
-        logger.info(f"arknights duel: wrote {result.operators_path} ({result.operators_count} operators)")
-        return True
-    return False
+    from pallas.product.arknights_kb.packs import manager
+
+    return await manager.prepare("arknights_operators")
 
 
 def operators_json_ready() -> bool:
@@ -92,7 +95,7 @@ async def sync_missing_avatars_async(
 
     async def one(cid: str) -> bool:
         async with sem:
-            dest = avatar_local_path(cid)
+            dest = avatar_install_path(cid)
             timeout = httpx.Timeout(60.0)
             async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
                 return await _download_avatar_async(client, cid, dest)
@@ -132,7 +135,7 @@ async def ensure_duel_avatars_bulk(
 async def ensure_duel_avatar(char_id: str, *, allow_download: bool = True) -> Path | None:
     """返回本地头像路径；允许时按需下载单张。"""
     cid = (char_id or "").strip()
-    if not cid:
+    if not re.fullmatch(r"char_[a-zA-Z0-9_]+", cid):
         return None
     dest = avatar_local_path(cid)
     if is_avatar_file_valid(dest):
@@ -176,33 +179,11 @@ def needs_background_arknights_sync(*, sync_json: bool, bulk_avatars: bool) -> b
     return sync_json and not operators_json_ready()
 
 
-async def _run_background_arknights_sync(*, sync_json: bool, bulk_avatars: bool) -> None:
-    try:
-        logger.info("决斗资源：后台同步开始")
-        ok = await ensure_arknights_duel_resources(sync_json=sync_json, bulk_avatars=bulk_avatars)
-        if ok and sync_json:
-            from pallas.core.plugin_coord.duel import reload_operators_cache
+def schedule_arknights_duel_resource_sync(*, sync_json: bool = True, bulk_avatars: bool = False) -> None:
+    from pallas.product.arknights_kb.packs import manager
 
-            reload_operators_cache()
-        logger.info("Arknights duel background resource sync completed with [{}] successes.", ok)
-    except Exception as err:
-        logger.error(f"arknights duel: background resource sync failed: {err}")
-
-
-def schedule_arknights_duel_resource_sync(
-    *,
-    sync_json: bool = True,
-    bulk_avatars: bool = False,
-) -> None:
-    """在事件循环中后台同步，不阻塞 NoneBot 启动。"""
-    global _background_sync_task
-    if not needs_background_arknights_sync(sync_json=sync_json, bulk_avatars=bulk_avatars):
-        return
-    if _background_sync_task is not None and not _background_sync_task.done():
-        logger.debug("arknights duel: background sync already running, skip")
-        return
-    loop = asyncio.get_running_loop()
-    _background_sync_task = loop.create_task(
-        _run_background_arknights_sync(sync_json=sync_json, bulk_avatars=bulk_avatars),
-        name="arknights_duel_resource_sync",
-    )
+    if sync_json and not operators_json_ready():
+        manager.schedule("arknights_operators", automatic=True)
+    if bulk_avatars:
+        manager.legacy_enabled.add("duel_avatars")
+        manager.schedule("duel_avatars", automatic=True)

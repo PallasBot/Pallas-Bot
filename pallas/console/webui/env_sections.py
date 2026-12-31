@@ -983,9 +983,10 @@ def activate_section(s: WebuiEnvSection, patch: dict, current: dict, validated: 
                 "prts_corpus_include_endfield",
             }
             if any(current.get(key) != validated[key] for key in resource_keys & patch.keys()):
-                from pallas.product.arknights_kb.prepare import schedule
+                from pallas.product.arknights_kb.packs import manager
 
-                schedule()
+                manager.schedule("arknights_operators", automatic=True)
+                manager.schedule("prts", automatic=True)
         if (
             section_id == "arknights_kb"
             and {

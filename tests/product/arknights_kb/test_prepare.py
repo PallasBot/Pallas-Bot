@@ -14,15 +14,14 @@ async def test_explicit_prepare_once_and_retry(monkeypatch):
     store = Mock()
     store.status.return_value = {"packs": []}
     monkeypatch.setattr(prepare, "corpus_store", lambda: store)
-    monkeypatch.setattr(prepare, "sync_kb_data_async", AsyncMock(return_value=True))
-    update = Mock()
-    monkeypatch.setattr(prepare, "update_corpus", update)
+    update = AsyncMock(return_value=True)
+    monkeypatch.setattr(prepare.manager, "prepare", update)
     assert not prepare.status()["ready"]
     update.assert_not_called()
     task = prepare.schedule()
     assert prepare.schedule() is task
     await task
-    update.assert_called_once()
+    assert [c.args[0] for c in update.await_args_list] == ["arknights_operators", "prts"]
     assert prepare.status()["stage"] == "failed"
     store.status.return_value = {"packs": [{"pack_id": "entities", "documents": 3}]}
     await prepare.schedule()

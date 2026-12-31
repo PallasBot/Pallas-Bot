@@ -229,7 +229,7 @@ FIELD_LABELS: dict[str, str] = {
     "llm_relationship_affinity_silence_threshold": "好感度静默阈值",
     "llm_relationship_affinity_silence_max_penalty": "好感度静默最大扣分",
     "arknights_kb_enabled": "启用方舟资料查询",
-    "arknights_kb_auto_sync": "缺数据时自动同步",
+    "arknights_kb_auto_sync": "自动检查资料更新",
     "prts_corpus_enabled": "启用 PRTS 资料检索",
     "prts_corpus_packs": "PRTS 资料分区",
     "prts_corpus_include_endfield": "包含终末地资料",

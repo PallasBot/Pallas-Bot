@@ -592,6 +592,9 @@ def register_common_config_router(
     router_pub: APIRouter | None = None,
 ) -> None:
     """Register console routes."""
+    from .data_packs_api import register_data_packs
+
+    register_data_packs(router, x)
 
     @router.get(f"{x}/common-config/sections", include_in_schema=True)
     async def _common_config_sections_list() -> JSONResponse:

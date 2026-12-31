@@ -5,10 +5,10 @@ import asyncio
 from nonebot import logger
 
 from .config import get_arknights_kb_config
+from .packs import manager
 from .prts_corpus import parse_pack_ids
-from .prts_runtime import corpus_store, update_corpus
+from .prts_runtime import corpus_store
 from .readiness import kb_status_snapshot
-from .sync_runtime import sync_kb_data_async
 
 task: asyncio.Task[None] | None = None
 stage = "idle"
@@ -37,14 +37,14 @@ def status() -> dict:
 async def run() -> None:
     global stage
     try:
-        await sync_kb_data_async()
+        ok = await manager.prepare("arknights_operators")
         cfg = get_arknights_kb_config()
         if cfg.arknights_kb_enabled and cfg.prts_corpus_enabled:
             stage = "corpus"
-            await asyncio.to_thread(update_corpus)
+            ok = await manager.prepare("prts") and ok
         stage = "checking"
         ready = (await asyncio.to_thread(status))["ready"]
-        stage = "idle" if ready else "failed"
+        stage = "idle" if ready and ok else "failed"
     except Exception as exc:
         logger.warning("方舟知识库准备失败：{}", exc)
         stage = "failed"
