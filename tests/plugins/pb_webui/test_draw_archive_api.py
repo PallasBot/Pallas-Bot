@@ -79,15 +79,17 @@ def archive(tmp_path, monkeypatch):
     return TestClient(app), linked, legacy, external, enabled
 
 
-def test_gallery_filters_thumbnail_download_delete_and_path_safety(archive):
+def test_gallery_filters_thumbnail_download_delete_restore_and_path_safety(archive):
     client, linked, legacy, external, _ = archive
     response = client.get("/api/draw-archive")
     assert response.headers["cache-control"] == "private, no-store"
     data = response.json()["data"]
     assert data["total"] == 2
     first, second = data["items"]
-    assert first["bot_id"] == "10" and second["bot_id"] is None
-    assert "path" not in first and "task_key" not in first
+    assert first["bot_id"] == "10"
+    assert second["bot_id"] is None
+    assert "path" not in first
+    assert "task_key" not in first
     assert client.get("/api/draw-archive", params={"bot_id": "10", "group_id": "20", "limit": 1}).json()["data"][
         "items"
     ] == [first]
@@ -97,7 +99,8 @@ def test_gallery_filters_thumbnail_download_delete_and_path_safety(archive):
     with Image.open(io.BytesIO(preview.content)) as image:
         assert image.size == (384, 192)
     download = client.get(url, params={"download": True})
-    assert download.content == linked.read_bytes() and download.headers["content-type"] == "image/jpeg"
+    assert download.content == linked.read_bytes()
+    assert download.headers["content-type"] == "image/jpeg"
     assert "attachment" in download.headers["content-disposition"]
     assert client.get("/api/draw-archive/index.json/image").status_code == 404
     assert client.post("/api/draw-archive/delete", json={"ids": [first["id"]]}).status_code == 403
@@ -108,8 +111,20 @@ def test_gallery_filters_thumbnail_download_delete_and_path_safety(archive):
         ]["removed"]
         == 1
     )
-    assert not linked.exists() and legacy.exists() and external.exists()
+    assert not linked.exists()
+    assert legacy.exists()
+    assert external.exists()
     assert client.get(url).status_code == 404
+    assert (
+        client.post(
+            "/api/draw-archive/restore",
+            headers={"X-Pallas-Token": "test"},
+            json={"ids": [first["id"]]},
+        ).json()["data"]["restored"]
+        == 1
+    )
+    assert linked.exists()
+    assert client.get(url).status_code == 200
 
 
 def test_exact_scoped_task_image_requires_live_body(archive):

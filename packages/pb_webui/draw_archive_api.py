@@ -58,6 +58,10 @@ class DrawArchiveDeleteResult(BaseModel):
     removed: int
 
 
+class DrawArchiveRestoreResult(BaseModel):
+    restored: int
+
+
 @dataclass(frozen=True)
 class Entry:
     row: DrawArchiveItem
@@ -68,6 +72,10 @@ class Entry:
 
 def archive_directory() -> Path:
     return DATA_ROOT / "draw" / "draw_archive"
+
+
+def trash_directory() -> Path:
+    return archive_directory() / ".trash"
 
 
 def archive_entries() -> list[Entry]:
@@ -192,17 +200,48 @@ def delete_entries(ids: list[str]) -> int:
     wanted = set(ids)
     if any(not _ID.fullmatch(identifier) for identifier in wanted):
         raise HTTPException(status_code=422, detail="无效图片 ID")
+    trash = trash_directory()
+    trash.mkdir(parents=True, exist_ok=True)
     removed = 0
     for entry in archive_entries():
         if entry.row.id not in wanted:
             continue
         try:
             if same_file(entry.info, entry.path.lstat()):
-                entry.path.unlink()
+                entry.path.replace(trash / f"{entry.row.id}--{entry.path.name}")
                 removed += 1
         except FileNotFoundError:
             continue
     return removed
+
+
+def restore_entries(ids: list[str]) -> int:
+    wanted = set(ids)
+    if any(not _ID.fullmatch(identifier) for identifier in wanted):
+        raise HTTPException(status_code=422, detail="无效图片 ID")
+    directory = archive_directory()
+    restored = 0
+    trash = trash_directory()
+    if not trash.is_dir():
+        return 0
+    for path in trash.iterdir():
+        if not path.is_file():
+            continue
+        identifier, separator, original_name = path.name.partition("--")
+        if separator != "--" or identifier not in wanted or _NAME.fullmatch(original_name) is None:
+            continue
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            continue
+        actual_id = hashlib.sha256(
+            f"{original_name}:{info.st_ino}:{info.st_mtime_ns}:{info.st_size}".encode()
+        ).hexdigest()
+        if actual_id != identifier or (directory / original_name).exists():
+            continue
+        path.replace(directory / original_name)
+        restored += 1
+    return restored
 
 
 def register_draw_archive_router(router: APIRouter, *, x: str, plugin_config: Config) -> None:
@@ -266,3 +305,18 @@ def register_draw_archive_router(router: APIRouter, *, x: str, plugin_config: Co
         except OSError as exc:
             raise HTTPException(status_code=503, detail="清理归档失败，请刷新后重试") from exc
         return {"ok": True, "data": {"removed": removed}}
+
+    @router.post(f"{x}/draw-archive/restore", response_model=_ApiOkResponse[DrawArchiveRestoreResult])
+    async def restore_draw_archive(
+        body: DrawArchiveDelete,
+        response: Response,
+        token: str | None = Query(default=None),
+        x_pallas_token: str | None = Header(default=None, alias="X-Pallas-Token"),
+    ) -> dict:
+        check_pallas_write_token(plugin_config, x_pallas_token=x_pallas_token, token=token)
+        response.headers.update(_PRIVATE)
+        try:
+            restored = await asyncio.to_thread(restore_entries, body.ids)
+        except OSError as exc:
+            raise HTTPException(status_code=503, detail="恢复归档失败，请刷新后重试") from exc
+        return {"ok": True, "data": {"restored": restored}}
