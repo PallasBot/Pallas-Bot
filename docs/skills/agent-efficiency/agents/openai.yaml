@@ -1,0 +1,3 @@
+interface:
+  display_name: "开发与 CI 提效"
+  short_description: "定位 Agent 工具调用、开发环境和持续集成中的等待与资源浪费"

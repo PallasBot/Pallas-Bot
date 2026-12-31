@@ -1,0 +1,3 @@
+interface:
+  display_name: "代码与工程质量审查"
+  short_description: "审查冗余代码、测试有效性、历史失败案例及待处理的工单和 PR"
