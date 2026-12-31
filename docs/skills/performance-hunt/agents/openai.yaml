@@ -1,0 +1,3 @@
+interface:
+  display_name: "运行时性能与成本优化"
+  short_description: "按真实负载定位程序瓶颈，测量优化收益并核对异常条件下的行为"
