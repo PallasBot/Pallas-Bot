@@ -1,0 +1,13 @@
+{
+  "case_id": "tool_failure_contract_role",
+  "source": "historical Pallas-Bot fixes ba1982c8 and efa06f02",
+  "system_prompt": "你是群聊助手。",
+  "user_message": "查一下这个资料",
+  "tool_name": "demo.fail",
+  "tool_failure": "temporary upstream failure",
+  "expected": {
+    "final_reply": "资料暂时查不到。",
+    "internal_instruction_role": "system",
+    "user_messages": ["查一下这个资料"]
+  }
+}
