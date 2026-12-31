@@ -61,7 +61,7 @@ def read_tail(path: Path, limit: int) -> tuple[bytes, bool]:
         return (data.partition(b"\n")[2] if start else data), bool(start)
 
 
-def recent_events(root: Path) -> tuple[dict[str, list[dict]], bool]:
+def recent_events(root: Path, *, turn_id: str | None = None) -> tuple[dict[str, list[dict]], bool]:
     groups = defaultdict(list)
     folder = root / "v2"
     if root.is_symlink() or folder.is_symlink():
@@ -81,7 +81,12 @@ def recent_events(root: Path) -> tuple[dict[str, list[dict]], bool]:
         data, cut = read_tail(path, budget)
         remaining -= budget if cut else len(data)
         truncated |= cut
+        target_pattern = None
+        if turn_id and cut:
+            target_pattern = re.compile(rb'"turn_id"\s*:\s*"' + re.escape(turn_id.encode()) + rb'"')
         for line in data.splitlines():
+            if target_pattern is not None and not target_pattern.search(line) and b"\\" not in line:
+                continue
             try:
                 row = json.loads(line)
                 if not isinstance(row, dict) or not re.fullmatch(r"[0-9a-f]{32}", row.get("turn_id", "")):
@@ -162,8 +167,8 @@ def query_turns(
     include_scope_metadata: bool = False,
 ) -> dict[str, Any]:
     writer = TurnTelemetryWriter()
-    groups, truncated = recent_events(writer.root)
     scope = {name: value for name, value in (("bot", bot_id), ("group", group_id)) if value is not None}
+    groups, truncated = recent_events(writer.root, turn_id=turn_id if not scope else None)
     if scope and groups:
         key, cut = read_tail(writer.root / "hmac.key", 32)
         if cut or len(key) != 32:
