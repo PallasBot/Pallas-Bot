@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import sqlite3
@@ -17,6 +18,7 @@ if TYPE_CHECKING:
 
 RETENTION_HOURS = 24
 MAX_RECORDS = 10_000
+MEDIA_RESERVE = 1_000
 MAX_SCOPE_RECORDS = 10_000
 _TURN_ID = re.compile(r"[0-9a-f]{32}")
 TEXT_LIMIT = 4_096
@@ -63,6 +65,11 @@ def transaction(*, create: bool = False, timeout: float = 2) -> Generator[sqlite
             connection.execute("""CREATE TABLE IF NOT EXISTS bodies (
                 kind TEXT NOT NULL, task_id TEXT NOT NULL, expires_at REAL NOT NULL,
                 input_text TEXT, output_text TEXT, PRIMARY KEY (kind, task_id))""")
+            connection.execute(
+                "CREATE TABLE IF NOT EXISTS draw_previews (task_id TEXT PRIMARY KEY, thumbnails TEXT NOT NULL)"
+            )
+            connection.execute("""CREATE TRIGGER IF NOT EXISTS clear_draw_previews AFTER DELETE ON bodies
+                WHEN old.kind='media' BEGIN DELETE FROM draw_previews WHERE task_id=old.task_id; END""")
             connection.execute("CREATE INDEX IF NOT EXISTS body_expiry ON bodies (expires_at)")
             connection.execute("""CREATE TABLE IF NOT EXISTS turn_scopes (
                 turn_id TEXT PRIMARY KEY, expires_at REAL NOT NULL,
@@ -125,7 +132,7 @@ def record_task_body(
         if source is None and output is None:
             return
         now = time.time()
-        with transaction(timeout=0.05) as connection:
+        with transaction(timeout=0.5 if kind == "media" else 0.05) as connection:
             if connection is None or not enabled_in_transaction(connection):
                 return
             purge_expired(connection, now)
@@ -147,11 +154,18 @@ def record_task_body(
                     return
                 expiry = now + RETENTION_HOURS * 3600
             connection.execute(
-                "INSERT OR REPLACE INTO bodies VALUES (?, ?, ?, ?, ?)", (kind, task_id, expiry, source, output)
+                "INSERT INTO bodies VALUES (?, ?, ?, ?, ?) ON CONFLICT(kind,task_id) DO UPDATE SET "
+                "input_text=excluded.input_text,output_text=excluded.output_text",
+                (kind, task_id, expiry, source, output),
             )
             if connection.execute("SELECT COUNT(*) FROM bodies").fetchone()[0] > MAX_RECORDS:
+                # Keep recent media requests even when ordinary turns fill the shared store.
+                count = connection.execute("SELECT COUNT(*) FROM bodies WHERE kind='media'").fetchone()[0]
+                protect_media = count <= min(MEDIA_RESERVE, MAX_RECORDS)
                 connection.execute(
-                    "DELETE FROM bodies WHERE rowid IN (SELECT rowid FROM bodies ORDER BY expires_at LIMIT 1)"
+                    "DELETE FROM bodies WHERE rowid = (SELECT rowid FROM bodies "
+                    "WHERE kind='turn' OR ?=0 ORDER BY expires_at, rowid LIMIT 1)",
+                    (int(protect_media),),
                 )
     except Exception:  # noqa: BLE001 - observations must not break message or media execution
         return
@@ -282,3 +296,26 @@ def cleanup_task_bodies() -> None:
             if not enabled_in_transaction(connection):
                 connection.execute("DELETE FROM bodies")
                 marker_path(task_body_path()).unlink(missing_ok=True)
+
+
+def save_draw_previews(task_id: str, previews: list[dict[str, str]]) -> None:
+    with transaction(timeout=0.5) as connection:
+        if connection is None or not enabled_in_transaction(connection):
+            return
+        connection.execute(
+            "INSERT OR IGNORE INTO draw_previews SELECT task_id, ? FROM bodies "
+            "WHERE kind='media' AND task_id=? AND expires_at>?",
+            (json.dumps(previews), task_id, time.time()),
+        )
+
+
+def read_draw_previews(task_id: str) -> list[dict[str, str]]:
+    with transaction() as connection:
+        if connection is None or not enabled_in_transaction(connection):
+            return []
+        row = connection.execute(
+            "SELECT thumbnails FROM draw_previews JOIN bodies USING(task_id) "
+            "WHERE kind='media' AND task_id=? AND expires_at>?",
+            (task_id, time.time()),
+        ).fetchone()
+        return json.loads(row[0]) if row else []

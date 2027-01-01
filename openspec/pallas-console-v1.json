@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Pallas-Bot 控制台 API",
-    "version": "v4.11.3-3-ga55b8b2a-dirty",
+    "version": "v4.11.3-5-g285ee607-dirty",
     "description": "仅包含控制台 API 前缀下的接口。"
   },
   "paths": {
@@ -41092,6 +41092,24 @@
         ],
         "title": "DrawArchiveRestoreResult"
       },
+      "DrawReferencePreview": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "thumbnail": {
+            "type": "string",
+            "title": "Thumbnail"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "thumbnail"
+        ],
+        "title": "DrawReferencePreview"
+      },
       "FontConsent": {
         "properties": {
           "accepted": {
@@ -43791,6 +43809,13 @@
       },
       "MediaTaskBody": {
         "properties": {
+          "references": {
+            "items": {
+              "$ref": "#/components/schemas/DrawReferencePreview"
+            },
+            "type": "array",
+            "title": "References"
+          },
           "input_text": {
             "anyOf": [
               {

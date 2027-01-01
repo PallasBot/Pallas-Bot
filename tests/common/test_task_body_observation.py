@@ -82,3 +82,17 @@ def test_oldest_records_evicted_when_limit_reached(clock, monkeypatch):
     assert body.read_task_body("turn", "0") is None
     assert body.read_task_body("turn", "1")["input_text"] == "1"
     assert body.read_task_body("turn", "2")["input_text"] == "2"
+
+
+def test_chat_pressure_preserves_recent_draw_bodies(clock, monkeypatch):
+    body.set_task_body_enabled(True)
+    monkeypatch.setattr(body, "MAX_RECORDS", 3)
+    monkeypatch.setattr(body, "MEDIA_RESERVE", 1)
+    body.record_task_body("media", "draw", input_text="庄方宜")
+    for i in range(5):
+        clock[0] += 1
+        body.record_task_body("turn", str(i), input_text=str(i))
+    assert body.read_task_body("media", "draw")["input_text"] == "庄方宜"
+    assert body.read_task_body("turn", "2") is None
+    clock[0] += body.RETENTION_HOURS * 3600
+    assert body.read_task_body("media", "draw") is None

@@ -55,7 +55,13 @@ class MediaTaskRow(BaseModel):
     delivery_ms: int | None = None
 
 
+class DrawReferencePreview(BaseModel):
+    name: str
+    thumbnail: str
+
+
 class MediaTaskBody(BaseModel):
+    references: list[DrawReferencePreview] = Field(default_factory=list)
     input_text: str | None = None
     output_text: str | None = None
     expires_at: float

@@ -1092,6 +1092,41 @@ async def test_local_draw_observation_api_and_collision(monkeypatch, isolate_med
 
 
 @pytest.mark.asyncio
+async def test_local_draw_progress_observation_is_scoped_and_fixed(monkeypatch, isolate_media_task_ledger):
+    from pallas.api.platform import (
+        begin_local_draw_observation,
+        finish_local_draw_observation,
+        progress_local_draw_observation,
+    )
+
+    ident = {"bot_id": "1", "group_id": 2, "user_id": 3, "start_time": time.time()}
+    await begin_local_draw_observation("local-progress", **ident)
+    assert await progress_local_draw_observation(
+        "local-progress", stage="draw_references", status="started", attempt=1
+    )
+    assert await progress_local_draw_observation("local-progress", stage="draw_generation", status="completed")
+    assert not await progress_local_draw_observation("local-progress", stage="free_text", status="started")
+    assert not await progress_local_draw_observation("local-progress", stage="draw_edit", status="started", attempt=0)
+    row = ledger.get_media_task("local-progress")
+    assert row["stages"][-2:] == [
+        {
+            "event": "stage",
+            "at": row["stages"][-2]["at"],
+            "detail": "draw_references",
+            "attempt": 1,
+            "status": "started",
+        },
+        {"event": "stage", "at": row["stages"][-1]["at"], "detail": "draw_generation", "status": "completed"},
+    ]
+
+    remote = make_task("remote-progress", "draw", start_time=time.time())
+    ledger.record_media_task_submitted("remote-progress", remote)
+    assert not await progress_local_draw_observation("remote-progress", stage="draw_delivery", status="started")
+    await finish_local_draw_observation("local-progress", **ident, succeeded=True)
+    assert not await progress_local_draw_observation("local-progress", stage="draw_delivery", status="completed")
+
+
+@pytest.mark.asyncio
 async def test_local_draw_backfill_and_work_boundary(monkeypatch, isolate_media_task_ledger):
     from pallas.api.platform import begin_local_draw_observation, finish_local_draw_observation
 
@@ -1228,8 +1263,14 @@ async def test_draw_body_is_optional_scoped_and_not_in_media_ledger(isolate_medi
     set_task_body_enabled(True)
     await begin_local_draw_observation("local", **ident, user_request="画一只小羊")
     await begin_local_draw_observation("local", **dict(ident, group_id=9), user_request="wrong identity")
+    import base64
+    from io import BytesIO
+    from PIL import Image
+    raw = BytesIO()
+    Image.new("RGB", (500, 600), "red").save(raw, format="PNG")
+    url = "data:image/png;base64," + base64.b64encode(raw.getvalue()).decode()
     await finish_local_draw_observation(
-        "local", **ident, succeeded=True, routing={
+        "local", **ident, succeeded=True, references=[("黍",url)], routing={
             "requested_model": "draw-model",
             "requested_gateway": "primary",
             "requested_provider": "https://private-endpoint.example",
@@ -1257,6 +1298,10 @@ async def test_draw_body_is_optional_scoped_and_not_in_media_ledger(isolate_medi
         assert response.headers["cache-control"] == "private, no-store"
         detail = response.json()["data"]
         assert detail["body"]["input_text"] == "画一只小羊"
+        preview = detail["body"]["references"][0]
+        assert preview["name"] == "黍" and preview["thumbnail"].startswith("data:image/webp;base64,")
+        assert url not in response.text
+        assert client.get(base + "/local",params={"group_id":9}).status_code == 404
         assert detail["body"]["output_text"] == "已投递图片"
         assert detail["body"]["expires_at"] > time.time()
         assert detail["details"] == {

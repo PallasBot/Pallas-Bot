@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import re
 import time
+from io import BytesIO
+
+from PIL import Image
 
 from pallas.core.platform.ai_callback import media_task_ledger as ledger
 
@@ -51,6 +55,7 @@ def _record_local_draw(
     failure_class: str | None = None,
     user_request: str | None = None,
     routing: dict[str, str | bool] | None = None,
+    references: list[tuple[str, str]] | None = None,
 ) -> None:
     if ledger._is_work_process():
         return
@@ -81,6 +86,10 @@ def _record_local_draw(
         if succeeded is None:
             ledger._record_submitted(request_id, task, now, local_draw_deadline=deadline, user_request=user_request)
         else:
+            if references:
+                capture_previews(
+                    ledger._task_body_key({**task, "request_id": request_id, "submitted_at": started_at}), references
+                )
             ledger._record_outcome(
                 request_id,
                 succeeded=succeeded,
@@ -133,6 +142,7 @@ async def finish_local_draw_observation(
     failure_class: str | None = None,
     timeout_sec: float | None = None,
     routing: dict[str, str | bool] | None = None,
+    references: list[tuple[str, str]] | None = None,
 ) -> None:
     """Record a known draw result; reconstruct only its original identity if missing."""
     if type(succeeded) is not bool:
@@ -148,4 +158,50 @@ async def finish_local_draw_observation(
         succeeded=succeeded,
         failure_class=failure_class,
         routing=routing,
+        references=references,
     )
+
+
+async def progress_local_draw_observation(
+    request_id: str,
+    *,
+    stage: str,
+    status: str,
+    attempt: int | None = None,
+) -> bool:
+    """Record a fixed local draw timeline stage without callback authority."""
+    return await asyncio.to_thread(
+        ledger.record_local_draw_progress,
+        request_id,
+        stage=stage,
+        status=status,
+        attempt=attempt,
+    )
+
+
+def capture_previews(key: str, references: list[tuple[str, str]]) -> None:
+    from pallas.core.foundation.task_body_observation import save_draw_previews, task_body_enabled
+
+    if not task_body_enabled():
+        return
+    try:
+        previews = []
+        for name, data in references[:4]:
+            if not data.startswith("data:image/png;base64,") or len(data) > 21_000_000:
+                continue
+            raw = base64.b64decode(data.split(",", 1)[1], validate=True)
+            with Image.open(BytesIO(raw), formats=["PNG"]) as image:
+                if image.width * image.height > 32_000_000:
+                    continue
+                image.thumbnail((240, 300))
+                buf = BytesIO()
+                image.save(buf, format="WEBP", quality=75)
+                if buf.tell() <= 65536:
+                    previews.append({
+                        "name": name[:48],
+                        "thumbnail": "data:image/webp;base64," + base64.b64encode(buf.getvalue()).decode(),
+                    })
+        if previews:
+            save_draw_previews(key, previews)
+    except Exception as exc:
+        ledger._log_ledger_failure("draw_previews", key, exc)

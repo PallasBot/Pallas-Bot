@@ -65,6 +65,13 @@ MEDIA_PROGRESS_STAGES = frozenset({
     "cache_hit",
     "load_model",
 })
+LOCAL_DRAW_PROGRESS_STAGES = frozenset({
+    "draw_references",
+    "draw_generation",
+    "draw_edit",
+    "draw_download",
+    "draw_delivery",
+})
 _MAX_PROGRESS_STAGES = 100
 
 _STORE_LOCK = Lock()
@@ -466,6 +473,9 @@ def _safe_draw_routing(routing: dict[str, Any] | None) -> dict[str, Any]:
             for (key, value), cleaned in zip(candidates.items(), clean.split("\n"), strict=False)
             if value == cleaned
         })
+    count = routing.get("reference_count")
+    if isinstance(count, str) and re.fullmatch(r"[0-9]{1,3}", count):
+        safe["reference_count"] = int(count)
     raw_status = routing.get("last_http_status")
     if isinstance(raw_status, str) and re.fullmatch(r"[1-5][0-9]{2}", raw_status):
         safe["last_http_status"] = int(raw_status)
@@ -480,12 +490,20 @@ def _task_body_key(record: dict[str, Any]) -> str:
     return hashlib.sha256(json.dumps(identity, separators=(",", ":")).encode()).hexdigest()
 
 
-def read_media_task_body(record: dict[str, Any]) -> dict[str, str | float] | None:
+def read_media_task_body(record: dict[str, Any]) -> dict[str, Any] | None:
     if record.get("capability") != "draw":
         return None
-    from pallas.core.foundation.task_body_observation import read_task_body
+    from pallas.core.foundation.task_body_observation import read_draw_previews, read_task_body
 
-    return read_task_body("media", _task_body_key(record))
+    key = _task_body_key(record)
+    body = read_task_body("media", key)
+    if body is not None:
+        try:
+            if previews := read_draw_previews(key):
+                return {**body, "references": previews}
+        except Exception as exc:
+            _log_ledger_failure("draw_previews", key, exc)
+    return body
 
 
 def _capture_draw_body(record: dict[str, Any], *, input_text: str | None = None, delivered: bool = False) -> None:
@@ -947,6 +965,63 @@ def _record_progress(
                     record["state"] = "queued"
             elif record_state in {"submitted", "queued"} and clean_status != "failed":
                 record["state"] = "running"
+        return True
+
+    return bool(_mutate(mutate, now=now))
+
+
+def record_local_draw_progress(
+    request_id: str,
+    *,
+    stage: str,
+    status: str,
+    attempt: int | None = None,
+) -> bool:
+    if (
+        not isinstance(stage, str)
+        or not isinstance(status, str)
+        or stage not in LOCAL_DRAW_PROGRESS_STAGES
+        or status not in {"started", "completed", "failed"}
+    ):
+        return False
+    if attempt is not None and (type(attempt) is not int or attempt < 1):
+        return False
+    try:
+        return _record_local_draw_progress(
+            request_id,
+            stage=stage,
+            status=status,
+            attempt=attempt,
+            now=time.time(),
+        )
+    except Exception as exc:  # noqa: BLE001
+        _log_ledger_failure("local_draw_progress", request_id, exc)
+        return False
+
+
+def _record_local_draw_progress(
+    request_id: str,
+    *,
+    stage: str,
+    status: str,
+    attempt: int | None,
+    now: float,
+) -> bool:
+    def mutate(records: list[dict[str, Any]], current: float) -> bool:
+        record = _find_record(records, request_id)
+        if (
+            record is None
+            or record.get("capability") != "draw"
+            or record.get("local_draw_deadline") is None
+            or record.get("callback_received_at") is not None
+            or record.get("state") not in _ACTIVE_STATES
+        ):
+            return False
+        if _expire_unlocked([record], current):
+            return False
+        metadata = {} if attempt is None else {"attempt": attempt}
+        if _append_stage(record, "stage", current, detail=stage, status=status, metadata=metadata):
+            record["updated_at"] = current
         return True
 
     return bool(_mutate(mutate, now=now))
