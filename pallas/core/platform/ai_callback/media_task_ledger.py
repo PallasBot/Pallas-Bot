@@ -21,8 +21,8 @@ from pallas.core.platform.ai_callback.task_types import MEDIA_EXECUTION_FAILURES
 if TYPE_CHECKING:
     from collections.abc import Generator
 
-_DEFAULT_RETENTION_SEC = 7 * 86_400
-_DEFAULT_MAX_RECORDS = 500
+_DEFAULT_RETENTION_SEC = 14 * 86_400
+_DEFAULT_MAX_RECORDS = 1_000
 _DEFAULT_ACTIVE_TIMEOUT_SEC = 3_600
 _DEFAULT_DELIVERY_TIMEOUT_SEC = 300
 _RECONCILE_GRACE_SEC = 300
@@ -187,7 +187,7 @@ def _load_records(path: Path) -> list[dict[str, Any]]:
 
 def _save_records(path: Path, records: list[dict[str, Any]]) -> None:
     try:
-        atomic_write_text(path, json.dumps(records, ensure_ascii=False, indent=2) + "\n")
+        atomic_write_text(path, json.dumps(records, ensure_ascii=False, separators=(",", ":")) + "\n")
     except (OSError, TypeError, ValueError) as exc:
         raise MediaTaskLedgerError("媒体任务存储写入失败") from exc
 
@@ -409,6 +409,14 @@ def _prune(records: list[dict[str, Any]], now: float) -> list[dict[str, Any]]:
             (item for item in kept if item.get("state") not in _ACTIVE_STATES),
             key=lambda item: float(item.get("submitted_at") or 0),
         )
+        # Let other tasks use spare capacity, but evict these recent errors last.
+        errors = [
+            item
+            for item in older
+            if item.get("capability") == "draw" and item.get("state") in {"failed", "timeout", "interrupted"}
+        ]
+        protected = {item["request_id"] for item in errors[-max(1, max_records // 5) :]}
+        older.sort(key=lambda item: item["request_id"] in protected)
         overflow = len(kept) - max_records
         drop_ids = {item.get("request_id") for item in older[:overflow]}
         kept = [item for item in kept if item.get("request_id") not in drop_ids]
@@ -759,6 +767,13 @@ def _log_media_task_failure(record: dict[str, Any]) -> None:
     from pallas.core.foundation.logging.task_errors import record_task_error
 
     capability = str(record.get("capability") or "media")
+    if capability == "draw":
+        from pallas.core.foundation.task_body_observation import retain_failed_draw
+
+        try:
+            retain_failed_draw(_task_body_key(record))
+        except Exception as exc:
+            _log_ledger_failure("task_body", str(record.get("request_id") or ""), exc)
     stages = record.get("stages") if isinstance(record.get("stages"), list) else []
     lines: list[str] = []
     for stage in stages[-12:]:

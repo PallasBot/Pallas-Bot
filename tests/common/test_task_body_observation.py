@@ -29,10 +29,10 @@ def test_default_off_and_disable_erases_all_scopes(clock):
     assert body.read_task_body("turn", "first")["input_text"] == "hello"
     assert body.read_task_body("media", "first")["input_text"] == "draw a dog"
     assert body.read_task_body_previews("turn", ["first", "unrecorded"]) == {
-        "first": {"text": "hello", "expires_at": clock[0] + 24 * 3600}
+        "first": {"text": "hello", "expires_at": clock[0] + 48 * 3600}
     }
     assert body.read_task_body_previews("turn", ["first"], reply_ids={"first"}) == {
-        "first": {"text": "hello", "reply_text": "confirmed", "expires_at": clock[0] + 24 * 3600}
+        "first": {"text": "hello", "reply_text": "confirmed", "expires_at": clock[0] + 48 * 3600}
     }
     assert not body.set_task_body_enabled(False)
     assert not body.task_body_enabled()
@@ -96,3 +96,19 @@ def test_chat_pressure_preserves_recent_draw_bodies(clock, monkeypatch):
     assert body.read_task_body("turn", "2") is None
     clock[0] += body.RETENTION_HOURS * 3600
     assert body.read_task_body("media", "draw") is None
+
+
+def test_draw_preview_budget_evicts_only_oldest_thumbnails(clock, monkeypatch):
+    import json
+
+    body.set_task_body_enabled(True)
+    previews = [{"name": "黍", "thumbnail": "abc"}]
+    monkeypatch.setattr(body, "MAX_PREVIEW_BYTES", len(json.dumps(previews).encode()) * 2)
+    for key in ("a", "b", "c"):
+        body.record_task_body("media", key, input_text=key)
+        body.save_draw_previews(key, previews)
+    assert not body.read_draw_previews("a")
+    assert body.read_task_body("media", "a")["input_text"] == "a"
+    assert body.read_draw_previews("b") == body.read_draw_previews("c") == previews
+    body.save_draw_previews("a", previews * 4)
+    assert not body.read_draw_previews("a") and body.read_draw_previews("b")

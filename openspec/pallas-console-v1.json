@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Pallas-Bot 控制台 API",
-    "version": "v4.11.3-5-g285ee607-dirty",
+    "version": "v4.11.3-6-g78e79dca-dirty",
     "description": "仅包含控制台 API 前缀下的接口。"
   },
   "paths": {
@@ -47514,7 +47514,17 @@
           "retention_hours": {
             "type": "integer",
             "title": "Retention Hours",
-            "default": 24
+            "default": 48
+          },
+          "failed_draw_hours": {
+            "type": "integer",
+            "title": "Failed Draw Hours",
+            "default": 168
+          },
+          "max_records": {
+            "type": "integer",
+            "title": "Max Records",
+            "default": 20000
           }
         },
         "type": "object",

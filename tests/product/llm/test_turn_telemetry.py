@@ -877,7 +877,7 @@ async def test_console_scoped_ids_are_local_authenticated_and_expire(tmp_path, m
         body.set_task_body_enabled(True)
         body.set_task_body_enabled(False)
         assert (await client.get(f"{url}/{turn}", headers=auth)).json()["data"]["user_id"] == ids["user"]
-        now[0] += 24 * 3600
+        now[0] += 48 * 3600
         body.cleanup_task_bodies()
         assert (await client.get(f"{url}/{turn}", headers=auth)).json()["data"]["user_id"] is None
         assert body.read_turn_scopes([turn]) == {}

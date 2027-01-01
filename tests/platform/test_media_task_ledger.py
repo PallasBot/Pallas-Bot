@@ -1372,3 +1372,32 @@ async def test_local_draw_reason_archive_once_and_content_rejection(monkeypatch)
         # Generic callback or reconciliation may omit the structured execution summary.
         ledger.record_remote_media_failure(request_id, "sing", "failed", "task_failed")
         assert ledger.get_media_task(request_id)["failure_class"] == expected
+
+
+@pytest.mark.asyncio
+async def test_failed_draw_retention_preserves_only_text_under_success_pressure(monkeypatch):
+    from pallas.api.platform import begin_local_draw_observation, finish_local_draw_observation
+    from pallas.core.foundation import task_body_observation as body
+
+    now = time.time()
+    monkeypatch.setattr(time, "time", lambda: now)
+    monkeypatch.setattr(ledger, "media_task_max_records", lambda: 5)
+    body.set_task_body_enabled(True)
+    ident = dict(bot_id="1", group_id=2, user_id=3, start_time=now)
+    await begin_local_draw_observation("blocked", **ident, user_request="sample")
+    key = ledger._task_body_key(ledger.get_media_task("blocked"))
+    body.save_draw_previews(key, [{"name": "黍", "thumbnail": "abc"}])
+    await finish_local_draw_observation("blocked", **ident, succeeded=False, failure_class="local_content_rejected")
+    for i in range(6):
+        now += 1
+        await begin_local_draw_observation(str(i), **ident, user_request="ok")
+        await finish_local_draw_observation(str(i), **ident, succeeded=True)
+    now += 48 * 3600
+    body.cleanup_task_bodies()
+    record = ledger.get_media_task("blocked")
+    assert record and record["failure_class"] == "local_content_rejected"
+    saved = ledger.read_media_task_body(record)
+    assert saved["input_text"] == "sample" and "references" not in saved
+    assert ledger.read_media_task_body(ledger.get_media_task("5")) is None
+    now = ident["start_time"] + 168 * 3600
+    assert ledger.read_media_task_body(record) is None

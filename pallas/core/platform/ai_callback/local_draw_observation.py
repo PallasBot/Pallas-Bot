@@ -32,6 +32,7 @@ _SAFE_FAILURES = frozenset({
     "upstream_timeout",
     "upstream_rejected",
     "content_rejected",
+    "local_content_rejected",
 })
 
 

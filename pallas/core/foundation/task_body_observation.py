@@ -16,10 +16,12 @@ from pallas.core.foundation.paths import DATA_ROOT
 if TYPE_CHECKING:
     from collections.abc import Generator
 
-RETENTION_HOURS = 24
-MAX_RECORDS = 10_000
-MEDIA_RESERVE = 1_000
-MAX_SCOPE_RECORDS = 10_000
+RETENTION_HOURS = 48
+FAILED_DRAW_HOURS = 168
+MAX_RECORDS = 20_000
+MEDIA_RESERVE = 2_000
+MAX_PREVIEW_BYTES = 128 * 1024 * 1024
+MAX_SCOPE_RECORDS = 20_000
 _TURN_ID = re.compile(r"[0-9a-f]{32}")
 TEXT_LIMIT = 4_096
 PREVIEW_LIMIT = 120
@@ -70,6 +72,10 @@ def transaction(*, create: bool = False, timeout: float = 2) -> Generator[sqlite
             )
             connection.execute("""CREATE TRIGGER IF NOT EXISTS clear_draw_previews AFTER DELETE ON bodies
                 WHEN old.kind='media' BEGIN DELETE FROM draw_previews WHERE task_id=old.task_id; END""")
+            connection.execute("""CREATE TABLE IF NOT EXISTS failed_draws (
+                task_id TEXT PRIMARY KEY, preview_expiry REAL NOT NULL)""")
+            connection.execute("""CREATE TRIGGER IF NOT EXISTS clear_failed_draw AFTER DELETE ON bodies
+                WHEN old.kind='media' BEGIN DELETE FROM failed_draws WHERE task_id=old.task_id; END""")
             connection.execute("CREATE INDEX IF NOT EXISTS body_expiry ON bodies (expires_at)")
             connection.execute("""CREATE TABLE IF NOT EXISTS turn_scopes (
                 turn_id TEXT PRIMARY KEY, expires_at REAL NOT NULL,
@@ -288,25 +294,68 @@ def read_turn_scopes(turn_ids: list[str]) -> dict[str, dict[str, int | None]]:
         return {}
 
 
+def retain_failed_draw(task_id: str) -> None:
+    """Extend only an existing, unexpired body once, retaining the original thumbnail deadline."""
+    if not task_body_enabled():
+        return
+    with transaction(timeout=0.5) as connection:
+        if connection is None or not enabled_in_transaction(connection):
+            return
+        inserted = connection.execute(
+            "INSERT OR IGNORE INTO failed_draws SELECT task_id, expires_at FROM bodies "
+            "WHERE kind='media' AND task_id=? AND expires_at>?",
+            (task_id, time.time()),
+        )
+        if inserted.rowcount:
+            connection.execute(
+                "UPDATE bodies SET expires_at=expires_at+? WHERE kind='media' AND task_id=?",
+                ((FAILED_DRAW_HOURS - RETENTION_HOURS) * 3600, task_id),
+            )
+
+
 def cleanup_task_bodies() -> None:
     """Called at startup and periodically, including periods without new tasks."""
     with transaction() as connection:
         if connection is not None:
             purge_expired(connection, time.time())
+            connection.execute(
+                "DELETE FROM draw_previews WHERE task_id IN (SELECT task_id FROM failed_draws WHERE preview_expiry<=?)",
+                (time.time(),),
+            )
+            trim_draw_previews(connection)
             if not enabled_in_transaction(connection):
                 connection.execute("DELETE FROM bodies")
                 marker_path(task_body_path()).unlink(missing_ok=True)
 
 
 def save_draw_previews(task_id: str, previews: list[dict[str, str]]) -> None:
+    payload = json.dumps(previews).encode()
+    if len(payload) > MAX_PREVIEW_BYTES:
+        return
     with transaction(timeout=0.5) as connection:
         if connection is None or not enabled_in_transaction(connection):
             return
         connection.execute(
             "INSERT OR IGNORE INTO draw_previews SELECT task_id, ? FROM bodies "
             "WHERE kind='media' AND task_id=? AND expires_at>?",
-            (json.dumps(previews), task_id, time.time()),
+            (payload, task_id, time.time()),
         )
+        trim_draw_previews(connection)
+
+
+def trim_draw_previews(connection: sqlite3.Connection) -> None:
+    # New payloads are BLOBs so SQLite can count bytes without decoding every thumbnail.
+    connection.execute(
+        """
+            DELETE FROM draw_previews WHERE rowid IN (
+                SELECT id FROM (
+                    SELECT rowid AS id, SUM(length(thumbnails)) OVER (ORDER BY rowid DESC) AS used
+                    FROM draw_previews
+                ) WHERE used > ?
+            )
+        """,
+        (MAX_PREVIEW_BYTES,),
+    )
 
 
 def read_draw_previews(task_id: str) -> list[dict[str, str]]:
@@ -314,8 +363,8 @@ def read_draw_previews(task_id: str) -> list[dict[str, str]]:
         if connection is None or not enabled_in_transaction(connection):
             return []
         row = connection.execute(
-            "SELECT thumbnails FROM draw_previews JOIN bodies USING(task_id) "
-            "WHERE kind='media' AND task_id=? AND expires_at>?",
+            "SELECT thumbnails FROM draw_previews JOIN bodies USING(task_id) LEFT JOIN failed_draws USING(task_id) "
+            "WHERE kind='media' AND task_id=? AND COALESCE(preview_expiry, expires_at)>?",
             (task_id, time.time()),
         ).fetchone()
         return json.loads(row[0]) if row else []
