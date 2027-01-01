@@ -26,6 +26,7 @@ class MediaTaskStage(BaseModel):
     occurred_at: float | None = None
     attempt: int | None = None
     failure_class: str | None = None
+    failure_detail: str | None = None
 
 
 class MediaTaskRow(BaseModel):

@@ -138,6 +138,9 @@ def _safe_media_summary(values: dict[str, str | None]) -> dict[str, int | str]:
     failure = values.get("failure_class")
     if failure is not None and failure in MEDIA_EXECUTION_FAILURES:
         out["failure_class"] = failure
+    detail = values.get("failure_detail")
+    if detail:
+        out["failure_detail"] = re.sub(r"\s+", " ", str(detail)).strip()[:240]
     remote_id = values.get("remote_task_id")
     if remote_id and re.fullmatch(r"[A-Za-z0-9_-]{1,96}", remote_id):
         out["remote_task_id"] = remote_id

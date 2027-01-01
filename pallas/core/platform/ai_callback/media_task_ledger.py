@@ -48,6 +48,7 @@ _RESULT_KEYS = (
     "task_runtime_ms",
     "remote_task_id",
     "attempt",
+    "failure_detail",
 )
 _ACTIVE_STATES = frozenset({"submitted", "queued", "running", "delivering"})
 _TERMINAL_STATES = frozenset({"succeeded", "failed", "cancelled", "timeout", "interrupted"})
@@ -64,6 +65,7 @@ MEDIA_PROGRESS_STAGES = frozenset({
     "load_song",
     "cache_hit",
     "load_model",
+    "worker",
 })
 LOCAL_DRAW_PROGRESS_STAGES = frozenset({
     "draw_references",
@@ -260,7 +262,9 @@ def _normalize_record(raw: dict[str, Any]) -> dict[str, Any] | None:
             if status:
                 stage_row["status"] = status[:32]
             stage_row.update({
-                k: stage[k] for k in ("event_id", "occurred_at", "attempt", "failure_class") if k in stage
+                k: stage[k]
+                for k in ("event_id", "occurred_at", "attempt", "failure_class", "failure_detail")
+                if k in stage
             })
             stages.append(stage_row)
     if not stages:
@@ -786,12 +790,16 @@ def _log_media_task_failure(record: dict[str, Any]) -> None:
             parts.append(f"failure={stage['failure_class']}")
         if stage.get("detail"):
             parts.append(f"detail={str(stage['detail'])[:160]}")
+        if stage.get("failure_detail"):
+            parts.append(f"reason={str(stage['failure_detail'])[:240]}")
         lines.append(" · ".join(parts))
     details = record.get("details")
     if capability == "draw" and isinstance(details, dict):
         status = details.get("last_http_status")
         if type(status) is int and 100 <= status <= 599:
             lines.append(f"绘图网关 HTTP 状态：[{status}]")
+    if isinstance(details, dict) and details.get("failure_detail"):
+        lines.append(f"失败原因：[{str(details['failure_detail'])[:240]}]")
     if record_task_error(
         kind="media",
         task_id=str(record.get("request_id") or ""),
@@ -924,6 +932,7 @@ def record_media_task_progress(
     occurred_at: float | None = None,
     attempt: int | None = None,
     failure_class: str | None = None,
+    failure_detail: str | None = None,
 ) -> bool:
     metadata = {
         key: value
@@ -932,6 +941,9 @@ def record_media_task_progress(
             "occurred_at": occurred_at,
             "attempt": attempt,
             "failure_class": failure_class if failure_class in MEDIA_EXECUTION_FAILURES else None,
+            "failure_detail": _safe_scalar(failure_detail)[:240]
+            if status == "failed" and isinstance(failure_detail, str) and failure_detail.strip()
+            else None,
         }.items()
         if value is not None
     }

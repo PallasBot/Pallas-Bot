@@ -37,6 +37,7 @@ class MediaTaskProgressBody(BaseModel):
     occurred_at: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     attempt: int | None = Field(default=None, ge=1, le=1000)
     failure_class: str | None = Field(default=None, max_length=64)
+    failure_detail: str | None = Field(default=None, max_length=240)
 
 
 def _require_ai_bearer(authorization: str | None) -> None:
@@ -104,6 +105,7 @@ def register_ai_callback_http() -> None:
             occurred_at=body.occurred_at,
             attempt=body.attempt,
             failure_class=body.failure_class,
+            failure_detail=body.failure_detail,
         )
         return {"message": "ok" if recorded else "ignored"}
 
@@ -126,6 +128,7 @@ def register_ai_callback_http() -> None:
         history_summary: str | None = Form(None),
         history_keep_messages: int | None = Form(None),
         failure_class: str | None = Form(None),
+        failure_detail: str | None = Form(None),
         queue_wait_ms: str | None = Form(None),
         task_runtime_ms: str | None = Form(None),
         remote_task_id: str | None = Form(None),
@@ -158,6 +161,7 @@ def register_ai_callback_http() -> None:
             file=file,
             execution_summary={
                 "failure_class": failure_class,
+                "failure_detail": failure_detail,
                 "queue_wait_ms": queue_wait_ms,
                 "task_runtime_ms": task_runtime_ms,
                 "remote_task_id": remote_task_id,
