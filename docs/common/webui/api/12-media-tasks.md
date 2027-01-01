@@ -28,6 +28,8 @@
 
 阶段事件来自两侧：Bot 侧生命周期记录 `submitted`、`callback_received`、`delivery_started`、`succeeded` / `failed` / `cancelled` / `timeout` / `interrupted`；媒体服务侧通过 `POST /pallas/api/internal/media-tasks/{request_id}/progress`（AI Bearer 鉴权）推送 `event=stage`，`detail` 为阶段 ID（如 `queued`、`download`、`slice`、`separate`、`svc`、`mix`、`splice`、`synthesize`、`select_song`、`load_song`、`cache_hit`），`status` 为 `started` / `completed` / `failed`。内部进度接口只接受受控阶段与状态，任务不存在、已终态、收到回调或阶段不受支持时返回 `ignored`；只有实际领取的回调可纠正观测超时；任务管理器已确认的本地硬超时不可恢复。忽略或重复的进度不重写账本。
 
+失败阶段可包含 `failure_class` 和 `failure_detail`，最终失败详情可见于 `details.failure_detail`。例如，`slice_failed` 搭配 `chunk_out_of_range` 表示请求索引超出切片范围，搭配 `no_slices` 表示没有生成片段。详情仅保留已知原因码或异常类型，不包含上游异常正文。缺失或旧版未上报时允许为空。对于 `delivery_unknown`，网络异常或取消仅表示未能确认送达，不应自动重发。
+
 回调领取后独立使用 `PALLAS_MEDIA_TASK_DELIVERY_TIMEOUT_SEC`（默认 300 秒，且至少 OneBot 配置的 API 超时加 120 秒、最少 60 秒）处置缺失投递结果，与等待回调的 3600 秒静默期限和默认 86400 秒登记硬 TTL 区别。扫描只落观测中断；同一个已领取实例的明确结果可纠正，保留两次事件。远端可信 timeout 仅更新观测，不撤销 Bot 绑定。可选 `callback_binding_expired=true` 表示已知本地登记硬过期、不可再次投递；false 或缺失不代表具有发送资格。回调重复领取仍由原 TaskManager 拒绝。关闭远端核对时，定时扫描仍结束本地超时和中断记录。
 
 开启 `PALLAS_MEDIA_TASK_RECONCILE=true` 后，按上次核对时间或首次提交时间轮询最多 16 条，每轮最多 20 秒；单次请求 3 秒、响应上限 64 KiB。只接受与登记时提交服务指纹匹配的当前配置来源、Redis 数据源、request_id 和能力，不跟随重定向；旧记录无指纹时跳过远端核对。已软超时只在 300 秒内补查、不得恢复发送权限，硬期限优先。

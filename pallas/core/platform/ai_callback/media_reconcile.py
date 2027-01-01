@@ -126,6 +126,7 @@ async def reconcile_media_tasks_once() -> None:
                                 remote["state"],
                                 remote.get("failure_class"),
                                 origin=origin,
+                                stages=remote.get("stages"),
                             )
                     except Exception as exc:  # noqa: BLE001 - one bad candidate cannot stall the cycle
                         from nonebot import logger

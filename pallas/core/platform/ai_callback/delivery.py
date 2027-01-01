@@ -44,6 +44,7 @@ class MediaDeliveryEvidence:
     started_at: float | None = None
     finished_at: float | None = None
     confirmed: bool | None = None
+    failure_detail: str | None = None
 
     async def begin(self) -> None:
         from pallas.core.platform.ai_callback.media_task_ledger import record_media_task_delivery_started
@@ -77,8 +78,9 @@ async def _call_group_media_api(bot, group_id: int, message: Message, evidence: 
             await evidence.begin()
         try:
             await bot.call_api("send_group_msg", message=message, group_id=group_id)
-        except ActionFailed:
-            if evidence.started_at is not None:
+        except _CALLBACK_SEND_ERRORS as exc:
+            evidence.failure_detail = "ActionFailed" if isinstance(exc, ActionFailed) else "NetworkError"
+            if isinstance(exc, ActionFailed) and evidence.started_at is not None:
                 evidence.finish(False)
             raise
         evidence.finish(True)
@@ -238,6 +240,8 @@ async def send_group_image(
     if not image_bytes:
         return False
     if not image_api.is_valid_generated_image(image_bytes):
+        if evidence is not None:
+            evidence.failure_detail = "invalid_image"
         logger.warning(
             "AI callback rejected image for group [{}] with length [{}].",
             group_id,

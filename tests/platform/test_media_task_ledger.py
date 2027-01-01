@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from io import BytesIO
 from types import SimpleNamespace
@@ -336,10 +337,13 @@ async def test_runner_records_callback_outcomes_for_media_tasks(monkeypatch: pyt
         "speaker": "牛妹",
     }
     upload = UploadFile(filename="sing.mp3", file=BytesIO(b"ID3" + b"x" * 64))
-    assert await ai_callback_runner.run_ai_callback("sing-ok", status="success", file=upload) == {"message": "ok"}
+    assert await ai_callback_runner.run_ai_callback(
+        "sing-ok", status="success", file=upload, execution_summary={"failure_detail": "chunk_out_of_range"}
+    ) == {"message": "ok"}
     ok = ledger.get_media_task("sing-ok")
     assert ok is not None
     assert ok["state"] == "succeeded"
+    assert "failure_detail" not in ok["details"]
     assert ok["details"]["file_size"] == 67
     assert ok["details"]["song_name"] == "晴天"
     assert ok["details"]["song_artist"] == "周杰伦"
@@ -545,6 +549,76 @@ async def test_reconciliation_never_consumes_authoritative_callback() -> None:
     assert await TaskManager.claim_task("remote") is None
 
 
+async def test_late_failure_corrects_only_its_own_archive_entry(monkeypatch):
+    from pallas.core.foundation.logging import task_errors
+
+    monkeypatch.setattr(ai_callback_runner, "get_bot", lambda _: None)
+    monkeypatch.setattr(ai_callback_runner, "invoke_media_task_failure", lambda *_: True)
+    for task_id in ("late", "late-other"):
+        await TaskManager.add_task(task_id, make_task(task_id, start_time=time.time(), group_id=0, chunk_index=1))
+        ledger.record_remote_media_failure(task_id, "sing", "failed", "task_failed")
+    assert await ai_callback_runner.run_ai_callback(
+        "late",
+        status="failed",
+        execution_summary={"failure_class": "slice_failed", "failure_detail": "chunk_out_of_range"},
+    ) == {"message": "ok"}
+    assert ledger.get_media_task("late")["details"]["failure_detail"] == "chunk_out_of_range"
+    rows = task_errors.read_task_errors()
+    assert len(rows) == 2
+    assert any("late-other" in row["message"] and "task_failed" in row["message"] for row in rows)
+    corrected = next(row for row in rows if "[任务 late]" in row["message"])
+    assert "slice_failed" in corrected["message"] and "切片" in corrected["message"]
+    assert "chunk_out_of_range" in corrected["traceback"]
+
+
+def test_failed_progress_can_supply_missing_detail_without_reusing_old_attempts():
+    from pallas.core.foundation.logging import task_errors
+
+    for task_id in ("slice", "retried"):
+        ledger.record_media_task_submitted(task_id, make_task(task_id, start_time=time.time(), chunk_index=1))
+        failed = dict(stage="slice", status="failed", attempt=1)
+        assert ledger.record_media_task_progress(task_id, **failed, event_id="1:1")
+        assert ledger.record_media_task_progress(task_id, **failed, event_id="1:2", failure_detail="chunk_out_of_range")
+        assert ledger.record_media_task_progress(task_id, **failed, event_id="1:2", failure_detail="no_slices")
+        assert ledger.record_media_task_progress(task_id, **failed, event_id="1:3")
+        assert ledger.get_media_task(task_id)["stages"][-1]["failure_detail"] == "chunk_out_of_range"
+        if task_id == "retried":
+            assert ledger.record_media_task_progress(task_id, stage="slice", status="started", attempt=2)
+        ledger.record_media_task_outcome(task_id, succeeded=False, failure_class="task_failed")
+    first, retry = task_errors.read_task_errors()
+    assert "slice_failed" in first["message"] and "切片" in first["message"]
+    assert "chunk_out_of_range" in first["traceback"] and "no_slices" not in first["traceback"]
+    assert "task_failed" in retry["message"] and "切片" not in retry["message"]
+    assert "failure_detail" not in ledger.get_media_task("retried")["details"]
+
+
+def test_only_known_media_diagnostics_reach_storage_and_archives():
+    from pallas.core.foundation.logging import task_errors
+
+    ledger.record_media_task_submitted("unsafe", make_task("unsafe", "tts", start_time=time.time()))
+    private = "private-user-text https://user:private-pass@host/path?q=private-query"
+    assert ledger.record_media_task_progress(
+        "unsafe", stage="synthesize", status="failed", failure_class="synthesis_failed", failure_detail=private
+    )
+    ledger.record_media_task_outcome(
+        "unsafe", succeeded=False, failure_class="synthesis_failed", result={"failure_detail": f"RuntimeError: {private}"}
+    )
+    task = ledger.get_media_task("unsafe")
+    assert "failure_detail" not in task["stages"][1]
+    assert task["details"]["failure_detail"] == "RuntimeError"
+    assert "RuntimeError" in task_errors.read_task_errors()[0]["message"]
+    assert "private-" not in ledger.media_task_store_path().read_text()
+    assert "private-" not in task_errors.task_error_archive_path().read_text()
+    path = ledger.media_task_store_path()
+    legacy = json.loads(path.read_text())
+    legacy[0]["details"]["failure_detail"] = private
+    legacy[0]["stages"][1]["failure_detail"] = f"FileNotFoundError: {private}"
+    path.write_text(json.dumps(legacy))
+    restored = ledger.get_media_task("unsafe")
+    assert restored["stages"][1]["failure_detail"] == "FileNotFoundError"
+    assert "private-" not in str(restored)
+
+
 def test_claimed_delivery_abandoned_closes_after_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
     clock = {"now": 1_000.0}
     monkeypatch.setattr(ledger.time, "time", lambda: clock["now"])
@@ -700,6 +774,18 @@ async def test_real_callback_media_delivery_outcomes(monkeypatch, mode, expected
     row = ledger.get_media_task("outcome")
     assert row["state"] == expected
     assert row["failure_class"] == failure
+    diagnostic = {
+        "read_failed": "media_read_failed",
+        "no_bot": "bot_unavailable",
+        "explicit_failure": "ActionFailed",
+        "network_unknown": "NetworkError",
+        "cancelled": "CancelledError",
+    }.get(mode)
+    if diagnostic:
+        from pallas.core.foundation.logging.task_errors import read_task_errors
+
+        assert row["details"]["failure_detail"] == diagnostic
+        assert diagnostic in read_task_errors()[0]["message"]
     assert row["callback_wait_ms"] == 1_000
     assert row["delivery_ms"] == (500 if known_ms else None)
     if mode != "generation_failed":
@@ -852,6 +938,21 @@ async def test_reconciliation_budget_does_not_skip_tail_and_rejects_untrusted_re
     await media_reconcile.reconcile_media_tasks_once()
     assert visited == ["tail-0", "tail-1", "tail-2", "tail-3", "tail-0"]
     assert ledger.list_media_tasks()["counts"]["active"] == 4
+
+    async def trusted(_client, _base, request_id, _headers):
+        return {
+            "data_source": "redis",
+            "capability": "media.sing",
+            "request_id": request_id,
+            "state": "failed",
+            "failure_class": "slice_failed",
+            "stages": [{"stage": "slice", "status": "failed", "failure_detail": "no_slices"}],
+        }
+
+    monkeypatch.setattr(media_reconcile, "_fetch_execution", trusted)
+    clock[0] += 60
+    await media_reconcile.reconcile_media_tasks_once()
+    assert ledger.get_media_task("tail-0")["details"]["failure_detail"] == "no_slices"
 
 
 def test_origin_fingerprint_compatibility_and_legacy_timing():

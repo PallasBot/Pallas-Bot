@@ -53,10 +53,29 @@ def test_aux_sink_captures_errors_once_with_exception_and_redacts_credentials(mo
     path = archive.log_archive_path("log_errors")
     saved = path.read_text()
     assert "private-pass" not in saved and "private-key" not in saved and "configured-sentinel" not in saved
-    legacy = {"message": "{'Authorization': 'Bearer private-old'}", "traceback": 'password="private old"'}
+    legacy = {
+        "message": "{'Authorization': 'Bearer private-old'}",
+        "traceback": 'password="private old" Bearer private-token',
+    }
     path.write_text(json.dumps(legacy) + "\n")
     assert "private" not in str(archive.read_log_archive_entries("log_errors"))
     assert not archive.read_log_archive_entries("log_errors", matches=lambda row: "private" in str(row))
+    metrics._append_console_log_error({**legacy, "plugin": "fixture", "at": 1, "exc_type": "LogError"})
+    assert not metrics._log_error_log_public(q="private-token")
+
+
+def test_provider_error_summary_uses_structured_reason_and_http_status():
+    from pallas.product.llm.provider_client.errors import LlmProviderError
+
+    archive.install_error_archive_sink()
+    try:
+        raise LlmProviderError("upstream detail", status=429, failure_class="provider_failed")
+    except LlmProviderError:
+        logger.exception("provider request failed")
+    (row,) = archive.read_log_archive_entries("log_errors")
+    assert "HTTP 429" in row["message"] and "provider_failed" in row["message"]
+    assert "upstream detail" not in row["message"]
+    assert "LlmProviderError" in row["traceback"]
 
 
 def test_search_and_source_filter_before_limit():

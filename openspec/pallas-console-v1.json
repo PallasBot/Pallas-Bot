@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Pallas-Bot 控制台 API",
-    "version": "v4.11.3-6-g78e79dca-dirty",
+    "version": "v4.12.0-2-gdfe073cf",
     "description": "仅包含控制台 API 前缀下的接口。"
   },
   "paths": {
@@ -44445,6 +44445,17 @@
               }
             ],
             "title": "Failure Class"
+          },
+          "failure_detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Failure Detail"
           }
         },
         "type": "object",

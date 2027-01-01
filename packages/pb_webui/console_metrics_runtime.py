@@ -1592,11 +1592,11 @@ def _tb_and_exc_type_from_log_record(record: Any) -> tuple[str, str, str]:
 
 
 def _append_console_log_error(entry: dict[str, Any]) -> None:
-    from pallas.core.foundation.logging.log_error_archives import append_log_archive_entry
+    from pallas.core.foundation.logging.log_error_archives import append_log_archive_entry, redact_archive_fields
 
+    buf = {key: value for key, value in entry.items() if key != "raw_line"}
+    redact_archive_fields(buf)
     with _LOG_ERROR_JSONL_LOCK:
-        buf = entry.copy()
-        buf.pop("raw_line", None)
         _LOG_ERROR_BUFFER.append(buf)
         while len(_LOG_ERROR_BUFFER) > _LOG_ERROR_LOG_CAP:
             _LOG_ERROR_BUFFER.pop(0)

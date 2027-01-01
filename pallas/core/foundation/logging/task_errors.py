@@ -33,22 +33,29 @@ def record_task_error(
     task_id: str,
     title: str,
     error_code: str = "",
+    reason: str = "",
     detail: str = "",
     bot_id: int | None = None,
     group_id: int | None = None,
+    replace_existing: bool = False,
 ) -> bool:
-    """追加一条任务失败记录；任何持久化失败都不影响任务本身。"""
+    """归档任务失败。正式回调可更正同一媒体任务的观测结果。"""
     clean_id = _clip(task_id, 120)
     if not clean_id:
         return False
     task_kind = "media" if kind == "media" else "ai"
     clean_title = _clip(title or ("媒体任务" if kind == "media" else "AI 任务"), 120)
     clean_code = _clip(error_code or "task_failed", 160)
+    summary = f"{clean_title}失败 [任务 {clean_id}]：{clean_code}"
     lines = [
         f"任务类型：[{clean_title}]",
         f"任务 ID：[{clean_id}]",
         f"错误类别：[{clean_code}]",
     ]
+    if reason:
+        clean_reason = _clip(reason, 240)
+        summary += f" · {clean_reason}"
+        lines.append(f"失败原因：{clean_reason}")
     if bot_id is not None:
         lines.append(f"Bot：[{bot_id}]")
     if group_id is not None:
@@ -59,12 +66,14 @@ def record_task_error(
     return append_log_archive_entry(
         "task_errors",
         {
+            **({"event_id": f"media:{task_id}"} if task_kind == "media" else {}),
             "at": int(time.time()),
             "plugin": f"task/{task_kind}",
             "exc_type": "TaskError",
-            "message": f"{clean_title}失败 [任务 {clean_id}]：{clean_code}",
+            "message": summary,
             "traceback": "\n".join(lines),
         },
+        replace_existing=replace_existing,
     )
 
 

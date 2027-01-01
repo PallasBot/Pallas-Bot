@@ -131,16 +131,16 @@ async def _peek_callback_task(task_id: str) -> dict | None:
     return await TaskManager.get_task(task_id)
 
 
-def _safe_media_summary(values: dict[str, str | None]) -> dict[str, int | str]:
+def _safe_media_summary(values: dict[str, str | None], *, failed: bool) -> dict[str, int | str]:
+    from pallas.core.platform.ai_callback.media_failures import media_failure_detail
     from pallas.core.platform.ai_callback.task_types import MEDIA_EXECUTION_FAILURES
 
     out: dict[str, int | str] = {}
     failure = values.get("failure_class")
-    if failure is not None and failure in MEDIA_EXECUTION_FAILURES:
+    if failed and failure is not None and failure in MEDIA_EXECUTION_FAILURES:
         out["failure_class"] = failure
-    detail = values.get("failure_detail")
-    if detail:
-        out["failure_detail"] = re.sub(r"\s+", " ", str(detail)).strip()[:240]
+    if failed and (detail := media_failure_detail(values.get("failure_detail"))):
+        out["failure_detail"] = detail
     remote_id = values.get("remote_task_id")
     if remote_id and re.fullmatch(r"[A-Za-z0-9_-]{1,96}", remote_id):
         out["remote_task_id"] = remote_id
@@ -184,7 +184,7 @@ async def run_ai_callback(
     if delivery_source is not None:
         task = {**task, "delivery_source": delivery_source}
     is_media_task = str(task.get("task_type") or "").strip() in MEDIA_TASK_TYPES
-    media_summary = _safe_media_summary(execution_summary or {}) if is_media_task else {}
+    media_summary = _safe_media_summary(execution_summary or {}, failed=status == "failed") if is_media_task else {}
     evidence = MediaDeliveryEvidence(task_id, uuid4().hex) if is_media_task else None
     try:
         if evidence is not None:
@@ -224,6 +224,8 @@ async def run_ai_callback(
                 failure = "delivery_unknown"
             else:
                 failure = "delivery_failed"
+            if failure in {"delivery_failed", "delivery_unknown"} and not evidence.failure_detail:
+                evidence.failure_detail = type(exc).__name__
             await _finish_media_observation(
                 task_id, task, evidence, succeeded=evidence.confirmed is True, failure=failure, result=media_summary
             )
@@ -239,6 +241,8 @@ async def _finish_media_observation(
     failure: str | None,
     result: dict,
 ) -> None:
+    if failure in {"delivery_failed", "delivery_unknown"}:
+        result = {**result, "failure_detail": evidence.failure_detail}
     await asyncio.to_thread(
         record_media_task_outcome,
         task_id,
@@ -397,8 +401,12 @@ async def _run_claimed_callback(
         media_delivered: bool | None = None
         file_bytes_len: int | None = None
         if file and group_id and bot is not None:
+            if evidence is not None:
+                evidence.failure_detail = "media_read_failed"
             file_bytes = await file.read()
             file_bytes_len = len(file_bytes)
+            if evidence is not None:
+                evidence.failure_detail = None if file_bytes else "empty_media"
             logger.debug(
                 "AI callback read file for task [{}] from bot [{}] in group [{}]; type [{}], "
                 "bytes [{}], song [{}], chunk [{}], key [{}].",
@@ -466,6 +474,12 @@ async def _run_claimed_callback(
 
         if evidence is not None:
             media_succeeded = bool(media_delivered)
+            if file is None:
+                evidence.failure_detail = "missing_media"
+            elif not group_id:
+                evidence.failure_detail = "missing_target"
+            elif bot is None:
+                evidence.failure_detail = "bot_unavailable"
             result: dict[str, object] = dict(media_summary)
             if file_bytes_len is not None:
                 result["file_size"] = file_bytes_len

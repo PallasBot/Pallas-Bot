@@ -20,6 +20,17 @@ DEFAULT_FAIL_REPLY = "我习惯了站着不动思考。有时候啊，也会被�
 
 MediaSubmitFailure = Literal["submit_failed", "connect_failed", "submit_rejected", "auth_failed", "queue_failed"]
 MEDIA_SUBMIT_FAILURES = frozenset({"submit_failed", "connect_failed", "submit_rejected", "auth_failed", "queue_failed"})
+MEDIA_STAGE_FAILURES = {
+    "download": "download_failed",
+    "slice": "slice_failed",
+    "separate": "separation_failed",
+    "svc": "svc_failed",
+    "mix": "mix_failed",
+    "splice": "splice_failed",
+    "select_song": "song_selection_failed",
+    "load_song": "song_load_failed",
+    "synthesize": "synthesis_failed",
+}
 MEDIA_EXECUTION_FAILURES = frozenset({
     "timeout",
     "connect_error",
@@ -30,15 +41,7 @@ MEDIA_EXECUTION_FAILURES = frozenset({
     "rate_limited",
     "task_failed",
     "internal_error",
-    "download_failed",
-    "slice_failed",
-    "separation_failed",
-    "svc_failed",
-    "mix_failed",
-    "splice_failed",
-    "song_selection_failed",
-    "song_load_failed",
-    "synthesis_failed",
+    *MEDIA_STAGE_FAILURES.values(),
     "model_unavailable",
     "worker_lost",
     "queue_failed",

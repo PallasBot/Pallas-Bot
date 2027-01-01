@@ -35,12 +35,15 @@ _CREDENTIAL_RE = re.compile(
 )
 _URL_AUTH_RE = re.compile(r"(://)[^/\s:@]*:[^/\s@]+@")
 _URL_QUERY_RE = re.compile(r"(https?://[^\s?]+)\?(?:\[已屏蔽\]|[^\s\]\"']+)")
+_BEARER_RE = re.compile(r"""(?i)(\bbearer[ \t]+)(?:\[已屏蔽\]|[^\s,;\]"']+)""")
 _KEY_RE = re.compile(r"\b(?:sk-|pls_|gh[pousr]_)[A-Za-z0-9_-]{16,}\b")
 
 
-def redact_archive_fields(entry: dict[str, Any], secrets: list[str]) -> None:
-    from pallas.product.llm.secret_guard import redact_secrets
+def redact_archive_fields(entry: dict[str, Any], secrets: list[str] | None = None) -> None:
+    from pallas.product.llm.secret_guard import collect_secret_values, redact_secrets
 
+    if secrets is None:
+        secrets = collect_secret_values(read_only=True)
     for key in ("message", "traceback"):
         value = entry.get(key)
         if not isinstance(value, str):
@@ -48,6 +51,7 @@ def redact_archive_fields(entry: dict[str, Any], secrets: list[str]) -> None:
         value = _URL_AUTH_RE.sub(r"\1[已屏蔽]@", value)
         value = _URL_QUERY_RE.sub(r"\1?[已屏蔽]", value)
         value = _CREDENTIAL_RE.sub(r"\1[已屏蔽]", value)
+        value = _BEARER_RE.sub(r"\1[已屏蔽]", value)
         entry[key] = redact_secrets(_KEY_RE.sub("[已屏蔽]", value), secrets=secrets)[0]
 
 
@@ -139,12 +143,28 @@ def _trim_archive(path: Path) -> None:
         pass
 
 
-def append_log_archive_entry(name: LogArchiveName, entry: dict[str, Any]) -> bool:
-    try:
-        from pallas.product.llm.secret_guard import collect_secret_values
+def replace_archive_event(path: Path, event_id: str, line: str) -> bool:
+    """调用者持有归档锁。只有迟到的更正需要扫描文件。"""
+    if not path.is_file():
+        return False
+    rows = path.read_text(encoding="utf-8").splitlines()
+    for index in range(len(rows) - 1, -1, -1):
+        try:
+            row = json.loads(rows[index])
+        except ValueError:
+            continue
+        if isinstance(row, dict) and row.get("event_id") == event_id:
+            rows.pop(index)
+            rows.append(line)
+            atomic_write_text(path, "\n".join(rows))
+            return True
+    return False
 
+
+def append_log_archive_entry(name: LogArchiveName, entry: dict[str, Any], *, replace_existing: bool = False) -> bool:
+    try:
         clean = {key: value for key, value in entry.items() if key != "raw_line"}
-        redact_archive_fields(clean, collect_secret_values(read_only=True))
+        redact_archive_fields(clean)
         if isinstance(clean.get("message"), str):
             clean["message"] = clean["message"][:2000]
         if isinstance(clean.get("traceback"), str) and len(clean["traceback"]) > 50_000:
@@ -152,8 +172,10 @@ def append_log_archive_entry(name: LogArchiveName, entry: dict[str, Any]) -> boo
         line = json.dumps(clean, ensure_ascii=False) + "\n"
         with _archive_lock():
             path = log_archive_path(name, create=True)
-            with path.open("a", encoding="utf-8") as stream:
-                stream.write(line)
+            event_id = clean.get("event_id")
+            if not (replace_existing and event_id and replace_archive_event(path, event_id, line)):
+                with path.open("a", encoding="utf-8") as stream:
+                    stream.write(line)
             _trim_archive(path)
         return True
     except Exception:  # noqa: BLE001

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import threading
 import time
@@ -53,6 +54,33 @@ def _traceback_from_log_text(text: str) -> str:
     return raw[idx:].strip()
 
 
+def exception_diagnostics(exc: BaseException) -> list[str]:
+    """摘要仅提取结构化诊断，避免将异常正文复制进列表。"""
+    parts = []
+    if isinstance(exc, OSError) and type(exc.errno) is int:
+        parts.append(errno.errorcode.get(exc.errno, f"errno {exc.errno}"))
+    fields = vars(exc)
+    status = fields.get("status_code")
+    if "response" in fields:
+        from httpx import Response
+
+        if isinstance(fields["response"], Response):
+            status = fields["response"].status_code
+    if "failure_class" in fields:
+        from pallas.product.llm.provider_client.errors import LlmProviderError
+
+        if isinstance(exc, LlmProviderError):
+            status = exc.status
+            if exc.failure_class:
+                parts.append(exc.failure_class)
+    if type(status) is int and 100 <= status <= 599:
+        parts.append(f"HTTP {status}")
+    info = fields.get("info")
+    if isinstance(info, dict) and type(info.get("retcode")) is int:
+        parts.append(f"retcode {info['retcode']}")
+    return parts
+
+
 def parse_log_error_from_record(text: str, record: Any) -> tuple[str, str, str]:
     """从 loguru record取 (exc_type, message, traceback)。"""
     try:
@@ -65,8 +93,9 @@ def parse_log_error_from_record(text: str, record: Any) -> tuple[str, str, str]:
         ex = record["exception"]
     except Exception:
         ex = None
+    val = None
     if ex:
-        et = val = tb_obj = None
+        et = tb_obj = None
         try:
             if hasattr(ex, "type"):
                 et = ex.type
@@ -99,6 +128,10 @@ def parse_log_error_from_record(text: str, record: Any) -> tuple[str, str, str]:
         msg = (text or "")[:_MSG_MAX]
         if len(text or "") > _MSG_MAX:
             msg = msg + "…"
+    if isinstance(val, BaseException):
+        for part in exception_diagnostics(val):
+            if part not in msg:
+                msg = f"{msg} · {part}" if msg else part
     return exc_type, msg, tb
 
 
@@ -115,8 +148,11 @@ def _plugin_label_for_record(stem: str, record: Any) -> str:
 
 
 def append_shard_log_error(entry: dict[str, Any], *, stem: str) -> None:
+    from pallas.core.foundation.logging.log_error_archives import redact_archive_fields
+
     path = errors_jsonl_path(stem)
     line_obj = {k: v for k, v in entry.items() if k != "raw_line"}
+    redact_archive_fields(line_obj)
     line = json.dumps(line_obj, ensure_ascii=False) + "\n"
     with _APPEND_LOCK:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -162,6 +198,10 @@ def tail_errors_jsonl(path, *, limit: int) -> list[dict[str, Any]]:
         raw = path.read_text(encoding="utf-8").splitlines()
     except OSError:
         return []
+    from pallas.core.foundation.logging.log_error_archives import redact_archive_fields
+    from pallas.product.llm.secret_guard import collect_secret_values
+
+    secrets = collect_secret_values(read_only=True)
     out: list[dict[str, Any]] = []
     for line in raw[-limit:]:
         line = line.strip()
@@ -172,6 +212,7 @@ def tail_errors_jsonl(path, *, limit: int) -> list[dict[str, Any]]:
         except json.JSONDecodeError:
             continue
         if isinstance(row, dict):
+            redact_archive_fields(row, secrets)
             out.append(row)
     return out
 

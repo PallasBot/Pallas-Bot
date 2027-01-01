@@ -16,6 +16,12 @@ from typing import TYPE_CHECKING, Any
 
 from pallas.core.foundation.fs_lock import atomic_write_text, interprocess_file_lock
 from pallas.core.foundation.paths import plugin_data_dir
+from pallas.core.platform.ai_callback.media_failures import (
+    apply_execution_failure,
+    failed_stage_reason,
+    media_failure_detail,
+    media_failure_summary,
+)
 from pallas.core.platform.ai_callback.task_types import MEDIA_EXECUTION_FAILURES, MEDIA_TASK_TYPES
 
 if TYPE_CHECKING:
@@ -48,7 +54,6 @@ _RESULT_KEYS = (
     "task_runtime_ms",
     "remote_task_id",
     "attempt",
-    "failure_detail",
 )
 _ACTIVE_STATES = frozenset({"submitted", "queued", "running", "delivering"})
 _TERMINAL_STATES = frozenset({"succeeded", "failed", "cancelled", "timeout", "interrupted"})
@@ -262,14 +267,19 @@ def _normalize_record(raw: dict[str, Any]) -> dict[str, Any] | None:
             if status:
                 stage_row["status"] = status[:32]
             stage_row.update({
-                k: stage[k]
-                for k in ("event_id", "occurred_at", "attempt", "failure_class", "failure_detail")
-                if k in stage
+                k: stage[k] for k in ("event_id", "occurred_at", "attempt", "failure_class") if k in stage
             })
+            if status == "failed" and (diagnostic := media_failure_detail(stage.get("failure_detail"))):
+                stage_row["failure_detail"] = diagnostic
             stages.append(stage_row)
     if not stages:
         stages.append({"event": "submitted", "at": submitted_at, "detail": None})
     details = raw.get("details")
+    if isinstance(details, dict) and "failure_detail" in details:
+        details = details.copy()
+        diagnostic = media_failure_detail(details.pop("failure_detail"), delivery=True)
+        if state in {"failed", "interrupted"} and diagnostic:
+            details["failure_detail"] = diagnostic
     return {
         "request_id": request_id,
         "capability": capability,
@@ -324,6 +334,7 @@ def _append_stage(
         and stages[-1].get("status") == status
         and stages[-1].get("attempt") == meta.get("attempt")
         and stages[-1].get("failure_class") == meta.get("failure_class")
+        and ("failure_detail" not in meta or stages[-1].get("failure_detail") == meta["failure_detail"])
     ):
         return False
     if (
@@ -682,6 +693,7 @@ def _record_callback_received(
             record["finished_at"] = None
             record["failure_class"] = None
             record["error"] = None
+            record["details"].pop("failure_detail", None)
         record["callback_received_at"] = current
         record["processing_id"] = processing_id
         record["updated_at"] = current
@@ -744,45 +756,9 @@ def record_media_task_outcome(
         _log_ledger_failure("outcome", task_id, exc)
 
 
-def _execution_failure_reason(record: dict[str, Any], fallback: str) -> str:
-    """Use the latest trusted failed progress stage only for missing/generic terminal reasons."""
-    if fallback != "task_failed" or record.get("local_draw_deadline") is not None:
-        return fallback
-    stages = record.get("stages")
-    if isinstance(stages, list):
-        for stage in reversed(stages):
-            if not isinstance(stage, dict) or stage.get("event") != "stage":
-                continue
-            reason = stage.get("failure_class")
-            if stage.get("status") == "failed" and isinstance(reason, str) and reason in MEDIA_EXECUTION_FAILURES:
-                return reason
-            break  # A newer started/completed stage supersedes an older attempt failure.
-    return fallback
-
-
-def _log_media_task_failure(record: dict[str, Any]) -> None:
-    if record.get("error_logged"):
-        return
-    state = str(record.get("state") or "")
-    if state not in {"failed", "interrupted", "timeout"}:
-        return
-    # Task errors include terminal business failures (such as content rejection).
-    # They remain distinct from application exceptions in the task/media archive.
-    from pallas.core.foundation.logging.task_errors import record_task_error
-
-    capability = str(record.get("capability") or "media")
-    if capability == "draw":
-        from pallas.core.foundation.task_body_observation import retain_failed_draw
-
-        try:
-            retain_failed_draw(_task_body_key(record))
-        except Exception as exc:
-            _log_ledger_failure("task_body", str(record.get("request_id") or ""), exc)
-    stages = record.get("stages") if isinstance(record.get("stages"), list) else []
+def media_failure_timeline(record: dict[str, Any]) -> str:
     lines: list[str] = []
-    for stage in stages[-12:]:
-        if not isinstance(stage, dict):
-            continue
+    for stage in record["stages"][-12:]:
         parts = [str(stage.get("event") or "stage")]
         if stage.get("status"):
             parts.append(f"status={stage['status']}")
@@ -791,21 +767,37 @@ def _log_media_task_failure(record: dict[str, Any]) -> None:
         if stage.get("detail"):
             parts.append(f"detail={str(stage['detail'])[:160]}")
         if stage.get("failure_detail"):
-            parts.append(f"reason={str(stage['failure_detail'])[:240]}")
+            parts.append(f"reason={stage['failure_detail']}")
         lines.append(" · ".join(parts))
-    details = record.get("details")
-    if capability == "draw" and isinstance(details, dict):
-        status = details.get("last_http_status")
+    if record["capability"] == "draw":
+        status = record["details"].get("last_http_status")
         if type(status) is int and 100 <= status <= 599:
             lines.append(f"绘图网关 HTTP 状态：[{status}]")
-    if isinstance(details, dict) and details.get("failure_detail"):
-        lines.append(f"失败原因：[{str(details['failure_detail'])[:240]}]")
+    return "\n".join(lines)
+
+
+def _log_media_task_failure(record: dict[str, Any]) -> None:
+    if record["state"] not in {"failed", "interrupted", "timeout"}:
+        return
+    from pallas.core.foundation.logging.task_errors import record_task_error
+
+    capability = record["capability"]
+    if capability == "draw":
+        from pallas.core.foundation.task_body_observation import retain_failed_draw
+
+        try:
+            retain_failed_draw(_task_body_key(record))
+        except Exception as exc:
+            _log_ledger_failure("task_body", record["request_id"], exc)
+    failure = record["failure_class"]
     if record_task_error(
         kind="media",
-        task_id=str(record.get("request_id") or ""),
+        task_id=record["request_id"],
         title=f"媒体任务 · {capability}",
-        error_code=str(record.get("failure_class") or record.get("error") or state),
-        detail="\n".join(lines),
+        error_code=failure,
+        reason=media_failure_summary(failure, record["details"]),
+        detail=media_failure_timeline(record),
+        replace_existing=record.get("error_logged", False),
         bot_id=_int_or_none(record.get("bot_id"), minimum=1),
         group_id=_int_or_none(record.get("group_id"), minimum=0),
     ):
@@ -910,9 +902,7 @@ def _record_outcome(
         record["state"] = "interrupted" if failure_class == "delivery_unknown" else "failed"
         if local_draw_deadline is not None and failure_class == "cancelled":
             record["state"] = "cancelled"
-        record["failure_class"] = _execution_failure_reason(record, failure_class or "task_failed")
-        # Never store a raw exception string.
-        record["error"] = record["failure_class"]
+        apply_execution_failure(record, failure_class or "task_failed", (result or {}).get("failure_detail"))
         _append_stage(record, record["state"], current, detail or record["failure_class"])
         _log_media_task_failure(record)
         return None
@@ -941,9 +931,7 @@ def record_media_task_progress(
             "occurred_at": occurred_at,
             "attempt": attempt,
             "failure_class": failure_class if failure_class in MEDIA_EXECUTION_FAILURES else None,
-            "failure_detail": _safe_scalar(failure_detail)[:240]
-            if status == "failed" and isinstance(failure_detail, str) and failure_detail.strip()
-            else None,
+            "failure_detail": media_failure_detail(failure_detail) if status == "failed" else None,
         }.items()
         if value is not None
     }
@@ -1139,15 +1127,19 @@ def record_remote_media_failure(
     failure: Any,
     *,
     origin: str | None = None,
+    stages: object = None,
 ) -> None:
     """Record trusted execution failure/timeout without touching the callback registration."""
     if remote_state not in {"failed", "cancelled", "timeout"}:
         return
     reason = failure if isinstance(failure, str) and failure in MEDIA_EXECUTION_FAILURES else "task_failed"
+    diagnostic = None
     if remote_state == "cancelled":
         reason = "worker_lost"
     elif remote_state == "timeout":
         reason = "timeout"
+    elif isinstance(stages, list) and stages:
+        reason, diagnostic = failed_stage_reason(stages[-1], reason)
 
     def mutate(records: list[dict[str, Any]], now: float) -> None:
         record = _find_record(records, request_id)
@@ -1170,13 +1162,11 @@ def record_remote_media_failure(
         was_soft_timeout = record.get("state") == "timeout"
         record["state"] = {"cancelled": "interrupted", "failed": "failed", "timeout": "timeout"}[remote_state]
         record["observed_remote_terminal"] = True
-        terminal_reason = _execution_failure_reason(record, reason)
-        record["failure_class"] = terminal_reason
-        record["error"] = terminal_reason
+        apply_execution_failure(record, reason, diagnostic)
         if not was_soft_timeout:
             record["finished_at"] = now
             record["updated_at"] = now
-        _append_stage(record, record["state"], now, terminal_reason)
+        _append_stage(record, record["state"], now, record["failure_class"])
         _log_media_task_failure(record)
 
     _mutate(mutate)
