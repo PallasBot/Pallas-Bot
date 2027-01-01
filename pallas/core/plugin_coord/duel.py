@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from typing import TYPE_CHECKING, Any
 
 from pallas.core.plugin_coord._lazy import import_symbol_any
@@ -129,3 +130,14 @@ def reload_operators_cache() -> Any:
     if fn is None:
         return None
     return fn()
+
+
+def reload_loaded_operators_cache() -> Any:
+    """数据包发布后刷新已加载的决斗缓存，不主动加载可选插件。"""
+    if _reload_operators_cache is not None:
+        return _reload_operators_cache()
+    for module_path in (*_DUEL_OPS, "duel.arknights_ops"):
+        fn = getattr(sys.modules.get(module_path), "reload_operators_cache", None)
+        if callable(fn):
+            return fn()
+    return None

@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import sys
+from types import ModuleType
+from unittest.mock import Mock
+
 import pytest
 
 from pallas.core.plugin_coord import dream, duel, maa
@@ -41,3 +45,24 @@ def test_dream_coord_roundtrip_with_plugin() -> None:
     assert restored.image_bytes == b"\x89PNG"
     assert dream.drift_payload_to_dict(payload)["nickname"] == "博士"
     assert dream.drift_payload_from_dict(data).text == "梦话"
+
+
+def test_data_pack_reload_does_not_import_optional_duel(monkeypatch) -> None:
+    monkeypatch.setattr(duel, "_reload_operators_cache", None)
+    load = Mock(side_effect=AssertionError("optional plugin must not be imported"))
+    monkeypatch.setattr(duel, "import_symbol_any", load)
+    for path in (*duel._DUEL_OPS, "duel.arknights_ops"):
+        monkeypatch.delitem(sys.modules, path, raising=False)
+    assert duel.reload_loaded_operators_cache() is None
+    load.assert_not_called()
+
+    legacy = ModuleType("duel.arknights_ops")
+    legacy.reload_operators_cache = Mock(return_value=3)
+    monkeypatch.setitem(sys.modules, legacy.__name__, legacy)
+    assert duel.reload_loaded_operators_cache() == 3
+    legacy.reload_operators_cache.assert_called_once_with()
+    registered = Mock(return_value=4)
+    monkeypatch.setattr(duel, "_reload_operators_cache", registered)
+    assert duel.reload_loaded_operators_cache() == 4
+    registered.assert_called_once_with()
+    load.assert_not_called()

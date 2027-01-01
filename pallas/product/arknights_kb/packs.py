@@ -1,6 +1,5 @@
 """Bot 数据包注册表，独立 MCP 进程只读已发布的快照。"""
 
-import sys
 from pathlib import Path
 
 from pallas.core.foundation.paths import DATA_ROOT
@@ -26,12 +25,10 @@ def operators_status() -> tuple[bool, int, str]:
 
 def operators() -> str:
     from pallas.core.domain.arknights.packs import update_operators
+    from pallas.core.plugin_coord.duel import reload_loaded_operators_cache
 
     version = update_operators()
-    if "pallas_plugin_duel" in sys.modules or "duel" in sys.modules:
-        from pallas.core.plugin_coord.duel import reload_operators_cache
-
-        reload_operators_cache()
+    reload_loaded_operators_cache()
     return version
 
 
