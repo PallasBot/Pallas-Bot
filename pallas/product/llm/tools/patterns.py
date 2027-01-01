@@ -43,7 +43,10 @@ def asks_about_weather(text: str) -> bool:
 
 # 只为明确头像请求保留目标，不把「给我画一只猫」误当作头像改图。
 _DRAW_RECIPIENT = r"(?P<owner>我自己|你自己|自己|牛牛|我|你)"
-_DRAW_POLITE_PREFIX = r"^\s*(?:牛牛[，,\s]*)?(?:能不能|可以|能|请|麻烦)?\s*"
+_DRAW_POLITE_PREFIX = (
+    r"^\s*(?:牛牛画画\s*)?(?:牛牛[，,\s]*)?(?:能不能|可以|能|请|麻烦)?\s*"
+    r"(?:画(?:一下)?\s*)?"
+)
 _DRAW_AVATAR_EXPLICIT = re.compile(rf"{_DRAW_POLITE_PREFIX}(?:给|把|用|拿|将|帮)?\s*{_DRAW_RECIPIENT}(?:的)?头像")
 _DRAW_AVATAR_DECORATION = re.compile(
     rf"{_DRAW_POLITE_PREFIX}给\s*{_DRAW_RECIPIENT}\s*(?:"

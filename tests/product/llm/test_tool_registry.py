@@ -286,6 +286,8 @@ async def test_draw_command_dispatch_preserves_explicit_avatar_but_not_implicit_
         (Message(wake + MessageSegment.text(" 给我画个皇冠形状的蛋糕")), []),
         (Message(wake + MessageSegment.text(" 给我画个圣诞帽吧！")), [str(user_id)]),
         (Message(wake + MessageSegment.text(" 给我画个圣诞帽，红色的")), [str(user_id)]),
+        (Message(wake + MessageSegment.text(" 画我自己的头像")), [str(user_id)]),
+        (Message(MessageSegment.text("牛牛画画 画我自己的头像")), [str(user_id)]),
     ):
         event = SimpleNamespace(original_message=message)
         segments = invoke.serialize_event_source_segments(event, bot_id=bot_id)
