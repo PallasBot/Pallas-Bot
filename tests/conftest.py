@@ -6,6 +6,7 @@ Uses mongomock_motor to provide in-memory MongoDB for async tests.
 
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from threading import Lock
 
 import pytest
@@ -15,7 +16,6 @@ import pytest
 def webui_modules(monkeypatch):
     """只加载被测模块，避免插件入口在测试应用启动后注册中间件。"""
     import sys
-    from pathlib import Path
     from types import ModuleType
 
     package = ModuleType("packages.pb_webui")
@@ -53,6 +53,25 @@ def _reset_task_error_archive(tmp_path):
         yield
     finally:
         log_error_archives.log_archive_dir = original
+
+
+@pytest.fixture(autouse=True)
+def isolate_runtime_data(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """任务、插件和配置分别从环境变量、数据目录和仓库根目录定位持久化文件。"""
+    from pallas.core.foundation import paths
+    from pallas.core.foundation.config import repo_settings, webui_export_toml
+    from pallas.product.llm import providers_store
+
+    root = tmp_path / "runtime"
+    monkeypatch.setenv("PALLAS_DATA_DIR", str(root / "data"))
+    monkeypatch.setattr(paths, "DATA_ROOT", root / "data")
+    monkeypatch.setattr(repo_settings, "_REPO_ROOT", root)
+    monkeypatch.setattr(webui_export_toml, "_EXPORT_PATH", root / "config" / "pallas.webui.export.toml")
+    monkeypatch.setattr(providers_store, "DATA_ROOT", root / "data")
+    # 空目录会触发从同级 AI 仓导入服务商配置。
+    monkeypatch.setattr(providers_store, "_read_ai_providers_toml", lambda: None)
+    repo_settings.clear_merged_repo_settings_cache()
+    providers_store.clear_providers_store_cache()
 
 
 @pytest.fixture(autouse=True)

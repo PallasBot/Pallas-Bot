@@ -226,7 +226,7 @@ def test_explicit_repair_route_returns_redacted_summary_and_conflict(managed, mo
 
 @pytest.mark.parametrize("prepare_capabilities", [[], ["sing", "tts"]])
 def test_opt_in_bootstrap_aligns_first_and_redacts_logs(managed, monkeypatch, prepare_capabilities):
-    import time
+    from threading import Event
 
     from packages.pb_webui import ai_extension_api
     from packages.pb_webui.config import Config
@@ -238,6 +238,17 @@ def test_opt_in_bootstrap_aligns_first_and_redacts_logs(managed, monkeypatch, pr
         media_install_preflight,
     )
     from pallas.core.platform.ai_callback import ai_bearer
+
+    finished = Event()
+    run_install = ai_install_progress.run_ai_install_job
+
+    async def run_and_signal(*args, **kwargs):
+        try:
+            await run_install(*args, **kwargs)
+        finally:
+            finished.set()
+
+    monkeypatch.setattr(ai_install_progress, "run_ai_install_job", run_and_signal)
 
     async def prepare(job, chosen, **_kwargs):
         assert job.result["runtime_verified"] is True
@@ -292,12 +303,9 @@ def test_opt_in_bootstrap_aligns_first_and_redacts_logs(managed, monkeypatch, pr
             )
             assert started.status_code == 200
             job_id = started.json()["data"]["job_id"]
-            for _ in range(200):
-                response = client.get(f"/api/ai-extension/install/jobs/{job_id}")
-                job = response.json()["data"]
-                if job["phase"] in ("done", "failed"):
-                    break
-                time.sleep(0.005)
+            assert finished.wait(timeout=15), "媒体安装任务未在超时前结束"
+            response = client.get(f"/api/ai-extension/install/jobs/{job_id}")
+            job = response.json()["data"]
             assert job["phase"] == "done"
             assert job["result"]["token_alignment"]["generated"] is True
             if prepare_capabilities:

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-import time
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -31,7 +31,7 @@ from pallas.product.llm.reply_shape import ReplyShapePolicy
 from pallas.product.llm.session_store import LlmChatTurn
 from pallas.product.llm.turn_policy import TurnPolicy
 
-NOW = int(time.time())
+NOW = 1_800_000_000
 
 
 def _invite_turn(*, user_id: int = 7, age: int = 10, text: str = "我想邀请牛牛进群") -> LlmChatTurn:
@@ -43,6 +43,8 @@ def real_llm_chat_faq(monkeypatch: pytest.MonkeyPatch) -> KnowledgeSourceDecl:
     """真实 llm_chat.faq 声明（静态读取插件元数据，不 mock 假 FAQ）。"""
     from packages.llm_chat import __plugin_meta__
 
+    # 参数化历史在收集阶段构造，执行时用同一时钟判断未来和过期消息。
+    monkeypatch.setattr("pallas.product.llm.knowledge.inject.time", SimpleNamespace(time=lambda: NOW))
     faq = next(decl for decl in knowledge_sources_from_metadata(__plugin_meta__) if decl.source_id == "llm_chat.faq")
     monkeypatch.setattr(
         "pallas.product.llm.knowledge.registry.iter_loaded_plugin_knowledge_sources",

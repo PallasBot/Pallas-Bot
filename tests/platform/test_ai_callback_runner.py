@@ -920,7 +920,13 @@ async def test_run_ai_callback_sing_media_failure_is_not_success(monkeypatch: py
 
 
 @pytest.mark.asyncio
-async def test_run_ai_callback_draw_media_failure_is_not_success(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_run_ai_callback_draw_media_failure_is_not_success(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    from pallas.core.foundation.task_body_observation import task_body_path
+    from pallas.core.platform.ai_callback.media_task_ledger import get_media_task, media_task_store_path
+
+    assert media_task_store_path().is_relative_to(tmp_path)
+    assert task_body_path().is_relative_to(tmp_path)
+
     bot = MagicMock()
     monkeypatch.setattr(ai_callback_runner, "get_bot", lambda _bot_id: bot)
     monkeypatch.setattr(
@@ -942,6 +948,7 @@ async def test_run_ai_callback_draw_media_failure_is_not_success(monkeypatch: py
     result = await ai_callback_runner.run_ai_callback("draw-task-failed", status="success", file=upload)
 
     assert result == {"message": "failed"}
+    assert get_media_task("draw-task-failed")["state"] == "failed"
 
 
 @pytest.mark.asyncio

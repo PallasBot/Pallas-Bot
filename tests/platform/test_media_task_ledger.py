@@ -18,17 +18,14 @@ from pallas.core.platform.ai_callback import runner as ai_callback_runner
 
 
 @pytest.fixture(autouse=True)
-def isolate_media_task_ledger(monkeypatch: pytest.MonkeyPatch, tmp_path):
-    path = tmp_path / "media_tasks.json"
-    monkeypatch.setattr(ledger, "media_task_store_path", lambda: path)
-    monkeypatch.setattr("pallas.core.foundation.task_body_observation.task_body_path", lambda: tmp_path / "body.sqlite3")
+def isolate_media_task_ledger(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.delenv("PALLAS_BOT_ROLE", raising=False)
     monkeypatch.setattr("pallas.core.platform.coord.redis_settings.coord_redis_task_required", lambda: False)
     monkeypatch.setattr("pallas.core.platform.coord.redis_settings.coord_redis_enabled", lambda: False)
     monkeypatch.setattr(TaskManager, "_tasks", {})
     monkeypatch.setattr(TaskManager, "_terminal", {})
     monkeypatch.setattr(TaskManager, "_lock", asyncio.Lock())
-    return path
+    return ledger.media_task_store_path()
 
 
 def make_task(task_id: str, task_type: str = "sing", *, group_id: int = 2, bot_id: str = "1", **extra):
