@@ -1531,3 +1531,50 @@ async def test_kernel_ignores_retired_semantic_direct_candidate(
         metadata={"bot_id": 99, "group_id": 42, "give_space": True, "user_text": "又炸了"}, cfg=cfg,
     )
     assert delivered == ["安全回复", "安全回复"]
+
+
+@pytest.mark.asyncio
+async def test_kernel_chat_job_skips_persona_retry_after_same_user_cancel(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pallas.product.llm import kernel_runner
+    from pallas.product.llm.group_activity import clear_group_activity_for_tests, observe_human_message
+
+    clear_group_activity_for_tests()
+    observe_human_message(42, 7, message_id=501, text="帮我看看")
+    monkeypatch.setenv("PALLAS_DATA_DIR", str(tmp_path))
+    cfg = LlmConfig(
+        llm_chat_enabled=True,
+        llm_persona_output_firewall={"enabled": True, "strategy": "retry_then_fallback", "max_retries": 1},
+    )
+    _allow_live_llm_gate(monkeypatch, cfg)
+    calls = 0
+    delivered: list[tuple[str, str | None]] = []
+
+    async def fake_complete(**_kwargs):
+        nonlocal calls
+        calls += 1
+        observe_human_message(42, 7, message_id=502, text="算了不用了")
+        return "作为人工智能语言模型，我来帮你。", {"role": "assistant", "content": "作为人工智能语言模型，我来帮你。"}
+
+    async def fake_deliver(_task_id, *, text=None, agent_trace=None, **_kwargs):
+        delivered.append((str(text or ""), agent_trace))
+        return {"message": "ok"}
+
+    monkeypatch.setattr(kernel_runner, "complete_with_tool_loop", fake_complete)
+    monkeypatch.setattr(kernel_runner, "deliver_llm_chat_result", fake_deliver)
+    monkeypatch.setattr("pallas.product.llm.runtime_debug.append_runtime_trace", lambda **_kwargs: None)
+
+    await kernel_runner.run_kernel_chat_job(
+        "cancel-before-retry",
+        system_prompt="sys",
+        messages=[{"role": "user", "content": "帮我看看"}],
+        metadata={"bot_id": 99, "group_id": 42, "user_id": 7, "message_id": 501, "user_text": "帮我看看"},
+        cfg=cfg,
+    )
+
+    assert calls == 1
+    assert len(delivered) == 1
+    assert delivered[0][0] == ""
+    assert "user_cancelled" in str(delivered[0][1] or "")
+    clear_group_activity_for_tests()

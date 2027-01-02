@@ -7,10 +7,14 @@ import json
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
+from nonebot import logger
+
+from pallas.product.llm.availability import LlmChatExitGateError
 from pallas.product.llm.config import LlmConfig, get_llm_config
 from pallas.product.llm.event_observation import record_provider_prompt_hit
 from pallas.product.llm.message_guard import with_system_instruction
 from pallas.product.llm.provider_client import complete_chat_message
+from pallas.product.llm.provider_client.errors import LlmProviderError
 from pallas.product.llm.tools.arguments import (
     MAX_TOOL_CALLS_PER_RESPONSE,
     normalize_and_validate_tool_arguments,
@@ -199,6 +203,37 @@ _TOOL_FAILURE_CONTRACT = (
     "【工具结果约束】上一轮有工具调用失败或未执行。不要声称已成功、已完成或已派发；"
     "按工具结果如实说明，缺少必填参数时先自然追问，必要时修正参数后重试一次。"
 )
+_FINAL_ANSWER_INSTRUCTION = (
+    "根据已经取得的工具结果，按你平时的说话语气直接回答当前问题；"
+    "有依据就给结论，没查全或工具失败就自然直说，不要用客服腔或系统报错口吻；"
+    "不要继续调用工具，也不要输出 PASS。"
+)
+_CLOSING_NARROW_INSTRUCTION = (
+    "当前已接近最后一轮收口，不要再发起查询或动作工具；"
+    "请基于已有结果按平时语气直接回复，必要时仅使用 chat.reply 收尾，不要用客服腔。"
+)
+_FALLBACK_MEDIA_UNAVAILABLE = "这下没唤起来，过会儿再叫我吧。"
+_FALLBACK_SOCIAL_UNAVAILABLE = "刚没查上群里这边的名单，晚点再看吧。"
+_FALLBACK_EMPTY_TOOL_CLOSURE = "刚查了一圈还没捞全，你换个问法或者等会儿再问我。"
+
+
+class _SameUserDriftCancelError(LlmChatExitGateError):
+    """同用户在等待模型或工具期间明确取消，用于立即打断 provider 重试链。"""
+
+
+def narrow_schemas_for_closing_round(schemas: list[Any], reply_tool_name: str) -> list[Any]:
+    """临近收口轮时收窄工具集：仅保留显式回复工具，关闭继续查询与动作。"""
+    from pallas.product.llm.tools.registry import from_provider_tool_name
+
+    narrowed: list[Any] = []
+    for item in schemas:
+        if not isinstance(item, dict):
+            continue
+        fn = item.get("function") if isinstance(item.get("function"), dict) else {}
+        raw = str(fn.get("name") or item.get("name") or "").strip()
+        if raw and from_provider_tool_name(raw) == reply_tool_name:
+            narrowed.append(item)
+    return narrowed
 
 
 _RETRYABLE_TOOL_ERRORS = frozenset({
@@ -443,11 +478,13 @@ async def complete_with_tool_loop(
     async def check_exit_gate() -> None:
         if exit_gate is not None:
             await exit_gate(side_effect_started=side_effect_started)
+        if cancel_reason := current_user_cancel_reason():
+            raise _SameUserDriftCancelError(cancel_reason, side_effect_started=side_effect_started)
 
     async def complete_active_chat_message(*args, **kwargs):
         nonlocal reply_inputs
         await check_exit_gate()
-        if exit_gate is not None:
+        if exit_gate is not None or drift_enabled:
             kwargs["exit_gate"] = check_exit_gate
         if turn_budget is not None:
             kwargs["turn_budget"] = turn_budget
@@ -517,6 +554,80 @@ async def complete_with_tool_loop(
         if method:
             options["request_method"] = method
     context = ToolInvokeContext.from_payload(meta, turn_budget=turn_budget)
+    drift_enabled = bool(
+        context is not None
+        and context.group_id is not None
+        and context.group_id > 0
+        and context.user_id > 0
+        and not meta.get("offline_replay")
+        and not meta.get("notification_kind")
+    )
+    drift_anchor: tuple[int, int] | None = None
+    last_injected_drift_seq: int | None = None
+    if drift_enabled and context is not None:
+        from pallas.product.llm.group_activity import capture_turn_drift_anchor
+
+        raw_anchor = meta.get("turn_drift_anchor")
+        if (
+            isinstance(raw_anchor, (tuple, list))
+            and len(raw_anchor) == 2
+            and all(isinstance(v, int) and not isinstance(v, bool) for v in raw_anchor)
+        ):
+            drift_anchor = (raw_anchor[0], raw_anchor[1])
+        else:
+            drift_anchor = capture_turn_drift_anchor(context.group_id, source_message_id=context.message_id)
+        if drift_anchor is not None:
+            last_injected_drift_seq = drift_anchor[1]
+
+    def current_user_cancel_reason() -> str:
+        if not drift_enabled or context is None:
+            return ""
+        from pallas.product.llm.group_activity import same_user_cancel_reason
+
+        return same_user_cancel_reason(
+            context.group_id,
+            user_id=context.user_id,
+            source_message_id=context.message_id,
+            anchor=drift_anchor,
+        )
+
+    def finish_user_cancelled(reason: str) -> tuple[str, dict[str, Any]]:
+        agent_trace["status"] = "skipped"
+        agent_trace["user_cancel_reason"] = reason
+        agent_trace["reply_source"] = "generate"
+        agent_trace["final_stage"] = "generate"
+        logger.info(
+            "LLM tool loop stopped early due to same-user cancel [{}] in group [{}]",
+            reason,
+            context.group_id if context is not None else None,
+        )
+        return "", {"role": "assistant", "content": "", "_agent_trace": agent_trace}
+
+    def inject_same_user_drift_note() -> None:
+        nonlocal last_injected_drift_seq
+        if not drift_enabled or context is None or drift_anchor is None:
+            return
+        from pallas.product.llm.group_activity import (
+            format_same_user_drift_note,
+            same_user_messages_after_anchor,
+        )
+
+        newer = same_user_messages_after_anchor(
+            context.group_id,
+            user_id=context.user_id,
+            source_message_id=context.message_id,
+            anchor=drift_anchor,
+            after_seq=last_injected_drift_seq,
+        )
+        if not newer:
+            return
+        last_injected_drift_seq = newer[-1].seq
+        note = format_same_user_drift_note(newer)
+        if not note:
+            return
+        working.append({"role": "user", "content": note})
+        agent_trace["drift_notes_injected"] = int(agent_trace.get("drift_notes_injected") or 0) + 1
+
     if tools_enabled and context is not None:
         from pallas.product.llm.tools.pending_args import (
             pending_tool_draft,
@@ -570,16 +681,21 @@ async def complete_with_tool_loop(
 
     if not tools_enabled:
         record_provider_prompt_hit(working)
-        last_message = await complete_active_chat_message(
-            working,
-            model=model,
-            options=options,
-            tools=None,
-            cfg=c,
-            task=task,
-            prepare_candidate_messages=prepare_candidate,
-            **telemetry_kwargs,
-        )
+        try:
+            last_message = await complete_active_chat_message(
+                working,
+                model=model,
+                options=options,
+                tools=None,
+                cfg=c,
+                task=task,
+                prepare_candidate_messages=prepare_candidate,
+                **telemetry_kwargs,
+            )
+        except _SameUserDriftCancelError as exc:
+            return finish_user_cancelled(exc.reason)
+        if cancel_reason := current_user_cancel_reason():
+            return finish_user_cancelled(cancel_reason)
         content = str(last_message.get("content", "") or "").strip()
         assistant_message = dict(last_message)
         assistant_message.pop("_agent_trace", None)
@@ -696,17 +812,49 @@ async def complete_with_tool_loop(
     last_query_previews: dict[str, str] = {}
     force_final_answer = False
     completed_tool_calls = 0
+    non_reply_tool_calls = 0
     turn_action_untrusted = False
     turn_truncated = False
     turn_action_ambiguous = False
     failure_notice_sent = False
     budget_stop_reason = "deadline_exceeded"
-    final_answer_instruction = (
-        "根据已经取得的工具结果直接回答当前问题；有依据就给结论，资料不足就明确说明不足；"
-        "不要继续调用工具，也不要输出 PASS。"
-    )
 
     from pallas.product.llm.tools.reply import CHAT_REPLY_NAME, extract_chat_reply_text
+
+    def colloquial_empty_fallback(*, stage: str) -> str:
+        logger.warning(
+            "LLM tool loop got empty closing reply at [{}] after [{}] tool call(s), using colloquial fallback",
+            stage,
+            int(agent_trace.get("tool_call_count") or 0),
+        )
+        return _FALLBACK_EMPTY_TOOL_CLOSURE
+
+    def required_tool_closed_reply(
+        *,
+        status: str,
+        message_source: dict[str, Any],
+        round_trace_item: dict[str, Any] | None = None,
+        is_media: bool = False,
+        record_no_call: bool = False,
+    ) -> tuple[str, dict[str, Any]]:
+        content = _FALLBACK_MEDIA_UNAVAILABLE if is_media else _FALLBACK_SOCIAL_UNAVAILABLE
+        logger.info(
+            "LLM tool loop closed fail-closed with status [{}] for task [{}]",
+            status,
+            task,
+        )
+        agent_trace["status"] = status
+        agent_trace["reply_source"] = status
+        agent_trace["final_stage"] = status
+        if round_trace_item is not None:
+            agent_trace["rounds"].append(round_trace_item)
+        assistant_message = dict(message_source)
+        assistant_message.setdefault("role", "assistant")
+        assistant_message["content"] = content
+        assistant_message["_agent_trace"] = agent_trace
+        if record_no_call:
+            record_bot_llm_task(task, "tool_session_no_call")
+        return content, assistant_message
 
     def budget_allow_reply() -> bool:
         """保守降级：本 turn 有未执行拒绝/失败 / 截断 / 结果不明时不复用既有 chat.reply。"""
@@ -714,7 +862,9 @@ async def complete_with_tool_loop(
 
     def finish_without_llm(*, reason: str = "deadline_exceeded") -> tuple[str, dict[str, Any]]:
         """预算耗尽时不再请求模型：只用可信的 chat.reply 或诚实沉默收尾。"""
-        if budget_allow_reply():
+        if social_tool_required and not social_tool_succeeded:
+            content, reply_source = "", "required_tool_missing"
+        elif budget_allow_reply():
             content, reply_source = resolve_visible_reply_after_tools(
                 freeform_content="",
                 reply_texts=reply_texts,
@@ -732,6 +882,27 @@ async def complete_with_tool_loop(
         assistant_message = {"role": "assistant", "content": content, "_agent_trace": agent_trace}
         return content, assistant_message
 
+    def handle_post_tool_no_output(round_number: int) -> tuple[str, dict[str, Any]]:
+        tool_calls_done = int(agent_trace.get("tool_call_count") or 0)
+        content, reply_source = resolve_visible_reply_after_tools(
+            freeform_content="",
+            reply_texts=reply_texts,
+            side_effect_ok=side_effect_ok,
+            visible_delivery_ok=visible_delivery_ok,
+            tool_call_count=tool_calls_done,
+        )
+        final_stage = reply_source
+        if not content and reply_source == "generate" and tool_calls_done > 0:
+            content = colloquial_empty_fallback(stage="provider_no_output")
+            reply_source = "max_rounds_fallback"
+            final_stage = "max_rounds_fallback"
+        agent_trace["rounds"].append({"round": round_number, "tool_calls": [], "calls": []})
+        agent_trace["reply_source"] = reply_source
+        agent_trace["final_stage"] = final_stage
+        assistant_message = {"role": "assistant", "content": content, "_agent_trace": agent_trace}
+        record_bot_llm_task(task, "tool_session_called")
+        return content, assistant_message
+
     def add_system_instruction(instruction: str) -> None:
         nonlocal original_end, working
         updated = with_system_instruction(working, instruction)
@@ -739,11 +910,19 @@ async def complete_with_tool_loop(
         working = updated
 
     async def complete_final_answer(round_number: int) -> tuple[str, dict[str, Any]]:
-        add_system_instruction(final_answer_instruction)
-        record_provider_prompt_hit(working)
+        if social_tool_required and not social_tool_succeeded:
+            return required_tool_closed_reply(
+                status="required_tool_missing",
+                message_source=last_message,
+                record_no_call=True,
+            )
+        if cancel_reason := current_user_cancel_reason():
+            return finish_user_cancelled(cancel_reason)
+        closing_messages = with_system_instruction(working, _FINAL_ANSWER_INSTRUCTION)
+        record_provider_prompt_hit(closing_messages)
         try:
             final_message = await complete_active_chat_message(
-                working,
+                closing_messages,
                 model=model,
                 options=dict(options),
                 tools=None,
@@ -752,24 +931,38 @@ async def complete_with_tool_loop(
                 prepare_candidate_messages=prepare_candidate,
                 **telemetry_kwargs,
             )
+        except _SameUserDriftCancelError as exc:
+            return finish_user_cancelled(exc.reason)
         except LlmTurnBudgetExceeded as exc:
             budget_stop_reason = exc.reason
             return finish_without_llm(reason=budget_stop_reason)
+        except LlmProviderError as exc:
+            if exc.failure_class == "no_output" and int(agent_trace.get("tool_call_count") or 0) > 0:
+                return handle_post_tool_no_output(round_number)
+            raise
+        if cancel_reason := current_user_cancel_reason():
+            return finish_user_cancelled(cancel_reason)
         provider_trace = final_message.get("_provider_trace")
         if isinstance(provider_trace, dict):
             agent_trace["provider_calls"].append(provider_trace)
         final_round = {"round": round_number, "tool_calls": [], "calls": []}
         freeform = str(final_message.get("content", "") or "").strip()
+        tool_calls_done = int(agent_trace.get("tool_call_count") or 0)
         content, reply_source = resolve_visible_reply_after_tools(
             freeform_content=freeform,
             reply_texts=reply_texts,
             side_effect_ok=side_effect_ok,
             visible_delivery_ok=visible_delivery_ok,
-            tool_call_count=int(agent_trace.get("tool_call_count") or 0),
+            tool_call_count=tool_calls_done,
         )
+        final_stage = "final_answer"
+        if not content and reply_source == "generate" and not freeform and tool_calls_done > 0:
+            content = colloquial_empty_fallback(stage="final_answer")
+            reply_source = "max_rounds_fallback"
+            final_stage = "max_rounds_fallback"
         agent_trace["rounds"].append(final_round)
         agent_trace["reply_source"] = reply_source
-        agent_trace["final_stage"] = "final_answer"
+        agent_trace["final_stage"] = final_stage
         assistant_message = dict(final_message)
         assistant_message.setdefault("role", "assistant")
         assistant_message["content"] = content
@@ -777,10 +970,13 @@ async def complete_with_tool_loop(
         record_bot_llm_task(task, "tool_session_called")
         return content, assistant_message
 
-    for round_idx in range(max(2, max_rounds)):
+    total_rounds = max(2, max_rounds)
+    for round_idx in range(total_rounds):
         if turn_budget is not None and (turn_budget.expired() or turn_budget.http_attempts_exhausted()):
             budget_stop_reason = "deadline_exceeded" if turn_budget.expired() else "http_attempts_exhausted"
             return finish_without_llm(reason=budget_stop_reason)
+        if cancel_reason := current_user_cancel_reason():
+            return finish_user_cancelled(cancel_reason)
         if force_final_answer:
             return await complete_final_answer(round_idx + 1)
         round_options = dict(options)
@@ -788,14 +984,27 @@ async def complete_with_tool_loop(
             round_options["tool_choice"] = "required"
         # provider 请求前冻结独立快照：等待期间外部改写 metadata schema 不影响本次请求与开放集合
         round_tool_schemas = copy.deepcopy(tool_schemas)
+        request_messages = working
+        approaching_last_round = (
+            round_idx == total_rounds - 1
+            and non_reply_tool_calls > 0
+            and not direct_wake
+            and not (social_tool_required and not social_tool_succeeded)
+        )
+        if approaching_last_round:
+            narrowed = narrow_schemas_for_closing_round(round_tool_schemas, CHAT_REPLY_NAME)
+            if not narrowed:
+                return await complete_final_answer(round_idx + 1)
+            round_tool_schemas = narrowed
+            request_messages = with_system_instruction(working, _CLOSING_NARROW_INSTRUCTION)
         round_offered_names = offered_tool_names(round_tool_schemas)
         if direct_wake:
             last_message = direct_wake
         else:
-            record_provider_prompt_hit(working)
+            record_provider_prompt_hit(request_messages)
             try:
                 last_message = await complete_active_chat_message(
-                    working,
+                    request_messages,
                     model=model,
                     options=round_options,
                     tools=round_tool_schemas,
@@ -804,9 +1013,23 @@ async def complete_with_tool_loop(
                     prepare_candidate_messages=prepare_candidate,
                     **telemetry_kwargs,
                 )
+            except _SameUserDriftCancelError as exc:
+                return finish_user_cancelled(exc.reason)
             except LlmTurnBudgetExceeded as exc:
                 budget_stop_reason = exc.reason
                 return finish_without_llm(reason=budget_stop_reason)
+            except LlmProviderError as exc:
+                if exc.failure_class == "no_output" and int(agent_trace.get("tool_call_count") or 0) > 0:
+                    if social_tool_required and not social_tool_succeeded:
+                        return required_tool_closed_reply(
+                            status="required_tool_missing",
+                            message_source=last_message,
+                            record_no_call=True,
+                        )
+                    return handle_post_tool_no_output(round_idx + 1)
+                raise
+        if cancel_reason := current_user_cancel_reason():
+            return finish_user_cancelled(cancel_reason)
         provider_trace = last_message.get("_provider_trace")
         if isinstance(provider_trace, dict):
             agent_trace["provider_calls"].append(provider_trace)
@@ -814,29 +1037,29 @@ async def complete_with_tool_loop(
         round_trace: dict[str, Any] = {"round": round_idx + 1, "tool_calls": [], "calls": []}
         if not isinstance(tool_calls, list) or not tool_calls:
             if (social_tool_required and not social_tool_succeeded) or (required_media and round_idx == 0):
-                content = "这次没能启动，稍后再试吧。" if required_media else "群内信息暂时查不了，稍后再试。"
-                agent_trace["status"] = "required_tool_missing"
-                agent_trace["reply_source"] = "required_tool_missing"
-                agent_trace["final_stage"] = "required_tool_missing"
-                agent_trace["rounds"].append(round_trace)
-                assistant_message = dict(last_message)
-                assistant_message.setdefault("role", "assistant")
-                assistant_message["content"] = content
-                assistant_message["_agent_trace"] = agent_trace
-                record_bot_llm_task(task, "tool_session_no_call")
-                return content, assistant_message
+                return required_tool_closed_reply(
+                    status="required_tool_missing",
+                    message_source=last_message,
+                    round_trace_item=round_trace,
+                    is_media=bool(required_media and round_idx == 0),
+                    record_no_call=True,
+                )
             freeform = str(last_message.get("content", "") or "").strip()
             if round_idx == 0 and selection_source == "implicit_query" and "web.search" in round_offered_names:
                 from pallas.product.llm.tools.pending_args import remember_weather_question
 
                 remember_weather_question(context, user_text, freeform)
+            tool_calls_done = int(agent_trace.get("tool_call_count") or 0)
             content, reply_source = resolve_visible_reply_after_tools(
                 freeform_content=freeform,
                 reply_texts=reply_texts,
                 side_effect_ok=side_effect_ok,
                 visible_delivery_ok=visible_delivery_ok,
-                tool_call_count=int(agent_trace.get("tool_call_count") or 0),
+                tool_call_count=tool_calls_done,
             )
+            if not content and reply_source == "generate" and not freeform and tool_calls_done > 0:
+                content = colloquial_empty_fallback(stage="no_tool_calls")
+                reply_source = "max_rounds_fallback"
             agent_trace["reply_source"] = reply_source
             if force_final_answer:
                 agent_trace["final_stage"] = "final_answer"
@@ -847,7 +1070,7 @@ async def complete_with_tool_loop(
             assistant_message["content"] = content
             agent_trace["rounds"].append(round_trace)
             assistant_message["_agent_trace"] = agent_trace
-            if int(agent_trace.get("tool_call_count") or 0) <= 0:
+            if tool_calls_done <= 0:
                 record_bot_llm_task(task, "tool_session_no_call")
                 if ask_before_call or selection_source == "soft_recall":
                     record_bot_llm_task(task, "soft_recall_ask_no_call")
@@ -857,6 +1080,7 @@ async def complete_with_tool_loop(
 
         working.append(assistant_history_message(last_message))
         budget_stop = False
+        user_cancel_stop = ""
         round_had_failure = False
         for call_index, call in enumerate(tool_calls, start=1):
             if not isinstance(call, dict):
@@ -1005,7 +1229,11 @@ async def complete_with_tool_loop(
                     execute_kwargs = {"context": invoke_context}
                     if run_in_background:
                         execute_kwargs["background"] = True
-                    await check_exit_gate()
+                    try:
+                        await check_exit_gate()
+                    except _SameUserDriftCancelError as exc:
+                        user_cancel_stop = exc.reason
+                        break
                     # 门禁 await 期间可能已过 deadline：真正执行前再查一次，未启动即 0 调用。
                     if turn_budget is not None and turn_budget.expired():
                         turn_truncated = True
@@ -1015,6 +1243,8 @@ async def complete_with_tool_loop(
                     # 到这里才算真实启动：去重、计数与副作用标记都反映真实执行。
                     tool_call_signatures.add(call_signature)
                     agent_trace["tool_call_count"] = int(agent_trace.get("tool_call_count") or 0) + 1
+                    if resolved_name != CHAT_REPLY_NAME:
+                        non_reply_tool_calls += 1
                     if is_query:
                         query_call_counts[resolved_name] = query_count + 1
                     if is_side_effect:
@@ -1028,7 +1258,11 @@ async def complete_with_tool_loop(
                             budget_stop_reason = exc.reason
                             budget_stop = True
                             break
-                        await check_exit_gate()
+                        try:
+                            await check_exit_gate()
+                        except _SameUserDriftCancelError as exc:
+                            user_cancel_stop = exc.reason
+                            break
                         retryable = is_retryable_tool_failure(tool_spec, tool_result)
                         if run_in_background or is_side_effect or resolved_name == "agent.delegate":
                             break
@@ -1043,7 +1277,11 @@ async def complete_with_tool_loop(
                             break
                         if turn_budget is not None and (turn_budget.expired() or turn_budget.http_attempts_exhausted()):
                             break
-                        await check_exit_gate()
+                        try:
+                            await check_exit_gate()
+                        except _SameUserDriftCancelError as exc:
+                            user_cancel_stop = exc.reason
+                            break
                         if turn_budget is not None and turn_budget.expired():
                             turn_truncated = True
                             budget_stop_reason = "deadline_exceeded"
@@ -1052,7 +1290,7 @@ async def complete_with_tool_loop(
                         retried_tools.add(resolved_name)
                         call_retry_count = 1
                         agent_trace["tool_retry_count"] = len(retried_tools)
-                    if budget_stop:
+                    if budget_stop or user_cancel_stop:
                         break
                     completed_tool_calls += 1
                     if not run_in_background and not meta.get("offline_replay") and tool_spec is not None:
@@ -1184,16 +1422,11 @@ async def complete_with_tool_loop(
                                 int(agent_trace.get("query_tool_failed_count") or 0) + 1
                             )
                     if social_tool_required and resolved_name.startswith("social."):
-                        content = "群内信息暂时查不了，稍后再试。"
-                        agent_trace["status"] = "required_tool_failed"
-                        agent_trace["reply_source"] = "required_tool_failed"
-                        agent_trace["final_stage"] = "required_tool_failed"
-                        agent_trace["rounds"].append(round_trace)
-                        assistant_message = dict(last_message)
-                        assistant_message.setdefault("role", "assistant")
-                        assistant_message["content"] = content
-                        assistant_message["_agent_trace"] = agent_trace
-                        return content, assistant_message
+                        return required_tool_closed_reply(
+                            status="required_tool_failed",
+                            message_source=last_message,
+                            round_trace_item=round_trace,
+                        )
                     if is_side_effect:
                         agent_trace.setdefault("reject_reasons", []).append({
                             "tool": resolved_name,
@@ -1305,37 +1538,41 @@ async def complete_with_tool_loop(
         agent_trace["rounds"].append(round_trace)
         if budget_stop:
             return finish_without_llm(reason=budget_stop_reason)
+        if user_cancel_stop:
+            return finish_user_cancelled(user_cancel_stop)
+        if cancel_reason := current_user_cancel_reason():
+            return finish_user_cancelled(cancel_reason)
         # 每批完整结果记录后、final / max-rounds 出口前统一检查预算，避免耗尽仍续轮。
         if turn_budget is not None and (turn_budget.expired() or turn_budget.http_attempts_exhausted()):
             budget_stop_reason = "deadline_exceeded" if turn_budget.expired() else "http_attempts_exhausted"
             return finish_without_llm(reason=budget_stop_reason)
+        inject_same_user_drift_note()
         if force_final_answer:
             return await complete_final_answer(round_idx + 2)
 
     if turn_budget is not None and (turn_budget.expired() or turn_budget.http_attempts_exhausted()):
         budget_stop_reason = "deadline_exceeded" if turn_budget.expired() else "http_attempts_exhausted"
         return finish_without_llm(reason=budget_stop_reason)
-    freeform = str(last_message.get("content", "") or "").strip()
+    if cancel_reason := current_user_cancel_reason():
+        return finish_user_cancelled(cancel_reason)
     if social_tool_required and not social_tool_succeeded:
-        content = "群内信息暂时查不了，稍后再试。"
-        agent_trace["status"] = "required_tool_missing"
-        agent_trace["reply_source"] = "required_tool_missing"
-        agent_trace["final_stage"] = "required_tool_missing"
-        assistant_message = dict(last_message)
-        assistant_message.setdefault("role", "assistant")
-        assistant_message["content"] = content
-        assistant_message["_agent_trace"] = agent_trace
-        record_bot_llm_task(task, "tool_session_no_call")
-        return content, assistant_message
+        return required_tool_closed_reply(
+            status="required_tool_missing",
+            message_source=last_message,
+            record_no_call=True,
+        )
+    tool_calls_done = int(agent_trace.get("tool_call_count") or 0)
     content, reply_source = resolve_visible_reply_after_tools(
-        freeform_content=freeform,
+        freeform_content="",
         reply_texts=reply_texts,
         side_effect_ok=side_effect_ok,
         visible_delivery_ok=visible_delivery_ok,
-        tool_call_count=int(agent_trace.get("tool_call_count") or 0),
+        tool_call_count=tool_calls_done,
     )
-    if not content and reply_source == "generate" and not freeform:
-        content = "抱歉，工具调用次数已达上限，请换个说法再试。"
+    if not content and reply_source == "generate":
+        if budget_allow_reply() and tool_calls_done > 0:
+            return await complete_final_answer(total_rounds + 1)
+        content = colloquial_empty_fallback(stage="max_rounds")
         reply_source = "max_rounds_fallback"
     agent_trace["status"] = "max_rounds"
     agent_trace["reply_source"] = reply_source
@@ -1347,7 +1584,7 @@ async def complete_with_tool_loop(
     assistant_message.setdefault("role", "assistant")
     assistant_message["content"] = content
     assistant_message["_agent_trace"] = agent_trace
-    if int(agent_trace.get("tool_call_count") or 0) > 0:
+    if tool_calls_done > 0:
         record_bot_llm_task(task, "tool_session_called")
     else:
         record_bot_llm_task(task, "tool_session_no_call")

@@ -49,6 +49,34 @@ async def run_kernel_chat_job(
         from pallas.product.llm.turn_budget import new_llm_chat_turn_budget
 
         turn_budget = new_llm_chat_turn_budget(cfg, started_at=started)
+        if (
+            not metadata.get("notification_kind")
+            and not metadata.get("offline_replay")
+            and int(metadata.get("group_id") or 0) > 0
+        ):
+            from pallas.product.llm.group_activity import capture_turn_drift_anchor, remember_request_drift_anchor
+
+            anchor = metadata.get("turn_drift_anchor")
+            if anchor is None:
+                anchor = capture_turn_drift_anchor(
+                    int(metadata["group_id"]),
+                    source_message_id=metadata.get("message_id"),
+                )
+            if anchor is not None:
+                metadata["turn_drift_anchor"] = anchor
+                remember_request_drift_anchor(request_id, anchor)
+
+    def same_user_cancel_reason_now() -> str:
+        if task != "llm_chat" or metadata.get("notification_kind") or metadata.get("offline_replay"):
+            return ""
+        from pallas.product.llm.group_activity import same_user_cancel_reason
+
+        return same_user_cancel_reason(
+            metadata.get("group_id"),
+            user_id=metadata.get("user_id"),
+            source_message_id=metadata.get("message_id"),
+            anchor=metadata.get("turn_drift_anchor"),
+        )
 
     async def exit_gate_reason() -> str:
         return await llm_chat_exit_gate_reason(
@@ -201,6 +229,13 @@ async def run_kernel_chat_job(
 
         content, visual_fact, attribution_conflict = unpack_chat_response(content)
         initial_agent_trace = assistant_message.get("_agent_trace")
+        user_cancel_reason = (
+            str(initial_agent_trace.get("user_cancel_reason") or "").strip()
+            if isinstance(initial_agent_trace, dict)
+            else ""
+        )
+        if not user_cancel_reason:
+            user_cancel_reason = same_user_cancel_reason_now()
         evidence = ReplyEvidence.from_trace(initial_agent_trace, has_previous_reply=has_previous_reply)
         decision = resolve_reply(content, evidence)
         initial_quality = decision.trace.get("chat_quality")
@@ -212,37 +247,59 @@ async def run_kernel_chat_job(
         budget_exhausted = isinstance(initial_agent_trace, dict) and bool(initial_agent_trace.get("budget_exhausted"))
         budget_spent = turn_budget is not None and (turn_budget.expired() or turn_budget.http_attempts_exhausted())
         retried = False
-        if decision.action == "retry" and (tool_loop_ran or budget_exhausted or budget_spent):
+        if user_cancel_reason:
+            decision = resolve_reply("", evidence, retry_count=policy.max_retries)
+            content = ""
+        elif decision.action == "retry" and (tool_loop_ran or budget_exhausted or budget_spent):
             decision = resolve_reply(content, evidence, retry_count=policy.max_retries)
         elif decision.action == "retry":
             if gate_reason := await exit_gate_reason():
                 await record_exit_gate_skip(gate_reason)
                 return
-            record_bot_llm_task(task, "persona_firewall_retry")
-            retry_prompt = persona_retry_system_prompt(system_prompt, list(decision.trace.get("rule_ids") or []))
-            retry_metadata = {**metadata, "persona_output_retry": 1}
-            if evidence.vision_input:
-                retry_metadata["previous_vision_input"] = evidence.vision_input
-            retry_in_flight = True
-            content, assistant_message = await complete_with_tool_loop(
-                system_prompt=retry_prompt,
-                messages=messages,
-                metadata=retry_metadata,
-                cfg=cfg,
-                exit_gate=ensure_exit_gate,
-                turn_budget=turn_budget,
-            )
-            retry_in_flight = False
-            if gate_reason := await exit_gate_reason():
-                await record_exit_gate_skip(gate_reason)
-                return
-            evidence = ReplyEvidence.from_trace(
-                assistant_message.get("_agent_trace"), has_previous_reply=has_previous_reply
-            )
-            content, visual_fact, attribution_conflict = unpack_chat_response(content)
-            decision = resolve_reply(content, evidence, retry_count=1)
-            retried = True
+            if late_cancel := same_user_cancel_reason_now():
+                user_cancel_reason = late_cancel
+                decision = resolve_reply("", evidence, retry_count=policy.max_retries)
+                content = ""
+            else:
+                record_bot_llm_task(task, "persona_firewall_retry")
+                retry_prompt = persona_retry_system_prompt(system_prompt, list(decision.trace.get("rule_ids") or []))
+                retry_metadata = {**metadata, "persona_output_retry": 1}
+                if evidence.vision_input:
+                    retry_metadata["previous_vision_input"] = evidence.vision_input
+                retry_in_flight = True
+                content, assistant_message = await complete_with_tool_loop(
+                    system_prompt=retry_prompt,
+                    messages=messages,
+                    metadata=retry_metadata,
+                    cfg=cfg,
+                    exit_gate=ensure_exit_gate,
+                    turn_budget=turn_budget,
+                )
+                retry_in_flight = False
+                if gate_reason := await exit_gate_reason():
+                    await record_exit_gate_skip(gate_reason)
+                    return
+                retry_trace = assistant_message.get("_agent_trace")
+                if isinstance(retry_trace, dict) and retry_trace.get("user_cancel_reason"):
+                    user_cancel_reason = str(retry_trace["user_cancel_reason"])
+                elif late_cancel := same_user_cancel_reason_now():
+                    user_cancel_reason = late_cancel
+                evidence = ReplyEvidence.from_trace(retry_trace, has_previous_reply=has_previous_reply)
+                content, visual_fact, attribution_conflict = unpack_chat_response(content)
+                if user_cancel_reason:
+                    decision = resolve_reply("", evidence, retry_count=1)
+                    content = ""
+                else:
+                    decision = resolve_reply(content, evidence, retry_count=1)
+                    retried = True
         final_trace = assistant_message.get("_agent_trace")
+        if user_cancel_reason:
+            content = ""
+            visual_fact = ""
+            if isinstance(final_trace, dict):
+                final_trace = {**final_trace, "user_cancel_reason": user_cancel_reason}
+            else:
+                final_trace = {"user_cancel_reason": user_cancel_reason}
         exhausted = isinstance(final_trace, dict) and bool(final_trace.get("budget_exhausted"))
         if exhausted:
             record_bot_llm_task(task, "turn_budget_exhausted")
@@ -259,7 +316,7 @@ async def run_kernel_chat_job(
                 retried=retried,
                 trimmed=bool(decision.trace.get("trimmed_question") or decision.trace.get("trimmed_promotion")),
             )
-        content = decision.text
+        content = "" if user_cancel_reason else decision.text
         firewall_ms = int((time.monotonic() - started) * 1000) - generate_ms
         agent_trace_raw = final_trace
         if int(decision.trace.get("rule_count") or 0) > 0:
@@ -379,6 +436,10 @@ async def run_kernel_chat_job(
         except Exception:
             logger.exception("LLM kernel delivery failed for request [{}]", request_id)
     finally:
+        if task == "llm_chat":
+            from pallas.product.llm.group_activity import clear_request_drift_anchor
+
+            clear_request_drift_anchor(request_id)
         release_llm_execution_slot(execution_slot, cfg=cfg)
 
 

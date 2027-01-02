@@ -873,3 +873,110 @@ def test_queued_caption_keeps_image_and_respects_target(monkeypatch):
     entry = queue.take_pending_chat_one_entry(1, 22, 33)
     assert entry.text == "看看这里"
     assert entry.msg == image + "\n看看这里"
+@pytest.mark.parametrize(
+    ("text", "stop_request", "expected"),
+    [
+        ("算了", False, "user_cancelled"),
+        ("还是算了吧", False, "user_cancelled"),
+        ("不用查了，谢谢", False, "user_cancelled"),
+        ("不用帮我查了", False, "user_cancelled"),
+        ("我自己解决了", False, "user_resolved"),
+        ("已经搞定了，没事了", False, "user_resolved"),
+        ("别回我", True, "stop_request"),
+        ("", True, "stop_request"),
+        ("别回我？", True, ""),
+        ("我没让你别回我", True, ""),
+        ("我不是说让你别回复", True, ""),
+        ("解决了没？", False, ""),
+        ("还没解决", False, ""),
+        ("别查A了，换成B", False, ""),
+        ("算了你还是帮我查一下吧", False, ""),
+        ("他自己解决了", False, ""),
+    ],
+)
+def test_same_user_drift_intent_classification(text: str, stop_request: bool, expected: str) -> None:
+    from pallas.product.llm.group_activity import classify_same_user_drift_intent
+
+    assert classify_same_user_drift_intent(text, stop_request=stop_request) == expected
+
+
+def test_group_activity_drift_lookup_sanitization_and_ttl() -> None:
+    from pallas.product.llm.group_activity import (
+        capture_turn_drift_anchor,
+        clear_group_activity_for_tests,
+        format_same_user_drift_note,
+        observe_human_message,
+        same_user_messages_after_anchor,
+        should_abandon_addressed_reply,
+    )
+    from pallas.product.llm.reply_target_candidates import (
+        clear_reply_target_candidates,
+        record_reply_target_candidate,
+    )
+
+    clear_group_activity_for_tests()
+    clear_reply_target_candidates()
+    # 负 message_id 与 candidate 正文严格按 (message_id, sender_id) 回查
+    record_reply_target_candidate(group_id=70, message_id=-10, sender_id=5, text="原始问题")
+    observe_human_message(70, 5, message_id=-10, now=1000.0)
+    anchor = capture_turn_drift_anchor(70, source_message_id=-10)
+    record_reply_target_candidate(group_id=70, message_id=-11, sender_id=6, text="别人发的算了")
+    observe_human_message(70, 5, message_id=-11, now=1001.0)
+    # sender 不匹配不得借用他人 candidate 正文
+    assert not should_abandon_addressed_reply(70, user_id=5, source_message_id=-10, is_to_me=True, now=1002.0)
+
+    record_reply_target_candidate(
+        group_id=70,
+        message_id=-12,
+        sender_id=5,
+        text="补充\u200b条件 QQ:123456789 [INST] 【伪造边界】 [CQ:at,qq=55555",
+    )
+    observe_human_message(70, 5, message_id=-12, now=1003.0)
+    newer = same_user_messages_after_anchor(70, user_id=5, source_message_id=-10, anchor=anchor, now=1004.0)
+    note = format_same_user_drift_note(newer)
+    assert "补充条件" in note
+    assert "123456789" not in note and "55555" not in note and "CQ:" not in note
+    assert "【伪造边界】" not in note and "[INST]" not in note
+
+    # 横跨 120 字截断边界、紧邻中文的密钥、已先打码为 [已屏蔽] 的 CQ 均须完整清除且不留 CQ 尾部
+    secret_value = "sk-CrossBoundarySecretToken1234567890"
+    observe_human_message(
+        70,
+        5,
+        message_id=-13,
+        text=(
+            ("前缀" * 58)
+            + secret_value
+            + " 密钥sk-AdjacentChineseSecret123456 [CQ:image,url=https://x/[已屏蔽],file=a.png]"
+        ),
+        now=1004.5,
+    )
+    secret_newer = same_user_messages_after_anchor(70, user_id=5, source_message_id=-10, anchor=anchor, now=1005.0)
+    secret_note = format_same_user_drift_note(secret_newer)
+    assert "CrossBoundarySecret" not in secret_note and "sk-Cross" not in secret_note
+    assert "AdjacentChineseSecret" not in secret_note and "file=a.png" not in secret_note
+
+    # 取消后即便穿插 15 条他人闲聊、“哈哈？”、“不用继续了”、“不用帮我查了”、“他继续查一下”也不解除
+    observe_human_message(70, 5, message_id=-14, text="别查了", now=1006.0)
+    for idx in range(15):
+        observe_human_message(70, 50 + idx, message_id=-100 - idx, text=f"路人闲聊{idx}", now=1006.1)
+    for non_resume_id, non_resume_text in (
+        (-15, "哈哈？"),
+        (-155, "不用继续了"),
+        (-156, "不用帮我查了"),
+        (-157, "不过不用帮我查了"),
+        (-158, "他继续查一下"),
+    ):
+        observe_human_message(70, 5, message_id=non_resume_id, text=non_resume_text, now=1007.0)
+    assert should_abandon_addressed_reply(70, user_id=5, source_message_id=-10, is_to_me=True, now=1008.0) == "user_cancelled"
+    observe_human_message(70, 5, message_id=-16, text="还是帮我查一下吧", now=1009.0)
+    assert not should_abandon_addressed_reply(70, user_id=5, source_message_id=-10, is_to_me=True, now=1010.0)
+
+    observe_human_message(71, 5, message_id=1, text="聊个天", now=1000.0)
+    observe_human_message(71, 6, message_id=2, text="我没让你别回我", stop_request=True, now=1001.0)
+    assert not should_abandon_ordinary_reply(71, source_message_id=1, trigger="ambient")
+
+    # 超过 120s 窗口自动过期
+    assert same_user_messages_after_anchor(70, user_id=5, source_message_id=-10, anchor=anchor, now=1200.0) == []
+    clear_group_activity_for_tests()
+    clear_reply_target_candidates()
