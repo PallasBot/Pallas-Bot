@@ -265,6 +265,10 @@ class LlmConfig(BaseModel):
     llm_shut_up_silence_enabled: bool = Field(default=True)
     llm_shut_up_silence_min_sec: int = Field(default=30, ge=1, le=3600)
     llm_shut_up_silence_max_sec: int = Field(default=300, ge=1, le=86400)
+    llm_chat_debounce_sec: float = Field(
+        default=2.0, ge=0, le=5, description="同人连发等待秒数，0 关闭，直呼最多等 2 秒"
+    )
+    llm_chat_image_wait_sec: float = Field(default=4.0, ge=0, le=10, description="裸图等待补字秒数")
     llm_chat_queue_merge: bool = Field(default=True)
     llm_output_filter_enabled: bool = Field(default=True)
     llm_output_filter_chat_hard_phrases: list[str] = Field(default_factory=list)
@@ -515,6 +519,8 @@ def get_llm_config() -> LlmConfig:
             llm_shut_up_silence_enabled=_env_bool("LLM_SHUT_UP_SILENCE_ENABLED", True),
             llm_shut_up_silence_min_sec=_env_int("LLM_SHUT_UP_SILENCE_MIN_SEC", 30),
             llm_shut_up_silence_max_sec=_env_int("LLM_SHUT_UP_SILENCE_MAX_SEC", 300),
+            llm_chat_debounce_sec=_env_float("LLM_CHAT_DEBOUNCE_SEC", 2.0),
+            llm_chat_image_wait_sec=_env_float("LLM_CHAT_IMAGE_WAIT_SEC", 4.0),
             llm_chat_queue_merge=_env_bool("LLM_CHAT_QUEUE_MERGE", True),
             llm_output_filter_enabled=_env_bool("LLM_OUTPUT_FILTER_ENABLED", True),
             llm_output_filter_chat_hard_phrases=_env_str_list_or_default(

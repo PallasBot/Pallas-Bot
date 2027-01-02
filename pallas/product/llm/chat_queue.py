@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
+from pallas.core.shared.reply_command_rule import extract_reply_id_from_raw_message
 from pallas.product.llm.config import LlmConfig, get_llm_config
+from pallas.product.llm.vision_content import extract_vision_message_payload
 
 # 单会话积压上限与条目 TTL：防止长时间无人取走导致内存与合并文本无界增长
 _MAX_PENDING_PER_KEY = 8
@@ -34,11 +36,60 @@ class PendingChat:
     turn_id: str = ""
     bot_id: int | None = None
     group_id: int | None = None
+    msg: str = ""
+    fragments: int = 1
 
     def __iter__(self):
         yield self.text
         yield self.message_id
         yield self.created_at
+
+
+DIRECT_TRIGGERS = {"to_me", "alias", "mention", "followup", "vision"}
+
+
+def reply_target(event: Any) -> int | None:
+    target = getattr(getattr(event, "reply", None), "message_id", None)
+    return int(target) if target else extract_reply_id_from_raw_message(str(getattr(event, "raw_message", "")))
+
+
+def combine_fragments(first: PendingChat, extra: PendingChat) -> PendingChat | None:
+    if first.fragments >= _MAX_PENDING_PER_KEY or reply_target(first.event) != reply_target(extra.event):
+        return None
+    promote = extra.is_to_me or (extra.speak_trigger == "mention" and first.speak_trigger != "mention")
+    primary = extra if promote and not first.is_to_me else first
+    return replace(
+        primary,
+        text="\n".join(filter(None, (first.text, extra.text))),
+        msg="\n".join(filter(None, (first.msg, extra.msg))),
+        fragments=first.fragments + 1,
+        created_at=first.created_at,
+        followup_token=extra.followup_token or first.followup_token,
+    )
+
+
+def wait_seconds(entry: PendingChat, cfg: LlmConfig) -> float:
+    seconds = cfg.llm_chat_debounce_sec
+    if entry.is_to_me or entry.speak_trigger == "mention":
+        return min(seconds, 2.0)
+    if seconds and not entry.text and extract_vision_message_payload(entry.msg).has_image:
+        return cfg.llm_chat_image_wait_sec
+    return seconds
+
+
+def append_queued_fragment(key: str, extra: PendingChat, cfg: LlmConfig) -> bool:
+    entries = _fresh_entries(key)
+    if not entries or entries[-1].speak_trigger not in DIRECT_TRIGGERS:
+        return False
+    tail = entries[-1]
+    if not tail.msg or time.monotonic() - tail.created_at >= wait_seconds(tail, cfg):
+        return False
+    merged = combine_fragments(tail, extra)
+    if merged is None:
+        return False
+    entries[-1] = merged
+    record_queue_exit(extra if merged.turn_id == tail.turn_id else tail, "queue_merged", merged.turn_id)
+    return True
 
 
 def chat_queue_key(bot_id: int, group_id: int | None, user_id: int) -> str:
@@ -59,7 +110,7 @@ def finish_chat_turn(bot_id: int, group_id: int | None, user_id: int) -> None:
 
 
 def should_merge_chat(text: str, *, is_to_me: bool, speak_trigger: str) -> bool:
-    if is_to_me or str(speak_trigger or "").strip() in {"alias", "mention", "followup"}:
+    if is_to_me or str(speak_trigger or "").strip() in DIRECT_TRIGGERS:
         return False
     from pallas.product.llm.reply_necessity import has_reply_obligation
     from pallas.product.llm.tools.select import infer_tool_domains
@@ -99,6 +150,11 @@ def _fresh_entries(key: str) -> list[PendingChat]:
     return entries
 
 
+def cancel_pending_chats(key: str) -> None:
+    for entry in _QUEUE.pop(key, []):
+        record_queue_exit(entry, "stop_request")
+
+
 def has_pending_chat(bot_id: int, group_id: int | None, user_id: int) -> bool:
     return bool(_fresh_entries(chat_queue_key(bot_id, group_id, user_id)))
 
@@ -122,15 +178,17 @@ def stash_pending_chat(
     followup_token: str = "",
     event: Any = None,
     turn_id: str = "",
+    msg: str = "",
 ) -> None:
     value = str(text or "").strip()
-    if not value:
+    if not value and not msg:
         return
     key = chat_queue_key(bot_id, group_id, user_id)
     entries = _fresh_entries(key)
     entries.append(
         PendingChat(
             text=value,
+            msg=msg,
             message_id=int(message_id or 0),
             created_at=time.monotonic(),
             is_to_me=bool(is_to_me),
@@ -206,6 +264,9 @@ def merge_queued_chat(
 
 
 def clear_chat_queue_for_tests() -> None:
+    from pallas.product.llm.chat_debounce import clear_windows_for_tests
+
+    clear_windows_for_tests()
     _QUEUE.clear()
     _IN_FLIGHT.clear()
 
