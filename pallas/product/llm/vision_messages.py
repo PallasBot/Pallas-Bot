@@ -653,8 +653,10 @@ async def prepare_messages_for_provider_capabilities(
     hint += (
         "回复 JSON 先填 subject，按证据判断图中事件当事人：user 当前发言人、other 他人、unknown 不明，"
         "仅有独立可靠依据确认是你才填 self。称呼、比较、群友转述都不能证明你亲历。"
-        "再填 personal_event 布尔值，表示对白是否把事件说成自己遇到的，含试探性反问。"
-        "共鸣、假设和个人看法填 false。最后写 reply，主体不明时直接聊具体事件或感受，别复述比较或追问自己是否也遇到。"
+        "再填 self_event_claim 布尔值：仅当你写的 reply 把图中事件说成你自己（机器人）"
+        "也遇到或亲历了（含试探性反问）才填 true；"
+        "聊对方或他人的遭遇、共鸣、假设、安慰或个人看法一律填 false。"
+        "最后写 reply，主体不明时直接聊具体事件或感受，别复述比较或追问自己是否也遇到。"
     )
     if provider_allows_native_vision(provider_row, model):
         working = await native_vision_messages(messages, meta, plain, recognition=recognition, group_id=group_id)

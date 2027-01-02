@@ -46,3 +46,9 @@ def test_builtin_prts_tools_are_registered_without_local_plugin() -> None:
     names = {spec.name for spec in list_registered_tools()}
 
     assert {"prts.search", "prts.read", "prts.timeline"} <= names
+
+
+def test_bare_url_infers_web_domain_without_matching_cq_image() -> None:
+    assert "web" in infer_tool_domains("https://b23.tv/jYabw6w")
+    assert "web" in infer_tool_domains("看看这个 https://example.com/post")
+    assert "web" not in infer_tool_domains("[CQ:image,url=https://multimedia.nt.qq.com.cn/a.png]")

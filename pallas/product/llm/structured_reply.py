@@ -122,9 +122,11 @@ def unpack_chat_response(raw: str) -> tuple[str, str, bool]:
     data = decode_reply_payload(text)
     if not isinstance(data, dict) or not isinstance(data.get("reply"), str):
         return raw, "", False
-    personal_event = data.pop("personal_event", None)
+    self_claim = data.pop("self_event_claim", None)
+    legacy_claim = data.pop("personal_event", None)
+    claimed_as_self = self_claim if self_claim is not None else legacy_claim
     subject = data.pop("subject", None)
-    conflict = personal_event is True and subject != "self"
+    conflict = claimed_as_self is True and subject != "self"
     fact = safe_visual_fact(data.pop("visual_fact", None))
     if data.keys() != {"reply"}:
         # 保留历史协议中的表情、记忆等字段，内部归属信息不参与正文检查。

@@ -1624,6 +1624,7 @@ def test_remove_independent_promotional_bubble_without_losing_reply_structure():
 
 
 def test_visual_attribution_conflict_retries_without_blocking_shared_feelings():
+    from pallas.product.llm.persona_output_firewall import persona_output_retry_instruction
     from pallas.product.llm.reply_grounding import ReplyEvidence
     from pallas.product.llm.structured_reply import unpack_chat_response
 
@@ -1639,14 +1640,23 @@ def test_visual_attribution_conflict_retries_without_blocking_shared_feelings():
             retry_count=retry,
         )
 
-    raw = '{"subject":"other","personal_event":true,"reply":"连我的包裹也退回了？"}'
-    assert decide(raw).action == "retry"
-    assert decide(raw, 1).action == "fallback"
-    assert decide(raw[:-1] + ',"sticker":"none"}').action == "retry"
+    for raw in (
+        '{"subject":"other","self_event_claim":true,"reply":"连我的包裹也退回了？"}',
+        '{"subject":"other","personal_event":true,"reply":"连我的包裹也退回了？"}',
+    ):
+        assert decide(raw).action == "retry"
+        assert decide(raw, 1).action == "fallback"
+        assert decide(raw[:-1] + ',"sticker":"none"}').action == "retry"
     for body in (
+        '{"subject":"user","self_event_claim":false,"reply":"这手气也太背了"}',
+        '{"subject":"other","self_event_claim":false,"reply":"我也觉得可惜"}',
         '{"subject":"other","personal_event":false,"reply":"我也觉得可惜"}',
+        '{"subject":"self","self_event_claim":true,"reply":"我发的那条确实漏字了"}',
         '{"subject":"self","personal_event":true,"reply":"我发的那条确实漏字了"}',
-        '{"subject":"unknown","personal_event":false,"reply":"换我也会心疼"}',
+        '{"subject":"unknown","self_event_claim":false,"reply":"换我也会心疼"}',
     ):
         result = decide(body)
-        assert result.action == "allow" and "subject" not in result.text
+        assert result.action == "allow"
+        assert "subject" not in result.text and "self_event_claim" not in result.text
+    retry_hint = persona_output_retry_instruction(["unsupported_personal_event"])
+    assert "self_event_claim" in retry_hint and "false" in retry_hint

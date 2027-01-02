@@ -8,7 +8,10 @@ from dataclasses import dataclass
 VISION_INPUTS = frozenset({"native", "description", "unavailable"})
 GROUNDING_INSTRUCTION = "只有本轮查到相关资料才说查过。对方纠正时重新看依据，拿不准就直说，别硬撑或盲从。"
 GROUNDING_RETRIES = {
-    "unsupported_personal_event": "图中事件没有依据归到你身上。直接谈具体事件或感受，不用反问来认领。",
+    "unsupported_personal_event": (
+        "图中事件没有依据归到你身上。把 self_event_claim 设为 false，"
+        "直接谈图中事件或对方感受，不要把事件说成自己遇到或用反问来认领。"
+    ),
     "vision_unavailable_claim": "这次没能看到图片。直说看不到，不猜画面、人物或图中文字。",
     "vision_description_as_seen": "你只有图片的文字转述。按转述回答，别声称亲眼看到原图。",
     "dismissed_correction": "对方在纠正上一轮。重新核对依据，撤回没把握的判断，不要强辩或直接照认。",

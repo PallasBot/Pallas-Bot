@@ -155,6 +155,8 @@ _STRUCTURE_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(?:你|我)?的?主人.{0,6}?[@出来叫喊]"), "social"),
     (re.compile(r"(?:群里有|有没有|帮我找|找一下|喊一下|@一下|叫一下).{0,10}?(?:人|成员|朋友)"), "social"),
     (re.compile(r"(?:叫|喊|找|@)[^\s@，,。！!？?：:;；]{0,16}?(?:出来|来一下|一下|过来|上场|上麦)"), "social"),
+    # 裸网页链接：优先召回 web.fetch / web 域，排除 CQ 码内属性 url=
+    (re.compile(r"(?<!url=)https?://\S+"), "web"),
 )
 
 
