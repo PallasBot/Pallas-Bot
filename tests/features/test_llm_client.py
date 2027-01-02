@@ -666,7 +666,7 @@ async def test_build_group_messages_filters_ambient_for_direct_topic(
 
     assert [turn["user_id"] for turn in snapshot] == expected_speakers
     assert [turn["text_preview"] for turn in snapshot] == [ambient_texts[speaker] for speaker in expected_speakers]
-    assert messages[-2].content == history[0].content
+    assert messages[-2].content.endswith(history[0].content)
     assert messages[-1].content.endswith(current_text)
     if expected_speakers:
         assert len(messages) == 3

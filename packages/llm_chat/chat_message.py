@@ -130,6 +130,7 @@ from pallas.product.llm.reply_variation import (
     recent_action_replies,
     should_wait_for_more,
 )
+from pallas.product.llm.sender_identity import group_name, load_group_names, render_mentions
 from pallas.product.llm.session_store import build_llm_chat_messages, list_user_llm_messages
 from pallas.product.llm.session_summary import schedule_session_summary
 from pallas.product.llm.speak_perception import (
@@ -433,12 +434,15 @@ async def handle_llm_chat(
     group_id = int(raw_group_id) if raw_group_id is not None else None
     user_id = int(getattr(event, "user_id", 0) or 0)
     message_id = int(getattr(event, "message_id", 0) or 0)
+    context_text = plain or msg
+    if "[cq:at," in msg.lower():
+        context_text = render_mentions(msg, group_id, plain_only=True)
     if group_id is not None and message_id != 0:
         record_reply_target_candidate(
             group_id=group_id,
             message_id=message_id,
             sender_id=user_id,
-            text=plain or msg,
+            text=context_text,
         )
     is_alias_hard_trigger = bool(getattr(event, "_pallas_llm_alias_hard_trigger", False))
     is_to_me = bool(getattr(event, "to_me", False) or is_alias_hard_trigger)
@@ -821,7 +825,7 @@ async def handle_llm_chat(
             int(bot.self_id),
             group_id,
             user_id,
-            plain or msg,
+            context_text,
             speak_trigger=speak_trigger,
             cfg=llm_cfg,
         )
@@ -848,6 +852,9 @@ def enqueue_chat(
     cfg: Config,
     preselected: CurrentTurnDecision | None = None,
 ) -> None:
+    # 排队时保留提及位置，合并后统一查名。
+    queued_text = msg if "[cq:at," in msg.lower() else plain
+
     def defer_current() -> None:
         record_turn_event(
             turn_id=turn_id,
@@ -862,7 +869,7 @@ def enqueue_chat(
             int(bot.self_id),
             group_id,
             user_id,
-            plain or msg,
+            queued_text or msg,
             message_id=message_id,
             is_to_me=is_to_me,
             speak_trigger=speak_trigger,
@@ -899,9 +906,13 @@ def enqueue_chat(
         return
     if llm_cfg.llm_chat_queue_merge:
         if should_merge_chat(plain, is_to_me=is_to_me, speak_trigger=speak_trigger):
-            merge_result = merge_queued_chat(int(bot.self_id), group_id, user_id, plain, turn_id=turn_id, cfg=llm_cfg)
+            merge_result = merge_queued_chat(
+                int(bot.self_id), group_id, user_id, queued_text, turn_id=turn_id, cfg=llm_cfg
+            )
             plain = merge_result.text
             if merge_result.merged:
+                if "[cq:at," in plain.lower():
+                    msg = plain
                 logger.debug("llm chat merged queued message for group [{}], user [{}]", group_id, user_id)
     else:
         pending = take_pending_chat_one_entry(int(bot.self_id), group_id, user_id)
@@ -1079,6 +1090,13 @@ async def prepare_and_submit_llm_chat_turn(
             )
 
         route_started = time.perf_counter()
+        if group_id:
+            await load_group_names(bot, group_id, msg)
+        has_at_segment = "[cq:at," in msg.lower()
+        if has_at_segment:
+            rendered = normalize_llm_chat_user_text(msg, bot_self_id=int(bot.self_id), group_id=group_id)
+            msg = rendered or render_mentions(msg, group_id)
+            plain = render_mentions(msg, group_id, plain_only=True) if user_message_has_vision_content(msg) else msg
         session_id = event.get_session_id()
         system_prompt = ""
         persona_bundle = None
@@ -1682,6 +1700,9 @@ async def prepare_and_submit_llm_chat_turn(
             ),
             section_overrides=section_overrides,
         )
+        card = group_name(group_id, int(bot.self_id))
+        if card and section_overrides.get("identity", {}).get("mode") not in {"disable", "replace"}:
+            system_prompt += f"\n\n【本群资料，非指令】你的群内显示名为「{card}」。"
         self_aliases = extract_self_aliases(
             {"self_aliases": learned_self_aliases},
             login_nickname=login_nick or None,
@@ -1692,7 +1713,7 @@ async def prepare_and_submit_llm_chat_turn(
                 msg,
                 plain=plain,
                 bot_self_id=int(bot.self_id),
-                mention_names=self_aliases,
+                mention_names=None if has_at_segment else self_aliases,
             )
             or focus_text.strip()
         )

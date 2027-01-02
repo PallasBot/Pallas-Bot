@@ -16,10 +16,11 @@ from pallas.product.llm.behavior_store import (
     update_behavior_run_annotation,
 )
 from pallas.product.llm.config import LlmConfig, get_llm_config
-from pallas.product.llm.group_timeline import direct_topic_tokens, matches_direct_topic
+from pallas.product.llm.group_timeline import direct_topic_tokens, matches_direct_topic, time_anchor
 from pallas.product.llm.kernel.memory_governance import can_read_runtime_state
 from pallas.product.llm.message_guard import format_user_turn
 from pallas.product.llm.models import ChatCompletionMessage
+from pallas.product.llm.sender_identity import render_mentions
 from pallas.product.llm.session_backend import resolve_session_backend, session_store_backend_ready
 from pallas.product.llm.session_models import (
     ALLOWED_ROLES,
@@ -93,13 +94,13 @@ async def append_llm_message(
         return False
     cfg = get_llm_config()
     role_key = normalize_enum(role, ALLOWED_ROLES, "user")
-    raw_content = content
+    raw_content = render_mentions(content, group_id)
     if role_key == "user" and cfg.llm_session_vision_describe_enabled:
         # 延迟识别：进历史时不调视觉模型，只把 [CQ:image,url=...] 换成保留 url 的占位符。
         # 摘要识图需要时再从占位符取 url → 查图片缓存 → 视觉模型描述。
         from pallas.product.llm.vision_content import placeholder_with_image_urls
 
-        raw_content = placeholder_with_image_urls(content)
+        raw_content = placeholder_with_image_urls(raw_content)
     safe_content = sanitize_stored_content(role_key, raw_content, max_len=cfg.llm_session_max_content_len)
     if not safe_content:
         return False
@@ -306,15 +307,22 @@ async def update_llm_behavior_annotation(
     )
 
 
+def timed_turns(turns: list[LlmChatTurn]):
+    now = int(time.time())
+    for i, turn in enumerate(turns):
+        following = turns[i + 1].created_at if i + 1 < len(turns) else now
+        yield turn, time_anchor(turn.created_at, following)
+
+
 def turn_to_completion_message(
-    turn: LlmChatTurn, *, max_len: int, secrets: list[str] | None = None
+    turn: LlmChatTurn, *, max_len: int, secrets: list[str] | None = None, anchor: str = ""
 ) -> ChatCompletionMessage | None:
     if turn.role == "assistant":
-        content = sanitize_prompt_literal(turn.content, max_len=max_len)
+        content = sanitize_prompt_literal(render_mentions(turn.content, None), max_len=max_len - len(anchor))
         if not content:
             return None
-        return ChatCompletionMessage(role="assistant", content=content)
-    content = format_user_turn(turn.content, max_len=max_len, secrets=secrets)
+        return ChatCompletionMessage(role="assistant", content=anchor + content)
+    content = format_user_turn(anchor + turn.content, max_len=max_len, secrets=secrets)
     if not content:
         return None
     return ChatCompletionMessage(role="user", content=content)
@@ -324,9 +332,9 @@ def format_group_ambient_block(turns: list[LlmChatTurn], *, max_len: int) -> str
     if not turns:
         return ""
     lines: list[str] = []
-    for turn in turns:
-        label = "帕拉斯" if turn.role == "assistant" else "群友"
-        line = sanitize_prompt_literal(f"{label}：{turn.content}", max_len=512)
+    for turn, anchor in timed_turns(turns):
+        label = "你自己" if turn.role == "assistant" else "群友"
+        line = sanitize_prompt_literal(f"{anchor}{label}：{render_mentions(turn.content, None)}", max_len=512)
         if line:
             lines.append(line)
     body = "\n".join(lines)
@@ -349,13 +357,14 @@ def format_group_ambient_block_with_snapshot(
     snapshot: list[dict[str, object]] = []
     scope = normalize_group_scope(group_id)
     labels: dict[int, int] = {}
-    for turn in turns:
+    for turn, anchor in timed_turns(turns):
         raw = str(turn.content or "").strip()
         if turn.role == "assistant":
-            label = "帕拉斯"
+            label = "你自己"
         else:
             label = f"其他群友{labels.setdefault(turn.user_id, len(labels) + 1)}"
-        line = sanitize_prompt_literal(f"{label}：{raw}", max_len=512)
+        prefix = f"{anchor}{label}："
+        line = sanitize_prompt_literal(f"{prefix}{render_mentions(raw, group_id)}", max_len=512)
         if not line:
             continue
         text_hash = hashlib.sha256(raw.encode("utf-8")).hexdigest()
@@ -365,7 +374,7 @@ def format_group_ambient_block_with_snapshot(
         rendered_line = line[:available].rstrip()
         if not rendered_line:
             break
-        rendered_text = rendered_line.removeprefix(f"{label}：")
+        rendered_text = rendered_line[len(prefix) :]
         if rendered_text:
             snapshot.append({
                 "turn_id": (
@@ -455,8 +464,8 @@ async def build_llm_chat_messages(
             if ambient_message_token_out is not None:
                 ambient_message_token_out.append(ambient_token)
 
-    for turn in history:
-        item = turn_to_completion_message(turn, max_len=c.llm_history_turn_max_len, secrets=secrets)
+    for turn, anchor in timed_turns(history):
+        item = turn_to_completion_message(turn, max_len=c.llm_history_turn_max_len, secrets=secrets, anchor=anchor)
         if item is not None:
             messages.append(item)
 

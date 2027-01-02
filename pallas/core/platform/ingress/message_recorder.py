@@ -38,8 +38,16 @@ def build_message(event: GroupMessageEvent, bot: Bot) -> Message:
     raw_message = event_message_to_cq(event)
     plain_text = str(event.get_plaintext() or "")
     from pallas.product.llm.secret_guard import collect_secret_values, redact_secrets
+    from pallas.product.llm.sender_identity import remember_group_name, render_mentions, safe_name
 
+    group_id = int(getattr(event, "group_id", 0) or 0)
+    user_id = int(getattr(event, "user_id", 0) or 0)
     secrets = collect_secret_values()
+    if name := safe_name(sender_name, secrets=secrets):
+        remember_group_name(group_id, user_id, name)
+    if "[cq:at," in raw_message.lower():
+        plain_text = render_mentions(raw_message, group_id, plain_only=True)
+
     same_text = raw_message == plain_text
     raw_message, _raw_hit = redact_secrets(raw_message, secrets=secrets)
     if same_text:
@@ -47,8 +55,8 @@ def build_message(event: GroupMessageEvent, bot: Bot) -> Message:
     else:
         plain_text, _plain_hit = redact_secrets(plain_text, secrets=secrets)
     return Message.model_construct(
-        group_id=int(getattr(event, "group_id", 0) or 0),
-        user_id=int(getattr(event, "user_id", 0) or 0),
+        group_id=group_id,
+        user_id=user_id,
         bot_id=int(getattr(bot, "self_id", 0) or 0),
         raw_message=raw_message,
         is_plain_text="[CQ:" not in raw_message and bool(plain_text),

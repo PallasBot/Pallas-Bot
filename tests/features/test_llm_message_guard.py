@@ -91,3 +91,19 @@ def test_normalize_llm_chat_user_text_keeps_image_cq_with_plain_text() -> None:
     )
 
     assert text == "[CQ:image,file=photo,url=https://example.com/a.png] 看这个"
+
+
+def test_mentions_preserve_onebot_text_and_media_and_mask_truncated_history(monkeypatch):
+    from nonebot.adapters.onebot.v11 import MessageSegment
+
+    from pallas.product.llm import sender_identity
+
+    monkeypatch.setattr(sender_identity, "_group_names", {})
+    monkeypatch.setenv("PALLAS_TEST_CHAT_SECRET", "test-card-secret")
+    sender_identity.remember_group_name(42, 123456789, sender_identity.safe_name("小雨 test-card-secret"))
+    raw = str(MessageSegment.at(123456789) + MessageSegment.text(" 看 [A&B]"))
+    text = normalize_llm_chat_user_text(raw, group_id=42, bot_self_id=1)
+    assert "@小雨" in text and "test-card-secret" not in text and text.endswith(" 看 [A&B]")
+    image = str(MessageSegment.image("https://example.org/@123456789/x.jpg"))
+    assert normalize_llm_chat_user_text(raw + image, group_id=42, bot_self_id=1).endswith(image)
+    assert "123456789" not in format_user_turn("旧记录 [CQ:at,qq=123456789")

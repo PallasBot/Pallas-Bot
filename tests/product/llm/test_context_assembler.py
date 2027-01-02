@@ -1299,3 +1299,104 @@ def test_visual_followup_requires_matching_recent_delivered_exchange(monkeypatch
     assert not ctx.previous_visual_fact(scope, turns, None)
     monkeypatch.setattr(ctx.time, "monotonic", lambda: 131)
     assert not ctx.previous_visual_fact(scope, turns, 31)
+
+
+@pytest.mark.asyncio
+async def test_group_mentions_survive_recording_and_vision_without_account_ids(monkeypatch):
+    from pallas.core.platform.ingress.message_recorder import build_message
+    from pallas.product.llm import sender_identity
+    from pallas.product.llm.group_timeline import format_group_timeline_context
+    from pallas.product.llm.message_guard import normalize_llm_chat_user_text
+
+    monkeypatch.setattr(sender_identity, "_group_names", {})
+
+    async def member_info(*, group_id, user_id):
+        if user_id == 111111:
+            return {"card": "晴天"}
+        return {"card": "小雨\n123456789", "nickname": "雨"}
+
+    bot = SimpleNamespace(self_id="111111", get_group_member_info=member_info)
+    raw = "[CQ:at,qq=111111] 问[CQ:at,qq=123456789]来吗"
+    await sender_identity.load_group_names(bot, 42, raw)
+    for image in ("", "[CQ:image,file=x,url=https://example.org/x.jpg]"):
+        text = normalize_llm_chat_user_text(raw + image, plain="问来吗", bot_self_id=111111, group_id=42)
+        assert text == "问@小雨来吗" + image
+        event = SimpleNamespace(group_id=42, user_id=2, original_message=raw + image, get_plaintext=lambda: "问来吗")
+        message = build_message(event, bot)
+        assert "@晴天" in message.plain_text and "@小雨" in message.plain_text
+        context = format_group_timeline_context([message], self_bot_id=111111)
+        assert "@小雨" in context.text and "123456789" not in context.text and "CQ:at" not in context.text
+    assert normalize_llm_chat_user_text(raw, plain="问来吗", bot_self_id=111111, group_id=43) == "问@群友来吗"
+    assert normalize_llm_chat_user_text("[CQ:at,qq=all]来吗", group_id=42) == "@全体成员来吗"
+    assert sender_identity.speaker_label(111111, "", self_bot_id=111111, group_id=42) == "你自己（晴天）"
+
+
+@pytest.mark.asyncio
+async def test_history_and_timeline_show_beijing_midnight_and_idle_gap(monkeypatch):
+    from pallas.product.llm import sender_identity, session_store
+    from pallas.product.llm.group_timeline import format_group_timeline_context
+    from pallas.product.llm.session_models import LlmChatTurn
+
+    monkeypatch.setattr(sender_identity, "peer_bot_ids", lambda: {2, 3})
+    monkeypatch.setattr(sender_identity, "resolve_managed_display_name", lambda uid: {2: "甲", 3: "乙"}.get(uid, ""))
+    times = [1704124740, 1704128400]  # 北京时间 23:59、次日 01:00
+    turns = [
+        LlmChatTurn(role=role, content="发言", user_id=4, created_at=t)
+        for role, t in zip(("user", "assistant"), times, strict=True)
+    ]
+    history = await session_store.build_llm_chat_messages(
+        1,
+        42,
+        4,
+        "现在",
+        cfg=LlmConfig(llm_chat_enabled=True, llm_session_enabled=True),
+        selected_history=turns,
+        include_group_ambient=False,
+    )
+    assert [m.role for m in history] == ["user", "assistant", "user"]
+    ambient, snapshots = session_store.format_group_ambient_block_with_snapshot(
+        turns, bot_id=1, group_id=42, max_len=128
+    )
+    assert [s["text_preview"] for s in snapshots] == ["发言", "发言"]
+    timeline = format_group_timeline_context(
+        [
+            SimpleNamespace(
+                user_id=i, sender_name="", time=t, message_id=i, reply_to_message_id=None, plain_text="发言"
+            )
+            for i, t in enumerate(times, 2)
+        ],
+        self_bot_id=1,
+    ).text
+    assert "甲" in timeline and "乙" in timeline
+    for block in (ambient, timeline, " ".join(m.content for m in history[:-1])):
+        assert "23:59" in block and "01:00" in block and "跨日" in block and "61分钟" in block
+
+
+@pytest.mark.asyncio
+async def test_timeline_resolves_old_mentions_after_cache_loss(monkeypatch):
+    from pallas.product.llm import group_timeline, sender_identity
+
+    async def member_info(*, group_id, user_id):
+        if user_id == 222222:
+            raise TimeoutError
+        return {"card": "333333", "nickname": "阿青"}
+
+    row = SimpleNamespace(
+        group_id=42,
+        user_id=4,
+        time=100,
+        sender_name="发言者",
+        message_id=1,
+        reply_to_message_id=None,
+        plain_text="转告",
+        raw_message="[CQ:at,qq=333333]转告[CQ:at,qq=222222]",
+    )
+    monkeypatch.setattr(sender_identity, "_group_names", {})
+    monkeypatch.setattr(group_timeline, "get_bots", lambda: {"1": SimpleNamespace(get_group_member_info=member_info)})
+    repo = SimpleNamespace(find_recent_in_group=AsyncMock(return_value=[row]))
+    monkeypatch.setattr(group_timeline, "make_message_repository", lambda: repo)
+    context = await group_timeline.build_recent_group_timeline_context(
+        42, current_message_id=2, current_message_time=101, self_bot_id=1
+    )
+    assert context.snapshot_sources == ((4, 100, "@阿青转告@群友"),)
+    assert "333333" not in context.text and "222222" not in context.text
