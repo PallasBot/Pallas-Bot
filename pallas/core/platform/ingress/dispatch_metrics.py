@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import threading
 import time
 from collections import Counter, deque
 from dataclasses import dataclass, field
@@ -75,8 +76,10 @@ _COUNTERS = (
 _state: dict[str, int] = dict.fromkeys(_COUNTERS, 0)
 _day_key = ""
 _INGRESS_SAMPLE_WINDOW_SEC = 600.0
-_ingress_ms_samples: deque[tuple[float, float]] = deque()
-_ingress_full_ms_samples: deque[tuple[float, float]] = deque()
+_INGRESS_SAMPLE_MAXLEN = 50_000
+_SAMPLES_LOCK = threading.Lock()
+_ingress_ms_samples: deque[tuple[float, float]] = deque(maxlen=_INGRESS_SAMPLE_MAXLEN)
+_ingress_full_ms_samples: deque[tuple[float, float]] = deque(maxlen=_INGRESS_SAMPLE_MAXLEN)
 
 
 def _today_key() -> str:
@@ -94,11 +97,19 @@ def ingress_sample_window_sec() -> float:
 
 
 def _rollover_if_needed() -> None:
-    global _day_key
+    with _SAMPLES_LOCK:
+        rollover_samples_locked()
+
+
+def rollover_samples_locked() -> None:
     today = _today_key()
-    if _day_key == today:
-        return
-    _day_key = today
+    if _day_key != today:
+        reset_metrics_locked(today)
+
+
+def reset_metrics_locked(day_key: str) -> None:
+    global _day_key
+    _day_key = day_key
     _activity.clear()
     for key in _COUNTERS:
         _state[key] = 0
@@ -107,13 +118,8 @@ def _rollover_if_needed() -> None:
 
 
 def clear_dispatch_metrics_for_tests() -> None:
-    global _day_key
-    _day_key = ""
-    _activity.clear()
-    for key in _COUNTERS:
-        _state[key] = 0
-    _ingress_ms_samples.clear()
-    _ingress_full_ms_samples.clear()
+    with _SAMPLES_LOCK:
+        reset_metrics_locked("")
 
 
 def record_group_message_ingress(
@@ -126,22 +132,24 @@ def record_group_message_ingress(
     matchers_run: int,
     record_p95: bool = True,
 ) -> None:
-    _rollover_if_needed()
-    _state["group_messages"] += 1
-    if command_traffic:
-        _state["command_traffic"] += 1
-    else:
-        _state["chatter_traffic"] += 1
-    _state["matchers_considered"] += max(0, matchers_considered)
-    _state["matchers_selected"] += max(0, matchers_selected)
-    _state["matchers_run"] += max(0, matchers_run)
-    if not record_p95:
-        return
-    now = time.monotonic()
-    if duration_ms >= 0:
-        _ingress_ms_samples.append((now, float(duration_ms)))
-    if full_duration_ms is not None and full_duration_ms >= 0:
-        _ingress_full_ms_samples.append((now, float(full_duration_ms)))
+    window = ingress_sample_window_sec() if record_p95 else 0.0
+    with _SAMPLES_LOCK:
+        rollover_samples_locked()
+        _state["group_messages"] += 1
+        _state["command_traffic" if command_traffic else "chatter_traffic"] += 1
+        _state["matchers_considered"] += max(0, matchers_considered)
+        _state["matchers_selected"] += max(0, matchers_selected)
+        _state["matchers_run"] += max(0, matchers_run)
+        if not record_p95:
+            return
+        now = time.monotonic()
+        cutoff = now - window
+        prune_samples_locked(_ingress_ms_samples, cutoff)
+        prune_samples_locked(_ingress_full_ms_samples, cutoff)
+        if duration_ms >= 0:
+            _ingress_ms_samples.append((now, float(duration_ms)))
+        if full_duration_ms is not None and full_duration_ms >= 0:
+            _ingress_full_ms_samples.append((now, float(full_duration_ms)))
 
 
 def record_preprocessor_dropped() -> None:
@@ -197,11 +205,16 @@ def record_prefetch_paused() -> None:
     _state["prefetch_paused"] += 1
 
 
+def prune_samples_locked(samples: deque[tuple[float, float]], cutoff: float) -> None:
+    while samples and samples[0][0] < cutoff:
+        samples.popleft()
+
+
 def _samples_within_window(samples: deque[tuple[float, float]]) -> list[float]:
-    if not samples:
-        return []
-    cutoff = time.monotonic() - ingress_sample_window_sec()
-    return [ms for ts, ms in samples if ts >= cutoff]
+    window = ingress_sample_window_sec()
+    with _SAMPLES_LOCK:
+        prune_samples_locked(samples, time.monotonic() - window)
+        return [ms for _, ms in samples]
 
 
 def _percentile(ms_values: list[float], ratio: float) -> float | None:

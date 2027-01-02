@@ -51,6 +51,7 @@ def _strip_null_deep(obj: Any) -> Any:
 _engine: AsyncEngine | None = None
 _session_factory: async_sessionmaker[AsyncSession] | None = None
 _reply_query_snapshot_cache: OrderedDict[str, tuple[float, Any]] = OrderedDict()
+_reply_snapshot_last_prune_at = 0.0
 _reply_query_snapshot_inflight: dict[str, asyncio.Task[Any]] = {}
 _reply_expansions: dict[str, asyncio.Task[Any]] = {}
 _reply_query_snapshot_lock = asyncio.Lock()
@@ -465,6 +466,16 @@ def _ensure_pg_context_answer_reply_index(connection) -> None:
     )
 
 
+def _ensure_pg_context_answer_group_time_index(connection) -> None:
+    """context_answer 表补群组时间索引。"""
+    insp = _repo.inspect(connection)
+    if not insp.has_table("context_answer"):
+        return
+    connection.execute(
+        text("CREATE INDEX IF NOT EXISTS ix_context_answer_group_time ON context_answer (group_id, time)")
+    )
+
+
 def _ensure_pg_context_answer_message_reply_index(connection) -> None:
     """context_answer_message 表补 answer_id+id 索引。"""
     insp = _repo.inspect(connection)
@@ -634,6 +645,7 @@ PG_SCHEMA_ENSURE_STEPS: list[tuple[str, Any]] = [
     ("ddl.message_timeline_metadata", _ensure_pg_message_timeline_metadata),
     ("ddl.message_unique_anchor", _ensure_pg_message_unique_anchor),
     ("ddl.context_answer_reply_index", _ensure_pg_context_answer_reply_index),
+    ("ddl.context_answer_group_time_index", _ensure_pg_context_answer_group_time_index),
     ("ddl.context_answer_message_reply_index", _ensure_pg_context_answer_message_reply_index),
     ("ddl.background_job_delivery_claim_index", _ensure_pg_background_job_delivery_claim_index),
     ("ddl.background_job_pending_claim_index", _ensure_pg_background_job_pending_claim_index),
@@ -682,17 +694,32 @@ _CONFIG_CACHES: dict[type, Any] = {}
 
 
 async def clear_reply_query_snapshot_cache(keywords: str | None = None) -> None:
+    global _reply_snapshot_last_prune_at
     async with _reply_query_snapshot_lock:
         if keywords is None:
             _reply_query_snapshot_cache.clear()
             _reply_query_snapshot_inflight.clear()
             _reply_expansions.clear()
+            _reply_snapshot_last_prune_at = 0.0
             return
         key = keywords.strip()
         if key:
             _reply_query_snapshot_cache.pop(key, None)
             _reply_query_snapshot_inflight.pop(key, None)
             _reply_expansions.pop(key, None)
+
+
+def _prune_reply_query_snapshot_cache(now: float | None = None, *, force: bool = False) -> None:
+    global _reply_snapshot_last_prune_at
+    current = time.monotonic() if now is None else now
+    from pallas.product.corpus.reply_perf_config import reply_snapshot_ttl_sec
+
+    if not force and current - _reply_snapshot_last_prune_at < max(5.0, reply_snapshot_ttl_sec()):
+        return
+    _reply_snapshot_last_prune_at = current
+    expired = [key for key, (expire_at, _value) in _reply_query_snapshot_cache.items() if expire_at <= current]
+    for key in expired:
+        _reply_query_snapshot_cache.pop(key, None)
 
 
 async def shared_reply_expansion(keywords: str, loader) -> Any:
@@ -735,6 +762,10 @@ def finish_reply_snapshot(key: str, task: asyncio.Task[Any]) -> None:
             mark_reply_db_fail(key)
             record_reply_decision("reply_snapshot_timeout")
         return
+    if len(_reply_query_snapshot_cache) >= reply_snapshot_max_entries():
+        _prune_reply_query_snapshot_cache(force=True)
+    else:
+        _prune_reply_query_snapshot_cache()
     _reply_query_snapshot_cache[key] = (time.monotonic() + reply_snapshot_ttl_sec(), task.result())
     _reply_query_snapshot_cache.move_to_end(key)
     while len(_reply_query_snapshot_cache) > reply_snapshot_max_entries():
@@ -771,6 +802,7 @@ async def cached_reply_query_snapshot(
     now = time.monotonic()
     task: asyncio.Task[Any] | None = None
     async with _reply_query_snapshot_lock:
+        _prune_reply_query_snapshot_cache(now)
         hit = _reply_query_snapshot_cache.get(key)
         if hit is not None:
             expire_at, value = hit

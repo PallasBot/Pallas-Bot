@@ -1,4 +1,4 @@
-"""Calendar-day retention for versioned LLM snapshots and turn telemetry."""
+"""Calendar-day retention for LLM snapshots, traces, and turn telemetry."""
 
 from __future__ import annotations
 
@@ -14,7 +14,10 @@ from pallas.core.foundation.fs_lock import try_interprocess_file_lock
 from pallas.core.foundation.paths import plugin_data_dir
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
     from pathlib import Path
+
+FileSignature = tuple[int, int, int, int, int]
 
 _SNAPSHOT_NAME = re.compile(r"request_snapshots-(\d{4}-\d{2}-\d{2})-v2-[a-zA-Z0-9_-]+\.jsonl")
 _TELEMETRY_NAME = re.compile(r"turn_events-(\d{4}-\d{2}-\d{2})-v2-[a-zA-Z0-9_-]+\.jsonl")
@@ -41,26 +44,28 @@ def prune_llm_observability_files(
     snapshot_cutoff = current_day - timedelta(days=6)
     telemetry_cutoff = current_day - timedelta(days=13)
 
-    snapshots = _prune_v2_files(
+    snapshots = _prune_files(
         snapshot_root,
         _SNAPSHOT_NAME,
         snapshot_cutoff,
         lock_name=".shards.lock",
     )
+    snapshots += _prune_files(snapshot_root, "request_snapshots.jsonl", snapshot_cutoff, lock_name=".shards.lock")
     versioned_telemetry_root = telemetry_root / "v2"
-    telemetry = _prune_v2_files(
+    telemetry = _prune_files(
         versioned_telemetry_root,
         _TELEMETRY_NAME,
         telemetry_cutoff,
         lock_name=".shards.lock",
     )
-    telemetry += _prune_v2_files(
+    telemetry += _prune_files(
         versioned_telemetry_root,
         _TELEMETRY_REPORT_NAME,
         telemetry_cutoff,
         lock_name=".turn_reports.lock",
     )
-    traces = _prune_v2_files(trace_root, _TRACE_NAME, telemetry_cutoff, lock_name=".shards.lock")
+    traces = _prune_files(trace_root, _TRACE_NAME, telemetry_cutoff, lock_name=".shards.lock")
+    traces += _prune_files(snapshot_root, "runtime_traces.jsonl", telemetry_cutoff, lock_name=".shards.lock")
     return {"snapshots": snapshots, "telemetry": telemetry, "traces": traces}
 
 
@@ -127,7 +132,7 @@ def _directory_matches_path(path: Path, directory_fd: int) -> bool:
         os.close(current_fd)
 
 
-def _file_signature(info: os.stat_result) -> tuple[int, int, int, int, int]:
+def _file_signature(info: os.stat_result) -> FileSignature:
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
@@ -135,49 +140,42 @@ def _unlink_at(name: str, directory_fd: int) -> None:
     os.unlink(name, dir_fd=directory_fd)
 
 
-def _enumerate_candidates(
-    root: Path,
-    directory_fd: int,
-    name_pattern: re.Pattern[str],
-    cutoff: date,
-) -> list[tuple[str, tuple[int, int, int, int, int]]] | None:
-    try:
-        with os.scandir(directory_fd) as entries:
-            names = [entry.name for entry in entries]
-    except OSError as exc:
-        _log_skip(root, exc)
-        return None
-
-    candidates = []
+def observe_candidates(
+    root: Path, directory_fd: int, selector: str | re.Pattern[str], cutoff: date
+) -> Iterator[tuple[str, FileSignature]]:
+    if isinstance(selector, str):
+        names = [selector]
+    else:
+        try:
+            with os.scandir(directory_fd) as entries:
+                names = [entry.name for entry in entries]
+        except OSError as exc:
+            _log_skip(root, exc)
+            return
     for name in names:
-        match = name_pattern.fullmatch(name)
-        if match is None:
-            continue
         try:
-            file_day = date.fromisoformat(match.group(1))
-        except ValueError:
-            continue
-        if file_day >= cutoff:
-            continue
-        try:
+            if isinstance(selector, re.Pattern):
+                match = selector.fullmatch(name)
+                if match is None or date.fromisoformat(match.group(1)) >= cutoff:
+                    continue
             observed = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
             if not stat.S_ISREG(observed.st_mode):
-                _log_skip(root / name, OSError("not a regular file"))
+                raise OSError("not a regular file")
+            if isinstance(selector, str) and date.fromtimestamp(observed.st_mtime) >= cutoff:
                 continue
-        except FileNotFoundError:
+        except (FileNotFoundError, ValueError):
             continue
-        except OSError as exc:
+        except (OSError, OverflowError) as exc:
             _log_skip(root / name, exc)
             continue
-        candidates.append((name, _file_signature(observed)))
-    return candidates
+        yield name, _file_signature(observed)
 
 
 def _remove_candidate(
     root: Path,
     directory_fd: int,
     name: str,
-    observed_signature: tuple[int, int, int, int, int],
+    observed_signature: FileSignature,
     lock_name: str,
 ) -> bool | None:
     if not _directory_matches_path(root, directory_fd):
@@ -205,9 +203,9 @@ def _remove_candidate(
     return True
 
 
-def _prune_v2_files(
+def _prune_files(
     root: Path,
-    name_pattern: re.Pattern[str],
+    selector: str | re.Pattern[str],
     cutoff: date,
     *,
     lock_name: str,
@@ -227,10 +225,8 @@ def _prune_v2_files(
         if not _directory_matches_path(root, directory_fd):
             _log_skip(root, OSError("directory changed while opening"))
             return 0
-        candidates = _enumerate_candidates(root, directory_fd, name_pattern, cutoff)
-        if candidates is None:
-            return 0
         removed = 0
+        candidates = list(observe_candidates(root, directory_fd, selector, cutoff))
         for name, observed_signature in candidates:
             result = _remove_candidate(root, directory_fd, name, observed_signature, lock_name)
             if result is None:

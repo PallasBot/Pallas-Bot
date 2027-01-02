@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from heapq import nsmallest
 from typing import TYPE_CHECKING, Literal
 
 from nonebot import logger
@@ -23,6 +24,21 @@ _find_lock = asyncio.Lock()
 _REPLY_DB_FAIL_TTL_SEC = 2.0
 _reply_db_fail_until: dict[str, float] = {}
 _reply_started: dict[asyncio.Task, float] = {}
+_last_find_sweep: dict[int, float] = {}
+
+
+def prune_find_cache(cache: dict[str, tuple[float, Context | None]], now: float, ttl: float) -> None:
+    capacity = find_cache_max_entries()
+    cache_id = id(cache)
+    if len(cache) <= capacity and now - _last_find_sweep.get(cache_id, float("-inf")) < max(5.0, ttl):
+        return
+    _last_find_sweep[cache_id] = now
+    for key in [key for key, (expiry, _) in cache.items() if expiry <= now]:
+        cache.pop(key)
+    overflow = len(cache) - capacity
+    if overflow > 0:
+        for key in nsmallest(overflow, cache, key=lambda key: cache[key][0]):
+            cache.pop(key)
 
 
 def reply_inflight_metrics() -> dict[str, int]:
@@ -54,7 +70,10 @@ def finish_find(
             mark_reply_db_fail(key)
         return
     if not reply_db_fail_active(key):
-        cache[key] = (time.monotonic() + find_cache_ttl_sec(), task.result())
+        now = time.monotonic()
+        ttl = find_cache_ttl_sec()
+        cache[key] = (now + ttl, task.result())
+        prune_find_cache(cache, now, ttl)
 
 
 def _reply_db_fail_active(key: str, *, now: float | None = None) -> bool:
@@ -108,15 +127,17 @@ async def _cached_find(
     task: asyncio.Task[Context | None] | None = None
     async with _find_lock:
         hit = cache.get(key)
-        if hit is not None:
-            exp, val = hit
-            if now < exp:
-                if for_reply:
-                    record_reply_decision("corpus_hit" if val is not None else "corpus_negative_hit")
-                return val
+        if hit is not None and now >= hit[0]:
             cache.pop(key, None)
+            hit = None
             if for_reply:
                 record_reply_decision("corpus_expired")
+        prune_find_cache(cache, now, find_cache_ttl_sec())
+        if hit is not None:
+            _, val = hit
+            if for_reply:
+                record_reply_decision("corpus_hit" if val is not None else "corpus_negative_hit")
+            return val
         task = inflight.get(key)
         if task is None:
             task = asyncio.create_task(loader(key))
@@ -127,15 +148,6 @@ async def _cached_find(
                 record_reply_decision("corpus_miss")
         elif for_reply:
             record_reply_decision("corpus_coalesced")
-        cache_max = find_cache_max_entries()
-        if len(cache) > cache_max:
-            stale = [k for k, (e, _) in cache.items() if now >= e]
-            for k in stale:
-                cache.pop(k, None)
-            if len(cache) > cache_max:
-                if for_reply:
-                    record_reply_decision("corpus_capacity_clear")
-                cache.clear()
 
     try:
         return await asyncio.shield(task)
@@ -175,6 +187,7 @@ async def invalidate_find_cache(
             _find_inflight.clear()
             _reply_find_inflight.clear()
             _reply_db_fail_until.clear()
+            _last_find_sweep.clear()
             return
         key = keywords.strip()
         if key:

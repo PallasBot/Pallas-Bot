@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import json
-import os
 import threading
 import time
+from collections import deque
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 
+from pallas.core.foundation.fs_lock import atomic_write_text
 from pallas.core.foundation.paths import plugin_data_dir
 
 if TYPE_CHECKING:
@@ -15,8 +16,10 @@ if TYPE_CHECKING:
 
 _TRACE_LOCK = threading.Lock()
 _MAX_LINES = 5000
+_COMPACT_HIGH_WATER = 6000
+type TraceRevision = tuple[int, int, int, int, int]
 _trace_state_path = ""
-_trace_state_revision: tuple[int, int] | None = None
+_trace_state_revision: TraceRevision | None = None
 _trace_state_line_count: int | None = None
 
 
@@ -25,18 +28,15 @@ def repeater_opportunity_trace_path() -> Path:
 
 
 def _trace_path_key(path: Path) -> str:
-    try:
-        return str(path.resolve())
-    except OSError:
-        return str(path)
+    return str(path.absolute())
 
 
-def _trace_revision(path: Path) -> tuple[int, int]:
+def _trace_revision(path: Path) -> TraceRevision | None:
     try:
         stat = path.stat()
     except OSError:
-        return (0, 0)
-    return (int(stat.st_mtime_ns), int(stat.st_size))
+        return None
+    return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
 
 
 def _trace_line_count(path: Path) -> int:
@@ -45,12 +45,15 @@ def _trace_line_count(path: Path) -> int:
     revision = _trace_revision(path)
     if _trace_state_path == path_key and _trace_state_revision == revision and _trace_state_line_count is not None:
         return _trace_state_line_count
-    try:
-        line_count = len(path.read_text(encoding="utf-8").splitlines()) if path.is_file() else 0
-    except (OSError, UnicodeDecodeError):
-        line_count = 0
+    line_count = 0
+    if revision is not None:
+        try:
+            with path.open("rb") as handle:
+                line_count = sum(1 for _ in handle)
+        except OSError:
+            pass
     _trace_state_path = path_key
-    _trace_state_revision = _trace_revision(path)
+    _trace_state_revision = revision
     _trace_state_line_count = line_count
     return line_count
 
@@ -83,23 +86,16 @@ def append_repeater_opportunity_trace(row: dict[str, Any]) -> bool:
         try:
             with interprocess_trace_lock(path):
                 line_count = _trace_line_count(path)
-                if line_count < _MAX_LINES:
+                if line_count < _COMPACT_HIGH_WATER:
                     with path.open("a", encoding="utf-8") as handle:
                         handle.write(line + "\n")
                     _note_trace_append(path, line_count + 1)
                 else:
-                    previous = path.read_text(encoding="utf-8").splitlines()
-                    previous = previous[-(_MAX_LINES - 1) :]
+                    with path.open(encoding="utf-8") as handle:
+                        previous = [row.rstrip("\n") for row in handle]
                     previous.append(line)
-                    tmp = path.with_name(f"{path.stem}.{os.getpid()}.{threading.get_ident()}.tmp")
-                    try:
-                        tmp.write_text("\n".join(previous) + "\n", encoding="utf-8")
-                        tmp.replace(path)
-                    finally:
-                        try:
-                            tmp.unlink(missing_ok=True)
-                        except OSError:
-                            pass
+                    previous = previous[-_MAX_LINES:]
+                    atomic_write_text(path, "\n".join(previous) + "\n")
                     _note_trace_append(path, len(previous))
             return True
         except OSError:
@@ -112,11 +108,12 @@ def read_recent_repeater_opportunity_trace(*, limit: int = 200) -> list[dict[str
     if not path.is_file():
         return []
     try:
-        lines = path.read_text(encoding="utf-8").splitlines()
+        with path.open(encoding="utf-8") as handle:
+            lines = deque(handle, maxlen=max(1, int(limit)))
     except OSError:
         return []
     rows: list[dict[str, Any]] = []
-    for line in lines[-max(1, int(limit)) :]:
+    for line in lines:
         try:
             row = json.loads(line)
         except json.JSONDecodeError:

@@ -3,16 +3,21 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 from importlib import metadata
 
 import nonebot
+import nonebot.log
 from nonebot import logger
 
+from pallas.console.cli.log_paths import WORK_AUX_LOG
 from pallas.core.foundation.config.repo_settings import apply_repo_settings_to_environ
 from pallas.core.foundation.logging import (
+    format_repo_file_log,
     install_repo_console_log_format,
     install_startup_log_noise_patcher,
+    register_repo_file_sink,
 )
 from pallas.core.foundation.loop import install_uvloop
 from pallas.core.platform.work_jobs.service import run_work_service
@@ -58,9 +63,16 @@ def load_external_work_handlers(*, entry_points_getter=metadata.entry_points):
     return handlers
 
 
-def load_work_handlers():
+def load_work_handlers(*, log_to_file: bool = False):
     nonebot.init()
-    install_repo_console_log_format()
+    if log_to_file:
+        register_repo_file_sink(
+            logger, format_repo_file_log, path=WORK_AUX_LOG, rotation="50 MB", retention="14 days", enqueue=True
+        )
+        with contextlib.suppress(ValueError):
+            logger.remove(nonebot.log.logger_id)
+    else:
+        install_repo_console_log_format()
     install_startup_log_noise_patcher()
     handlers = repeater_work_handlers()
     for kind, handler in load_external_work_handlers().items():
@@ -71,12 +83,12 @@ def load_work_handlers():
     return handlers
 
 
-def main() -> None:
+def main(*, log_to_file: bool = False) -> None:
     from pallas.core.foundation.logging.log_error_archives import install_error_archive_sink
 
     install_error_archive_sink(source="work")
     try:
-        _main()
+        _main(log_to_file=log_to_file)
     except Exception:
         logger.exception("Work auxiliary service stopped unexpectedly")
         raise
@@ -88,7 +100,7 @@ def init_work_settings() -> None:
     apply_repo_settings_to_environ()
 
 
-def _main() -> None:
+def _main(*, log_to_file: bool) -> None:
     init_work_settings()
     install_uvloop()
     from pallas.core.platform.work_jobs.result_committer import SEND_JOB_KIND
@@ -100,9 +112,13 @@ def _main() -> None:
         frozenset({"repeater.learn"}),
     )
     asyncio.run(
-        run_work_service(load_work_handlers(), exclude_kinds=frozenset({SEND_JOB_KIND}), priority_tiers=priority_tiers)
+        run_work_service(
+            load_work_handlers(log_to_file=log_to_file),
+            exclude_kinds=frozenset({SEND_JOB_KIND}),
+            priority_tiers=priority_tiers,
+        )
     )
 
 
 if __name__ == "__main__":
-    main()
+    main(log_to_file=True)

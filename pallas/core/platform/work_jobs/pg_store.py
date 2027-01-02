@@ -311,12 +311,17 @@ class PostgresWorkJobStore:
             async with get_session() as session:
 
                 async def apply_remaining_budget() -> None:
+                    nonlocal last_timeout_remaining_ms
                     # statement_timeout 约束单条 SQL；asyncio deadline 还覆盖连接、flush 和 commit。
                     remaining_ms = int((deadline - loop.time()) * 1000)
                     if remaining_ms <= 0:
                         raise TimeoutError("work job claim budget exhausted")
+                    if last_timeout_remaining_ms is not None and last_timeout_remaining_ms - remaining_ms < 250:
+                        return
                     await session.execute(text(f"SET LOCAL statement_timeout = {remaining_ms}"))
+                    last_timeout_remaining_ms = remaining_ms
 
+                last_timeout_remaining_ms: int | None = None
                 await apply_remaining_budget()
                 tiers = normalize_priority_tiers(priority_tiers, kinds=kinds, exclude_kinds=exclude_kinds)
                 rows = []

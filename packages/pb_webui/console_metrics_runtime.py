@@ -9,6 +9,7 @@ import os
 import threading
 import time
 import traceback
+from bisect import bisect_right
 from collections import defaultdict
 from operator import itemgetter
 from queue import Empty, SimpleQueue
@@ -56,6 +57,7 @@ def _parse_console_hist_params() -> tuple[int, int]:
 
 
 _API_HIST_BUCKET_SEC, _API_HIST_MAX_BUCKETS = _parse_console_hist_params()
+_hist_bucket_cache: tuple[int, str | None, int, int, int] | None = None
 
 
 def _hist_bucket_start_local(ts: int, bucket_sec: int) -> int:
@@ -63,8 +65,14 @@ def _hist_bucket_start_local(ts: int, bucket_sec: int) -> int:
 
     使用进程所在主机的本地时区、以当地自然日 00:00 起算的秒偏移对齐。
     """
+    global _hist_bucket_cache
+    ts = int(ts)
     if bucket_sec <= 0:
-        return int(ts)
+        return ts
+    tz = os.environ.get("TZ")
+    cached = _hist_bucket_cache
+    if cached is not None and cached[0] == bucket_sec and cached[1] == tz and cached[2] <= ts < cached[3]:
+        return cached[4]
     lt = time.localtime(ts)
     day0 = int(
         time.mktime((
@@ -79,9 +87,29 @@ def _hist_bucket_start_local(ts: int, bucket_sec: int) -> int:
             lt.tm_isdst,
         ))
     )
-    offset = int(ts) - day0
-    floored = offset - (offset % bucket_sec)
-    return day0 + floored
+    bucket = ts - (ts - day0) % bucket_sec
+    # 自定义桶宽可能跨午夜或时区切换，限制缓存只覆盖同一段本地时间。
+    start = local_bucket_boundary(lt, ts, max(bucket, ts - 3599))
+    end = local_bucket_boundary(lt, ts, min(bucket + bucket_sec - 1, ts + 3599)) + 1
+    _hist_bucket_cache = (bucket_sec, tz, start, end, bucket)
+    return bucket
+
+
+def local_bucket_boundary(local: time.struct_time, inside: int, edge: int) -> int:
+    if inside == edge:
+        return edge
+    expected = (local[:3], local.tm_isdst, local.tm_gmtoff)
+    candidate = time.localtime(edge)
+    if (candidate[:3], candidate.tm_isdst, candidate.tm_gmtoff) == expected:
+        return edge
+    while abs(inside - edge) > 1:
+        midpoint = (inside + edge) // 2
+        candidate = time.localtime(midpoint)
+        if (candidate[:3], candidate.tm_isdst, candidate.tm_gmtoff) == expected:
+            inside = midpoint
+        else:
+            edge = midpoint
+    return inside
 
 
 # self_id -> { day_key, by_plugin: { plugin: { runs, errors, day_runs, day_errors, duration_* } } }
@@ -418,15 +446,17 @@ def _msg_stats_for_snapshot(mem: dict[str, Any]) -> dict[str, Any]:
     counts = mem.get("day_api_counts")
     if not isinstance(counts, dict):
         counts = {}
-    api_hist = mem.get("api_call_buckets")
-    if not isinstance(api_hist, list):
-        api_hist = []
-    api_hist = [dict(x) for x in api_hist if isinstance(x, dict)]
-    if api_hist and isinstance(api_hist[-1].get("apis"), dict):
-        api_hist[-1]["apis"] = api_hist[-1]["apis"].copy()
-    traffic_hist = mem.get("msg_traffic_buckets")
-    if not isinstance(traffic_hist, list):
-        traffic_hist = []
+    raw_api_hist = mem.get("api_call_buckets")
+    api_hist = raw_api_hist.copy() if isinstance(raw_api_hist, list) else []
+    if api_hist and isinstance(api_hist[-1], dict):
+        tail = api_hist[-1].copy()
+        if isinstance(tail.get("apis"), dict):
+            tail["apis"] = tail["apis"].copy()
+        api_hist[-1] = tail
+    raw_traffic_hist = mem.get("msg_traffic_buckets")
+    traffic_hist = raw_traffic_hist.copy() if isinstance(raw_traffic_hist, list) else []
+    if traffic_hist and isinstance(traffic_hist[-1], dict):
+        traffic_hist[-1] = traffic_hist[-1].copy()
     day_api: dict[str, int] = {}
     for k, v in counts.items():
         key = str(k).strip()
@@ -445,7 +475,7 @@ def _msg_stats_for_snapshot(mem: dict[str, Any]) -> dict[str, Any]:
         "day_api_total": int(mem.get("day_api_total", 0)),
         "day_api_counts": day_api,
         "api_call_buckets": api_hist,
-        "msg_traffic_buckets": [dict(x) for x in traffic_hist if isinstance(x, dict)],
+        "msg_traffic_buckets": traffic_hist,
         "day_active_groups": sorted(_day_active_groups_from_mem(mem), key=lambda s: int(s)),
     }
 
@@ -477,8 +507,8 @@ def _msg_stats_from_snapshot(msg: dict[str, Any], *, today: str) -> dict[str, An
         "day_key": str(msg.get("day_key") or today),
         "day_api_total": int(msg.get("day_api_total", 0)),
         "day_api_counts": day_api,
-        "api_call_buckets": [dict(x) for x in api_hist if isinstance(x, dict)],
-        "msg_traffic_buckets": [dict(x) for x in traffic_hist if isinstance(x, dict)],
+        "api_call_buckets": clean_history(api_hist),
+        "msg_traffic_buckets": clean_history(traffic_hist),
         "day_active_groups": _normalize_active_group_ids(msg.get("day_active_groups")),
     }
 
@@ -532,7 +562,7 @@ def _serialize_bot_stats(sid: str, *, include_hist: bool = False) -> dict[str, A
     if include_hist and isinstance(pblock, dict):
         raw_hist = pblock.get("matcher_hist")
         if isinstance(raw_hist, list):
-            # _matcher_hist_bump 只更新尾桶；已封存的桶仅会从列表移除。
+            # 已封存的桶在时钟回拨时也通过复制后替换。
             history = raw_hist.copy()
             if history:
                 history[-1] = copy.deepcopy(history[-1])
@@ -637,7 +667,7 @@ def _apply_console_stats_boot_snapshot(bots: dict[str, dict[str, Any]]) -> bool:
         bucket["day_key"] = str(rec.get("day_key") or today)
         hist = rec.get("matcher_hist")
         if isinstance(hist, list):
-            bucket["matcher_hist"] = hist
+            bucket["matcher_hist"] = clean_history(hist)
         log = rec.get("matcher_duration_log")
         if isinstance(log, list):
             bucket["matcher_duration_log"] = [dict(x) for x in log[-_MATCHER_DURATION_LOG_CAP:] if isinstance(x, dict)]
@@ -806,44 +836,90 @@ _HIST_API_SERIES_MAX = 24
 _HIST_PLUGIN_SERIES_MAX = 20
 
 
+def clean_history(hist: list[Any]) -> list[dict[str, Any]]:
+    valid: list[dict[str, Any]] = []
+    for row in hist:
+        if not isinstance(row, dict):
+            continue
+        try:
+            at = int(row["at"])
+        except (KeyError, TypeError, ValueError, OverflowError):
+            continue
+        valid.append({**row, "at": at})
+    valid.sort(key=itemgetter("at"))
+    return valid
+
+
+def history_is_ordered(hist: list[Any]) -> bool:
+    previous = None
+    for row in hist:
+        at = row.get("at") if isinstance(row, dict) else None
+        if not isinstance(at, int) or (previous is not None and at < previous):
+            return False
+        previous = at
+    return True
+
+
+def history_entry(row: dict[str, Any], key: str, bucket: int) -> dict[str, Any]:
+    hist = row.get(key)
+    if not isinstance(hist, list):
+        hist = row[key] = []
+    cutoff = bucket - (_API_HIST_MAX_BUCKETS - 1) * _API_HIST_BUCKET_SEC
+    if hist and len(hist) <= _API_HIST_MAX_BUCKETS:
+        head, tail = hist[0], hist[-1]
+        head_at = head.get("at") if isinstance(head, dict) else None
+        if isinstance(tail, dict) and tail.get("at") == bucket and isinstance(head_at, int) and head_at >= cutoff:
+            return tail
+    return rotate_history(hist, bucket, cutoff)
+
+
+def rotate_history(hist: list[Any], bucket: int, cutoff: int) -> dict[str, Any]:
+    if not history_is_ordered(hist):
+        hist[:] = clean_history(hist)
+    drop_idx = 0
+    while drop_idx < len(hist) and hist[drop_idx]["at"] < cutoff:
+        drop_idx += 1
+    if drop_idx:
+        del hist[:drop_idx]
+
+    index = bisect_right(hist, bucket, key=itemgetter("at"))
+    if index and hist[index - 1]["at"] == bucket:
+        index -= 1
+        entry = hist[index]
+        if index != len(hist) - 1:
+            entry = hist[index] = copy.deepcopy(entry)
+    else:
+        entry = {"at": bucket}
+        hist.insert(index, entry)
+
+    excess = len(hist) - _API_HIST_MAX_BUCKETS
+    if excess > 0:
+        if index < excess:
+            del hist[index + 1 : excess + 1]
+        del hist[: min(index, excess)]
+    return entry
+
+
+def history_counters(entry: dict[str, Any], key: str) -> dict[str, Any]:
+    counters = entry.get(key)
+    if not isinstance(counters, dict):
+        counters = entry[key] = {}
+    return counters
+
+
+def bump_history_counter(counters: dict[str, Any], key: str, delta: int) -> None:
+    try:
+        previous = int(counters.get(key, 0))
+    except (TypeError, ValueError, OverflowError):
+        previous = 0
+    counters[key] = previous + delta
+
+
 def _api_call_history_bump(row: dict[str, Any], api: str) -> None:
     """按时间桶记录各接口成功调用次数。"""
-    api_key = str(api).strip() or "_"
-    now = int(time.time())
-    bucket = _hist_bucket_start_local(now, _API_HIST_BUCKET_SEC)
-    cutoff = bucket - (_API_HIST_MAX_BUCKETS - 1) * _API_HIST_BUCKET_SEC
-    hist = row.setdefault("api_call_buckets", [])
-    if not isinstance(hist, list):
-        row["api_call_buckets"] = []
-        hist = row["api_call_buckets"]
-    i = 0
-    while i < len(hist):
-        h = hist[i]
-        if not isinstance(h, dict):
-            hist.pop(i)
-            continue
-        try:
-            at = int(h.get("at") or 0)
-        except (TypeError, ValueError):
-            hist.pop(i)
-            continue
-        if at < cutoff:
-            hist.pop(i)
-        else:
-            i += 1
-    if hist and isinstance(hist[-1], dict):
-        try:
-            last_at = int(hist[-1].get("at") or 0)
-        except (TypeError, ValueError):
-            last_at = 0
-        if last_at == bucket:
-            apis = hist[-1].setdefault("apis", {})
-            if not isinstance(apis, dict):
-                hist[-1]["apis"] = {}
-                apis = hist[-1]["apis"]
-            apis[api_key] = int(apis.get(api_key, 0)) + 1
-            return
-    hist.append({"at": bucket, "apis": {api_key: 1}})
+    bucket = _hist_bucket_start_local(int(time.time()), _API_HIST_BUCKET_SEC)
+    entry = history_entry(row, "api_call_buckets", bucket)
+    bump_history_counter(history_counters(entry, "apis"), str(api).strip() or "_", 1)
 
 
 def _msg_traffic_history_bump(row: dict[str, Any], *, recv_delta: int = 0, sent_delta: int = 0) -> None:
@@ -855,45 +931,12 @@ def _msg_traffic_history_bump(row: dict[str, Any], *, recv_delta: int = 0, sent_
         return
     if rd <= 0 and sd <= 0:
         return
-    now = int(time.time())
-    bucket = _hist_bucket_start_local(now, _API_HIST_BUCKET_SEC)
-    cutoff = bucket - (_API_HIST_MAX_BUCKETS - 1) * _API_HIST_BUCKET_SEC
-    hist = row.setdefault("msg_traffic_buckets", [])
-    if not isinstance(hist, list):
-        row["msg_traffic_buckets"] = []
-        hist = row["msg_traffic_buckets"]
-    i = 0
-    while i < len(hist):
-        h = hist[i]
-        if not isinstance(h, dict):
-            hist.pop(i)
-            continue
-        try:
-            at = int(h.get("at") or 0)
-        except (TypeError, ValueError):
-            hist.pop(i)
-            continue
-        if at < cutoff:
-            hist.pop(i)
-        else:
-            i += 1
-    if hist and isinstance(hist[-1], dict):
-        try:
-            last_at = int(hist[-1].get("at") or 0)
-        except (TypeError, ValueError):
-            last_at = 0
-        if last_at == bucket:
-            if rd > 0:
-                hist[-1]["received"] = int(hist[-1].get("received", 0)) + rd
-            if sd > 0:
-                hist[-1]["sent"] = int(hist[-1].get("sent", 0)) + sd
-            return
-    entry: dict[str, Any] = {"at": bucket}
+    bucket = _hist_bucket_start_local(int(time.time()), _API_HIST_BUCKET_SEC)
+    entry = history_entry(row, "msg_traffic_buckets", bucket)
     if rd > 0:
-        entry["received"] = rd
+        bump_history_counter(entry, "received", rd)
     if sd > 0:
-        entry["sent"] = sd
-    hist.append(entry)
+        bump_history_counter(entry, "sent", sd)
 
 
 def _msg_traffic_history_public(row: dict[str, Any]) -> list[dict[str, Any]]:
@@ -1840,55 +1883,14 @@ def _matcher_hist_bump(sid: str, plugin: str, had_error: bool, *, duration_ms: i
     pname = str(plugin).strip() or "_"
     dur = _duration_ms_float(duration_ms)
     rec = _plugin_run_bot_bucket(sid)
-    hist = rec.setdefault("matcher_hist", [])
-    if not isinstance(hist, list):
-        rec["matcher_hist"] = []
-        hist = rec["matcher_hist"]
-    now = int(time.time())
-    bucket = _hist_bucket_start_local(now, _API_HIST_BUCKET_SEC)
-    cutoff = bucket - (_API_HIST_MAX_BUCKETS - 1) * _API_HIST_BUCKET_SEC
-    i = 0
-    while i < len(hist):
-        h = hist[i]
-        if not isinstance(h, dict):
-            hist.pop(i)
-            continue
-        try:
-            at = int(h.get("at") or 0)
-        except (TypeError, ValueError):
-            hist.pop(i)
-            continue
-        if at < cutoff:
-            hist.pop(i)
-        else:
-            i += 1
-    if hist and isinstance(hist[-1], dict):
-        try:
-            last_at = int(hist[-1].get("at") or 0)
-        except (TypeError, ValueError):
-            last_at = 0
-        if last_at == bucket:
-            plugs = hist[-1].setdefault("plugins", {})
-            if not isinstance(plugs, dict):
-                hist[-1]["plugins"] = {}
-                plugs = hist[-1]["plugins"]
-            plugs[pname] = int(plugs.get(pname, 0)) + 1
-            durs = hist[-1].setdefault("plugin_duration_ms", {})
-            if not isinstance(durs, dict):
-                hist[-1]["plugin_duration_ms"] = {}
-                durs = hist[-1]["plugin_duration_ms"]
-            durs[pname] = _round_duration_ms(_duration_ms_float(durs.get(pname, 0)) + dur)
-            if had_error:
-                errs = hist[-1].setdefault("plugin_errors", {})
-                if not isinstance(errs, dict):
-                    hist[-1]["plugin_errors"] = {}
-                    errs = hist[-1]["plugin_errors"]
-                errs[pname] = int(errs.get(pname, 0)) + 1
-            return
-    entry: dict[str, Any] = {"at": bucket, "plugins": {pname: 1}, "plugin_duration_ms": {pname: dur}}
+    bucket = _hist_bucket_start_local(int(time.time()), _API_HIST_BUCKET_SEC)
+    entry = history_entry(rec, "matcher_hist", bucket)
+    bump_history_counter(history_counters(entry, "plugins"), pname, 1)
+    durs = history_counters(entry, "plugin_duration_ms")
+    previous = _duration_ms_float(durs.get(pname, 0))
+    durs[pname] = _round_duration_ms(previous + dur)
     if had_error:
-        entry["plugin_errors"] = {pname: 1}
-    hist.append(entry)
+        bump_history_counter(history_counters(entry, "plugin_errors"), pname, 1)
 
 
 def _matcher_hist_series_public(rec: dict[str, Any], *, limit: int = _HIST_PLUGIN_SERIES_MAX) -> dict[str, Any]:

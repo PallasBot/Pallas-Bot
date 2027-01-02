@@ -395,7 +395,9 @@ class SqliteContextRepository(ContextRepositoryExistenceMixin):
             return None
         return str(row[0]), str(row[1])
 
-    async def list_answers_for_group_since(self, group_id: int, cutoff_time: int) -> list[Answer]:
+    async def list_answers_for_group_since(
+        self, group_id: int, cutoff_time: int, *, limit: int | None = None
+    ) -> list[Answer]:
         from pallas.core.foundation.db.modules import Answer
 
         stmt = (
@@ -403,6 +405,8 @@ class SqliteContextRepository(ContextRepositoryExistenceMixin):
             .where(ContextAnswerRow.group_id == int(group_id), ContextAnswerRow.time >= int(cutoff_time))
             .options(selectinload(ContextAnswerRow.messages))
         )
+        if limit is not None and limit > 0:
+            stmt = stmt.order_by(ContextAnswerRow.time.desc(), ContextAnswerRow.id.desc()).limit(limit)
         async with get_sqlite_session() as session:
             rows = list((await session.execute(stmt)).scalars().all())
             return [
