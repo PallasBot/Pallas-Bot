@@ -1,5 +1,7 @@
 import shutil
 import subprocess
+import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -35,6 +37,124 @@ def test_read_only_version(repo):
     assert status["installed_ref"] == status["latest_ref"]
     assert not status["can_update"]
     assert not (repo / ".git/FETCH_HEAD").exists()
+
+
+def make_python_entries(root, *, bootstrap_marker=True, symlink_bootstrap=False):
+    app = root / "app"
+    app.mkdir(parents=True, exist_ok=True)
+    bootstrap = app / "bootstrap.py"
+    runtime = app / "bootstrap_runtime.py"
+    ctl = app / "cli.py"
+    runtime_ctl = app / "runtime_ctl.py"
+    bootstrap.write_text(
+        "PALLAS_MANAGED_CONFIG_PREPARED_PROTOCOL = 1\n" if bootstrap_marker else "# no protocol\n"
+    )
+    runtime.write_text("PALLAS_SKIP_REDIS = True\n")
+    ctl.write_text("def main(): pass\n")
+    runtime_ctl.write_text("def control(*args): pass\n")
+    if symlink_bootstrap:
+        replacement = root / "bootstrap-real.py"
+        replacement.write_text(bootstrap.read_text())
+        bootstrap.unlink()
+        bootstrap.symlink_to(replacement)
+    return root
+
+
+def test_python_entry_detection_and_contract_rejects_symlink(tmp_path):
+    root = make_python_entries(tmp_path / "python")
+
+    assert ai_ops.supports_python_bootstrap(root)
+    assert ai_ops.supports_python_ctl(root)
+    assert ai_ops.has_ai_bootstrap_entry(root)
+    assert ai_ops.supports_managed_bootstrap_config(root)
+
+    linked = make_python_entries(tmp_path / "linked", symlink_bootstrap=True)
+    assert not ai_ops.supports_python_bootstrap(linked)
+    assert not ai_ops.has_ai_bootstrap_entry(linked)
+
+
+def test_resolve_ai_repo_root_accepts_python_bootstrap_without_shell(tmp_path, monkeypatch):
+    root = make_python_entries(tmp_path / "runtime")
+    monkeypatch.setenv("PALLAS_AI_ROOT", str(root))
+
+    assert ai_ops.resolve_ai_repo_root() == root
+
+
+def test_python_bootstrap_and_ctl_commands_do_not_require_bash(tmp_path, monkeypatch):
+    root = make_python_entries(tmp_path / "runtime")
+    bootstrap_cmd = []
+
+    class Process:
+        pid = 123
+        stdout = iter(["ready\n"])
+
+        def wait(self):
+            return 0
+
+        def kill(self):
+            raise AssertionError("python bootstrap should not be killed")
+
+    def popen(command, **_kwargs):
+        bootstrap_cmd.extend(command)
+        return Process()
+
+    monkeypatch.setattr(ai_install.subprocess, "Popen", popen)
+    monkeypatch.setattr(ai_install, "default_bot_callback_port", lambda: 8088)
+    monkeypatch.setattr(ai_install, "ai_runtime_process_env", dict)
+    monkeypatch.setattr(ai_supervisor, "is_managed_ai_root", lambda _: False)
+    code, _output = ai_install.run_ai_bootstrap_captured(ai_root=root, no_start=True)
+    assert code == 0
+    assert bootstrap_cmd[:3] == [sys.executable, "-m", "app.bootstrap"]
+    assert "--no-start" in bootstrap_cmd
+
+    ctl_cmd = []
+
+    def run(command, **_kwargs):
+        ctl_cmd.extend(command)
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(ai_supervisor.subprocess, "run", run)
+    monkeypatch.setattr(ai_supervisor, "ai_runtime_process_env", dict)
+    from pallas.console.cli import process_util
+
+    monkeypatch.setattr(
+        process_util, "bash_script_cmd", lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError())
+    )
+    code, _output = ai_supervisor._run_ctl(root, "status")
+    assert code == 0
+    assert ctl_cmd == ["uv", "run", "--no-sync", "python", "-m", "app.cli", "status"]
+
+
+def test_shell_runtime_keeps_bash_fallback(tmp_path, monkeypatch):
+    root = tmp_path / "legacy"
+    (root / "scripts").mkdir(parents=True)
+    (root / "scripts/ai_bootstrap.sh").write_text("PALLAS_SKIP_REDIS=1\n")
+    (root / "scripts/ctl.sh").write_text("#!/usr/bin/env bash\n")
+    command = []
+
+    class Process:
+        pid = 321
+        stdout = iter(())
+
+        def wait(self):
+            return 0
+
+        def kill(self):
+            raise AssertionError("legacy bootstrap should not be killed")
+
+    monkeypatch.setattr(ai_install.subprocess, "Popen", lambda cmd, **_kwargs: (command.extend(cmd) or Process()))
+    from pallas.console.cli import process_util
+
+    monkeypatch.setattr(process_util, "bash_script_cmd", lambda script: ["bash", str(script)])
+    monkeypatch.setattr(ai_install, "ai_runtime_process_env", dict)
+    monkeypatch.setattr(ai_supervisor, "is_managed_ai_root", lambda _: False)
+    code, _output = ai_install.run_ai_bootstrap_captured(ai_root=root)
+    assert code == 0
+    assert command[:2] == ["bash", str(root / "scripts/ai_bootstrap.sh")]
+    monkeypatch.setattr(process_util, "bash_script_cmd", lambda *_args, **_kwargs: None)
+    code, output = ai_install.run_ai_bootstrap_captured(ai_root=root)
+    assert code == 1
+    assert "bash" in output
 
 
 def test_management(repo, monkeypatch):

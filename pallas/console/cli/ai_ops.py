@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import sys
 import tomllib
 from pathlib import Path
@@ -11,6 +12,7 @@ from pallas.core.foundation.config.repo_settings import repo_config_path
 from pallas.core.foundation.paths import DATA_ROOT, PROJECT_ROOT
 
 _AI_BOOTSTRAP = "scripts/ai_bootstrap.sh"
+_MAX_ENTRY_SIZE = 1024 * 1024
 AI_REPO_DIR_NAME = "Pallas-Bot-AI"
 AI_RUNTIME_DIR_NAME = "pallas-bot-ai"
 
@@ -81,6 +83,35 @@ def sibling_ai_root() -> Path:
     return (PROJECT_ROOT.parent / AI_REPO_DIR_NAME).resolve()
 
 
+def _safe_ai_entry(path: Path) -> bool:
+    try:
+        info = path.lstat()
+        return (
+            stat.S_ISREG(info.st_mode)
+            and not path.is_symlink()
+            and path.resolve() == path.absolute()
+            and info.st_size <= _MAX_ENTRY_SIZE
+        )
+    except (OSError, RuntimeError):
+        return False
+
+
+def supports_python_bootstrap(ai_root: Path) -> bool:
+    return all(_safe_ai_entry(ai_root / name) for name in ("app/bootstrap.py", "app/bootstrap_runtime.py"))
+
+
+def supports_python_ctl(ai_root: Path) -> bool:
+    return all(_safe_ai_entry(ai_root / name) for name in ("app/cli.py", "app/runtime_ctl.py"))
+
+
+def has_ai_ctl_entry(ai_root: Path) -> bool:
+    return supports_python_ctl(ai_root) or _safe_ai_entry(ai_root / "scripts/ctl.sh")
+
+
+def has_ai_bootstrap_entry(ai_root: Path) -> bool:
+    return supports_python_bootstrap(ai_root) or _safe_ai_entry(ai_root / _AI_BOOTSTRAP)
+
+
 def resolve_ai_repo_root() -> Path | None:
     """解析已安装的 AI Runtime 根目录。
 
@@ -88,14 +119,14 @@ def resolve_ai_repo_root() -> Path | None:
     """
     root = selected_ai_root()
     if root:
-        if (root / _AI_BOOTSTRAP).is_file():
+        if has_ai_bootstrap_entry(root):
             return root
         return None
     managed = managed_ai_root()
-    if (managed / _AI_BOOTSTRAP).is_file():
+    if has_ai_bootstrap_entry(managed):
         return managed
     sibling = sibling_ai_root()
-    if (sibling / _AI_BOOTSTRAP).is_file():
+    if has_ai_bootstrap_entry(sibling):
         return sibling
     return None
 
@@ -103,8 +134,15 @@ def resolve_ai_repo_root() -> Path | None:
 def supports_managed_bootstrap_config(ai_root: Path) -> bool:
     """Versioned local source contract: bootstrap will not rewrite its .env."""
     try:
+        if supports_python_bootstrap(ai_root):
+            bootstrap = (ai_root / "app/bootstrap.py").read_text(encoding="utf-8")
+            runtime = (ai_root / "app/bootstrap_runtime.py").read_text(encoding="utf-8")
+            return (
+                "PALLAS_MANAGED_CONFIG_PREPARED_PROTOCOL = 1" in bootstrap
+                or "PALLAS_MANAGED_CONFIG_PREPARED_PROTOCOL=1" in bootstrap
+            ) and "PALLAS_SKIP_REDIS" in runtime
         script = ai_root / _AI_BOOTSTRAP
-        if script.is_symlink() or script.stat().st_size > 1024 * 1024:
+        if not _safe_ai_entry(script):
             return False
         return "PALLAS_MANAGED_CONFIG_PREPARED_PROTOCOL=1" in script.read_text(encoding="utf-8").splitlines()
     except (OSError, UnicodeError):

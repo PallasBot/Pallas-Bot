@@ -10,7 +10,14 @@ import urllib.request
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from pallas.console.cli.ai_ops import ai_runtime_process_env, managed_ai_root, management_settings, resolve_ai_repo_root
+from pallas.console.cli.ai_ops import (
+    ai_runtime_process_env,
+    has_ai_ctl_entry,
+    managed_ai_root,
+    management_settings,
+    resolve_ai_repo_root,
+    supports_python_ctl,
+)
 from pallas.console.cli.process_util import pid_alive
 from pallas.console.webui.ai_install_writeback import DEFAULT_AI_SERVER_PORT
 
@@ -252,7 +259,7 @@ def ai_runtime_status(*, ai_root: Path | None = None) -> dict[str, Any]:
             "body_preview": health.get("body_preview"),
             "error": str(health.get("error") or "").strip() or "api 未运行",
         }
-    ctl_ready = (root / _CTL).is_file()
+    ctl_ready = has_ai_ctl_entry(root)
     from pallas.console.cli.ai_callback_settings import build_callback_status
 
     return {
@@ -301,11 +308,15 @@ def _run_ctl(
     from pallas.console.cli.process_util import bash_missing_message, bash_script_cmd
 
     script = ai_root / _CTL
-    if not script.is_file():
+    python_ctl = supports_python_ctl(ai_root)
+    if not python_ctl and not has_ai_ctl_entry(ai_root):
         return 1, "未找到媒体运行时脚本"
-    cmd = bash_script_cmd(script, *args)
-    if cmd is None:
-        return 1, bash_missing_message(purpose="AI Runtime ctl")
+    if python_ctl:
+        cmd = ["uv", "run", "--no-sync", "python", "-m", "app.cli", *args]
+    else:
+        cmd = bash_script_cmd(script, *args)
+        if cmd is None:
+            return 1, bash_missing_message(purpose="AI Runtime ctl")
     if args and args[0] in {"start", "restart"}:
         try:
             live = local_media_redis(ai_root)

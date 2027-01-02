@@ -20,7 +20,7 @@ import redis
 from dotenv.parser import parse_stream
 from pydantic import BaseModel, Field
 
-from pallas.console.cli.ai_ops import managed_ai_root, resolve_ai_repo_root, sibling_ai_root
+from pallas.console.cli.ai_ops import has_ai_ctl_entry, managed_ai_root, resolve_ai_repo_root, sibling_ai_root
 from pallas.console.cli.ai_supervisor import (
     is_loopback_host,
     resolve_ai_listen_port,
@@ -174,7 +174,7 @@ def local_settings_root() -> tuple[Path | None, str]:
             return None, "redis_target_untrusted"
         if not local_directory_trusted(trusted):
             return None, "redis_target_untrusted"
-        if not (root / "scripts" / "ctl.sh").is_file() or resolve_ai_listen_port(root) != port:
+        if not has_ai_ctl_entry(root) or resolve_ai_listen_port(root) != port:
             return None, "redis_target_untrusted"
     except OSError:
         return None, "redis_target_untrusted"

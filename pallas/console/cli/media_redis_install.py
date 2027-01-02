@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import platform
 import shutil
 import stat
 from contextlib import contextmanager, nullcontext
@@ -68,7 +69,7 @@ def media_redis_reason(plan: MediaRedisPlan) -> str:
             if "managed" in plan.conflict_sources
             else "AI .env 的 REDIS_URL 与媒体环境变量 PALLAS_REDIS_URL 不一致，请核对两处配置"
         )
-    return {
+    messages = {
         "redis_external_configured": "媒体外部 Redis 连接正常",
         "redis_connection_failed": "无法连接媒体 Redis，请核对地址、网络、认证及 TLS；不会自动切换",
         "redis_config_invalid": "AI .env 的 REDIS_URL 或媒体环境变量 PALLAS_REDIS_URL 无效；重复键需人工整理",
@@ -80,7 +81,18 @@ def media_redis_reason(plan: MediaRedisPlan) -> str:
         "redis_external_required": "尚未指定媒体 Redis；不会继承 Bot 通用 Redis",
         "redis_package_unavailable": "当前平台无已验证的专用 Redis 包；请配置外部 Redis",
         "redis_deployment_managed": "Redis 由容器、远端或独立部署端维护",
-    }.get(reason, "无法核对媒体 Redis，请复检")
+    }
+    if reason == "redis_external_required" and platform.system().lower() == "windows":
+        return (
+            "尚未指定媒体 Redis；Windows 不托管 Redis，请通过 Docker Desktop、WSL 或独立 Redis 服务提供，"
+            "并在 Pallas-Bot-AI/.env 配置 REDIS_URL"
+        )
+    if reason == "redis_package_unavailable" and platform.system().lower() == "windows":
+        return (
+            "Windows 没有已验证的专用 Redis 包；请通过 Docker Desktop、WSL 或独立 Redis 服务提供，"
+            "并在 Pallas-Bot-AI/.env 配置 REDIS_URL"
+        )
+    return messages.get(reason, "无法核对媒体 Redis，请复检")
 
 
 def url_digest(value: str) -> str:
