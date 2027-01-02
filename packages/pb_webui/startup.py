@@ -63,12 +63,16 @@ async def resolve_webui_release_for_runtime(
 
 install_pallas_http_request_context_middleware(app)
 
-if plugin_config.pallas_webui_enabled:
+# A package import can happen after the ASGI app has started in tests and
+# embedded runtimes. Starlette rejects adding middleware after that point.
+_can_add_middleware = getattr(app, "middleware_stack", None) is None
+
+if plugin_config.pallas_webui_enabled and _can_add_middleware:
     from .static_encoding import DistAwareGZipMiddleware
 
     app.add_middleware(DistAwareGZipMiddleware, minimum_size=1024, compresslevel=6)
 
-if plugin_config.pallas_webui_enabled and plugin_config.pallas_webui_cors:
+if plugin_config.pallas_webui_enabled and plugin_config.pallas_webui_cors and _can_add_middleware:
     _cors_origins = [str(o).strip() for o in (plugin_config.pallas_webui_allowed_origins or []) if str(o).strip()]
     if not _cors_origins:
         logger.warning(
