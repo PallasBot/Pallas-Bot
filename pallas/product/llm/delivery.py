@@ -114,7 +114,7 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
 
-def bubble_delay_seconds(previous_segment: str, *, rng: random.Random | None = None) -> float:
+def bubble_delay_seconds(segment: str, *, rng: random.Random | None = None) -> float:
     """Simulate a human pause between chat bubbles: short lines fire fast, long lines linger.
 
     Base grows with segment length (short ~0.8s, long ~2.7s), then a ±jitter is
@@ -126,7 +126,9 @@ def bubble_delay_seconds(previous_segment: str, *, rng: random.Random | None = N
     base_per_char = float(getattr(cfg, "llm_bubble_delay_per_char", 0.04))
     jitter_margin = float(getattr(cfg, "llm_bubble_delay_jitter", 0.35))
     base = float(getattr(cfg, "llm_bubble_delay_base_sec", 0.8))
-    length = min(len(str(previous_segment or "").strip()), 48)
+    body, _ = extract_sticker_marker(segment)
+    body = re.sub(r"\[CQ:(?:image|mface|face)\b[^\]]*\]|\[(?:图片|表情)(?:[:：][^\]]*)?\]", "", body)
+    length = min(len(body.strip()), 48)
     base = base + length * base_per_char
     jitter = (rng or random).uniform(1.0 - jitter_margin, 1.0 + jitter_margin)
     return round(max(0.5, min(3.5, base * jitter)), 2)
@@ -915,7 +917,7 @@ async def deliver_llm_callback_success(
 
         for index, segment in enumerate(delivery_segments):
             if index:
-                await sleep_between_bubbles(bubble_delay_seconds(delivery_segments[index - 1]), bubble_sleeper)
+                await sleep_between_bubbles(bubble_delay_seconds(segment), bubble_sleeper)
             if task_type in LEGACY_LLM_CHAT_TASK_TYPES:
                 from pallas.product.llm.availability import llm_chat_exit_gate_reason
 

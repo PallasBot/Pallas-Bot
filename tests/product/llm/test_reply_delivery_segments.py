@@ -55,6 +55,15 @@ def test_bubble_delay_reads_llm_config(monkeypatch) -> None:
     # total = 2.0 + 10*0.1 = 3.0；jitter=0 无抖动
     delay = llm_delivery.bubble_delay_seconds("一二三四五六七八九十", rng=random.Random(1))
     assert delay == 3.0
+    assert llm_delivery.bubble_delay_seconds("[CQ:image,file=abcdef,summary=很长的图片描述]") == 2.0
+
+
+def test_split_preserves_quotes_and_faces():
+    from pallas.product.llm.reply_postprocess import split_short_reply_segments
+
+    for span in ('“这句话很长，不能切开”', '"这句话很长，不能切开"', '(つ，﹏，⊂)', '「等一下！再说吧」'):
+        tail = f"他说的是{span}然后转身离开了"
+        assert split_short_reply_segments("事情就是这样，" + tail) == ["事情就是这样", tail]
 
 
 def test_casual_period_postprocess_boundaries() -> None:
@@ -149,6 +158,8 @@ async def test_delivery_sends_all_overlength_bubbles_without_boundary_punctuatio
         lambda: LlmConfig(llm_reply_trim_terminal_period_enabled=False),
     )
 
+    delay = Mock(return_value=0.1)
+    monkeypatch.setattr(llm_delivery, "bubble_delay_seconds", delay)
     reply_text, _text_delivered, _delivered = await llm_delivery.deliver_llm_callback_success(
         "task-overlength-bubbles",
         {
@@ -169,6 +180,7 @@ async def test_delivery_sends_all_overlength_bubbles_without_boundary_punctuatio
         sleeper=lambda _delay: None,
     )
 
+    assert delay.call_args_list == [call("后面还有第二件事"), call("最后还有第三件事")]
     assert [call.args[2] for call in sender.await_args_list] == [
         "今天先说第一件事",
         "后面还有第二件事",
@@ -932,3 +944,14 @@ async def test_send_first_bubble_falls_back_when_quote_fails_but_not_when_blocke
     monkeypatch.setattr("pallas.core.platform.ai_callback.delivery.send_group_message_with_receipt", sender)
     await llm_delivery.send_first_bubble(bot, "secret", task, target, LlmConfig(), [])
     sender.assert_awaited_once()
+
+
+def test_overlength_split_keeps_protected_spans_within_hard_caps():
+    from pallas.product.llm.output_filter import _split_reply_to_fit
+
+    for span in ('“稍等，马上好”', '"稍等，马上好"', '(つ，﹏，⊂)'):
+        assert _split_reply_to_fit("他说，" + span + "呀", max_len=len(span) + 1) == ["他说", span + "呀"]
+        assert _split_reply_to_fit("他说的是" + span, max_len=len(span)) == ["他说的是", span]
+    long = "「一二三四五六七八九十」"
+    assert _split_reply_to_fit(long, max_len=4) == [long[:4], long[4:8], long[8:]]
+    assert _split_reply_to_fit(long, max_len=4, max_segments=2) is None

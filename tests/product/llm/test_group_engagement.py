@@ -853,3 +853,23 @@ async def test_choose_topic_settles_candidates_on_cancel_and_error(monkeypatch: 
         with pytest.raises(asyncio.CancelledError):
             await task
         assert reasons == ["ambient_coalesced", "ambient_coalesced"]
+
+
+def test_queued_caption_keeps_image_and_respects_target(monkeypatch):
+    from types import SimpleNamespace
+    from pallas.product.llm import chat_queue as queue
+
+    from pallas.product.llm import chat_debounce
+    cfg = queue.LlmConfig(llm_chat_debounce_sec=2, llm_chat_image_wait_sec=4)
+    monkeypatch.setattr(queue, "time", SimpleNamespace(monotonic=lambda: 100))
+    key = queue.chat_queue_key(1, 22, 33)
+    image = "[CQ:image,file=example]"
+    event = SimpleNamespace(reply=SimpleNamespace(message_id=7))
+    queue.stash_pending_chat(1, 22, 33, "", event=event, msg=image, speak_trigger="vision")
+    caption = queue.PendingChat("看看这里", 10, 0, event=SimpleNamespace(raw_message="[CQ:reply,id=8]"), msg="看看这里")
+    assert not chat_debounce.append_fragment(key, caption, cfg)
+    monkeypatch.setattr(queue, "time", SimpleNamespace(monotonic=lambda: 103))
+    assert chat_debounce.append_fragment(key, queue.PendingChat("看看这里", 11, 0, event=event, msg="看看这里"), cfg)
+    entry = queue.take_pending_chat_one_entry(1, 22, 33)
+    assert entry.text == "看看这里"
+    assert entry.msg == image + "\n看看这里"

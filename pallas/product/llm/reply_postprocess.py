@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import random
 import re
+from itertools import accumulate
 
 _SHORT_REPLY_SPLIT_PUNCTUATION = frozenset("。！？!?")
 
@@ -77,12 +78,36 @@ def _is_cjk_side_char(char: str) -> bool:
     return 0x3400 <= code <= 0x4DBF or 0x4E00 <= code <= 0x9FFF or 0x3000 <= code <= 0x303F or 0xFF00 <= code <= 0xFFEF
 
 
+def protected_positions(text: str) -> set[int]:
+    """返回不能在其前断开的字符位置，允许在左引号或左括号之前断开。"""
+    pairs = {"“": "”", "‘": "’", "「": "」", "『": "』", "(": ")", "（": "）", "[": "]", '"': '"', "'": "'"}
+    starts: dict[str, list[int]] = {}
+    boundaries = [0] * (len(text) + 1)
+    for index, char in enumerate(text):
+        if (
+            char == "'"
+            and index
+            and text[index - 1].isalnum()
+            and text[index + 1 : index + 2].isalnum()
+            and text[index - 1 : index + 2].isascii()
+        ):
+            continue
+        if starts.get(char):
+            start = starts[char].pop()
+            boundaries[start + 1] += 1
+            boundaries[index + 1] -= 1
+        elif char in pairs:
+            starts.setdefault(pairs[char], []).append(index)
+    return {index for index, depth in enumerate(accumulate(boundaries)) if depth}
+
+
 def _split_line_at_cjk_spaces(line: str) -> list[str]:
     """把一行按「中文侧字符↔中文侧字符」之间的空格拆成候选气泡，保护英文/数字邻接排版空格。"""
     parts: list[str] = []
     start = 0
     index = 0
     length = len(line)
+    protected = protected_positions(line)
     while index < length:
         if line[index] not in " \t\u3000":
             index += 1
@@ -90,7 +115,13 @@ def _split_line_at_cjk_spaces(line: str) -> list[str]:
         end = index + 1
         while end < length and line[end] in " \t\u3000":
             end += 1
-        if index > 0 and end < length and _is_cjk_side_char(line[index - 1]) and _is_cjk_side_char(line[end]):
+        if (
+            index not in protected
+            and index > 0
+            and end < length
+            and _is_cjk_side_char(line[index - 1])
+            and _is_cjk_side_char(line[end])
+        ):
             parts.append(line[start:index])
             start = end
         index = end
@@ -106,8 +137,9 @@ def has_cjk_space_separator(text: str) -> bool:
 def _split_line_at_sentence_endings(text: str) -> list[str]:
     segments: list[str] = []
     start = 0
+    protected = protected_positions(text)
     for index, char in enumerate(text):
-        if char not in _SHORT_REPLY_SPLIT_PUNCTUATION:
+        if index in protected or char not in _SHORT_REPLY_SPLIT_PUNCTUATION:
             continue
         segment = text[start : index + 1].strip()
         if segment:
@@ -136,7 +168,12 @@ def _split_long_comma_segments(segment: str) -> list[str]:
         for index, current in enumerate(segments):
             if _count_han_chars(current) <= _LONG_BUBBLE_HAN_CHARS or "，" not in current:
                 continue
-            split_at = current.rfind("，")
+            protected = protected_positions(current)
+            split_at = next(
+                (i for i in reversed(range(len(current))) if current[i] == "，" and i not in protected), None
+            )
+            if split_at is None:
+                continue
             left, right = current[:split_at], current[split_at + 1 :].strip()
             if _count_han_chars(left) < _MIN_COMMA_TAIL_CHARS or _count_han_chars(right) < _MIN_COMMA_TAIL_CHARS:
                 continue

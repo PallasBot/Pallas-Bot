@@ -318,20 +318,23 @@ def _split_reply_to_fit(
     """把超限回复完整拆成多个不超过上限的气泡，并去掉拆分边界标点。"""
     if not text or max_len <= 0 or len(text) <= max_len:
         return None
+    from pallas.product.llm.reply_postprocess import protected_positions
+
     remainder = str(text).strip()
+    total = len(remainder)
+    protected = protected_positions(remainder)
     segments: list[str] = []
     while len(remainder) > max_len:
-        cut_at = max(
-            (index for index, char in enumerate(remainder[:max_len]) if char in _REPLY_SPLIT_PUNCTUATION),
-            default=-1,
-        )
-        if cut_at <= 0:
-            cut_at = remainder.rfind(" ", 0, max_len)
-        if cut_at <= 0:
-            cut_at = max_len
-            next_start = cut_at
-        else:
+        offset = total - len(remainder)
+        safe = [i for i in range(1, max_len + 1) if offset + i not in protected]
+        cut_at = next((i for i in reversed(safe) if i < max_len and remainder[i] in _REPLY_SPLIT_PUNCTUATION), 0)
+        if not cut_at:
+            cut_at = next((i for i in reversed(safe) if i < max_len and remainder[i] == " "), 0)
+        if cut_at:
             next_start = cut_at + 1
+        else:
+            # 整个窗口都在同一保护区间内时，仍须遵守单泡长度硬上限。
+            cut_at = next_start = safe[-1] if safe else max_len
         segment = remainder[:cut_at].strip(_REPLY_BOUNDARY_TRIM_CHARS)
         if segment:
             segments.append(segment)

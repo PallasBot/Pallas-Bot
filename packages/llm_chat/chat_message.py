@@ -17,6 +17,7 @@ from pallas.core.shared.reply_command_rule import extract_reply_id_from_raw_mess
 from pallas.product.llm import (
     ChatSubmitRequest,
     LlmConfig,
+    chat_debounce,
     get_llm_config,
     is_llm_chat_service_enabled,
     submit_chat_task,
@@ -55,8 +56,11 @@ from pallas.product.llm.bot_reply_context import (
 )
 from pallas.product.llm.budget import trim_messages_to_char_budget
 from pallas.product.llm.chat_queue import (
+    DIRECT_TRIGGERS,
     PendingChat,
     begin_chat_turn,
+    cancel_pending_chats,
+    chat_queue_key,
     finish_chat_turn,
     has_pending_chat,
     merge_queued_chat,
@@ -77,6 +81,7 @@ from pallas.product.llm.current_turn_decision import (
 from pallas.product.llm.event_observation import current_event_observation, record_event_stage
 from pallas.product.llm.followup_window import (
     clear_followup_window,
+    is_direct_stop_request,
     is_followup_continuation,
     is_followup_stop_request,
     is_topic_followup,
@@ -118,7 +123,12 @@ from pallas.product.llm.persona_context import (
     build_persona_llm_context,
     llm_chat_prompt_override,
 )
-from pallas.product.llm.reply_gate import evaluate_llm_reply_gate_result, reply_gate_skip_metric
+from pallas.product.llm.reply_gate import (
+    evaluate_llm_reply_gate_result,
+    is_shut_up_request,
+    reply_gate_skip_metric,
+    strip_cq_codes,
+)
 from pallas.product.llm.reply_necessity import evaluate_reply_necessity_gate
 from pallas.product.llm.reply_shape import resolve_reply_shape
 from pallas.product.llm.reply_target_candidates import (
@@ -135,6 +145,7 @@ from pallas.product.llm.session_summary import schedule_session_summary
 from pallas.product.llm.speak_perception import (
     SpeakDecision,
     evaluate_speak_perception,
+    looks_like_bot_command,
     message_addresses_other,
     sample_ambient,
     speak_perception_metrics,
@@ -344,6 +355,12 @@ def llm_chat_rule(event: Event) -> bool:
     if user_message_has_vision_content(raw_message):
         return isinstance(event, GroupMessageEvent)
     llm_cfg = get_llm_config()
+    key = chat_queue_key(event.self_id, event.group_id, event.user_id)
+    if llm_cfg.llm_chat_debounce_sec and (
+        chat_debounce.receiving(key)
+        or (llm_cfg.llm_chat_queue_merge and has_pending_chat(event.self_id, event.group_id, event.user_id))
+    ):
+        return True
     if not llm_cfg.llm_speak_perception_enabled:
         return False
     if not (
@@ -401,6 +418,32 @@ async def latest_llm_assistant_reply(bot_id: int, group_id: int | None, user_id:
     return ""
 
 
+def handle_direct_stop(entry: PendingChat, user_id: int, cfg: LlmConfig) -> None:
+    # 停聊不进入待发队列，但「闭嘴」仍须执行原门控的群静默副作用。
+    text = entry.text or entry.msg
+    gate = evaluate_llm_reply_gate_result(text, cfg=cfg, bot_id=entry.bot_id, group_id=entry.group_id)
+    if gate.decision != "skip":
+        return
+    record_bot_llm_task(LLM_CHAT_TASK_TYPE, "reply_gate_skip")
+    if metric := reply_gate_skip_metric(gate.reason):
+        record_bot_llm_task(LLM_CHAT_TASK_TYPE, metric)
+    record_event_stage("reply_gate", "skipped", reason=gate.reason)
+    emit_turn_telemetry(
+        turn_id=entry.turn_id,
+        stage="reply_gate",
+        decision="skip",
+        reason=gate.reason,
+        text=text,
+        msg=entry.msg,
+        message_id=entry.message_id,
+        bot_id=entry.bot_id,
+        group_id=entry.group_id,
+        user_id=user_id,
+        is_to_me=True,
+        speak_trigger=entry.speak_trigger,
+    )
+
+
 @llm_chat_msg.handle()
 async def handle_llm_chat(
     bot: Bot,
@@ -408,8 +451,14 @@ async def handle_llm_chat(
     *,
     send_message: Callable[[object], Awaitable[object]] | None = None,
 ):
-    if send_message is None:
-        send_message = llm_chat_msg.send
+    key = chat_queue_key(int(bot.self_id), getattr(event, "group_id", None), getattr(event, "user_id", 0) or 0)
+    async with chat_debounce.ingress_lock(key):
+        await process_chat_message(bot, event, key, send_message or llm_chat_msg.send)
+
+
+async def process_chat_message(
+    bot: Bot, event: Event, session_key: str, send_message: Callable[[object], Awaitable[object]]
+) -> None:
     if not is_llm_chat_service_enabled():
         return
 
@@ -422,13 +471,14 @@ async def handle_llm_chat(
 
     msg, _msg_hit = redact_secrets(str(event.get_message()).strip())
     has_vision_content = user_message_has_vision_content(msg)
-    if not msg:
+    llm_cfg = get_llm_config()
+    empty_mention = not msg and not plain and not getattr(event, "reply", None) and getattr(event, "to_me", False)
+    if not msg and not (empty_mention and llm_cfg.llm_chat_debounce_sec):
         if not plain and not getattr(event, "reply", None):
             return
         await send_message(LLM_CHAT_VAGUE_REPLY)
         return
 
-    llm_cfg = get_llm_config()
     raw_group_id = getattr(event, "group_id", None)
     group_id = int(raw_group_id) if raw_group_id is not None else None
     user_id = int(getattr(event, "user_id", 0) or 0)
@@ -445,27 +495,49 @@ async def handle_llm_chat(
     speak_trigger = "alias" if is_alias_hard_trigger else ("to_me" if is_to_me else "")
     followup_window_sec = int(llm_cfg.llm_speak_followup_window_sec)
     followup_max_total = int(llm_cfg.llm_speak_followup_max_total_sec)
-    stop_requested = is_followup_stop_request(plain or msg)
+    stop_requested = (
+        is_direct_stop_request(strip_cq_codes(plain or msg)) or is_shut_up_request(plain or msg)
+        if is_to_me
+        else is_followup_stop_request(plain or msg)
+    )
     followup_token = ""
 
     bot_id = int(bot.self_id)
+    if stop_requested:
+        chat_debounce.finish(session_key, cancel=True)
+        cancel_pending_chats(session_key)
     turn_id = new_turn_id()
     await observe_turn_body(turn_id, group_id, input_text=plain or ("[非文本消息]" if msg else None))
 
-    def enqueue(trigger: str, preselected: CurrentTurnDecision | None = None) -> None:
-        enqueue_chat(
-            bot,
-            event,
+    def fragment(trigger: str) -> PendingChat:
+        return PendingChat(
+            text=plain,
             msg=msg,
-            plain=plain,
-            group_id=group_id,
-            user_id=user_id,
             message_id=message_id,
+            created_at=time.monotonic(),
+            event=event,
+            bot_id=bot_id,
+            group_id=group_id,
             is_to_me=is_to_me,
             speak_trigger=trigger,
-            preselected=preselected,
             followup_token=followup_token,
             turn_id=turn_id,
+        )
+
+    def enqueue(entry: PendingChat, preselected: CurrentTurnDecision | None = None) -> None:
+        enqueue_chat(
+            bot,
+            entry.event,
+            msg=entry.msg,
+            plain=entry.text,
+            group_id=group_id,
+            user_id=user_id,
+            message_id=entry.message_id,
+            is_to_me=entry.is_to_me,
+            speak_trigger=entry.speak_trigger,
+            preselected=preselected,
+            followup_token=entry.followup_token,
+            turn_id=entry.turn_id,
             llm_cfg=llm_cfg,
             cfg=cfg,
         )
@@ -514,7 +586,8 @@ async def handle_llm_chat(
             max_total_seconds=followup_max_total,
         )
 
-    if not (llm_cfg.llm_speak_perception_enabled and not is_to_me):
+    use_perception = llm_cfg.llm_speak_perception_enabled and not is_to_me
+    if not use_perception:
         observe_human_message(
             group_id,
             user_id,
@@ -522,15 +595,56 @@ async def handle_llm_chat(
             stop_request=stop_requested,
         )
 
-    if llm_cfg.llm_speak_perception_enabled and not is_to_me:
+        if stop_requested:
+            if is_to_me:
+                handle_direct_stop(fragment(speak_trigger), user_id, llm_cfg)
+            return
+
+    from pallas.product.llm.memory.teach import looks_like_teach_guidance, note_teach_guidance
+    from pallas.product.llm.reply_necessity import looks_like_spam_or_promo
+
+    can_collect = bool(
+        group_id
+        and user_id
+        and llm_cfg.llm_chat_debounce_sec
+        and not stop_requested
+        and not looks_like_bot_command(plain)
+        and not looks_like_teach_guidance(plain)
+        and not looks_like_spam_or_promo(plain)
+        and (
+            use_perception
+            or not message_addresses_other(
+                text=plain,
+                raw_message=str(getattr(event, "raw_message", "") or msg),
+                bot_id=bot_id,
+                bot_aliases=await _resolve_speak_aliases(bot_id) if plain.startswith("@") else (),
+            )
+        )
+    )
+
+    def append_supplement() -> bool:
+        if not can_collect or not (plain or has_vision_content):
+            return False
+        return chat_debounce.append_fragment(session_key, fragment("vision" if has_vision_content else ""), llm_cfg)
+
+    if not is_to_me and not llm_cfg.llm_speak_perception_enabled:
+        if append_supplement() or not has_vision_content:
+            return
+
+    if use_perception:
         from pallas.product.llm.speak_perception import text_mentions_aliases
 
         speak_aliases = await _resolve_speak_aliases(bot_id)
         generic_aliases = extract_generic_self_aliases()
+        perception_text = plain or msg
+        if plain.startswith("@") and not message_addresses_other(
+            text=plain, bot_id=bot_id, bot_aliases=(*speak_aliases, *generic_aliases)
+        ):
+            perception_text = plain.removeprefix("@")
         mention_force = bool(
             llm_cfg.llm_speak_mention_enabled
             and text_mentions_aliases(
-                plain or msg,
+                perception_text,
                 speak_aliases,
                 min_alias_len=llm_cfg.llm_speak_min_alias_len,
                 generic_aliases=generic_aliases,
@@ -558,7 +672,7 @@ async def handle_llm_chat(
         )
         addressed_elsewhere = message_addresses_other(
             text=plain or msg,
-            raw_message=str(getattr(event, "raw_message", "") or ""),
+            raw_message=str(getattr(event, "raw_message", "") or msg),
             bot_id=bot_id,
             reply_sender_id=reply_sender_id,
             replied_message_id=replied_message_id,
@@ -614,6 +728,9 @@ async def handle_llm_chat(
                 speak_trigger=speak_trigger,
             )
             return
+        can_collect = can_collect and not addressed_elsewhere
+        if not mention_force and append_supplement():
+            return
         followup_active = bool(
             llm_cfg.llm_speak_followup_enabled
             and is_followup_continuation(
@@ -629,7 +746,7 @@ async def handle_llm_chat(
         if group_id and forced:
             cancel_window((bot_id, group_id))
         decision = evaluate_speak_perception(
-            plain_text=plain or msg,
+            plain_text=perception_text,
             aliases=speak_aliases,
             is_to_me=False,
             bot_id=bot_id,
@@ -720,7 +837,7 @@ async def handle_llm_chat(
                 final = sample(commit=True) if result.should_speak else result
                 record_speak(final, result)
                 if final.should_speak:
-                    enqueue("ambient", chosen)
+                    enqueue(fragment("ambient"), chosen)
 
             window.offer(
                 AmbientCandidate(
@@ -758,8 +875,6 @@ async def handle_llm_chat(
     teach_body = parse_memory_teach(plain or msg)
     # B3 教学注入相加热冷却：同 (bot, group, user) 短窗累计教学式消息，
     # 越阈值进入递增冷却；冷却期间静音教学消息（用户偶尔正常教学不受影响）。
-    from pallas.product.llm.memory.teach import looks_like_teach_guidance, note_teach_guidance
-
     if looks_like_teach_guidance(plain or msg):
         key = (int(bot.self_id), int(group_id or 0), int(user_id or 0))
         if note_teach_guidance(key):
@@ -828,7 +943,11 @@ async def handle_llm_chat(
     except Exception:
         logger.debug("relationship silent persist skip schedule failed")
 
-    enqueue(speak_trigger)
+    entry = fragment(speak_trigger or ("vision" if has_vision_content else ""))
+    if can_collect and entry.speak_trigger in DIRECT_TRIGGERS:
+        chat_debounce.collect(session_key, entry, llm_cfg, enqueue)
+    elif msg:
+        enqueue(entry)
 
 
 def enqueue_chat(
@@ -862,7 +981,8 @@ def enqueue_chat(
             int(bot.self_id),
             group_id,
             user_id,
-            plain or msg,
+            plain,
+            msg=msg,
             message_id=message_id,
             is_to_me=is_to_me,
             speak_trigger=speak_trigger,
@@ -905,7 +1025,7 @@ def enqueue_chat(
                 logger.debug("llm chat merged queued message for group [{}], user [{}]", group_id, user_id)
     else:
         pending = take_pending_chat_one_entry(int(bot.self_id), group_id, user_id)
-        if pending is not None and pending.text:
+        if pending is not None and (pending.text or pending.msg):
             defer_current()
             plain = pending.text
             msg = _pending_message_text(pending)
@@ -972,6 +1092,8 @@ async def run_pending_chat_turn(
 
 
 def _pending_message_text(pending: PendingChat) -> str:
+    if pending.msg:
+        return pending.msg
     get_message = getattr(pending.event, "get_message", None)
     message = get_message() if callable(get_message) else None
     return str(message).strip() if message else pending.text
@@ -1169,7 +1291,8 @@ async def prepare_and_submit_llm_chat_turn(
                 int(bot.self_id),
                 group_id,
                 user_id,
-                plain or msg,
+                plain,
+                msg=msg,
                 message_id=message_id,
                 is_to_me=is_to_me,
                 speak_trigger=speak_trigger,
