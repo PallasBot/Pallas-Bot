@@ -80,6 +80,36 @@ def _map_deepseek_effort_level(effort: str) -> str | None:
     return None
 
 
+def apply_anthropic_effort(payload: dict[str, Any], effort: str) -> None:
+    if effort == "disable":
+        payload["thinking"] = {"type": "disabled"}
+        return
+    budget = ANTHROPIC_EFFORT_BUDGET_TOKENS.get(effort)
+    if budget is None:
+        return
+    payload["thinking"] = {"type": "enabled", "budget_tokens": budget}
+    if int(payload.get("max_tokens") or 0) <= budget:
+        payload["max_tokens"] = budget + 1024
+
+
+def apply_deepseek_effort(payload: dict[str, Any], effort: str, responses: bool, append_none: bool) -> None:
+    level = _map_deepseek_effort_level(effort)
+    enabled = effort == "enable" or level is not None
+    payload.pop("reasoning_effort", None)
+    if responses:
+        payload.pop("thinking", None)
+        if effort == "enable":
+            payload.pop("reasoning", None)
+        else:
+            payload["reasoning"] = {"effort": level or "none"}
+        return
+    payload["thinking"] = {"type": "enabled" if enabled else "disabled"}
+    if level:
+        payload["reasoning_effort"] = level
+    elif not enabled and append_none:
+        payload["reasoning_effort"] = "none"
+
+
 def apply_model_effort_to_payload(
     payload: dict[str, Any],
     options: dict[str, Any],
@@ -90,62 +120,19 @@ def apply_model_effort_to_payload(
 ) -> None:
     """把 Provider model_effort 映射到 Chat Completions / Responses / Anthropic 字段。"""
     effort = str(options.get("model_effort") or options.get("reasoning_effort") or "").strip().lower()
-    model_name = str(model or "").strip().lower()
+    model_name = str(model or "").strip().lower().rsplit("/", 1)[-1]
     method = str(request_method or "").strip().lower() or "chat_completions"
     is_chat = method == "chat_completions"
     is_responses = method == "responses"
     is_anthropic = method == "anthropic_messages"
 
-    def disable_deepseek_thinking() -> None:
-        if is_responses:
-            payload["reasoning"] = {"effort": "none"}
-            payload.pop("thinking", None)
-            payload.pop("reasoning_effort", None)
-        else:
-            payload["thinking"] = {"type": "disabled"}
-            payload.pop("reasoning_effort", None)
-            if is_chat and reasoning_effort_none_on_disable:
-                payload["reasoning_effort"] = "none"
-
     if is_anthropic:
-        if not effort or effort == "disable":
-            return
-        budget = ANTHROPIC_EFFORT_BUDGET_TOKENS.get(effort)
-        if budget is None:
-            return
-        payload["thinking"] = {"type": "enabled", "budget_tokens": budget}
-        max_tokens = int(payload.get("max_tokens") or 0)
-        if max_tokens <= budget:
-            payload["max_tokens"] = budget + 1024
+        apply_anthropic_effort(payload, effort)
         return
-
-    # DeepSeek：默认关思考；显式开启/档位可与 tools 同开（须回传 reasoning_content）。
+    if payload.get("tool_choice") == "required" and model_name.startswith(("deepseek", "qwen")):
+        effort = "disable"
     if model_name.startswith("deepseek"):
-        if not effort or effort == "disable":
-            disable_deepseek_thinking()
-            return
-        if effort == "enable":
-            if is_responses:
-                # 不写 reasoning.none，交给厂商默认思考强度
-                payload.pop("reasoning", None)
-                payload.pop("thinking", None)
-                payload.pop("reasoning_effort", None)
-            else:
-                payload["thinking"] = {"type": "enabled"}
-                payload.pop("reasoning_effort", None)
-            return
-        level = _map_deepseek_effort_level(effort)
-        if level is None:
-            disable_deepseek_thinking()
-            return
-        if is_responses:
-            payload["reasoning"] = {"effort": level}
-            payload.pop("thinking", None)
-            payload.pop("reasoning_effort", None)
-            return
-        payload["thinking"] = {"type": "enabled"}
-        # Chat：reasoning_effort 用 low/high；max 按文档可传，兼容端未知时退到 high
-        payload["reasoning_effort"] = level if level in {"low", "high", "max"} else "high"
+        apply_deepseek_effort(payload, effort, is_responses, is_chat and reasoning_effort_none_on_disable)
         return
 
     if not effort or effort == "enable":
@@ -154,6 +141,9 @@ def apply_model_effort_to_payload(
         if is_responses:
             payload["reasoning"] = {"effort": "none"}
             payload.pop("reasoning_effort", None)
+            return
+        if is_chat and model_name.startswith("gpt-"):
+            payload["reasoning_effort"] = "none"
             return
         # 非 DeepSeek 模型（如 qwen3）默认可能开思考，required tool_choice 会被拒；同样禁用
         payload["thinking"] = {"type": "disabled"}
@@ -164,14 +154,13 @@ def apply_model_effort_to_payload(
             payload["reasoning_effort"] = "none"
         return
 
-    mapped = "high" if effort == "xhigh" else effort
-    if is_responses:
-        if mapped in {"minimal", "low", "medium", "high", "max", "none", "xhigh"}:
-            payload["reasoning"] = {"effort": "high" if mapped == "xhigh" else mapped}
-            payload.pop("reasoning_effort", None)
+    if effort not in {"minimal", "low", "medium", "high", "max", "none", "xhigh"}:
         return
-    if mapped in {"minimal", "low", "medium", "high", "xhigh"}:
-        payload["reasoning_effort"] = mapped
+    if is_responses:
+        payload["reasoning"] = {"effort": effort}
+        payload.pop("reasoning_effort", None)
+    elif is_chat:
+        payload["reasoning_effort"] = effort
 
 
 def messages_to_responses_payload(

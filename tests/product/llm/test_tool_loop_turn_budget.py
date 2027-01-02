@@ -1295,3 +1295,38 @@ async def test_chat_reply_cannot_use_a_query_generated_in_the_same_batch(monkeyp
     assert assistant["_agent_trace"]["successful_query_call_count"] == 1
     assert "query_evidence" not in assistant["_agent_trace"]
     assert content not in str(assistant["_agent_trace"])
+
+
+@pytest.mark.asyncio
+async def test_fallback_uses_backup_model_effort(monkeypatch):
+    from pallas.product.llm import providers_store
+    from pallas.product.llm.provider_client import LlmProviderError
+
+    efforts = []
+    models = [{"name": "gpt-primary", "model_effort": "high"}, {"name": "gpt-backup", "model_effort": "disable"}]
+    endpoints = [
+        providers_store.ResolvedLlmEndpoint(provider_id="p", base_url="https://x/v1", api_key="k", model=row["name"])
+        for row in models
+    ]
+
+    class Client:
+        async def post(self, *args, **kwargs):
+            efforts.append(kwargs["json"].get("reasoning_effort"))
+            if len(efforts) == 1:
+                raise LlmProviderError("unavailable")
+            return _OkResponse({"role": "assistant", "content": "ok"})
+
+    monkeypatch.setattr(providers_store, "resolve_endpoint_candidates_for_task", lambda task: endpoints)
+    monkeypatch.setattr(providers_store, "find_provider", lambda pid: {"models": models})
+    monkeypatch.setattr(
+        "pallas.product.llm.provider_client.get_llm_shared_httpx_client", AsyncMock(return_value=Client())
+    )
+    monkeypatch.setattr("pallas.product.llm.provider_client.provider_daily_budget_ok", lambda pid: True)
+    monkeypatch.setattr("pallas.product.llm.availability.llm_calls_enabled", lambda cfg=None: True)
+    await complete_with_tool_loop(
+        system_prompt="sys",
+        messages=[{"role": "user", "content": "hi"}],
+        metadata={},
+        cfg=LlmConfig(llm_chat_enabled=True, llm_tools_enabled=False),
+    )
+    assert efforts == ["high", "none"]

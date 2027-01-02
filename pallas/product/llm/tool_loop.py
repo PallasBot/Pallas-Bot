@@ -493,22 +493,17 @@ async def complete_with_tool_loop(
         prepare_candidate = prepare_candidate_messages
 
     if isinstance(metadata, dict) and provider_row is not None:
-        from pallas.product.llm.providers_store import provider_capabilities, provider_model_effort
+        from pallas.product.llm.providers_store import provider_capabilities
 
         metadata.setdefault("provider_capabilities", provider_capabilities(provider_row, model))
-        effort = provider_model_effort(provider_row, model)
-        if effort:
-            metadata.setdefault("model_effort", effort)
 
+    # 在选定实际请求模型后读取档位，避免备用模型继承主模型配置。
     options = inference_options_from_metadata(meta)
     telemetry_context = telemetry_metadata(meta)
     telemetry_kwargs = {"telemetry_context": telemetry_context} if telemetry_context else {}
     if provider_row is not None:
-        from pallas.product.llm.providers_store import provider_model_effort, provider_request_method
+        from pallas.product.llm.providers_store import provider_request_method
 
-        effort = provider_model_effort(provider_row, model)
-        if effort and "model_effort" not in options:
-            options["model_effort"] = effort
         method = provider_request_method(provider_row)
         if method:
             options["request_method"] = method
@@ -782,8 +777,6 @@ async def complete_with_tool_loop(
         round_options = dict(options)
         if prefer_required and round_idx == 0:
             round_options["tool_choice"] = "required"
-            # DeepSeek thinking 模式不支持 tool_choice=required
-            round_options["model_effort"] = "disable"
         # provider 请求前冻结独立快照：等待期间外部改写 metadata schema 不影响本次请求与开放集合
         round_tool_schemas = copy.deepcopy(tool_schemas)
         round_offered_names = offered_tool_names(round_tool_schemas)

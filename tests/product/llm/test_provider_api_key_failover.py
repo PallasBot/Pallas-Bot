@@ -362,3 +362,55 @@ async def test_exit_gate_stops_api_key_and_provider_failover(monkeypatch: pytest
         )
 
     assert calls == [("primary", "sk-first")]
+
+
+@pytest.mark.parametrize(
+    ("method", "model", "effort", "expected"),
+    [
+        ("chat_completions", "gpt-6-luna", "disable", {"reasoning_effort": "none"}),
+        ("chat_completions", "openai/GPT-6", "xhigh", {"reasoning_effort": "xhigh"}),
+        ("chat_completions", "gpt-6-luna", "max", {"reasoning_effort": "max"}),
+        ("responses", "gpt-6", "xhigh", {"reasoning": {"effort": "xhigh"}}),
+        ("responses", "gpt-6", "disable", {"reasoning": {"effort": "none"}}),
+        (
+            "chat_completions",
+            "deepseek/deepseek-flash",
+            "max",
+            {"thinking": {"type": "enabled"}, "reasoning_effort": "max"},
+        ),
+        ("chat_completions", "qwen3", "disable", {"thinking": {"type": "disabled"}, "enable_thinking": False}),
+        ("anthropic_messages", "claude", "disable", {"thinking": {"type": "disabled"}}),
+        (
+            "anthropic_messages",
+            "claude",
+            "high",
+            {"thinking": {"type": "enabled", "budget_tokens": 8192}, "max_tokens": 9216},
+        ),
+    ],
+)
+def test_registered_effort_wire_format(method, model, effort, expected):
+    from pallas.product.llm.provider_client import apply_model_effort_to_payload
+    from pallas.product.llm.providers_store import provider_model_effort
+
+    row = {"models": [{"name": model, "model_effort": effort}]}
+    payload = {}
+    apply_model_effort_to_payload(
+        payload, {"model_effort": provider_model_effort(row, model)}, model=model, request_method=method
+    )
+    assert payload == expected
+
+
+@pytest.mark.parametrize(
+    ("model", "expected"),
+    [
+        ("gpt-6-luna", {"reasoning_effort": "high"}),
+        ("vendor/deepseek-chat", {"thinking": {"type": "disabled"}, "reasoning_effort": "none"}),
+        ("qwen3", {"thinking": {"type": "disabled"}, "enable_thinking": False, "reasoning_effort": "none"}),
+    ],
+)
+def test_required_tool_effort_uses_actual_model(model, expected):
+    from pallas.product.llm.provider_client import apply_model_effort_to_payload
+
+    payload = {"tool_choice": "required"}
+    apply_model_effort_to_payload(payload, {"model_effort": "high"}, model=model, reasoning_effort_none_on_disable=True)
+    assert payload == {"tool_choice": "required", **expected}

@@ -50,9 +50,16 @@ flowchart TD
 `LLM_CHAT_ENABLED` 未开时，即使 AI 后端在线也不会触发多数LLM 对话能力。
 :::
 
-### 关闭思考时附带 `reasoning_effort=none`
+### 模型思考强度
 
-部分网关需要 `reasoning_effort: none` 才支持关闭思考。可在 Provider 的注册模型上启用兼容开关（默认关闭），通过现有 Provider 配置 API 的 `models` 字段提交；暂未提供单独的 WebUI 开关。模型对象沿用既有字段，例如：
+在服务商设置中选择默认强度，或在模型库编辑模型的「进阶参数」。模型留空时沿用服务商设置。可用档位最终由上游模型决定，若收到参数不支持错误，可改用默认或已验证的档位。
+
+- GPT（模型名最后一段以 `gpt-` 开头）选「关闭思考」时，Chat Completions 发送 `reasoning_effort: none`，Responses 发送 `reasoning.effort: none`。`xhigh` 原样发送。模型库为 `gpt-6-luna` 和 `gpt-6.1-terra` 提供 `max`，不再提供 `minimal` 选项，已保存的旧值仍可见。旧的「开启思考」沿用上游默认。
+- DeepSeek 支持开关和 `low/high/max`。旧配置的 `minimal` 对应低，`medium/xhigh` 对应高。
+- Anthropic Messages 按预算显示，旧的「开启思考」和「最低」分别对应 4096 和 1024 tokens。预算达到输出上限时，客户端把上限提高到预算加 1024。
+- Ollama 原生协议保留原有 `think` 映射，旧关闭配置不传此参数。
+
+非 GPT 的 Chat Completions 兼容网关如需同时发送 `thinking.type=disabled` 和 `reasoning_effort=none`，可在模型进阶参数中打开「关闭思考时附加 reasoning_effort=none」。对应 API 模型对象如下。
 
 ```json
 {
@@ -63,7 +70,7 @@ flowchart TD
 ```
 
 - 仅 Chat Completions 且该模型实际映射为关闭思考时追加 `reasoning_effort: none`；开启思考或显式档位不追加，Responses / Anthropic / Ollama 不受影响。
-- `true` 只是兼容补充，不是强制关闭；上游仍可能忽略。CPA 需其自身模型档位包含 `none`。
+- `true` 只是兼容补充，不是强制关闭；上游仍可能忽略。是否接受 `none` 以网关的实际响应为准。
 - 从旧固定 CPA 补丁迁移时，先暂停该模型调用，切换新版本后通过新 API 设置已验证模型的开关并读回确认 `true`，再恢复调用。旧版本 API 会丢弃这个新字段，不能提前用旧 API 预写；未完成迁移会失去旧补丁同时发送 `none` 的效果。新建或未设置的模型默认 `false`。
 
 ## 群洞察与回复习惯

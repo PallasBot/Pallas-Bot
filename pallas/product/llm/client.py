@@ -269,7 +269,6 @@ async def submit_chat_task(
     from pallas.product.llm.providers_store import (
         find_provider,
         provider_capabilities,
-        provider_model_effort,
         resolve_endpoint_for_task,
     )
 
@@ -279,9 +278,6 @@ async def submit_chat_task(
         caps = provider_capabilities(row, endpoint.model) if row else list(endpoint.capabilities)
         if caps:
             metadata["provider_capabilities"] = caps
-        effort = provider_model_effort(row, endpoint.model) if row else endpoint.model_effort
-        if effort:
-            metadata["model_effort"] = effort
         metadata["provider_hint"] = metadata.get("provider_hint") or endpoint.provider_id
     summary_meta = runtime_state_summary_metadata(c)
     metadata["runtime_state_summary_enabled"] = can_write_runtime_state_summary(c)

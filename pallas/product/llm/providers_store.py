@@ -173,6 +173,7 @@ PROVIDER_MODEL_EFFORTS = (
     "medium",
     "high",
     "xhigh",
+    "max",
 )
 PROVIDER_REQUEST_METHODS = ("chat_completions", "responses", "anthropic_messages", "ollama_chat")
 DEFAULT_REQUEST_METHOD = "chat_completions"
