@@ -214,6 +214,7 @@ WebUI 的群聊观察频率沿用 `LLM_SPEAK_AMBIENT_RATE`，每次查看概率�
 | 能力 | 用途 | 控制台 |
 | --- | --- | --- |
 | 人物事实 | 群内稳定偏好；跨群复用需同意 | AI 观测 → 人物 |
+| 历史称呼台账与按名查人 | `member_aliases.py` 按 `(bot_id, group_id, user_id)` 在进程间文件锁内增量记录最多 5 个脱敏历史群名片/昵称（90 天 TTL、每群上限 500、热路径零变更跳过写盘）；`social.member.find` 与 `person.profile.query` 共用防串人按名解析（合并实时名片、昵称、`preferred_name` 与历史别名，按 `user_id` 去重、实时校验在群、重名拒猜，且全链路不回传裸 QQ）；带明确人名的查人问句（排除自指、识图、方舟干员、主人与指示代词）严格收窄工具白名单至 `{social.member.find, person.profile.query}` | `pallas/product/llm/memory/member_aliases.py`、`tools/social.py`、`tools/person.py` |
 | 表情包习惯 | 确定性统计群友发送的图片表情，跨阈值后沉淀为「常用表情包：caption」人物事实（`source="sticker_habit"`），随人物事实注入与展示 | AI 观测 → 人物 |
 | 关系便签与好感度 | 对用户的稳定关系备注；好感度分档注入对话、低好感度提高静默概率。正文来源：人工教导、规则观察句式、以及好感度 LLM 兜底顺带归纳的稳定特征句（仅限当前消息直接表达的身份/称呼/偏好/关系事实，经确定性准入拦截推断与人格评判，与好感度强弱解耦）。仅直接互动中规则未判分、未提取事实且有态度或关系线索时尝试模型评分；按账号、群、用户冷却，检查模型熔断后预占共享每日预算，失败与中性结果均计数，重启保留。写回好感度前先按上次更新时间结算历史衰减再加增量，避免旧好感回弹；支持「雷点：…」「待跟进：…」结构化前缀并生成行动提示；人物事实更正则由 `person.profile.correct` 按 `person.profile.query` 返回的 `fact_id` 执行 | AI 观测 → 人物 |
 | 教学写入防线 | 记忆/关系便签写入前过下流词表 + 贬损教学审查（`vulgar_lexicon.memory_guidance_block_reason`）；裸「记住XX」教学变体拒沉淀；同用户教学式消息短窗累计触发相加热冷却（`teach.py`） | — |
