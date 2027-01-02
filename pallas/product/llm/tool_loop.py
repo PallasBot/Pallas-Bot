@@ -252,7 +252,12 @@ def has_query_content(value: Any) -> bool:
 
 
 def has_query_evidence(name: str, payload: dict[str, Any]) -> bool:
-    if payload.get("found") is False or payload.get("count") in (0, "0") or payload.get("message_count") in (0, "0"):
+    if (
+        payload.get("found") is False
+        or payload.get("ambiguous") is True
+        or payload.get("count") in (0, "0")
+        or payload.get("message_count") in (0, "0")
+    ):
         return False
     if name == "web.fetch":
         return isinstance(payload.get("text"), str) and bool(payload["text"].strip())
@@ -264,8 +269,12 @@ def has_query_evidence(name: str, payload: dict[str, Any]) -> bool:
         )
     if name == "social.master.info" and isinstance(payload.get("master_in_group"), bool):
         return True
-    if name == "person.profile.query" and has_query_content(payload.get("profile")):
-        return True
+    if name == "person.profile.query":
+        return bool(
+            has_query_content(payload.get("profile"))
+            or has_query_content(payload.get("display_name"))
+            or has_query_content(payload.get("facts"))
+        )
     for key in ("results", "items", "matches", "hits", "messages", "facts", "masters", "operators", "enemies", "lines"):
         if key in payload:
             rows = payload[key]

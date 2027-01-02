@@ -14,6 +14,8 @@ from pallas.core.foundation.logging import log_rate_limited
 from pallas.product.llm.config import LlmConfig, get_llm_config
 from pallas.product.llm.kernel.memory_governance import can_read_persistent_memory
 from pallas.product.llm.knowledge.vector_backend import vector_retrieve_mode
+from pallas.product.llm.memory.member_aliases import sanitize_member_name
+from pallas.product.llm.memory.member_context import format_speaker_identity_line
 from pallas.product.llm.memory.person_facts import retrieve_person_facts_for_prompt
 from pallas.product.llm.memory.planner import plan_memory_retrieval
 from pallas.product.llm.memory.policy import classify_memory_candidate, normalize_episode_note
@@ -600,6 +602,35 @@ async def read_turn_relationship(bot_id: int, group_id: int | None, user_id: int
     return TurnRelationship(scope, profile)
 
 
+def build_speaker_only_relationship_result(
+    system_prompt: str = "",
+    *,
+    speaker_card: str = "",
+    speaker_nickname: str = "",
+    skipped_short_social_turn: bool = False,
+) -> RelationshipInjectionResult:
+    clean_card = sanitize_member_name(speaker_card)
+    clean_nick = sanitize_member_name(speaker_nickname)
+    speaker_line = format_speaker_identity_line(card=clean_card, nickname=clean_nick)
+    trace: dict[str, Any] = {
+        "hit_count": 0,
+        "sources": ["speaker_identity"] if speaker_line else [],
+        "entries": [],
+        "fallback": False,
+        **({"skipped_short_social_turn": True} if skipped_short_social_turn else {}),
+    }
+    if clean_card:
+        trace["speaker_card"] = clean_card
+    if clean_nick:
+        trace["speaker_nickname"] = clean_nick
+    if not speaker_line:
+        return RelationshipInjectionResult(system_prompt=system_prompt, trace=trace)
+    block = f"【与当前对话者的关系备注 — {_RELATIONSHIP_PRIORITY_HINT}】\n{speaker_line}"
+    base = (system_prompt or "").rstrip()
+    prompt = f"{base}\n\n{block}" if base else block
+    return RelationshipInjectionResult(system_prompt=prompt, trace=trace)
+
+
 async def enrich_system_with_relationship_context(
     system_prompt: str,
     *,
@@ -611,11 +642,19 @@ async def enrich_system_with_relationship_context(
     compact: bool = False,
     query_text: str = "",
     turn_relationship: TurnRelationship | None = None,
+    speaker_card: str = "",
+    speaker_nickname: str = "",
 ) -> RelationshipInjectionResult:
     c = cfg or get_llm_config()
-    empty_trace = {"hit_count": 0, "sources": [], "entries": [], "fallback": False}
+    clean_card = sanitize_member_name(speaker_card)
+    clean_nick = sanitize_member_name(speaker_nickname)
+    speaker_line = format_speaker_identity_line(card=clean_card, nickname=clean_nick)
     if not can_read_persistent_memory(c) or not c.llm_relationship_notes_enabled or not user_id:
-        return RelationshipInjectionResult(system_prompt=system_prompt, trace=empty_trace)
+        return build_speaker_only_relationship_result(
+            system_prompt,
+            speaker_card=clean_card,
+            speaker_nickname=clean_nick,
+        )
     if turn_relationship is None or turn_relationship.scope != (bot_id, group_id, user_id):
         turn_relationship = await read_turn_relationship(bot_id, group_id, user_id, c)
     profile = turn_relationship.profile
@@ -625,6 +664,10 @@ async def enrich_system_with_relationship_context(
     fallback = False
     preferred_name = ""
     source_facts = ()
+    has_persisted_relation = False
+    if speaker_line:
+        lines.append(speaker_line)
+        sources.append("speaker_identity")
     if profile is not None and profile.has_facts:
         safe = sanitize_prompt_block(profile.content, max_len=c.llm_relationship_content_max_len)
         if safe:
@@ -632,9 +675,10 @@ async def enrich_system_with_relationship_context(
             source_facts = tuple(view.facts)
             preferred_name = view.preferred_name
             facts, guidance = build_relationship_render_parts(view, compact=compact)
-            lines.extend(f"- {item}" for item in facts)
-            lines.extend(f"- {hint}" for hint in guidance)
-            if lines:
+            rendered = [f"- {item}" for item in facts] + [f"- {hint}" for hint in guidance]
+            lines.extend(rendered)
+            if rendered:
+                has_persisted_relation = True
                 sources.append("relationship_note")
                 entries.append({"source": "relationship_note", "content": safe[:120]})
     affinity = float(profile.affinity) if profile is not None else 0.0
@@ -646,23 +690,27 @@ async def enrich_system_with_relationship_context(
         else:
             hint += "是否调侃只看最近几轮是否真的互相开玩笑；对方认真、低落或叫停时马上收住。"
         lines.append(f"- 互动分寸：{hint}")
+        has_persisted_relation = True
         sources.append("relationship_affinity")
         entries.append({"source": "relationship_affinity", "content": level})
-    if not lines and include_fallback:
+    if not has_persisted_relation and include_fallback:
         lines.append(f"- {_RELATIONSHIP_FALLBACK}")
         sources.append("relationship_fallback")
         entries.append({"source": "relationship_fallback", "content": _RELATIONSHIP_FALLBACK[:120]})
         fallback = True
     if not lines:
-        return RelationshipInjectionResult(system_prompt=system_prompt, trace=empty_trace)
+        return RelationshipInjectionResult(
+            system_prompt=system_prompt,
+            trace={"hit_count": 0, "sources": [], "entries": [], "fallback": False},
+        )
     block = f"【与当前对话者的关系备注 — {_RELATIONSHIP_PRIORITY_HINT}】\n" + "\n".join(lines)
     base = (system_prompt or "").rstrip()
     prompt = f"{base}\n\n{block}" if base else block
-    hit_count = 0 if fallback else 1
+    hit_count = 1 if has_persisted_relation else 0
     note_source = str(profile.source or "").strip() if profile is not None else ""
     warmth_delta = float(profile.warmth_delta) if profile is not None else 0.0
     assertiveness_delta = float(profile.assertiveness_delta) if profile is not None else 0.0
-    trace = {
+    trace: dict[str, Any] = {
         "hit_count": hit_count,
         "sources": sources,
         "entries": entries,
@@ -673,6 +721,10 @@ async def enrich_system_with_relationship_context(
         "warmth_delta": warmth_delta,
         "assertiveness_delta": assertiveness_delta,
     }
+    if clean_card:
+        trace["speaker_card"] = clean_card
+    if clean_nick:
+        trace["speaker_nickname"] = clean_nick
     logger.debug(
         "Relationship injection for bot [{}], group [{}], and user [{}] had hit [{}], fallback [{}], note source [{}], "
         "warmth delta [{}], and assertiveness delta [{}]",

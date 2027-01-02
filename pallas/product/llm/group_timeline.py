@@ -17,7 +17,10 @@ from pallas.product.llm.vision_content import extract_vision_message_payload
 from pallas.product.persona.prompt_guard import sanitize_prompt_block, sanitize_prompt_literal
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from pallas.product.llm.current_turn_decision import ReplyTargetCandidate
+    from pallas.product.llm.memory.member_context import ReferencedMemberInfo
 
 _TIMELINE_MAX_IMAGES = 3
 _TIMELINE_WINDOW_SEC = 120
@@ -56,6 +59,19 @@ def direct_topic_tokens(text: str) -> set[str]:
     subject = _AMBIENT_REQUEST_PREFIX.sub("", strip_memory_template_noise(text))
     topic = _AMBIENT_TOPIC_FILLER.sub(" ", subject)
     return tokenize_for_memory(topic)
+
+
+_GENERIC_SENDER_TOKENS = frozenset({"群友", "朋友", "大家", "牛牛", "群主", "管理", "管理员", "大佬", "老师"})
+
+
+def sender_matches_direct_topic(topics: set[str], sender_name: str) -> bool:
+    folded = str(sender_name or "").strip().casefold()
+    if not folded:
+        return False
+    return any(
+        len(token) >= 2 and token not in _GENERIC_SENDER_TOKENS and token in folded
+        for token in (item.casefold() for item in topics)
+    )
 
 
 def matches_direct_topic(topics: set[str], text: str) -> bool:
@@ -105,6 +121,7 @@ async def assemble_turn_timeline(
     bot_reply: str | None,
     current_text: str = "",
     override: str | None = None,
+    referenced_members: Sequence[ReferencedMemberInfo] = (),
 ) -> TurnTimeline:
     bot, group, user = scope
     # 空串阻止未知引用回退到本人的上一段对话；None 表示没有引用。
@@ -144,6 +161,12 @@ async def assemble_turn_timeline(
     )
     if relation:
         parts.append(relation)
+    if referenced_members and not isolated:
+        from pallas.product.llm.memory.member_context import format_referenced_members_block
+
+        referenced_block = format_referenced_members_block(referenced_members)
+        if referenced_block:
+            parts.append(referenced_block)
     snapshot = []
     images = []
     if context and not isolated:
@@ -375,7 +398,9 @@ async def build_recent_group_timeline_context(
         visible = [
             msg
             for msg in visible
-            if msg.user_id == current_user_id or matches_direct_topic(topics, msg.plain_text or "")
+            if msg.user_id == current_user_id
+            or matches_direct_topic(topics, msg.plain_text or "")
+            or sender_matches_direct_topic(topics, msg.sender_name or "")
         ]
     visible = visible[-cap:]
     context = format_group_timeline_context(visible, self_bot_id=self_bot_id, current_user_id=current_user_id)
