@@ -123,6 +123,7 @@ from pallas.product.llm.reply_necessity import evaluate_reply_necessity_gate
 from pallas.product.llm.reply_shape import resolve_reply_shape
 from pallas.product.llm.reply_target_candidates import (
     list_reply_target_candidates,
+    message_recalled,
     record_reply_target_candidate,
 )
 from pallas.product.llm.reply_variation import (
@@ -152,7 +153,14 @@ from pallas.product.llm.turn_style_layers import (
     recent_exchange_tone,
 )
 from pallas.product.llm.turn_telemetry import new_turn_id, record_turn_event
-from pallas.product.llm.vision_content import referenced_message_content, user_message_has_vision_content
+from pallas.product.llm.vision_content import (
+    extract_vision_message_payload,
+    referenced_message_content,
+    render_current_special_messages,
+    special_plain_text,
+    strip_cq_segments,
+    user_message_has_vision_content,
+)
 from pallas.product.persona.compile_persona_prompt import load_base_system_prompt
 from pallas.product.persona.peer_bots_prompt import save_peer_alias_from_teach
 from pallas.product.persona.self_identity import (
@@ -421,6 +429,7 @@ async def handle_llm_chat(
         return
 
     msg, _msg_hit = redact_secrets(str(event.get_message()).strip())
+    plain = special_plain_text(msg) or plain
     has_vision_content = user_message_has_vision_content(msg)
     if not msg:
         if not plain and not getattr(event, "reply", None):
@@ -1217,6 +1226,10 @@ async def prepare_and_submit_llm_chat_turn(
         recent_reply_texts = [text for _, text in recent_replies]
         pre_submit_stage_durations_ms["history"] = int((time.perf_counter() - history_started) * 1000)
         context_started = time.perf_counter()
+        if message_recalled(group_id, message_id):
+            return
+        if message_recalled(group_id, force_quote_message_id):
+            force_quote_message_id = None
         focus_text = plain or msg
         reply_candidates = (
             list_reply_target_candidates(group_id=group_id, current_message_id=message_id)
@@ -1247,6 +1260,9 @@ async def prepare_and_submit_llm_chat_turn(
         protocol_id = getattr(protocol_reply, "message_id", None)
         if type(protocol_id) is int and protocol_id:
             replied_message_id = protocol_id
+        if message_recalled(group_id, replied_message_id):
+            replied_message_id = None
+            protocol_reply = None
         replied_text = lookup_bot_reply_context(
             group_id=group_id or 0,
             bot_id=int(bot.self_id),
@@ -1529,6 +1545,9 @@ async def prepare_and_submit_llm_chat_turn(
         timeline = await assemble_turn_timeline(
             scope,
             current_text=focus_text if not user_message_has_vision_content(msg) else "",
+            current_image_count=len(extract_vision_message_payload(msg).image_urls)
+            if user_message_has_vision_content(msg)
+            else 0,
             message_id=message_id,
             event_time=source_event_time,
             trigger=speak_trigger,
@@ -1625,7 +1644,7 @@ async def prepare_and_submit_llm_chat_turn(
             target_chars_max=reply_shape.target_chars_max if turn_policy.needs_tool else 0,
         )
 
-        referenced_message = _referenced_vision_metadata(source) if source is not None else None
+        referenced_message = _referenced_vision_metadata(source) if protocol_reply is not None else None
         casual_group = (
             group_id is not None
             and turn_policy.seriousness == "casual"
@@ -1687,6 +1706,10 @@ async def prepare_and_submit_llm_chat_turn(
             login_nickname=login_nick or None,
             managed_display_name=display_name,
         )
+        original = special_plain_text(msg)
+        if original:
+            msg = await render_current_special_messages(bot, msg, group_id=group_id)
+            plain = plain.replace(original, strip_cq_segments(msg), 1) if plain else strip_cq_segments(msg)
         llm_user_text = (
             normalize_llm_chat_user_text(
                 msg,
@@ -1869,6 +1892,13 @@ async def prepare_and_submit_llm_chat_turn(
             and section_overrides.get("memory", {}).get("mode") not in {"disable", "replace"}
             else None
         )
+        if message_recalled(group_id, message_id):
+            return
+        if message_recalled(group_id, replied_message_id):
+            replied_message_id = referenced_message = replied_candidate = replied_text = None
+        if message_recalled(group_id, resolved_reply_message_id):
+            resolved_reply_message_id = force_quote_message_id = None
+            resolved_delivery_style = CurrentTurnDeliveryStyle.PLAIN
         task_registration_started = time.perf_counter()
         await register_chat_task(
             request_id,

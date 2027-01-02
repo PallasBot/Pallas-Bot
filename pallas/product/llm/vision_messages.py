@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
+import hashlib
 import re
+import struct
 from io import BytesIO
 from typing import TYPE_CHECKING, Any
 
@@ -67,27 +70,61 @@ def _vision_describe_prompt(plain: str, *, context_text: str = "") -> str:
     return f"以下是这张图片前后的一段群聊对话，仅作理解背景：\n<context>\n{preview}\n</context>\n\n{body}"
 
 
-def image_bytes_to_data_uri(data: bytes) -> str | None:
-    """用 Pillow 探测二进制图片的真实 MIME，转成 data URI；非图片返回 None。"""
+class VisionDataURI(str):  # noqa: FURB189 - Provider JSON 编码要求原生字符串
+    """缩图只影响传输，图片记忆仍按原始字节匹配。"""
+
+    original_hash: str
+
+
+def original_image_hash(uri: str) -> str | None:
+    from pallas.product.llm import image_memory
+
+    return uri.original_hash if isinstance(uri, VisionDataURI) else image_memory.image_hash_from_data_uri(uri)
+
+
+def image_bytes_to_data_uri(data: bytes, *, history: bool = False) -> str | None:
+    from PIL import Image, ImageOps
+
     if not data or len(data) > _VISION_MAX_BYTES:
         return None
+    edge = 768 if history else 1536
+    payload = data
     try:
-        from PIL import Image, UnidentifiedImageError
-
         with Image.open(BytesIO(data)) as image:
             fmt = str(image.format or "").lower()
-    except (OSError, UnidentifiedImageError, Image.DecompressionBombError):
+            if fmt not in {"jpeg", "png", "gif", "webp"} or image.width * image.height > 40_000_000:
+                return None
+            if max(image.size) > edge or image.getexif().get(274, 1) != 1 or getattr(image, "is_animated", False):
+                image.seek(0)
+                image.thumbnail((edge, edge), Image.Resampling.LANCZOS)
+                frame = ImageOps.exif_transpose(image)
+                alpha = "A" in frame.getbands() or "transparency" in frame.info
+                fmt = "png" if alpha else "jpeg"
+                output = BytesIO()
+                frame.convert("RGBA" if alpha else "RGB").save(output, fmt, quality=88)
+                if alpha and output.tell() > _VISION_MAX_BYTES:
+                    frame.thumbnail((1280, 1280), Image.Resampling.LANCZOS)
+                    output = BytesIO()
+                    frame.convert("RGBA").save(output, "PNG")
+                payload = output.getvalue()
+            else:
+                image.load()
+    except (
+        OSError,
+        ValueError,
+        SyntaxError,
+        struct.error,
+        TypeError,
+        ZeroDivisionError,
+        RuntimeError,
+        Image.DecompressionBombError,
+    ):
         return None
-    mime = {
-        "jpeg": "image/jpeg",
-        "png": "image/png",
-        "gif": "image/gif",
-        "webp": "image/webp",
-    }.get(fmt)
-    if not mime:
+    if len(payload) > _VISION_MAX_BYTES:
         return None
-    encoded = base64.b64encode(data).decode("ascii")
-    return f"data:{mime};base64,{encoded}"
+    uri = VisionDataURI(f"data:image/{fmt};base64,{base64.b64encode(payload).decode('ascii')}")
+    uri.original_hash = hashlib.sha256(data).hexdigest()
+    return uri
 
 
 def metadata_has_vision(metadata: dict[str, Any] | None) -> bool:
@@ -153,7 +190,7 @@ def vision_user_plain_text(metadata: dict[str, Any] | None, user_text: str = "")
     return plain or _DEFAULT_VISION_PROMPT
 
 
-async def fetch_image_data_uri(url: str) -> str | None:
+async def fetch_image_data_uri(url: str, *, history: bool = False) -> str | None:
     target = str(url or "").strip()
     if target.lower().startswith("data:"):
         return target
@@ -162,16 +199,16 @@ async def fetch_image_data_uri(url: str) -> str | None:
     # QQ 多媒体 URL 常带签名且会过期，裸 GET（无 Referer/浏览器指纹）会拿 400。
     # 先查本地缓存命中就直接复用；否则走 reference_resolve 的平台下载传输层
     # （curl_cffi 模拟 chrome124 指纹 + Referer: https://qun.qq.com/），失败再回退缓存。
-    cached_uri = await _fetch_cached_image_data_uri(target)
+    cached_uri = await _fetch_cached_image_data_uri(target, history=history)
     if cached_uri:
         return cached_uri
     data = await _download_reference_bytes(target)
     if data:
-        data_uri = image_bytes_to_data_uri(data)
+        data_uri = await asyncio.to_thread(image_bytes_to_data_uri, data, history=history)
         if data_uri:
             logger.info(format_business_event("视觉图片拉取", "成功", cache_miss=True, bytes=len(data)))
             return data_uri
-    return await _fetch_cached_image_data_uri(target)
+    return await _fetch_cached_image_data_uri(target, history=history)
 
 
 async def _download_reference_bytes(url: str) -> bytes | None:
@@ -204,7 +241,7 @@ async def _download_reference_bytes(url: str) -> bytes | None:
     return None
 
 
-async def _fetch_cached_image_data_uri(url: str) -> str | None:
+async def _fetch_cached_image_data_uri(url: str, *, history: bool = False) -> str | None:
     """裸 GET 失败时回退到图片缓存，避免 QQ URL 过期导致图被丢。"""
     from pallas.core.shared.utils import media_cache
 
@@ -215,7 +252,7 @@ async def _fetch_cached_image_data_uri(url: str) -> str | None:
         return None
     if not cached:
         return None
-    data_uri = image_bytes_to_data_uri(cached)
+    data_uri = await asyncio.to_thread(image_bytes_to_data_uri, cached, history=history)
     if data_uri:
         logger.info(format_business_event("视觉图片拉取", "缓存命中", bytes=len(cached)))
     else:
@@ -257,7 +294,7 @@ async def fetch_group_timeline_data_uris(
     fetched: list[tuple[dict[str, str], str]] = []
     for item in group_timeline_images_from_metadata(metadata)[:limit]:
         try:
-            data_uri = await fetch_image_data_uri(item["url"])
+            data_uri = await fetch_image_data_uri(item["url"], history=True)
         except Exception as exc:
             logger.warning(format_business_event("群聊历史图片拉取", "失败", error=type(exc).__name__))
             continue
@@ -400,11 +437,14 @@ async def build_vision_context_text(
     except Exception as exc:
         logger.debug("build_vision_context_text failed for group [{}]: {}", group_id, type(exc).__name__)
         return ""
+    from pallas.product.llm.reply_target_candidates import message_recalled
     from pallas.product.message_scrub.history import history_messages
 
     lines: list[str] = []
     consumed = 0
     for row in history_messages(rows, group_id=group_id, bot_id=bot_id):
+        if message_recalled(group_id, getattr(row, "message_id", None)):
+            continue
         text = str(getattr(row, "plain_text", "") or "").strip()
         if not text:
             continue
@@ -435,7 +475,7 @@ async def describe_images_as_text(
     from pallas.product.llm import image_memory
 
     # 多图或比较请求的描述无法归属于单张图，即使只成功下载了一张。
-    cache_hash = image_memory.image_hash_from_data_uri(data_uris[0]) if len(urls) == 1 and references is None else None
+    cache_hash = original_image_hash(data_uris[0]) if len(urls) == 1 and references is None else None
     if group_id is not None and cache_hash:
         cached = image_memory.recall_image_observations(group_id, cache_hash, limit=1)
         if cached and not _DESCRIPTION_UNAVAILABLE_RE.fullmatch(cached[0]):
@@ -588,7 +628,7 @@ def primary_image_memory(group_id: int | None, data_uris: list[str]) -> str:
 
     blocks: list[str] = []
     for data_uri in data_uris:
-        content_hash = image_memory.image_hash_from_data_uri(data_uri)
+        content_hash = original_image_hash(data_uri)
         if content_hash:
             block = image_memory.build_image_memory_block(group_id, content_hash)
             if block and block not in blocks:

@@ -265,6 +265,8 @@ class StickerLibraryRepository(Protocol):
 
 @runtime_checkable
 class ImageCacheRepository(Protocol):
+    async def content_hashes_by_cq_codes(self, cq_codes: list[str]) -> dict[str, str]: ...
+
     async def find_by_cq_code(self, cq_code: str) -> ImageCache | None:
         """根据 CQ code 查找图片缓存"""
         ...

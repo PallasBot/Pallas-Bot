@@ -193,6 +193,13 @@ class SqlAlchemyImageCacheRepository:
     async def _fill_blob(self, cache):
         return await image_cache_fill_blob(cache)
 
+    async def content_hashes_by_cq_codes(self, cq_codes: list[str]) -> dict[str, str]:
+        if not cq_codes:
+            return {}
+        async with self.session(read_only=True) as session:
+            stmt = select(ImageCacheRow.cq_code, ImageCacheRow.content_hash).where(ImageCacheRow.cq_code.in_(cq_codes))
+            return {code: digest for code, digest in await session.execute(stmt) if digest}
+
     async def find_by_cq_code(self, cq_code: str):
         async with self.session(read_only=True) as session:
             result = await session.execute(select(ImageCacheRow).where(ImageCacheRow.cq_code == cq_code))
