@@ -355,6 +355,8 @@ def test_merged_repo_settings_cache_by_disk_revision(tmp_path: Path, monkeypatch
 
         from pallas.core.foundation.db import pool_budget
 
+        now = 100.0
+        monkeypatch.setattr(rs.time, "monotonic", lambda: now)
         monkeypatch.setattr(rs, "repo_settings_disk_revision", count_revision)
         pool_budget.clear_pool_budget_runtime_cache()
         assert pool_budget.pg_pool_capacity() > 0
@@ -364,7 +366,11 @@ def test_merged_repo_settings_cache_by_disk_revision(tmp_path: Path, monkeypatch
         assert checks == 1
         webui.write_text('{"env":{"FOO":"external"}}', encoding="utf-8")
         await asyncio.sleep(0)
+        assert rs.repo_env_raw_value("FOO") == "v2_extra"
+        assert checks == 1
+        now += rs._RUNTIME_REVISION_TTL_SEC
         assert rs.repo_env_raw_value("FOO") == "external"
+        assert checks == 2
         webui.write_text('{"env":{"FOO":"saved"}}', encoding="utf-8")
         rs.clear_merged_repo_settings_cache()
         assert rs.repo_env_raw_value("FOO") == "saved"
@@ -475,10 +481,14 @@ def test_get_invalidates_cache_when_webui_json_changes(tmp_path: Path, monkeypat
     webui.write_text('{"env": {"FLAG": "true"}}', encoding="utf-8")
 
     async def check_reload():
+        now = 200.0
+        monkeypatch.setattr(rs.time, "monotonic", lambda: now)
         assert handle.get().flag is True
         webui.write_text('{"env": {"FLAG": "false"}}', encoding="utf-8")
         assert handle.get().flag is True
         await asyncio.sleep(0)
+        assert handle.get().flag is True
+        now += rs._RUNTIME_REVISION_TTL_SEC
         assert handle.get().flag is False
         webui.write_text('{"env": {"FLAG": "true"}}', encoding="utf-8")
         rs.clear_merged_repo_settings_cache()

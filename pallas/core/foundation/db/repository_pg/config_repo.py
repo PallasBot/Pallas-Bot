@@ -51,6 +51,15 @@ class _ConfigCache:
         self._capacity = capacity
         self._store: OrderedDict[Any, tuple[Any, float]] = OrderedDict()
         self._lock = asyncio.Lock()
+        self._last_prune_at = 0.0
+
+    def _prune_expired(self, now: float) -> None:
+        if now - self._last_prune_at < max(15.0, self._ttl):
+            return
+        self._last_prune_at = now
+        expired = [key for key, (_value, expire_ts) in self._store.items() if expire_ts <= now]
+        for key in expired:
+            self._store.pop(key, None)
 
     async def get(self, key: Any) -> tuple[bool, Any]:
         """TTL 缓存查询，返回 hit 与 value。"""
@@ -71,7 +80,9 @@ class _ConfigCache:
         if self._ttl <= 0 or self._capacity <= 0:
             return
         async with self._lock:
-            self._store[key] = (value, time.time() + self._ttl)
+            now = time.time()
+            self._prune_expired(now)
+            self._store[key] = (value, now + self._ttl)
             self._store.move_to_end(key)
             while len(self._store) > self._capacity:
                 self._store.popitem(last=False)
@@ -83,6 +94,7 @@ class _ConfigCache:
     async def clear(self) -> None:
         async with self._lock:
             self._store.clear()
+            self._last_prune_at = 0.0
 
 
 def _get_config_cache(row_class: type) -> _ConfigCache:

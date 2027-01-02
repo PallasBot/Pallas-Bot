@@ -4,13 +4,23 @@ from __future__ import annotations
 
 import json
 import os
+import stat
+import threading
 import time
-from typing import Any
+from hashlib import blake2b
+from typing import TYPE_CHECKING, Any
 
 from packages.pb_webui.daily_stats_store import interprocess_stats_lock
 from packages.pb_webui.data_dir import pb_webui_data_dir
 
+if TYPE_CHECKING:
+    from pathlib import Path
+
 _STORE_VER = 1
+_CACHE_LOCK = threading.Lock()
+type DiskSignature = tuple[int, int, int, int, int]
+_disk_cache: tuple[str, DiskSignature, dict[str, Any], bytes] | None = None
+_tmp_cleanup: tuple[str, float] | None = None
 
 
 def live_stats_path():
@@ -61,27 +71,94 @@ def preserve_matcher_hist_from_disk(
     return merged
 
 
-def write_bots_sync(bots: dict[str, Any], *, preserve_matcher_hist: bool = False) -> bool:
-    current = _read_raw()
-    payload = preserve_matcher_hist_from_disk(bots, current=current) if preserve_matcher_hist else bots
-    if current.get("bots") == payload:
-        return False
-    data: dict[str, Any] = {
-        "v": _STORE_VER,
-        "updated_at": time.time(),
-        "bots": payload,
-    }
-    p = live_stats_path()
-    p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_name(f"{p.stem}.{os.getpid()}.tmp")
-    body = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
-    with interprocess_stats_lock():
+def clear_live_stats_cache() -> None:
+    global _disk_cache, _tmp_cleanup
+    with _CACHE_LOCK:
+        _disk_cache = None
+        _tmp_cleanup = None
+
+
+def disk_signature(path: Path) -> DiskSignature | None:
+    try:
+        st = path.stat()
+    except FileNotFoundError:
+        return None
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
+
+def clean_stale_stats_temps(path: Path) -> None:
+    from pallas.console.cli.process_util import pid_alive
+
+    global _tmp_cleanup
+    path_key = str(path)
+    now = time.monotonic()
+    if _tmp_cleanup is not None and _tmp_cleanup[0] == path_key and now < _tmp_cleanup[1]:
+        return
+    _tmp_cleanup = (path_key, now + 3600)
+    cutoff = time.time() - 60
+    for tmp in path.parent.glob(f"{path.stem}.*.tmp"):
+        pid_text = tmp.stem.removeprefix(f"{path.stem}.")
+        if not (pid_text.isascii() and pid_text.isdecimal()):
+            continue
         try:
-            tmp.write_text(body, encoding="utf-8")
-            tmp.replace(p)
-        finally:
-            try:
+            pid = int(pid_text)
+            if pid == os.getpid():
+                continue
+            st = tmp.lstat()
+            if stat.S_ISREG(st.st_mode) and st.st_mtime < cutoff and not pid_alive(pid):
                 tmp.unlink(missing_ok=True)
-            except OSError:
-                pass
-    return True
+        except (OSError, ValueError, OverflowError):
+            continue
+
+
+def encode_bots(bots: dict[str, Any]) -> bytes:
+    return json.dumps(bots, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
+def write_stats_body(path: Path, body: bytes) -> None:
+    tmp = path.with_name(f"{path.stem}.{os.getpid()}.tmp")
+    try:
+        with tmp.open("wb") as handle:
+            handle.write(f'{{"v":{_STORE_VER},"updated_at":{time.time()},"bots":'.encode())
+            handle.write(body)
+            handle.write(b"}")
+        tmp.replace(path)
+    finally:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def write_bots_sync(bots: dict[str, Any], *, preserve_matcher_hist: bool = False) -> bool:
+    """Persist a private runtime snapshot whose rows may be retained by the cache."""
+    global _disk_cache
+    path = live_stats_path()
+    path_key = str(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with _CACHE_LOCK, interprocess_stats_lock():
+        clean_stale_stats_temps(path)
+        signature = disk_signature(path)
+        current: dict[str, Any] = {}
+        previous_digest = None
+        if signature is None:
+            _disk_cache = None
+        elif _disk_cache is not None and _disk_cache[:2] == (path_key, signature):
+            _, _, current, previous_digest = _disk_cache
+        else:
+            current = _read_raw()["bots"]
+            previous_digest = blake2b(encode_bots(current)).digest()
+            _disk_cache = (path_key, signature, current, previous_digest)
+
+        updates = preserve_matcher_hist_from_disk(bots, current={"bots": current}) if preserve_matcher_hist else bots
+        body_bots = current | updates
+        if not body_bots and signature is None:
+            return False
+        body = encode_bots(body_bots)
+        digest = blake2b(body).digest()
+        if digest == previous_digest:
+            return False
+        write_stats_body(path, body)
+        signature = disk_signature(path)
+        _disk_cache = (path_key, signature, body_bots, digest) if signature is not None else None
+        return True

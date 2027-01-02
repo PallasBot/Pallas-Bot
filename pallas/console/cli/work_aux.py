@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import sys
 import time
+from contextlib import suppress
 
+from pallas.console.cli.log_paths import WORK_AUX_LOG
 from pallas.console.cli.process_util import (
     clear_pid_file,
     pid_alive,
@@ -18,9 +20,11 @@ from pallas.console.cli.process_util import (
 from pallas.core.foundation.paths import PROJECT_ROOT
 
 RUN_DIR = PROJECT_ROOT / "data" / "pallas_work" / "run"
-LOG_DIR = PROJECT_ROOT / "data" / "pallas_work" / "logs"
 PID_FILE = RUN_DIR / "work.pid"
-LOG_FILE = LOG_DIR / "work.log"
+LOG_FILE = WORK_AUX_LOG
+LOG_DIR = LOG_FILE.parent
+BOOTSTRAP_LOG_FILE = LOG_DIR / "work_bootstrap.log"
+BOOTSTRAP_LOG_MAX_BYTES = 5 * 1024 * 1024
 
 
 def work_aux_should_run() -> bool:
@@ -55,6 +59,9 @@ def start_work_aux(*, dry_run: bool = False) -> int:
     RUN_DIR.mkdir(parents=True, exist_ok=True)
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     try:
+        with suppress(FileNotFoundError):
+            if BOOTSTRAP_LOG_FILE.stat().st_size > BOOTSTRAP_LOG_MAX_BYTES:
+                BOOTSTRAP_LOG_FILE.replace(BOOTSTRAP_LOG_FILE.with_suffix(".log.1"))
         env = {"PALLAS_BOT_ROLE": "work"}
         if original_repo_env_value("PALLAS_MESSAGE_SCRUB_ENABLED") is None:
             env["PALLAS_WORK_SCRUB_INJECTED"] = "1"
@@ -62,13 +69,13 @@ def start_work_aux(*, dry_run: bool = False) -> int:
             uv_run_python_cmd("-m", "pallas.core.platform.work_jobs.entrypoint"),
             cwd=PROJECT_ROOT,
             env=env,
-            log_path=LOG_FILE,
+            log_path=BOOTSTRAP_LOG_FILE,
         )
     except OSError as err:
         print(f"  · work 辅进程：启动失败 {err}", file=sys.stderr)
         return 1
     write_pid_file(PID_FILE, pid)
-    print(f"  · work 辅进程：已启动（日志 {LOG_FILE}）")
+    print(f"  · work 辅进程：已启动（业务日志 {LOG_FILE}，启动日志 {BOOTSTRAP_LOG_FILE}）")
     return 0
 
 

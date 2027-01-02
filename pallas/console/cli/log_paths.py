@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import stat
 import time
 from collections.abc import Callable, Iterator, Sequence  # noqa: TC003
 from dataclasses import dataclass, field
@@ -96,6 +98,7 @@ def primary_follow_target() -> tuple[str, FollowTarget]:
 @dataclass
 class _FollowState:
     path: Path | None = None
+    identity: tuple[int, int] | None = None
     offset: int = 0
     size: int | None = None
     pending: str = field(default_factory=str)
@@ -117,17 +120,21 @@ def stream_log_targets(
         for label, target in targets:
             path = target() if callable(target) else target
             state = states.setdefault(label, _FollowState())
-            if path is None or path.is_dir() or not path.is_file():
-                state.path = None
+            if path is None:
                 continue
+            try:
+                info = path.stat()
+            except OSError:
+                continue
+            if not stat.S_ISREG(info.st_mode):
+                continue
+            size = info.st_size
+            identity = (info.st_dev, info.st_ino)
             if state.path != path:
                 if state.path is not None:
                     yield label, f"== 日志切换，跟随 {path.name} =="
-                try:
-                    size = path.stat().st_size
-                except OSError:
-                    size = 0
                 state.path = path
+                state.identity = identity
                 state.offset = size
                 state.size = size
                 state.pending = ""
@@ -135,17 +142,17 @@ def stream_log_targets(
                     for line in read_log_tail(path, lines=lines).splitlines():
                         yield label, line
                 continue
-            try:
-                size = path.stat().st_size
-            except OSError:
-                continue
-            if state.size is not None and size < state.size:
+            if identity != state.identity or (state.size is not None and size < state.size):
                 yield label, f"== {path.name} 已轮转，重新跟随 =="
                 state.offset = 0
                 state.pending = ""
+            state.identity = identity
             if size > state.offset:
                 try:
                     with path.open("r", encoding="utf-8", errors="replace") as fh:
+                        opened = os.fstat(fh.fileno())
+                        if (opened.st_dev, opened.st_ino) != identity:
+                            continue
                         fh.seek(state.offset)
                         chunk = fh.read()
                 except OSError:

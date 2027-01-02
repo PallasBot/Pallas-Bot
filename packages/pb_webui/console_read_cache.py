@@ -10,6 +10,7 @@ import os
 import re
 import time
 import typing
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any
 
@@ -19,7 +20,10 @@ from pallas.core.foundation.fs_lock import atomic_write_text
 from pallas.core.foundation.logging import log_rate_limited
 from pallas.core.foundation.paths import plugin_data_dir
 
-_READ_CACHE: dict[str, dict[str, Any]] = {}
+_READ_CACHE_MAX_ENTRIES = 256
+_READ_CACHE_SWEEP_SEC = 5.0
+_READ_CACHE: OrderedDict[str, dict[str, Any]] = OrderedDict()
+_last_read_cache_sweep = float("-inf")
 _READ_INFLIGHT: dict[str, asyncio.Task[Any]] = {}
 
 _FILE_SAFE = re.compile(r"[^A-Za-z0-9_.-]")
@@ -27,11 +31,31 @@ _FILE_SAFE = re.compile(r"[^A-Za-z0-9_.-]")
 
 def clear_extended_read_cache() -> None:
     """清空控制台扩展 JSON 的进程内读缓存。"""
+    global _last_read_cache_sweep
+    _last_read_cache_sweep = float("-inf")
     _READ_CACHE.clear()
     for task in list(_READ_INFLIGHT.values()):
         if not task.done():
             task.cancel()
     _READ_INFLIGHT.clear()
+
+
+def store_read_cache(key: str, data: Any, *, ttl_sec: float, stale_sec: float) -> None:
+    global _last_read_cache_sweep
+    now = time.monotonic()
+    if now - _last_read_cache_sweep >= _READ_CACHE_SWEEP_SEC or len(_READ_CACHE) >= _READ_CACHE_MAX_ENTRIES:
+        for expired in [key for key, entry in _READ_CACHE.items() if now >= entry["stale_until"]]:
+            _READ_CACHE.pop(expired)
+        _last_read_cache_sweep = now
+    _READ_CACHE[key] = {
+        "data": data,
+        "exp": now + ttl_sec,
+        "cached_at": now,
+        "stale_until": now + max(ttl_sec, stale_sec),
+    }
+    _READ_CACHE.move_to_end(key)
+    if len(_READ_CACHE) > _READ_CACHE_MAX_ENTRIES:
+        _READ_CACHE.popitem(last=False)
 
 
 def cache_value_copy(data: Any) -> Any:
@@ -292,13 +316,8 @@ async def _load_and_store(
     if cache_if is not None and not cache_if(data):
         return data if not copy_on_read else await asyncio.to_thread(cache_value_copy, data)
     stored = data if not copy_on_read else await asyncio.to_thread(cache_value_copy, data)
-    cached_at = time.monotonic()
     ttl_base = max(0.05, ttl_sec) if not swr else ttl_sec
-    _READ_CACHE[key] = {
-        "data": stored,
-        "exp": cached_at + ttl_base,
-        "cached_at": cached_at,
-    }
+    store_read_cache(key, stored, ttl_sec=ttl_base, stale_sec=stale_sec)
     if persist_snapshot:
         await asyncio.to_thread(_write_snapshot, key, stored)
     if not copy_on_read:

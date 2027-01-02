@@ -63,10 +63,13 @@ class MessageStore:
         """只更新消息进程的近期窗口，持久化由 work aux 处理。"""
         message = MessageStore.build_message(chat_data)
         async with MessageStore._message_lock:
-            group_msgs = MessageStore._message_dict[chat_data.group_id]
+            group_id = chat_data.group_id
+            group_msgs = MessageStore._message_dict[group_id]
+            prior_synced = min(MessageStore._synced_prefix_counts.get(group_id, 0), len(group_msgs))
+            # Aux handles persistence unless an earlier row still needs a batch write.
+            synced = prior_synced + int(prior_synced == len(group_msgs))
             group_msgs.append(message)
-            # aux 将单独持久化该消息；标记本地窗口前缀，避免定时 _sync 重复写入。
-            MessageStore._synced_prefix_counts[chat_data.group_id] = len(group_msgs)
+            MessageStore.trim_synced_prefix(group_id, group_msgs, synced)
             if MessageStore._late_save_time == 0:
                 MessageStore._late_save_time = int(chat_data.time)
         if chat_data.is_plain_text and topics_callback is not None:
@@ -134,29 +137,29 @@ class MessageStore:
             await MessageStore._sync(cur_time)
 
     @staticmethod
+    def trim_synced_prefix(group_id: int, group_msgs: list[MessageModel], synced: int) -> None:
+        reserved = max(1, MessageStore.SAVE_RESERVED_SIZE)
+        if synced > reserved:
+            del group_msgs[: synced - reserved]
+        MessageStore._synced_prefix_counts[group_id] = min(synced, reserved)
+
+    @staticmethod
     async def _sync(cur_time: int | None = None):
-        """
-        持久化：按身份标记待同步消息，bulk_insert 成功后仅移除
-        这些消息，避免把同步期间新到达的未同步消息截断丢弃。
-        """
         if cur_time is None:
             cur_time = int(time.time())
 
         async with MessageStore._message_lock:
-            if MessageStore._late_save_time == 0:
-                MessageStore._synced_prefix_counts.clear()
-            save_list: list[MessageModel] = [
-                msg
-                for group_id, group_msgs in MessageStore._message_dict.items()
-                for msg in group_msgs[min(MessageStore._synced_prefix_counts.get(group_id, 0), len(group_msgs)) :]
-            ]
+            save_list: list[MessageModel] = []
+            last_saved: dict[int, MessageModel] = {}
+            for group_id, group_msgs in MessageStore._message_dict.items():
+                synced = min(MessageStore._synced_prefix_counts.get(group_id, 0), len(group_msgs))
+                if synced < len(group_msgs):
+                    save_list.extend(group_msgs[synced:])
+                    last_saved[group_id] = group_msgs[-1]
+                else:
+                    MessageStore.trim_synced_prefix(group_id, group_msgs, synced)
             if not save_list:
                 return
-            sync_boundaries = {
-                group_id: len(group_msgs)
-                for group_id, group_msgs in MessageStore._message_dict.items()
-                if len(group_msgs) > min(MessageStore._synced_prefix_counts.get(group_id, 0), len(group_msgs))
-            }
 
         try:
             await message_repo.bulk_insert(save_list)
@@ -167,28 +170,21 @@ class MessageStore:
             return
 
         async with MessageStore._message_lock:
-            # 仅丢弃本轮真正已同步的消息，
-            # 已同步的消息保留最后 SAVE_RESERVED_SIZE 条供随机采样，
-            # 未同步的新消息全部保留，留给下一轮 _sync
-            new_dict: dict[int, list[MessageModel]] = {}
-            new_synced_prefix_counts: dict[int, int] = {}
-            for group_id, group_msgs in MessageStore._message_dict.items():
-                prior_synced_prefix = min(MessageStore._synced_prefix_counts.get(group_id, 0), len(group_msgs))
-                sync_boundary = min(sync_boundaries.get(group_id, prior_synced_prefix), len(group_msgs))
-                synced = group_msgs[:sync_boundary]
-                unsynced = group_msgs[sync_boundary:]
-                if len(synced) > MessageStore.SAVE_RESERVED_SIZE:
-                    synced = synced[-MessageStore.SAVE_RESERVED_SIZE :]
-                combined = synced + unsynced
-                if not combined:
-                    continue
-                new_dict[group_id] = combined
-                new_synced_prefix_counts[group_id] = len(synced)
-            MessageStore._message_dict.clear()
-            MessageStore._message_dict.update(new_dict)
-            MessageStore._synced_prefix_counts = new_synced_prefix_counts
-
+            MessageStore.finish_sync(last_saved)
             MessageStore._late_save_time = cur_time
+
+    @staticmethod
+    def finish_sync(last_saved: dict[int, MessageModel]) -> None:
+        # Captures may trim the prefix while the database write is in progress.
+        for group_id, boundary in last_saved.items():
+            group_msgs = MessageStore._message_dict.get(group_id)
+            if not group_msgs:
+                continue
+            synced = min(MessageStore._synced_prefix_counts.get(group_id, 0), len(group_msgs))
+            for idx in range(len(group_msgs) - 1, synced - 1, -1):
+                if group_msgs[idx] is boundary:
+                    MessageStore.trim_synced_prefix(group_id, group_msgs, idx + 1)
+                    break
 
     @staticmethod
     async def periodic_sync_if_buffered() -> bool:

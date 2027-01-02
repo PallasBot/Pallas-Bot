@@ -763,18 +763,19 @@ class PgContextRepository:
             pre_keywords, reply_keywords = row
             return str(pre_keywords), str(reply_keywords)
 
-    async def list_answers_for_group_since(self, group_id: int, cutoff_time: int) -> list[Answer]:
+    async def list_answers_for_group_since(
+        self, group_id: int, cutoff_time: int, *, limit: int | None = None
+    ) -> list[Answer]:
         from pallas.core.foundation.db.modules import Answer
 
         async with _repo.get_session(read_only=True) as session:
-            result = await session.execute(
-                select(ContextAnswerRow)
-                .where(
-                    ContextAnswerRow.group_id == int(group_id),
-                    ContextAnswerRow.time >= int(cutoff_time),
-                )
-                .options(selectinload(ContextAnswerRow.messages))
+            stmt = select(ContextAnswerRow).where(
+                ContextAnswerRow.group_id == int(group_id),
+                ContextAnswerRow.time >= int(cutoff_time),
             )
+            if limit is not None and limit > 0:
+                stmt = stmt.order_by(ContextAnswerRow.time.desc(), ContextAnswerRow.id.desc()).limit(limit)
+            result = await session.execute(stmt.options(selectinload(ContextAnswerRow.messages)))
             rows = list(result.scalars().all())
         return [
             Answer(

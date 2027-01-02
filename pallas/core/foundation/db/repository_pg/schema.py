@@ -33,6 +33,7 @@ class ContextAnswerRow(Base):
     __table_args__ = (
         UniqueConstraint("context_id", "group_id", "keywords_hash", name="uq_context_answer_ctx_group_kw"),
         Index("ix_context_answer_ctx_count_time", "context_id", "count", "time"),
+        Index("ix_context_answer_group_time", "group_id", "time"),
         {"sqlite_autoincrement": True},
     )
 

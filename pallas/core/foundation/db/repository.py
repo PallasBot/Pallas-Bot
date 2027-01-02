@@ -88,7 +88,9 @@ class ContextRepository(Protocol):
         """按群号与 reply 原文反查 pre/reply keywords。"""
         ...
 
-    async def list_answers_for_group_since(self, group_id: int, cutoff_time: int) -> list[Answer]:
+    async def list_answers_for_group_since(
+        self, group_id: int, cutoff_time: int, *, limit: int | None = None
+    ) -> list[Answer]:
         """列出指定群在 cutoff_time 之后的 Answer 样本，供画像/统计使用。"""
         ...
 

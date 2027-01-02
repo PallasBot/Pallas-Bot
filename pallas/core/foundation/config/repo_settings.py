@@ -8,7 +8,9 @@ import json
 import logging
 import os
 import stat
+import time
 import tomllib
+import weakref
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
@@ -401,46 +403,43 @@ def repo_settings_disk_revision() -> tuple[tuple[int, int], ...]:
 
 
 _merged_settings_cache: tuple[tuple[tuple[int, int], ...], dict[str, str]] | None = None
-_loop_settings: dict[asyncio.AbstractEventLoop, dict[str, str]] = {}
-_loop_revisions: dict[asyncio.AbstractEventLoop, tuple[tuple[int, int], ...]] = {}
+_RUNTIME_REVISION_TTL_SEC = 0.5
+_loop_revisions: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, tuple[float, tuple[tuple[int, int], ...]]] = (
+    weakref.WeakKeyDictionary()
+)
 
 
 def runtime_settings_revision() -> tuple[tuple[int, int], ...]:
-    """运行时读者共享本轮快照；保存与并发校验仍直接读磁盘。"""
+    """运行时读者短暂共享磁盘 revision；保存与并发校验仍直接读磁盘。"""
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
         return repo_settings_disk_revision()
     revisions = _loop_revisions
-    if loop not in revisions:
-        revisions[loop] = repo_settings_disk_revision()
-        loop.call_soon(revisions.pop, loop, None)
-    return revisions[loop]
+    now = time.monotonic()
+    cached = revisions.get(loop)
+    if cached is not None and now < cached[0]:
+        return cached[1]
+    revision = repo_settings_disk_revision()
+    revisions[loop] = (now + _RUNTIME_REVISION_TTL_SEC, revision)
+    return revision
 
 
 def clear_merged_repo_settings_cache() -> None:
-    global _merged_settings_cache, _loop_settings, _loop_revisions
+    global _merged_settings_cache, _loop_revisions
     # 替换容器，避免写入前已开始的读取回填新一轮缓存。
-    _loop_settings = {}
-    _loop_revisions = {}
+    _loop_revisions = weakref.WeakKeyDictionary()
     _merged_settings_cache = None
 
 
 def merged_repo_settings_upper() -> dict[str, str]:
     """合并磁盘配置，键名为大写；同进程内按磁盘 revision 缓存，避免热路径反复读盘。"""
-    try:
-        loop = asyncio.get_running_loop()
-    except RuntimeError:
-        return read_merged_settings_by_revision()
-    snapshots = _loop_settings
-    if loop not in snapshots:
-        snapshots[loop] = read_merged_settings_by_revision()
-        loop.call_soon(snapshots.pop, loop, None)
-    return snapshots[loop]
+    return read_merged_settings_by_revision()
 
 
 def read_merged_settings_by_revision() -> dict[str, str]:
     global _merged_settings_cache
+    revisions = _loop_revisions
     cached = _merged_settings_cache
     rev = runtime_settings_revision()
     if cached is not None and cached[0] == rev:
@@ -448,7 +447,8 @@ def read_merged_settings_by_revision() -> dict[str, str]:
     merged: dict[str, str] = {}
     for part in (_load_pallas_toml_upper, _load_legacy_dotenv_upper, _load_webui_json_upper):
         merged.update(part())
-    _merged_settings_cache = (rev, merged)
+    if revisions is _loop_revisions:
+        _merged_settings_cache = (rev, merged)
     return merged
 
 

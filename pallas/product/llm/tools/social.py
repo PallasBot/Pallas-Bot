@@ -10,6 +10,7 @@ import os
 import re
 import threading
 import time
+from collections import OrderedDict
 from typing import TYPE_CHECKING, Any
 
 from pallas.core.foundation.config.repo_settings import repo_env_raw_value
@@ -30,6 +31,7 @@ except Exception:  # pragma: no cover - 测试环境无 nonebot 时兜底
 
 _MENTION_GRANT_TTL_SEC = 300.0
 _MEMBER_CACHE_TTL_SEC = 30.0
+_MEMBER_CACHE_MAX_GROUPS = 128
 # 提及占位符：LLM 可能输出单/双括号或裸 @key；带括号的未授权项会被删除
 _MENTION_PLACEHOLDER_RE = re.compile(
     r"(?:\[{1,2}|【|（|\(|「)\s*@([^\s\]】）)」]+)\s*(?:\]{1,2}|】|）|\)|」)"
@@ -41,7 +43,7 @@ _DISPLAY_CONTROL_RE = re.compile(r"[\[\]【】（）()@]")
 _grants_lock = threading.Lock()
 _grants: dict[tuple[int, int, str], dict[str, tuple[int, float]]] = {}
 _member_cache_lock = threading.Lock()
-_member_cache: dict[tuple[int, int], tuple[float, tuple[dict[str, Any], ...]]] = {}
+_member_cache: OrderedDict[tuple[int, int], tuple[float, tuple[dict[str, Any], ...]]] = OrderedDict()
 
 
 def clear_social_mention_state() -> None:
@@ -204,13 +206,20 @@ async def cached_group_member_rows(bot, bot_id: int, group_id: int) -> list[dict
     with _member_cache_lock:
         cached = _member_cache.get(key)
         if cached is not None and cached[0] > now:
+            _member_cache.move_to_end(key)
             return [dict(row) for row in cached[1]]
     rows = await _group_member_rows(bot, group_id)
     if not rows:
         return []
     snapshot = tuple(dict(row) for row in rows)
     with _member_cache_lock:
+        now = time.time()
+        for expired in [key for key, (expiry, _) in _member_cache.items() if expiry <= now]:
+            _member_cache.pop(expired)
         _member_cache[key] = (now + _MEMBER_CACHE_TTL_SEC, snapshot)
+        _member_cache.move_to_end(key)
+        if len(_member_cache) > _MEMBER_CACHE_MAX_GROUPS:
+            _member_cache.popitem(last=False)
     return [dict(row) for row in snapshot]
 
 

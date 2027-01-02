@@ -6,6 +6,7 @@ import asyncio
 import inspect
 import json
 import operator
+from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
@@ -96,7 +97,8 @@ class LlmToolSpec:
 
 _REGISTRY: list[LlmToolSpec] = []
 _REGISTERED_NAMES: set[str] = set()
-_IDEMPOTENT_RESULTS: dict[tuple[str, int | None, int | None, int | None, str], dict[str, Any]] = {}
+_IDEMPOTENT_RESULTS_MAX = 1024
+_IDEMPOTENT_RESULTS: OrderedDict[tuple[str, int | None, int | None, int | None, str], dict[str, Any]] = OrderedDict()
 
 
 def ensure_tools_loaded() -> None:
@@ -677,6 +679,7 @@ async def execute_tool_async(
             dedupe_key,
         )
         if dedupe_key and cache_key in _IDEMPOTENT_RESULTS:
+            _IDEMPOTENT_RESULTS.move_to_end(cache_key)
             return _IDEMPOTENT_RESULTS[cache_key]
         logger.info(
             "ToolCall invokes [{}] with args [{}]",
@@ -699,6 +702,9 @@ async def execute_tool_async(
             normalized = normalize_tool_result(result, spec=spec)
             if dedupe_key:
                 _IDEMPOTENT_RESULTS[cache_key] = normalized
+                _IDEMPOTENT_RESULTS.move_to_end(cache_key)
+                if len(_IDEMPOTENT_RESULTS) > _IDEMPOTENT_RESULTS_MAX:
+                    _IDEMPOTENT_RESULTS.popitem(last=False)
             logger.info(
                 "ToolCall got result from [{}]: ok [{}], preview [{}]",
                 resolved,

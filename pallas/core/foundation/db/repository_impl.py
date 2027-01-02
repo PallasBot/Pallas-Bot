@@ -158,14 +158,29 @@ class MongoContextRepository:
         doc = docs[0]
         return str(doc.get("keywords") or ""), str(doc.get("reply_keywords") or "")
 
-    async def list_answers_for_group_since(self, group_id: int, cutoff_time: int) -> list[Answer]:
-        contexts = await Context.find({"answers.group_id": int(group_id)}).to_list()
+    async def list_answers_for_group_since(
+        self, group_id: int, cutoff_time: int, *, limit: int | None = None
+    ) -> list[Answer]:
+        gid = int(group_id)
+        cutoff = int(cutoff_time)
+        if limit is not None and limit > 0:
+            cap = int(limit)
+            collection = Context.get_pymongo_collection()
+            pipeline = [
+                {"$match": {"answers": {"$elemMatch": {"group_id": gid, "time": {"$gte": cutoff}}}}},
+                {"$unwind": "$answers"},
+                {"$match": {"answers.group_id": gid, "answers.time": {"$gte": cutoff}}},
+                {"$sort": {"answers.time": -1}},
+                {"$limit": cap},
+                {"$replaceRoot": {"newRoot": "$answers"}},
+            ]
+            docs = await collection.aggregate(pipeline).to_list(length=cap)
+            return [Answer.model_validate(doc) for doc in docs]
+        contexts = await Context.find({"answers.group_id": gid}).to_list()
         out: list[Answer] = []
         for context in contexts:
             out.extend(
-                answer
-                for answer in context.answers
-                if int(answer.group_id) == int(group_id) and int(answer.time) >= int(cutoff_time)
+                answer for answer in context.answers if int(answer.group_id) == gid and int(answer.time) >= cutoff
             )
         return out
 

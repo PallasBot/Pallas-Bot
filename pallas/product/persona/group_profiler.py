@@ -28,6 +28,8 @@ MIN_ANSWER_COUNT = MIN_READY_ANSWER_COUNT
 # 以不同 bot_id 落多行，单窗口极易被牛牛状态消息占满，故分页回溯后按 message_id 去重。
 _PROFILE_PAGE_LIMIT = 12
 _PROFILE_DISTINCT_LIMIT = 256
+# answer_count / answer_ratio are recent-sample density metrics, matching the message sample cap.
+_PROFILE_ANSWER_LIMIT = 2000
 
 
 def _clamp(value: float, lower: float, upper: float) -> float:
@@ -216,7 +218,10 @@ async def build_group_style_profile_from_recent_repos(
         messages = await _load_recent_messages_deduped(message_repo, group_id, before_time=now + 1)
     list_answers = getattr(context_repo, "list_answers_for_group_since", None)
     if callable(list_answers):
-        answers = await list_answers(int(group_id), int(cutoff))
+        try:
+            answers = await list_answers(int(group_id), int(cutoff), limit=_PROFILE_ANSWER_LIMIT)
+        except TypeError:
+            answers = await list_answers(int(group_id), int(cutoff))
     else:
         answers = []
 

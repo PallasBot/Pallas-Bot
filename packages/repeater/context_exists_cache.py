@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections import OrderedDict
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from pallas.core.foundation.db.context_repo_access import context_repo
@@ -13,34 +15,54 @@ if TYPE_CHECKING:
 
 _CONTEXT_EXISTS_CACHE_TTL_SEC = 45.0
 _CONTEXT_EXISTS_CACHE_MAX = 100_000
-_exists_cache: dict[str, tuple[float, bool]] = {}
+_exists_cache: OrderedDict[str, tuple[float, bool]] = OrderedDict()
 _exists_lock = asyncio.Lock()
-_exists_generation: dict[str, int] = {}
-_fetch_tasks: dict[str, asyncio.Task[bool]] = {}
-_fetch_tasks_lock = asyncio.Lock()
+_last_exists_sweep = float("-inf")
+
+
+@dataclass
+class ExistsGeneration:
+    token: object = field(default_factory=object)
+    readers: int = 0
+
+
+_exists_generation: dict[str, ExistsGeneration] = {}
+_fetch_tasks: dict[object, asyncio.Task[bool]] = {}
+
+
+def put_context_exists_locked(keywords: str, exists: bool) -> None:
+    global _last_exists_sweep
+    now = time.monotonic()
+    if now - _last_exists_sweep >= _CONTEXT_EXISTS_CACHE_TTL_SEC:
+        for key in [key for key, (expiry, _) in _exists_cache.items() if expiry <= now]:
+            _exists_cache.pop(key)
+        _last_exists_sweep = now
+    _exists_cache[keywords] = (now + _CONTEXT_EXISTS_CACHE_TTL_SEC, exists)
+    _exists_cache.move_to_end(keywords)
+    if len(_exists_cache) > _CONTEXT_EXISTS_CACHE_MAX:
+        _exists_cache.popitem(last=False)
 
 
 async def invalidate_context_exists_cache(keywords: str | Iterable[str] | None = None) -> None:
     """写入或清理语料后使存在性缓存失效；不传参则清空全部。"""
-    if keywords is None:
-        async with _fetch_tasks_lock:
-            for t in list(_fetch_tasks.values()):
-                if not t.done():
-                    t.cancel()
+    global _last_exists_sweep
+    async with _exists_lock:
+        if keywords is None:
+            for task in _fetch_tasks.values():
+                task.cancel()
             _fetch_tasks.clear()
-        async with _exists_lock:
             _exists_cache.clear()
             _exists_generation.clear()
-        return
+            _last_exists_sweep = float("-inf")
+            return
 
-    keys = [keywords] if isinstance(keywords, str) else list(keywords)
-    if not keys:
-        return
-    async with _exists_lock:
+        keys = [keywords] if isinstance(keywords, str) else keywords
         for kw in keys:
-            k = kw if isinstance(kw, str) else str(kw)
-            _exists_cache.pop(k, None)
-            _exists_generation[k] = _exists_generation.get(k, 0) + 1
+            key = str(kw)
+            _exists_cache.pop(key, None)
+            generation = _exists_generation.get(key)
+            if generation is not None:
+                generation.token = object()
 
 
 async def reset_context_exists_cache() -> None:
@@ -51,9 +73,8 @@ async def note_context_exists(keywords: str) -> None:
     """本地刚写入/确认存在后标记，避免紧接着再次查库。"""
     if not keywords:
         return
-    expire_at = time.monotonic() + _CONTEXT_EXISTS_CACHE_TTL_SEC
     async with _exists_lock:
-        _exists_cache[keywords] = (expire_at, True)
+        put_context_exists_locked(keywords, True)
 
 
 async def _fetch_exists_db(keywords: str) -> bool:
@@ -64,54 +85,37 @@ async def _fetch_exists_db(keywords: str) -> bool:
     return await repo.context_exists_by_keywords(keywords)
 
 
-async def _await_exists_deduped(keywords: str) -> bool:
-    async with _fetch_tasks_lock:
-        t = _fetch_tasks.get(keywords)
-        if t is not None and not t.done():
-            task = t
-        else:
-
-            async def _runner() -> bool:
-                try:
-                    return await _fetch_exists_db(keywords)
-                finally:
-                    async with _fetch_tasks_lock:
-                        cur = asyncio.current_task()
-                        if _fetch_tasks.get(keywords) is cur:
-                            _fetch_tasks.pop(keywords, None)
-
-            task = asyncio.create_task(_runner())
-            _fetch_tasks[keywords] = task
-    return await task
-
-
 async def context_exists_for_learn(keywords: str) -> bool:
     """带 TTL 与并发去重的 context 存在性查询。"""
     if not keywords:
         return False
 
     while True:
-        now = time.monotonic()
         async with _exists_lock:
             hit = _exists_cache.get(keywords)
-            if hit is not None:
-                exp, val = hit
-                if now < exp:
-                    return val
-                _exists_cache.pop(keywords, None)
-            if len(_exists_cache) > _CONTEXT_EXISTS_CACHE_MAX:
-                stale = [k for k, (e, _) in _exists_cache.items() if now >= e]
-                for k in stale:
-                    _exists_cache.pop(k, None)
-                if len(_exists_cache) > _CONTEXT_EXISTS_CACHE_MAX:
-                    _exists_cache.clear()
-            gen_snapshot = _exists_generation.get(keywords, 0)
+            if hit is not None and time.monotonic() < hit[0]:
+                return hit[1]
+            _exists_cache.pop(keywords, None)
 
-        exists = await _await_exists_deduped(keywords)
+            generation = _exists_generation.get(keywords)
+            if generation is None:
+                generation = _exists_generation[keywords] = ExistsGeneration()
+            generation.readers += 1
+            token = generation.token
+            task = _fetch_tasks.get(token)
+            if task is None:
+                task = _fetch_tasks[token] = asyncio.create_task(_fetch_exists_db(keywords))
 
-        expire_at = time.monotonic() + _CONTEXT_EXISTS_CACHE_TTL_SEC
-        async with _exists_lock:
-            if _exists_generation.get(keywords, 0) != gen_snapshot:
-                continue
-            _exists_cache[keywords] = (expire_at, exists)
-        return exists
+        try:
+            exists = await task
+            async with _exists_lock:
+                if _exists_generation.get(keywords) is generation and generation.token is token:
+                    put_context_exists_locked(keywords, exists)
+                    return exists
+        finally:
+            async with _exists_lock:
+                if task.done() and _fetch_tasks.get(token) is task:
+                    _fetch_tasks.pop(token)
+                generation.readers -= 1
+                if generation.readers == 0 and _exists_generation.get(keywords) is generation:
+                    _exists_generation.pop(keywords)
