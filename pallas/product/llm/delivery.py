@@ -421,6 +421,11 @@ async def send_cached_sticker_image(bot: Any, group_id: int) -> bool:
 
 
 _TRACKED_LLM_TASKS = frozenset({LLM_CHAT_TASK_TYPE})
+_MAX_SOCIAL_MENTIONS = 3
+_OUTBOUND_QQ_LEAK_RE = re.compile(
+    r"\[CQ:at,qq=\d+[^\]]*\]|(?:qq|扣扣|群号|账号)\s*(?:号|账号)?\s*[:=：]?\s*\d{5,}",
+    re.IGNORECASE,
+)
 
 _MENTION_LAST_SENT_AT: dict[int, float] = {}
 _QUOTING: set[int] = set()
@@ -463,21 +468,33 @@ def select_quote(task: dict, group_id: int, cfg: LlmConfig, signals: list[str]) 
     return quote if reason == "quote_selected" else None
 
 
-def mention_candidate(task: dict, target: ReplyTarget, quote: int | None) -> tuple[str, int | None]:
+def _resolve_social_mention_ids(target: ReplyTarget) -> tuple[int, ...]:
     from pallas.product.llm.tools.social import resolve_mention_qq
 
+    resolved: list[int] = []
+    for key in target.keys:
+        uid = resolve_mention_qq(target.bot_id, target.group_id, target.request_id, key)
+        if not uid or uid <= 0 or uid == target.bot_id:
+            return ()
+        if uid not in resolved:
+            resolved.append(uid)
+    if len(resolved) > _MAX_SOCIAL_MENTIONS:
+        return ()
+    return tuple(resolved)
+
+
+def mention_candidates(task: dict, target: ReplyTarget, quote: int | None) -> tuple[str, tuple[int, ...]]:
     uid = _parse_nonzero_message_id(task.get("user_id"))
     if kind := task.get("notification_kind"):
-        return _NOTIFICATIONS.get(kind, ""), uid
+        return _NOTIFICATIONS.get(kind, ""), (uid,) if uid else ()
     if task.get("is_to_me") and (request := _ASK_TO_MENTION.fullmatch(str(task.get("user_text") or "").strip())):
         if request["who"] == "我":
-            return "sender", uid
+            return "sender", (uid,) if uid else ()
         quoted = validated_quote_id(task, task.get("quoted_message_id"))
-        return "quoted", _parse_nonzero_message_id(task.get("quoted_sender_id")) if quoted else None
+        quoted_uid = _parse_nonzero_message_id(task.get("quoted_sender_id")) if quoted else None
+        return "quoted", (quoted_uid,) if quoted_uid else ()
     if target.keys:
-        if len(target.keys) != 1:
-            return "social", None
-        return "social", resolve_mention_qq(target.bot_id, target.group_id, target.request_id, target.keys[0])
+        return "social", _resolve_social_mention_ids(target)
     if (
         not quote
         and task.get("has_multi_party_overlap")
@@ -486,72 +503,199 @@ def mention_candidate(task: dict, target: ReplyTarget, quote: int | None) -> tup
             or (task.get("is_to_me") and validated_quote_id(task, task.get("message_id")) is None)
         )
     ):
-        return "overlap", uid
-    return "", None
+        return "overlap", (uid,) if uid else ()
+    return "", ()
 
 
-def select_mention(
+def mention_candidate(task: dict, target: ReplyTarget, quote: int | None) -> tuple[str, int | None]:
+    source, uids = mention_candidates(task, target, quote)
+    return source, uids[0] if len(uids) == 1 else None
+
+
+def select_mentions(
     task: dict, target: ReplyTarget, cfg: LlmConfig, signals: list[str], quote: int | None
-) -> int | None:
-    source, uid = mention_candidate(task, target, quote)
+) -> tuple[int, ...]:
+    source, uids = mention_candidates(task, target, quote)
     if not source:
-        return None
+        return ()
     group_id = target.group_id
     kind = _NOTIFICATIONS.get(task.get("notification_kind"))
     signals.append(f"mention_{source}")
     if not getattr(cfg, f"llm_{kind or 'reply'}_mention_enabled"):
         signals.append("mention_disabled")
-        return None
-    if not uid or uid <= 0 or uid == target.bot_id:
+        return ()
+    if not uids or any(not uid or uid <= 0 or uid == target.bot_id for uid in uids):
         signals.append("mention_invalid")
-        return None
+        return ()
     if kind:
-        return uid
+        return uids
     last = _MENTION_LAST_SENT_AT.get(group_id, float("-inf"))
     if group_id in _MENTIONING or time.monotonic() - last < cfg.llm_reply_mention_cooldown_sec:
         signals.append("mention_cooldown")
-        return None
-    return uid
+        return ()
+    return uids
+
+
+def select_mention(
+    task: dict, target: ReplyTarget, cfg: LlmConfig, signals: list[str], quote: int | None
+) -> int | None:
+    uids = select_mentions(task, target, cfg, signals, quote)
+    return uids[0] if uids else None
+
+
+_DEFAULT_SELECT_MENTION = select_mention
 
 
 def resolve_llm_reply_delivery(
     task: dict, target: ReplyTarget, cfg: LlmConfig, signals: list[str]
-) -> tuple[int | None, int | None]:
+) -> tuple[int | None, tuple[int, ...]]:
     if any(
         key in task and _parse_nonzero_message_id(task[key]) != expected
         for key, expected in (("group_id", target.group_id), ("bot_id", target.bot_id))
     ):
         signals.append("target_scope_mismatch")
-        return None, None
+        return None, ()
     quote = None if task.get("notification_kind") else select_quote(task, target.group_id, cfg, signals)
-    return quote, select_mention(task, target, cfg, signals, quote)
+    if select_mention is not _DEFAULT_SELECT_MENTION:
+        selected = select_mention(task, target, cfg, signals, quote)
+        if isinstance(selected, int) and not isinstance(selected, bool) and selected > 0:
+            return quote, (selected,)
+        return quote, ()
+    return quote, select_mentions(task, target, cfg, signals, quote)
+
+
+def _has_outbound_qq_leak(segment: str, *, protected_qqs: tuple[int, ...] = ()) -> bool:
+    text = str(segment or "")
+    if not text:
+        return False
+    if _OUTBOUND_QQ_LEAK_RE.search(text):
+        return True
+    for uid in protected_qqs:
+        uid_str = str(int(uid))
+        if len(uid_str) >= 5 and re.search(rf"(?<!\d){re.escape(uid_str)}(?!\d)", text):
+            return True
+    return False
+
+
+def _strip_outbound_qq_leaks(segments: list[str], *, protected_qqs: tuple[int, ...] = ()) -> list[str]:
+    cleaned: list[str] = []
+    for segment in segments:
+        out = _OUTBOUND_QQ_LEAK_RE.sub("", str(segment or ""))
+        for uid in protected_qqs:
+            uid_str = str(int(uid))
+            if len(uid_str) >= 5:
+                out = re.sub(rf"(?<!\d){re.escape(uid_str)}(?!\d)", "", out)
+        out = out.strip()
+        if out:
+            cleaned.append(out)
+    return cleaned
+
+
+async def _noop_single_send() -> None:
+    return None
+
+
+async def send_multi_mention_group_message(
+    bot: Any,
+    group_id: int,
+    segment: str,
+    *,
+    reply_to_message_id: int | None,
+    at_user_ids: tuple[int, ...],
+):
+    from nonebot.adapters.onebot.v11 import Message, MessageSegment
+    from nonebot.adapters.onebot.v11.exception import NetworkError
+    from nonebot.exception import ActionFailed
+
+    from pallas.core.platform.ai_callback.delivery import (
+        DeliveryReceipt,
+        invalid_quote_error,
+        parse_delivery_message_id,
+    )
+    from pallas.core.platform.ingress.send_queue import single_send_attempt
+    from pallas.product.llm.secret_guard import check_outbound_leak, log_secret_leak
+
+    leaked, leak_reason = check_outbound_leak(str(segment or ""))
+    if leaked:
+        log_secret_leak("group", leak_reason, str(segment or ""))
+        return DeliveryReceipt(delivered=False, blocked=True)
+    if _has_outbound_qq_leak(str(segment or ""), protected_qqs=at_user_ids):
+        logger.warning("AI callback blocked multi-mention message containing QQ leak for group [{}]", group_id)
+        return DeliveryReceipt(delivered=False, blocked=True)
+    outgoing = Message()
+    if reply_to_message_id:
+        outgoing += MessageSegment.reply(reply_to_message_id)
+    for uid in at_user_ids:
+        outgoing += MessageSegment.at(uid)
+    outgoing += MessageSegment.text(segment)
+    try:
+        with single_send_attempt(_noop_single_send):
+            result = await bot.call_api(
+                "send_group_msg",
+                message=outgoing,
+                group_id=group_id,
+            )
+        return DeliveryReceipt(delivered=True, message_id=parse_delivery_message_id(result))
+    except (ActionFailed, NetworkError, TimeoutError) as exc:
+        logger.warning("AI callback failed to send multi-mention group message to group [{}]: [{}].", group_id, exc)
+        invalid = bool(reply_to_message_id) and isinstance(exc, ActionFailed) and invalid_quote_error(exc)
+        return DeliveryReceipt(delivered=False, quote_invalid=invalid)
+
+
+async def _send_bubble_with_mentions(
+    bot: Any,
+    group_id: int,
+    segment: str,
+    *,
+    reply_to_message_id: int | None,
+    mentions: tuple[int, ...],
+):
+    if _has_outbound_qq_leak(str(segment or ""), protected_qqs=mentions):
+        from pallas.core.platform.ai_callback.delivery import DeliveryReceipt
+
+        logger.warning("AI callback blocked mention message containing QQ leak for group [{}]", group_id)
+        return DeliveryReceipt(delivered=False, blocked=True)
+    if len(mentions) > 1:
+        return await send_multi_mention_group_message(
+            bot,
+            group_id,
+            segment,
+            reply_to_message_id=reply_to_message_id,
+            at_user_ids=mentions,
+        )
+    from pallas.core.platform.ai_callback.delivery import send_group_message_with_receipt
+
+    return await send_group_message_with_receipt(
+        bot,
+        group_id,
+        segment,
+        reply_to_message_id=reply_to_message_id,
+        at_user_id=mentions[0] if mentions else None,
+    )
 
 
 async def send_first_bubble(bot, segment: str, task: dict, target: ReplyTarget, cfg: LlmConfig, signals: list[str]):
-    from pallas.core.platform.ai_callback.delivery import send_group_message_with_receipt
     from pallas.product.llm.reply_target_candidates import note_quote_emitted
 
     group_id = target.group_id
-    quote, mention = resolve_llm_reply_delivery(task, target, cfg, signals)
-    ordinary_mention = mention is not None and not task.get("notification_kind")
+    quote, mentions = resolve_llm_reply_delivery(task, target, cfg, signals)
+    ordinary_mention = bool(mentions) and not task.get("notification_kind")
     if quote:
         _QUOTING.add(group_id)
     if ordinary_mention:
         _MENTIONING.add(group_id)
     if quote:
-        signals.append("reply_at" if mention else "reply")
+        signals.append("reply_at" if mentions else "reply")
     else:
-        signals.append("at" if mention else "plain")
+        signals.append("at" if mentions else "plain")
     try:
-        receipt = await send_group_message_with_receipt(
-            bot, group_id, segment, reply_to_message_id=quote, at_user_id=mention
-        )
+        receipt = await _send_bubble_with_mentions(bot, group_id, segment, reply_to_message_id=quote, mentions=mentions)
         used_quote = quote is not None
         if not receipt.delivered and used_quote and getattr(receipt, "quote_invalid", False) and not receipt.blocked:
             signals.append("quote_fallback")
             used_quote = False
-            receipt = await send_group_message_with_receipt(
-                bot, group_id, segment, reply_to_message_id=None, at_user_id=mention
+            receipt = await _send_bubble_with_mentions(
+                bot, group_id, segment, reply_to_message_id=None, mentions=mentions
             )
         if receipt.delivered:
             if used_quote:
@@ -712,7 +856,112 @@ def emit_turn_delivery_telemetry(
         logger.debug("LLM turn delivery telemetry skipped for task [{}]", task_id)
 
 
+class _StickerCancelError(RuntimeError):
+    """表情库读取完成后、调用协议发送前检测到同用户取消。"""
+
+
+class _CancelGuardedBot:
+    def __init__(self, bot: Any, should_cancel: Callable[[], bool]) -> None:
+        self._bot = bot
+        self._should_cancel = should_cancel
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._bot, name)
+
+    async def call_api(self, api: str, **data: Any) -> Any:
+        if self._should_cancel():
+            raise _StickerCancelError("cancelled_before_sticker_send")
+        return await self._bot.call_api(api, **data)
+
+
+def pre_delivery_abandon_reason(
+    task: dict,
+    group_id: object,
+    *,
+    learned_reply_text: str,
+    ambient_text: bool,
+    request_id: str = "",
+    after_self_delivery: bool = False,
+) -> str:
+    if task.get("notification_kind"):
+        return ""
+    from pallas.product.llm.group_activity import (
+        lookup_request_drift_anchor,
+        same_user_cancel_reason,
+        should_abandon_ordinary_reply,
+    )
+    from pallas.product.llm.reply_necessity import ambient_clarification_only
+
+    trigger = str(task.get("speak_trigger") or "")
+    is_to_me = bool(task.get("is_to_me", False))
+    anchor = task.get("turn_drift_anchor")
+    if anchor is None:
+        anchor = lookup_request_drift_anchor(request_id or str(task.get("request_id") or ""))
+    if not is_to_me:
+        reason = should_abandon_ordinary_reply(
+            group_id,
+            source_message_id=task.get("message_id"),
+            trigger=trigger,
+        )
+        if reason and not (after_self_delivery and reason == "already_answered"):
+            return reason
+    user_cancel = same_user_cancel_reason(
+        group_id,
+        user_id=_parse_nonzero_message_id(task.get("user_id")),
+        source_message_id=task.get("message_id"),
+        anchor=anchor,
+    )
+    if user_cancel:
+        return user_cancel
+    if (
+        not after_self_delivery
+        and not is_to_me
+        and ambient_text
+        and learned_reply_text
+        and ambient_clarification_only(str(task.get("user_text") or ""), learned_reply_text)
+    ):
+        return "ambient_clarification"
+    return ""
+
+
 async def deliver_llm_callback_success(
+    task_id: str,
+    task: dict,
+    *,
+    bot: Any,
+    group_id: Any,
+    bot_id: Any,
+    bot_id_str: str,
+    text: str | None,
+    parsed_agent_trace: dict | None,
+    history_summary: str | None,
+    history_keep_messages: int | None,
+    sleeper: Callable[[float], Awaitable[None] | None] | None = None,
+) -> DeliveryOutcome:
+    """处理 LLM 回调文本并投递到群。"""
+    task_type = str(task.get("task_type") or "").strip()
+    try:
+        return await _deliver_llm_callback_success_body(
+            task_id,
+            task,
+            bot=bot,
+            group_id=group_id,
+            bot_id=bot_id,
+            bot_id_str=bot_id_str,
+            text=text,
+            parsed_agent_trace=parsed_agent_trace,
+            history_summary=history_summary,
+            history_keep_messages=history_keep_messages,
+            sleeper=sleeper,
+        )
+    finally:
+        if task_type == LLM_CHAT_TASK_TYPE:
+            from pallas.product.llm.group_activity import clear_request_drift_anchor
+
+            clear_request_drift_anchor(task_id)
+
+
+async def _deliver_llm_callback_success_body(
     task_id: str,
     task: dict,
     *,
@@ -751,10 +1000,29 @@ async def deliver_llm_callback_success(
     structured_reply = StructuredChatReply.single(reply_text)
     if chat_profile:
         structured_reply = parse_structured_reply(reply_text)
-    structured_reply = resolve_output_filtered_chat_reply(task, structured_reply)
     from pallas.product.llm.tools.social import extract_mention_tokens
 
-    reply_segments, mention_keys = extract_mention_tokens(list(structured_reply.reply_segments))
+    _, raw_mention_keys = extract_mention_tokens(list(structured_reply.reply_segments))
+    structured_reply = resolve_output_filtered_chat_reply(task, structured_reply)
+    reply_segments, filtered_mention_keys = extract_mention_tokens(list(structured_reply.reply_segments))
+    mention_keys = list(dict.fromkeys([*raw_mention_keys, *filtered_mention_keys]))
+    protected_social_qqs: tuple[int, ...] = ()
+    if mention_keys and group_id:
+        from pallas.product.llm.tools.social import resolve_mention_qq
+
+        resolved_req_id = str(task.get("request_id") or task_id)
+        resolved_bot_id = _parse_nonzero_message_id(task.get("bot_id")) or _parse_nonzero_message_id(bot_id) or 0
+        resolved_group_id = _parse_nonzero_message_id(group_id) or 0
+        if resolved_bot_id and resolved_group_id:
+            protected_social_qqs = tuple(
+                dict.fromkeys(
+                    uid
+                    for key in mention_keys
+                    if (uid := resolve_mention_qq(resolved_bot_id, resolved_group_id, resolved_req_id, key)) and uid > 0
+                )
+            )
+    if mention_keys and reply_segments:
+        reply_segments = _strip_outbound_qq_leaks(reply_segments, protected_qqs=protected_social_qqs)
     band = str(task.get("reply_total_length_band") or "").strip()
     if len(reply_segments) == 1:
         from pallas.product.llm.reply_postprocess import (
@@ -802,25 +1070,23 @@ async def deliver_llm_callback_success(
         and not task.get("is_to_me")
         and not (isinstance(tool_trace, dict) and tool_trace.get("tool_call_count"))
     )
-    if delivery_segments and task_type == LLM_CHAT_TASK_TYPE and not bool(task.get("is_to_me", False)):
-        from pallas.product.llm.group_activity import should_abandon_ordinary_reply
-        from pallas.product.llm.reply_necessity import ambient_clarification_only
-
-        trigger = str(task.get("speak_trigger") or "")
-        ordinary_cancel_reason = should_abandon_ordinary_reply(
-            group_id,
-            source_message_id=task.get("message_id"),
-            trigger=trigger,
-        )
-        if (
-            not ordinary_cancel_reason
-            and ambient_text
-            and ambient_clarification_only(str(task.get("user_text") or ""), learned_reply_text)
-        ):
-            ordinary_cancel_reason = "ambient_clarification"
-        if ordinary_cancel_reason:
+    if task_type == LLM_CHAT_TASK_TYPE:
+        trace_cancel = str(tool_trace.get("user_cancel_reason") or "").strip() if isinstance(tool_trace, dict) else ""
+        if trace_cancel:
+            ordinary_cancel_reason = trace_cancel
             delivery_segments = []
             reply_text = ""
+        else:
+            ordinary_cancel_reason = pre_delivery_abandon_reason(
+                task,
+                group_id,
+                learned_reply_text=learned_reply_text,
+                ambient_text=ambient_text,
+                request_id=task_id,
+            )
+            if ordinary_cancel_reason:
+                delivery_segments = []
+                reply_text = ""
     if delivery_segments:
         from pallas.product.llm.reply_postprocess import allows_casual_period_removal, apply_reply_postprocess
 
@@ -932,6 +1198,19 @@ async def deliver_llm_callback_success(
             queue_wait_observation = nullcontext()
             deadline = nullcontext()
             if index == 0 and llm_origin:
+                if task_type == LLM_CHAT_TASK_TYPE:
+                    late_cancel = pre_delivery_abandon_reason(
+                        task,
+                        group_id,
+                        learned_reply_text=learned_reply_text,
+                        ambient_text=ambient_text,
+                        request_id=task_id,
+                    )
+                    if late_cancel:
+                        ordinary_cancel_reason = late_cancel
+                        reply_text = ""
+                        delivery_segments = []
+                        break
                 if not claim_ordinary_reply(task, _safe_int(group_id), _safe_int(bot_id)):
                     ordinary_cancel_reason = "reply_already_claimed"
                     reply_text = ""
@@ -946,6 +1225,13 @@ async def deliver_llm_callback_success(
                             int(group_id), _safe_int(bot_id), str(task.get("request_id") or task_id), mention_keys
                         )
                         receipt = await send_first_bubble(bot, segment, task, target, cfg, delivery_signals)
+                    elif protected_social_qqs and _has_outbound_qq_leak(segment, protected_qqs=protected_social_qqs):
+                        from pallas.core.platform.ai_callback.delivery import DeliveryReceipt
+
+                        logger.warning(
+                            "AI callback blocked follow-up bubble containing QQ leak for group [{}]", group_id
+                        )
+                        receipt = DeliveryReceipt(delivered=False, blocked=True)
                     else:
                         receipt = await send_group_message_with_receipt(
                             bot, group_id, segment, reply_to_message_id=None, at_user_id=None
@@ -1029,7 +1315,7 @@ async def deliver_llm_callback_success(
                         _safe_int(task.get("user_id")),
                         task.get("followup_memory_entry_ids"),
                     )
-        text_delivered = len(sent_indexes) == len(delivery_segments)
+        text_delivered = bool(sent_indexes) and len(sent_indexes) == len(delivery_segments)
         delivered = text_delivered
     has_delivery_target = group_id is not None and bot is not None
     if ordinary_cancel_reason or not delivery_segments:
@@ -1175,8 +1461,24 @@ async def deliver_llm_callback_success(
             pending_gate = (
                 await llm_sticker_followup_gate_reason(pending_bot_id, pending_group_id) if pending_llm_origin else ""
             )
+
+            def is_pending_sticker_cancelled() -> bool:
+                return bool(
+                    task_type == LLM_CHAT_TASK_TYPE
+                    and pre_delivery_abandon_reason(
+                        task,
+                        group_id,
+                        learned_reply_text="",
+                        ambient_text=False,
+                        request_id=task_id,
+                        after_self_delivery=bool(sent_indexes),
+                    )
+                )
+
+            pending_cancelled = is_pending_sticker_cancelled()
             if (
                 not pending_gate
+                and not pending_cancelled
                 and bool(getattr(pending_cfg, "llm_chat_sticker_enabled", True))
                 and should_schedule_outgoing_sticker(
                     pending_group_id,
@@ -1185,8 +1487,11 @@ async def deliver_llm_callback_success(
                     max_per_hour=pending_max_per_hour,
                 )
             ):
+                sticker_bot = (
+                    _CancelGuardedBot(bot, is_pending_sticker_cancelled) if task_type == LLM_CHAT_TASK_TYPE else bot
+                )
                 await send_library_sticker_image(
-                    bot,
+                    sticker_bot,
                     pending_group_id,
                     pending_bot_id,
                     pending_hash,

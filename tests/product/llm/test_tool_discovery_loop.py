@@ -254,7 +254,8 @@ async def test_social_required_tool_fails_closed_without_tool_call(monkeypatch: 
         ),
     )
 
-    assert content == "群内信息暂时查不了，稍后再试。"
+    assert content and "我没有主人" not in content
+    assert "稍后再试" not in content and "抱歉" not in content
     assert assistant["_agent_trace"]["status"] == "required_tool_missing"
     assert "[[@key]]" in captured_prompts[0]
 
@@ -301,7 +302,7 @@ async def test_social_required_tool_fails_closed_after_tool_error(monkeypatch: p
         ),
     )
 
-    assert content == "群内信息暂时查不了，稍后再试。"
+    assert content and "稍后再试" not in content and "抱歉" not in content
     assert assistant["_agent_trace"]["status"] == "required_tool_failed"
 
 
@@ -352,7 +353,8 @@ async def test_social_required_tool_rejects_unrelated_successful_tool(monkeypatc
         ),
     )
 
-    assert content == "群内信息暂时查不了，稍后再试。"
+    assert content and "我没有主人" not in content
+    assert "稍后再试" not in content and "抱歉" not in content
     assert assistant["_agent_trace"]["status"] == "required_tool_missing"
 
 

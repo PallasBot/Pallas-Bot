@@ -671,3 +671,348 @@ async def test_llm_callback_abandons_ambient_reply_after_newer_stop_request(monk
 
     assert not calls
     assert result.status == "silent"
+
+
+@pytest.mark.asyncio
+async def test_multi_social_mentions_validate_all_cap_three_and_preserve_reliability(outbound, monkeypatch) -> None:
+    from nonebot.adapters.onebot.v11.exception import ActionFailed, NetworkError
+
+    from pallas.product.llm.tools import social
+
+    bot, cfg, send = outbound
+    cfg.llm_reply_mention_cooldown_sec = 0
+    cfg.llm_reply_quote_cooldown_sec = 0
+    events: list[dict] = []
+    monkeypatch.setattr(llm_delivery, "record_turn_event", lambda **event: events.append(event))
+    social.clear_social_mention_state()
+
+    k1 = social.grant_mention(99, 42, "turn", "member", 101)
+    k2 = social.grant_mention(99, 42, "turn", "member", 102)
+    k3 = social.grant_mention(99, 42, "turn", "master", 103)
+    k_dup = social.grant_mention(99, 42, "turn", "member", 101)
+    k4 = social.grant_mention(99, 42, "turn", "member", 104)
+
+    # 3 位已授权 + 重复 QQ 去重 -> 仅首泡发送 3 个原生 at，顺序保留
+    first, second = await send(
+        f'{{"reply_segments":["[[@{k1}]] [[@{k2}]] [[@{k_dup}]] [[@{k3}]] 开饭了","第二泡"]}}',
+        reply_delivery_style="QUOTE",
+        reply_to_message_id=22,
+        reply_candidate_ids=[22],
+    )
+    assert [seg.type for seg in first] == ["reply", "at", "at", "at", "text"]
+    assert [seg.data["qq"] for seg in first if seg.type == "at"] == ["101", "102", "103"]
+    assert second == "第二泡"
+
+    # 超过 3 人 -> 整组 fail-closed，不擅自截断也不回退 overlap
+    assert await send(
+        f"[[@{k1}]] [[@{k2}]] [[@{k3}]] [[@{k4}]] 全员集合",
+        has_multi_party_overlap=True,
+        reply_delivery_style="MENTION",
+    ) == ["全员集合"]
+    assert "mention_invalid" in events[-1]["signals"]
+
+    # 混入未授权 key -> 整组 fail-closed（即使非法 key 所在气泡被 output_filter 过滤掉）
+    assert await send(f"[[@{k1}]] [[@member_99]] 集合") == ["集合"]
+    assert "mention_invalid" in events[-1]["signals"]
+    with monkeypatch.context() as scoped:
+        from pallas.product.llm.models import StructuredChatReply
+
+        scoped.setattr(
+            "pallas.product.llm.output_filter.resolve_output_filtered_chat_reply",
+            lambda _task, reply: StructuredChatReply(reply_segments=tuple(reply.reply_segments[:1])),
+        )
+        assert await send(f'{{"reply_segments":["[[@{k1}]] 集合","[[@member_99]] 被过滤气泡"]}}') == ["集合"]
+    assert "mention_invalid" in events[-1]["signals"]
+
+    # 单/多人 @ 路径全气泡拦截正文中的 QQ 标签与目标裸 QQ 泄露，原生 at 仍保留
+    k_real = social.grant_mention(99, 42, "turn", "member", 55667788)
+    first_clean, second_clean = await send(
+        f'{{"reply_segments":["[[@{k_real}]] 联系QQ号123456789，开饭了","他的号是55667788，快点"]}}'
+    )
+    assert [seg.type for seg in first_clean] == ["at", "text"]
+    assert "123456789" not in str(first_clean[-1])
+    assert "55667788" not in str(second_clean)
+    direct_blocked = await llm_delivery.send_multi_mention_group_message(
+        bot, 42, "QQ号: 987654321", reply_to_message_id=None, at_user_ids=(101, 102)
+    )
+    assert direct_blocked.blocked is True and direct_blocked.delivered is False
+
+    # 通知优先级高于多 key social
+    (notified,) = await send(f"[[@{k1}]] [[@{k2}]] 提醒", notification_kind="reminder")
+    assert [seg.type for seg in notified] == ["at", "text"]
+    assert notified[0].data["qq"] == "7"
+
+    # 多人路径：引用失效降级一次保留全部 at；网络异常不重试并释放并发锁
+    bot.call_api.side_effect = [ActionFailed(wording="引用消息不存在"), {"message_id": 88}]
+    fallback_msgs = await send(
+        f"[[@{k1}]] [[@{k2}]] 晚点见",
+        reply_delivery_style="QUOTE",
+        reply_to_message_id=22,
+        reply_candidate_ids=[22],
+    )
+    assert [seg.type for seg in fallback_msgs[-1]] == ["at", "at", "text"]
+    assert "quote_fallback" in events[-1]["signals"]
+
+    bot.call_api.side_effect = NetworkError("down")
+    await send(f"[[@{k1}]] [[@{k2}]] 断网")
+    assert 42 not in llm_delivery._MENTIONING
+    bot.call_api.side_effect = None
+    social.clear_social_mention_state()
+
+
+@pytest.mark.asyncio
+async def test_addressed_reply_pre_delivery_drift_cancels_conservatively_and_blocks_sticker(monkeypatch) -> None:
+    from pallas.product.llm import sticker_library
+    from pallas.product.llm.group_activity import clear_group_activity_for_tests, observe_human_message
+    from pallas.product.llm.sticker_pending import queue_pending_sticker
+
+    real_send_library_sticker = sticker_library.send_library_sticker_image
+
+    clear_group_activity_for_tests()
+    observe_human_message(45, 10, message_id=90, text="帮我查一下报错")
+    observe_human_message(45, 10, message_id=91, text="我自己解决了，不用了")
+    queue_pending_sticker("task-addressed-cancel", bot_id=99, group_id=45, user_id=10, content_hash="h1")
+
+    sent: list[str] = []
+    sticker_sent: list[str] = []
+
+    async def fake_send(_bot, _group_id, reply, **_kwargs):
+        sent.append(str(reply))
+        return SimpleNamespace(message_id=1, delivered=True)
+
+    async def fake_sticker(*_args, **_kwargs):
+        sticker_sent.append("sent")
+        return True
+
+    cfg = LlmConfig(llm_chat_enabled=True, llm_reply_postprocess_enabled=False, llm_chat_sticker_enabled=True)
+    monkeypatch.setattr(llm_delivery, "get_llm_config", lambda: cfg)
+    monkeypatch.setattr("pallas.core.platform.ai_callback.delivery.send_group_message_with_receipt", fake_send)
+    monkeypatch.setattr("pallas.product.llm.sticker_library.send_library_sticker_image", fake_sticker)
+    monkeypatch.setattr(llm_delivery, "should_append_llm_session", lambda _task: False)
+
+    cancelled = await llm_delivery.deliver_llm_callback_success(
+        "task-addressed-cancel",
+        {
+            "task_type": "llm_chat",
+            "bot_id": 99,
+            "group_id": 45,
+            "user_id": 10,
+            "message_id": 90,
+            "is_to_me": True,
+            "speak_trigger": "to_me",
+        },
+        bot=SimpleNamespace(self_id="99"),
+        group_id=45,
+        bot_id=99,
+        bot_id_str="99",
+        text="排查步骤如下",
+        parsed_agent_trace=None,
+        history_summary=None,
+        history_keep_messages=None,
+        sleeper=lambda _delay: None,
+    )
+    assert cancelled.status == "silent"
+    assert not sent and not sticker_sent
+
+    # 取消后用户又改口继续问 -> 不误杀；异人说“算了”或本人否定/提问 -> 均不误杀
+    observe_human_message(45, 10, message_id=92, text="哦还是帮我查一下吧")
+    observe_human_message(45, 11, message_id=93, text="算了")
+    kept = await llm_delivery.deliver_llm_callback_success(
+        "task-addressed-resumed",
+        {
+            "task_type": "llm_chat",
+            "bot_id": 99,
+            "group_id": 45,
+            "user_id": 10,
+            "message_id": 90,
+            "is_to_me": True,
+            "speak_trigger": "to_me",
+        },
+        bot=SimpleNamespace(self_id="99"),
+        group_id=45,
+        bot_id=99,
+        bot_id_str="99",
+        text="好我查到了",
+        parsed_agent_trace=None,
+        history_summary=None,
+        history_keep_messages=None,
+        sleeper=lambda _delay: None,
+    )
+    assert kept.status == "sent"
+    assert sent == ["好我查到了"]
+
+    # 异步 exit gate 期间到来的晚到取消 -> 首泡发送前拦下，且不误记 delivered/写历史
+    sent.clear()
+    history_mock = AsyncMock(return_value=True)
+    monkeypatch.setattr(llm_delivery, "should_append_llm_session", lambda _task: True)
+    monkeypatch.setattr(llm_delivery, "append_llm_message", history_mock)
+    observe_human_message(46, 10, message_id=100, text="查一下")
+
+    async def gate_with_late_cancel(_bot_id, _group_id):
+        observe_human_message(46, 10, message_id=101, text="算了吧")
+        return ""
+
+    monkeypatch.setattr("pallas.product.llm.availability.llm_chat_exit_gate_reason", gate_with_late_cancel)
+    late = await llm_delivery.deliver_llm_callback_success(
+        "task-late-cancel",
+        {
+            "task_type": "llm_chat",
+            "bot_id": 99,
+            "group_id": 46,
+            "user_id": 10,
+            "message_id": 100,
+            "is_to_me": False,
+            "speak_trigger": "mention",
+        },
+        bot=SimpleNamespace(self_id="99"),
+        group_id=46,
+        bot_id=99,
+        bot_id_str="99",
+        text="查好了",
+        parsed_agent_trace=None,
+        history_summary=None,
+        history_keep_messages=None,
+        sleeper=lambda _delay: None,
+    )
+    assert late.status == "silent"
+    assert late.delivered is False and late.text_delivered is False
+    assert not sent
+    history_mock.assert_not_awaited()
+
+    # 仅待发表情（空文本）路径同样受发前取消约束
+    sticker_sent.clear()
+    queue_pending_sticker("task-sticker-only-cancel", bot_id=99, group_id=46, user_id=10, content_hash="h2")
+    sticker_only = await llm_delivery.deliver_llm_callback_success(
+        "task-sticker-only-cancel",
+        {
+            "task_type": "llm_chat",
+            "bot_id": 99,
+            "group_id": 46,
+            "user_id": 10,
+            "message_id": 100,
+            "is_to_me": True,
+            "speak_trigger": "to_me",
+        },
+        bot=SimpleNamespace(self_id="99"),
+        group_id=46,
+        bot_id=99,
+        bot_id_str="99",
+        text="",
+        parsed_agent_trace=None,
+        history_summary=None,
+        history_keep_messages=None,
+        sleeper=lambda _delay: None,
+    )
+    assert sticker_only.status == "silent"
+    assert not sticker_sent
+
+    # 普通群聊首泡成功送达后，待发表情不得被本轮自身首泡误判为 already_answered 丢弃
+    sent.clear()
+    sticker_sent.clear()
+    observe_human_message(47, 10, message_id=200, text="今天好开心")
+    queue_pending_sticker("task-ambient-with-sticker", bot_id=99, group_id=47, user_id=10, content_hash="h3")
+    monkeypatch.setattr("pallas.product.llm.availability.llm_chat_exit_gate_reason", AsyncMock(return_value=""))
+    monkeypatch.setattr("pallas.product.llm.sticker_followup.llm_sticker_followup_gate_reason", AsyncMock(return_value=""))
+    monkeypatch.setattr("pallas.product.llm.sticker_followup.should_schedule_outgoing_sticker", lambda *_a, **_k: True)
+    ambient_ok = await llm_delivery.deliver_llm_callback_success(
+        "task-ambient-with-sticker",
+        {
+            "task_type": "llm_chat",
+            "bot_id": 99,
+            "group_id": 47,
+            "user_id": 10,
+            "message_id": 200,
+            "is_to_me": False,
+            "speak_trigger": "ambient",
+        },
+        bot=SimpleNamespace(self_id="99"),
+        group_id=47,
+        bot_id=99,
+        bot_id_str="99",
+        text="真不错呀",
+        parsed_agent_trace=None,
+        history_summary=None,
+        history_keep_messages=None,
+        sleeper=lambda _delay: None,
+    )
+    assert ambient_ok.status == "sent"
+    assert sent == ["真不错呀"]
+    assert sticker_sent == ["sent"]
+
+    # 普通接话同样感知同用户“算了”，且表情库读图期间到来的晚到取消会阻断协议发送
+    observe_human_message(48, 10, message_id=300, text="这个怎么弄")
+    observe_human_message(48, 10, message_id=301, text="算了")
+    sent.clear()
+    ambient_cancelled = await llm_delivery.deliver_llm_callback_success(
+        "task-ambient-user-cancelled",
+        {
+            "task_type": "llm_chat",
+            "bot_id": 99,
+            "group_id": 48,
+            "user_id": 10,
+            "message_id": 300,
+            "is_to_me": False,
+            "speak_trigger": "ambient",
+        },
+        bot=SimpleNamespace(self_id="99"),
+        group_id=48,
+        bot_id=99,
+        bot_id_str="99",
+        text="可以这样",
+        parsed_agent_trace=None,
+        history_summary=None,
+        history_keep_messages=None,
+        sleeper=lambda _delay: None,
+    )
+    assert ambient_cancelled.status == "silent" and not sent
+
+    # 真实 send_library_sticker_image 读图期间用户说“算了” -> _CancelGuardedBot 拦下 call_api
+    observe_human_message(49, 10, message_id=400, text="发个图")
+    queue_pending_sticker("task-sticker-read-race", bot_id=99, group_id=49, user_id=10, content_hash="h4")
+    real_bot_calls: list[dict] = []
+
+    async def fake_bot_call_api(api: str, **kwargs):
+        real_bot_calls.append({"api": api, **kwargs})
+        return {"message_id": 1}
+
+    async def read_bytes_with_cancel(_hash: str) -> bytes:
+        observe_human_message(49, 10, message_id=401, text="算了")
+        return b"\x89PNG\r\n\x1a\n"
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(sticker_library, "send_library_sticker_image", real_send_library_sticker)
+        scoped.setattr(llm_delivery, "get_llm_config", lambda: cfg)
+        scoped.setattr("pallas.product.llm.config.get_llm_config", lambda: cfg)
+        scoped.setattr("pallas.core.platform.ai_callback.delivery.send_group_message_with_receipt", fake_send)
+        scoped.setattr(llm_delivery, "should_append_llm_session", lambda _task: False)
+        scoped.setattr("pallas.product.llm.availability.llm_chat_exit_gate_reason", AsyncMock(return_value=""))
+        scoped.setattr(
+            "pallas.product.llm.sticker_followup.llm_sticker_followup_gate_reason", AsyncMock(return_value="")
+        )
+        scoped.setattr("pallas.product.llm.sticker_followup.should_schedule_outgoing_sticker", lambda *_a, **_k: True)
+        scoped.setattr("pallas.product.llm.sticker_followup.should_send_repeater_image", lambda *_a, **_k: True)
+        scoped.setattr(sticker_library, "read_sticker_bytes", read_bytes_with_cancel)
+        scoped.setattr(llm_delivery, "prepare_sticker_image", lambda data: data)
+        await llm_delivery.deliver_llm_callback_success(
+            "task-sticker-read-race",
+            {
+                "task_type": "llm_chat",
+                "bot_id": 99,
+                "group_id": 49,
+                "user_id": 10,
+                "message_id": 400,
+                "is_to_me": True,
+                "speak_trigger": "to_me",
+            },
+            bot=SimpleNamespace(self_id="99", call_api=fake_bot_call_api),
+            group_id=49,
+            bot_id=99,
+            bot_id_str="99",
+            text="好嘞",
+            parsed_agent_trace=None,
+            history_summary=None,
+            history_keep_messages=None,
+            sleeper=lambda _delay: None,
+        )
+    assert real_bot_calls == []
+    clear_group_activity_for_tests()
