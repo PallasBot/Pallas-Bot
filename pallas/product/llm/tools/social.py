@@ -10,10 +10,19 @@ import os
 import re
 import threading
 import time
-from typing import TYPE_CHECKING, Any
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, Literal
 
 from pallas.core.foundation.config.repo_settings import repo_env_raw_value
 from pallas.core.foundation.logging import log_rate_limited
+from pallas.product.llm import sender_identity
+from pallas.product.llm.memory.member_aliases import (
+    list_group_member_alias_records,
+    observe_member_names_async,
+    sanitize_member_name,
+)
+from pallas.product.llm.memory.relationship_profile import parse_relationship_fact_view
+from pallas.product.llm.memory.relationship_store import list_relationship_notes
 from pallas.product.llm.tools.contracts import ToolCapability
 from pallas.product.llm.tools.registry import LlmToolSpec, register_tool
 from pallas.product.persona.prompt_guard import sanitize_prompt_literal
@@ -155,18 +164,65 @@ async def _bot_for(bot_id: int):
     return get_bots().get(str(int(bot_id)))
 
 
-async def _member_display_name(bot, group_id: int, qq: int) -> str | None:
+_GENERIC_MEMBER_QUERIES = frozenset({
+    "群友",
+    "朋友",
+    "大家",
+    "群主",
+    "管理",
+    "管理员",
+    "大佬",
+    "老师",
+    "同学",
+    "兄弟",
+    "姐妹",
+    "小",
+    "阿",
+})
+
+
+@dataclass(frozen=True, slots=True)
+class ResolvedGroupMember:
+    user_id: int
+    card: str = ""
+    nickname: str = ""
+    preferred_name: str = ""
+    aliases: tuple[str, ...] = ()
+    matched_via: str = ""
+    tier: int = 0
+    score: int = 0
+
+    @property
+    def display_name(self) -> str:
+        return self.card or self.nickname or self.preferred_name or (self.aliases[0] if self.aliases else "")
+
+
+@dataclass(frozen=True, slots=True)
+class GroupMemberResolution:
+    status: Literal["unique", "ambiguous", "not_found"]
+    member: ResolvedGroupMember | None = None
+    candidates: tuple[ResolvedGroupMember, ...] = ()
+
+
+async def _fetch_member_info_names(bot, group_id: int, qq: int) -> tuple[str, str] | None:
     try:
         info = await bot.get_group_member_info(group_id=int(group_id), user_id=int(qq))
     except Exception:
         return None
     if not isinstance(info, dict):
         return None
-    for raw_name in (info.get("card"), info.get("nickname")):
-        cleaned = sanitize_social_display_name(raw_name)
-        if cleaned:
-            return cleaned
-    return None
+    card = sanitize_social_display_name(info.get("card"))
+    nickname = sanitize_social_display_name(info.get("nickname"))
+    if not card and not nickname:
+        return None
+    return card, nickname
+
+
+async def _member_display_name(bot, group_id: int, qq: int) -> str | None:
+    names = await _fetch_member_info_names(bot, group_id, qq)
+    if names is None:
+        return None
+    return names[0] or names[1] or None
 
 
 def sanitize_social_display_name(raw_name: object) -> str:
@@ -180,14 +236,170 @@ def social_display_name_from_row(row: dict[str, Any]) -> str:
 
 
 def social_member_match_score(name: str, folded_query: str) -> int | None:
-    folded = str(name or "").casefold()
-    if folded == folded_query:
+    folded = str(name or "").strip().casefold()
+    query = str(folded_query or "").strip().casefold()
+    if not folded or not query:
+        return None
+    if folded == query:
         return 0
-    if folded_query in folded:
+    if len(query) < 2 or query in _GENERIC_MEMBER_QUERIES:
+        return None
+    if query in folded:
         return 1
-    if folded in folded_query:
+    if len(folded) >= 2 and len(query) >= 3 and folded in query:
         return 2
     return None
+
+
+def _best_candidate_match(
+    *,
+    card: str,
+    nickname: str,
+    preferred_name: str,
+    aliases: tuple[str, ...],
+    folded_query: str,
+) -> tuple[int, int, str] | None:
+    best: tuple[int, int, str] | None = None
+    live_fields = (
+        (0, "card", card),
+        (0, "nickname", nickname),
+        (0, "preferred_name", preferred_name),
+    )
+    for tier, label, value in live_fields:
+        score = social_member_match_score(value, folded_query)
+        if score is not None and (best is None or (tier, score) < (best[0], best[1])):
+            best = (tier, score, label)
+    for alias in aliases:
+        score = social_member_match_score(alias, folded_query)
+        if score is not None and (best is None or (1, score) < (best[0], best[1])):
+            best = (1, score, "historical_alias")
+    return best
+
+
+async def _load_preferred_names_by_user(bot_id: int, group_id: int) -> dict[int, str]:
+    try:
+        notes = await list_relationship_notes(int(bot_id), int(group_id), limit=200)
+    except Exception:
+        return {}
+    out: dict[int, str] = {}
+    for row in notes:
+        uid_raw = row.get("user_id")
+        if not str(uid_raw or "").isdigit():
+            continue
+        view = parse_relationship_fact_view(str(row.get("content") or ""))
+        preferred = sanitize_member_name(view.preferred_name, max_len=40)
+        if preferred:
+            out[int(uid_raw)] = preferred
+    return out
+
+
+async def resolve_group_member_by_name(
+    *,
+    bot: Any,
+    bot_id: int,
+    group_id: int,
+    query: str,
+    require_live_membership: bool = True,
+) -> GroupMemberResolution:
+    """按候选用户合并群名片、QQ昵称、常用称呼与历史别名进行防串人解析。"""
+    folded_query = str(query or "").strip().casefold()
+    if not folded_query:
+        return GroupMemberResolution("not_found")
+
+    live_by_uid: dict[int, tuple[str, str]] = {}
+    if bot is not None:
+        for row in await cached_group_member_rows(bot, bot_id, group_id):
+            qq_raw = row.get("user_id")
+            if qq_raw is None or not str(qq_raw).isdigit():
+                continue
+            qq_int = int(qq_raw)
+            if qq_int <= 0 or sender_identity.sender_kind(qq_int, self_bot_id=bot_id) != "human":
+                continue
+            card = sanitize_social_display_name(row.get("card"))
+            nick = sanitize_social_display_name(row.get("nickname"))
+            if card or nick:
+                live_by_uid[qq_int] = (card, nick)
+
+    preferred_by_uid = await _load_preferred_names_by_user(bot_id, group_id)
+    aliases_by_uid = {rec.user_id: rec for rec in list_group_member_alias_records(int(bot_id), int(group_id))}
+
+    if require_live_membership and bot is not None:
+        candidate_uids = set(live_by_uid)
+    else:
+        candidate_uids = set(live_by_uid) | set(preferred_by_uid) | set(aliases_by_uid)
+
+    matched: list[ResolvedGroupMember] = []
+    for uid in candidate_uids:
+        if uid <= 0 or sender_identity.sender_kind(uid, self_bot_id=bot_id) != "human":
+            continue
+        card, nickname = live_by_uid.get(uid, ("", ""))
+        alias_rec = aliases_by_uid.get(uid)
+        if not card and not nickname and alias_rec is not None:
+            card, nickname = alias_rec.card, alias_rec.nickname
+        preferred = preferred_by_uid.get(uid, "")
+        aliases = alias_rec.aliases if alias_rec is not None else ()
+        hit = _best_candidate_match(
+            card=card,
+            nickname=nickname,
+            preferred_name=preferred,
+            aliases=aliases,
+            folded_query=folded_query,
+        )
+        if hit is None:
+            continue
+        tier, score, matched_via = hit
+        matched.append(
+            ResolvedGroupMember(
+                user_id=uid,
+                card=card,
+                nickname=nickname,
+                preferred_name=preferred,
+                aliases=aliases,
+                matched_via=matched_via,
+                tier=tier,
+                score=score,
+            )
+        )
+
+    if not matched:
+        return GroupMemberResolution("not_found")
+    matched.sort(key=lambda item: (item.tier, item.score, len(item.display_name), item.user_id))
+    live_exact = [item for item in matched if item.tier == 0 and item.score == 0]
+    if len(live_exact) == 1:
+        winner = live_exact[0]
+    elif len(live_exact) > 1:
+        return GroupMemberResolution("ambiguous", candidates=tuple(live_exact[:5]))
+    elif len(matched) == 1:
+        winner = matched[0]
+    else:
+        return GroupMemberResolution("ambiguous", candidates=tuple(matched[:5]))
+
+    if bot is not None and require_live_membership:
+        verified = await _fetch_member_info_names(bot, group_id, winner.user_id)
+        if verified is None:
+            return GroupMemberResolution("not_found")
+        live_card, live_nick = verified
+        await observe_member_names_async(int(bot_id), int(group_id), winner.user_id, card=live_card, nickname=live_nick)
+        recheck = _best_candidate_match(
+            card=live_card,
+            nickname=live_nick,
+            preferred_name=winner.preferred_name,
+            aliases=winner.aliases,
+            folded_query=folded_query,
+        )
+        if recheck is None:
+            return GroupMemberResolution("not_found")
+        winner = ResolvedGroupMember(
+            user_id=winner.user_id,
+            card=live_card,
+            nickname=live_nick,
+            preferred_name=winner.preferred_name,
+            aliases=winner.aliases,
+            matched_via=recheck[2],
+            tier=recheck[0],
+            score=recheck[1],
+        )
+    return GroupMemberResolution("unique", member=winner, candidates=(winner,))
 
 
 async def _group_member_rows(bot, group_id: int) -> list[dict[str, Any]]:
@@ -236,17 +448,33 @@ def register_social_tools() -> None:
     register_tool(
         LlmToolSpec(
             name="social.member.find",
-            description="按群名片或昵称在本群查找成员，返回匹配到的成员与提及令牌；找不到就如实说找不到。",
+            description=(
+                "按群名片、QQ昵称、常用称呼或历史别名在本群查找成员，返回匹配结果与提及令牌；"
+                "找不到或重名时如实说明，不要猜测或暴露 QQ 号。"
+            ),
             parameters={
                 "type": "object",
-                "properties": {"query": {"type": "string", "description": "成员昵称或群名片关键词"}},
+                "properties": {"query": {"type": "string", "description": "成员昵称、群名片、常用称呼或别名关键词"}},
                 "required": ["query"],
             },
             domains=frozenset({"social", "chat"}),
             handler=handle_member_find,
             capabilities=frozenset({ToolCapability.READ_ONLY.value}) | base,
             visibility="deferred",
-            hints=frozenset({"群里有没有", "有没有人叫", "找一下", "喊一下", "@一下", "艾特", "叫一下", "是谁在群里"}),
+            hints=frozenset({
+                "群里有没有",
+                "有没有人叫",
+                "找一下",
+                "喊一下",
+                "@一下",
+                "艾特",
+                "叫一下",
+                "是谁在群里",
+                "认不认识",
+                "哪位群友",
+                "群里谁是",
+                "谁是群里",
+            }),
             estimated_duration_ms=600,
             display_mode="detail",
         )
@@ -314,53 +542,47 @@ async def handle_member_find(arguments: dict[str, Any], context: ToolInvokeConte
     bot = await _bot_for(context.bot_id)
     if bot is None:
         return {"ok": False, "error": "bot_unavailable"}
-    members = await cached_group_member_rows(bot, context.bot_id, context.group_id)
-    scored: list[tuple[int, int, str]] = []
-    seen: set[int] = set()
-    folded_query = query.casefold()
-    for row in members:
-        qq = row.get("user_id")
-        if qq is None or int(qq) in seen or int(qq) == context.bot_id:
-            continue
-        qq_int = int(qq)
-        name = social_display_name_from_row(row)
-        if not name:
-            continue
-        score = social_member_match_score(name, folded_query)
-        if score is None:
-            continue
-        seen.add(qq_int)
-        scored.append((score, qq_int, name))
-    scored.sort(key=lambda item: (item[0], len(item[2])))
-    matches: list[dict[str, Any]] = []
-    for _score, qq, _name in scored[:5]:
-        name = await _member_display_name(bot, context.group_id, qq)
-        if name is None or social_member_match_score(name, folded_query) is None:
-            continue
-        matches.append({"name": name, "user_id": qq})
-    if not matches:
+    resolution = await resolve_group_member_by_name(
+        bot=bot,
+        bot_id=context.bot_id,
+        group_id=context.group_id,
+        query=query,
+        require_live_membership=True,
+    )
+    if resolution.status == "not_found":
         log_rate_limited(logger, "info", "llm.social.member_find", "social member lookup completed with no match")
         return {
             "ok": True,
             "result": {
+                "found": False,
                 "summary": "没找到匹配的群成员，如实说找不到，不要编造。",
                 "matches": [],
             },
         }
-    exact = [item for item in matches if item["name"].casefold() == folded_query]
-    candidates = exact or matches
-    if len(candidates) != 1 or (len(scored) > 1 and (not exact or scored[1][0] == 0)):
+    if resolution.status == "ambiguous" or resolution.member is None:
         return {
             "ok": True,
             "result": {
+                "found": False,
+                "ambiguous": True,
                 "summary": "有多位匹配的群成员，请追问更具体的群名片，不要猜测或 @。",
-                "member_names": [item["name"] for item in candidates],
+                "member_names": [item.display_name for item in resolution.candidates if item.display_name],
                 "matches": [],
             },
         }
-    member = candidates[0]
-    key = grant_mention(context.bot_id, context.group_id, context.request_id, "member", member["user_id"])
-    matches = [{"key": key, "name": member["name"]}]
+    member = resolution.member
+    key = grant_mention(context.bot_id, context.group_id, context.request_id, "member", member.user_id)
+    is_current_speaker = bool(context.user_id and int(member.user_id) == int(context.user_id))
+    entry: dict[str, Any] = {
+        "key": key,
+        "name": member.display_name,
+        "is_current_speaker": is_current_speaker,
+    }
+    if member.card:
+        entry["card"] = member.card
+    if member.nickname and member.nickname.casefold() != member.card.casefold():
+        entry["nickname"] = member.nickname
+    matches = [entry]
     log_rate_limited(
         logger,
         "info",
@@ -368,12 +590,18 @@ async def handle_member_find(arguments: dict[str, Any], context: ToolInvokeConte
         "social member lookup completed with [{}] match(es)",
         len(matches),
     )
+    summary = (
+        "找到 1 位匹配的群成员（正是当前正在跟你说话的这位群友）" if is_current_speaker else "找到 1 位匹配的群成员"
+    )
     return {
         "ok": True,
         "result": {
-            "summary": f"找到 {len(matches)} 位匹配的群成员",
+            "found": True,
+            "summary": summary,
+            "is_current_speaker": is_current_speaker,
+            "matched_via": member.matched_via,
             "matches": matches,
-            "member_names": [item["name"] for item in matches],
-            "hint": f"需要 @ 时在正文前写 [[@{key}]]，否则只提名字。",
+            "member_names": [member.display_name],
+            "hint": f"需要 @ 时在正文前写 [[@{key}]]，否则只提名字。切勿暴露任何 QQ 号。",
         },
     }

@@ -17,7 +17,7 @@ from pallas.product.llm.memory import (
 from pallas.product.llm.memory.inject import (
     MemoryInjectionResult,
     PersonFactsInjectionResult,
-    RelationshipInjectionResult,
+    build_speaker_only_relationship_result,
     format_memory_blocks,
     is_global_experience,
     is_group_shared_experience,
@@ -400,6 +400,8 @@ async def assemble_direct_chat_context(
     event_time: int | None = None,
     relationship_override: str | None = None,
     turn_relationship: TurnRelationship | None = None,
+    speaker_card: str = "",
+    speaker_nickname: str = "",
 ) -> ChatContextBundle:
     """Retrieve each context source without deciding prompt order or layout."""
 
@@ -443,28 +445,27 @@ async def assemble_direct_chat_context(
     stage_durations_ms["knowledge"] = int((time.perf_counter() - started) * 1000)
     if allow_persistent_memory and group_id is not None and user_id:
         started = time.perf_counter()
-        relationship_result = await enrich_system_with_relationship_context(
-            "",
-            bot_id=bot_id,
-            group_id=group_id,
-            user_id=user_id,
-            cfg=cfg,
-            include_fallback=False,
-            compact=True,
-            query_text=query_text,
-            turn_relationship=turn_relationship,
-        )
+        rel_kwargs: dict[str, Any] = {
+            "bot_id": bot_id,
+            "group_id": group_id,
+            "user_id": user_id,
+            "cfg": cfg,
+            "include_fallback": False,
+            "compact": True,
+            "query_text": query_text,
+            "turn_relationship": turn_relationship,
+        }
+        if speaker_card or speaker_nickname:
+            rel_kwargs["speaker_card"] = speaker_card
+            rel_kwargs["speaker_nickname"] = speaker_nickname
+        relationship_result = await enrich_system_with_relationship_context("", **rel_kwargs)
         stage_durations_ms["relationship"] = int((time.perf_counter() - started) * 1000)
     else:
-        relationship_result = RelationshipInjectionResult(
-            system_prompt="",
-            trace={
-                "hit_count": 0,
-                "sources": [],
-                "entries": [],
-                "fallback": False,
-                **({"skipped_short_social_turn": True} if not allow_persistent_memory else {}),
-            },
+        relationship_result = build_speaker_only_relationship_result(
+            "",
+            speaker_card=speaker_card,
+            speaker_nickname=speaker_nickname,
+            skipped_short_social_turn=not allow_persistent_memory,
         )
         stage_durations_ms["relationship"] = 0
     auto_person_facts_injected_count: int | None = None

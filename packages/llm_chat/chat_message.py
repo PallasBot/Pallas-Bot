@@ -1526,6 +1526,37 @@ async def prepare_and_submit_llm_chat_turn(
         )
         direct_context_started = time.perf_counter()
         isolated_progress = selected_history is not None
+        from pallas.product.llm.memory.member_aliases import observe_member_names_async
+        from pallas.product.llm.memory.member_context import (
+            collect_referenced_members,
+            extract_event_sender_names,
+        )
+
+        speaker_card, speaker_nickname = extract_event_sender_names(source if source is not None else event)
+        if group_id and user_id and (speaker_card or speaker_nickname):
+            await observe_member_names_async(
+                int(bot.self_id),
+                group_id,
+                user_id,
+                card=speaker_card,
+                nickname=speaker_nickname,
+            )
+        referenced_members = []
+        if (
+            group_id
+            and not isolated_progress
+            and section_overrides.get("relationship", {}).get("mode") not in {"disable", "replace"}
+        ):
+            referenced_members = await collect_referenced_members(
+                bot=bot,
+                bot_id=int(bot.self_id),
+                group_id=group_id,
+                current_user_id=user_id,
+                event=source if source is not None else event,
+                raw_message=msg,
+                replied_candidate=replied_candidate,
+                cfg=llm_cfg,
+            )
         timeline = await assemble_turn_timeline(
             scope,
             current_text=focus_text if not user_message_has_vision_content(msg) else "",
@@ -1538,6 +1569,7 @@ async def prepare_and_submit_llm_chat_turn(
             target=replied_candidate,
             bot_reply=replied_text,
             override=section_overrides.get("group_timeline", {}).get("mode"),
+            referenced_members=referenced_members,
         )
         if current_event_observation.get() is not None:
             other_sender_bucket = timeline_other_sender_count_bucket(
@@ -1566,6 +1598,8 @@ async def prepare_and_submit_llm_chat_turn(
             event_time=source_event_time,
             relationship_override=section_overrides.get("relationship", {}).get("mode"),
             turn_relationship=relationship,
+            speaker_card=speaker_card,
+            speaker_nickname=speaker_nickname,
         )
         pre_submit_context_durations_ms["direct_context"] = int((time.perf_counter() - direct_context_started) * 1000)
         for stage, duration in chat_context.stage_durations_ms.items():

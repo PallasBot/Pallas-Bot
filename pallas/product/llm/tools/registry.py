@@ -42,7 +42,7 @@ from pallas.product.llm.tools.patterns import (
     next_request,
     stopped_media_domain,
 )
-from pallas.product.llm.tools.select import infer_tool_domains
+from pallas.product.llm.tools.select import infer_tool_domains, is_person_lookup_question
 from pallas.product.llm.turn_budget import LlmTurnBudgetExceeded
 
 if TYPE_CHECKING:
@@ -340,6 +340,22 @@ def filter_specs_for_chat_visibility(
     return tuple(out)
 
 
+_PERSON_LOOKUP_ALLOWLIST = frozenset({"social.member.find", "person.profile.query"})
+_PERSON_LOOKUP_BYPASS_CUES = ("主人", "更正", "纠正", "忘掉", "改掉")
+
+
+def narrow_person_lookup_request(
+    specs: list[LlmToolSpec],
+    text: str,
+) -> list[LlmToolSpec]:
+    """群友查询问句严格收窄到只读查人白名单，防止 master/correct/无关域混入。"""
+    if not is_person_lookup_question(text):
+        return specs
+    if any(cue in text for cue in _PERSON_LOOKUP_BYPASS_CUES):
+        return specs
+    return [spec for spec in specs if spec.name in _PERSON_LOOKUP_ALLOWLIST]
+
+
 def narrow_singing_request(specs: list[LlmToolSpec], text: str) -> list[LlmToolSpec]:
     names = {spec.name for spec in specs}
     if RANDOM_SING.fullmatch(text):
@@ -451,8 +467,11 @@ def tool_catalog_for_chat(
             ),
             activated_specs,
         )
+    person_lookup = is_person_lookup_question(user_text)
     if domains and "sing" in domains and not inventory and not force_tool_names:
         specs_list = narrow_singing_request(specs_list, user_text)
+    if person_lookup and not inventory:
+        specs_list = narrow_person_lookup_request(specs_list, user_text)
     if inventory and cfg.llm_tools_selective:
         specs_list = merge_inventory_overlay_specs(
             specs_list,
@@ -467,7 +486,13 @@ def tool_catalog_for_chat(
             selection_source = "selective+inventory"
         elif selection_source == "soft_recall":
             selection_source = "soft_recall+inventory"
-    if domains and not inventory and len(specs_list) > 1 and bool(getattr(cfg, "llm_tools_soft_recall_enabled", True)):
+    if (
+        domains
+        and not inventory
+        and not person_lookup
+        and len(specs_list) > 1
+        and bool(getattr(cfg, "llm_tools_soft_recall_enabled", True))
+    ):
         from pallas.product.llm.tools.soft_recall import select_soft_recall_hits, soft_recall_snapshot_fields
 
         ranked_hits = select_soft_recall_hits(
@@ -545,6 +570,8 @@ def tool_catalog_for_chat(
             existing_names.add(spec.name)
     if stopped := stopped_media_domain(user_text):
         specs_list = [spec for spec in specs_list if stopped not in spec.domains]
+    if person_lookup and not inventory:
+        specs_list = narrow_person_lookup_request(specs_list, user_text)
     negated = negates_action(user_text)
     if negated:
         specs_list = [
