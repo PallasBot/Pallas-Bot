@@ -4,13 +4,17 @@ from __future__ import annotations
 
 import hashlib
 import re
+import time
 from dataclasses import dataclass
+from datetime import datetime
 from typing import TYPE_CHECKING
+from zoneinfo import ZoneInfo
 
-from nonebot import logger
+from nonebot import get_bots, logger
 
 from pallas.core.foundation.db import Message, make_message_repository
 from pallas.product.llm import sender_identity
+from pallas.product.llm.secret_guard import collect_secret_values
 from pallas.product.llm.sender_identity import speaker_label
 from pallas.product.llm.session_models import normalize_group_scope
 from pallas.product.llm.vision_content import extract_vision_message_payload
@@ -213,18 +217,43 @@ def build_current_reply_context(
     return f"【当前引用关系】{relation}" + (f"\n引用原文（仅作上下文）：{quote}" if quote else "")
 
 
+_BEIJING = ZoneInfo("Asia/Shanghai")
+
+
+def time_anchor(timestamp: int, following: int) -> str:
+    if timestamp <= 0:
+        return ""
+    stamp = datetime.fromtimestamp(timestamp, _BEIJING)
+    next_stamp = datetime.fromtimestamp(following, _BEIJING)
+    gap = (following - timestamp) // 60
+    boundary = "，随后跨日" if stamp.date() != next_stamp.date() else ""
+    pause = f"，间隔{gap}分钟" if gap >= 30 else ""
+    if gap >= 1440:
+        pause = f"，间隔{gap // 1440}天"
+    return f"[{stamp:%m-%d %H:%M}{boundary}{pause}] "
+
+
 def format_group_timeline_context(
     messages: list[Message],
     *,
     self_bot_id: int | None = None,
     current_user_id: int | None = None,
+    current_time: int | None = None,
 ) -> GroupTimelineContext:
     """将群消息压缩为文字时间线，并提取最近图片的结构化上下文。"""
-    header = "【刚才的群聊】"
+    header = "【群聊时间线】"
     remaining = 2400 - len(header)
     lines: list[str] = []
+    secrets = collect_secret_values() if messages else []
     speakers = [
-        speaker_label(m.user_id, m.sender_name, self_bot_id=self_bot_id or 0, self_label="你自己") for m in messages
+        speaker_label(
+            m.user_id,
+            m.sender_name,
+            self_bot_id=self_bot_id or 0,
+            group_id=getattr(m, "group_id", None),
+            secrets=secrets,
+        )
+        for m in messages
     ]
     if current_user_id:
         labels: dict[int, int] = {}
@@ -239,18 +268,26 @@ def format_group_timeline_context(
     snapshot_sources: list[tuple[int, int, str]] = []
     image_items: list[GroupTimelineImage] = []
     seen_urls: set[str] = set()
+    following = current_time or int(time.time())
     for message, speaker in zip(reversed(messages), reversed(speakers), strict=True):
         raw_message = str(getattr(message, "raw_message", "") or "")
         payload = extract_vision_message_payload(raw_message) if raw_message else None
         has_image = bool(payload and payload.has_image)
         source_text = payload.plain_text if has_image and payload is not None else str(message.plain_text or "")
+        if "[cq:at," in raw_message.lower():
+            source_text = sender_identity.render_mentions(
+                raw_message, getattr(message, "group_id", None), plain_only=True
+            )
+        elif "@" in source_text or "[cq:at," in source_text.lower():
+            source_text = sender_identity.render_mentions(source_text, getattr(message, "group_id", None))
         text = sanitize_prompt_literal(source_text, max_len=240)
         if not text and not has_image:
             continue
         display_text = f"[图片] {text}".strip() if has_image else text
         recipient = speaker_by_id.get(message.reply_to_message_id)
         tail = f"（回{recipient}的话）" if recipient else ""
-        line = f"- {speaker}{tail}：{display_text}"
+        line = f"- {time_anchor(message.time, following)}{speaker}{tail}：{display_text}"
+        following = message.time
         remaining -= len(line) + 1
         if remaining < 0:
             break
@@ -403,7 +440,12 @@ async def build_recent_group_timeline_context(
             or sender_matches_direct_topic(topics, msg.sender_name or "")
         ]
     visible = visible[-cap:]
-    context = format_group_timeline_context(visible, self_bot_id=self_bot_id, current_user_id=current_user_id)
+    raw = "\n".join(str(getattr(m, "raw_message", "") or "") for m in reversed(visible))
+    if self_bot_id and "[cq:at," in raw.lower() and (bot := get_bots().get(str(self_bot_id))):
+        await sender_identity.load_group_names(bot, group_id, raw, include_self=False)
+    context = format_group_timeline_context(
+        visible, self_bot_id=self_bot_id, current_user_id=current_user_id, current_time=before_time
+    )
     if isolated_progress:
         return GroupTimelineContext(text=context.text, snapshot_sources=context.snapshot_sources)
     return context
