@@ -12,6 +12,7 @@ from pallas.core.foundation.fs_lock import atomic_write_text, interprocess_file_
 
 
 def trusted_target(root: Path) -> bool:
+    from pallas.console.cli.ai_release_archive import archive_receipt
     from pallas.console.webui.media_redis_settings import local_directory_trusted
 
     try:
@@ -22,7 +23,7 @@ def trusted_target(root: Path) -> bool:
             if root == ai_ops.default_ai_root() and not parent.exists():
                 parent = parent.parent
             return parent.is_dir() and local_directory_trusted(parent)
-        if not local_directory_trusted(root) or not (root / ".git").exists():
+        if not local_directory_trusted(root) or (not (root / ".git").exists() and not archive_receipt(root)):
             return False
         if not ai_ops.has_ai_bootstrap_entry(root):
             return False

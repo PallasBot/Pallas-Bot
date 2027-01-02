@@ -193,6 +193,7 @@ def run_ai_bootstrap(
     from contextlib import ExitStack
 
     from pallas.console.cli.ai_install import run_ai_bootstrap_captured
+    from pallas.console.cli.ai_release_archive import archive_candidate, managed_release
     from pallas.console.cli.media_redis_install import (
         configured_ai_redis,
         local_media_redis,
@@ -228,6 +229,10 @@ def run_ai_bootstrap(
     if get_active_ai_install_job() is not None or media_token_recovery_status(recovery_id="")["pending"]:
         print("已有媒体安装或配置恢复任务，请先复检", file=sys.stderr)
         return 1
+    archive = managed_release(ai_root)
+    if archive_candidate(ai_root) and not archive:
+        print("无法确认受管归档收据和入口，请核对安装目录", file=sys.stderr)
+        return 1
     new = decision.public.source == "will_create"
     native = decision.public.source in {"managed", "will_create"}
     if native and (not supports_managed_bootstrap_config(ai_root)):
@@ -242,26 +247,21 @@ def run_ai_bootstrap(
     redis_coordination = ExitStack()
     try:
         if native:
-            from pallas.console.cli.ai_install import AI_REPO_GIT_URL
-            from pallas.console.webui.media_install_preflight import git_read
+            from pallas.console.webui.media_install_preflight import verified_source
 
-            version = git_read(ai_root, "rev-parse", "HEAD")
-            origin = git_read(ai_root, "remote", "get-url", "origin")
-            if (
-                not version
-                or len(version) != 40
-                or origin not in {AI_REPO_GIT_URL, AI_REPO_GIT_URL.removesuffix(".git")}
-                or git_read(ai_root, "status", "--porcelain", "--untracked-files=no") != ""
-            ):
+            version = verified_source(ai_root, archive=archive)
+            if not version:
                 raise MediaRedisError("redis_not_confirmed")
+            from pallas.console.webui.media_install_recovery import install_input_digest
+
+            options = {"no_start": no_start, "use_gpu": use_gpu, "prepare_media_token": new}
             job = create_ai_install_job(
                 "bootstrap",
                 target_version=version,
-                requested_options={
-                    "no_start": no_start,
-                    "use_gpu": use_gpu,
-                    "prepare_media_token": new,
-                },
+                requested_options=options,
+                input_digest=install_input_digest(
+                    ai_root, "bootstrap", options, release_tag=archive.tag if archive else None
+                ),
             )
             job.redis_plan = decision.public.model_dump()
             job.push("running", "核对媒体 Redis 来源", step="redis", progress_percent=41)
@@ -288,6 +288,8 @@ def run_ai_bootstrap(
             pending = True
         if job is not None:
             job.push("running", "安装运行时", step="bootstrap", progress_percent=45)
+        if archive and managed_release(ai_root) != archive:
+            raise MediaRedisError("redis_not_confirmed")
         code, _ = run_ai_bootstrap_captured(
             ai_root=ai_root,
             no_start=no_start,

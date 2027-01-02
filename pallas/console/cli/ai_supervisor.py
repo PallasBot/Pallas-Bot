@@ -42,6 +42,11 @@ def is_managed_ai_root(ai_root: Path | None) -> bool:
         return False
     root = ai_root.resolve()
     settings = management_settings()
+    if not (root / ".git").exists() and os.path.lexists(root / ".pallas-ai-release.json"):
+        from pallas.console.cli.ai_release_archive import archive_receipt
+
+        if not archive_receipt(root):
+            return False
     if settings.get("selected") == str(root):
         return bool(settings.get("managed"))
     if (root / MANAGED_MARKER_NAME).is_file():
