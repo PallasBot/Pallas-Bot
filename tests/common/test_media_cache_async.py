@@ -492,3 +492,19 @@ async def test_prune_image_cache_uses_default_retention_policy(monkeypatch: pyte
     assert policy.absolute_before == 20260512
     assert policy.max_blob_bytes == 20 * 1024**3
     assert policy.batch_size == 1000
+
+
+@pytest.mark.asyncio
+async def test_mongo_caption_lookup_projects_only_hash_and_code(monkeypatch):
+    from pallas.core.foundation.db.repository_impl import ImageCache, MongoImageCacheRepository
+
+    async def find(query, projection):
+        assert query == {"cq_code": {"$in": ["a", "b"]}}
+        assert projection == {"cq_code": 1, "content_hash": 1, "_id": 0}
+        yield {"cq_code": "a", "content_hash": "f" * 64}
+        yield {"cq_code": "b"}
+
+    monkeypatch.setattr(ImageCache, "get_pymongo_collection", lambda: SimpleNamespace(find=find))
+    repo = MongoImageCacheRepository()
+    assert await repo.content_hashes_by_cq_codes([]) == {}
+    assert await repo.content_hashes_by_cq_codes(["a", "b"]) == {"a": "f" * 64}

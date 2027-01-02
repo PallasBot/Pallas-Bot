@@ -249,6 +249,12 @@ async def test_sqlite_image_and_sticker_repositories_persist_across_restart(sqli
     await dispose_sqlite_storage()
     await init_sqlite_storage(sqlite_file)
     try:
+        with monkeypatch.context() as patch:
+            patch.setattr(image_repo, "_fill_blob", lambda _: pytest.fail("hash lookup read image blob"))
+            assert await image_repo.content_hashes_by_cq_codes([]) == {}
+            assert await image_repo.content_hashes_by_cq_codes([image.cq_code, "missing", image.cq_code]) == {
+                image.cq_code: image.content_hash
+            }
         restored = await image_repo.find_by_cq_code(image.cq_code)
         assert restored is not None
         assert restored.blob_data == b"persisted image bytes"

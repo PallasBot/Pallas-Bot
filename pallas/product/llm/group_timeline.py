@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import re
 import time
@@ -12,12 +13,24 @@ from zoneinfo import ZoneInfo
 
 from nonebot import get_bots, logger
 
-from pallas.core.foundation.db import Message, make_message_repository
+from pallas.core.foundation.db import (
+    Message,
+    make_image_cache_repository,
+    make_message_repository,
+    make_sticker_label_repository,
+)
 from pallas.product.llm import sender_identity
+from pallas.product.llm.reply_target_candidates import message_recalled
 from pallas.product.llm.secret_guard import collect_secret_values
 from pallas.product.llm.sender_identity import speaker_label
 from pallas.product.llm.session_models import normalize_group_scope
-from pallas.product.llm.vision_content import extract_vision_message_payload
+from pallas.product.llm.vision_content import (
+    extract_url_from_cq_segment,
+    extract_vision_message_payload,
+    preview_literal,
+    special_plain_text,
+    vision_segments,
+)
 from pallas.product.persona.prompt_guard import sanitize_prompt_block, sanitize_prompt_literal
 
 if TYPE_CHECKING:
@@ -124,6 +137,7 @@ async def assemble_turn_timeline(
     target: ReplyTargetCandidate | None,
     bot_reply: str | None,
     current_text: str = "",
+    current_image_count: int = 0,
     override: str | None = None,
     referenced_members: Sequence[ReferencedMemberInfo] = (),
 ) -> TurnTimeline:
@@ -150,6 +164,7 @@ async def assemble_turn_timeline(
                 quoted_message_id=quoted_id,
                 limit=4 if trigger == "ambient" else 8,
                 isolated_progress=isolated,
+                image_slots=max(0, _TIMELINE_MAX_IMAGES - current_image_count) if current_image_count else 0,
             )
         except Exception:
             logger.debug("Group timeline unavailable for group [{}]", group)
@@ -233,14 +248,81 @@ def time_anchor(timestamp: int, following: int) -> str:
     return f"[{stamp:%m-%d %H:%M}{boundary}{pause}] "
 
 
+async def cached_caption(group_id: int, digest: str, sticker: bool) -> tuple[str, str]:
+    from pallas.product.llm.image_memory import recall_image_observations
+
+    observations = await asyncio.to_thread(recall_image_observations, group_id, digest, limit=1)
+    if observations and not sticker:
+        return "图片", observations[0]
+    label = await make_sticker_label_repository().get(digest)
+    if label and label.is_sticker and label.caption:
+        return "表情包", label.caption
+    return "表情包" if sticker else "图片", next(iter(observations), "")
+
+
+def caption_candidates(messages: list[Message], slots: int) -> list[str]:
+    recent: list[str] = []
+    segments: list[str] = []
+    for message in reversed(messages):
+        raw = getattr(message, "raw_message", "") or ""
+        media = vision_segments(raw)
+        if not media:
+            continue
+        segments.extend(media)
+        if slots and len(recent) < _TIMELINE_MAX_IMAGES:
+            for url in reversed(extract_vision_message_payload(raw).image_urls):
+                if url.casefold() not in recent and len(recent) < _TIMELINE_MAX_IMAGES:
+                    recent.append(url.casefold())
+    attached = set(recent[-slots:]) if slots else set()
+    return [seg for seg in dict.fromkeys(segments) if extract_url_from_cq_segment(seg).casefold() not in attached][:8]
+
+
+async def history_captions(group_id: int, messages: list[Message], *, slots: int) -> dict[str, str]:
+    from nonebot.adapters.onebot.v11 import Message as OneBotMessage
+
+    from pallas.core.shared.utils.media_cache import normalize_image_cq_code
+
+    segments = caption_candidates(messages, slots)
+    if not segments:
+        return {}
+    captions: dict[str, str] = {}
+    try:
+        codes = {seg: normalize_image_cq_code(OneBotMessage(seg)[0]) for seg in segments}
+        async with asyncio.timeout(0.5):
+            hashes = await make_image_cache_repository().content_hashes_by_cq_codes(list(dict.fromkeys(codes.values())))
+            for segment, code in codes.items():
+                if digest := hashes.get(code):
+                    kind, caption = await cached_caption(group_id, digest, segment.startswith("[CQ:mface"))
+                    if caption:
+                        captions[segment] = f"[{kind}：{preview_literal(caption, 48)}]"
+    except Exception:
+        logger.debug("Image caption unavailable in group [{}]", group_id)
+    return captions
+
+
+def timeline_media(raw: str, captions: dict[str, str]) -> str:
+    labels = []
+    for segment in vision_segments(raw):
+        kind = "表情包" if segment.startswith("[CQ:mface") else "图片"
+        label = captions.get(segment)
+        if not label and kind == "表情包" and (summary := re.search(r",summary=([^,\]]+)", segment)):
+            label = f"[{kind}：{preview_literal(summary[1], 32)}]"
+        label = label or f"[{kind}]"
+        if label not in labels:
+            labels.append(label)
+    return " ".join(labels)
+
+
 def format_group_timeline_context(
     messages: list[Message],
     *,
+    captions: dict[str, str] | None = None,
     self_bot_id: int | None = None,
     current_user_id: int | None = None,
     current_time: int | None = None,
 ) -> GroupTimelineContext:
     """将群消息压缩为文字时间线，并提取最近图片的结构化上下文。"""
+    messages = [m for m in messages if not message_recalled(getattr(m, "group_id", None), m.message_id)]
     header = "【群聊时间线】"
     remaining = 2400 - len(header)
     lines: list[str] = []
@@ -271,19 +353,22 @@ def format_group_timeline_context(
     following = current_time or int(time.time())
     for message, speaker in zip(reversed(messages), reversed(speakers), strict=True):
         raw_message = str(getattr(message, "raw_message", "") or "")
-        payload = extract_vision_message_payload(raw_message) if raw_message else None
+        payload = extract_vision_message_payload(raw_message) if vision_segments(raw_message) else None
         has_image = bool(payload and payload.has_image)
-        source_text = payload.plain_text if has_image and payload is not None else str(message.plain_text or "")
+        source_text = (
+            payload.plain_text if payload else special_plain_text(raw_message) or str(message.plain_text or "")
+        )
         if "[cq:at," in raw_message.lower():
-            source_text = sender_identity.render_mentions(
-                raw_message, getattr(message, "group_id", None), plain_only=True
+            source_text = (
+                sender_identity.render_mentions(raw_message, getattr(message, "group_id", None), plain_only=True)
+                or source_text
             )
         elif "@" in source_text or "[cq:at," in source_text.lower():
             source_text = sender_identity.render_mentions(source_text, getattr(message, "group_id", None))
         text = sanitize_prompt_literal(source_text, max_len=240)
         if not text and not has_image:
             continue
-        display_text = f"[图片] {text}".strip() if has_image else text
+        display_text = f"{timeline_media(raw_message, captions or {})} {text}".strip() if has_image else text
         recipient = speaker_by_id.get(message.reply_to_message_id)
         tail = f"（回{recipient}的话）" if recipient else ""
         line = f"- {time_anchor(message.time, following)}{speaker}{tail}：{display_text}"
@@ -377,6 +462,7 @@ async def build_recent_group_timeline_context(
     self_bot_id: int | None = None,
     isolated_progress: bool = False,
     topics: set[str] | None = None,
+    image_slots: int = _TIMELINE_MAX_IMAGES,
 ) -> GroupTimelineContext:
     """读取当前消息之前最近的同群消息及图片上下文。
 
@@ -406,6 +492,8 @@ async def build_recent_group_timeline_context(
     seen_message_ids: set[int] = set()
     for message in reversed(messages[-32:]):
         message_id = message.message_id
+        if message_recalled(group_id, message_id):
+            continue
         is_integer_message_id = isinstance(message_id, int) and not isinstance(message_id, bool)
         if (
             is_integer_message_id
@@ -443,8 +531,14 @@ async def build_recent_group_timeline_context(
     raw = "\n".join(str(getattr(m, "raw_message", "") or "") for m in reversed(visible))
     if self_bot_id and "[cq:at," in raw.lower() and (bot := get_bots().get(str(self_bot_id))):
         await sender_identity.load_group_names(bot, group_id, raw, include_self=False)
+    captions = await history_captions(group_id, visible, slots=0 if isolated_progress else image_slots)
+    visible = [m for m in visible if not message_recalled(group_id, m.message_id)]
     context = format_group_timeline_context(
-        visible, self_bot_id=self_bot_id, current_user_id=current_user_id, current_time=before_time
+        visible,
+        self_bot_id=self_bot_id,
+        current_user_id=current_user_id,
+        current_time=before_time,
+        captions=captions,
     )
     if isolated_progress:
         return GroupTimelineContext(text=context.text, snapshot_sources=context.snapshot_sources)
@@ -462,6 +556,7 @@ async def build_recent_group_timeline(
     """读取当前消息之前最近的同群消息，不把当前消息重复注入。"""
     context = await build_recent_group_timeline_context(
         group_id,
+        image_slots=0,
         current_message_id=current_message_id,
         current_message_time=current_message_time,
         limit=limit,

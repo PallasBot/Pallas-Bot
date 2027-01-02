@@ -467,6 +467,14 @@ async def image_cache_fill_blob(cache: ImageCache | None) -> ImageCache | None:
 class MongoImageCacheRepository:
     """MongoDB 版 ImageCacheRepository 实现"""
 
+    async def content_hashes_by_cq_codes(self, cq_codes: list[str]) -> dict[str, str]:
+        if not cq_codes:
+            return {}
+        cursor = ImageCache.get_pymongo_collection().find(
+            {"cq_code": {"$in": cq_codes}}, {"_id": 0, "cq_code": 1, "content_hash": 1}
+        )
+        return {row["cq_code"]: row["content_hash"] async for row in cursor if row.get("content_hash")}
+
     async def find_by_cq_code(self, cq_code: str) -> ImageCache | None:
         cache = await ImageCache.find_one(ImageCache.cq_code == cq_code)
         return await image_cache_fill_blob(cache)

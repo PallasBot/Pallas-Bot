@@ -39,6 +39,12 @@ def notice_once_user_id(event: NoticeEvent) -> int:
 
 
 async def ingress_notice_gate(bot: Bot, event: NoticeEvent) -> None:
+    if getattr(event, "notice_type", None) == "group_recall":
+        from pallas.product.llm.reply_target_candidates import recall_group_message
+
+        message_id = getattr(event, "message_id", None)
+        if type(message_id) is int:
+            recall_group_message(notice_once_group_id(event), message_id)
     if not ingress_gate_runtime_active():
         return
     if getattr(event, "post_type", None) != "notice":

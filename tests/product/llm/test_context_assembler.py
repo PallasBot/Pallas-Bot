@@ -1234,7 +1234,6 @@ def test_self_reference_distinguishes_names_and_conversation_repair():
     from pallas.product.llm.turn_style_layers import conversation_repair
     from pallas.product.persona.self_identity import account_names, self_reference
 
-
     names = account_names("晴天牛牛", "云朵")
     assert self_reference("晴天牛牛！", names) == "call"
     assert self_reference("晴天牛牛也遇到了", names) == "mention"
@@ -1400,3 +1399,73 @@ async def test_timeline_resolves_old_mentions_after_cache_loss(monkeypatch):
     )
     assert context.snapshot_sources == ((4, 100, "@阿青转告@群友"),)
     assert "333333" not in context.text and "222222" not in context.text
+
+
+@pytest.mark.asyncio
+async def test_recall_and_cached_media_on_group_timeline(monkeypatch):
+    from pallas.core.platform.ingress import notice_gate
+    from pallas.product.llm import group_timeline as timeline, reply_target_candidates as targets
+
+    group = 8877
+    rows = [
+        SimpleNamespace(
+            group_id=group,
+            message_id=i,
+            time=i,
+            user_id=7,
+            sender_name="甲",
+            reply_to_message_id=None,
+            plain_text="",
+            raw_message=raw,
+        )
+        for i, raw in enumerate(
+            [
+                "已撤回",
+                "[CQ:record,file=a]",
+                "[CQ:mface,url=https://e/0]",
+                *[f"[CQ:image,url=https://e/{n}]" for n in range(1, 5)],
+            ],
+            1,
+        )
+    ]
+    rows[0].plain_text = "已撤回"
+    repo = SimpleNamespace(find_recent_in_group=AsyncMock(return_value=rows))
+    monkeypatch.setattr(timeline, "make_message_repository", lambda: repo)
+    monkeypatch.setattr(notice_gate, "ingress_gate_runtime_active", lambda: True)
+    monkeypatch.setattr(notice_gate, "try_claim_group_message_once", AsyncMock(return_value=True))
+    for gid in (group, group + 1):
+        targets.record_reply_target_candidate(group_id=gid, message_id=1, sender_id=7, text="已撤回")
+    try:
+        await notice_gate.ingress_notice_gate(
+            None, SimpleNamespace(post_type="notice", notice_type="group_recall", group_id=group, message_id=1)
+        )
+        assert not targets.list_reply_target_candidates(group_id=group)
+        assert targets.quote_decision({}, group, 1, LlmConfig()) == "quote_recalled"
+        assert targets.list_reply_target_candidates(group_id=group + 1)
+        cache = SimpleNamespace(
+            content_hashes_by_cq_codes=AsyncMock(side_effect=lambda codes: dict.fromkeys(codes, "a" * 64))
+        )
+        monkeypatch.setattr(timeline, "make_image_cache_repository", lambda: cache)
+        monkeypatch.setattr(
+            timeline,
+            "make_sticker_label_repository",
+            lambda: SimpleNamespace(get=AsyncMock(return_value=SimpleNamespace(is_sticker=True, caption="猫猫挥手"))),
+        )
+        monkeypatch.setattr("pallas.product.llm.image_memory.recall_image_observations", lambda *a, **kw: ["雪山"])
+        context = await timeline.build_recent_group_timeline_context(
+            group, current_message_id=9, current_message_time=9
+        )
+        assert "已撤回" not in context.text and "语音" in context.text
+        assert "表情包" in context.text and "猫猫挥手" in context.text
+        assert context.text.count("雪山") == 1 and len(context.images) == 3
+        cache.content_hashes_by_cq_codes.assert_awaited_once()
+        rows[2].raw_message = "[CQ:mface,summary=挥手123456789]"
+        cache.content_hashes_by_cq_codes.side_effect = lambda codes: {c: "a" * 64 for c in codes if "mface" not in c}
+        text_only = await timeline.build_recent_group_timeline(group, current_message_id=9, current_message_time=9)
+        assert text_only.count("雪山") == 4
+        assert "挥手" in text_only and "123456789" not in text_only
+        monkeypatch.setattr("pallas.product.llm.image_memory.recall_image_observations", lambda *a, **kw: [])
+        labeled = await timeline.build_recent_group_timeline(group, current_message_id=9, current_message_time=9)
+        assert "表情包：猫猫挥手" in labeled and "图片：猫猫挥手" not in labeled
+    finally:
+        targets.clear_reply_target_candidates()
