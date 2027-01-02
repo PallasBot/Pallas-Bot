@@ -22,6 +22,13 @@ from pallas.console.cli.ai_ops import (
     supports_managed_bootstrap_config,
     supports_python_bootstrap,
 )
+from pallas.console.cli.ai_release_archive import (
+    ArchiveError,
+    archive_candidate,
+    managed_release,
+    probe_ai_release_archive,
+)
+from pallas.core.shared.utils.update_network import update_git_options
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -89,13 +96,17 @@ def ai_install_status() -> dict[str, Any]:
         layout = str(runtime.get("layout") or "missing")
     host, port = resolve_configured_ai_endpoint()
     forbid_clone = forbid_ai_clone(runtime=runtime)
-    can_clone = git_ok and resolved is None and not target.exists() and not forbid_clone
-    can_bootstrap = resolved is not None and has_ai_bootstrap_entry(resolved)
+    archive = managed_release(resolved) if resolved else None
+    can_clone = resolved is None and not target.exists() and not forbid_clone
+    can_bootstrap = (
+        resolved is not None
+        and has_ai_bootstrap_entry(resolved)
+        and (not archive_candidate(resolved) or archive is not None)
+    )
     can_update = (
-        git_ok
-        and resolved is not None
+        resolved is not None
         and is_managed_ai_root(resolved)
-        and (resolved / ".git").exists()
+        and (archive or (git_ok and (resolved / ".git").exists()))
         and has_ai_bootstrap_entry(resolved)
         and not forbid_clone
     )
@@ -110,6 +121,14 @@ def ai_install_status() -> dict[str, Any]:
         latest_ref = probe.get("latest_ref")
         err = probe.get("error")
         update_check_error = str(err).strip() if err else None
+    elif archive and can_update:
+        installed_ref = archive.commit[:12]
+        try:
+            latest = probe_ai_release_archive()
+            latest_ref = latest.commit[:12]
+            has_update = (latest.tag, latest.commit) != (archive.tag, archive.commit)
+        except ArchiveError as exc:
+            update_check_error = str(exc)
     detected = (
         resolved is not None
         or bool(runtime.get("running"))
@@ -158,18 +177,9 @@ def clone_ai_repo(*, target: Path | None = None, git_url: str = AI_REPO_GIT_URL)
         raise RuntimeError("未找到 git，无法克隆")
     parent = dest.parent
     parent.mkdir(parents=True, exist_ok=True)
-    completed = subprocess.run(
-        ["git", "clone", "--depth", "1", git_url, str(dest)],
-        cwd=parent,
-        check=False,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
+    completed = _git_run(parent, "clone", "--depth", "1", git_url, str(dest))
     if completed.returncode != 0:
-        err = (completed.stderr or completed.stdout or "").strip() or f"exit {completed.returncode}"
-        raise RuntimeError(f"git clone 失败: {err}")
+        raise RuntimeError("git clone 失败，请检查网络和更新代理")
     if not has_ai_bootstrap_entry(dest):
         raise RuntimeError(f"克隆完成但缺少 {_AI_BOOTSTRAP}")
     mark_ai_root_managed(dest)
@@ -181,8 +191,10 @@ def _git_run(
     *args: str,
     timeout_sec: float | None = None,
 ) -> subprocess.CompletedProcess[str]:
+    options, env = update_git_options(dict(os.environ))
     return subprocess.run(
-        ["git", *args],
+        ["git", *options, *args],
+        env=env,
         cwd=ai_root,
         check=False,
         capture_output=True,
@@ -263,7 +275,7 @@ def probe_ai_repo_update(
         result["error"] = "读取 HEAD 超时"
         return result
     if head.returncode != 0:
-        result["error"] = (head.stderr or head.stdout or "").strip() or "无法读取 HEAD"
+        result["error"] = "无法读取 HEAD"
         return result
     local_sha = (head.stdout or "").strip()
     if not local_sha:
@@ -277,7 +289,7 @@ def probe_ai_repo_update(
         result["error"] = f"git fetch 超时（>{fetch_timeout_sec:.0f}s）"
         return result
     if fetch.returncode != 0:
-        result["error"] = (fetch.stderr or fetch.stdout or "").strip() or f"git fetch exit {fetch.returncode}"
+        result["error"] = f"git fetch exit {fetch.returncode}"
         return result
 
     upstream_ref: str | None = None
@@ -309,7 +321,7 @@ def probe_ai_repo_update(
         result["error"] = "读取远端提交超时"
         return result
     if remote.returncode != 0:
-        result["error"] = (remote.stderr or remote.stdout or "").strip() or f"无法读取 {upstream_ref}"
+        result["error"] = "无法读取远端提交"
         return result
     remote_sha = (remote.stdout or "").strip()
     if not remote_sha:
@@ -323,14 +335,7 @@ def probe_ai_repo_update(
 def _parse_submodule_urls(gitmodules: Path) -> dict[str, str]:
     """从 .gitmodules 文件解析 submodule 名 → url（用户可能改成镜像源）。"""
     urls: dict[str, str] = {}
-    cp = subprocess.run(
-        ["git", "config", "-f", str(gitmodules), "--get-regexp", r"^submodule\..*\.url$"],
-        check=False,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
+    cp = _git_run(gitmodules.parent, "config", "-f", str(gitmodules), "--get-regexp", r"^submodule\..*\.url$")
     if cp.returncode != 0:
         return urls
     for line in (cp.stdout or "").splitlines():
@@ -407,20 +412,16 @@ def update_ai_repo(*, ai_root: Path | None = None, expected_ref: str | None = No
                 gm_user_urls = _parse_submodule_urls(gm_backup)
             reset = _git_run(root, "checkout", "HEAD", "--", ".gitmodules")
             if reset.returncode != 0:
-                raise RuntimeError(
-                    f"无法复位 .gitmodules（备份于 {gm_backup.name if gm_backup else '无'}）: "
-                    f"{(reset.stderr or reset.stdout or '').strip()}"
-                )
+                raise RuntimeError("无法复位 .gitmodules")
 
     before = _git_run(root, "rev-parse", "HEAD")
     if before.returncode != 0:
-        raise RuntimeError(f"无法读取当前提交: {(before.stderr or before.stdout or '').strip()}")
+        raise RuntimeError("无法读取当前提交")
     before_sha = (before.stdout or "").strip()
 
     fetch = pinned_fetch if pinned_fetch is not None else _git_run(root, "fetch", "--prune", "origin")
     if fetch.returncode != 0:
-        err = (fetch.stderr or fetch.stdout or "").strip() or f"exit {fetch.returncode}"
-        raise RuntimeError(f"git fetch 失败: {err}")
+        raise RuntimeError("git fetch 失败，请检查网络和更新代理")
 
     upstream = _git_run(root, "rev-parse", "--abbrev-ref", "@{u}")
     if expected_ref is not None:
@@ -437,8 +438,7 @@ def update_ai_repo(*, ai_root: Path | None = None, expected_ref: str | None = No
             pull_desc = "origin/master"
 
     if pull.returncode != 0:
-        err = (pull.stderr or pull.stdout or "").strip() or f"exit {pull.returncode}"
-        raise RuntimeError(f"git pull --ff-only 失败（{pull_desc}）: {err}")
+        raise RuntimeError("git pull --ff-only 失败，请核对上游和工作区")
 
     after = _git_run(root, "rev-parse", "HEAD")
     after_sha = (after.stdout or "").strip() if after.returncode == 0 else ""
@@ -459,27 +459,19 @@ def update_ai_repo(*, ai_root: Path | None = None, expected_ref: str | None = No
         except OSError:
             pass
 
-    chunks = [
-        fetch.stdout or "",
-        fetch.stderr or "",
-        pull.stdout or "",
-        pull.stderr or "",
-        sub.stdout or "",
-        sub.stderr or "",
-    ]
     result: dict[str, Any] = {
         "ai_root": str(root),
         "before": before_sha,
         "after": after_sha,
         "changed": bool(before_sha and after_sha and before_sha != after_sha),
         "upstream": pull_desc,
-        "output_tail": "".join(chunks)[-4000:],
+        "output_tail": "",
         "submodule_ok": sub.returncode == 0,
     }
     if gm_notes:
         result["gitmodules_notes"] = gm_notes
     if sub.returncode != 0:
-        result["submodule_error"] = (sub.stderr or sub.stdout or "").strip() or f"exit {sub.returncode}"
+        result["submodule_error"] = f"exit {sub.returncode}"
     return result
 
 
@@ -575,8 +567,8 @@ def run_ai_bootstrap_captured(
             errors="replace",
             bufsize=1,
         )
-    except OSError as err:
-        return 1, f"无法执行 bootstrap: {err}"
+    except OSError:
+        return 1, "无法执行 bootstrap，请检查入口和执行权限"
 
     try:
         if on_process_started is not None:
