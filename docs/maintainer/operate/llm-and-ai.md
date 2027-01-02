@@ -155,7 +155,7 @@ flowchart TD
 uv sync --inexact --extra embedding-local
 ```
 
-临时限制：`fastembed 0.8.0` 官方声明 `Pillow<13`，项目固定 `Pillow 13.0.0` 并通过 `[tool.uv]` 的 `override-dependencies` 覆盖该上限（仅项目工具配置，不进入 wheel）。裸 `pip` / `uv pip` 安装 embedding extra 无法解析，`pip check` 会报告该官方声明冲突；待上游支持后复验并撤除。
+本机 Embedding 使用 `fastembed 0.10.1`，其官方依赖范围兼容 `Pillow 13.1.0`，无需依赖覆盖。
 
 等价落盘（`data/pallas_config/webui.json` 或环境变量）：
 
