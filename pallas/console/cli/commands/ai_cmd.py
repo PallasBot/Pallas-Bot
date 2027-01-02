@@ -4,7 +4,7 @@ import argparse  # noqa: TC003
 import sys
 from pathlib import Path
 
-from pallas.console.cli.ai_ops import resolve_ai_repo_root, run_ai_bootstrap
+from pallas.console.cli.ai_ops import has_ai_bootstrap_entry, resolve_ai_repo_root, run_ai_bootstrap
 from pallas.core.foundation.paths import PROJECT_ROOT
 
 
@@ -12,7 +12,7 @@ def register(sub: argparse._SubParsersAction) -> None:
     parser = sub.add_parser("ai", help="Pallas-Bot-AI 安装与联调")
     ai_sub = parser.add_subparsers(dest="ai_command", required=True)
 
-    setup = ai_sub.add_parser("setup", help="调用 AI 仓 ai_bootstrap.sh（媒体依赖、Redis、启停）")
+    setup = ai_sub.add_parser("setup", help="调用 AI 仓 bootstrap 入口（媒体依赖、Redis、启停）")
     setup.add_argument("--check-only", action="store_true", help="仅体检")
     setup.add_argument("--managed-redis", action="store_true", help="确认创建专用媒体 Redis（仅已验证本机组合）")
     setup.add_argument("--no-start", action="store_true", help="安装配置但不启动服务")
@@ -83,7 +83,7 @@ def run_setup(args: argparse.Namespace) -> int:
     ai_root = None
     if args.ai_root:
         ai_root = Path(args.ai_root).expanduser().resolve()
-        if not (ai_root / "scripts/ai_bootstrap.sh").is_file():
+        if not has_ai_bootstrap_entry(ai_root):
             print(f"无效 --ai-root: {ai_root}", file=sys.stderr)
             return 1
     else:

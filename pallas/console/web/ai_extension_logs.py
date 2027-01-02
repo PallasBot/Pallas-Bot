@@ -121,11 +121,11 @@ def selected_local_ai_root(allowed_roots: list[Path]) -> Path | None:
     override = os.environ.get("PALLAS_AI_ROOT", "").strip()
     if override:
         root = Path(override).expanduser().absolute()
-        if is_allowed_log_path(str(root), allowed_roots) and (root / "scripts/ai_bootstrap.sh").is_file():
+        if is_allowed_log_path(str(root), allowed_roots) and ai_ops.has_ai_bootstrap_entry(root):
             return root
         return None
     managed = bot_root / "data/runtimes/pallas-bot-ai"
-    if (managed / "scripts/ai_bootstrap.sh").is_file() or (managed / ".pallas-managed").is_file():
+    if ai_ops.has_ai_bootstrap_entry(managed) or (managed / ".pallas-managed").is_file():
         return managed if is_allowed_log_path(str(managed), allowed_roots) else None
     sibling = default_ai_repo_root(bot_root)
     return sibling if is_allowed_log_path(str(sibling), allowed_roots) else None

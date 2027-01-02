@@ -24,7 +24,11 @@ def trusted_target(root: Path) -> bool:
             return parent.is_dir() and local_directory_trusted(parent)
         if not local_directory_trusted(root) or not (root / ".git").exists():
             return False
-        for name in ("scripts/ai_bootstrap.sh", "scripts/ctl.sh", "pyproject.toml"):
+        if not ai_ops.has_ai_bootstrap_entry(root):
+            return False
+        if not ai_ops.has_ai_ctl_entry(root):
+            return False
+        for name in ("pyproject.toml",):
             path = root / name
             if not path.is_file() or path.resolve() != path:
                 return False

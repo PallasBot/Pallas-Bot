@@ -9,7 +9,7 @@ import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from pallas.console.cli.ai_ops import managed_ai_root, resolve_ai_repo_root
+from pallas.console.cli.ai_ops import has_ai_bootstrap_entry, has_ai_ctl_entry, managed_ai_root, resolve_ai_repo_root
 from pallas.console.cli.ai_supervisor import is_managed_ai_root, running_in_docker
 from pallas.console.webui.media_install_preflight import git_read
 from pallas.console.webui.media_token_sync import media_token_recovery_status
@@ -47,7 +47,8 @@ def target_matches(job: AiInstallJob, root: Path | None) -> bool:
         and job.target_version
         and git_read(root, "rev-parse", "HEAD") == job.target_version
         and git_read(root, "status", "--porcelain", "--untracked-files=no") == ""
-        and (root / "scripts" / "ai_bootstrap.sh").is_file()
+        and has_ai_bootstrap_entry(root)
+        and has_ai_ctl_entry(root)
     )
 
 

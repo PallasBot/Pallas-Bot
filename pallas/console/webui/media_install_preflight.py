@@ -22,7 +22,12 @@ from pallas.console.cli.ai_install import AI_REPO_GIT_URL, default_ai_clone_targ
 from pallas.console.cli.ai_ops import managed_ai_root, resolve_ai_repo_root, supports_managed_bootstrap_config
 from pallas.console.cli.ai_supervisor import is_managed_ai_root, resolve_configured_ai_endpoint
 from pallas.console.cli.media_redis_install import MediaRedisPlan, configured_ai_redis, select_media_redis
-from pallas.console.webui.media_readiness import MediaReadinessCheck, check, installation_prerequisites
+from pallas.console.webui.media_readiness import (
+    MediaReadinessCheck,
+    check,
+    installation_prerequisites,
+    tool_check_reason,
+)
 
 if TYPE_CHECKING:
     from pallas.console.cli.media_redis_install import MediaRedisDecision
@@ -515,8 +520,9 @@ def install_preflight(
     root = resolve_ai_repo_root()
     target = root or default_ai_clone_target()
     caps = sorted(set(prepare_capabilities))
-    checks = installation_prerequisites(action)
-    if forbid_ai_clone(read_only=True):
+    external = forbid_ai_clone(read_only=True)
+    checks = [] if external else installation_prerequisites(action)
+    if external:
         checks.append(
             check(
                 "ownership", "部署归属", "failed", "当前部署应连接已有媒体服务", "connect_existing", capabilities=caps
@@ -572,19 +578,20 @@ def install_preflight(
             )
         )
     if action != "clone":
-        needs_ffmpeg = bool({"sing", "tts"} & set(caps))
-        present = shutil.which("ffmpeg") is not None
-        checks.append(
-            check(
-                "ffmpeg",
-                "音频工具",
-                "ok" if present else "missing",
-                "已检测到" if present else "未检测到音频工具",
-                "configure_runtime",
-                required=needs_ffmpeg,
-                capabilities=caps,
+        needs_audio_tools = bool({"sing", "tts"} & set(caps))
+        for key, label in (("ffmpeg", "音频编码工具"), ("ffprobe", "音频媒体探测工具")):
+            present = shutil.which(key) is not None
+            checks.append(
+                check(
+                    key,
+                    label,
+                    "ok" if present else "missing",
+                    tool_check_reason(key, present),
+                    "configure_runtime",
+                    required=needs_audio_tools,
+                    capabilities=caps,
+                )
             )
-        )
     from pallas.console.cli.ai_callback_settings import read_ai_env_key
 
     host, port = resolve_configured_ai_endpoint(read_only=True)

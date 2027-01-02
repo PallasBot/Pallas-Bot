@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import time
 from typing import TYPE_CHECKING, Any
 
@@ -13,11 +14,13 @@ from pallas.console.cli.ai_ops import (
     ai_runtime_process_env,
     default_bot_callback_host,
     default_bot_callback_port,
+    has_ai_bootstrap_entry,
     managed_ai_root,
     resolve_ai_repo_root,
     selected_ai_root,
     sibling_ai_root,
     supports_managed_bootstrap_config,
+    supports_python_bootstrap,
 )
 
 if TYPE_CHECKING:
@@ -74,7 +77,11 @@ def ai_install_status() -> dict[str, Any]:
     target = default_ai_clone_target()
     resolved = resolve_ai_repo_root()
     git_ok = shutil.which("git") is not None
-    bootstrap = (resolved / _AI_BOOTSTRAP) if resolved else (target / _AI_BOOTSTRAP)
+    bootstrap = (
+        resolved / "app/bootstrap.py"
+        if resolved and supports_python_bootstrap(resolved)
+        else (resolved / _AI_BOOTSTRAP if resolved else target / _AI_BOOTSTRAP)
+    )
     runtime = ai_runtime_status(ai_root=resolved)
     layout = str(runtime.get("layout") or (ai_root_layout(resolved) if resolved else "missing"))
     if resolved is None and layout == "missing":
@@ -83,13 +90,13 @@ def ai_install_status() -> dict[str, Any]:
     host, port = resolve_configured_ai_endpoint()
     forbid_clone = forbid_ai_clone(runtime=runtime)
     can_clone = git_ok and resolved is None and not target.exists() and not forbid_clone
-    can_bootstrap = resolved is not None and (resolved / _AI_BOOTSTRAP).is_file()
+    can_bootstrap = resolved is not None and has_ai_bootstrap_entry(resolved)
     can_update = (
         git_ok
         and resolved is not None
         and is_managed_ai_root(resolved)
         and (resolved / ".git").exists()
-        and (resolved / _AI_BOOTSTRAP).is_file()
+        and has_ai_bootstrap_entry(resolved)
         and not forbid_clone
     )
     has_update: bool | None = None
@@ -120,7 +127,7 @@ def ai_install_status() -> dict[str, Any]:
         "deployment": "source" if resolved is not None else ("docker" if running_in_docker() else layout),
         "is_managed": is_managed_ai_root(resolved),
         "bootstrap_script": str(bootstrap),
-        "bootstrap_ready": bootstrap.is_file() if resolved or target.exists() else False,
+        "bootstrap_ready": has_ai_bootstrap_entry(resolved or target),
         "git_available": git_ok,
         "can_clone": can_clone,
         "can_bootstrap": can_bootstrap,
@@ -163,7 +170,7 @@ def clone_ai_repo(*, target: Path | None = None, git_url: str = AI_REPO_GIT_URL)
     if completed.returncode != 0:
         err = (completed.stderr or completed.stdout or "").strip() or f"exit {completed.returncode}"
         raise RuntimeError(f"git clone 失败: {err}")
-    if not (dest / _AI_BOOTSTRAP).is_file():
+    if not has_ai_bootstrap_entry(dest):
         raise RuntimeError(f"克隆完成但缺少 {_AI_BOOTSTRAP}")
     mark_ai_root_managed(dest)
     return dest
@@ -367,7 +374,7 @@ def update_ai_repo(*, ai_root: Path | None = None, expected_ref: str | None = No
         raise PermissionError("仅允许更新托管的 AI Runtime，请先在媒体服务页面确认托管")
     if not (root / ".git").exists():
         raise RuntimeError(f"不是 git 仓库，无法更新: {root}")
-    if not (root / _AI_BOOTSTRAP).is_file():
+    if not has_ai_bootstrap_entry(root):
         raise RuntimeError(f"缺少 {_AI_BOOTSTRAP}")
     if not shutil.which("git"):
         raise RuntimeError("未找到 git，无法更新")
@@ -500,16 +507,22 @@ def run_ai_bootstrap_captured(
     from pallas.console.cli.process_util import bash_missing_message, bash_script_cmd
 
     script = ai_root / _AI_BOOTSTRAP
-    if not script.is_file():
+    python_bootstrap = supports_python_bootstrap(ai_root)
+    if not python_bootstrap and not has_ai_bootstrap_entry(ai_root):
         return 1, f"未找到 {script}"
 
-    cmd = bash_script_cmd(script)
-    if cmd is None:
-        return 1, bash_missing_message(purpose="AI Runtime bootstrap")
+    if python_bootstrap:
+        cmd = [sys.executable, "-m", "app.bootstrap"]
+        source_for_safety = ai_root / "app/bootstrap_runtime.py"
+    else:
+        cmd = bash_script_cmd(script)
+        if cmd is None:
+            return 1, bash_missing_message(purpose="AI Runtime bootstrap")
+        source_for_safety = script
 
     if not check_only:
         try:
-            if "PALLAS_SKIP_REDIS" not in script.read_text(encoding="utf-8"):
+            if "PALLAS_SKIP_REDIS" not in source_for_safety.read_text(encoding="utf-8"):
                 return 1, "媒体源码不支持禁止宿主 Redis 自动启动；请更新源码或手工安装"
         except (OSError, UnicodeError):
             return 1, "无法核对媒体安装脚本"

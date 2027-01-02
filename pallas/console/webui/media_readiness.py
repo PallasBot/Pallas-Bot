@@ -15,7 +15,12 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, Field
 
-from pallas.console.cli.ai_ops import managed_ai_root, resolve_ai_repo_root
+from pallas.console.cli.ai_ops import (
+    managed_ai_root,
+    resolve_ai_repo_root,
+    supports_python_bootstrap,
+    supports_python_ctl,
+)
 from pallas.console.cli.ai_supervisor import (
     ai_runtime_status,
     is_loopback_host,
@@ -86,6 +91,21 @@ def check(
     )
 
 
+def tool_check_reason(key: str, present: bool) -> str:
+    if present:
+        return "已检测到"
+    if platform.system().lower() == "windows":
+        if key == "git":
+            return "未检测到 Git；请安装 Git for Windows，并将 Git\\cmd 加入 PATH"
+        if key == "bash":
+            return "未检测到 bash；请安装 Git for Windows，并使用 Git Bash（通常位于 Git\\bin）"
+        if key in {"ffmpeg", "ffprobe"}:
+            return f"未检测到 {key}；仅唱歌/TTS 需要，请安装 FFmpeg 并将其 bin 目录加入 PATH"
+    if key in {"ffmpeg", "ffprobe"}:
+        return f"未检测到 {key}；仅唱歌/TTS 需要，请安装 FFmpeg 并将其加入 PATH"
+    return "当前 PATH 未检测到"
+
+
 def local_preflight(root: Path | None, connect: bool, health_ok: bool) -> list[MediaReadinessCheck]:
     from pallas.console.webui.media_install_preflight import platform_check
 
@@ -98,18 +118,23 @@ def local_preflight(root: Path | None, connect: bool, health_ok: bool) -> list[M
         rows.append(check("deployment", "部署方式", "ok", "连接已有服务；运行时由宿主机或远端维护", required=False))
         return rows
     # These are observed facts only. No auto-install/bootstrap execution.
+    python_runtime = root is not None and supports_python_bootstrap(root) and supports_python_ctl(root)
+    bash_present = resolve_bash() is not None
     for key, label, present, required in (
         ("git", "运行时源码获取工具", shutil.which("git") is not None, root is None),
         ("uv", "Python 依赖管理器", shutil.which("uv") is not None, True),
-        ("bash", "运行时脚本", resolve_bash() is not None, True),
+        ("bash", "运行时脚本", bash_present, not python_runtime),
         ("ffmpeg", "音频处理工具", shutil.which("ffmpeg") is not None, False),
+        ("ffprobe", "音频媒体探测工具", shutil.which("ffprobe") is not None, False),
     ):
         rows.append(
             check(
                 key,
                 label,
                 "ok" if present else "missing",
-                "已检测到" if present else "当前 PATH 未检测到",
+                "当前 AI Runtime 使用纯 Python 入口，无需 bash"
+                if key == "bash" and python_runtime and not present
+                else tool_check_reason(key, present),
                 "configure_runtime",
                 required=required,
             )
@@ -157,25 +182,34 @@ def local_port_check(root: Path | None, health_ok: bool) -> MediaReadinessCheck:
     return row
 
 
-def installation_prerequisites(action: str) -> list[MediaReadinessCheck]:
+def installation_prerequisites(action: str, *, connect: bool = False) -> list[MediaReadinessCheck]:
     """Known prerequisites only; report the exact missing tool before download starts."""
+    if connect:
+        return []
     root = resolve_ai_repo_root()
     needs_git = action == "update" or (root is None and action in ("clone", "clone_and_bootstrap"))
+    python_runtime = root is not None and supports_python_bootstrap(root) and supports_python_ctl(root)
     needs_bootstrap = action != "clone"
+    bash_required = needs_bootstrap and not python_runtime
     rows = []
     for key, label, present, required in (
         ("git", "运行时源码获取工具", shutil.which("git") is not None, needs_git),
         ("uv", "Python 依赖管理器", shutil.which("uv") is not None, needs_bootstrap),
-        ("bash", "运行时脚本", resolve_bash() is not None, needs_bootstrap),
+        ("bash", "运行时脚本", resolve_bash() is not None, bash_required),
     ):
-        if required:
+        if required or key == "bash" and python_runtime:
             rows.append(
                 check(
                     key,
                     label,
                     "ok" if present else "missing",
-                    "已检测到" if present else "安装前需补齐此工具",
+                    "当前 AI Runtime 使用纯 Python 入口，无需 bash"
+                    if key == "bash" and python_runtime and not present
+                    else tool_check_reason(key, present)
+                    if not present
+                    else "已检测到",
                     "configure_runtime",
+                    required=required,
                 )
             )
     return rows

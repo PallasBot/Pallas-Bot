@@ -11,8 +11,8 @@ from fastapi.testclient import TestClient
 
 from packages.pb_webui.ai_extension_api import register_ai_extension_router
 from packages.pb_webui.console_read_cache import drop_read_cache
-from pallas.console.webui import media_readiness as readiness
 from pallas.console.webui import ai_install_progress
+from pallas.console.webui import media_readiness as readiness
 from pallas.product.llm import media_assets, media_models
 
 
@@ -576,6 +576,29 @@ def test_install_preflight_failure_and_remote_guard_via_api(monkeypatch, tmp_pat
         assert client.post(base, json=options).status_code == 409
 
 
+def test_python_ai_runtime_does_not_block_readiness_without_bash(monkeypatch, tmp_path):
+    app = tmp_path / "app"
+    app.mkdir()
+    (app / "bootstrap.py").write_text("PALLAS_MANAGED_CONFIG_PREPARED_PROTOCOL = 1\n")
+    (app / "bootstrap_runtime.py").write_text("PALLAS_SKIP_REDIS = True\n")
+    (app / "cli.py").write_text("def main(): pass\n")
+    (app / "runtime_ctl.py").write_text("def control(*args): pass\n")
+    monkeypatch.setattr(readiness, "resolve_ai_repo_root", lambda: tmp_path)
+    monkeypatch.setattr(readiness, "resolve_bash", lambda: None)
+    monkeypatch.setattr(readiness.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(readiness, "local_port_check", lambda *_: readiness.check("port", "服务端口", "ok", "测试"))
+
+    install_rows = readiness.installation_prerequisites("bootstrap")
+    local_rows = readiness.local_preflight(tmp_path, connect=False, health_ok=False)
+
+    install_bash = next(row for row in install_rows if row.id == "bash")
+    local_bash = next(row for row in local_rows if row.id == "bash")
+    assert not install_bash.required
+    assert "纯 Python" in install_bash.reason
+    assert not local_bash.required
+    assert "纯 Python" in local_bash.reason
+
+
 @pytest.mark.asyncio
 async def test_voice_and_model_defaults_proxy_reuses_authenticated_request(monkeypatch):
     request = AsyncMock(return_value=httpx.Response(200, json={"voices": []}))
@@ -955,6 +978,111 @@ def test_automatic_asset_endpoint_requires_owned_listener(monkeypatch, tmp_path)
     assert prepare.managed_endpoint_verified(tmp_path, "http://127.0.0.1:9099/api/media/assets")
     assert not prepare.managed_endpoint_verified(tmp_path, "http://127.0.0.1:1234/api/media/assets")
     assert not prepare.managed_endpoint_verified(tmp_path, "http://external:9099/api/media/assets")
+
+
+def test_windows_connect_preflight_does_not_require_local_git_or_bash(monkeypatch, tmp_path):
+    monkeypatch.setattr(readiness.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(readiness.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(readiness, "resolve_bash", lambda: None)
+    monkeypatch.setattr(readiness, "local_port_check", lambda *_: readiness.check("port", "服务端口", "ok", "已运行"))
+
+    rows = readiness.local_preflight(tmp_path, connect=True, health_ok=True)
+
+    assert {row.id for row in rows} == {"platform", "deployment"}
+    assert not any(row.required for row in rows)
+
+
+def test_windows_local_prerequisites_explain_git_bash_and_external_redis(monkeypatch, tmp_path):
+    monkeypatch.setattr(readiness.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(readiness, "resolve_ai_repo_root", lambda: None)
+    monkeypatch.setattr(readiness.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(readiness, "resolve_bash", lambda: None)
+
+    rows = readiness.installation_prerequisites("clone_and_bootstrap")
+
+    assert {row.id for row in rows} == {"git", "uv", "bash"}
+    assert "Git for Windows" in next(row.reason for row in rows if row.id == "git")
+    assert "Git for Windows" in next(row.reason for row in rows if row.id == "bash")
+
+    from pallas.console.cli.media_redis_install import MediaRedisPlan, media_redis_reason
+
+    reason = media_redis_reason(MediaRedisPlan(source="external_required", reason_code="redis_external_required"))
+    assert "Docker Desktop" in reason
+    assert "WSL" in reason
+    assert "REDIS_URL" in reason
+
+
+@pytest.mark.parametrize("capability", ["request", "play"])
+def test_request_and_play_do_not_block_without_ffmpeg_or_ffprobe(monkeypatch, tmp_path, capability):
+    from pallas.console.cli.media_redis_install import MediaRedisDecision, MediaRedisPlan
+    from pallas.console.webui import media_install_preflight as preflight
+
+    monkeypatch.setattr(preflight, "forbid_ai_clone", lambda **_kw: False)
+    monkeypatch.setattr(preflight, "resolve_ai_repo_root", lambda: tmp_path)
+    monkeypatch.setattr(preflight, "managed_ai_root", lambda: tmp_path)
+    monkeypatch.setattr(preflight, "is_managed_ai_root", lambda _: True)
+    monkeypatch.setattr(preflight, "supports_managed_bootstrap_config", lambda _: True)
+    monkeypatch.setattr(preflight, "installation_prerequisites", lambda *_a, **_kw: [])
+    monkeypatch.setattr(
+        preflight, "source_version", lambda *_: (readiness.check("source", "来源", "ok", "fixture"), None)
+    )
+    monkeypatch.setattr(preflight.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(
+        preflight,
+        "select_media_redis",
+        lambda *_a, **_kw: MediaRedisDecision(
+            public=MediaRedisPlan(source="external", reason_code="redis_external_configured"), revision=("fixture",)
+        ),
+    )
+
+    result = preflight.install_preflight(
+        action="bootstrap", use_gpu=False, no_start=True, prepare_capabilities=[capability]
+    )
+
+    rows = {row.id: row for row in result.checks}
+    assert rows["ffmpeg"].status == "missing"
+    assert not rows["ffmpeg"].required
+    assert rows["ffprobe"].status == "missing"
+    assert not rows["ffprobe"].required
+    assert not result.blockers
+
+
+@pytest.mark.parametrize("capability", ["sing", "tts"])
+@pytest.mark.parametrize("missing", ["ffmpeg", "ffprobe"])
+def test_sing_and_tts_block_when_required_audio_tool_is_missing(monkeypatch, tmp_path, capability, missing):
+    from pallas.console.cli.media_redis_install import MediaRedisDecision, MediaRedisPlan
+    from pallas.console.webui import media_install_preflight as preflight
+
+    monkeypatch.setattr(preflight, "forbid_ai_clone", lambda **_kw: False)
+    monkeypatch.setattr(preflight, "resolve_ai_repo_root", lambda: tmp_path)
+    monkeypatch.setattr(preflight, "managed_ai_root", lambda: tmp_path)
+    monkeypatch.setattr(preflight, "is_managed_ai_root", lambda _: True)
+    monkeypatch.setattr(preflight, "supports_managed_bootstrap_config", lambda _: True)
+    monkeypatch.setattr(preflight, "installation_prerequisites", lambda *_a, **_kw: [])
+    monkeypatch.setattr(
+        preflight, "source_version", lambda *_: (readiness.check("source", "来源", "ok", "fixture"), None)
+    )
+    monkeypatch.setattr(
+        preflight.shutil,
+        "which",
+        lambda name: "/fixture/ffmpeg" if name == "ffmpeg" and missing == "ffprobe" else None,
+    )
+    monkeypatch.setattr(
+        preflight,
+        "select_media_redis",
+        lambda *_a, **_kw: MediaRedisDecision(
+            public=MediaRedisPlan(source="external", reason_code="redis_external_configured"), revision=("fixture",)
+        ),
+    )
+
+    result = preflight.install_preflight(
+        action="bootstrap", use_gpu=False, no_start=True, prepare_capabilities=[capability]
+    )
+
+    row = next(item for item in result.checks if item.id == missing)
+    assert row.status == "missing"
+    assert row.required
+    assert row.reason in result.blockers
 
 
 def test_prepared_bootstrap_requires_explicit_ai_redis_not_inherited(monkeypatch, tmp_path):
