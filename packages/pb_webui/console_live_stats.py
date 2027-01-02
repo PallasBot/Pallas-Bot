@@ -100,14 +100,14 @@ def clean_stale_stats_temps(path: Path) -> None:
         pid_text = tmp.stem.removeprefix(f"{path.stem}.")
         if not (pid_text.isascii() and pid_text.isdecimal()):
             continue
-        pid = int(pid_text)
-        if pid == os.getpid():
-            continue
         try:
+            pid = int(pid_text)
+            if pid == os.getpid():
+                continue
             st = tmp.lstat()
             if stat.S_ISREG(st.st_mode) and st.st_mtime < cutoff and not pid_alive(pid):
                 tmp.unlink(missing_ok=True)
-        except (OSError, OverflowError):
+        except (OSError, ValueError, OverflowError):
             continue
 
 

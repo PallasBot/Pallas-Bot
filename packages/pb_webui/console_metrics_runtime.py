@@ -98,14 +98,14 @@ def _hist_bucket_start_local(ts: int, bucket_sec: int) -> int:
 def local_bucket_boundary(local: time.struct_time, inside: int, edge: int) -> int:
     if inside == edge:
         return edge
-    expected = (local[:3], local.tm_isdst, local.tm_gmtoff)
+    expected = (local[:3], local.tm_isdst, getattr(local, "tm_gmtoff", None))
     candidate = time.localtime(edge)
-    if (candidate[:3], candidate.tm_isdst, candidate.tm_gmtoff) == expected:
+    if (candidate[:3], candidate.tm_isdst, getattr(candidate, "tm_gmtoff", None)) == expected:
         return edge
     while abs(inside - edge) > 1:
         midpoint = (inside + edge) // 2
         candidate = time.localtime(midpoint)
-        if (candidate[:3], candidate.tm_isdst, candidate.tm_gmtoff) == expected:
+        if (candidate[:3], candidate.tm_isdst, getattr(candidate, "tm_gmtoff", None)) == expected:
             inside = midpoint
         else:
             edge = midpoint

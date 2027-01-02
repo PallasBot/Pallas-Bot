@@ -6,13 +6,26 @@ from types import SimpleNamespace
 import pytest
 
 
-def test_context_answer_group_time_index_is_declared_and_registered() -> None:
-    from pallas.core.foundation.db.repository_pg.lifecycle import PG_SCHEMA_ENSURE_STEPS
-    from pallas.core.foundation.db.repository_pg.schema import ContextAnswerRow
+def test_ensure_context_answer_group_time_index_creates_index_idempotently() -> None:
+    from sqlalchemy import create_engine, inspect, text
 
-    indexes = {item.name for item in ContextAnswerRow.__table_args__ if hasattr(item, "name")}
-    assert "ix_context_answer_group_time" in indexes
-    assert "ddl.context_answer_group_time_index" in {step_id for step_id, _ in PG_SCHEMA_ENSURE_STEPS}
+    from pallas.core.foundation.db.repository_pg.lifecycle import _ensure_pg_context_answer_group_time_index
+    from pallas.core.foundation.db.repository_pg.schema import Base
+
+    engine = create_engine("sqlite:///:memory:")
+    try:
+        Base.metadata.create_all(engine)
+        with engine.begin() as conn:
+            conn.execute(text("DROP INDEX IF EXISTS ix_context_answer_group_time"))
+            assert "ix_context_answer_group_time" not in {
+                idx["name"] for idx in inspect(conn).get_indexes("context_answer")
+            }
+            _ensure_pg_context_answer_group_time_index(conn)
+            _ensure_pg_context_answer_group_time_index(conn)
+            indexes = {idx["name"]: idx["column_names"] for idx in inspect(conn).get_indexes("context_answer")}
+            assert indexes.get("ix_context_answer_group_time") == ["group_id", "time"]
+    finally:
+        engine.dispose()
 
 
 @pytest.mark.asyncio
