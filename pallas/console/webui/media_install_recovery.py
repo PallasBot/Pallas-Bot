@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from pallas.console.cli.ai_ops import has_ai_bootstrap_entry, has_ai_ctl_entry, managed_ai_root, resolve_ai_repo_root
+from pallas.console.cli.ai_release_archive import managed_release
 from pallas.console.cli.ai_supervisor import is_managed_ai_root, running_in_docker
 from pallas.console.webui.media_install_preflight import git_read
 from pallas.console.webui.media_token_sync import media_token_recovery_status
@@ -30,23 +31,36 @@ class InstallRecoveryInspection:
     redis_plan: dict[str, str | None] | None = None
 
 
-def install_input_digest(root: Path, action: str, options: dict[str, Any]) -> str:
+def install_input_digest(root: Path, action: str, options: dict[str, Any], *, release_tag: str | None = None) -> str:
     from pallas.console.webui.ai_install_progress import safe_requested_options
 
     inputs = [str(root.resolve()), action, safe_requested_options(options)]
+    if release_tag:
+        inputs.extend(["release_archive", release_tag])
     return hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
 
 
 def target_matches(job: AiInstallJob, root: Path | None) -> bool:
+    release = managed_release(root) if root else None
     return bool(
         root is not None
-        and job.input_digest == install_input_digest(root, job.action, job.requested_options or {})
+        and job.input_digest
+        == install_input_digest(
+            root, job.action, job.requested_options or {}, release_tag=release.tag if release else None
+        )
         and not running_in_docker()
         and root.resolve() == managed_ai_root().resolve()
         and is_managed_ai_root(root)
         and job.target_version
-        and git_read(root, "rev-parse", "HEAD") == job.target_version
-        and git_read(root, "status", "--porcelain", "--untracked-files=no") == ""
+        and (
+            release.commit == job.target_version
+            if release
+            else (
+                (root / ".git").exists()
+                and git_read(root, "rev-parse", "HEAD") == job.target_version
+                and git_read(root, "status", "--porcelain", "--untracked-files=no") == ""
+            )
+        )
         and has_ai_bootstrap_entry(root)
         and has_ai_ctl_entry(root)
     )

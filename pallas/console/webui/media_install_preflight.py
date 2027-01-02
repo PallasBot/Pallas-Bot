@@ -10,16 +10,23 @@ import re
 import shutil
 import socket
 import subprocess
-import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
+import httpx
 import psutil
 from pydantic import BaseModel
 
 from pallas.console.cli.ai_install import AI_REPO_GIT_URL, default_ai_clone_target, forbid_ai_clone
 from pallas.console.cli.ai_ops import managed_ai_root, resolve_ai_repo_root, supports_managed_bootstrap_config
+from pallas.console.cli.ai_release_archive import (
+    ArchiveError,
+    Release,
+    archive_candidate,
+    managed_release,
+    probe_ai_release_archive,
+)
 from pallas.console.cli.ai_supervisor import is_managed_ai_root, resolve_configured_ai_endpoint
 from pallas.console.cli.media_redis_install import MediaRedisPlan, configured_ai_redis, select_media_redis
 from pallas.console.webui.media_readiness import (
@@ -28,6 +35,7 @@ from pallas.console.webui.media_readiness import (
     installation_prerequisites,
     tool_check_reason,
 )
+from pallas.core.shared.utils.update_network import update_git_options, update_httpx_options
 
 if TYPE_CHECKING:
     from pallas.console.cli.media_redis_install import MediaRedisDecision
@@ -65,6 +73,10 @@ class InstallPreflight:
     manifest_digest: str | None = None
     redis: MediaRedisPlan | None = None
     redis_decision: MediaRedisDecision | None = field(default=None, repr=False)
+
+    source_kind: Literal["git", "release_archive"] = "git"
+    archive: Release | None = None
+    installed_archive: Release | None = None
 
     @property
     def blockers(self) -> list[str]:
@@ -251,20 +263,20 @@ def fetch_manifest(version: str | None) -> tuple[dict[str, Any], str | None, str
     if not version or not _HEAD.fullmatch(version):
         return {}, None, None
 
-    class NoRedirect(urllib.request.HTTPRedirectHandler):
-        def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ANN001
-            return None
-
+    url = f"https://raw.githubusercontent.com/PallasBot/Pallas-Bot-AI/{version}/{_MANIFEST}"
     try:
-        url = f"https://raw.githubusercontent.com/PallasBot/Pallas-Bot-AI/{version}/{_MANIFEST}"
-        opener = urllib.request.build_opener(NoRedirect(), urllib.request.ProxyHandler({}))
-        with opener.open(url, timeout=5) as response:
-            raw = response.read(1024**2 + 1)
-        if len(raw) <= 1024**2:
-            return parse_manifest(raw)
-    except OSError:
-        pass
-    return {}, None, None
+        with httpx.Client(**update_httpx_options(), timeout=5, follow_redirects=False) as client:
+            with client.stream("GET", url) as response:
+                if response.status_code != 200:
+                    return {}, None, None
+                raw = bytearray()
+                for chunk in response.iter_bytes(65536):
+                    raw.extend(chunk)
+                    if len(raw) > 1024**2:
+                        return {}, None, None
+                return parse_manifest(bytes(raw))
+    except (httpx.HTTPError, httpx.InvalidURL, ValueError, OSError, ImportError, RecursionError):
+        return {}, None, None
 
 
 def git_read(root: Path, *args: str) -> str | None:
@@ -285,7 +297,30 @@ def git_read(root: Path, *args: str) -> str | None:
         return None
 
 
-def source_version(root: Path | None, action: str) -> tuple[MediaReadinessCheck, str | None]:
+def source_version(
+    root: Path | None, action: str, plan: InstallPreflight | None = None
+) -> tuple[MediaReadinessCheck, str | None]:
+    use_archive = archive_candidate(root) if root else not shutil.which("git")
+    if use_archive:
+        if plan is not None:
+            plan.source_kind = "release_archive"
+        local = managed_release(root) if root else None
+        if root and not local:
+            return check("source", "发行来源", "failed", "无法确认受管归档收据和入口", "configure_source"), None
+        try:
+            release = local if local and action != "update" else probe_ai_release_archive()
+        except ArchiveError as exc:
+            return check("source", "发行来源", "failed", str(exc), "configure_source"), None
+        if plan is not None:
+            plan.archive = release
+            plan.installed_archive = local
+        return check("source", "发行来源", "ok", f"已确认官方归档 {release.tag}"), release.commit
+    if root and action == "update" and (root / ".git").exists() and not shutil.which("git"):
+        return check("source", "发行来源", "failed", "当前目录为 Git 仓库，更新前请安装 Git", "configure_source"), None
+    return git_source_version(root, action)
+
+
+def git_source_version(root: Path | None, action: str) -> tuple[MediaReadinessCheck, str | None]:
     if root is not None and action != "update":
         head = git_read(root, "rev-parse", "HEAD") if (root / ".git").exists() else None
         head = head if head and _HEAD.fullmatch(head) else None
@@ -307,35 +342,66 @@ def source_version(root: Path | None, action: str) -> tuple[MediaReadinessCheck,
         if not branch or not branch.startswith("origin/"):
             return check("source", "发行来源", "failed", "未能确认受允许的更新分支", "configure_source"), None
         ref = "refs/heads/" + branch.removeprefix("origin/")
-    # Do not consult user-provided remotes or Git URL overrides when probing public source.
+    head = official_git_head(ref)
+    if head and _HEAD.fullmatch(head):
+        return check("source", "发行来源", "ok", "官方发行版本可达"), head
+    return check("source", "发行来源", "failed", "未能确认官方发行版本，请检查网络与安装源", "configure_source"), None
+
+
+def official_git_head(ref: str) -> str | None:
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if key.lower()
+        in {"path", "systemroot", "temp", "tmp", "pathext", "http_proxy", "https_proxy", "all_proxy", "no_proxy"}
+    }
+    env.update(
+        GIT_CONFIG_NOSYSTEM="1",
+        GIT_CONFIG_GLOBAL=os.devnull,
+        GIT_TERMINAL_PROMPT="0",
+        GIT_OPTIONAL_LOCKS="0",
+        HOME=str(Path.home()),
+    )
     try:
+        options, env = update_git_options(env)
         cp = subprocess.run(
-            ["git", "-c", "credential.helper=", "-c", "http.followRedirects=false", "ls-remote", AI_REPO_GIT_URL, ref],
+            [
+                "git",
+                *options,
+                "-c",
+                "credential.helper=",
+                "-c",
+                "http.followRedirects=false",
+                "ls-remote",
+                AI_REPO_GIT_URL,
+                ref,
+            ],
             cwd=Path(Path.home().anchor),
             capture_output=True,
             text=True,
             timeout=8,
             check=False,
-            env={
-                "PATH": os.environ.get("PATH", ""),
-                "GIT_CONFIG_NOSYSTEM": "1",
-                "GIT_CONFIG_GLOBAL": os.devnull,
-                "GIT_TERMINAL_PROMPT": "0",
-                "GIT_OPTIONAL_LOCKS": "0",
-                "HOME": str(Path.home()),
-                **{
-                    key: os.environ[key]
-                    for key in ("SystemRoot", "SYSTEMROOT", "TEMP", "TMP", "PATHEXT")
-                    if key in os.environ
-                },
-            },
+            env=env,
         )
-        head = cp.stdout.split()[0] if cp.returncode == 0 and cp.stdout.split() else None
-    except (OSError, subprocess.TimeoutExpired):
-        head = None
-    if head and _HEAD.fullmatch(head):
-        return check("source", "发行来源", "ok", "官方发行版本可达"), head
-    return check("source", "发行来源", "failed", "未能确认官方发行版本，请检查网络与安装源", "configure_source"), None
+        return cp.stdout.split()[0] if cp.returncode == 0 and cp.stdout.split() else None
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+
+
+def verified_source(root: Path, *, archive: Release | None = None) -> str | None:
+    if archive:
+        return archive.commit if managed_release(root) == Release(archive.tag, archive.commit) else None
+    if not (root / ".git").exists():
+        return None
+    head = git_read(root, "rev-parse", "HEAD")
+    if (
+        head
+        and _HEAD.fullmatch(head)
+        and git_read(root, "remote", "get-url", "origin") in {AI_REPO_GIT_URL, AI_REPO_GIT_URL.removesuffix(".git")}
+        and git_read(root, "status", "--porcelain", "--untracked-files=no") == ""
+    ):
+        return head
+    return None
 
 
 def owned_service_process(root: Path, name: str, proc: psutil.Process) -> bool:
@@ -647,7 +713,8 @@ def install_preflight(
             reason_code=reason,
         )
     )
-    source, version = source_version(root, action)
+    result = InstallPreflight(checks, (), redis=redis.public, redis_decision=redis)
+    source, version = source_version(root, action, result)
     checks.append(source)
     manifest, manifest_version, digest = read_manifest(root) if root and action != "update" else fetch_manifest(version)
     if action != "clone":
@@ -670,8 +737,12 @@ def install_preflight(
             capabilities=caps,
         )
     )
-    revision = (
+    result.revision = (
         str(target),
+        result.source_kind,
+        result.archive.tag if result.archive else None,
+        result.archive.sha256 if result.archive else None,
+        (result.installed_archive.tag, result.installed_archive.commit) if result.installed_archive else None,
         managed,
         platform.system(),
         machine,
@@ -684,15 +755,10 @@ def install_preflight(
         tuple((row.id, row.status, row.reason_code) for row in checks),
         tuple((v.id, v.required_bytes, v.status) for v in budget.volumes),
     )
-    return InstallPreflight(
-        checks,
-        revision,
-        budget.download_bytes,
-        budget.disk_bytes,
-        budget.volumes,
-        manifest_version,
-        version,
-        digest,
-        redis.public,
-        redis,
-    )
+    result.download_bytes = budget.download_bytes
+    result.disk_bytes = budget.disk_bytes
+    result.disk_volumes = budget.volumes
+    result.manifest_version = manifest_version
+    result.target_version = version
+    result.manifest_digest = digest
+    return result

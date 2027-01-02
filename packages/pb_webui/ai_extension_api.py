@@ -1026,6 +1026,11 @@ def register_ai_extension_router(
             update_ai_repo,
         )
         from pallas.console.cli.ai_ops import resolve_ai_repo_root
+        from pallas.console.cli.ai_release_archive import (
+            install_ai_release_archive,
+            managed_release,
+            update_ai_release_archive,
+        )
         from pallas.console.webui.ai_install_progress import (
             PCT_BOOTSTRAP,
             PCT_CLONE,
@@ -1039,6 +1044,7 @@ def register_ai_extension_router(
             get_active_ai_install_job,
             run_ai_install_job,
         )
+        from pallas.console.webui.media_install_preflight import git_read, verified_source
 
         nonlocal active_install_request
         _validate_install_options(body)
@@ -1099,7 +1105,12 @@ def register_ai_extension_router(
             try:
                 job = create_ai_install_job(
                     body.action,
-                    input_digest=install_input_digest(Path(result.revision[0]), body.action, options),
+                    input_digest=install_input_digest(
+                        Path(result.revision[0]),
+                        body.action,
+                        options,
+                        release_tag=result.archive.tag if result.archive else None,
+                    ),
                     target_version=result.target_version,
                     requested_options=options,
                 )
@@ -1116,7 +1127,7 @@ def register_ai_extension_router(
         def _runner(j: Any) -> None:
             recovery_pending = False
             ai_root = None
-            just_cloned = False
+            root_replaced = False
             prepared_redis = None
             from contextlib import ExitStack
 
@@ -1146,16 +1157,29 @@ def register_ai_extension_router(
                 j.push("running", "已核对安装前置条件", progress_percent=5, step="preflight")
                 j.result = {"preflight": [item.model_dump() for item in result.checks]}
                 j.record_step_evidence(evidence={"passed": True})
+                archive = result.archive
+                target = Path(result.revision[0])
+                if archive and managed_release(target) != result.installed_archive:
+                    j.push("failed", error="受管归档在确认后发生变化，请重新预览")
+                    return
                 update_meta: dict[str, Any] = {}
                 if body.action == "update":
-                    j.push("running", "正在更新 AI Runtime（git pull）…", progress_percent=PCT_UPDATE, step="update")
-                    update_meta = update_ai_repo(expected_ref=result.target_version)
+                    j.push("running", "正在更新 AI Runtime…", progress_percent=PCT_UPDATE, step="update")
+                    if archive:
+                        update_meta = update_ai_release_archive(target, archive)
+                        root_replaced = True
+                    else:
+                        update_meta = update_ai_repo(expected_ref=result.target_version)
                     ai_root = Path(str(update_meta["ai_root"]))
-                    if result.target_version and update_meta.get("after") != result.target_version:
+                    if result.target_version and (
+                        update_meta.get("after") != result.target_version
+                        or archive
+                        and verified_source(ai_root, archive=archive) != result.target_version
+                    ):
                         j.push("failed", error="目标版本在确认后发生变化；请重新预览", result=j.result)
                         return
                     changed = bool(update_meta.get("changed"))
-                    msg = f"已更新至 {update_meta.get('after', '')[:12]}" if changed else "已是最新（快进无变更）"
+                    msg = f"已更新至 {update_meta.get('after', '')[:12]}" if changed else "已是最新版本"
                     j.push("running", msg, progress_percent=PCT_UPDATE_DONE, line=msg)
                     if update_meta.get("submodule_ok") is False:
                         j.push("running", "子模块更新失败；请核对更新状态", progress_percent=PCT_UPDATE_DONE)
@@ -1163,7 +1187,7 @@ def register_ai_extension_router(
                         evidence={"passed": True}, artifact_ids=[result.target_version] if result.target_version else []
                     )
                 if body.action in ("clone", "clone_and_bootstrap"):
-                    j.push("running", "正在克隆 Pallas-Bot-AI…", progress_percent=PCT_CLONE, step="clone")
+                    j.push("running", "正在获取 Pallas-Bot-AI…", progress_percent=PCT_CLONE, step="clone")
                     existing = resolve_ai_repo_root()
                     if existing is not None:
                         if body.action == "clone":
@@ -1182,12 +1206,15 @@ def register_ai_extension_router(
                         )
                         ai_root = existing
                     else:
-                        ai_root = clone_ai_repo()
-                        just_cloned = True
+                        ai_root = install_ai_release_archive(archive) if archive else clone_ai_repo()
+                        root_replaced = True
                         if result.target_version:
-                            from pallas.console.webui.media_install_preflight import git_read
-
-                            if git_read(ai_root, "rev-parse", "HEAD") != result.target_version:
+                            actual = (
+                                verified_source(ai_root, archive=archive)
+                                if archive
+                                else git_read(ai_root, "rev-parse", "HEAD")
+                            )
+                            if actual != result.target_version:
                                 j.push("failed", error="目标版本在确认后发生变化；请重新预览", result=j.result)
                                 return
                         j.push(
@@ -1204,20 +1231,15 @@ def register_ai_extension_router(
                         try:
                             live = local_media_redis(ai_root)
                             if live.public.source in {"managed", "will_create"}:
-                                from pallas.console.cli.ai_install import AI_REPO_GIT_URL
                                 from pallas.console.cli.ai_ops import supports_managed_bootstrap_config
-                                from pallas.console.webui.media_install_preflight import git_read
 
                                 if (
                                     not supports_managed_bootstrap_config(ai_root)
                                     or not result.target_version
-                                    or git_read(ai_root, "rev-parse", "HEAD") != result.target_version
-                                    or git_read(ai_root, "remote", "get-url", "origin")
-                                    not in {AI_REPO_GIT_URL, AI_REPO_GIT_URL.removesuffix(".git")}
-                                    or git_read(ai_root, "status", "--porcelain", "--untracked-files=no") != ""
+                                    or verified_source(ai_root, archive=archive) != result.target_version
                                 ):
                                     raise MediaRedisError("redis_not_confirmed")
-                            if not same_selection(result.redis_decision, live, just_cloned=just_cloned):
+                            if not same_selection(result.redis_decision, live, just_cloned=root_replaced):
                                 raise MediaRedisError("redis_plan_stale")
                             j.push("running", "核对媒体 Redis 来源…", progress_percent=41, step="redis")
                             redis_coordination.enter_context(media_redis_coordination(ai_root, live))
@@ -1261,7 +1283,7 @@ def register_ai_extension_router(
                         j.record_step_evidence(evidence={"passed": True})
                     j.push(
                         "running",
-                        "正在运行 ai_bootstrap.sh…",
+                        "正在安装 AI 运行时…",
                         progress_percent=PCT_BOOTSTRAP,
                         step="bootstrap",
                     )
@@ -1273,6 +1295,11 @@ def register_ai_extension_router(
                         del line
                         j.push("running", "安装依赖与运行时…", progress_percent=bootstrap_line_progress(line_idx))
 
+                    if archive and (
+                        ai_root != target or verified_source(ai_root, archive=archive) != result.target_version
+                    ):
+                        j.push("failed", error="目标归档在确认后发生变化，请重新预览")
+                        return
                     code, _output = run_ai_bootstrap_captured(
                         ai_root=ai_root,
                         no_start=body.no_start,

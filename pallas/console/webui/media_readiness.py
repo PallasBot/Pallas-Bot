@@ -94,9 +94,10 @@ def check(
 def tool_check_reason(key: str, present: bool) -> str:
     if present:
         return "已检测到"
+    if key == "git":
+        hint = "；也可安装 Git for Windows" if platform.system().lower() == "windows" else ""
+        return "未检测到 Git，可尝试官方 Release 归档安装" + hint
     if platform.system().lower() == "windows":
-        if key == "git":
-            return "未检测到 Git；请安装 Git for Windows，并将 Git\\cmd 加入 PATH"
         if key == "bash":
             return "未检测到 bash；请安装 Git for Windows，并使用 Git Bash（通常位于 Git\\bin）"
         if key in {"ffmpeg", "ffprobe"}:
@@ -119,11 +120,12 @@ def local_preflight(root: Path | None, connect: bool, health_ok: bool) -> list[M
         return rows
     # These are observed facts only. No auto-install/bootstrap execution.
     python_runtime = root is not None and supports_python_bootstrap(root) and supports_python_ctl(root)
+    git_present = shutil.which("git") is not None
     bash_present = resolve_bash() is not None
     for key, label, present, required in (
-        ("git", "运行时源码获取工具", shutil.which("git") is not None, root is None),
+        ("git", "运行时源码获取工具", git_present, False),
         ("uv", "Python 依赖管理器", shutil.which("uv") is not None, True),
-        ("bash", "运行时脚本", bash_present, not python_runtime),
+        ("bash", "运行时脚本", bash_present, not python_runtime and (root is not None or git_present)),
         ("ffmpeg", "音频处理工具", shutil.which("ffmpeg") is not None, False),
         ("ffprobe", "音频媒体探测工具", shutil.which("ffprobe") is not None, False),
     ):
@@ -187,17 +189,18 @@ def installation_prerequisites(action: str, *, connect: bool = False) -> list[Me
     if connect:
         return []
     root = resolve_ai_repo_root()
-    needs_git = action == "update" or (root is None and action in ("clone", "clone_and_bootstrap"))
+    git_present = shutil.which("git") is not None
+    show_git = action == "update" or (root is None and action in ("clone", "clone_and_bootstrap"))
     python_runtime = root is not None and supports_python_bootstrap(root) and supports_python_ctl(root)
     needs_bootstrap = action != "clone"
-    bash_required = needs_bootstrap and not python_runtime
+    bash_required = needs_bootstrap and not python_runtime and (root is not None or git_present)
     rows = []
     for key, label, present, required in (
-        ("git", "运行时源码获取工具", shutil.which("git") is not None, needs_git),
+        ("git", "运行时源码获取工具", git_present, False),
         ("uv", "Python 依赖管理器", shutil.which("uv") is not None, needs_bootstrap),
         ("bash", "运行时脚本", resolve_bash() is not None, bash_required),
     ):
-        if required or key == "bash" and python_runtime:
+        if required or key == "git" and show_git or key == "bash" and needs_bootstrap:
             rows.append(
                 check(
                     key,
